@@ -1,11 +1,83 @@
 package com.swonal.kiosk.net
 
+import com.swonal.kiosk.util.RootShell
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
+private const val INSTALL_CMD = "pm install -r \"/data/local/tmp/swonal-update.apk\""
+
 class AppUpdateManagerTest {
+
+    @Test
+    fun `an update cancelled during a failing pm install still puts the previous daemon back`() {
+        val run = runInstallCancelledMidway(
+            installResult = RootShell.CommandResult(1, "", "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE]")
+        )
+
+        assertTrue(run.job.isCancelled, "the update was cancelled mid-install")
+        assertEquals(listOf(INSTALL_CMD, "rollback"), run.calls)
+    }
+
+    @Test
+    fun `an update cancelled during a successful pm install keeps the new daemon`() {
+        val run = runInstallCancelledMidway(installResult = RootShell.CommandResult(0, "Success", ""))
+
+        assertTrue(run.job.isCancelled)
+        assertEquals(listOf(INSTALL_CMD), run.calls)
+    }
+
+    @Test
+    fun `a failed pm install rolls the daemon back only if this update swapped it in`() = runBlocking {
+        val calls = mutableListOf<String>()
+        val failed = RootShell.CommandResult(1, "", "Failure")
+        val rollback: suspend () -> Unit = { calls += "rollback" }
+
+        assertEquals(failed, AppUpdateManager.installStagedApk(INSTALL_CMD, daemonSwapped = false, { failed }, rollback))
+        assertEquals(emptyList<String>(), calls)
+
+        assertEquals(failed, AppUpdateManager.installStagedApk(INSTALL_CMD, daemonSwapped = true, { failed }, rollback))
+        assertEquals(listOf("rollback"), calls)
+    }
+
+    private class CancelledInstall(val job: Job, val calls: List<String>)
+
+    /**
+     * Runs [AppUpdateManager.installStagedApk] after a daemon swap with a root shell that, like
+     * [RootShell]'s `withContext(Dispatchers.IO)`, refuses to start or return in a cancelled caller,
+     * and cancels the update while `pm install` runs.
+     */
+    private fun runInstallCancelledMidway(installResult: RootShell.CommandResult): CancelledInstall {
+        val calls = mutableListOf<String>()
+        lateinit var job: Job
+        runBlocking {
+            job = launch {
+                AppUpdateManager.installStagedApk(
+                    INSTALL_CMD,
+                    daemonSwapped = true,
+                    runRoot = { command ->
+                        currentCoroutineContext().ensureActive()
+                        calls += command
+                        job.cancel()
+                        currentCoroutineContext().ensureActive()
+                        installResult
+                    },
+                    rollbackDaemon = {
+                        currentCoroutineContext().ensureActive()
+                        calls += "rollback"
+                    }
+                )
+            }
+            job.join()
+        }
+        return CancelledInstall(job, calls)
+    }
 
     @Test
     fun `isNewerVersion compares semantic versions accurately`() {

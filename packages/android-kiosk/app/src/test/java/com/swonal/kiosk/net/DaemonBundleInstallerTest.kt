@@ -7,7 +7,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -107,7 +106,7 @@ class DaemonBundleInstallerTest {
     }
 
     @Test
-    fun `deployBundle runs the start check on the staged tree before swapping it in`(@TempDir tmpDir: Path) = runTest {
+    fun `deployBundle runs the start check on the staged tree before swapping it in`(@TempDir tmpDir: Path) = runBlocking {
         val host = RecordingDeployHost()
         val stageDir = tmpDir.resolve("stage dir").toFile()
 
@@ -201,7 +200,7 @@ class DaemonBundleInstallerTest {
     }
 
     @Test
-    fun `deployBundle refuses a bundle that fails the start check and keeps the live daemon`(@TempDir tmpDir: Path) = runTest {
+    fun `deployBundle refuses a bundle that fails the start check and keeps the live daemon`(@TempDir tmpDir: Path) = runBlocking {
         val traceback = """
             Traceback (most recent call last):
               File "<string>", line 1, in <module>
@@ -230,7 +229,7 @@ class DaemonBundleInstallerTest {
     }
 
     @Test
-    fun `deployBundle refuses a bundle whose start check times out`(@TempDir tmpDir: Path) = runTest {
+    fun `deployBundle refuses a bundle whose start check times out`(@TempDir tmpDir: Path) = runBlocking {
         val expected = DaemonBundleInstaller.DeployResult.Failed(
             "the new version failed its start check (it did not finish loading within " +
                 "${DaemonBundleInstaller.START_CHECK_TIMEOUT_SEC} s); the installed version was kept"
@@ -258,7 +257,7 @@ class DaemonBundleInstallerTest {
     }
 
     @Test
-    fun `deployBundle reports the exit status when a failed start check prints nothing`(@TempDir tmpDir: Path) = runTest {
+    fun `deployBundle reports the exit status when a failed start check prints nothing`(@TempDir tmpDir: Path) = runBlocking {
         val host = RecordingDeployHost(checkResult = RootShell.CommandResult(127, "", ""))
 
         val result = DaemonBundleInstaller.deployBundle(
@@ -278,7 +277,7 @@ class DaemonBundleInstallerTest {
     }
 
     @Test
-    fun `a start check failure that is not a Python error names its exit status`(@TempDir tmpDir: Path) = runTest {
+    fun `a start check failure that is not a Python error names its exit status`(@TempDir tmpDir: Path) = runBlocking {
         // A crash or a missing python3 leaves an unrelated last line (here a Termux linker warning).
         val host = RecordingDeployHost(
             checkResult = RootShell.CommandResult(139, "", "WARNING: linker: libpython3.8.so: unused DT entry")
@@ -302,7 +301,7 @@ class DaemonBundleInstallerTest {
     }
 
     @Test
-    fun `a failed shell syntax check is named and long details are shortened`(@TempDir tmpDir: Path) = runTest {
+    fun `a failed shell syntax check is named and long details are shortened`(@TempDir tmpDir: Path) = runBlocking {
         val shellCheck = RecordingDeployHost(
             checkResult = RootShell.CommandResult(
                 1,
@@ -362,7 +361,7 @@ class DaemonBundleInstallerTest {
     }
 
     @Test
-    fun `a bundle without the daemon's sources is refused without retry and nothing is staged`(@TempDir tmpDir: Path) = runTest {
+    fun `a bundle without the daemon's sources is refused without retry and nothing is staged`(@TempDir tmpDir: Path) = runBlocking {
         val tarGz = File.createTempFile("swonal-tonal-daemon", ".tar.gz", tmpDir.toFile())
         writeSimpleTarGz(tarGz, listOf("src/main.py" to "print('ok')\n".toByteArray()))
         val host = RecordingDeployHost()
@@ -375,7 +374,7 @@ class DaemonBundleInstallerTest {
     }
 
     @Test
-    fun `a killed or unrunnable start check is reported as such and can be retried`(@TempDir tmpDir: Path) = runTest {
+    fun `a killed or unrunnable start check is reported as such and can be retried`(@TempDir tmpDir: Path) = runBlocking {
         val killed = RecordingDeployHost(checkResult = RootShell.CommandResult(137, "", "Killed"))
         assertEquals(
             DaemonBundleInstaller.DeployResult.Failed(
@@ -423,7 +422,7 @@ class DaemonBundleInstallerTest {
     }
 
     @Test
-    fun `a failed swap is reported and the staged tree removed`(@TempDir tmpDir: Path) = runTest {
+    fun `a failed swap is reported and the staged tree removed`(@TempDir tmpDir: Path) = runBlocking {
         val host = RecordingDeployHost(swapResult = RootShell.CommandResult(1, "", "mv: Permission denied"))
 
         val result = DaemonBundleInstaller.deployBundle(
@@ -547,7 +546,7 @@ class DaemonBundleInstallerTest {
     }
 
     @Test
-    fun `deployBundle does not run the start check when staging fails`(@TempDir tmpDir: Path) = runTest {
+    fun `deployBundle does not run the start check when staging fails`(@TempDir tmpDir: Path) = runBlocking {
         val host = RecordingDeployHost(buildResult = RootShell.CommandResult(1, "", "cp: No space left on device"))
 
         val result = DaemonBundleInstaller.deployBundle(
@@ -566,7 +565,7 @@ class DaemonBundleInstallerTest {
     }
 
     @Test
-    fun `deployBundle skips a device without an installed daemon`(@TempDir tmpDir: Path) = runTest {
+    fun `deployBundle skips a device without an installed daemon`(@TempDir tmpDir: Path) = runBlocking {
         val host = RecordingDeployHost(daemonInstalled = false)
 
         val result = DaemonBundleInstaller.deployBundle(

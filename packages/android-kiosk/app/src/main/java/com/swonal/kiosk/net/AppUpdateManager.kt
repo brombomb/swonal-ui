@@ -323,6 +323,26 @@ object AppUpdateManager {
         (this as? JsonPrimitive)?.longOrNull
 
     /**
+     * Runs [installCmd] (`pm install -r` of the staged APK) as root and, if it fails after
+     * [DaemonBundleInstaller.deployBundle] swapped in the new daemon ([daemonSwapped]), puts the
+     * previous daemon back. Both run to the end even if the update is cancelled meanwhile (e.g.
+     * WEIGHT OFF on the update screen): a cancel doesn't stop the root `pm install` anyway, and
+     * losing its result would skip the rollback and leave the new daemon installed under the old APK
+     * (it would start at the next boot). The result is returned either way, so the caller can still
+     * handle it; the caller's own cancellation takes effect at its next suspension point.
+     */
+    internal suspend fun installStagedApk(
+        installCmd: String,
+        daemonSwapped: Boolean,
+        runRoot: suspend (String) -> RootShell.CommandResult = RootShell::run,
+        rollbackDaemon: suspend () -> Unit = DaemonBundleInstaller::rollbackBackup
+    ): RootShell.CommandResult = withContext(NonCancellable) {
+        val res = runRoot(installCmd)
+        if (!res.isSuccess && daemonSwapped) rollbackDaemon()
+        res
+    }
+
+    /**
      * Parse a GitHub Release JSON payload and select the full APK plus an optional matching
      * `BSDIFF40` delta asset (`swonal-kiosk-delta-from-v<currentVersion>.bsdiff`) and checksum manifest.
      */
@@ -816,7 +836,7 @@ object AppUpdateManager {
                 val installCmd =
                     "pm install -r \"$stagedPath\" && rm -f \"$stagedPath\" && " +
                         "(${restartPrefix}sleep 1 && am start -n com.swonal.kiosk/.ui.MainActivity >/dev/null 2>&1 &)"
-                val installRes = RootShell.run(installCmd)
+                val installRes = installStagedApk(installCmd, daemonSwapped = shouldRestartDaemon)
                 if (installRes.isSuccess) {
                     // Keep maintenance lock until the newly launched MainActivity clears it in onCreate
                     keepLockForRelaunch = true
@@ -824,9 +844,6 @@ object AppUpdateManager {
                 }
                 val errDetail = installRes.stderr.ifBlank { installRes.stdout }.ifBlank { "pm install exited ${installRes.exitCode}" }
                 Log.e(TAG, "Root pm install failed: $errDetail")
-                if (shouldRestartDaemon) {
-                    DaemonBundleInstaller.rollbackBackup()
-                }
                 runCatching { RootShell.run("rm -f \"$stagedPath\"") }
                 return@withContext UpdateInstallResult.Failed("Install failed: $errDetail")
             }
