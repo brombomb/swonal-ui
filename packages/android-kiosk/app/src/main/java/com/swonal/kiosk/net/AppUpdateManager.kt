@@ -8,6 +8,7 @@ import android.provider.Settings
 import android.util.Log
 import androidx.core.content.FileProvider
 import com.swonal.kiosk.BuildConfig
+import com.swonal.kiosk.util.PowerActionLockPolicy.LockAnswer
 import com.swonal.kiosk.util.RootShell
 import com.swonal.kiosk.util.UrlSecurity
 import kotlinx.coroutines.CancellationException
@@ -32,6 +33,7 @@ import okhttp3.Response
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.net.ProtocolException
 import java.net.URI
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -274,16 +276,41 @@ object AppUpdateManager {
     suspend fun setDaemonMaintenanceLock(
         localDaemonUrl: String,
         locked: Boolean
-    ): Boolean = withContext(Dispatchers.IO) {
+    ): Boolean = requestDaemonMaintenanceLock(localDaemonUrl, locked) == LockAnswer.ACKNOWLEDGED
+
+    /**
+     * [setDaemonMaintenanceLock], but tells an error answer from no answer at all (connection
+     * refused, timed out, or dropped), which Restart handles differently
+     * ([com.swonal.kiosk.util.PowerActionLockPolicy]).
+     */
+    suspend fun requestDaemonMaintenanceLock(
+        localDaemonUrl: String,
+        locked: Boolean
+    ): LockAnswer = withContext(Dispatchers.IO) {
         val base = SwonalPreferences.normalizeLoopbackDaemonUrl(localDaemonUrl).trimEnd('/')
         val body = """{"locked":$locked}""".toRequestBody(jsonMediaType)
         val req = Request.Builder()
             .url("$base/api/motor/maintenance")
             .post(body)
             .build()
-        runCatching {
-            getDaemonHttpClient().newCall(req).execute().use { it.isSuccessful }
-        }.getOrDefault(false)
+        try {
+            getDaemonHttpClient().newCall(req).execute().use {
+                if (it.isSuccessful) {
+                    LockAnswer.ACKNOWLEDGED
+                } else {
+                    LockAnswer.ERROR
+                }
+            }
+        } catch (e: ProtocolException) {
+            // Something answered, just not with valid HTTP: not a silent daemon.
+            LockAnswer.ERROR
+        } catch (e: IOException) {
+            LockAnswer.NO_ANSWER
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            LockAnswer.ERROR
+        }
     }
 
     suspend fun checkForUpdate(
