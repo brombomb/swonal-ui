@@ -4,7 +4,7 @@
 # Why: when the daemon process dies (crash, OOM kill, `kill -9`), the motor board keeps the last
 # resistance it was given, and nothing on the Android side can turn it off. Every daemon start
 # turns resistance off first, so restarting the daemon bounds that to a few seconds (a daemon that
-# had come up, i.e. ran RESTART_WINDOW seconds or more, is always restarted after RESTART_DELAY).
+# had come up is always restarted after RESTART_DELAY).
 #
 # Started by start-daemon.sh (the Magisk boot script 98-swonal-daemon.sh). POSIX sh only: it must
 # run under Android's mksh, Magisk's BusyBox ash and Termux's dash.
@@ -22,9 +22,11 @@
 #
 # It never gives up: a daemon that keeps failing to start is retried with a growing delay instead.
 # The first restart comes RESTART_DELAY seconds after an exit. Each further restart doubles the
-# delay, up to RESTART_DELAY_MAX seconds, as long as each daemon exits within RESTART_WINDOW seconds
-# of its start (a quick exit: it never came up). Reaching the cap is logged as CRITICAL in the daemon
-# log, once per series. A run of RESTART_WINDOW seconds or more starts again at RESTART_DELAY.
+# delay, up to RESTART_DELAY_MAX seconds, as long as each daemon exits before it came up (a quick
+# exit). Reaching the cap is logged as CRITICAL in the daemon log, once per series. A daemon came up
+# when it started serving (uvicorn's "Uvicorn running on ..." line in its log, written after the
+# app's startup, including the motor bring-up, and after its port is open) or when it ran
+# RESTART_WINDOW seconds or more; its exit starts again at RESTART_DELAY, however short the run.
 # A daemon start turns resistance off before anything else, so a retry never engages weight; the
 # delay keeps a daemon that cannot start from hammering the motor board.
 #
@@ -52,9 +54,9 @@ STOPFILE="${SWONAL_SUPERVISOR_STOPFILE:-/data/swonal/supervisor.stop}"
 DAEMON_CMD="${SWONAL_DAEMON_CMD:-python3 -m src.main}"
 RESTART_DELAY=$(whole_seconds "${SWONAL_RESTART_DELAY:-}" 2)
 RESTART_DELAY_MAX=$(whole_seconds "${SWONAL_RESTART_DELAY_MAX:-}" 60)
-# A run this long means the daemon came up (on the Tonal it starts and turns resistance off within
-# a few seconds), so its exit is restarted after RESTART_DELAY again. Short, so that a daemon that
-# came up and then crashed (possibly holding weight) is never left waiting out a long delay.
+# A run this long counts as having come up even when the started line can't be found (the disk was
+# full, the log was replaced during the run, or uvicorn worded it differently): on the Tonal the
+# daemon starts within a few seconds.
 RESTART_WINDOW=$(whole_seconds "${SWONAL_RESTART_WINDOW:-}" 15)
 if [ "$RESTART_WINDOW" -lt 1 ]; then
     RESTART_WINDOW=1
@@ -70,6 +72,8 @@ STOP_TIMEOUT="${SWONAL_STOP_TIMEOUT:-15}"
 LOG_MAX_BYTES="${SWONAL_LOG_MAX_BYTES:-5242880}"
 PM="${SWONAL_PM:-pm}"
 STOCK_SERVICE="com.riptlabs.mcb.service"
+# Logged by uvicorn once the daemon serves on its port; see came_up.
+STARTED_LINE="Uvicorn running on "
 
 log() {
     echo "$(date '+%Y-%m-%d %H:%M:%S') [$1] tonal-daemon.supervisor: $2" >> "$LOG"
@@ -208,13 +212,33 @@ exit_if_stock_owns_motor() {
     fi
 }
 
-# Set $delay for the restart after a run of $1 seconds. $restarts counts the restarts since the
-# daemon last came up (a run of RESTART_WINDOW s or more) or since the supervisor started: the first
-# one waits RESTART_DELAY, each further one doubles the delay (at least 1 s), up to
-# RESTART_DELAY_MAX. $quick_exits counts the quick exits in a row, for the log. $cap_reached is 1
-# when this restart is the first of the series to reach the cap.
+# Number of lines in the log (0 if it can't be read), so came_up can look only at what follows.
+log_lines() {
+    n=$(wc -l < "$LOG" 2>/dev/null | tr -d ' ')
+    case "$n" in
+        '' | *[!0-9]*) echo 0 ;;
+        *) echo "$n" ;;
+    esac
+}
+
+# True if the daemon that just exited came up: it ran $1 s, and the log had $2 lines before it
+# started. uvicorn logs STARTED_LINE once the app's startup (the motor bring-up, which turns
+# resistance off first, or leaves the motor in FAULT) has finished and its port is open, so apps
+# could connect and engage weight. A daemon whose startup or port bind failed never logs it, so it
+# counts as a quick exit. The log is only rotated before a start, so the daemon's lines follow
+# line $2.
+came_up() {
+    [ "$1" -ge "$RESTART_WINDOW" ] && return 0
+    tail -n "+$(($2 + 1))" "$LOG" 2>/dev/null | grep -q -F "$STARTED_LINE"
+}
+
+# Set $delay for the next restart; $1 is 1 if the daemon that exited came up, else 0. $restarts
+# counts the restarts since a daemon last came up or since the supervisor started: the first one
+# waits RESTART_DELAY, each further one doubles the delay (at least 1 s), up to RESTART_DELAY_MAX.
+# $quick_exits counts the quick exits in a row, for the log. $cap_reached is 1 when this restart is
+# the first of the series to reach the cap.
 next_delay() {
-    if [ "$1" -ge "$RESTART_WINDOW" ]; then
+    if [ "$1" -eq 1 ]; then
         restarts=0
         quick_exits=0
     else
@@ -260,11 +284,12 @@ run() {
         clear_pidfile
         exit 1
     fi
-    log INFO "supervisor pid $$ started (restart after ${RESTART_DELAY} s, doubled after each further exit within ${RESTART_WINDOW} s of its start, up to ${RESTART_DELAY_MAX} s)"
+    log INFO "supervisor pid $$ started (restart after ${RESTART_DELAY} s, doubled after each further exit before the daemon came up, up to ${RESTART_DELAY_MAX} s)"
     restarts=0
     quick_exits=0
     while :; do
         rotate_log
+        lines_before=$(log_lines)
         started=$(now)
         # $DAEMON_CMD is split into words on purpose (default: python3 -m src.main).
         $DAEMON_CMD >> "$LOG" 2>&1 < /dev/null &
@@ -279,14 +304,18 @@ run() {
         fi
         exit_if_stop_file "$status"
         exit_if_stock_owns_motor "$status"
-        next_delay "$ran"
+        if came_up "$ran" "$lines_before"; then
+            next_delay 1
+        else
+            next_delay 0
+        fi
         if [ "$quick_exits" -gt 1 ]; then
             log WARNING "daemon exited ($(describe_status "$status")) after ${ran} s; restarting in ${delay} s ($quick_exits quick exits in a row)"
         else
             log WARNING "daemon exited ($(describe_status "$status")) after ${ran} s; restarting in ${delay} s"
         fi
         if [ "$cap_reached" -eq 1 ]; then
-            log CRITICAL "daemon keeps exiting within ${RESTART_WINDOW} s of its start ($quick_exits times in a row); restarting it every ${RESTART_DELAY_MAX} s until it stays up. Read this log for the cause; once it is fixed the next restart brings the daemon back."
+            log CRITICAL "daemon keeps exiting before it comes up ($quick_exits times in a row); restarting it every ${RESTART_DELAY_MAX} s until it stays up. Read this log for the cause; once it is fixed the next restart brings the daemon back."
         fi
         backoff "$delay"
         # A grown delay can be a minute: look again, so a stop file or a switch to Stock Tonal made

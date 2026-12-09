@@ -8,6 +8,7 @@ mode, BusyBox ash) with a fake daemon, short delays and temporary paths. On the 
 mksh / Magisk BusyBox / Termux dash.
 """
 
+import inspect
 import os
 import re
 import shutil
@@ -32,6 +33,20 @@ case "$mode" in
     hang)
         trap 'echo "term $$" >> "$FAKE_STARTS"; exit 0' TERM
         while :; do sleep 0.05; done
+        ;;
+    up)
+        # Serving, as uvicorn logs it (stderr goes to the daemon log).
+        echo "INFO:     Application startup complete." >&2
+        echo "INFO:     Uvicorn running on http://127.0.0.1:8765 (Press CTRL+C to quit)" >&2
+        echo "up $$" >> "$FAKE_STARTS"
+        while :; do sleep 0.05; done
+        ;;
+    bind-fail)
+        # The app's startup finished, but the port is taken: uvicorn exits before it serves.
+        echo "INFO:     Application startup complete." >&2
+        echo "ERROR:    [Errno 98] error while attempting to bind on address: address already in use" >&2
+        echo "INFO:     Application shutdown complete." >&2
+        exit 1
         ;;
     ignore-term)
         trap '' TERM
@@ -254,7 +269,7 @@ def test_a_daemon_that_cannot_start_is_retried_forever_with_a_growing_capped_del
     assert rig.delays()[:6] == [0, 1, 2, 2, 2, 2]
     log = rig.log_text()
     assert log.count("[CRITICAL]") == 1, "the cap is logged once, not on every restart"
-    critical = ("[CRITICAL] tonal-daemon.supervisor: daemon keeps exiting within 60 s of its start (3 times in a row); "
+    critical = ("[CRITICAL] tonal-daemon.supervisor: daemon keeps exiting before it comes up (3 times in a row); "
                 "restarting it every 2 s until it stays up")
     assert critical in log
     assert log.index("restarting in 2 s (3 quick exits in a row)\n") < log.index(critical), "logged after its exit"
@@ -285,6 +300,54 @@ def test_a_run_that_lasts_the_window_resets_the_delay(rig):
     assert re.findall(r"\((\d+) quick exits in a row\)", log) == ["2", "3"]
     assert "[CRITICAL]" not in log
     assert sup.poll() is None
+
+
+def test_a_daemon_that_came_up_restarts_after_the_base_delay_however_short_its_run(rig):
+    # uvicorn logs "Uvicorn running on ..." once the motor bring-up (resistance off first) is done and its port is
+    # open, so from then on apps can connect and the daemon may hold an engaged weight: no grown delay.
+    rig.set_mode("hang")
+    sup = rig.start(SWONAL_RESTART_DELAY=0, SWONAL_RESTART_DELAY_MAX=8)
+
+    # Two daemons that never come up: the delay grows 0, 1.
+    rig.wait_starts(1)
+    os.kill(rig.daemon_pids()[0], signal.SIGKILL)
+    rig.wait_starts(2, timeout=5)
+    rig.set_mode("up")
+    os.kill(rig.daemon_pids()[1], signal.SIGKILL)
+    # The third comes up and dies well inside the 60 s window: back to the base delay.
+    rig.wait_starts(3, timeout=5)
+    third = rig.daemon_pids()[2]
+    _wait_for(lambda: f"up {third}" in rig.starts.read_text(), what="the third daemon's startup")
+    rig.set_mode("hang")
+    os.kill(third, signal.SIGKILL)
+    # The fourth doesn't come up (the third's startup line before it doesn't count): it doubles from there.
+    rig.wait_starts(4, timeout=5)
+    os.kill(rig.daemon_pids()[3], signal.SIGKILL)
+    rig.wait_starts(5, timeout=5)
+
+    assert rig.delays() == [0, 1, 0, 1]
+    assert re.findall(r"\((\d+) quick exits in a row\)", rig.log_text()) == ["2"]
+    assert sup.poll() is None
+
+
+def test_a_daemon_that_cannot_bind_its_port_still_backs_off(rig):
+    # Its app startup finished ("Application startup complete."), but it never served: not "came up".
+    rig.set_mode("bind-fail")
+    sup = rig.start(SWONAL_RESTART_DELAY=0, SWONAL_RESTART_DELAY_MAX=2)
+
+    rig.wait_starts(4, timeout=10)
+    rig.wait_log("restarting in 2 s")
+
+    assert rig.delays()[:3] == [0, 1, 2]
+    assert "[CRITICAL] tonal-daemon.supervisor: daemon keeps exiting before it comes up" in rig.log_text()
+    assert sup.poll() is None
+
+
+def test_the_started_line_the_supervisor_looks_for_is_what_uvicorn_logs():
+    uvicorn_server = pytest.importorskip("uvicorn.server")
+    marker = re.search(r'^STARTED_LINE="([^"]+)"$', SUPERVISOR.read_text(), re.MULTILINE).group(1)
+    assert marker == "Uvicorn running on "
+    assert '"' + marker in inspect.getsource(uvicorn_server), "uvicorn logs it once it serves"
 
 
 def test_stop_during_a_long_restart_delay_is_handled_at_once(rig):
@@ -335,7 +398,7 @@ def test_bad_delay_settings_fall_back_to_the_defaults(rig):
     rig.wait_starts(1)
     rig.wait_log("daemon started")
 
-    assert ("(restart after 2 s, doubled after each further exit within 15 s of its start, up to 60 s)"
+    assert ("(restart after 2 s, doubled after each further exit before the daemon came up, up to 60 s)"
             in rig.log_text())
     os.kill(rig.daemon_pids()[0], signal.SIGKILL)
     rig.wait_starts(2, timeout=6)
