@@ -694,7 +694,7 @@ class LoopStallWatchdog:
 
     def _start_log(self, message: str) -> Optional[threading.Thread]:
         """Logs CRITICAL from a thread of its own (a log write to a stuck flash is one way the loop
-        stalls). None, and no line, while the last such thread is still blocked, or if it can't
+        stalls). None, and no line, while the last such thread is still running, or if it can't
         start."""
         with self._lock:
             previous = self._log_worker
@@ -704,11 +704,17 @@ class LoopStallWatchdog:
                 worker = threading.Thread(
                     target=logger.critical, args=(message,), name="swonal-stall-log", daemon=True
                 )
-                worker.start()
             except Exception:  # nothing to report it with that can't block
                 return None
             self._log_worker = worker
-            return worker
+        try:  # started outside the lock, as in tick()
+            worker.start()
+        except Exception:
+            with self._lock:
+                if self._log_worker is worker:
+                    self._log_worker = None
+            return None
+        return worker
 
     def _last_resort(self, reason: str) -> None:
         """The last-resort WEIGHT OFF and the CRITICAL line, each from a worker thread, waited for
@@ -736,9 +742,9 @@ class LoopStallWatchdog:
             else:
                 started.append(worker)
         restart = (
-            "the supervisor decides whether to restart the daemon (its stop file or restart "
-            "limit can stop it). A restarted daemon's first motor command is a disengage, which "
-            "it waits for the board to confirm."
+            "the supervisor decides whether to restart the daemon (its stop file, its restart "
+            "limit or Stock Tonal owning the motor can stop it). A restarted daemon's first "
+            "motor command is a disengage, which it waits for the board to confirm."
         )
         if started:
             action = (
