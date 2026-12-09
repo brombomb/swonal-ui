@@ -142,6 +142,9 @@ object DevicePower {
 
     private var lockKeeper: Job? = null
 
+    /** What the lock keeper's requests heard back (see [PowerActionLockPolicy.prepareCommand]). */
+    val lockKeeperReplies = LockReplyLog()
+
     /**
      * While locked until reboot, keeps re-asserting the daemon maintenance lock (idempotent): the
      * daemon holds it in memory only, so it is lost if the daemon restarts, or not yet taken if the
@@ -153,8 +156,10 @@ object DevicePower {
         if (lockKeeper?.isActive == true) return
         lockKeeper = scope.launch {
             while (lockedUntilReboot.get()) {
-                val ok = com.swonal.kiosk.net.AppUpdateManager.setDaemonMaintenanceLock(daemonUrl, locked = true)
-                delay(if (ok) 5_000L else 1_000L)
+                val answer = lockKeeperReplies.record {
+                    com.swonal.kiosk.net.AppUpdateManager.requestDaemonMaintenanceLock(daemonUrl, locked = true)
+                }
+                delay(if (answer == PowerActionLockPolicy.LockAnswer.ACKNOWLEDGED) 5_000L else 1_000L)
             }
         }
     }
