@@ -488,7 +488,8 @@ object DaemonBundleInstaller {
      *
      * If the update is cancelled, the staged tree is removed (once no check runs) and the
      * [CancellationException] rethrown; a cancel that arrives while the swap runs lets it finish
-     * and then puts the previous daemon back with [rollbackBackup].
+     * and then puts the previous daemon back with [rollbackBackup] (if that fails, every tree is
+     * left as it is for manual recovery).
      */
     suspend fun deployBundle(tarGzFile: File, stageDir: File): DeployResult =
         deployBundle(tarGzFile, stageDir, DeviceDeployHost)
@@ -571,7 +572,17 @@ object DaemonBundleInstaller {
             }
             if (!currentCoroutineContext().isActive) {
                 // The update was cancelled, so the matching APK won't be installed: put the previous daemon back.
-                rollbackBackup(host)
+                if (!rollbackBackup(host)) {
+                    // Keep whatever trees are left (live, staging, backup) for manual recovery.
+                    ownsStaging = false
+                    host.logError("Left $DAEMON_DIR, $DAEMON_STAGING_DIR and $DAEMON_BACKUP_DIR as they are for manual recovery")
+                    // Another update's swap would delete the kept backup first.
+                    AppUpdateManager.blockUpdatesUntilRestart(
+                        "a cancelled update couldn't put the previous tonal-daemon back; its files are kept under " +
+                            "/data/swonal/packages and /data/adb for manual recovery (see the README)"
+                    )
+                    throw CancellationException("Daemon deploy cancelled; putting the previous daemon back failed")
+                }
                 throw CancellationException("Daemon deploy cancelled; the previous daemon was restored")
             }
             DeployResult.StagedNeedsRestart
@@ -743,34 +754,43 @@ object DaemonBundleInstaller {
 
     /**
      * Restores the previous daemon tree (and boot script) if APK installation fails after staging the
-     * daemon. Call it only after this update's [deployBundle] returned [DeployResult.StagedNeedsRestart]:
-     * the backups now outlive an update, so at any other time they hold an older update's tree.
+     * daemon, and returns whether it did ([ROLLBACK_COMMAND]; a failure is logged). Call it only
+     * after this update's [deployBundle] returned [DeployResult.StagedNeedsRestart]: the backups now
+     * outlive an update, so at any other time they hold an older update's tree.
      */
-    suspend fun rollbackBackup() = rollbackBackup(DeviceDeployHost)
+    suspend fun rollbackBackup(): Boolean = rollbackBackup(DeviceDeployHost)
 
-    internal suspend fun rollbackBackup(host: DeployHost) {
+    internal suspend fun rollbackBackup(host: DeployHost): Boolean =
         // Runs to the end even if the caller is being cancelled: a half-done rollback is worse than none.
         withContext(NonCancellable) {
             try {
                 val res = host.run(ROLLBACK_COMMAND)
                 if (!res.isSuccess) host.logError("Rollback of tonal-daemon failed: ${describeFailure(res)}")
+                res.isSuccess
             } catch (e: Exception) {
                 host.logError("Rollback of tonal-daemon failed", e)
+                false
             }
         }
-    }
 
     /**
      * Puts [DAEMON_BACKUP_DIR] and [BOOT_SCRIPT_BACKUP] back in place, or removes the boot script the
-     * swap created ([BOOT_SCRIPT_CREATED]); a boot script the swap didn't replace is left alone. See
-     * [rollbackBackup].
+     * swap created ([BOOT_SCRIPT_CREATED]); a boot script the swap didn't replace is left alone.
+     * The new tree is moved to [DAEMON_STAGING_DIR] first and removed only once the previous tree
+     * is back at [DAEMON_DIR]. If the previous tree can't be put back, it stops before the boot
+     * script: the new tree goes back to [DAEMON_DIR] (if it can), the trees that are left are kept
+     * for manual recovery, and it fails. It also fails, changing nothing, without a
+     * [DAEMON_BACKUP_DIR]. See [rollbackBackup].
      */
     internal const val ROLLBACK_COMMAND: String =
-        "if [ -d \"$DAEMON_BACKUP_DIR\" ]; then " +
-            "rm -rf \"$DAEMON_STAGING_DIR\" && " +
-            "mv \"$DAEMON_DIR\" \"$DAEMON_STAGING_DIR\" 2>/dev/null || true; " +
-            "mv \"$DAEMON_BACKUP_DIR\" \"$DAEMON_DIR\" && rm -rf \"$DAEMON_STAGING_DIR\"; " +
-            "fi; " +
+        "[ -d \"$DAEMON_BACKUP_DIR\" ] || { echo \"rollback: no previous daemon tree at $DAEMON_BACKUP_DIR\" >&2; exit 1; }; " +
+            "rm -rf \"$DAEMON_STAGING_DIR\" || { echo \"rollback: could not clear $DAEMON_STAGING_DIR\" >&2; exit 1; }; " +
+            "if [ -e \"$DAEMON_DIR\" ] && ! mv \"$DAEMON_DIR\" \"$DAEMON_STAGING_DIR\"; then " +
+            "echo \"rollback: could not move the new daemon tree aside\" >&2; exit 1; fi; " +
+            "if ! mv \"$DAEMON_BACKUP_DIR\" \"$DAEMON_DIR\" || [ ! -d \"$DAEMON_DIR\" ]; then " +
+            "if [ ! -e \"$DAEMON_DIR\" ] && [ -d \"$DAEMON_STAGING_DIR\" ]; then mv \"$DAEMON_STAGING_DIR\" \"$DAEMON_DIR\"; fi; " +
+            "echo \"rollback: could not put the previous daemon tree back\" >&2; exit 1; fi; " +
+            "rm -rf \"$DAEMON_STAGING_DIR\"; " +
             "if [ -f \"$BOOT_SCRIPT_BACKUP\" ]; then mv \"$BOOT_SCRIPT_BACKUP\" \"$BOOT_SCRIPT\" && chmod 0700 \"$BOOT_SCRIPT\"; " +
             "elif [ -f \"$BOOT_SCRIPT_CREATED\" ]; then rm -f \"$BOOT_SCRIPT\"; fi && " +
             "rm -f \"$BOOT_SCRIPT_CREATED\""

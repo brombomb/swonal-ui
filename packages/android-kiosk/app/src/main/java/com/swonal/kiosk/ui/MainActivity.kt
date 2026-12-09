@@ -178,6 +178,11 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // A fresh start outside an update: the app relaunched, so an update's relaunch fallback alarm
+        // isn't needed. During an update (this process still installing) the alarm is still the fallback.
+        if (savedInstanceState == null && !com.swonal.kiosk.net.AppUpdateManager.isUpdateInProgress.get()) {
+            com.swonal.kiosk.net.AppUpdateManager.cancelRelaunchWithoutRoot(this)
+        }
         savedInstanceState?.let {
             workoutSummaries = SummaryQueue(
                 pending = restoreWorkoutSummaries(it, STATE_PENDING_SUMMARY),

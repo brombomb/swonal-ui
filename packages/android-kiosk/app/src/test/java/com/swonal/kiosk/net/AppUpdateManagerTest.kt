@@ -1,22 +1,30 @@
 package com.swonal.kiosk.net
 
 import com.swonal.kiosk.util.RootShell
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import java.io.File
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 
 private const val INSTALL_CMD = "pm install -r \"/data/local/tmp/swonal-update.apk\""
 
+@OptIn(ExperimentalCoroutinesApi::class) // TestCoroutineScheduler
 class AppUpdateManagerTest {
 
     @Test
@@ -38,16 +46,25 @@ class AppUpdateManagerTest {
     }
 
     @Test
-    fun `a failed pm install rolls the daemon back only if this update swapped it in`() = runBlocking {
+    fun `a failed pm install rolls the daemon back only if this update swapped it in`() = runVirtual {
         val calls = mutableListOf<String>()
         val failed = RootShell.CommandResult(1, "", "Failure")
-        val rollback: suspend () -> Unit = { calls += "rollback" }
+        val rollback: suspend () -> Boolean = { calls += "rollback"; true }
 
-        assertEquals(failed, AppUpdateManager.installStagedApk(INSTALL_CMD, daemonSwapped = false, { failed }, rollback))
+        assertEquals(
+            StagedInstallOutcome.Failed(failed, daemonRestored = true),
+            AppUpdateManager.installStagedApk(INSTALL_CMD, daemonSwapped = false, { failed }, rollback)
+        )
         assertEquals(emptyList<String>(), calls)
 
-        assertEquals(failed, AppUpdateManager.installStagedApk(INSTALL_CMD, daemonSwapped = true, { failed }, rollback))
+        assertEquals(
+            StagedInstallOutcome.Failed(failed, daemonRestored = true),
+            AppUpdateManager.installStagedApk(INSTALL_CMD, daemonSwapped = true, { failed }, rollback)
+        )
         assertEquals(listOf("rollback"), calls)
+
+        val notRestored = AppUpdateManager.installStagedApk(INSTALL_CMD, daemonSwapped = true, { failed }, { false })
+        assertEquals(StagedInstallOutcome.Failed(failed, daemonRestored = false), notRestored, "a failed rollback is reported")
     }
 
     @Test
@@ -67,7 +84,9 @@ class AppUpdateManagerTest {
                     rollbackDaemon = {
                         currentCoroutineContext().ensureActive()
                         calls += "rollback"
-                    }
+                        true
+                    },
+                    armRelaunch = { calls += "arm" }
                 )
                 calls += "returned"
             }
@@ -75,7 +94,46 @@ class AppUpdateManagerTest {
         }
 
         assertTrue(job.isCancelled)
-        assertEquals(listOf("rollback"), calls, "no pm install, and the new daemon is taken back out")
+        assertEquals(listOf("rollback"), calls, "no pm install, no relaunch alarm, and the new daemon is taken back out")
+    }
+
+    @Test
+    fun `an update cancelled before pm install whose rollback fails refuses further updates`() {
+        AppUpdateManager.clearUpdatesBlockedForTest()
+        lateinit var job: Job
+        try {
+            runBlocking {
+                job = launch {
+                    job.cancel()
+                    AppUpdateManager.installStagedApk(INSTALL_CMD, daemonSwapped = true, runRoot = { null }, rollbackDaemon = { false })
+                }
+                job.join()
+            }
+
+            assertTrue(job.isCancelled)
+            assertNotNull(AppUpdateManager.updatesBlockedUntilRestart(), "another update's swap would delete the kept previous daemon")
+        } finally {
+            AppUpdateManager.clearUpdatesBlockedForTest()
+        }
+    }
+
+    @Test
+    fun `su that can't start pm install rolls back without waiting`() = runVirtual {
+        val calls = mutableListOf<String>()
+        val execFailed = RootShell.CommandResult(RootShell.EXEC_FAILED, "", "su: not found")
+
+        val outcome = AppUpdateManager.installStagedApk(
+            INSTALL_CMD,
+            daemonSwapped = true,
+            runRoot = { execFailed },
+            rollbackDaemon = { calls += "rollback"; true },
+            // Even a changed stamp (another install) isn't this one: su never started pm.
+            newApkInstalled = { calls += "pm?"; true },
+            installRunning = { calls += "running?"; true }
+        )
+
+        assertEquals(StagedInstallOutcome.Failed(execFailed, daemonRestored = true), outcome)
+        assertEquals(listOf("rollback"), calls, "nothing ran, so there is nothing to wait for or look up")
     }
 
     @Test
@@ -93,7 +151,7 @@ class AppUpdateManagerTest {
     }
 
     @Test
-    fun `an APK pm install would refuse is refused before anything of the release runs`() {
+    fun `apkInstallRefusal refuses another package, another signer and a lower versionCode`() {
         val ours = listOf(byteArrayOf(1, 2, 3))
         fun refusal(pkg: String = "com.swonal.kiosk", signers: List<ByteArray> = ours, version: Int = 20_900) =
             AppUpdateManager.apkInstallRefusal(pkg, "com.swonal.kiosk", signers, ours, version, installedVersionCode = 20_900)
@@ -107,64 +165,359 @@ class AppUpdateManagerTest {
 
     @Test
     fun `the install command fails only when pm install does, and relaunches only after it succeeds`(@TempDir tmpDir: Path) {
-        val command = AppUpdateManager.buildInstallCommand("/data/local/tmp/swonal-update.apk", restartDaemon = false)
-        assertFalse(command.contains("-d "), "no downgrades: apkInstallRefusal assumes pm's rule without -d")
-        assertTrue(command.startsWith("pm install -r \"/data/local/tmp/swonal-update.apk\"; st=\$?; "), command)
+        val built = AppUpdateManager.buildInstallCommand("/data/local/tmp/swonal-update.apk", restartDaemon = false)
+        assertFalse(Regex("pm install[^;]* -d ").containsMatchIn(built), "no downgrades: apkInstallRefusal assumes pm's rule without -d")
+        assertTrue(built.contains("; pm install -r \"/data/local/tmp/swonal-update.apk\"; st=\$?; "), built)
 
         val relaunched = tmpDir.resolve("relaunched").toFile()
+        val once = tmpDir.resolve("relaunch.once").toFile().absolutePath.replace('\\', '/')
+        val command = built.replace(AppUpdateManager.RELAUNCH_ONCE_DIR, once)
         val am = "am() { echo > \"${relaunched.absolutePath.replace('\\', '/')}\"; }; sleep() { :; }; "
 
         // The staged APK can't be removed after Android committed it: still a successful install.
-        val cleanupFails = runSh(tmpDir, "pm() { echo \"pm \$*\"; return 0; }; rm() { return 1; }; $am$command")
+        val cleanupFails = runSh(tmpDir, "pm() { echo \"pm \$*\"; return 0; }; rm() { [ \"\$1\" = -rf ] && command rm \"\$@\"; [ \"\$1\" = -rf ]; }; $am$command")
         assertEquals(0, cleanupFails.first, cleanupFails.second)
         assertTrue(cleanupFails.second.contains("pm install -r /data/local/tmp/swonal-update.apk"), cleanupFails.second)
         val waited = System.nanoTime()
         while (!relaunched.exists() && System.nanoTime() - waited < TimeUnit.SECONDS.toNanos(30)) Thread.sleep(100)
         assertTrue(relaunched.delete(), "the app is relaunched after a successful install")
 
-        val pmFails = runSh(tmpDir, "pm() { return 7; }; rm() { :; }; $am$command")
+        val pmFails = runSh(tmpDir, "pm() { return 7; }; rm() { command rm \"\$@\"; }; $am$command")
         assertEquals(7, pmFails.first, "pm's own status")
         Thread.sleep(1000)
         assertFalse(relaunched.exists(), "nothing is relaunched after a failed install")
 
         val withRestart = AppUpdateManager.buildInstallCommand("/x.apk", restartDaemon = true)
         assertTrue(
-            withRestart.contains("if [ \"\$st\" -eq 0 ]; then (${DaemonBundleInstaller.POST_INSTALL_RESTART_SNIPPET}; sleep 1 && am start"),
+            withRestart.contains("if [ \"\$st\" -eq 0 ]; then if mkdir ") &&
+                withRestart.contains("then (${DaemonBundleInstaller.POST_INSTALL_RESTART_SNIPPET}; sleep 1 && am start"),
             withRestart
         )
         assertTrue(withRestart.contains(AppUpdateManager.buildRelaunchCommand(restartDaemon = true)), withRestart)
     }
 
     @Test
-    fun `a failed pm install keeps the new daemon when PackageManager shows the new APK installed`() = runBlocking {
+    fun `a failed pm install keeps the new daemon when PackageManager shows the new APK installed`() = runVirtual {
         val calls = mutableListOf<String>()
         val failed = RootShell.CommandResult(1, "Success", "rm: can't remove")
-        val rollback: suspend () -> Unit = { calls += "rollback" }
+        val rollback: suspend () -> Boolean = { calls += "rollback"; true }
 
         val kept = AppUpdateManager.installStagedApk(
             INSTALL_CMD,
             daemonSwapped = true,
-            runRoot = { command -> if (command == INSTALL_CMD) failed else RootShell.CommandResult(0, "", "").also { calls += command } },
+            runRoot = { command -> if (command == INSTALL_CMD) failed else RootShell.CommandResult(0, "", "").also { calls += "root $command" } },
             rollbackDaemon = rollback,
             newApkInstalled = { true },
-            relaunchCmd = "relaunch"
+            relaunchCmd = "relaunch",
+            runRelaunch = { command -> RootShell.CommandResult(0, "", "").also { calls += command } }
         )
-        assertTrue(kept.isSuccess, "the APK is the new one, so the install is done")
+        assertEquals(StagedInstallOutcome.Installed, kept, "the APK is the new one, so the install is done")
         assertEquals(listOf("relaunch"), calls, "no rollback under the new APK; the skipped restart and relaunch are run")
         calls.clear()
 
         val notInstalled = AppUpdateManager.installStagedApk(INSTALL_CMD, daemonSwapped = true, { failed }, rollback, newApkInstalled = { false })
-        assertEquals(failed, notInstalled)
+        assertEquals(StagedInstallOutcome.Failed(failed, daemonRestored = true), notInstalled)
         assertEquals(listOf("rollback"), calls)
 
         val unknown = AppUpdateManager.installStagedApk(
             INSTALL_CMD, daemonSwapped = true, { failed }, rollback, newApkInstalled = { throw IllegalStateException() }
         )
-        assertEquals(failed, unknown, "a PackageManager that can't be read counts as not installed")
+        assertEquals(StagedInstallOutcome.Failed(failed, daemonRestored = true), unknown, "a PackageManager that can't be read counts as not installed")
         assertEquals(listOf("rollback", "rollback"), calls)
     }
 
-    private fun runSh(tmpDir: Path, script: String): Pair<Int, String> = TestShell.run(tmpDir.toFile(), script, waitSec = 30)
+    @Test
+    fun `an installed APK whose root relaunch fails is reported and relaunched without root`() = runVirtual {
+        val calls = mutableListOf<String>()
+        val failed = RootShell.CommandResult(1, "", "Failure")
+        val relaunchFails = RootShell.CommandResult(1, "", "su: denied")
+
+        for ((relaunch, detail) in listOf(relaunchFails to "su: denied", null to "su did not answer")) {
+            calls.clear()
+            val outcome = AppUpdateManager.installStagedApk(
+                INSTALL_CMD,
+                daemonSwapped = true,
+                runRoot = { failed },
+                rollbackDaemon = { calls += "rollback"; true },
+                newApkInstalled = { true },
+                relaunchCmd = "relaunch",
+                runRelaunch = { relaunch },
+                armRelaunch = { calls += "arm $it" },
+                disarmRelaunch = { calls += "disarm" }
+            )
+
+            assertEquals(StagedInstallOutcome.InstalledNotRelaunched(detail), outcome)
+            assertEquals(
+                listOf("arm ${AppUpdateManager.RELAUNCH_FALLBACK_LEAD_MS}", "arm ${AppUpdateManager.RELAUNCH_FALLBACK_SOON_MS}"),
+                calls,
+                "armed before pm install, brought forward once the root relaunch failed, and no rollback under the new APK"
+            )
+        }
+    }
+
+    @Test
+    fun `the relaunch without root is armed before pm install and kept ahead until the outcome is settled`() = runVirtual {
+        val calls = mutableListOf<String>()
+        val rearm = AppUpdateManager.RELAUNCH_FALLBACK_REARM_MS
+        // Ends between the third and fourth re-arm.
+        val installTakes = 3 * rearm + rearm / 3
+
+        val installed = AppUpdateManager.installStagedApk(
+            INSTALL_CMD,
+            daemonSwapped = true,
+            runRoot = { calls += "pm install"; delay(installTakes); RootShell.CommandResult(0, "Success", "") },
+            rollbackDaemon = { calls += "rollback"; true },
+            armRelaunch = { calls += "arm $it" },
+            disarmRelaunch = { calls += "disarm" }
+        )
+
+        assertEquals(StagedInstallOutcome.Installed, installed)
+        val arm = "arm ${AppUpdateManager.RELAUNCH_FALLBACK_LEAD_MS}"
+        // Armed at 0, then every rearm while pm install runs; left armed for the relaunched app to remove.
+        assertEquals(listOf(arm, "pm install", arm, arm, arm), calls)
+        assertEquals(installTakes, testScheduler.currentTime)
+
+        calls.clear()
+        val failed = RootShell.CommandResult(1, "", "Failure")
+        AppUpdateManager.installStagedApk(
+            INSTALL_CMD,
+            daemonSwapped = true,
+            runRoot = { failed },
+            rollbackDaemon = { calls += "rollback"; true },
+            armRelaunch = { calls += "arm $it" },
+            disarmRelaunch = { calls += "disarm" }
+        )
+        assertEquals(listOf(arm, "rollback", "disarm"), calls, "the old APK stays, so nothing is to be relaunched")
+    }
+
+    @Test
+    fun `a lost install result that commits late keeps the new daemon`() = runVirtual {
+        val calls = mutableListOf<String>()
+        val lost = RootShell.CommandResult(RootShell.OUTCOME_UNKNOWN, "", "read failed")
+        var checks = 0
+
+        val outcome = AppUpdateManager.installStagedApk(
+            INSTALL_CMD,
+            daemonSwapped = true,
+            runRoot = { lost },
+            rollbackDaemon = { calls += "rollback"; true },
+            // pm is still running; Android commits the APK on the fourth check.
+            newApkInstalled = { ++checks >= 4 },
+            installRunning = { true },
+            relaunchCmd = "relaunch",
+            runRelaunch = { command -> RootShell.CommandResult(0, "", "").also { calls += command } }
+        )
+
+        assertEquals(StagedInstallOutcome.Installed, outcome)
+        assertEquals(listOf("relaunch"), calls, "no rollback on the first unchanged stamp")
+        assertEquals(3 * AppUpdateManager.INSTALL_SETTLE_POLL_MS, testScheduler.currentTime)
+    }
+
+    @Test
+    fun `a lost install result rolls back only once pm is gone and the APK stayed the old one for the grace period`() = runVirtual {
+        val calls = mutableListOf<String>()
+        val lost = RootShell.CommandResult(RootShell.OUTCOME_UNKNOWN, "", "read failed")
+        val poll = AppUpdateManager.INSTALL_SETTLE_POLL_MS
+        val gracePolls = (AppUpdateManager.INSTALL_GONE_GRACE_MS / poll).toInt()
+        // Running for three checks, gone for a while, then a check that can't tell and one that finds
+        // pm (or dex2oat) running again: each starts the grace over. Gone from the tenth check on.
+        val answers = listOf<Boolean?>(true, true, true, false, false, null, false, false, true)
+        var check = 0
+
+        val outcome = AppUpdateManager.installStagedApk(
+            INSTALL_CMD,
+            daemonSwapped = true,
+            runRoot = { lost },
+            rollbackDaemon = { calls += "rollback"; true },
+            newApkInstalled = { false },
+            installRunning = { calls += "running?"; answers.getOrElse(check++) { false } }
+        )
+
+        assertEquals(StagedInstallOutcome.Failed(lost, daemonRestored = true), outcome)
+        assertEquals(List(answers.size + 1 + gracePolls) { "running?" } + "rollback", calls, "pm is checked on every poll")
+        assertEquals((answers.size + gracePolls) * poll, testScheduler.currentTime)
+    }
+
+    @Test
+    fun `an install that commits after pm is gone keeps the new daemon`() = runVirtual {
+        val calls = mutableListOf<String>()
+        val lost = RootShell.CommandResult(RootShell.OUTCOME_UNKNOWN, "", "su killed")
+        var checks = 0
+
+        // Android commits the APK a few polls after the killed pm client is gone (API 23 installs asynchronously).
+        val late = AppUpdateManager.installStagedApk(
+            INSTALL_CMD,
+            daemonSwapped = true,
+            runRoot = { lost },
+            rollbackDaemon = { calls += "rollback"; true },
+            newApkInstalled = { ++checks >= 5 },
+            installRunning = { false }
+        )
+        assertEquals(StagedInstallOutcome.Installed, late)
+
+        // pm is seen gone and the new APK is in on the same poll.
+        val samePoll = AppUpdateManager.installStagedApk(
+            INSTALL_CMD,
+            daemonSwapped = true,
+            runRoot = { lost },
+            rollbackDaemon = { calls += "rollback"; true },
+            newApkInstalled = { true },
+            installRunning = { false },
+            goneGraceMs = 0L
+        )
+        assertEquals(StagedInstallOutcome.Installed, samePoll)
+        assertEquals(emptyList<String>(), calls, "no rollback under the new APK")
+    }
+
+    @Test
+    fun `a lost install result that doesn't settle in time keeps the new daemon`() = runVirtual {
+        val calls = mutableListOf<String>()
+        val lostResults = listOf<suspend (String) -> RootShell.CommandResult?>(
+            { RootShell.CommandResult(RootShell.OUTCOME_UNKNOWN, "", "read failed") },
+            { null }, // no answer within the install timeout
+            { throw IllegalStateException("su died") }
+        )
+
+        for (runRoot in lostResults) {
+            val start = testScheduler.currentTime
+            val outcome = AppUpdateManager.installStagedApk(
+                INSTALL_CMD,
+                daemonSwapped = true,
+                runRoot = runRoot,
+                rollbackDaemon = { calls += "rollback"; true },
+                newApkInstalled = { false },
+                installRunning = { null }, // root can't tell
+                disarmRelaunch = { calls += "disarm" },
+                settleWindowMs = 10_000L,
+                pollMs = 2_000L
+            )
+
+            assertTrue(outcome is StagedInstallOutcome.Unsettled, outcome.toString())
+            assertEquals(10_000L, testScheduler.currentTime - start, "waited the whole settle window")
+        }
+        assertEquals(
+            List(3) { "disarm" },
+            calls,
+            "no rollback; the relaunch alarm is removed, since this kiosk is still running (an install that still " +
+                "succeeds relaunches through the install command)"
+        )
+    }
+
+    @Test
+    fun `the install-running check finds only a pm install of the staged APK`(@TempDir tmpDir: Path) {
+        val dir = tmpDir.toFile().absolutePath.replace('\\', '/')
+        val staged = "$dir/swonal-update.apk"
+        val check = AppUpdateManager.buildInstallRunningCommand(staged, waitSec = 0)
+        assertFalse(check.contains(staged), "the check's own arguments never hold the whole path")
+        val pidFile = "$dir/pm.pid"
+        val noGrep = File(tmpDir.toFile(), "nogrep").apply { mkdirs() }
+        File(noGrep, "grep").apply { writeText("#!/bin/sh\nexit 1\n"); setExecutable(true) }
+
+        // A fake pm process (its arguments as pm's) that writes "<its pid> <its child's pid>" once it runs.
+        fun fakePm(apk: String) =
+            "sh -c 'sleep 30 & echo \"\$\$ \$!\" > \"$pidFile\"; wait' com.android.commands.pm.Pm install -r '$apk' >/dev/null 2>&1 & " +
+                "i=0; while [ ! -s '$pidFile' ] && [ \$i -lt 300 ]; do sleep 0.1; i=\$((i + 1)); done\n"
+
+        fun runCheck(setup: String, pathFirst: String = ""): String {
+            val (status, out) = runSh(
+                tmpDir,
+                "rm -f '$pidFile'\n$setup" +
+                    // Through sh -c, so the check's own command line (like su's) is scanned too.
+                    "r=\$(${pathFirst}sh -c '${check.replace("'", "'\\''")}')\n" +
+                    // Stop the fake pm and wait until it is gone, so the next case can't see it.
+                    "if [ -s '$pidFile' ]; then read sp cp < '$pidFile'; kill \"\$cp\" 2>/dev/null; " +
+                    "i=0; while kill -0 \"\$sp\" 2>/dev/null && [ \$i -lt 300 ]; do sleep 0.1; i=\$((i + 1)); done; fi\n" +
+                    "echo \"\$r\"",
+                // Each case starts several shells; Git Bash can be slow to start them under load.
+                waitSec = 60
+            )
+            assertEquals(0, status, out)
+            return out.trim().lines().last()
+        }
+
+        assertEquals("running", runCheck(fakePm(staged)))
+        assertEquals("idle", runCheck(fakePm("$dir/other.apk")), "a pm install of another APK")
+        assertEquals("idle", runCheck(""), "no pm running; the check's own greps never match themselves")
+        assertEquals(
+            "running",
+            runCheck(
+                "sh -c 'sleep 30 & echo \"\$\$ \$!\" > \"$pidFile\"; wait' /system/bin/dex2oat --zip-location=/data/app/x.apk >/dev/null 2>&1 & " +
+                    "i=0; while [ ! -s '$pidFile' ] && [ \$i -lt 300 ]; do sleep 0.1; i=\$((i + 1)); done\n"
+            ),
+            "dex2oat compiling (pm's client may be gone while Android still commits)"
+        )
+        assertEquals(
+            "unknown",
+            // The directory through cd/pwd: a Windows path's drive colon would split PATH.
+            runCheck(fakePm(staged), pathFirst = "PATH=\"\$(cd '${noGrep.absolutePath.replace('\\', '/')}' && pwd):\$PATH\" "),
+            "a grep that finds nothing at all (not even the check's own command class) can't tell"
+        )
+    }
+
+    @Test
+    fun `the install-running check keeps waiting while pm runs`(@TempDir tmpDir: Path) {
+        val dir = tmpDir.toFile().absolutePath.replace('\\', '/')
+        val staged = "$dir/swonal-update.apk"
+        val check = AppUpdateManager.buildInstallRunningCommand(staged, waitSec = 30)
+
+        val started = "$dir/pm.started"
+        // pm ends about 3 s after it starts; one check with up to 30 s of waiting sees it end. The
+        // fake waits on a background sleep, so its shell (with pm's arguments) isn't replaced by `sleep`.
+        val (status, out) = runSh(
+            tmpDir,
+            "sh -c 'echo > \"$started\"; sleep 3 & wait' com.android.commands.pm.Pm install -r '$staged' >/dev/null 2>&1 &\n" +
+                "i=0; while [ ! -f '$started' ] && [ \$i -lt 300 ]; do sleep 0.1; i=\$((i + 1)); done\n" +
+                "start=\$(date +%s); r=\$(sh -c '${check.replace("'", "'\\''")}'); " +
+                "echo \"\$r \$((\$(date +%s) - start))\"; wait",
+            waitSec = 60
+        )
+
+        assertEquals(0, status, out)
+        val (result, seconds) = out.trim().lines().last().split(" ")
+        assertEquals("idle", result)
+        assertTrue(seconds.toInt() in 1..20, "returned once pm ended, not after the whole wait: $seconds s")
+    }
+
+    @Test
+    fun `the relaunch after an install runs once`(@TempDir tmpDir: Path) {
+        val dir = tmpDir.toFile().absolutePath.replace('\\', '/')
+        val once = "$dir/relaunch.once"
+        val count = "$dir/relaunched"
+        val relaunch = AppUpdateManager.buildRelaunchCommand(restartDaemon = false).replace(AppUpdateManager.RELAUNCH_ONCE_DIR, once)
+        val am = "am() { echo x >> '$count'; }; sleep() { :; }; "
+
+        val first = runSh(tmpDir, "$am$relaunch; $relaunch; wait")
+        assertEquals(0, first.first, first.second)
+        val waited = System.nanoTime()
+        while (!File(count).exists() && System.nanoTime() - waited < TimeUnit.SECONDS.toNanos(30)) Thread.sleep(100)
+        Thread.sleep(500)
+        assertEquals(1, File(count).readLines().size, "a second relaunch (installStagedApk's) does nothing")
+
+        // Each install removes the marker first, so the next install relaunches again.
+        val install = AppUpdateManager.buildInstallCommand("$dir/x.apk", restartDaemon = false).replace(AppUpdateManager.RELAUNCH_ONCE_DIR, once)
+        assertTrue(install.startsWith("rm -rf \"$once\"; pm install -r "), install)
+    }
+
+    private fun runSh(tmpDir: Path, script: String, waitSec: Long = 30): Pair<Int, String> =
+        TestShell.run(tmpDir.toFile(), script, waitSec)
+
+    /** What a [runVirtual] body sees: its virtual clock. */
+    private class VirtualTime(val testScheduler: TestCoroutineScheduler)
+
+    /**
+     * Runs [block] in virtual time, like `runTest`, but without `runTest`'s capture of uncaught
+     * coroutine exceptions for the whole JVM: once any `runTest` has run, an exception another test
+     * class leaks (StepChangeWeightOffTest's, pre-existing) fails whichever `runTest` comes next.
+     */
+    private fun runVirtual(block: suspend VirtualTime.() -> Unit) {
+        val scheduler = TestCoroutineScheduler()
+        runBlocking {
+            val body = async(StandardTestDispatcher(scheduler)) { VirtualTime(scheduler).block() }
+            scheduler.advanceUntilIdle()
+            assertTrue(body.isCompleted, "the test body waits on something outside virtual time")
+            body.await()
+        }
+    }
 
     private class CancelledInstall(val job: Job, val calls: List<String>)
 
@@ -191,6 +544,7 @@ class AppUpdateManagerTest {
                     rollbackDaemon = {
                         currentCoroutineContext().ensureActive()
                         calls += "rollback"
+                        true
                     }
                 )
             }
