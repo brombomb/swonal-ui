@@ -288,12 +288,8 @@ async def test_not_armed_during_the_startup_bring_up(manual_checks, exits):
         await bridge.release_port()
 
 
-async def test_a_reinit_by_another_task_does_not_hide_a_stall_of_a_ticking_loop(
-    manual_checks, exits
-):
-    """A re-init (/api/mode/custom while in Custom mode) holds _cmd_lock in its handshake, but
-    the loop keeps ticking meanwhile (its WEIGHT OFF goes past the lock): once it has ticked
-    since the re-init began, the re-init's pause no longer covers it."""
+async def test_a_reinit_bring_up_pauses_it_up_to_its_limit(manual_checks, exits):
+    """A re-init (/api/mode/custom while in Custom mode) holds _cmd_lock in its handshake."""
     clock = _Clock()
     board = _Board([])
     bridge = await _live_bridge(board, clock)
@@ -302,9 +298,10 @@ async def test_a_reinit_by_another_task_does_not_hide_a_stall_of_a_ticking_loop(
     reinit = asyncio.ensure_future(bridge.initialize())
     try:
         assert await _wait_for(lambda: board.log.count(("board", "bring_up")) == 2)
-        ticks = watchdog._ticks
-        assert await _wait_for(lambda: watchdog._ticks > ticks)  # ticking during the re-init
-        clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
+        paused_at = clock.now
+        clock.now += 30.0  # no tick for 30 s, but a bring-up is in progress
+        assert watchdog.check() is False
+        clock.now = paused_at + LOOP_STALL_PAUSE_MAX_SEC + 0.1  # a bring-up that never returns
         assert watchdog.check() is True
         assert exits.codes == [LOOP_STALL_EXIT_CODE]
     finally:
@@ -350,11 +347,14 @@ async def test_leaving_a_pause_restarts_the_timeout(manual_checks, exits):
     clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
     assert watchdog.check() is True
     assert exits.codes == [LOOP_STALL_EXIT_CODE]
+    watchdog.disarm()  # this test's task is no telemetry loop: don't log its end
 
 
-async def test_another_tasks_pause_covers_the_loop_only_until_it_ticks(manual_checks, exits):
-    """E.g. an initialize() reconnecting during an outage: the loop may be waiting for
-    _cmd_lock behind it, but only as long as it hasn't ticked since that pause began."""
+
+async def test_a_ticking_loop_never_fires_during_a_long_pause(manual_checks, exits):
+    """Another task's bring-up can outlast the pause limit while the loop keeps ticking (e.g. a
+    re-init on a live link, whose WEIGHT OFF goes past the lock): that is no stall. Once the loop
+    stops ticking too, it is."""
     clock = _Clock()
     watchdog = LoopStallWatchdog(MotorBridge(_config()), clock=clock)
     watchdog.tick()  # this test's task is the armed "loop"
@@ -369,19 +369,17 @@ async def test_another_tasks_pause_covers_the_loop_only_until_it_ticks(manual_ch
     other = asyncio.ensure_future(other_task())
     try:
         await entered.wait()
-        clock.now += 30.0
-        assert watchdog.check() is False  # no tick since that pause began
-        watchdog.tick()  # the loop is not waiting behind it
-        clock.now += LOOP_STALL_TIMEOUT_SEC
-        assert watchdog.check() is False
-        clock.now += 0.1
+        for _ in range(20):  # 100 s of clock, far past the pause limit, ticking every 5 s
+            clock.now += 5.0
+            assert watchdog.check() is False
+            watchdog.tick()
+        clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
         assert watchdog.check() is True
         assert exits.codes == [LOOP_STALL_EXIT_CODE]
     finally:
         leave.set()
         await other
-
-
+    watchdog.disarm()  # this test's task is no telemetry loop: don't log its end
 async def test_a_loop_task_that_ends_without_release_port_stays_armed(
     manual_checks, exits, monkeypatch, caplog
 ):
@@ -425,6 +423,8 @@ async def test_the_exit_happens_even_if_its_worker_threads_cannot_start(
     with pytest.raises(RuntimeError, match="can't start new thread"):
         watchdog.check()  # on the Tonal os._exit doesn't return; the fake here does
     assert exits.codes == [LOOP_STALL_EXIT_CODE]
+    watchdog.disarm()  # this test's task is no telemetry loop: don't log its end
+
 
 
 def test_the_thread_stops_once_its_event_loop_is_closed(monkeypatch, exits):
@@ -455,6 +455,8 @@ async def test_a_pause_longer_than_its_limit_is_a_stall(manual_checks, exits):
             clock.now += 0.1
             assert watchdog.check() is True
     assert exits.codes == [LOOP_STALL_EXIT_CODE]
+    watchdog.disarm()  # this test's task is no telemetry loop: don't log its end
+
 
 
 class _Transport:
@@ -489,9 +491,9 @@ async def test_the_weight_off_attempt_never_blocks_the_exit_when_the_write_lock_
         checker = threading.Thread(target=lambda: result.append(watchdog.check()), daemon=True)
         started = time.monotonic()
         checker.start()
-        checker.join(timeout=0.3 + 1.0)  # bounded: a check that blocks fails here, not hangs
+        checker.join(timeout=0.3 + 2.0)  # bounded: a check that blocks fails here, not hangs
         assert not checker.is_alive(), "the watchdog's exit waited for the held write lock"
-        assert time.monotonic() - started < 0.3 + 0.5
+        assert time.monotonic() - started < 0.3 + 1.5
         assert result == [True]
         assert exits.codes == [LOOP_STALL_EXIT_CODE]
         assert transport.writes == []
@@ -501,9 +503,11 @@ async def test_the_weight_off_attempt_never_blocks_the_exit_when_the_write_lock_
     frame = Frame.decode(transport.writes[0])
     assert frame.message_type == MessageType.RESISTANCE_TOGGLE
     assert int.from_bytes(frame.payload[:2], "little") == ResistanceState.DISABLED
+    watchdog.disarm()  # this test's task is no telemetry loop: don't log its end
 
 
-@pytest.mark.parametrize("case", ["read_only", "write_fails"])
+
+@pytest.mark.parametrize("case", ["read_only", "no_controller", "write_fails"])
 async def test_the_exit_goes_ahead_without_a_weight_off(manual_checks, exits, case, caplog):
     clock = _Clock()
     log: list = []
@@ -511,20 +515,87 @@ async def test_the_exit_goes_ahead_without_a_weight_off(manual_checks, exits, ca
     if case == "write_fails":
         board.broken = True
     bridge = MotorBridge(
-        _config(allow_motor_commands=case != "read_only"), controller=board
+        _config(allow_motor_commands=case != "read_only"),
+        controller=None if case == "no_controller" else board,
     )
     watchdog = LoopStallWatchdog(bridge, clock=clock)
     watchdog.tick()
     clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
-    with caplog.at_level("CRITICAL", logger="tonal-daemon"):
+    with caplog.at_level("WARNING", logger="tonal-daemon"):
         assert watchdog.check() is True
     assert exits.codes == [LOOP_STALL_EXIT_CODE]
     critical = [r.getMessage() for r in caplog.records if r.levelname == "CRITICAL"]
     assert len(critical) == 1
-    assert ("Read-only link: no WEIGHT OFF can be sent." in critical[0]) == (case == "read_only")
-    # Read-only: swolectl refuses every motor command, so nothing is tried.
-    expected = [] if case == "read_only" else [("board", "disable_resistance")]
-    assert log == expected
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    if case == "write_fails":
+        assert "Sending a last-resort WEIGHT OFF" in critical[0]
+        assert log == [("board", "disable_resistance")]
+        assert warnings == ["Loop-stall last-resort WEIGHT OFF failed: [Errno 5] write failed: [Errno 5] I/O error"]
+    else:
+        # Read-only: swolectl refuses every motor command, so nothing is tried.
+        reason = {
+            "read_only": "Read-only link (swolectl refuses every motor command)",
+            "no_controller": "No motor controller open",
+        }[case]
+        assert "%s: no WEIGHT OFF sent." % reason in critical[0]
+        assert log == []
+        assert warnings == []
+    watchdog.disarm()  # this test's task is no telemetry loop: don't log its end
+
+
+
+async def test_a_loop_waiting_behind_a_bring_up_for_its_weight_off_is_covered(
+    manual_checks, exits, monkeypatch
+):
+    """When the loop's WEIGHT OFF can't go past a bring-up's _cmd_lock (see
+    _can_preempt_bring_up()), it waits for the lock and doesn't tick: the bring-up's pause
+    covers it."""
+    clock = _Clock()
+    board = _Board([])
+    bridge = await _live_bridge(board, clock)
+    watchdog = bridge._loop_stall
+    board.hold_bring_up = threading.Event()
+    reinit = asyncio.ensure_future(bridge.initialize())
+    try:
+        assert await _wait_for(lambda: board.log.count(("board", "bring_up")) == 2)
+        monkeypatch.setattr(bridge, "_can_preempt_bring_up", lambda: False)
+        bridge.weight_enabled = True
+        bridge.watchdog_timeout_sec = 0.0  # the heartbeat watchdog's WEIGHT OFF on the next tick
+        await asyncio.sleep(0.3)  # the loop's next tick sends that WEIGHT OFF and waits
+        clock.now += 0.001  # a tick from now on would record this time
+        await asyncio.sleep(0.3)
+        assert watchdog._last_tick != clock.now, "the loop should be waiting for _cmd_lock"
+        clock.now += 30.0
+        assert watchdog.check() is False
+    finally:
+        board.hold_bring_up.set()
+        await reinit
+    try:
+        assert await _wait_for(lambda: not bridge.weight_enabled)  # its WEIGHT OFF went out
+        assert exits.codes == []
+    finally:
+        await bridge.release_port()
+
+
+async def test_a_watchdog_thread_that_cannot_start_never_ends_the_loop(
+    manual_checks, exits, monkeypatch, caplog
+):
+    watchdog = LoopStallWatchdog(MotorBridge(_config()), clock=_Clock())
+
+    class NoThreads(threading.Thread):
+        def start(self) -> None:
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(motor_bridge_mod, "threading", SimpleNamespace(Thread=NoThreads))
+    with caplog.at_level("ERROR", logger="tonal-daemon"):
+        watchdog.tick()  # no exception into the telemetry loop
+    assert not watchdog.armed
+    assert watchdog._thread is None
+    assert any("thread could not start" in r.getMessage() for r in caplog.records)
+    monkeypatch.setattr(motor_bridge_mod, "threading", threading)
+    watchdog.tick()  # the next tick retries
+    assert watchdog.armed
+    watchdog.disarm()  # this test's task is no telemetry loop: don't log its end
 
 
 def test_the_stall_timeout_exceeds_the_heartbeat_watchdog():

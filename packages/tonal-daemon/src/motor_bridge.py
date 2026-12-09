@@ -91,8 +91,8 @@ TELEMETRY_LOOP_ERROR_LOG_INTERVAL_SEC = 10.0
 # and uncommanded-engage checks and the link recovery all run in the hardware telemetry loop. If it
 # stops ticking (the asyncio event loop is blocked, or the loop task hangs on an await), the
 # process stays up with none of them running, and the supervisor only restarts a daemon that
-# exits. No tick for this long, in hardware mode, ends the process. It must exceed the heartbeat
-# watchdog's default watchdog_timeout_sec (5 s), so a missed heartbeat is handled by the loop first.
+# exits. No tick for this long, in hardware mode, ends the process. It is a backstop behind the
+# loop's own cutoffs, so it is longer than the heartbeat watchdog's default watchdog_timeout_sec (5 s).
 LOOP_STALL_TIMEOUT_SEC = 10.0
 LOOP_STALL_CHECK_INTERVAL_SEC = 1.0
 # A bring-up or reconnect pauses the watchdog (see _pauses_loop_stall_watchdog()): swolectl's
@@ -403,18 +403,21 @@ class LoopStallWatchdog:
 
     pause() covers work during which the loop may legitimately not tick: a bring-up or reconnect
     holds _cmd_lock for seconds, and the loop may be in it (its own reconnect) or waiting for the
-    lock behind it. A pause covers the loop only while the loop has not ticked since the pause
-    began: a loop that ticks during another task's bring-up (a re-init on a live link, whose
-    WEIGHT OFF goes past the lock) is not waiting behind it, so a stall then is still caught. A
-    pause that covers the loop for longer than LOOP_STALL_PAUSE_MAX_SEC is a stall too. A tick or
-    the end of a pause restarts the timeout.
+    lock behind it (its WEIGHT OFF, when it can't go past the lock). While a pause is in progress
+    the loop not ticking is no stall, until the oldest pause in progress has lasted
+    LOOP_STALL_PAUSE_MAX_SEC: a stall that begins during a bring-up is caught within that limit
+    plus LOOP_STALL_TIMEOUT_SEC. A loop that keeps ticking never fires, however long a pause
+    lasts. A tick or the end of a pause restarts the timeout.
 
-    On a stall it sends a last-resort WEIGHT OFF and logs CRITICAL, each from a thread of its own
-    that it waits for at most LOOP_STALL_EXIT_GRACE_SEC, then calls os._exit(LOOP_STALL_EXIT_CODE):
-    the stalled loop may hold a lock either one needs. The restarted daemon's first motor command
+    On a stall it sends a last-resort WEIGHT OFF (if a controller with a synchronous disengage is
+    open and motor commands are allowed, see _weight_off_call()) and logs CRITICAL, each from a
+    thread of its own that it waits for at most LOOP_STALL_EXIT_GRACE_SEC, then calls
+    os._exit(LOOP_STALL_EXIT_CODE): the stalled loop may hold a lock either one needs. The restarted daemon's first motor command
     is a disengage, sent once its handshake has returned, and it waits for the board to report
     resistance off (see _bring_up_link_unlocked(): the state starts as DISCONNECTED, so the weight
     counts as possibly on). A read-only daemon can send neither.
+
+    Limit: the thread needs the GIL, so a hang inside a C call that holds it is not caught.
     """
 
     def __init__(self, bridge: "MotorBridge", clock: Callable[[], float] = time.monotonic):
@@ -422,11 +425,9 @@ class LoopStallWatchdog:
         self._clock = clock
         self._lock = threading.Lock()
         self._last_tick: Optional[float] = None  # None: disarmed
-        self._ticks = 0  # ticks since the bridge was created
         self._task: Optional[asyncio.Task] = None  # the loop task that armed it
         self._event_loop: Optional[asyncio.AbstractEventLoop] = None
-        # The pauses in progress: (start time, self._ticks at its start).
-        self._pauses: list[tuple[float, int]] = []
+        self._pauses: list[float] = []  # start times of the pauses in progress
         self._thread: Optional[threading.Thread] = None
         self._fired = False
 
@@ -441,7 +442,6 @@ class LoopStallWatchdog:
         now = self._clock()
         task = asyncio.current_task()
         with self._lock:
-            self._ticks += 1
             if self._task is task and self._last_tick is not None:
                 self._last_tick = now
                 return
@@ -456,7 +456,14 @@ class LoopStallWatchdog:
         if task is not None:
             task.add_done_callback(self._on_task_done)
         if start_thread:
-            self._thread.start()
+            try:
+                self._thread.start()
+            except Exception as exc:  # never end the telemetry loop: the next arming retries
+                with self._lock:
+                    self._thread = None
+                    self._task = None
+                    self._last_tick = None
+                logger.error("Loop-stall watchdog thread could not start: %s", exc)
 
     def disarm(self) -> None:
         """The telemetry loop is about to stop on purpose (release_port())."""
@@ -470,37 +477,38 @@ class LoopStallWatchdog:
         if unexpected:
             logger.critical(
                 "Hardware telemetry loop ended without release_port() (%s): its cutoffs are not "
-                "running. If the daemon keeps running, the loop-stall watchdog restarts it within "
-                "%.0f s.",
+                "running. If the daemon keeps running, the loop-stall watchdog restarts it once "
+                "it has seen no tick for %.0f s (longer during a bring-up or reconnect).",
                 "cancelled" if task.cancelled() else repr(task.exception()),
                 LOOP_STALL_TIMEOUT_SEC,
             )
 
     @contextlib.contextmanager
     def pause(self):
-        """See the class docstring. Leaving restarts the timeout if armed."""
+        """See the class docstring. Leaving restarts the timeout if armed: the loop may have been
+        waiting behind this pause, and needs a moment to get the lock and tick again."""
         with self._lock:
-            entry = (self._clock(), self._ticks)
-            self._pauses.append(entry)
+            started = self._clock()
+            self._pauses.append(started)
         try:
             yield
         finally:
             with self._lock:
-                self._pauses.remove(entry)
+                self._pauses.remove(started)
                 if self._last_tick is not None:
                     self._last_tick = self._clock()
 
     def _run(self) -> None:
         while True:
-            time.sleep(LOOP_STALL_CHECK_INTERVAL_SEC)
-            with self._lock:
-                loop = self._event_loop
-                if loop is not None and loop.is_closed():
-                    # The daemon is shutting down (or a test's event loop ended). A tick on a
-                    # new event loop starts a new thread.
-                    self._thread = None
-                    return
             try:
+                time.sleep(LOOP_STALL_CHECK_INTERVAL_SEC)
+                with self._lock:
+                    loop = self._event_loop
+                    if loop is not None and loop.is_closed():
+                        # The daemon is shutting down (or a test's event loop ended). A tick on
+                        # a new event loop starts a new thread.
+                        self._thread = None
+                        return
                 if self.check():
                     return
             except Exception as exc:  # keep watching: this thread is the only one that would
@@ -508,8 +516,8 @@ class LoopStallWatchdog:
 
     def check(self) -> bool:
         """One watchdog pass. Fires (and returns True) on a stall: no tick for longer than
-        LOOP_STALL_TIMEOUT_SEC while no pause covers the loop, or a pause that has covered it
-        for longer than LOOP_STALL_PAUSE_MAX_SEC."""
+        LOOP_STALL_TIMEOUT_SEC, unless a pause is in progress and the oldest one has lasted no
+        longer than LOOP_STALL_PAUSE_MAX_SEC."""
         now = self._clock()
         with self._lock:
             loop = self._event_loop
@@ -522,72 +530,91 @@ class LoopStallWatchdog:
                 or not loop.is_running()
             ):
                 return False
-            # Pauses the loop has not ticked since: it may be in one, or waiting behind it.
-            covering = [started for started, ticks in self._pauses if ticks == self._ticks]
-            if covering:
-                paused_for = now - min(covering)
+            stalled_for = now - self._last_tick
+            if stalled_for <= LOOP_STALL_TIMEOUT_SEC:
+                return False
+            if self._pauses:
+                paused_for = now - min(self._pauses)
                 if paused_for <= LOOP_STALL_PAUSE_MAX_SEC:
-                    return False
-                reason = "no tick during a bring-up or reconnect for %.1f s" % paused_for
+                    return False  # the loop may be in a bring-up or reconnect, or behind one
+                reason = "no tick for %.1f s, during a bring-up or reconnect running for %.1f s" % (
+                    stalled_for,
+                    paused_for,
+                )
             else:
-                stalled_for = now - self._last_tick
-                if stalled_for <= LOOP_STALL_TIMEOUT_SEC:
-                    return False
                 reason = "no tick for %.1f s" % stalled_for
             self._fired = True
         self._fire(reason)
         return True
 
     def _fire(self, reason: str) -> None:
-        if self._bridge._motor_commands_allowed():
-            action = (
-                "Sending a last-resort WEIGHT OFF, then exiting with status %d so the supervisor "
-                "restarts the daemon; its first motor command is a disengage, which it waits for "
-                "the board to confirm." % LOOP_STALL_EXIT_CODE
-            )
-        else:
-            action = (
-                "Read-only link: no WEIGHT OFF can be sent. Exiting with status %d so the "
-                "supervisor restarts the daemon." % LOOP_STALL_EXIT_CODE
-            )
-        message = (
-            "Hardware telemetry loop STALLED (%s): the heartbeat watchdog, the bar-tilt, "
-            "inactivity and uncommanded-engage checks and the link recovery are not running. %s"
-            % (reason, action)
-        )
         try:
+            off, no_off = self._weight_off_call()
+            if off is not None:
+                action = (
+                    "Sending a last-resort WEIGHT OFF, then exiting with status %d so the "
+                    "supervisor restarts the daemon; its first motor command is a disengage, which "
+                    "it waits for the board to confirm." % LOOP_STALL_EXIT_CODE
+                )
+            else:
+                action = (
+                    "%s: no WEIGHT OFF sent. Exiting with status %d so the supervisor restarts "
+                    "the daemon." % (no_off, LOOP_STALL_EXIT_CODE)
+                )
+            message = (
+                "Hardware telemetry loop STALLED (%s): the heartbeat watchdog, the bar-tilt, "
+                "inactivity and uncommanded-engage checks and the link recovery are not running. "
+                "%s" % (reason, action)
+            )
             # Real time, not self._clock: this bounds how long the exit can wait.
             deadline = time.monotonic() + LOOP_STALL_EXIT_GRACE_SEC
             workers = [
                 threading.Thread(
-                    target=self._last_resort_weight_off, name="swonal-stall-weight-off", daemon=True
-                ),
-                threading.Thread(
                     target=logger.critical, args=(message,), name="swonal-stall-log", daemon=True
-                ),
+                )
             ]
+            if off is not None:
+                workers.insert(
+                    0,
+                    threading.Thread(
+                        target=self._last_resort_weight_off,
+                        args=(off,),
+                        name="swonal-stall-weight-off",
+                        daemon=True,
+                    ),
+                )
             for worker in workers:
                 worker.start()
             for worker in workers:
                 worker.join(max(0.0, deadline - time.monotonic()))
         finally:
-            # Even if a worker thread couldn't start: exiting is what restarts the daemon.
+            # Whatever failed above: exiting is what restarts the daemon.
             os._exit(LOOP_STALL_EXIT_CODE)
 
-    def _last_resort_weight_off(self) -> None:
+    def _weight_off_call(self) -> tuple[Optional[Callable[[], Any]], str]:
+        """The controller's synchronous disengage, or None and why there is none."""
+        bridge = self._bridge
+        if not bridge._motor_commands_allowed():
+            return None, "Read-only link (swolectl refuses every motor command)"
+        ctrl = bridge._controller
+        if ctrl is None:
+            return None, "No motor controller open"
+        off = getattr(ctrl, "disable_resistance", None)
+        if not callable(off):
+            off = getattr(ctrl, "disable_power", None)
+        if not callable(off):
+            return None, "The motor controller has no disengage call"
+        if inspect.iscoroutinefunction(off):
+            # An async (test/mock) controller would need the event loop that is stalled.
+            return None, "The motor controller's disengage is async"
+        return off, ""
+
+    @staticmethod
+    def _last_resort_weight_off(off: Callable[[], Any]) -> None:
         """Best effort, from a worker thread. The asyncio _cmd_lock can't be taken from another
         thread, and the stalled loop may hold it, so this goes straight to swolectl: its _send()
         takes its own threading lock, so the frame can't interleave with one the loop is writing.
         If that lock is held by a write that hangs, this thread waits, but _fire() does not."""
-        bridge = self._bridge
-        ctrl = bridge._controller
-        if ctrl is None or not bridge._motor_commands_allowed():
-            return  # nothing open, or read-only (swolectl refuses every motor command)
-        off = getattr(ctrl, "disable_resistance", None)
-        if not callable(off):
-            off = getattr(ctrl, "disable_power", None)
-        if not callable(off) or inspect.iscoroutinefunction(off):
-            return  # an async (test/mock) controller needs the event loop that is stalled
         try:
             off()
         except Exception as exc:
@@ -596,7 +623,9 @@ class LoopStallWatchdog:
 
 def _pauses_loop_stall_watchdog(method: Callable[..., Any]) -> Callable[..., Any]:
     """Decorator for MotorBridge coroutines that can keep the telemetry loop from ticking for
-    seconds without a stall (see LoopStallWatchdog.pause())."""
+    seconds without a stall (see LoopStallWatchdog.pause()): the loop's own reconnect, or a
+    bring-up that holds _cmd_lock while the loop's WEIGHT OFF waits for it (when it can't go past
+    the lock, see _can_preempt_bring_up())."""
 
     @functools.wraps(method)
     async def wrapper(self: "MotorBridge", *args: Any, **kwargs: Any) -> Any:
