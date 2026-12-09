@@ -121,8 +121,10 @@ object DevicePower {
      */
     val lockedUntilReboot = AtomicBoolean(false)
 
+    private val restoredThisProcess = AtomicBoolean(false)
+
     /** Kernel boot ID: unique per boot and readable by apps. Null if it can't be read. */
-    private fun bootId(): String? =
+    internal fun bootId(): String? =
         runCatching { java.io.File("/proc/sys/kernel/random/boot_id").readText().trim() }
             .getOrNull()?.takeIf { it.isNotEmpty() }
 
@@ -175,6 +177,10 @@ object DevicePower {
      * A marker from an earlier boot is deleted.
      */
     fun restoreLockedUntilReboot(context: Context): Boolean {
+        // Once per process: later (a recreated activity) the in-memory state is the truth, owned by
+        // the first restore or a running attempt, and re-reading the marker could race that
+        // attempt's rollback (reading it just before the rollback clears it).
+        if (!restoredThisProcess.compareAndSet(false, true)) return false
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (!prefs.contains(KEY_ELAPSED)) return false
         val storedBootId = prefs.getString(KEY_BOOT_ID, "").orEmpty()
@@ -237,13 +243,12 @@ object DevicePower {
         val state = RootShell.runWithTimeout(BootPlanner.motorStateCheckCommand(), OWNERSHIP_CHECK_TIMEOUT_MS)
             ?: return false
         val check = BootPlanner.parseMotorStateCheck(state.exitCode, state.stdout) ?: return false
-        // A kiosk change the kiosk lost sight of may still land unless this reads its target.
-        if (StockTonalControl.ownershipUnsettledAfter(check.stockService)) return false
         return PowerActionLockPolicy.swonalOwnsMotor(daemon, check) && !ownerMayBeChanging()
     }
 
     private fun ownerMayBeChanging(): Boolean =
         StockTonalControl.ownershipChangeInProgress.get() ||
+            StockTonalControl.ownershipUncertainty.isUncertain() ||
             !com.swonal.kiosk.receiver.BootMotorGate.shared.stockHandoffAllowed()
 
     const val LOCKED_UNTIL_REBOOT_MESSAGE =

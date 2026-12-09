@@ -10,6 +10,7 @@ import com.swonal.kiosk.util.PowerActionLockPolicy.Step
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -284,7 +285,9 @@ class PowerActionLockPolicyTest {
         ownsAt: (Long) -> Boolean = { true },
         ownershipCheckMs: Long = 0L,
         weightOnFromMs: Long = Long.MAX_VALUE,
-        weightOnUntilMs: Long = Long.MAX_VALUE
+        weightOnUntilMs: Long = Long.MAX_VALUE,
+        weightReportedOn: () -> Boolean = { testScheduler.currentTime in weightOnFromMs until weightOnUntilMs },
+        ownershipUncertain: () -> Boolean = { false }
     ): Run {
         val confirmation = RestartConfirmation { testScheduler.currentTime }
         val run = Run(daemon, confirmation)
@@ -297,7 +300,8 @@ class PowerActionLockPolicyTest {
                     if (ownershipCheckMs > 0L) delay(ownershipCheckMs)
                     ownsAt(testScheduler.currentTime)
                 },
-                weightReportedOn = { testScheduler.currentTime in weightOnFromMs until weightOnUntilMs },
+                weightReportedOn = weightReportedOn,
+                ownershipUncertain = ownershipUncertain,
                 confirmation = confirmation,
                 nowMs = { testScheduler.currentTime },
                 onAskToConfirmRestart = { run.asked++ },
@@ -320,6 +324,101 @@ class PowerActionLockPolicyTest {
         // No lock request may still be out once it returns: the caller may release the lock next.
         assertEquals(0, run.inFlightAtSettle)
         return run
+    }
+
+    @Test
+    fun `while ownership is uncertain both actions are refused before any lock request`() = runTest {
+        for (action in listOf(restart, DevicePower.Action.SHUT_DOWN)) {
+            val daemon = FakeDaemon(listOf(LockAnswer.ACKNOWLEDGED))
+            val run = resolve(action, daemon, ownershipUncertain = { true })
+            assertEquals(Outcome.REFUSE_OWNERSHIP_UNCERTAIN, run.outcome)
+            assertEquals(0, daemon.requests)
+        }
+    }
+
+    @Test
+    fun `an acknowledged lock is still refused if ownership became uncertain meanwhile`() = runTest {
+        val daemon = FakeDaemon(listOf(LockAnswer.ACKNOWLEDGED))
+        val run = resolve(DevicePower.Action.SHUT_DOWN, daemon, ownershipUncertain = { daemon.requests > 0 })
+        assertEquals(Outcome.REFUSE_OWNERSHIP_UNCERTAIN, run.outcome)
+    }
+
+    @Test
+    fun `a no-answer Restart is refused if ownership became uncertain while it waited`() = runTest {
+        val run = resolve(
+            restart,
+            FakeDaemon(listOf(LockAnswer.NO_ANSWER)),
+            tapAtMs = 3_000L,
+            ownershipUncertain = { testScheduler.currentTime >= 10_000L }
+        )
+        assertEquals(Outcome.REFUSE_OWNERSHIP_UNCERTAIN, run.outcome)
+    }
+
+    // prepareCommand: the bookkeeping before the command (marker I/O, here 50 ms), still listening.
+
+    private fun TestScope.prepare(
+        listening: Boolean = true,
+        daemon: FakeDaemon = FakeDaemon(listOf(LockAnswer.NO_ANSWER)),
+        weightReportedOn: () -> Boolean = { false },
+        ownershipUncertain: () -> Boolean = { false },
+        prepareMs: Long = 50L
+    ): Pair<PowerActionLockPolicy.BeforeCommand, Long> {
+        var doneAtMs = -1L
+        val job = async {
+            PowerActionLockPolicy.prepareCommand(
+                listening = listening,
+                requestLock = { daemon.request() },
+                weightReportedOn = weightReportedOn,
+                ownershipUncertain = ownershipUncertain,
+                prepare = { delay(prepareMs) }
+            ).also { doneAtMs = testScheduler.currentTime }
+        }
+        advanceTimeBy(60_000L)
+        runCurrent()
+        return job.getCompleted() to doneAtMs
+    }
+
+    @Test
+    fun `a weight-on pulse while the marker is written refuses the restart`() = runTest {
+        val frames = TelemetryFrameCounter()
+        val mark = frames.snapshot()
+        val sender = launch {
+            for (t in 0L until 50L step 10L) {
+                frames.record(t in 20L until 30L)
+                delay(10L)
+            }
+        }
+        val (next, _) = prepare(weightReportedOn = { TelemetryFrameCounter.weightOnBetween(mark, frames.snapshot()) })
+        sender.cancel()
+        assertEquals(PowerActionLockPolicy.BeforeCommand.REFUSE_WEIGHT_ON, next)
+    }
+
+    @Test
+    fun `a daemon that answers while the marker is written takes the confirm-off path, or refuses on an error`() = runTest {
+        val (ack, _) = prepare(daemon = FakeDaemon(listOf(LockAnswer.ACKNOWLEDGED), answerDelayMs = 10L))
+        assertEquals(PowerActionLockPolicy.BeforeCommand.CONFIRM_OFF_FIRST, ack)
+        val (error, _) = prepare(daemon = FakeDaemon(listOf(LockAnswer.ERROR), answerDelayMs = 10L))
+        assertEquals(PowerActionLockPolicy.BeforeCommand.REFUSE, error)
+    }
+
+    @Test
+    fun `requests keep going out during a slow preparation, and a hung one doesn't hold the command back`() = runTest {
+        val daemon = FakeDaemon(listOf(LockAnswer.NO_ANSWER), answerDelayMs = 10_000L)
+        val (next, doneAtMs) = prepare(daemon = daemon, prepareMs = 2_500L)
+        assertEquals(PowerActionLockPolicy.BeforeCommand.GO, next)
+        assertEquals(2_500L, doneAtMs)
+        // At 0, 1 and 2 s.
+        assertEquals(3, daemon.requests)
+    }
+
+    @Test
+    fun `on the confirm-off path nothing is asked again, and uncertain ownership refuses either way`() = runTest {
+        val daemon = FakeDaemon(listOf(LockAnswer.ACKNOWLEDGED))
+        val (next, _) = prepare(listening = false, daemon = daemon)
+        assertEquals(PowerActionLockPolicy.BeforeCommand.GO, next)
+        assertEquals(0, daemon.requests)
+        val (uncertain, _) = prepare(listening = false, ownershipUncertain = { true })
+        assertEquals(PowerActionLockPolicy.BeforeCommand.REFUSE_OWNERSHIP_UNCERTAIN, uncertain)
     }
 
     @Test
@@ -527,6 +626,38 @@ class PowerActionLockPolicyTest {
             weightOnUntilMs = 31_000L
         )
         assertEquals(30_000L, run.weightOnToldAtMs)
+        assertEquals(Outcome.REFUSE_RESTART_WEIGHT_ON, run.outcome)
+    }
+
+    @Test
+    fun `a sub-second weight-on pulse between two readings is latched from the frame count`() = runTest {
+        // The caller's reading: any frame since the attempt began that read the weight on. Frames
+        // every 100 ms; on from 30.2 s to 30.5 s only, between the readings at 30 s and 31 s.
+        val frames = TelemetryFrameCounter()
+        val mark = frames.snapshot()
+        var onNow = false
+        val sender = launch {
+            while (testScheduler.currentTime < 40_000L) {
+                onNow = testScheduler.currentTime in 30_200L until 30_500L
+                frames.record(onNow)
+                delay(100L)
+            }
+        }
+        val samples = ArrayList<Pair<Long, Boolean>>()
+        val run = resolve(
+            restart,
+            FakeDaemon(listOf(LockAnswer.NO_ANSWER)),
+            tapAtMs = 8_000L,
+            ownershipCheckMs = 5_000L,
+            weightReportedOn = {
+                samples += testScheduler.currentTime to onNow
+                TelemetryFrameCounter.weightOnBetween(mark, frames.snapshot())
+            }
+        )
+        sender.cancel()
+        // Sampling the current state alone would have missed it: off at every reading.
+        assertTrue(samples.none { it.second })
+        assertEquals(31_000L, run.weightOnToldAtMs)
         assertEquals(Outcome.REFUSE_RESTART_WEIGHT_ON, run.outcome)
     }
 

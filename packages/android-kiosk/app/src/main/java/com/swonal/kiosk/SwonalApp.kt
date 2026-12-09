@@ -41,6 +41,9 @@ class SwonalApp : Application(), ImageLoaderFactory {
             // app-level singletons, sounds, repository loops, or GeckoRuntime.
             return
         }
+        // Before anything can change who owns the motor (the boot hook runs in this process too).
+        com.swonal.kiosk.util.StockTonalControl.ownershipUncertainty =
+            com.swonal.kiosk.util.OwnershipUncertainty(com.swonal.kiosk.util.OwnershipUncertainty.BootScopedPrefsStore(this))
         prefs = SwonalPreferences(this)
         tlsConfig = SwonalTlsFactory.create(this)
         com.swonal.kiosk.net.AppUpdateManager.configureTls(tlsConfig)

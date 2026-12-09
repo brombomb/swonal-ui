@@ -1,6 +1,7 @@
 package com.swonal.kiosk.util
 
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -91,6 +92,8 @@ object RootShell {
     suspend fun runWithTimeout(command: String, timeoutMs: Long): CommandResult? {
         val process = try {
             withContext(Dispatchers.IO) { Runtime.getRuntime().exec(arrayOf("su", "-c", command)) }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Failed to run root command: $command", e)
             return CommandResult(EXEC_FAILED, "", e.message ?: "Unknown error")
@@ -106,10 +109,15 @@ object RootShell {
                 CommandResult(OUTCOME_UNKNOWN, "", e.message ?: "Unknown error")
             }
         }
-        return withTimeoutOrNull(timeoutMs) { result.await() } ?: run {
-            Log.w(TAG, "Root command timed out after ${timeoutMs}ms: $command")
+        return try {
+            withTimeoutOrNull(timeoutMs) { result.await() } ?: run {
+                Log.w(TAG, "Root command timed out after ${timeoutMs}ms: $command")
+                runCatching { process.destroy() }
+                null
+            }
+        } catch (e: CancellationException) {
             runCatching { process.destroy() }
-            null
+            throw e
         }
     }
 

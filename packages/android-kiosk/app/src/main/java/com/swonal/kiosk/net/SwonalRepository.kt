@@ -2805,6 +2805,7 @@ class SwonalRepository(
             // The count and the lifter's correction in it together (a later engagement's first rep
             // clears the correction, SetRepTracker.onFrame): never a new count with an old "· 3 ADDED".
             publishSetRepsLocked()
+            if (frame.weightEnabled) weightOnFramesSeen.incrementAndGet()
             _telemetryFlow.value = frame
             // Any frame reading the weight on, live or not: closing the prompt only uncovers WEIGHT OFF.
             if (frame.weightEnabled) dismissRepPromptLocked()
@@ -3618,6 +3619,26 @@ class SwonalRepository(
      * refused or block engaging on the server. With no fresh frame from either link,
      * weightOffConfirmed still can't confirm "off", so attachment changes and engaging stay held.
      */
+    /** Frames shown (any source, live or replayed) that read the weight on; see [weightOnMark]. */
+    private val weightOnFramesSeen = AtomicLong(0L)
+
+    /** Where both telemetry sources stand now, for [weightOnFrameSince]. */
+    class WeightOnMark internal constructor(
+        internal val local: com.swonal.kiosk.util.TelemetryFrameCounter.Snapshot,
+        internal val shownOn: Long
+    )
+
+    fun weightOnMark(): WeightOnMark = WeightOnMark(localDaemon.telemetrySnapshot(), weightOnFramesSeen.get())
+
+    /**
+     * Whether any frame since [mark], from the local daemon's socket or the frames shown (server
+     * or local), read the weight on, however briefly. Counted as the frames arrive, not sampled,
+     * so an on-then-off pulse between two readings latches.
+     */
+    fun weightOnFrameSince(mark: WeightOnMark): Boolean =
+        com.swonal.kiosk.util.TelemetryFrameCounter.weightOnBetween(mark.local, localDaemon.telemetrySnapshot()) ||
+            weightOnFramesSeen.get() != mark.shownOn
+
     fun isWeightCurrentlyEngaged(): Boolean {
         if (_telemetryFlow.value.weightEnabled) return true
         if (localDaemon.lastLocalTelemetry.value?.weightEnabled != true) return false
@@ -9920,7 +9941,22 @@ class SwonalRepository(
             // claim the change this call already holds, so retry the daemon directly instead.
             localDaemon.switchToStockModeDirect() ||
                 if (hasRemoteSync()) {
-                    runCatching { api.switchToStockMode(); true }.getOrDefault(false)
+                    // The Home Server may forward this to this Tonal's daemon: a reply (any status)
+                    // or a request that never left is a known result; a timeout after it was sent
+                    // leaves ownership uncertain until reboot.
+                    com.swonal.kiosk.util.StockTonalControl.trackOwnershipChange {
+                        try {
+                            api.switchToStockMode()
+                            com.swonal.kiosk.util.StockTonalControl.Tracked(true, known = true)
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            com.swonal.kiosk.util.StockTonalControl.Tracked(
+                                false,
+                                known = com.swonal.kiosk.util.StockTonalControl.handOffResultKnown(e)
+                            )
+                        }
+                    }
                 } else {
                     localDaemon.switchToStockModeDirect()
                 }

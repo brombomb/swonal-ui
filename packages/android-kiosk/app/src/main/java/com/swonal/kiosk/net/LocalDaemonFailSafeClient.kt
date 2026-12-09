@@ -499,40 +499,29 @@ class LocalDaemonFailSafeClient(
 
     /**
      * Asks the daemon to hand the motor to stock Tonal. Its handler awaits the hand-off's shell
-     * work, so any response means that work is over. If the request may have reached the daemon
-     * but no response came (a timeout, a dropped connection, or the caller was cancelled), the
-     * hand-off may still land, so it is recorded as unsettled
-     * ([StockTonalControl.markOwnershipUnsettled]) for the Restart ownership check.
+     * work, so any response is a known result; so is a request that never reached the daemon. If it
+     * may have reached the daemon but no response came (a timeout, a dropped connection, or the
+     * caller was cancelled), the hand-off may still land, so motor ownership stays uncertain until
+     * reboot ([com.swonal.kiosk.util.StockTonalControl.trackOwnershipChange]).
      */
-    suspend fun switchToStockModeDirect(): Boolean {
-        var outcomeKnown = false
-        try {
-            return withContext(Dispatchers.IO) {
+    suspend fun switchToStockModeDirect(): Boolean =
+        com.swonal.kiosk.util.StockTonalControl.trackOwnershipChange {
+            withContext(Dispatchers.IO) {
                 try {
                     val req = Request.Builder()
                         .url("${safeLoopbackBaseUrl()}/api/mode/stock")
                         .post("{}".toRequestBody(jsonMediaType))
                         .build()
-                    stockHandoffHttpClient.newCall(req).execute().use { it.isSuccessful }
-                        .also { outcomeKnown = true }
+                    val ok = stockHandoffHttpClient.newCall(req).execute().use { it.isSuccessful }
+                    com.swonal.kiosk.util.StockTonalControl.Tracked(ok, known = true)
                 } catch (e: Exception) {
-                    // Nothing reached the daemon: no hand-off can be pending.
-                    if (e is java.net.ConnectException || e is java.net.UnknownHostException ||
-                        e is IllegalArgumentException
-                    ) {
-                        outcomeKnown = true
-                    }
-                    false
+                    com.swonal.kiosk.util.StockTonalControl.Tracked(
+                        false,
+                        known = com.swonal.kiosk.util.StockTonalControl.handOffResultKnown(e)
+                    )
                 }
             }
-        } finally {
-            if (!outcomeKnown) {
-                com.swonal.kiosk.util.StockTonalControl.markOwnershipUnsettled(
-                    com.swonal.kiosk.receiver.StockServiceState.ENABLED
-                )
-            }
         }
-    }
 
     suspend fun switchToCustomModeDirect(): Boolean = withContext(Dispatchers.IO) {
         val url = "${safeLoopbackBaseUrl()}/api/mode/custom"

@@ -1810,11 +1810,12 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                     val result = com.swonal.kiosk.util.StockTonalControl.applyDisabled(nextDisabled)
                     if (!isAdded) return@launch
                     if (result == null || result.exitCode == com.swonal.kiosk.util.RootShell.OUTCOME_UNKNOWN) {
-                        // Stopped waiting: the change may still land (recorded as unsettled).
+                        // Stopped waiting: the change may still land (ownership uncertain until reboot).
                         stockValueTv.text = "Not confirmed"
                         Toast.makeText(
                             requireContext(),
-                            "Couldn't confirm the Stock Tonal change; it may still finish. Reopen Settings to see the current state.",
+                            "Couldn't confirm the Stock Tonal change; it may still finish. Reopen Settings to see the current state. " +
+                                "Until Tonal restarts, use its power switch to restart or shut down.",
                             Toast.LENGTH_LONG
                         ).show()
                     } else if (result.exitCode == 0) {

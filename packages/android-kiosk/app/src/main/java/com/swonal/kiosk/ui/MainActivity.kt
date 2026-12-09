@@ -2661,11 +2661,16 @@ class MainActivity : AppCompatActivity() {
                 // without confirming off once the daemon has stayed silent for longer than a
                 // supervised restart (refused while the weight reads on); Shut Down stays refused.
                 var weightOnShown = false
+                // Any frame reading the weight on from here, from either telemetry source, counts
+                // even if it is off again by the next reading. Used only where the daemon never
+                // answered (so it disengaged nothing that could explain a weight-on frame).
+                val weightOnMark = repo.weightOnMark()
                 val lockOutcome = com.swonal.kiosk.util.PowerActionLockPolicy.resolveLock(
                     action = action,
                     requestLock = { com.swonal.kiosk.net.AppUpdateManager.requestDaemonMaintenanceLock(daemonUrl, locked = true) },
                     swonalOwnsMotor = { power.swonalOwnsMotorNow() },
-                    weightReportedOn = { repo.isWeightCurrentlyEngaged() },
+                    weightReportedOn = { repo.isWeightCurrentlyEngaged() || repo.weightOnFrameSince(weightOnMark) },
+                    ownershipUncertain = { com.swonal.kiosk.util.StockTonalControl.ownershipUncertainty.isUncertain() },
                     confirmation = power.restartConfirmation,
                     nowMs = { android.os.SystemClock.elapsedRealtime() },
                     // The engage block (and any lock the daemon did apply) stays held meanwhile.
@@ -2681,7 +2686,7 @@ class MainActivity : AppCompatActivity() {
                         Toast.makeText(ctx, com.swonal.kiosk.util.PowerActionLockPolicy.RESTART_WEIGHT_ON_MESSAGE, Toast.LENGTH_LONG).show()
                     }
                 )
-                val confirmOff = when (lockOutcome) {
+                var confirmOff = when (lockOutcome) {
                     com.swonal.kiosk.util.PowerActionLockPolicy.Outcome.CONFIRM_OFF -> true
                     com.swonal.kiosk.util.PowerActionLockPolicy.Outcome.RESTART_WITHOUT_CONFIRMATION -> false
                     com.swonal.kiosk.util.PowerActionLockPolicy.Outcome.REFUSE -> {
@@ -2690,6 +2695,10 @@ class MainActivity : AppCompatActivity() {
                     }
                     com.swonal.kiosk.util.PowerActionLockPolicy.Outcome.REFUSE_SHUT_DOWN_UNANSWERED -> {
                         Toast.makeText(ctx, com.swonal.kiosk.util.PowerActionLockPolicy.SHUT_DOWN_UNANSWERED_MESSAGE, Toast.LENGTH_LONG).show()
+                        return@launch
+                    }
+                    com.swonal.kiosk.util.PowerActionLockPolicy.Outcome.REFUSE_OWNERSHIP_UNCERTAIN -> {
+                        Toast.makeText(ctx, com.swonal.kiosk.util.StockTonalControl.OWNERSHIP_UNCERTAIN_MESSAGE, Toast.LENGTH_LONG).show()
                         return@launch
                     }
                     com.swonal.kiosk.util.PowerActionLockPolicy.Outcome.REFUSE_RESTART_WEIGHT_ON -> {
@@ -2703,36 +2712,61 @@ class MainActivity : AppCompatActivity() {
                         return@launch
                     }
                 }
-                if (confirmOff) {
-                    val confirmation = repo.disableWeightAndConfirmOff()
-                    if (confirmation != com.swonal.kiosk.util.WeightOffConfirmation.Result.CONFIRMED_OFF) {
-                        showPowerActionNotConfirmedOff(ctx, action, confirmation)
-                        return@launch
+                while (true) {
+                    if (confirmOff) {
+                        val confirmation = repo.disableWeightAndConfirmOff()
+                        if (confirmation != com.swonal.kiosk.util.WeightOffConfirmation.Result.CONFIRMED_OFF) {
+                            showPowerActionNotConfirmedOff(ctx, action, confirmation)
+                            return@launch
+                        }
                     }
-                }
-                // From here the command may take the device down even if we stop waiting for it (a
-                // timed-out su client doesn't stop it: Magisk runs it in a shell of its own). Record
-                // that first (awaited, off the main thread), so even a crash mid-command keeps the
-                // motor locked.
-                lockedUntilReboot = true
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { power.markLockedUntilReboot(ctx) }
-                power.keepLockedUntilReboot(daemonUrl)
-                // Last check right before going down, after the bookkeeping above (it does I/O): the
-                // separate server app can reach the daemon directly, and on the no-answer path this
-                // is the last weight reading before a restart without confirmation.
-                if (repo.isWeightCurrentlyEngaged()) {
+                    // From here the command may take the device down even if we stop waiting for it
+                    // (a timed-out su client doesn't stop it: Magisk runs it in a shell of its own).
+                    // Record that first (awaited, off the main thread), so even a crash mid-command
+                    // keeps the motor locked. On the no-answer path the kiosk keeps asking for the
+                    // lock meanwhile, and the weight latch keeps counting frames, until the command.
+                    lockedUntilReboot = true
+                    val noAnswerPath = !confirmOff
+                    val next = com.swonal.kiosk.util.PowerActionLockPolicy.prepareCommand(
+                        listening = noAnswerPath,
+                        requestLock = { com.swonal.kiosk.net.AppUpdateManager.requestDaemonMaintenanceLock(daemonUrl, locked = true) },
+                        // The separate server app can reach the daemon directly: read it again here.
+                        weightReportedOn = {
+                            repo.isWeightCurrentlyEngaged() || (noAnswerPath && repo.weightOnFrameSince(weightOnMark))
+                        },
+                        ownershipUncertain = { com.swonal.kiosk.util.StockTonalControl.ownershipUncertainty.isUncertain() },
+                        prepare = {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { power.markLockedUntilReboot(ctx) }
+                            power.keepLockedUntilReboot(daemonUrl)
+                        }
+                    )
+                    if (next == com.swonal.kiosk.util.PowerActionLockPolicy.BeforeCommand.GO) break
                     if (!retryWhileLocked) {
                         // Nothing was sent: undo the bookkeeping so the lock is released below.
                         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { power.clearLockedUntilReboot(ctx) }
                         power.stopLockKeeper()
                         lockedUntilReboot = false
                     }
-                    if (confirmOff) {
-                        showPowerActionNotConfirmedOff(ctx, action, com.swonal.kiosk.util.WeightOffConfirmation.Result.STILL_ENGAGED)
-                    } else {
-                        Toast.makeText(ctx, com.swonal.kiosk.util.PowerActionLockPolicy.RESTART_WEIGHT_ON_MESSAGE, Toast.LENGTH_LONG).show()
+                    when (next) {
+                        // The daemon answered after all: the usual confirm-off path, then prepare again.
+                        com.swonal.kiosk.util.PowerActionLockPolicy.BeforeCommand.CONFIRM_OFF_FIRST -> confirmOff = true
+                        com.swonal.kiosk.util.PowerActionLockPolicy.BeforeCommand.REFUSE_OWNERSHIP_UNCERTAIN -> {
+                            Toast.makeText(ctx, com.swonal.kiosk.util.StockTonalControl.OWNERSHIP_UNCERTAIN_MESSAGE, Toast.LENGTH_LONG).show()
+                            return@launch
+                        }
+                        com.swonal.kiosk.util.PowerActionLockPolicy.BeforeCommand.REFUSE_WEIGHT_ON -> {
+                            if (confirmOff) {
+                                showPowerActionNotConfirmedOff(ctx, action, com.swonal.kiosk.util.WeightOffConfirmation.Result.STILL_ENGAGED)
+                            } else {
+                                Toast.makeText(ctx, com.swonal.kiosk.util.PowerActionLockPolicy.RESTART_WEIGHT_ON_MESSAGE, Toast.LENGTH_LONG).show()
+                            }
+                            return@launch
+                        }
+                        com.swonal.kiosk.util.PowerActionLockPolicy.BeforeCommand.REFUSE, com.swonal.kiosk.util.PowerActionLockPolicy.BeforeCommand.GO -> {
+                            showPowerActionNotConfirmedOff(ctx, action, com.swonal.kiosk.util.WeightOffConfirmation.Result.NO_RESPONSE)
+                            return@launch
+                        }
                     }
-                    return@launch
                 }
                 // Taps meanwhile must not queue "still running" toasts ahead of this one.
                 power.cancelAttemptInProgressToast()
