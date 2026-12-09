@@ -466,34 +466,36 @@ describe("on server-app the web client declares a refused step's attachment to t
     expect(branch('accessory_expectation')).toContain('accessoryDeclaration.replied(msg.expected_accessory, msg.persisted, msg.superseded);');
   });
 
-  it('keeps its declaration per tab, with the page that stored it', () => {
-    const create = hook.indexOf('function createAccessoryDeclaration(): AccessoryDeclaration {');
+  it('keeps its declaration per tab, with the id of the mount that stored it', () => {
+    const create = hook.indexOf('function createAccessoryDeclaration(): DeclarationTracker {');
     expect(create).toBeGreaterThanOrEqual(0);
     const body = hook.slice(create, hook.indexOf('\n}\n', create));
     expect(body).toContain('window.sessionStorage.setItem(DECLARED_ACCESSORY_KEY, declared);');
-    expect(body).toContain('window.sessionStorage.setItem(DECLARED_BY_KEY, PAGE_ID);');
+    // Its own id, made with it: a remount of the hook (Lock Now) is a new owner, so it takes over what the earlier
+    // mount left instead of taking that for its own.
+    expect(body).toContain('const ownerId = Math.random().toString(36).slice(2, 10);');
+    expect(body).toContain('window.sessionStorage.setItem(DECLARED_BY_KEY, ownerId);');
+    expect(hook).not.toContain('PAGE_ID');
     expect(body).toContain('window.sessionStorage.removeItem(DECLARED_ACCESSORY_KEY);');
     expect(body).toContain('window.sessionStorage.removeItem(DECLARED_BY_KEY);');
     // Not taken as left behind when made: that waits for the owner check below.
     expect(body).not.toContain('leftBehind');
   });
 
-  it("clears on load what a closed page left behind, and leaves an open tab's copy (a duplicated tab) to it", () => {
-    const start = hook.indexOf('const owner = storedDeclarationOwner(window.sessionStorage);');
+  it("clears on mount what a gone owner left behind, and leaves an open tab's copy (a duplicated tab) to it", () => {
+    const start = hook.indexOf('if (channel) answerOwnerProbes(channel, declarationOwnerId);');
     expect(start).toBeGreaterThanOrEqual(0);
     const effect = hook.slice(
       hook.lastIndexOf('useEffect(() => {', start),
-      hook.indexOf('}, [accessoryDeclaration, sendDeclaration]);', start)
+      hook.indexOf('}, [accessoryDeclaration, declarationOwnerId, sendDeclaration]);', start)
     );
-    expect(effect).toContain('if (channel) answerOwnerProbes(channel, PAGE_ID);');
-    expect(effect).toContain('if (owner !== null && owner !== PAGE_ID) {');
-    expect(effect).toContain('const check = channel && owner ? ownerStillOpen(channel, owner) : Promise.resolve(false);');
     // The decision (see declarationOwner.test.ts), then the clear: at once if the daemon link is up, else on connect.
     const decide = effect.indexOf(
-      'if (cancelled || !takeOverLeftBehind(window.sessionStorage, owner, open, PAGE_ID)) return;'
+      'void takeOverIfLeftBehind(storage, channel, declarationOwnerId, () => cancelled).then((leftBehind) => {'
     );
     expect(decide).toBeGreaterThanOrEqual(0);
     const after = effect.slice(decide);
+    expect(after).toContain('if (!leftBehind || cancelled) return;');
     expect(after).toContain('accessoryDeclaration.leftBehind();');
     expect(after).toContain('if (declarationLinkUpRef.current) sendDeclaration(accessoryDeclaration.reconnected());');
     expect(effect).toContain('cancelled = true;');

@@ -250,6 +250,36 @@ describe('AccessoryDeclaration', () => {
     expect(d.reconnected()).toBeNull();
   });
 
+  it("drops the retry of an unsaved clear once a reply shows a declaration made after it", () => {
+    const d = new AccessoryDeclaration();
+    d.stepAttachmentSent('BAR', 'HANDLES');
+    d.stepAttachmentRefused('HANDLES');
+    d.workoutEnded();
+    d.replied(null, false);
+    // Another web client declared the rope since (its reply, relayed): the daemon's file now names the rope, so
+    // sending the clear again after a restart would remove that one.
+    d.replied('ROPE', true);
+    d.linkDropped(true);
+    expect(d.reconnected()).toBeNull();
+  });
+
+  it("drops that retry also for a later declaration the daemon couldn't save, but not for a malformed reply", () => {
+    const d = new AccessoryDeclaration();
+    d.stepAttachmentSent('BAR', 'HANDLES');
+    d.stepAttachmentRefused('HANDLES');
+    d.workoutEnded();
+    d.replied(null, false);
+    // No attachment named: not a declaration, so the retry stays.
+    d.replied(undefined, true);
+    d.linkDropped(true);
+    expect(d.reconnected()).toEqual(declare(null));
+    d.replied(null, false);
+    // Its file may still name the bar, but a resend would now remove the rope, which its owner declares again.
+    d.replied('ROPE', false);
+    d.linkDropped(true);
+    expect(d.reconnected()).toBeNull();
+  });
+
   it("owes no clear for another client's unsaved clear", () => {
     const d = new AccessoryDeclaration();
     d.replied(null, false);

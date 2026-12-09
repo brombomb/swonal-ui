@@ -7,11 +7,13 @@ import {
   type DeclarationStorage,
   ownerStillOpen,
   storedDeclarationOwner,
+  takeOverIfLeftBehind,
   takeOverLeftBehind,
 } from '../src/client/src/utils/declarationOwner';
 
-// A reload and a duplicated tab both start with the tab's sessionStorage: a page asks, over a BroadcastChannel,
-// whether the page that stored a declaration is still open before clearing it as left behind.
+// A reload, a remount (Lock Now) and a duplicated tab all start with the tab's sessionStorage: an owner (one mount of
+// the page's state hook) asks, over a BroadcastChannel, whether the owner that stored a declaration is still open
+// before clearing it as left behind.
 
 const channels: BroadcastChannel[] = [];
 const open = (): BroadcastChannel => {
@@ -122,5 +124,42 @@ describe('takeOverLeftBehind', () => {
   it("never clears an open tab's declaration when the storage fails, and clears a closed page's all the same", () => {
     expect(takeOverLeftBehind(storage({}, true), 'page-a', true, 'page-b')).toBe(false);
     expect(takeOverLeftBehind(storage({}, true), 'page-a', false, 'page-b')).toBe(true);
+  });
+});
+
+describe('takeOverIfLeftBehind', () => {
+  const held = (by: string) => storage({ [DECLARED_ACCESSORY_KEY]: 'BAR', [DECLARED_BY_KEY]: by });
+
+  it("takes over and clears what an earlier mount left after a remount (Lock Now): its channel closed", async () => {
+    const s = held('mount-1');
+    const earlier = open();
+    answerOwnerProbes(earlier, 'mount-1');
+    // Unmounted: its effect cleanup closed its channel.
+    earlier.close();
+    await expect(takeOverIfLeftBehind(s, open(), 'mount-2', () => false, 100)).resolves.toBe(true);
+    expect(s.map.get(DECLARED_BY_KEY)).toBe('mount-2');
+  });
+
+  it("leaves an open tab's declaration to it (a duplicated tab), dropping the copy", async () => {
+    const s = held('mount-1');
+    answerOwnerProbes(open(), 'mount-1');
+    await expect(takeOverIfLeftBehind(s, open(), 'mount-2', () => false, 5000)).resolves.toBe(false);
+    expect(s.map.size).toBe(0);
+  });
+
+  it("never takes its own declaration for left behind, and checks nothing when none is held", async () => {
+    await expect(takeOverIfLeftBehind(held('mount-1'), open(), 'mount-1', () => false, 100)).resolves.toBe(false);
+    await expect(takeOverIfLeftBehind(storage(), open(), 'mount-1', () => false, 100)).resolves.toBe(false);
+  });
+
+  it('takes it as left behind without a BroadcastChannel, or when it names no owner', async () => {
+    await expect(takeOverIfLeftBehind(held('mount-1'), null, 'mount-2')).resolves.toBe(true);
+    await expect(takeOverIfLeftBehind(storage({ [DECLARED_ACCESSORY_KEY]: 'BAR' }), open(), 'mount-2')).resolves.toBe(true);
+  });
+
+  it('takes nothing over once the mount ended meanwhile', async () => {
+    const s = held('mount-1');
+    await expect(takeOverIfLeftBehind(s, open(), 'mount-2', () => true, 100)).resolves.toBe(false);
+    expect(s.map.get(DECLARED_BY_KEY)).toBe('mount-1');
   });
 });

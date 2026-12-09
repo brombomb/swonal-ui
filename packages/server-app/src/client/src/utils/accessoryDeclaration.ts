@@ -41,14 +41,15 @@ export class AccessoryDeclaration {
   /**
    * Whether this client's last clear was answered `persisted: false` (`NOT_PERSISTED`): the daemon holds nothing now,
    * but its file still names the declaration that clear removed, and a daemon restart would bring it back. Sent again
-   * after the server's daemon link drops ([linkDropped]), which is how a daemon restart shows here.
+   * after the server's daemon link drops ([linkDropped]), which is how a daemon restart shows here, until a reply
+   * shows a declaration held after it ([replied]).
    */
   private unsavedClear = false;
 
   /**
    * [persist] is told each declaration this client makes, and null once a reply settles a clear of it ([replied]), so
-   * a page reloaded while holding one, or while its clear isn't settled yet, clears it the next time it loads
-   * ([leftBehind]).
+   * a page reloaded (or remounted) while holding one, or while its clear isn't settled yet, clears it the next time it
+   * mounts ([leftBehind]).
    */
   constructor(private readonly persist: (declared: AccessoryType | null) => void = () => {}) {}
 
@@ -58,9 +59,9 @@ export class AccessoryDeclaration {
   }
 
   /**
-   * An earlier load of this page held a declaration when it went away (a reload), or had cleared it with no reply
-   * settling that yet. The step that owed it isn't shown any more, so it is cleared once the server's daemon link reads
-   * connected ([reconnected]).
+   * An earlier mount held a declaration when it went away (a reload, or a remount such as Lock Now), or had cleared
+   * it with no reply settling that yet. The step that owed it isn't shown any more, so it is cleared once the server's
+   * daemon link reads connected ([reconnected]).
    */
   leftBehind(): void {
     if (this.declared === null) this.unsent = true;
@@ -143,8 +144,10 @@ export class AccessoryDeclaration {
    * another declaration (another app declared after this clear, so that one is theirs to clear). A null reply with
    * `persisted: false` (`NOT_PERSISTED`) means the daemon's file still names what the clear removed: a reload or a
    * drop of this client's own socket can't change that, so it is sent again only after the server's daemon link
-   * drops ([linkDropped]). Replies name no sender, so another client's reply showing the same state counts too, and
-   * a clear of this client's lost in flight then isn't sent again.
+   * drops ([linkDropped]), until a reply shows any declaration held after it (replies arrive in the daemon's order):
+   * a resend would now remove that newer one, which its owner declares again on its own reconnect. Replies name no
+   * sender, so another client's reply showing the same state counts too, and a clear of this client's lost in flight
+   * then isn't sent again.
    */
   replied(expected: unknown, persisted?: unknown, superseded?: unknown): void {
     if (this.declared !== null) {
@@ -153,8 +156,9 @@ export class AccessoryDeclaration {
     }
     if (expected === null) {
       this.unsavedClear = persisted === false && (this.unconfirmed || this.unsavedClear);
-    } else if (superseded === true) {
+    } else if (isAccessoryType(expected)) {
       this.unsavedClear = false;
+      if (superseded !== true) return;
     } else {
       return;
     }
@@ -166,7 +170,8 @@ export class AccessoryDeclaration {
    * This client's socket closed, or ([daemonLink]) the server's daemon link went down: a declaration or clear that
    * went out and was never confirmed ([replied]) may have been lost on the way, so it goes out again on
    * [reconnected]. After a daemon link drop (the daemon may have restarted and reloaded its file), so does a clear the
-   * daemon couldn't save. The motor's attachment at declaration is taken again from the next live frame ([liveFrame]).
+   * daemon couldn't save, until a later declaration is seen ([replied]). The motor's attachment at declaration is
+   * taken again from the next live frame ([liveFrame]).
    */
   linkDropped(daemonLink = false): void {
     if (this.unconfirmed || (daemonLink && this.unsavedClear)) this.unsent = true;

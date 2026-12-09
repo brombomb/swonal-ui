@@ -33,9 +33,7 @@ import {
   DECLARATION_OWNER_CHANNEL,
   DECLARED_ACCESSORY_KEY,
   DECLARED_BY_KEY,
-  ownerStillOpen,
-  storedDeclarationOwner,
-  takeOverLeftBehind,
+  takeOverIfLeftBehind,
 } from '../utils/declarationOwner';
 import { soundEngine } from '../utils/soundEngine';
 import { dynamicModeDefaultPct, hexToRgba, WeightUnit } from '../utils/units';
@@ -252,20 +250,31 @@ export type WorkoutStartOutcome = 'started' | 'failed';
 /** A random tag for this page's step_load ids, so two browsers' ids never collide (the counter keeps them apart here). */
 const STEP_LOAD_ID_PREFIX = Math.random().toString(36).slice(2, 10);
 
-/** This load of the page: a reload or a duplicated tab gets a new one. */
-const PAGE_ID = Math.random().toString(36).slice(2, 10);
+/** This tab's sessionStorage, or null where reading it throws (a sandboxed frame, storage disabled). */
+function tabSessionStorage(): Storage | null {
+  try {
+    return window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+/** An [AccessoryDeclaration] and the id it is stored under: one per mount of the hook, so a remount gets a new one. */
+type DeclarationTracker = { declaration: AccessoryDeclaration; ownerId: string };
 
 /**
- * This page's [AccessoryDeclaration], kept in sessionStorage (this tab's own, which a reload keeps) with this page's
- * id as it changes, and removed only once a reply settles its clear. What an earlier page left there is checked on
- * mount (see the effect using [takeOverLeftBehind]). Storage that can't be read or written only loses that clean-up.
+ * This mount's [AccessoryDeclaration], kept in sessionStorage (this tab's own, which a reload keeps) with its own id as
+ * it changes, and removed only once a reply settles its clear. What an earlier mount left there (a reload's, or this
+ * page's before a remount such as Lock Now) is checked on mount: see the effect using [takeOverIfLeftBehind]. Storage
+ * that can't be read or written only loses that clean-up.
  */
-function createAccessoryDeclaration(): AccessoryDeclaration {
-  return new AccessoryDeclaration((declared) => {
+function createAccessoryDeclaration(): DeclarationTracker {
+  const ownerId = Math.random().toString(36).slice(2, 10);
+  const declaration = new AccessoryDeclaration((declared) => {
     try {
       if (declared) {
         window.sessionStorage.setItem(DECLARED_ACCESSORY_KEY, declared);
-        window.sessionStorage.setItem(DECLARED_BY_KEY, PAGE_ID);
+        window.sessionStorage.setItem(DECLARED_BY_KEY, ownerId);
       } else {
         window.sessionStorage.removeItem(DECLARED_ACCESSORY_KEY);
         window.sessionStorage.removeItem(DECLARED_BY_KEY);
@@ -274,6 +283,7 @@ function createAccessoryDeclaration(): AccessoryDeclaration {
       // Storage unavailable (private mode, quota): only the clean-up after a reload is lost.
     }
   });
+  return { declaration, ownerId };
 }
 
 export function useSwonalState() {
@@ -412,11 +422,11 @@ export function useSwonalState() {
   // Where step loads go out flagged (server-app): the attachment a refused step owes, declared to the daemon so a
   // Smart Handle / Bar press can't engage on the old one (see AccessoryDeclaration). Its methods return the
   // expect_accessory to send. Made once: the socket effect below, which runs once, uses the same instance.
-  const accessoryDeclarationRef = useRef<AccessoryDeclaration | null>(null);
+  const accessoryDeclarationRef = useRef<DeclarationTracker | null>(null);
   if (accessoryDeclarationRef.current === null) {
     accessoryDeclarationRef.current = createAccessoryDeclaration();
   }
-  const accessoryDeclaration = accessoryDeclarationRef.current;
+  const { declaration: accessoryDeclaration, ownerId: declarationOwnerId } = accessoryDeclarationRef.current;
   // The attachment on the motor by the last live frame (never the server's cached snapshot), or null when unknown.
   const liveAccessoryRef = useRef<AccessoryType | null>(null);
   // Whether the last daemon_status read connected, to a page that declares (not a kiosk's): a declaration sent now
@@ -719,19 +729,18 @@ export function useSwonalState() {
     [accessoryDeclaration]
   );
 
-  // A declaration this tab's storage holds from an earlier page: a reload's (that page is gone) or, in a tab
-  // duplicated from an open one, a copy of that tab's own. Cleared only once no page answers for its owner: the step
-  // that owed it isn't shown any more. An open tab's copy is dropped and left to that tab ([takeOverLeftBehind]).
-  // Without a BroadcastChannel (or with no owner stored), it is taken as left behind.
+  // A declaration this tab's storage holds from an earlier mount: a reload's, or this page's before a remount (both
+  // gone, their channels closed), or, in a tab duplicated from an open one, a copy of that tab's own. Cleared only
+  // once nothing answers for its owner: the step that owed it isn't shown any more. An open tab's copy is dropped and
+  // left to that tab ([takeOverIfLeftBehind]).
   useEffect(() => {
     const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel(DECLARATION_OWNER_CHANNEL) : null;
-    if (channel) answerOwnerProbes(channel, PAGE_ID);
+    if (channel) answerOwnerProbes(channel, declarationOwnerId);
     let cancelled = false;
-    const owner = storedDeclarationOwner(window.sessionStorage);
-    if (owner !== null && owner !== PAGE_ID) {
-      const check = channel && owner ? ownerStillOpen(channel, owner) : Promise.resolve(false);
-      void check.then((open) => {
-        if (cancelled || !takeOverLeftBehind(window.sessionStorage, owner, open, PAGE_ID)) return;
+    const storage = tabSessionStorage();
+    if (storage) {
+      void takeOverIfLeftBehind(storage, channel, declarationOwnerId, () => cancelled).then((leftBehind) => {
+        if (!leftBehind || cancelled) return;
         accessoryDeclaration.leftBehind();
         if (declarationLinkUpRef.current) sendDeclaration(accessoryDeclaration.reconnected());
       });
@@ -740,7 +749,7 @@ export function useSwonalState() {
       cancelled = true;
       channel?.close();
     };
-  }, [accessoryDeclaration, sendDeclaration]);
+  }, [accessoryDeclaration, declarationOwnerId, sendDeclaration]);
 
   /**
    * Shows [notice] for a few seconds; [stepLoadId] when it is about that step load (see stepLoadStatusNotice).
