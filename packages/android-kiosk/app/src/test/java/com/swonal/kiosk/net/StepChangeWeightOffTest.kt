@@ -5386,9 +5386,11 @@ class StepChangeWeightOffTest {
         startRoutine()
         withEmbeddedServer { port ->
             val (ws, received) = companion(port)
-            // A lift just released: a cutout now would mark it (no Auto-Adjust from it); a held press must not.
-            repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true))
+            // A lift just released, its rep counted: a cutout now would mark it (no Auto-Adjust from it); a held press
+            // must not.
+            listOf(0, 1).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
             repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false))
+            assertEquals(1, repo.setRepCountFlow.value)
             val held = messagesFrom(1) {
                 daemonSends(
                     """{"type":"safety_event","reason":"STEP_LOAD_PENDING","source":"button",""" +

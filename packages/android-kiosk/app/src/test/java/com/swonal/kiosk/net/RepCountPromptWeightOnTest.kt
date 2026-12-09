@@ -447,8 +447,9 @@ class RepCountPromptWeightOnTest {
         sendFrame("""{"type":"safety_event","reason":"STEP_LOAD_PENDING","source":"button","message":"Refused","timestamp":1.0}""")
         sendFrame("""{"type":"handle_event","action":"toggle_weight","source":"ble"}""")
         sendFrame(telemetry(weightEnabled = false))
+        // No reps counted (that is what the prompt asks about): the kiosk says the next step's load is on its way.
         awaitTrue("the held press's message") {
-            effects.any { it is KioskEffect.ShowMessage && it.message == STEP_LOAD_PENDING_MESSAGE }
+            effects.any { it is KioskEffect.ShowMessage && it.message == STEP_LOAD_SENDING_MESSAGE }
         }
         Thread.sleep(300L) // room for the handle event's collector to (wrongly) close the prompt
         assertTrue(effects.none { it is KioskEffect.DismissRepPrompt }, "a held press closed the prompt: $effects")
