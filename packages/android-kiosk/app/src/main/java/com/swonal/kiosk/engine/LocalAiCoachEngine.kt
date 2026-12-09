@@ -497,6 +497,11 @@ class LocalAiCoachEngine(
             "(?:set\\s+(?:the\\s+)?weight\\s+(?:to\\s+)?|change\\s+(?:the\\s+)?weight\\s+to\\s+|make\\s+(?:it|the\\s+weight)\\s+|weight\\s+to\\s+)($NUMBER_TOKEN)\\s*(lb|lbs|pound|pounds|kg|kilos)?\\b",
             RegexOption.IGNORE_CASE
         )
+        /** Phrases asking for the weight off: [isDisengageCommand], and [detectVoiceCommand]'s `set_weight_enabled` false. */
+        private val DISENGAGE_REGEX = Regex(
+            "\\b(?:weight\\s+off|turn\\s+weight\\s+off|turn\\s+off\\s+weight|stop\\s+weight|rack\\s+weight|rack\\s+it|kill\\s+weight|drop\\s+load|emergency\\s+stop|disable\\s+weight|load\\s+off)\\b"
+        )
+        private val TRAILING_PUNCTUATION_REGEX = Regex("[.!?]+$")
         private const val MAX_VOICE_DELTA_LB = 20.0
         private val SELECT_EX_REGEX = Regex(
             "^(?:switch\\s+(?:exercise\\s+|workout\\s+|movement\\s+)?to|change\\s+(?:exercise\\s+|workout\\s+|movement\\s+)?to|select\\s+exercise|load\\s+exercise|start\\s+exercise|do)\\s+(.+)$",
@@ -549,8 +554,19 @@ class LocalAiCoachEngine(
             return roundHalfLb(rawLb).coerceIn(Units.MIN_WEIGHT_LB, Units.MAX_WEIGHT_LB)
         }
 
+        /** [prompt] trimmed and lowercased, without trailing sentence punctuation, as the command regexes expect. */
+        private fun normalizeCommandText(prompt: String): String =
+            prompt.trim().lowercase(Locale.US).replace(TRAILING_PUNCTUATION_REGEX, "")
+
+        /**
+         * Whether [prompt] asks for the weight off anywhere in it ("weight off", "emergency stop", "rack it",
+         * "kill weight", ...), also next to another command ("next set rack it"), for which
+         * [detectVoiceCommand] may return the other command.
+         */
+        fun isDisengageCommand(prompt: String): Boolean = DISENGAGE_REGEX.containsMatchIn(normalizeCommandText(prompt))
+
         fun detectVoiceCommand(prompt: String, defaultUnit: String = "LB"): ExtendedCoachSuggestedAction? {
-            val q = prompt.trim().lowercase(Locale.US).replace(Regex("[.!?]+$"), "")
+            val q = normalizeCommandText(prompt)
             ADD_REGEX.find(q)?.let { m ->
                 val rawNum = parseSpokenNumber(m.groupValues[1]) ?: return@let
                 val unit = resolveSpokenUnit(m.groupValues.getOrNull(2), defaultUnit)
@@ -628,7 +644,7 @@ class LocalAiCoachEngine(
             if (Regex("\\btoggle\\s+weight\\b").containsMatchIn(q)) {
                 return ExtendedCoachSuggestedAction("toggle_weight", label = "Toggle Weight")
             }
-            if (Regex("\\b(?:weight\\s+off|turn\\s+weight\\s+off|turn\\s+off\\s+weight|stop\\s+weight|rack\\s+weight|rack\\s+it|kill\\s+weight|drop\\s+load|emergency\\s+stop|disable\\s+weight|load\\s+off)\\b").containsMatchIn(q)) {
+            if (DISENGAGE_REGEX.containsMatchIn(q)) {
                 return ExtendedCoachSuggestedAction("set_weight_enabled", enabled = false, label = "Turn Weight Off")
             }
             if (Regex("\\b(?:weight\\s+on|turn\\s+weight\\s+on|turn\\s+on\\s+weight|start\\s+weight|engage\\s+weight|enable\\s+weight|load\\s+on)\\b").containsMatchIn(q)) {

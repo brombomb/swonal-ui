@@ -13,6 +13,8 @@ import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
@@ -60,6 +62,20 @@ class LocalAiCoachEngineTest {
         assertEquals(false, kill?.enabled)
 
         assertNull(LocalAiCoachEngine.detectVoiceCommand("how many calories did i burn"))
+    }
+
+    @Test
+    fun `a weight off phrase anywhere in a prompt is a disengage, even next to another command`() {
+        listOf("weight off", "Emergency stop!", "rack it", "kill weight", "load off.")
+            .forEach { assertTrue(LocalAiCoachEngine.isDisengageCommand(it), it) }
+        // detectVoiceCommand returns the other command for these, so only isDisengageCommand catches them.
+        listOf("toggle weight off", "next set rack it", "drop twenty pounds no kill weight", "rack it i'm done with set")
+            .forEach {
+                assertTrue(LocalAiCoachEngine.isDisengageCommand(it), it)
+                assertNotEquals("set_weight_enabled", LocalAiCoachEngine.detectVoiceCommand(it)?.type, it)
+            }
+        listOf("weight on", "engage weight", "toggle weight", "Form cue?", "track it", "drop 5 pounds", "")
+            .forEach { assertFalse(LocalAiCoachEngine.isDisengageCommand(it), it) }
     }
 
     @Test
