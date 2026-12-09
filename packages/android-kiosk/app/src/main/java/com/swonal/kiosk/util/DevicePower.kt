@@ -227,13 +227,16 @@ object DevicePower {
      * the output was unexpected).
      */
     suspend fun swonalOwnsMotorNow(): Boolean {
+        // A toggle or hand-off changing the owner right now: can't tell.
+        if (StockTonalControl.ownershipChangeInProgress.get()) return false
         val probe = RootShell.runWithTimeout(BootPlanner.daemonProbeCommand(), OWNERSHIP_CHECK_TIMEOUT_MS)
             ?: return false
         val daemon = BootPlanner.parseDaemonProbe(probe.exitCode, probe.stdout)
         if (daemon != DaemonPresence.INSTALLED) return false
         val state = RootShell.runWithTimeout(BootPlanner.motorStateCheckCommand(), OWNERSHIP_CHECK_TIMEOUT_MS)
             ?: return false
-        return PowerActionLockPolicy.swonalOwnsMotor(daemon, BootPlanner.parseMotorStateCheck(state.exitCode, state.stdout))
+        return PowerActionLockPolicy.swonalOwnsMotor(daemon, BootPlanner.parseMotorStateCheck(state.exitCode, state.stdout)) &&
+            !StockTonalControl.ownershipChangeInProgress.get()
     }
 
     const val LOCKED_UNTIL_REBOOT_MESSAGE =

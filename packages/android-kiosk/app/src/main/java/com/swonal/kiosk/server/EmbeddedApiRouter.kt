@@ -868,9 +868,17 @@ class EmbeddedApiRouter(
                         com.swonal.kiosk.receiver.BootMotorGate.STOCK_HANDOFF_REFUSED_MESSAGE
                     )
                 }
-                if (repo.isWeightCurrentlyEngaged()) repo.disableWeightAndAwait()
-                val ok = repo.localDaemon.switchToStockModeDirect()
-                jsonOk("""{"ok":$ok,"mode":"STOCK"}""")
+                // Not during a Restart / Shut Down attempt (see StockTonalControl.ownershipChangeInProgress).
+                com.swonal.kiosk.util.StockTonalControl.tryClaimOwnershipChange()?.let { refusal ->
+                    return server.jsonError(Status.CONFLICT, refusal)
+                }
+                try {
+                    if (repo.isWeightCurrentlyEngaged()) repo.disableWeightAndAwait()
+                    val ok = repo.localDaemon.switchToStockModeDirect()
+                    jsonOk("""{"ok":$ok,"mode":"STOCK"}""")
+                } finally {
+                    com.swonal.kiosk.util.StockTonalControl.releaseOwnershipChange()
+                }
             }
             m == Method.POST && route == "mode/custom" -> {
                 val ok = repo.localDaemon.switchToCustomModeDirect()

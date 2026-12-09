@@ -9908,8 +9908,19 @@ class SwonalRepository(
     suspend fun switchToStockMode(): Boolean {
         if (_uiStateFlow.value.authRequired) return false
         if (stockHandoffBlockedByBoot()) return false
-        val ok = localDaemon.switchToStockModeDirect() ||
-            runCatching { api.switchToStockMode(); true }.getOrDefault(false)
+        // Not during a Restart / Shut Down attempt: it may be about to restart without a weight-off
+        // confirmation because Swonal owns the motor (claimed first, then checked; see
+        // StockTonalControl.ownershipChangeInProgress).
+        com.swonal.kiosk.util.StockTonalControl.tryClaimOwnershipChange()?.let { refusal ->
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage(refusal))
+            return false
+        }
+        val ok = try {
+            localDaemon.switchToStockModeDirect() ||
+                runCatching { api.switchToStockMode(); true }.getOrDefault(false)
+        } finally {
+            com.swonal.kiosk.util.StockTonalControl.releaseOwnershipChange()
+        }
         if (ok) {
             _effectsFlow.tryEmit(KioskEffect.ShowMessage("Handed motor daemon to Stock Tonal mode"))
         } else {

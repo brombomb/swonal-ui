@@ -30,8 +30,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  * Android only, which would leave nothing to turn the weight off.
  *
  * Who owns the motor is checked live, as root, right before asking for the second tap and again
- * at the end of the grace period, while lock requests keep going out so the last one is sent
- * after that check ([swonalOwnsMotor]): the boot record goes stale after a hand-off to
+ * right before deciding to restart, after the last lock request has finished ([swonalOwnsMotor]):
+ * the boot record goes stale after a hand-off to
  * stock Tonal, and early in a boot it is still the previous boot's. If stock Tonal owns the motor,
  * or the check can't tell, no answer keeps the usual refusal.
  */
@@ -124,30 +124,6 @@ object PowerActionLockPolicy {
     fun swonalOwnsMotor(daemon: DaemonPresence, check: MotorStateCheck?): Boolean =
         daemon == DaemonPresence.INSTALLED && check?.stockService == StockServiceState.DISABLED
 
-    /**
-     * How long after an acknowledged release an aborted attempt releases the lock again, when one
-     * of its lock requests got no answer. A request that timed out on the kiosk may still be
-     * unread, or waiting, in a hung daemon (its handler isn't cancelled when the client gives up),
-     * and takes the lock once the daemon runs again. The daemon's command lock serves waiters in
-     * order, so a release it reads after them lands last; but requests it hasn't read yet when it
-     * recovers come in over separate connections, in no guaranteed order, so one could still be
-     * read after the release. An acknowledged release shows the daemon is running again and
-     * reading what was queued, so a second release a moment later lands after all of it.
-     */
-    const val STALE_LOCK_SETTLE_MS = 3_000L
-
-    /**
-     * Releases the lock after an aborted attempt: [release] once, and if
-     * [lockRequestMayBePending] and that was acknowledged, again after [STALE_LOCK_SETTLE_MS].
-     * True only if every release it sent was acknowledged.
-     */
-    suspend fun releaseAfterAbort(release: suspend () -> Boolean, lockRequestMayBePending: Boolean): Boolean {
-        if (!release()) return false
-        if (!lockRequestMayBePending) return true
-        delay(STALE_LOCK_SETTLE_MS)
-        return release()
-    }
-
     /** Whether a Restart tap at [nowMs] confirms a request armed at [armedAtMs] (both monotonic). */
     fun confirmsInWindow(armedAtMs: Long, nowMs: Long): Boolean =
         nowMs >= armedAtMs && nowMs - armedAtMs <= RESTART_ANYWAY_WINDOW_MS
@@ -174,8 +150,10 @@ object PowerActionLockPolicy {
 
     /**
      * Requests the maintenance lock for [action] and follows [afterLockRequest] until it settles.
-     * Returns only once every lock request it sent has finished, so none can take the lock after
-     * the caller releases it.
+     * Returns only once every lock request it sent has finished on the kiosk's side. One that timed
+     * out may still be unread or waiting in a hung daemon and take the lock after the caller
+     * releases it, once the daemon runs again: that fails safe (the lock only blocks engaging,
+     * until a release or a restart).
      *
      * @param requestLock one lock request to the daemon; may be called again before an earlier
      *   call returns (after the second tap)
@@ -227,7 +205,7 @@ object PowerActionLockPolicy {
     private class AfterTap(
         /** The first answer, [LockAnswer.NO_ANSWER] if none came, or null if the weight read on first. */
         val answer: LockAnswer?,
-        /** The ownership check made at the end of the grace period (false if it didn't run). */
+        /** The ownership check made after the last request finished (false if it didn't run). */
         val swonalOwnsMotor: Boolean
     )
 
@@ -243,14 +221,14 @@ object PowerActionLockPolicy {
 
     /**
      * After the second tap: sends a lock request every [LOCK_RETRY_INTERVAL_MS], without waiting
-     * for earlier ones. Once one has gone out [UNANSWERED_GRACE_MS] after the first, it checks
-     * again who owns the motor (the motor may have been handed to stock Tonal meanwhile) and keeps
-     * sending until that check is done, so the last request goes out after it and the kiosk is
-     * still listening right up to the decision. Stops sending at the first answer, or as soon as
-     * the weight reads on (calling [onWeightReadOn] at once), then waits for every request still
-     * out, still checking the weight every [LOCK_RETRY_INTERVAL_MS] meanwhile (a hung daemon can
-     * hold them for seconds). An answer after the weight read on doesn't change the refusal: the
-     * lifter was already told.
+     * for earlier ones, until one has gone out [UNANSWERED_GRACE_MS] after the first. Stops sending
+     * at the first answer, or as soon as the weight reads on (calling [onWeightReadOn] at once),
+     * then waits for every request still out, still checking the weight every
+     * [LOCK_RETRY_INTERVAL_MS] meanwhile (a hung daemon can hold them for seconds). A weight-on
+     * reading is latched: an answer after it doesn't change the refusal (the lifter was already
+     * told). If nothing answered and the weight never read on, checks again who owns the motor, only
+     * now, so the result is fresh at the decision (the motor may have been handed to stock Tonal
+     * meanwhile).
      */
     private suspend fun askAfterSecondTap(
         requestLock: suspend () -> LockAnswer,
@@ -261,7 +239,6 @@ object PowerActionLockPolicy {
     ): AfterTap = coroutineScope {
         val firstAnswer = AtomicReference<LockAnswer?>(null)
         val sent = ArrayList<Deferred<LockAnswer>>()
-        var ownership: Deferred<Boolean>? = null
         val startMs = nowMs()
         var weightOn = false
         fun checkWeight() {
@@ -277,17 +254,13 @@ object PowerActionLockPolicy {
             sent += async {
                 requestLock().also { if (it != LockAnswer.NO_ANSWER) firstAnswer.compareAndSet(null, it) }
             }
-            val check = ownership
-            if (check != null && check.isCompleted) break
-            if (check == null && sentAtMs - startMs >= UNANSWERED_GRACE_MS) ownership = async { swonalOwnsMotor() }
+            if (sentAtMs - startMs >= UNANSWERED_GRACE_MS) break
             delay(LOCK_RETRY_INTERVAL_MS)
         }
-        // None may take the lock after the caller releases it.
+        // Every request finishes on the kiosk's side first, so its answer still counts.
         while (withTimeoutOrNull(LOCK_RETRY_INTERVAL_MS) { sent.awaitAll() } == null) checkWeight()
-        // Not cancelled even when an answer or the weight already settled it: a cancelled root
-        // command isn't stopped, so it finishes (within its timeout) instead.
-        val owns = ownership?.await() ?: false
-        AfterTap(if (weightOn) null else firstAnswer.get() ?: LockAnswer.NO_ANSWER, owns)
+        val silent = !weightOn && firstAnswer.get() == null
+        AfterTap(if (weightOn) null else firstAnswer.get() ?: LockAnswer.NO_ANSWER, silent && swonalOwnsMotor())
     }
 
     private const val WINDOW_S = RESTART_ANYWAY_WINDOW_MS / 1_000L
@@ -295,7 +268,10 @@ object PowerActionLockPolicy {
     /** The daemon client's read timeout (`AppUpdateManager`): how long the last request can take. */
     private const val DAEMON_READ_TIMEOUT_MS = 10_000L
 
-    /** How long after the second tap a still-silent daemon gets the restart: the grace, plus the last request. */
+    /**
+     * About how long after the second tap a still-silent daemon gets the restart: the grace, plus
+     * the last request's timeout (the ownership check after it normally adds under a second).
+     */
     private const val CONFIRMED_RESTART_WITHIN_S = (UNANSWERED_GRACE_MS + DAEMON_READ_TIMEOUT_MS) / 1_000L
 
     const val RESTART_UNANSWERED_MESSAGE =
