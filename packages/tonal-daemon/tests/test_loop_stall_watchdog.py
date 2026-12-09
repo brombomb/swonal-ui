@@ -163,8 +163,8 @@ async def _live_bridge(board: _Board, clock=None, factory=None) -> MotorBridge:
 
 
 def _forget(watchdog: LoopStallWatchdog) -> None:
-    """Test cleanup. Once the watchdog has fired (its os._exit faked here), disarm() refuses by
-    design: forget the stall first, then disarm."""
+    """Test cleanup: disarm, forgetting a stall first if the watchdog fired (its os._exit faked
+    here), since disarm() refuses by design after one."""
     with watchdog._lock:
         watchdog._fired = False
     assert watchdog.disarm()
@@ -172,8 +172,7 @@ def _forget(watchdog: LoopStallWatchdog) -> None:
 
 async def _release(bridge: MotorBridge) -> None:
     """Test cleanup: release_port() after _forget() (release_port() refuses after a fire)."""
-    with bridge._loop_stall._lock:
-        bridge._loop_stall._fired = False
+    _forget(bridge._loop_stall)
     await bridge.release_port()
 
 
@@ -868,19 +867,24 @@ async def test_a_write_in_progress_goes_out_before_the_weight_off_and_a_later_on
         except ControllerError as exc:
             dropped.append(exc)
 
-    early_enable = threading.Thread(target=enable, daemon=True)
-    early_enable.start()  # waits for the write lock from before the commit
-    assert await _wait_for(lambda: lock.waiting == 1)
-    clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
-    checker = threading.Thread(target=watchdog.check, daemon=True)
-    checker.start()
-    assert await _wait_for(motor_bridge_mod._STALL_EXIT_COMMITTED.is_set)
-    late_enable = threading.Thread(target=enable, daemon=True)
-    late_enable.start()
-    transport.release.set()
+    try:
+        early_enable = threading.Thread(target=enable, daemon=True)
+        early_enable.start()  # waits for the write lock from before the commit
+        assert await _wait_for(lambda: lock.waiting == 1)
+        clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
+        checker = threading.Thread(target=watchdog.check, daemon=True)
+        checker.start()
+        assert await _wait_for(motor_bridge_mod._STALL_EXIT_COMMITTED.is_set)
+        late_enable = threading.Thread(target=enable, daemon=True)
+        late_enable.start()
+    finally:
+        transport.release.set()
     for thread in (in_progress, early_enable, checker, late_enable):
         thread.join(timeout=5.0)
         assert not thread.is_alive()
+    for thread in threading.enumerate():  # the WEIGHT OFF's worker: don't count on the grace
+        if thread.name == "swonal-stall-weight-off":
+            thread.join(timeout=5.0)
     assert exits.codes == [LOOP_STALL_EXIT_CODE]
     assert _toggles(transport.writes) == [
         (MessageType.RESISTANCE_PROFILE, None),  # the write in progress finished first
@@ -907,6 +911,26 @@ async def test_once_the_exit_is_committed_release_port_keeps_the_port(manual_che
         assert not bridge._loop_task.done()
         assert bridge.state != "STOCK_MODE"
     finally:
+        await _release(bridge)
+
+
+async def test_a_release_refused_after_a_failed_weight_off_leaves_the_weight_possibly_on(
+    manual_checks, exits
+):
+    clock = _Clock()
+    board = _Board([])
+    bridge = await _live_bridge(board, clock)
+    try:
+        clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
+        assert bridge._loop_stall.check() is True
+        bridge.weight_enabled = True  # e.g. an engage the stalled loop never got to cut
+        board.broken = True  # the disengage before the release fails
+        with pytest.raises(RuntimeError, match="motor port is not released"):
+            await bridge.release_port()
+        assert bridge.weight_enabled is True
+        assert bridge.state == "FAULT"
+    finally:
+        board.broken = False
         await _release(bridge)
 
 

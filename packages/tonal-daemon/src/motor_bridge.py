@@ -452,8 +452,8 @@ class LoopStallWatchdog:
 
     Committing to an exit and disarming are exclusive (both under _lock): once check() has
     committed, disarm() refuses, so release_port() keeps the port and a Stock handoff stops
-    there, before the Stock app is enabled, and from the commit on the controller writes WEIGHT OFF frames only (see
-    _stall_gated()).
+    there, before the Stock app is enabled. From the commit on, the controller writes WEIGHT OFF
+    frames only (see _stall_gated()).
 
     On a stall it sends a last-resort WEIGHT OFF (if an open controller with a synchronous
     disengage is there and motor commands are allowed, see _weight_off_call()) and logs CRITICAL,
