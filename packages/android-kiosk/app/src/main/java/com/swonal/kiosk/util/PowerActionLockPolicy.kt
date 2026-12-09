@@ -337,6 +337,35 @@ object PowerActionLockPolicy {
         }
     }
 
+    /**
+     * Immediately before the command, after [prepareCommand] said [BeforeCommand.GO]: runs
+     * [recordDispatch] (the durable "the command may be running" record, which does I/O) and then
+     * checks again, because a weight-on frame or a lock keeper reply can land during that write.
+     * [weightReportedOn] should latch any weight-on reading since the attempt began. When
+     * [listening] (the no-answer path), a lock keeper acknowledgement since [otherRepliesMark]
+     * means the daemon answered after all ([BeforeCommand.CONFIRM_OFF_FIRST]), an error refuses,
+     * and the ownership marker refuses too. Anything but [BeforeCommand.GO] means nothing was
+     * dispatched. [recordDispatch] returning false gives [BeforeCommand.REFUSE_RECORD_NOT_SAVED].
+     */
+    suspend fun recordDispatchAndRecheck(
+        listening: Boolean,
+        recordDispatch: suspend () -> Boolean,
+        weightReportedOn: () -> Boolean,
+        ownershipUncertain: () -> Boolean,
+        otherReplies: LockReplyLog? = null,
+        otherRepliesMark: Long = 0L
+    ): BeforeCommand {
+        if (!recordDispatch()) return BeforeCommand.REFUSE_RECORD_NOT_SAVED
+        val keeper = if (listening) otherReplies?.replySince(otherRepliesMark) else null
+        return when {
+            listening && ownershipUncertain() -> BeforeCommand.REFUSE_OWNERSHIP_UNCERTAIN
+            weightReportedOn() -> BeforeCommand.REFUSE_WEIGHT_ON
+            keeper == LockAnswer.ERROR -> BeforeCommand.REFUSE
+            keeper == LockAnswer.ACKNOWLEDGED -> BeforeCommand.CONFIRM_OFF_FIRST
+            else -> BeforeCommand.GO
+        }
+    }
+
     /** What [askAfterSecondTap] found. */
     private class AfterTap(
         /** The first answer, [LockAnswer.NO_ANSWER] if none came, or null if the weight read on first. */

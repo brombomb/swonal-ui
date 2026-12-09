@@ -526,6 +526,77 @@ class PowerActionLockPolicyTest {
         }
     }
 
+    /** Runs [PowerActionLockPolicy.recordDispatchAndRecheck] with [duringWrite] happening inside the dispatch write. */
+    private suspend fun recheckAfterDispatchWrite(
+        listening: Boolean = true,
+        saved: Boolean = true,
+        keeper: LockReplyLog = LockReplyLog(),
+        duringWrite: suspend (weightOn: () -> Unit) -> Unit = {}
+    ): Pair<PowerActionLockPolicy.BeforeCommand, Int> {
+        var weightLatched = false
+        var writes = 0
+        val mark = keeper.mark()
+        val next = PowerActionLockPolicy.recordDispatchAndRecheck(
+            listening = listening,
+            recordDispatch = {
+                writes++
+                duringWrite { weightLatched = true }
+                saved
+            },
+            weightReportedOn = { weightLatched },
+            ownershipUncertain = { false },
+            otherReplies = keeper,
+            otherRepliesMark = mark
+        )
+        return next to writes
+    }
+
+    @Test
+    fun `a weight-on pulse during the dispatch write refuses before the command`() = runTest {
+        // The pulse is over by the time the write ends: the latch still has it.
+        val (next, writes) = recheckAfterDispatchWrite { weightOn -> weightOn() }
+        assertEquals(PowerActionLockPolicy.BeforeCommand.REFUSE_WEIGHT_ON, next)
+        assertEquals(1, writes)
+        // The confirm-off path checks the weight again too.
+        assertEquals(PowerActionLockPolicy.BeforeCommand.REFUSE_WEIGHT_ON, recheckAfterDispatchWrite(listening = false) { it() }.first)
+    }
+
+    @Test
+    fun `a lock keeper acknowledgement or error during the dispatch write stops the no-answer command`() = runTest {
+        val acked = LockReplyLog()
+        val (afterAck, _) = recheckAfterDispatchWrite(keeper = acked) { acked.record { LockAnswer.ACKNOWLEDGED } }
+        assertEquals(PowerActionLockPolicy.BeforeCommand.CONFIRM_OFF_FIRST, afterAck)
+        val errored = LockReplyLog()
+        val (afterError, _) = recheckAfterDispatchWrite(keeper = errored) { errored.record { LockAnswer.ERROR } }
+        assertEquals(PowerActionLockPolicy.BeforeCommand.REFUSE, afterError)
+        // An error wins over an acknowledgement, in either order.
+        val both = LockReplyLog()
+        val (afterBoth, _) = recheckAfterDispatchWrite(keeper = both) {
+            both.record { LockAnswer.ACKNOWLEDGED }
+            both.record { LockAnswer.ERROR }
+        }
+        assertEquals(PowerActionLockPolicy.BeforeCommand.REFUSE, afterBoth)
+        // On the confirm-off path the daemon already answered: keeper replies don't stop it.
+        val answered = LockReplyLog()
+        val (confirmOff, _) = recheckAfterDispatchWrite(listening = false, keeper = answered) { answered.record { LockAnswer.ERROR } }
+        assertEquals(PowerActionLockPolicy.BeforeCommand.GO, confirmOff)
+    }
+
+    @Test
+    fun `nothing landing during the dispatch write goes ahead, and an unsaved write refuses`() = runTest {
+        assertEquals(PowerActionLockPolicy.BeforeCommand.GO, recheckAfterDispatchWrite().first)
+        // A keeper reply from before the mark doesn't count.
+        val earlier = LockReplyLog()
+        earlier.record { LockAnswer.ERROR }
+        assertEquals(PowerActionLockPolicy.BeforeCommand.GO, recheckAfterDispatchWrite(keeper = earlier).first)
+        assertEquals(PowerActionLockPolicy.BeforeCommand.REFUSE_RECORD_NOT_SAVED, recheckAfterDispatchWrite(saved = false).first)
+        // Not saved and weight on: nothing is sent either way; the record refusal comes first.
+        assertEquals(
+            PowerActionLockPolicy.BeforeCommand.REFUSE_RECORD_NOT_SAVED,
+            recheckAfterDispatchWrite(saved = false) { it() }.first
+        )
+    }
+
     @Test
     fun `a pending-power record that wasn't saved refuses the no-answer restart`() = runTest {
         val (silent, _) = prepare(recordSaved = false)

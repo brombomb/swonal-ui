@@ -2735,7 +2735,7 @@ class MainActivity : AppCompatActivity() {
                     // lock meanwhile, and the weight latch keeps counting frames, until the command.
                     lockedUntilReboot = true
                     val noAnswerPath = !confirmOff
-                    val next = com.swonal.kiosk.util.PowerActionLockPolicy.prepareCommand(
+                    val prepared = com.swonal.kiosk.util.PowerActionLockPolicy.prepareCommand(
                         listening = noAnswerPath,
                         requestLock = { com.swonal.kiosk.net.AppUpdateManager.requestDaemonMaintenanceLock(daemonUrl, locked = true) },
                         // The separate server app can reach the daemon directly: read it again here.
@@ -2758,6 +2758,30 @@ class MainActivity : AppCompatActivity() {
                             saved
                         }
                     )
+                    // Immediately before the command: from here it may be running, so a later kiosk
+                    // process in this boot must keep the motor locked. Then check again what that
+                    // write may have let through (a weight-on frame, a lock keeper reply): anything
+                    // but GO means nothing is sent, and it's handled as any refusal here (a retry
+                    // keeps the earlier command's record, which is already on disk).
+                    val next = if (prepared != com.swonal.kiosk.util.PowerActionLockPolicy.BeforeCommand.GO) {
+                        prepared
+                    } else {
+                        com.swonal.kiosk.util.PowerActionLockPolicy.recordDispatchAndRecheck(
+                            listening = noAnswerPath,
+                            recordDispatch = {
+                                val saved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    power.markLockedUntilReboot(ctx, com.swonal.kiosk.util.PendingPowerRecord.Phase.DISPATCH_POSSIBLE)
+                                }
+                                saved || retryWhileLocked
+                            },
+                            weightReportedOn = {
+                                repo.isWeightCurrentlyEngaged() || (noAnswerPath && repo.weightOnFrameSince(weightOnMark))
+                            },
+                            ownershipUncertain = { com.swonal.kiosk.util.StockTonalControl.ownershipUncertainty.isUncertain() },
+                            otherReplies = power.lockKeeperReplies,
+                            otherRepliesMark = keeperRepliesMark
+                        )
+                    }
                     if (next == com.swonal.kiosk.util.PowerActionLockPolicy.BeforeCommand.GO) break
                     if (!retryWhileLocked) {
                         // Nothing was sent: undo the bookkeeping so the lock is released below.
@@ -2790,18 +2814,6 @@ class MainActivity : AppCompatActivity() {
                             return@launch
                         }
                     }
-                }
-                // Immediately before the command: from here it may be running, so a later kiosk
-                // process in this boot must keep the motor locked. Not saved: nothing is sent.
-                val dispatchRecorded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    power.markLockedUntilReboot(ctx, com.swonal.kiosk.util.PendingPowerRecord.Phase.DISPATCH_POSSIBLE)
-                }
-                if (!dispatchRecorded && !retryWhileLocked) {
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { power.clearLockedUntilReboot(ctx) }
-                    power.stopLockKeeper()
-                    lockedUntilReboot = false
-                    Toast.makeText(ctx, com.swonal.kiosk.util.PowerActionLockPolicy.RECORD_NOT_SAVED_MESSAGE, Toast.LENGTH_LONG).show()
-                    return@launch
                 }
                 // Taps meanwhile must not queue "still running" toasts ahead of this one.
                 power.cancelAttemptInProgressToast()

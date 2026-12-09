@@ -155,9 +155,20 @@ class DaemonEndpointTest {
      * command line, with NUL-separated arguments, and socket inodes) and a `net/tcp` table. Skipped
      * where there is no POSIX `sh` or symlinks can't be made (Windows); CI runs it on Linux.
      */
-    private fun runRealProbe(processes: Map<Int, Pair<String, List<Long>>>, tcp: List<String>): String {
+    private fun runRealProbe(
+        processes: Map<Int, Pair<String, List<Long>>>,
+        tcp: List<String>,
+        unreadableCmdlinePid: Int? = null,
+        gonePid: Int? = null,
+        expectExit: Int = 0
+    ): String {
         val sh = java.io.File("/bin/sh")
-        org.junit.jupiter.api.Assumptions.assumeTrue(sh.canExecute(), "needs a POSIX /bin/sh")
+        // On CI (Linux) this must run, never skip: a skip there fails instead.
+        val onCi = System.getenv("CI") == "true"
+        fun require(condition: Boolean, what: String) {
+            if (onCi) assertTrue(condition, "CI must run the real probe test: $what") else org.junit.jupiter.api.Assumptions.assumeTrue(condition, what)
+        }
+        require(sh.canExecute(), "needs a POSIX /bin/sh")
         val root = java.nio.file.Files.createTempDirectory("fake-proc")
         try {
             for ((pid, process) in processes) {
@@ -169,7 +180,7 @@ class DaemonEndpointTest {
                     val link = runCatching {
                         java.nio.file.Files.createSymbolicLink(fd.resolve((i + 3).toString()), java.nio.file.Paths.get("socket:[$inode]"))
                     }
-                    org.junit.jupiter.api.Assumptions.assumeTrue(link.isSuccess, "needs symlinks")
+                    require(link.isSuccess, "needs symlinks")
                 }
             }
             java.nio.file.Files.createDirectories(root.resolve("net"))
@@ -180,9 +191,18 @@ class DaemonEndpointTest {
                 val dir = java.nio.file.Files.createDirectories(root.resolve(pid.toString()).resolve("fd")).parent
                 java.nio.file.Files.write(dir.resolve("cmdline"), "$argv0${nul}-c$nul$script$nul".toByteArray())
             }
+            // A cmdline that can't be read (a directory: read fails even as root) while the process exists.
+            if (unreadableCmdlinePid != null) {
+                java.nio.file.Files.createDirectories(root.resolve(unreadableCmdlinePid.toString()).resolve("cmdline"))
+            }
+            // A pid the glob lists but that is gone by the time it is read.
+            if (gonePid != null) {
+                val link = runCatching { java.nio.file.Files.createSymbolicLink(root.resolve(gonePid.toString()), root.resolve("no-such-process")) }
+                require(link.isSuccess, "needs symlinks")
+            }
             val process = ProcessBuilder(sh.path, "-c", script).redirectErrorStream(false).start()
             val out = process.inputStream.bufferedReader().readText()
-            assertEquals(0, process.waitFor(), out)
+            assertEquals(expectExit, process.waitFor(), out)
             return out.trim()
         } finally {
             root.toFile().deleteRecursively()
@@ -192,6 +212,15 @@ class DaemonEndpointTest {
     private val nul = 0.toChar()
     private val newline = 10.toChar().toString()
     private fun daemonCmdline() = "python3${nul}-m${nul}src.main$nul"
+
+    @Test
+    fun `the real probe script refuses a command line it can't read, and skips a process that is gone`() {
+        val unreadable = runRealProbe(emptyMap(), listOf(tcpHeader), unreadableCmdlinePid = 777, expectExit = 7)
+        assertFalse(DaemonEndpoint.listenerAllowsPort(7, unreadable, port), unreadable)
+        val gone = runRealProbe(mapOf(1234 to (daemonCmdline() to listOf(4242L))), listOf(tcpHeader, loopbackListener), gonePid = 778)
+        assertFalse(gone.contains("pid=778"), gone)
+        assertTrue(allows(gone), gone)
+    }
 
     @Test
     fun `the real probe script doesn't take the inspection shell or su for a daemon`() {

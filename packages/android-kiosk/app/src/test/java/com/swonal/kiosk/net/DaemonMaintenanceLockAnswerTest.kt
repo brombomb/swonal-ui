@@ -75,6 +75,45 @@ class DaemonMaintenanceLockAnswerTest {
     }
 
     @Test
+    fun `the one request on the wire survives local timeouts and a caller that gives up`() = runBlocking {
+        // A hung daemon: accepts, reads the request, never answers. Each request ends only at the
+        // client's 10 s read timeout, when its socket closes; the next must not connect before that,
+        // even though the first one's caller has given up meanwhile. (Two timeouts: about 20 s.)
+        ServerSocket(0, 50, InetAddress.getByName("127.0.0.1")).use { listener ->
+            val acceptedAtMs = java.util.Collections.synchronizedList(ArrayList<Long>())
+            val acceptor = thread(isDaemon = true) {
+                repeat(2) {
+                    val socket = try {
+                        listener.accept()
+                    } catch (e: SocketException) {
+                        return@thread
+                    }
+                    acceptedAtMs += System.nanoTime() / 1_000_000L
+                    thread(isDaemon = true) {
+                        socket.use { s ->
+                            val buffer = ByteArray(1024)
+                            runCatching { while (s.getInputStream().read(buffer) >= 0) Unit }
+                        }
+                    }
+                }
+            }
+            val url = "http://127.0.0.1:${listener.localPort}"
+            val first = async(kotlinx.coroutines.Dispatchers.IO) { AppUpdateManager.requestDaemonMaintenanceLock(url, locked = true) }
+            while (acceptedAtMs.isEmpty()) kotlinx.coroutines.delay(10L)
+            val second = async(kotlinx.coroutines.Dispatchers.IO) { AppUpdateManager.requestDaemonMaintenanceLock(url, locked = true) }
+            kotlinx.coroutines.delay(200L)
+            first.cancel()
+            kotlinx.coroutines.delay(2_000L)
+            assertEquals(1, acceptedAtMs.size, "a second request connected while the first one's socket was open")
+            assertEquals(LockAnswer.NO_ANSWER, second.await())
+            acceptor.join(2_000L)
+            assertEquals(2, acceptedAtMs.size)
+            // The second connected only once the first timed out locally (10 s read timeout).
+            assertTrue(acceptedAtMs[1] - acceptedAtMs[0] >= 9_000L, "gap ${acceptedAtMs[1] - acceptedAtMs[0]} ms")
+        }
+    }
+
+    @Test
     fun `an error status is an answer, not a dead daemon`() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(500))
         assertEquals(LockAnswer.ERROR, AppUpdateManager.requestDaemonMaintenanceLock(daemonUrl(), locked = true))
