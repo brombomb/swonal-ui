@@ -72,9 +72,18 @@ LINK_DISENGAGE_CONFIRM_SEC = 1.0
 # board applying the disengage. The window spans more than two such batches.
 LINK_DISENGAGE_SETTLE_SEC = 0.25
 LINK_DISENGAGE_SETTLE_SAMPLES = 3
-# A refused button press confirms its disengage again after each WEIGHT OFF (or cutoff) sent past
-# the command lock meanwhile; past this long after its write it stops and stays in FAULT with the
-# weight counted possibly on (_disengage_after_held_press_unlocked).
+# A refused button press sends a disengage and waits for the board to confirm it, again after each
+# WEIGHT OFF sent past the command lock meanwhile (_disengage_after_held_press_unlocked). The whole
+# confirmation is capped at this, counted from before its write: past it the press stays in FAULT
+# with the weight counted possibly on.
+# The heartbeat watchdog, bar-tilt and inactivity cutoffs hold their disengage while it confirms
+# (_held_press_confirming): the press is already sending and confirming that disengage, and each
+# cutoff write would make it confirm again (with a stale heartbeat the watchdog fires every
+# telemetry tick, so the press would never finish). Their timers and the bar's dwell keep running,
+# so a cutoff that came due fires on the first tick after a press that ends in FAULT: at most this
+# long after the press's write, plus a write still draining. Resending sooner would not help: each
+# confirmation pass gives up LINK_DISENGAGE_CONFIRM_SEC after it starts, and every pass starts once
+# the latest disengage write has returned, so while the press confirms none is much older than that.
 HELD_PRESS_CONFIRM_CAP_SEC = 3 * LINK_DISENGAGE_CONFIRM_SEC
 
 
@@ -1642,21 +1651,25 @@ class MotorBridge:
         _send_disengage_after_reconnect(), which waits for fresh samples reading off (up to
         LINK_DISENGAGE_CONFIRM_SEC). Meanwhile WEIGHT OFF, a toggle that turns the weight off, and
         the uncommanded-engage guard don't wait for the lock (_bring_up_active, as during a
-        bring-up); the heartbeat watchdog, bar-tilt and inactivity cutoffs pause (they would only
-        ask for the same disengage again, every telemetry tick while the heartbeat is stale) and act
-        again once this ends. Their writes returning leave weight_enabled set
+        bring-up); the heartbeat watchdog, bar-tilt and inactivity cutoffs hold their disengage,
+        with their timers running, and fire on the next tick if this ends in FAULT (see
+        HELD_PRESS_CONFIRM_CAP_SEC). Their writes returning leave weight_enabled set
         (_held_press_confirming): only this confirmation clears it, and after any of them it waits
-        for their writes and confirms again from samples received after them, for at most
-        HELD_PRESS_CONFIRM_CAP_SEC after its write. Once confirmed, the bridge is back in
-        IDLE_WEIGHT_OFF with the weight off (or stays in FAULT, with the weight off, if it was in
-        FAULT before). If the write fails, the board doesn't confirm off in time, a WEIGHT OFF sent
-        meanwhile fails or comes after the last confirmation, they keep coming past that cap, the
-        link is lost meanwhile, or it is cancelled, it stays in FAULT with weight_enabled True:
-        /health and the apps report the weight possibly on, and the heartbeat watchdog and the
-        uncommanded-engage guard keep retrying. A later successful disengage clears weight_enabled;
-        FAULT stays, as for any failed disengage. The failure is otherwise only logged and the
-        refusal still raised, so the apps are told why the press didn't engage. Without a motor
-        board (--mock) nothing can latch, so it is a plain disengage.
+        for their writes and confirms again from samples received after them. All of it, each pass
+        included, must finish within HELD_PRESS_CONFIRM_CAP_SEC of the write, and a sample reading
+        the latch on while it drains their writes afterwards fails it. As after a bring-up, an
+        enable or toggle that waited for the lock meanwhile is refused (_off_epoch). Once confirmed,
+        the bridge is back in IDLE_WEIGHT_OFF with the weight off (or stays in FAULT, with the
+        weight off, if it was in FAULT before). If the write fails, the board doesn't confirm off in
+        time, a WEIGHT OFF sent meanwhile fails or comes after the last confirmation, the latch
+        reads on after it, the cap runs out, the link is lost meanwhile, or it is cancelled, it
+        stays in FAULT with weight_enabled True: /health and the apps report the weight possibly on,
+        and the heartbeat watchdog keeps retrying. That lasts until a later WEIGHT OFF's write
+        returns: as for any failed disengage, that clears weight_enabled without waiting for
+        telemetry, so /health then reports the weight off. FAULT stays, and in FAULT the
+        uncommanded-engage guard still disengages a latch that reads on. The failure is otherwise
+        only logged and the refusal still raised, so the apps are told why the press didn't engage.
+        Without a motor board (--mock) nothing can latch, so it is a plain disengage.
         """
         if self.state in ("STOCK_MODE", "DISCONNECTED") or self._read_only_link():
             return
@@ -1676,6 +1689,7 @@ class MotorBridge:
             self._held_press_confirming = True  # only this confirmation clears weight_enabled
             self._bring_up_offs = []
             self._bring_up_active = True  # from here WEIGHT OFF doesn't wait for _cmd_lock
+            watches: list = []  # the latch watch started right after the last confirmation
             try:
                 try:
                     if self._link_lost:
@@ -1683,34 +1697,64 @@ class MotorBridge:
                             "Motor board link lost: cannot send disengage until it reconnects "
                             "(the reconnect disengages first)"
                         )
-                    if not await self._send_disengage_after_reconnect():
-                        raise RuntimeError("no disengage could be sent, so none was confirmed")
-                    while self._off_epoch != epoch:
-                        # A WEIGHT OFF (or cutoff) went past the lock meanwhile (each bumps
-                        # _off_epoch). Its write may still be in flight, or have landed after the
-                        # samples that confirmed this one, and the latch may have been set again
-                        # since. Wait for those writes, then confirm again from samples received
-                        # after them.
-                        if time.monotonic() >= deadline:
-                            raise RuntimeError(
-                                "WEIGHT OFF kept arriving: disengage not confirmed within "
-                                f"{HELD_PRESS_CONFIRM_CAP_SEC:.1f} s"
+                    # The cap bounds the whole confirmation, each pass included, so none can finish
+                    # after it.
+                    confirming = asyncio.ensure_future(
+                        self._send_and_confirm_held_press_off(epoch, watches)
+                    )
+                    try:
+                        await asyncio.wait(
+                            {confirming}, timeout=max(0.0, deadline - time.monotonic())
+                        )
+                    finally:
+                        if not confirming.done():
+                            # Past the cap, or this press was cancelled. Its own write runs in a
+                            # worker thread (_send_disengage_after_reconnect() finishes it even
+                            # when cancelled): keep the lock until that has returned, however
+                            # often this is cancelled meanwhile.
+                            confirming.cancel()
+                            await _finish_even_if_cancelled(
+                                asyncio.gather(confirming, return_exceptions=True)
                             )
-                        epoch = self._off_epoch
-                        await self._wait_for_offs_past_the_lock()
-                        await self._confirm_board_off_from_now()
+                    if confirming.cancelled():
+                        raise RuntimeError(
+                            "disengage not confirmed within "
+                            f"{HELD_PRESS_CONFIRM_CAP_SEC:.1f} s of the press"
+                        )
+                    epoch = confirming.result()  # raises what the confirmation raised
                 finally:
-                    # Every WEIGHT OFF sent past the lock meanwhile has finished before this
+                    # Close the bypass first: a WEIGHT OFF from here on waits for the lock and runs
+                    # right after this press, so the drain below waits only for the writes already
+                    # sent; new ones arriving faster than they finish can't keep it going past the
+                    # cap. Every WEIGHT OFF sent past the lock meanwhile has finished before this
                     # returns.
-                    off_error = await self._end_bring_up_offs()
+                    self._bring_up_active = False
+                    try:
+                        off_error = await self._end_bring_up_offs()
+                    finally:
+                        arrived_late = self._off_epoch != epoch
+                        # This press turned the weight off (or left it possibly on, in FAULT). An
+                        # enable, or a toggle sent while the weight still read possibly on, that
+                        # has waited for the lock since must not engage it now, as after a
+                        # bring-up.
+                        self._off_epoch += 1
             finally:
                 self._held_press_confirming = False
+                latch_on = [self._end_latch_watch(watch) for watch in watches]  # end each one
+            latch_seen_on = any(latch_on)
             if off_error is not None:
                 raise off_error
-            if self._off_epoch != epoch:
+            if arrived_late:
                 # One went past the lock while the drain above waited for the writes: no samples
                 # after its write were checked, so this press can't report off.
                 raise RuntimeError("a WEIGHT OFF arrived after the last confirmation")
+            if latch_seen_on:
+                raise RuntimeError("the board reported its latch on after the last confirmation")
+            if time.monotonic() > deadline:  # the drain above can outlast the cap
+                raise RuntimeError(
+                    "disengage not confirmed within "
+                    f"{HELD_PRESS_CONFIRM_CAP_SEC:.1f} s of the press"
+                )
             if self._link_lost or self._controller_link_dead():
                 # Lost while it waited (the telemetry loop declares it without the lock): the
                 # board's last samples prove nothing now. Stay in FAULT for the reconnect, which
@@ -1726,6 +1770,49 @@ class MotorBridge:
         self._mark_disengaged()
         if was_state != "FAULT":
             self.state = "IDLE_WEIGHT_OFF"
+
+    async def _send_and_confirm_held_press_off(self, epoch: int, watches: list) -> int:
+        """Send the held press's disengage and wait for the board to confirm it; then, while a
+        WEIGHT OFF (or cutoff) has gone past the lock meanwhile (each bumps _off_epoch), wait for
+        those writes and confirm again from samples received after them: such a write may still
+        be in flight, or land after the samples that confirmed this one, and the latch may have
+        been set again since. Returns the _off_epoch the last confirmation covers. The caller
+        bounds the whole of it (HELD_PRESS_CONFIRM_CAP_SEC).
+
+        Right after the last confirmation, with no await in between, it starts a latch watch and
+        appends it to `watches`: the caller still drains the writes sent past the lock, which can
+        yield to the event loop, and a sample reading the latch on in that time must fail the
+        press. The caller ends the watch."""
+        if not await self._send_disengage_after_reconnect():
+            raise RuntimeError("no disengage could be sent, so none was confirmed")
+        while self._off_epoch != epoch:
+            epoch = self._off_epoch
+            await self._wait_for_offs_past_the_lock()
+            await self._confirm_board_off_from_now()
+        watches.append(self._start_latch_watch())
+        return epoch
+
+    def _start_latch_watch(self) -> tuple:
+        """Start collecting the board's latch from the frames received from now on (see
+        _end_latch_watch)."""
+        ctrl = self._controller
+        tap = self._latch_tap_for(ctrl)
+        if tap is not None:
+            tap.start()
+        return ctrl, tap
+
+    def _end_latch_watch(self, watch: tuple) -> bool:
+        """Stop a _start_latch_watch() watch. True unless every frame the tap saw since it started,
+        and the newest sample now, read the latch off. The newest sample counts even if it came
+        before the watch started: a frame received between the confirmation's own tap and this
+        one would otherwise be missed, and a latch that read on stays on until a disengage."""
+        ctrl, tap = watch
+        latches = []
+        if tap is not None:
+            latches = [latch for _t, latch, _sample in tap.drain()]
+            tap.stop()
+        latches.append(getattr(getattr(ctrl, "telemetry", None), "device_enabled", None))
+        return any(latch is not False for latch in latches)
 
     async def _wait_for_offs_past_the_lock(self) -> None:
         """Wait for the WEIGHT OFF writes sent past the lock so far, without ending that bypass
@@ -2039,17 +2126,11 @@ class MotorBridge:
         for at least `bar_tilt_dwell_ms` while using the Smart Bar.
         Returns True if cutout triggered.
         """
-        # Not while a refused button press confirms its disengage (_held_press_confirming): that
-        # press is already sending and confirming one, bounded by HELD_PRESS_CONFIRM_CAP_SEC, and
-        # ends in FAULT with weight_enabled True if it can't, after which this cutoff acts again.
-        # Its weight_enabled True only means "possibly on" until then: firing here would only
-        # send the same disengage again, each one making the press confirm again.
         if (
             not self.bar_tilt_enabled
             or not self.weight_enabled
             or self.active_accessory != "BAR"
             or self._read_only_link()
-            or self._held_press_confirming
         ):
             self._bar_tilt_start_time = None
             return False
@@ -2060,6 +2141,11 @@ class MotorBridge:
             if self._bar_tilt_start_time is None:
                 self._bar_tilt_start_time = now
             elif (now - self._bar_tilt_start_time) * 1000.0 >= self.bar_tilt_dwell_ms:
+                # Not yet while a refused button press confirms its disengage
+                # (_held_press_confirming): see HELD_PRESS_CONFIRM_CAP_SEC. The dwell keeps running,
+                # so if the press ends in FAULT this fires on the next tick.
+                if self._held_press_confirming:
+                    return False
                 logger.warning("Bar Tilt Cutout Triggered! Cable delta=%.1f", delta)
                 await self.disable_resistance()
                 self._bar_tilt_start_time = None
@@ -2077,16 +2163,16 @@ class MotorBridge:
 
     async def _check_watchdog(self) -> bool:
         """Emergency disable resistance if client heartbeat expired (monotonic clock)."""
-        # Not while a refused button press confirms its disengage (_held_press_confirming): that
-        # press is already sending and confirming one, bounded by HELD_PRESS_CONFIRM_CAP_SEC, and
-        # ends in FAULT with weight_enabled True if it can't, after which this cutoff acts again.
-        # Its weight_enabled True only means "possibly on" until then: firing here would only
-        # send the same disengage again, each one making the press confirm again.
-        if self._held_press_confirming:
-            return False
         now = time.monotonic()
         if now - self.last_heartbeat > self.watchdog_timeout_sec:
-            if self.weight_enabled and not self._read_only_link():
+            # Not yet while a refused button press confirms its disengage
+            # (_held_press_confirming): see HELD_PRESS_CONFIRM_CAP_SEC. If the press ends in FAULT,
+            # this fires on the next tick.
+            if (
+                self.weight_enabled
+                and not self._read_only_link()
+                and not self._held_press_confirming
+            ):
                 logger.warning("Heartbeat missed! Emergency disabling resistance.")
                 await self.disable_resistance()
                 self._emit_event(
@@ -2104,16 +2190,10 @@ class MotorBridge:
     ) -> bool:
         """Auto-disengage resistance if cables remain stationary for `inactivity_cutoff_sec` (default 45s)."""
         now = time.monotonic()
-        # Not while a refused button press confirms its disengage (_held_press_confirming): that
-        # press is already sending and confirming one, bounded by HELD_PRESS_CONFIRM_CAP_SEC, and
-        # ends in FAULT with weight_enabled True if it can't, after which this cutoff acts again.
-        # Its weight_enabled True only means "possibly on" until then: firing here would only
-        # send the same disengage again, each one making the press confirm again.
         if (
             not self.weight_enabled
             or self.inactivity_cutoff_sec <= 0
             or self._read_only_link()
-            or self._held_press_confirming
         ):
             self._last_cable_activity_ts = now
             self._last_activity_cable_pos = None
@@ -2136,6 +2216,11 @@ class MotorBridge:
             return False
 
         if now - self._last_cable_activity_ts >= self.inactivity_cutoff_sec:
+            # Not yet while a refused button press confirms its disengage
+            # (_held_press_confirming): see HELD_PRESS_CONFIRM_CAP_SEC. The timer keeps running, so
+            # if the press ends in FAULT this fires on the next tick.
+            if self._held_press_confirming:
+                return False
             logger.warning(
                 "Inactivity Auto-Cutoff triggered after %.1fs with no cable movement!",
                 self.inactivity_cutoff_sec,
