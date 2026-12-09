@@ -4599,6 +4599,27 @@ class SwonalRepository(
         }
     }
 
+    /**
+     * Under [telemetryLock], in the same block as a routine advance that sent a Work-In partner's load
+     * for the next step ([sentSeq], the [weightIntentSeq] that send took) but didn't show that step (a
+     * change asked for meanwhile superseded it): the partner's load for the step still shown ([load]),
+     * owed for [lifterId] only, so the next weight-off frame ([deliverOwedWeight]) or engage
+     * ([carryOwedWeight]) puts it back before that step is lifted. Nothing if another weight came
+     * after that send (a newer load is the motor's to keep), [lifterId] no longer lifts, or Work-In is
+     * off. In place of the change's own [settleChangeWeight], which would drop it again: true if owed.
+     */
+    private fun oweShownPartnerLoadLocked(lifterId: String, load: WeightCommand, sentSeq: Long): Boolean {
+        val revision = localEngine.workInRevision() ?: return false
+        synchronized(weightSendLock) {
+            if (weightIntentSeq.get() != sentSeq || localEngine.getSessionState().activeUserId != lifterId) return false
+            val seq = weightIntentSeq.incrementAndGet()
+            owedWeight = OwedWeight(seq, load)
+            recordLifterWeightLocked(seq, lifterId, revision)
+        }
+        changeWeightSeqAtStart = null
+        return true
+    }
+
     private fun recordLifterWeightLocked(seq: Long, lifterId: String, pairRevision: Long?) {
         lifterWeightSeq = seq
         lifterWeightUserId = lifterId
@@ -8550,6 +8571,8 @@ class SwonalRepository(
                     // The next step's attachment applies after a partner rotation too, when it differs.
                     // With nothing needing the weight off, that attachment is the logged step's own:
                     // the weight isn't turned off if it comes on during the send.
+                    // The weightIntentSeq the partner's next-step load took as it went out, if it did.
+                    var partnerNextStepSeq: Long? = null
                     val sendNextStep = { nextAccessory: String?, changesAttachment: Boolean, needsOff: Boolean, nextStepLoadOwed: Boolean ->
                         sendAttachmentAndWeight(
                             nextAccessory?.takeIf { rotation == null || changesAttachment },
@@ -8566,7 +8589,7 @@ class SwonalRepository(
                                         setWeightTracked(
                                             partnerNextStepLoad.weightLb, partnerNextStepLoad.mode, partnerNextStepLoad.modifierPct,
                                             allowWhileEngaged = false, owedIfLinkLost = false
-                                        )
+                                        ).also { partnerNextStepSeq = it.seq }
                                     }
                                 } else {
                                     MotorSend.SENT
@@ -8635,6 +8658,16 @@ class SwonalRepository(
                                     // Sent, but a step change was asked for meanwhile: don't leave
                                     // the next step's attachment and load on under the step shown.
                                     disableWeight()
+                                    // Nor the partner's load for the next step: theirs for the step
+                                    // shown is owed again (unless a newer load came since), so it goes
+                                    // back on before that step is lifted if the change asked for
+                                    // doesn't apply.
+                                    val sentSeq = partnerNextStepSeq
+                                    if (sentSeq != null && rotation != null && rotationLoad != null &&
+                                        showsLoggedStep(_uiStateFlow.value) && loggedPairIsCurrent()
+                                    ) {
+                                        oweShownPartnerLoadLocked(rotation.rotatedToUserId, rotationLoad, sentSeq)
+                                    }
                                 }
                             }
                         }
