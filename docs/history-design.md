@@ -171,8 +171,7 @@ live in `com.swonal.kiosk.strength` (`StrengthMoves`, `StrengthEngine`).
 - **Which sets count.** `strengthReportFor` (`db/history/StrengthQueries.kt`) reads the lifter's live sets:
   a set belongs to its own lifter, or to the workout's owner when it names none. Deleted sets and deleted
   workouts never count, nor do workouts whose start can't be read or is before 1970. A set needs at least one
-  completed rep and a weight from 0 to 200 lb (heavier rows are bad data); sets at 0 lb are still read, but
-  only so the move is listed with its reason.
+  completed rep and a weight from 0 to 200 lb (heavier rows are bad data).
 - **What doesn't count:** bodyweight moves (Push-Up), off-Tonal moves, time-tracked moves, exercises
   whose group is "Full Body" or other text, sets whose exercise row is missing (an exercise deleted from
   the library keeps counting), and sets at 0 lb. Each move that doesn't count is still listed in the
