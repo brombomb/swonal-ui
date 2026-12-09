@@ -172,7 +172,7 @@ live in `com.swonal.kiosk.strength` (`StrengthMoves`, `StrengthEngine`).
   a set belongs to its own lifter, or to the workout's owner when it names none. Deleted sets and deleted
   workouts never count, nor do workouts whose start can't be read or is before 1970. A set needs at least one
   completed rep and a weight from 0 to 200 lb (heavier rows are bad data); sets at 0 lb are read only so the
-  move is listed with its reason. An exercise deleted from the library keeps counting by its stored row.
+  move is listed with its reason.
 - **What doesn't count:** bodyweight moves (Push-Up), off-Tonal moves, time-tracked moves, exercises
   whose group is "Full Body" or other text, sets whose exercise row is missing (an exercise deleted from
   the library keeps counting), and sets at 0 lb. The report still lists them with the reason; they never
