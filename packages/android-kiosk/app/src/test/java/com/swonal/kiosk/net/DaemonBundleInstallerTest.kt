@@ -35,10 +35,17 @@ class DaemonBundleInstallerTest {
         const val LEGACY_BOOT_SCRIPT_BACKUP = DaemonBundleInstaller.LEGACY_BOOT_SCRIPT_BACKUP
         const val IMPORTS = "import src.main, uvicorn; from swolectl import Controller, SafetyPolicy"
         const val STATE_DIR = DaemonBundleInstaller.START_CHECK_STATE_DIR
-        const val TOKEN = "testtoken"
-        val PREPARE = DaemonBundleInstaller.buildStopCheckCommand(TOKEN)
+        const val BOOT_ID = "/proc/sys/kernel/random/boot_id"
+        const val TOKEN = "100x0xtest"
+        val PREPARE = DaemonBundleInstaller.buildPrepareCheckCommand(TOKEN)
         val CHECK = DaemonBundleInstaller.buildStartCheckCommand(TOKEN)
-        val STOP = DaemonBundleInstaller.buildStopCheckCommand()
+        val STOP = DaemonBundleInstaller.buildStopCheckCommand(TOKEN)
+
+        /** An attempt before [TOKEN]'s (as Magisk might still run its commands late). */
+        const val OLDER_TOKEN = "99x999xolder"
+
+        /** An attempt after [TOKEN]'s. */
+        const val NEWER_TOKEN = "100x1xnewer"
         const val CHECK_TIMEOUT_MS =
             DaemonBundleInstaller.START_CHECK_TIMEOUT_SEC * 1000L + DaemonBundleInstaller.START_CHECK_TIMEOUT_MARGIN_MS
         const val STOP_TIMEOUT_MS = DaemonBundleInstaller.START_CHECK_STOP_TIMEOUT_MS
@@ -147,7 +154,8 @@ class DaemonBundleInstallerTest {
         val swap = commands[5]
         assertTrue(
             swap.startsWith(
-                "rm -rf \"$BACKUP_DIR\" \"$BOOT_SCRIPT_BACKUP\" \"$LEGACY_BOOT_SCRIPT_BACKUP\" \"$BOOT_SCRIPT_STAGED\" && "
+                "rm -rf \"$BACKUP_DIR\" \"$BOOT_SCRIPT_BACKUP\" \"${DaemonBundleInstaller.BOOT_SCRIPT_CREATED}\" " +
+                    "\"$LEGACY_BOOT_SCRIPT_BACKUP\" \"$BOOT_SCRIPT_STAGED\" && "
             ),
             "only the previous deploy's backups are cleared, right before the swap: $swap"
         )
@@ -178,21 +186,29 @@ class DaemonBundleInstallerTest {
         )
         assertTrue(CHECK.contains("\"\$@\" sh -c '"), CHECK)
         assertTrue(CHECK.contains(" sh \"\$S\" \"$TOKEN\" \"\$boot\" </dev/null & starter=\$!; "), CHECK)
-        // The leader records its session, then starts only if its token is still the current one.
-        // (its own start time and the boot id, in one rename, so a reader never sees half a record).
-        val leader = "{ [ -n \"\${20}\" ] && echo \"\${20} \$b\" > \"\$d/.new.\$\$\" && " +
-            "mv -f \"\$d/.new.\$\$\" \"\$d/session.\$\$\"; } || " +
-            "{ echo \"start check: could not record its session\" >&2; exit ${DaemonBundleInstaller.NO_RECORD_EXIT_STATUS}; }; " +
-            "cur=; [ ! -f \"\$d/current\" ] || read -r cur < \"\$d/current\"; " +
-            "[ \"\$cur\" = \"\$t\" ] || { echo \"start check: stopped before it began\" >&2; " +
-            "exit ${DaemonBundleInstaller.STOPPED_EXIT_STATUS}; }; " +
+        // The leader needs a boot id, records its session (its own start time, the boot id and the
+        // token, in one rename, so a reader never sees half a record), and only then checks that its
+        // attempt is recorded, not stopped, and not followed by a newer one.
+        val leaderParts = listOf(
+            "d=\$1; t=\$2; b=\$3; [ -n \"\$b\" ] || { echo \"start check: no boot id\" >&2; exit ${DaemonBundleInstaller.NO_RECORD_EXIT_STATUS}; }; ",
+            "{ [ -n \"\${20}\" ] && echo \"\${20} \$b \$t\" > \"\$d/.new.\$\$\" && mv -f \"\$d/.new.\$\$\" \"\$d/session.\$\$\"; } || ",
+            "{ [ -f \"\$d/attempt.\$t\" ] && [ ! -e \"\$d/stopped.\$t\" ]; } || " +
+                "{ echo \"start check: stopped before it began\" >&2; exit ${DaemonBundleInstaller.STOPPED_EXIT_STATUS}; }; ",
+            "if newer \"\$x\" \"\$t\"; then echo \"start check: a newer update attempt has started\" >&2; " +
+                "exit ${DaemonBundleInstaller.STOPPED_EXIT_STATUS}; fi; done; ",
             "if [ -f \"check-daemon.sh\" ]; then sh \"check-daemon.sh\"; " +
-            "else ( ${DaemonBundleInstaller.START_CHECK_FALLBACK} ); fi; exit \$?"
-        assertTrue(CHECK.contains("sh -c 'd=\$1; t=\$2; b=\$3; "), CHECK)
-        assertTrue(CHECK.contains(leader.replace("'", "'\\''") + "' sh "), CHECK)
+                "else ( ${DaemonBundleInstaller.START_CHECK_FALLBACK} ); fi; exit \$?"
+        )
+        var at = CHECK.indexOf("sh -c '")
+        for (part in leaderParts) {
+            val next = CHECK.indexOf(part.replace("'", "'\\''"), at)
+            assertTrue(next > at, "leader in order, missing: $part\n$CHECK")
+            at = next
+        }
+        assertTrue(CHECK.contains("exit \$?' sh \"\$S\" \"$TOKEN\" \"\$boot\""), CHECK)
         // One deadline for the whole session, and whatever is left of it is stopped at the end.
         assertTrue(CHECK.contains("(sleep ${DaemonBundleInstaller.START_CHECK_TIMEOUT_SEC}; "), CHECK)
-        // Only its own session: others are the kiosk's stop's to stop, after it has replaced `current`.
+        // Only its own session: others are the kiosk's stops' to stop.
         assertTrue(
             CHECK.endsWith(
                 "[ ! -f \"\$S/session.\$starter\" ] || stop_session \"\$S/session.\$starter\" own || " +
@@ -204,10 +220,11 @@ class DaemonBundleInstallerTest {
         // `kill -SIG -- -PGID` is a usage error in dash (and BusyBox ash parses it differently): no `--`.
         assertFalse(CHECK.contains("kill -KILL --") || CHECK.contains("kill -0 --") || CHECK.contains("\" -- \"-"), CHECK)
         assertThrows(IllegalArgumentException::class.java) { DaemonBundleInstaller.buildStartCheckCommand("x; reboot") }
-        assertThrows(IllegalArgumentException::class.java) {
-            DaemonBundleInstaller.buildStartCheckCommand(DaemonBundleInstaller.STOPPED_CHECK_TOKEN)
-        }
+        assertThrows(IllegalArgumentException::class.java) { DaemonBundleInstaller.buildStartCheckCommand("testtoken") }
         assertThrows(IllegalArgumentException::class.java) { DaemonBundleInstaller.buildStopCheckCommand("\$(id)") }
+        assertThrows(IllegalArgumentException::class.java) { DaemonBundleInstaller.buildPrepareCheckCommand("1x2x3; reboot") }
+        // A deploy's token is its time since boot, so a later deploy's is newer.
+        assertTrue(DaemonBundleInstaller.newCheckToken(123_456L).startsWith("123x456x"))
     }
 
     @Test
@@ -640,6 +657,7 @@ class DaemonBundleInstallerTest {
         assertEquals("old boot", dev.read(BOOT_SCRIPT), "the boot script is untouched")
         assertFalse(dev.file(BOOT_SCRIPT_BACKUP).exists())
         assertFalse(dev.file(BOOT_SCRIPT_STAGED).exists())
+        assertFalse(dev.file(DaemonBundleInstaller.BOOT_SCRIPT_CREATED).exists())
     }
 
     @Test
@@ -663,6 +681,33 @@ class DaemonBundleInstallerTest {
         assertEquals(0, run.exitCode, run.output)
         assertEquals("new boot", dev.read(BOOT_SCRIPT))
         assertFalse(dev.file(BOOT_SCRIPT_BACKUP).exists())
+        assertTrue(dev.file(DaemonBundleInstaller.BOOT_SCRIPT_CREATED).exists(), "the swap records that it created it")
+    }
+
+    @Test
+    fun `rollback removes a boot script the swap created on a device that had none`(@TempDir tmpDir: Path) {
+        val dev = FakeDevice(tmpDir, oldBootScript = false)
+        assertEquals(0, dev.runSwap(failBootScriptPrep = false).exitCode)
+
+        val run = dev.run(DaemonBundleInstaller.ROLLBACK_COMMAND.replace("chmod 0700", "true"))
+
+        assertEquals(0, run.exitCode, run.output)
+        assertEquals("old", dev.read(DAEMON_DIR, "marker"))
+        assertFalse(dev.file(BOOT_SCRIPT).exists(), "the previous daemon had no boot script, so it has none again")
+        assertFalse(dev.file(DaemonBundleInstaller.BOOT_SCRIPT_CREATED).exists())
+    }
+
+    @Test
+    fun `rollback leaves a boot script the swap didn't replace alone`(@TempDir tmpDir: Path) {
+        val dev = FakeDevice(tmpDir, newBootScript = false)
+        assertEquals(0, dev.runSwap(failBootScriptPrep = false).exitCode)
+        assertFalse(dev.file(DaemonBundleInstaller.BOOT_SCRIPT_CREATED).exists())
+
+        val run = dev.run(DaemonBundleInstaller.ROLLBACK_COMMAND.replace("chmod 0700", "true"))
+
+        assertEquals(0, run.exitCode, run.output)
+        assertEquals("old", dev.read(DAEMON_DIR, "marker"))
+        assertEquals("old boot", dev.read(BOOT_SCRIPT))
     }
 
     @Test
@@ -747,6 +792,7 @@ class DaemonBundleInstallerTest {
         val dev = FakeDevice(tmpDir)
         val bin = sessionTools(tmpDir)
         dev.writeStaged("check-daemon.sh", "echo ran > ran.txt\n")
+        assertEquals(0, dev.run(PREPARE, bin).exitCode)
         assertEquals(0, dev.run(STOP, bin).exitCode)
 
         val run = dev.run(CHECK, bin, waitSec = 180)
@@ -754,6 +800,141 @@ class DaemonBundleInstallerTest {
         assertEquals(DaemonBundleInstaller.STOPPED_EXIT_STATUS, run.exitCode, run.output)
         assertTrue(run.output.contains("start check: stopped before it began"), run.output)
         assertFalse(File(dev.file(STAGING_DIR), "ran.txt").exists(), "nothing of the bundle ran")
+        assertEquals(emptyList<String>(), dev.sessions())
+    }
+
+    @Test
+    @Timeout(value = 240, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    fun `an older attempt's check doesn't start once a newer attempt is prepared`(@TempDir tmpDir: Path) {
+        val dev = FakeDevice(tmpDir)
+        val bin = sessionTools(tmpDir)
+        dev.writeStaged("check-daemon.sh", "echo ran > ran.txt\n")
+        assertEquals(0, dev.run(PREPARE, bin).exitCode)
+        assertEquals(0, dev.run(DaemonBundleInstaller.buildPrepareCheckCommand(NEWER_TOKEN), bin).exitCode)
+
+        val run = dev.run(CHECK, bin, waitSec = 180)
+
+        assertEquals(DaemonBundleInstaller.STOPPED_EXIT_STATUS, run.exitCode, run.output)
+        assertFalse(File(dev.file(STAGING_DIR), "ran.txt").exists(), "nothing of the bundle ran")
+        assertEquals(emptyList<String>(), dev.sessions())
+    }
+
+    @Test
+    @Timeout(value = 240, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    fun `a check doesn't start while a newer attempt is recorded, even with its own attempt still recorded`(@TempDir tmpDir: Path) {
+        val dev = FakeDevice(tmpDir)
+        val bin = sessionTools(tmpDir)
+        dev.writeStaged("check-daemon.sh", "echo ran > ran.txt\n")
+        assertEquals(0, dev.run(PREPARE, bin).exitCode)
+        // As if the newer attempt's prepare had recorded it but not yet cleaned up older attempts.
+        File(dev.file(STATE_DIR), "attempt.$NEWER_TOKEN").writeText(dev.read(BOOT_ID) + "\n")
+
+        val run = dev.run(CHECK, bin, waitSec = 180)
+
+        assertEquals(DaemonBundleInstaller.STOPPED_EXIT_STATUS, run.exitCode, run.output)
+        assertTrue(run.output.contains("start check: a newer update attempt has started"), run.output)
+        assertFalse(File(dev.file(STAGING_DIR), "ran.txt").exists(), "nothing of the bundle ran")
+        assertEquals(emptyList<String>(), dev.sessions())
+    }
+
+    @Test
+    fun `a prepare keeps the markers of newer attempts and markers it can't read`(@TempDir tmpDir: Path) {
+        val dev = FakeDevice(tmpDir)
+        val state = dev.file(STATE_DIR).apply { mkdirs() }
+        // A newer attempt's stop that is still writing its marker, and an older attempt's markers.
+        File(state, "stopped.$NEWER_TOKEN").writeText("")
+        File(state, "attempt.$OLDER_TOKEN").writeText(dev.read(BOOT_ID) + "\n")
+        File(state, "stopped.$OLDER_TOKEN").writeText(dev.read(BOOT_ID) + "\n")
+
+        val run = dev.run(PREPARE)
+
+        assertEquals(0, run.exitCode, run.output)
+        assertTrue(File(state, "stopped.$NEWER_TOKEN").exists(), "never removed while it can't be read")
+        assertFalse(File(state, "attempt.$OLDER_TOKEN").exists())
+        assertFalse(File(state, "stopped.$OLDER_TOKEN").exists())
+        assertTrue(File(state, "attempt.$TOKEN").exists())
+    }
+
+    @Test
+    @Timeout(value = 240, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    fun `a late prepare from an older attempt changes nothing for the newer one`(@TempDir tmpDir: Path) {
+        val dev = FakeDevice(tmpDir)
+        val bin = sessionTools(tmpDir)
+        dev.writeStaged("check-daemon.sh", "echo ran > ran.txt\n")
+        assertEquals(0, dev.run(PREPARE, bin).exitCode)
+
+        val stale = dev.run(DaemonBundleInstaller.buildPrepareCheckCommand(OLDER_TOKEN), bin)
+
+        assertEquals(1, stale.exitCode, stale.output)
+        assertTrue(stale.output.contains("a newer update attempt has started"), stale.output)
+        assertFalse(File(dev.file(STATE_DIR), "attempt.$OLDER_TOKEN").exists(), "it records nothing")
+        val run = dev.run(CHECK, bin, waitSec = 180)
+        assertEquals(0, run.exitCode, "the newer attempt's check still runs: ${run.output}")
+        assertTrue(File(dev.file(STAGING_DIR), "ran.txt").exists())
+    }
+
+    @Test
+    @Timeout(value = 240, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    fun `a late prepare or stop from an older attempt leaves the newer attempt's running check alone`(@TempDir tmpDir: Path) {
+        val dev = FakeDevice(tmpDir)
+        val bin = sessionTools(tmpDir)
+        dev.writeStaged("check-daemon.sh", "sleep 300 &\necho \$! > child.pid\nwait\n")
+        assertEquals(0, dev.run(PREPARE, bin).exitCode)
+        val check = dev.start(CHECK, bin)
+        try {
+            val childPid = dev.file(STAGING_DIR).resolve("child.pid")
+            val started = System.nanoTime()
+            while (!(childPid.isFile && childPid.readText().isNotBlank() && dev.sessions().isNotEmpty())) {
+                assertTrue(TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - started) < 120, "the check didn't start")
+                Thread.sleep(200)
+            }
+
+            val stalePrepare = dev.run(DaemonBundleInstaller.buildPrepareCheckCommand(OLDER_TOKEN), bin, waitSec = 120)
+            val staleStop = dev.run(DaemonBundleInstaller.buildStopCheckCommand(OLDER_TOKEN), bin, waitSec = 120)
+
+            assertEquals(1, stalePrepare.exitCode, stalePrepare.output)
+            assertEquals(0, staleStop.exitCode, "nothing of its own to stop: ${staleStop.output}")
+            assertTrue(dev.isRunning(childPid.readText()), "the newer check is still running")
+            assertEquals(1, dev.sessions().size, dev.sessions().toString())
+            assertFalse(check.waitFor(1, TimeUnit.SECONDS), "the newer check is still running")
+
+            // Also when the older prepare doesn't see the newer attempt's marker (as when both
+            // prepares run at once): it records itself, but skips the newer attempt's session.
+            assertTrue(File(dev.file(STATE_DIR), "attempt.$TOKEN").delete())
+            val racingPrepare = dev.run(DaemonBundleInstaller.buildPrepareCheckCommand(OLDER_TOKEN), bin, waitSec = 120)
+            assertEquals(0, racingPrepare.exitCode, racingPrepare.output)
+            assertTrue(dev.isRunning(childPid.readText()), "a prepare never signals a newer attempt's session")
+            assertEquals(1, dev.sessions().size, dev.sessions().toString())
+
+            // The control: its own attempt's stop does stop it.
+            val stop = dev.run(STOP, bin, waitSec = 120)
+            assertEquals(0, stop.exitCode, stop.output)
+            assertFalse(dev.isRunning(childPid.readText()))
+            assertEquals(emptyList<String>(), dev.sessions())
+            assertTrue(check.waitFor(60, TimeUnit.SECONDS), "the start check command ends too")
+        } finally {
+            check.destroy()
+        }
+    }
+
+    @Test
+    @Timeout(value = 240, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    fun `without a boot id nothing is prepared, started or stopped`(@TempDir tmpDir: Path) {
+        val dev = FakeDevice(tmpDir)
+        val bin = sessionTools(tmpDir)
+        dev.writeStaged("check-daemon.sh", "echo ran > ran.txt\n")
+        assertEquals(0, dev.run(PREPARE, bin).exitCode)
+        assertTrue(dev.file(BOOT_ID).delete())
+
+        val prepare = dev.run(PREPARE, bin)
+        val run = dev.run(CHECK, bin, waitSec = 180)
+        val stop = dev.run(STOP, bin)
+
+        assertEquals(1, prepare.exitCode, prepare.output)
+        assertTrue(prepare.output.contains("start check: no boot id"), prepare.output)
+        assertEquals(DaemonBundleInstaller.NO_RECORD_EXIT_STATUS, run.exitCode, run.output)
+        assertFalse(File(dev.file(STAGING_DIR), "ran.txt").exists(), "nothing of the bundle ran")
+        assertEquals(1, stop.exitCode, "a stop can't tell this boot's records from others': ${stop.output}")
         assertEquals(emptyList<String>(), dev.sessions())
     }
 
@@ -793,7 +974,7 @@ class DaemonBundleInstallerTest {
         assertEquals(
             0,
             dev.run(
-                "mkdir -p \"$STATE_DIR\" && echo \"1 \$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)\" > \"$STATE_DIR/session.4194305\""
+                "mkdir -p \"$STATE_DIR\" && echo \"1 \$(cat /proc/sys/kernel/random/boot_id 2>/dev/null) $TOKEN\" > \"$STATE_DIR/session.4194305\""
             ).exitCode
         )
         // As if the session survived SIGKILL (and without signalling anything on this machine).
@@ -820,7 +1001,7 @@ class DaemonBundleInstallerTest {
         val dev = FakeDevice(tmpDir)
         val bin = sessionTools(tmpDir)
         val sessions = STOP.substringBefore("failed=0; ")
-        assertTrue(sessions.endsWith("return \"\$ok\"; }; "), sessions)
+        assertTrue(sessions.contains("stop_session() {"), sessions)
         val r = "/data/swonal/packages/leader-ready"
 
         val run = dev.run(
@@ -828,7 +1009,7 @@ class DaemonBundleInstallerTest {
                 // A group whose leader has exited, leaving a member behind.
                 "setsid sh -c 'sleep 300 </dev/null >/dev/null 2>&1 & echo \"\$!\" > \"\$1\"' sh \"$r\" </dev/null >/dev/null 2>&1 & p=\$!; " +
                 "wait \"\$p\"; i=0; while [ ! -s \"$r\" ] && [ \"\$i\" -lt 300 ]; do sleep 0.2; i=\$((i+1)); done; read -r child < \"$r\"; " +
-                "mkdir -p \"$STATE_DIR\"; echo \"1 \$boot\" > \"$STATE_DIR/session.\$p\"; " +
+                "mkdir -p \"$STATE_DIR\"; echo \"1 \$boot $TOKEN\" > \"$STATE_DIR/session.\$p\"; " +
                 "($STOP); echo \"stop=\$?\"; if kill -0 \"\$child\" 2>/dev/null; then echo child-alive; fi; " +
                 "[ -f \"$STATE_DIR/session.\$p\" ] && echo record-kept; " +
                 "(${sessions}stop_session \"$STATE_DIR/session.\$p\" own); echo \"own=\$?\"; " +
@@ -869,24 +1050,35 @@ class DaemonBundleInstallerTest {
     @Test
     @Timeout(value = 240, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     fun `a session recorded in an earlier boot is forgotten without signalling it`(@TempDir tmpDir: Path) {
-        // Without a boot id (e.g. Git Bash), records are never dropped for their boot.
-        assumeTrue(File("/proc/sys/kernel/random/boot_id").canRead(), "no boot id on this machine")
-        assertStaleRecordLeavesGroupAlone(tmpDir) { "\$start earlier-boot" }
+        assertStaleRecordLeavesGroupAlone(tmpDir) { "\$start earlier-boot $TOKEN" }
     }
 
     @Test
     @Timeout(value = 240, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     fun `a session id now used by a process started at another time is forgotten without signalling it`(@TempDir tmpDir: Path) {
-        assertStaleRecordLeavesGroupAlone(tmpDir) { "\$((start + 1)) \$boot" }
+        assertStaleRecordLeavesGroupAlone(tmpDir) { "\$((start + 1)) \$boot $TOKEN" }
+    }
+
+    @Test
+    @Timeout(value = 240, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    fun `a record without a boot id is judged by its process, not taken for an earlier boot`(@TempDir tmpDir: Path) {
+        // Records without a boot id (or token) are an older attempt's to the prepare: it stops the
+        // group the record names, and forgets the record only if that id is now someone else's.
+        assertStaleRecordLeavesGroupAlone(tmpDir, stop = PREPARE, control = "\$start") { "\$((start + 1))" }
     }
 
     /**
      * A real session (its own process group) whose id a record names, with the record's text from
      * [record] (shell words; `boot` and `start`, the group's real start time, are set): the stop
-     * forgets the record and leaves the group alone. The control: with its real boot and start
-     * time, the same stop kills the group.
+     * ([stop]) forgets the record and leaves the group alone. The control: with the record
+     * [control] (by default its real start time, boot and token), the same stop kills the group.
      */
-    private fun assertStaleRecordLeavesGroupAlone(tmpDir: Path, record: () -> String) {
+    private fun assertStaleRecordLeavesGroupAlone(
+        tmpDir: Path,
+        stop: String = STOP,
+        control: String = "\$start \$boot $TOKEN",
+        record: () -> String
+    ) {
         val dev = FakeDevice(tmpDir)
         val bin = sessionTools(tmpDir)
         fun runWith(recordText: String) = dev.run(
@@ -897,7 +1089,7 @@ class DaemonBundleInstallerTest {
                 "while [ ! -f \"\$r\" ] && [ \"\$i\" -lt 300 ]; do sleep 0.2; i=\$((i+1)); done; " +
                 "read -r st < \"/proc/\$p/stat\"; set -- \${st##*) }; start=\${20}; " +
                 "mkdir -p \"$STATE_DIR\"; echo \"$recordText\" > \"$STATE_DIR/session.\$p\"; " +
-                "($STOP); echo \"stop=\$?\"; sleep 1; " +
+                "($stop); echo \"stop=\$?\"; sleep 1; " +
                 "if kill -0 \"-\$p\" 2>/dev/null; then echo still-running; kill -KILL \"-\$p\"; fi",
             bin,
             waitSec = 180
@@ -909,7 +1101,7 @@ class DaemonBundleInstallerTest {
         assertTrue(stale.output.contains("still-running"), "a group the record no longer names is left alone: ${stale.output}")
         assertEquals(emptyList<String>(), dev.sessions())
 
-        val current = runWith("\$start \$boot")
+        val current = runWith(control)
 
         assertTrue(current.output.contains("stop=0"), current.output)
         assertFalse(current.output.contains("still-running"), "the control: a current record's group is killed: ${current.output}")
@@ -992,6 +1184,21 @@ class DaemonBundleInstallerTest {
     }
 
     @Test
+    fun `a bundle that fails to extract leaves the root staging tree alone`(@TempDir tmpDir: Path) = runBlocking {
+        val bundle = writeDaemonBundle(tmpDir)
+        val truncated = File(tmpDir.toFile(), "truncated.tar.gz").apply { writeBytes(bundle.readBytes().copyOf(40)) }
+        val stageDir = tmpDir.resolve("stage").toFile()
+        val host = RecordingDeployHost()
+
+        val result = deploy(truncated, stageDir, host)
+
+        assertTrue(result is DaemonBundleInstaller.DeployResult.Failed, result.toString())
+        // Before its prepare, this deploy doesn't own the root staging tree (an earlier check may run there).
+        assertEquals(listOf("[ -d \"$DAEMON_DIR\" ]"), host.commands)
+        assertFalse(stageDir.exists(), "the app-side copy is cleaned up")
+    }
+
+    @Test
     fun `deployBundle skips a device without an installed daemon`(@TempDir tmpDir: Path) = runBlocking {
         val host = RecordingDeployHost(daemonInstalled = false)
 
@@ -1020,8 +1227,8 @@ class DaemonBundleInstallerTest {
         assertEquals(listOf(CHECK, STOP), host.commands.subList(3, 5), "the check is confirmed stopped first")
         assertEquals("rm -rf \"$STAGING_DIR\"", host.commands[5])
         for (cmd in host.commands) {
-            // (The start check's only `mv` renames its session record into place.)
-            assertFalse(cmd != CHECK && cmd.contains("mv "), "no swap after a failed start check: $cmd")
+            // (The prepare's, the check's and the stop's only `mv` rename their own records into place.)
+            assertFalse(cmd !in listOf(PREPARE, CHECK, STOP) && cmd.contains("mv "), "no swap after a failed start check: $cmd")
             assertFalse(cmd.contains(BACKUP_DIR), "the previous rollback backup is kept: $cmd")
             assertFalse(cmd.contains(BOOT_SCRIPT), "the boot script is untouched: $cmd")
         }
@@ -1103,6 +1310,8 @@ class DaemonBundleInstallerTest {
             write(BACKUP_DIR, "marker", "older")
             if (oldBootScript) write(BOOT_SCRIPT, null, "old boot")
             write(LEGACY_BOOT_SCRIPT_BACKUP, null, "older boot")
+            // This "boot"'s id, the same on every machine (Git Bash has none of its own).
+            write(BOOT_ID, null, "test-boot-1")
         }
 
         fun file(devicePath: String): File = File(map(devicePath))
@@ -1118,12 +1327,16 @@ class DaemonBundleInstallerTest {
             return run(command.replace(chown, if (failBootScriptPrep) "false" else "true"))
         }
 
-        /** Runs [command] in `sh` with the device paths mapped under the test's directory. */
+        /**
+         * Runs [command] in `sh` with the device paths mapped under the test's directory, waits up to
+         * [waitSec] for it (its output goes to a file, so a child holding the output open can't block
+         * the wait), and kills it and everything it started if it doesn't finish ([TestShell]).
+         */
         fun run(command: String, pathFirst: File? = null, waitSec: Long = 30): ShellRun {
-            val process = start(shell(command, pathFirst).redirectErrorStream(true))
-            val output = process.inputStream.bufferedReader().use { it.readText() }
-            assertTrue(process.waitFor(waitSec, TimeUnit.SECONDS), "shell command did not finish")
-            return ShellRun(process.exitValue(), output)
+            val (status, output) = TestShell.run(File(rootPath), map(command), waitSec) { builder ->
+                if (pathFirst != null) withPathFirst(builder, pathFirst)
+            }
+            return ShellRun(status, output)
         }
 
         /** Starts [command] like [run] without waiting for it; its output goes to a file. */
@@ -1147,10 +1360,12 @@ class DaemonBundleInstallerTest {
             // From a file, not `sh -c`: on Windows, ProcessBuilder doesn't escape quotes inside an argument.
             val script = File(rootPath, "command-${System.nanoTime()}.sh").apply { writeText(map(command) + "\n") }
             val builder = ProcessBuilder("sh", script.absolutePath)
-            if (pathFirst != null) {
-                builder.environment()["PATH"] = pathFirst.absolutePath + File.pathSeparator + builder.environment()["PATH"].orEmpty()
-            }
+            if (pathFirst != null) withPathFirst(builder, pathFirst)
             return builder
+        }
+
+        private fun withPathFirst(builder: ProcessBuilder, pathFirst: File) {
+            builder.environment()["PATH"] = pathFirst.absolutePath + File.pathSeparator + builder.environment()["PATH"].orEmpty()
         }
 
         private fun start(builder: ProcessBuilder): Process = try {
@@ -1168,6 +1383,7 @@ class DaemonBundleInstallerTest {
 
         private fun map(text: String): String =
             text.replace("/data/swonal/", "$rootPath/data/swonal/").replace("/data/adb", "$rootPath/data/adb")
+                .replace(BOOT_ID, "$rootPath$BOOT_ID")
     }
 
     private data class ShellRun(val exitCode: Int, val output: String)

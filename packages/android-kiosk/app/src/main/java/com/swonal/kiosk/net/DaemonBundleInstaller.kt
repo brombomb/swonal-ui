@@ -1,5 +1,6 @@
 package com.swonal.kiosk.net
 
+import android.os.SystemClock
 import android.util.Log
 import com.swonal.kiosk.util.RootShell
 import kotlinx.coroutines.CancellationException
@@ -38,6 +39,12 @@ object DaemonBundleInstaller {
      * would start a second, older daemon launcher next to [BOOT_SCRIPT].
      */
     internal const val BOOT_SCRIPT_BACKUP = "/data/adb/98-swonal-daemon.sh.bak"
+
+    /**
+     * Written by a swap that installed [BOOT_SCRIPT] on a device that had none, so [rollbackBackup]
+     * removes it rather than leaving the new boot script under the previous daemon.
+     */
+    internal const val BOOT_SCRIPT_CREATED = "/data/adb/98-swonal-daemon.sh.created"
 
     /** The bundle's boot script while it is being prepared; renamed onto [BOOT_SCRIPT] in one step. */
     internal const val BOOT_SCRIPT_STAGED = "/data/adb/98-swonal-daemon.sh.new"
@@ -88,16 +95,19 @@ object DaemonBundleInstaller {
     internal const val START_CHECK_STOP_TIMEOUT_MS = 30_000L
 
     /**
-     * Root-only directory where each start check records its session (`session.<id>`, holding its
-     * leader's start time and the boot it ran in) and the token of the one check allowed to start
-     * (`current`).
+     * Root-only directory with the start checks' state:
+     * - `attempt.<token>`: written by [buildPrepareCheckCommand] for each deploy (holds the boot id).
+     *   A check may start only if its attempt is recorded, not stopped, and no newer attempt is.
+     * - `stopped.<token>`: written by [buildStopCheckCommand] once that deploy's check is over.
+     * - `session.<id>`: one per running check (its leader's start time, the boot id and the token).
      */
     internal const val START_CHECK_STATE_DIR = "/data/swonal/packages/.tonal-daemon-check"
 
-    /** Written to `current` by a stop: no check may start until the next deploy sets its own token. */
-    internal const val STOPPED_CHECK_TOKEN = "stopped"
-
-    private val CHECK_TOKEN_PATTERN = Regex("[0-9a-z]+")
+    /**
+     * A deploy's token: `<s>x<ms>x<random>`, the time since boot ([newCheckToken]), so a later deploy's
+     * token is newer. Commands compare tokens only with others from the same boot.
+     */
+    private val CHECK_TOKEN_PATTERN = Regex("[0-9]{1,9}x[0-9]{1,3}x[0-9a-z]{1,32}")
 
     /** Exit status of the start check when its deadline passed and its session was stopped. */
     private const val TIMEOUT_EXIT_STATUS = 124
@@ -114,10 +124,10 @@ object DaemonBundleInstaller {
     /** Some process of the check's session was still there after SIGKILL. */
     internal const val NOT_STOPPED_EXIT_STATUS = 121
 
-    /** A stop came first, so the check did not start (see [buildStopCheckCommand]). */
+    /** A stop or a newer deploy came first, so the check did not start (see [buildStopCheckCommand]). */
     internal const val STOPPED_EXIT_STATUS = 122
 
-    /** The check could not record its session (so it could not be stopped), so it was not run. */
+    /** The check could not record its session (or had no boot id to record), so it was not run. */
     internal const val NO_RECORD_EXIT_STATUS = 123
 
     /** Exit status of a check ended by SIGTERM: the deadline's, also if its marker couldn't be written. */
@@ -160,45 +170,59 @@ object DaemonBundleInstaller {
             "export PYTHONDONTWRITEBYTECODE=1; " +
             "exec python3 -c '$START_CHECK_IMPORTS'"
 
+    /** `newer A B`: whether token A is newer than token B (shell; 32-bit-safe numbers only). */
+    private const val START_CHECK_NEWER: String =
+        "newer() { n1=\${1%%x*}; nr=\${1#*x}; n2=\${nr%%x*}; o1=\${2%%x*}; nr=\${2#*x}; o2=\${nr%%x*}; " +
+            "[ \"\$n1\" -gt \"\$o1\" ] 2>/dev/null || { [ \"\$n1\" -eq \"\$o1\" ] 2>/dev/null && [ \"\$n2\" -gt \"\$o2\" ] 2>/dev/null; }; }; "
+
     /**
      * Runs as the leader of the check's own session (`sh -c` under `setsid`, arguments: state
-     * directory, token, boot id). It records its session (`session.<id>`: its own start time and the
-     * boot id, written in one rename) and only then looks at `current`, so a stop either finds the
-     * session or makes the check not start ([STOPPED_EXIT_STATUS]). Then it runs the bundle's
-     * [BUNDLE_CHECK_SCRIPT], or the [START_CHECK_FALLBACK], as its child rather than `exec`ing it, so
-     * the recorded process stays the session's leader until the check ends (the `exit` keeps a
-     * shell from `exec`ing its last command).
+     * directory, token, boot id). It records its session (`session.<id>`: its own start time, the
+     * boot id and the token, written in one rename) and only then checks that its attempt may still
+     * run, so a stop or a newer deploy either finds the session or makes the check not start
+     * ([STOPPED_EXIT_STATUS]). Without a boot id it doesn't start: its record couldn't be told apart
+     * from another boot's ([NO_RECORD_EXIT_STATUS]). Then it runs the bundle's [BUNDLE_CHECK_SCRIPT],
+     * or the [START_CHECK_FALLBACK], as its child rather than `exec`ing it, so the recorded process
+     * stays the session's leader until the check ends (the `exit` keeps a shell from `exec`ing its
+     * last command).
      */
     private const val START_CHECK_LEADER: String =
-        "d=\$1; t=\$2; b=\$3; st=; { read -r st < \"/proc/\$\$/stat\"; } 2>/dev/null; set -- \${st##*) }; " +
-            "{ [ -n \"\${20}\" ] && echo \"\${20} \$b\" > \"\$d/.new.\$\$\" && mv -f \"\$d/.new.\$\$\" \"\$d/session.\$\$\"; } || " +
+        START_CHECK_NEWER +
+            "d=\$1; t=\$2; b=\$3; [ -n \"\$b\" ] || { echo \"start check: no boot id\" >&2; exit $NO_RECORD_EXIT_STATUS; }; " +
+            "st=; { read -r st < \"/proc/\$\$/stat\"; } 2>/dev/null; set -- \${st##*) }; " +
+            "{ [ -n \"\${20}\" ] && echo \"\${20} \$b \$t\" > \"\$d/.new.\$\$\" && mv -f \"\$d/.new.\$\$\" \"\$d/session.\$\$\"; } || " +
             "{ echo \"start check: could not record its session\" >&2; exit $NO_RECORD_EXIT_STATUS; }; " +
-            "cur=; [ ! -f \"\$d/current\" ] || read -r cur < \"\$d/current\"; " +
-            "[ \"\$cur\" = \"\$t\" ] || { echo \"start check: stopped before it began\" >&2; exit $STOPPED_EXIT_STATUS; }; " +
+            "{ [ -f \"\$d/attempt.\$t\" ] && [ ! -e \"\$d/stopped.\$t\" ]; } || " +
+            "{ echo \"start check: stopped before it began\" >&2; exit $STOPPED_EXIT_STATUS; }; " +
+            "for a in \"\$d\"/attempt.*; do [ -f \"\$a\" ] || continue; x=\${a##*/attempt.}; [ \"\$x\" != \"\$t\" ] || continue; " +
+            "ab=; read -r ab < \"\$a\"; [ \"\$ab\" = \"\$b\" ] || continue; " +
+            "if newer \"\$x\" \"\$t\"; then echo \"start check: a newer update attempt has started\" >&2; exit $STOPPED_EXIT_STATUS; fi; done; " +
             "if [ -f \"$BUNDLE_CHECK_SCRIPT\" ]; then sh \"$BUNDLE_CHECK_SCRIPT\"; else ( " + START_CHECK_FALLBACK + " ); fi; exit \$?"
 
     /**
-     * Shell setup shared by the start and stop commands: `S` (the state directory), `boot` (this
-     * boot's id), `stop_session RECORD [own]` and `stop_sessions` (every record).
+     * Shell setup shared by the start, prepare and stop commands: `S` (the state directory), `boot`
+     * (this boot's id), `newer`, `need_boot`, `stop_session RECORD [own]` and
+     * `stop_sessions only|before TOKEN` (the records of that deploy, or of every older one of this
+     * boot and every record not of this boot).
      *
      * `stop_session` SIGKILLs the recorded session's process group, waits up to
      * [START_CHECK_STOP_CONFIRM_SEC] s for it to be gone, and forgets the record once it is; it fails
      * (and keeps the record) if the group is still there. It signals a group only while it can tell
      * it is the check's:
      * - Forgotten without signalling: a malformed record or id (never 0, 1 or a zero-padded id), a
-     *   record from an earlier boot (when this boot's id is known), or an id that now belongs to a
-     *   process started at another time. Linux doesn't reuse an id while a process group still has
-     *   it, so then the recorded group is gone and the id is someone else's.
+     *   record from an earlier boot (both boot ids known and different), or an id that now belongs
+     *   to a process started at another time. Linux doesn't reuse an id while a process group still
+     *   has it, so then the recorded group is gone and the id is someone else's.
      * - Leader gone but the group still there: only the start command that just reaped that leader
      *   (`own`) signals it. Anyone else fails and keeps the record, since a group whose leader
      *   exited long ago can't be told apart from a later one with the same id.
      */
     private const val START_CHECK_SESSIONS: String =
-        "S=\"$START_CHECK_STATE_DIR\"; boot=\$(cat /proc/sys/kernel/random/boot_id 2>/dev/null); " +
+        "S=\"$START_CHECK_STATE_DIR\"; boot=\$(cat /proc/sys/kernel/random/boot_id 2>/dev/null); " + START_CHECK_NEWER +
             "stop_session() { rec=\$1; own=\${2:-}; g=\${rec##*/session.}; " +
             "case \$g in ''|0*|1|*[!0-9]*) rm -f \"\$rec\"; return 0;; esac; " +
-            "rs=; rb=; read -r rs rb < \"\$rec\"; " +
-            "if [ -z \"\$rs\" ] || { [ -n \"\$boot\" ] && [ \"\$rb\" != \"\$boot\" ]; }; then rm -f \"\$rec\"; return 0; fi; " +
+            "rs=; rb=; read -r rs rb rt < \"\$rec\"; " +
+            "if [ -z \"\$rs\" ] || { [ -n \"\$rb\" ] && [ -n \"\$boot\" ] && [ \"\$rb\" != \"\$boot\" ]; }; then rm -f \"\$rec\"; return 0; fi; " +
             "st=; { read -r st < \"/proc/\$g/stat\"; } 2>/dev/null; " +
             "if [ -n \"\$st\" ]; then set -- \${st##*) }; " +
             "if [ \"\${20}\" != \"\$rs\" ]; then rm -f \"\$rec\"; return 0; fi; " +
@@ -209,27 +233,33 @@ object DaemonBundleInstaller {
             "if kill -0 \"-\$g\" 2>/dev/null; then " +
             "echo \"start check session \$g is still running after SIGKILL\" >&2; return 1; fi; " +
             "rm -f \"\$rec\"; return 0; }; " +
-            "stop_sessions() { ok=0; for f in \"\$S\"/session.*; do [ -f \"\$f\" ] || continue; " +
-            "stop_session \"\$f\" || ok=1; done; return \"\$ok\"; }; "
+            "stop_sessions() { which=\$1; tok=\$2; ok=0; for f in \"\$S\"/session.*; do [ -f \"\$f\" ] || continue; " +
+            "fb=; ft=; { read -r _ fb ft < \"\$f\"; } 2>/dev/null; " +
+            "if [ \"\$which\" = only ]; then [ \"\$ft\" = \"\$tok\" ] || continue; " +
+            // Tokens are only compared within one boot; stop_session judges other boots' records.
+            "elif [ \"\$fb\" = \"\$boot\" ]; then [ \"\$ft\" != \"\$tok\" ] || continue; ! newer \"\$ft\" \"\$tok\" || continue; fi; " +
+            "stop_session \"\$f\" || ok=1; done; return \"\$ok\"; }; " +
+            "need_boot() { [ -n \"\$boot\" ] || { echo \"start check: no boot id\" >&2; exit 1; }; }; "
 
     /**
      * Checks the staged daemon as root, from the staging directory, before it replaces the running
      * one, so a bundle with a syntax error or a missing Python dependency is refused. Only the check
-     * whose [token] [buildStopCheckCommand] last set may start.
+     * of the deploy that [buildPrepareCheckCommand] recorded as [token], not yet stopped and not
+     * followed by a newer deploy, may start.
      *
      * The whole check (the bundle's [BUNDLE_CHECK_SCRIPT] or the [START_CHECK_FALLBACK], and all it
-     * starts that doesn't make a process group of its own) runs in a session of its own, under `setsid` (toybox's or BusyBox's, else Magisk's
-     * BusyBox; without one the check isn't run: [NO_SESSION_EXIT_STATUS]), with one deadline: after
-     * [START_CHECK_TIMEOUT_SEC] the session gets SIGTERM, then SIGKILL once its leader has exited
-     * (at most [START_CHECK_KILL_AFTER_SEC] later; [TIMEOUT_EXIT_STATUS]). Whatever is left of its session when the check ends is
-     * SIGKILLed, and the command only returns once it is gone ([NOT_STOPPED_EXIT_STATUS] if it isn't).
-     * Other sessions are left to [buildStopCheckCommand], which the kiosk runs after every check.
-     * A session is needed because Magisk runs the command from its daemon, so destroying `su` (a
-     * cancelled update, or the kiosk giving up after [START_CHECK_TIMEOUT_SEC] plus
-     * [START_CHECK_TIMEOUT_MARGIN_MS]) may not stop it; [buildStopCheckCommand] then stops it.
+     * starts that doesn't make a process group of its own) runs in a session of its own, under
+     * `setsid` (toybox's or BusyBox's, else Magisk's BusyBox; without one the check isn't run:
+     * [NO_SESSION_EXIT_STATUS]), with one deadline: after [START_CHECK_TIMEOUT_SEC] the session gets
+     * SIGTERM, then SIGKILL once its leader has exited (at most [START_CHECK_KILL_AFTER_SEC] later;
+     * [TIMEOUT_EXIT_STATUS]). Whatever is left of its session when the check ends is SIGKILLed, and
+     * the command only returns once it is gone ([NOT_STOPPED_EXIT_STATUS] if it isn't). A session is
+     * needed because Magisk runs the command from its daemon, so destroying `su` (a cancelled update,
+     * or the kiosk giving up after [START_CHECK_TIMEOUT_SEC] plus [START_CHECK_TIMEOUT_MARGIN_MS]) may
+     * not stop it; [buildStopCheckCommand] then stops it.
      */
     internal fun buildStartCheckCommand(token: String): String {
-        require(CHECK_TOKEN_PATTERN.matches(token) && token != STOPPED_CHECK_TOKEN) { "bad check token" }
+        require(CHECK_TOKEN_PATTERN.matches(token)) { "bad check token" }
         return START_CHECK_SESSIONS +
             "cd \"$DAEMON_STAGING_DIR\" || exit 1; " +
             "if command -v setsid >/dev/null 2>&1; then set -- setsid; " +
@@ -238,11 +268,12 @@ object DaemonBundleInstaller {
             "else echo \"start check: no setsid (toybox, BusyBox or Magisk's BusyBox) to run it in a session of its own\" >&2; " +
             "exit $NO_SESSION_EXIT_STATUS; fi; " +
             "\"\$@\" sh -c ${shQuote(START_CHECK_LEADER)} sh \"\$S\" \"$token\" \"\$boot\" </dev/null & " +
-            "starter=\$!; wrapper=\$\$; " +
-            // At the deadline: signal the session if it was recorded, and the starter itself (only
+            "starter=\$!; wrapper=\$\$; rm -f \"\$S/timedout.\$starter\"; " +
+            // At the deadline: signal the session if it was recorded by this check, and the starter itself (only
             // while it is still this shell's child, so its id can't be someone else's) in case it
             // hasn't set the session up yet.
-            "stop_starter() { sig=\$1; [ ! -f \"\$S/session.\$starter\" ] || kill -\"\$sig\" \"-\$starter\" 2>/dev/null; " +
+            "stop_starter() { sig=\$1; rt=; { read -r _ _ rt < \"\$S/session.\$starter\"; } 2>/dev/null; " +
+            "[ \"\$rt\" != \"$token\" ] || kill -\"\$sig\" \"-\$starter\" 2>/dev/null; " +
             "st=; { read -r st < \"/proc/\$starter/stat\"; } 2>/dev/null; " +
             "if [ -n \"\$st\" ]; then set -- \${st##*) }; [ \"\$2\" != \"\$wrapper\" ] || kill -\"\$sig\" \"\$starter\" 2>/dev/null; fi; }; " +
             "(sleep $START_CHECK_TIMEOUT_SEC; echo > \"\$S/timedout.\$starter\"; stop_starter TERM; " +
@@ -258,22 +289,56 @@ object DaemonBundleInstaller {
     }
 
     /**
-     * Stops every start check still running: sets `current` to [next] first (so a check that
-     * hasn't recorded its session yet won't start), clears leftover deadline markers and
-     * half-written records, then stops each recorded session as `stop_session` does (stale records
-     * are forgotten without signalling). Succeeds only once none is left and `current` was written.
-     * [next] is the token of the check about to run, or [STOPPED_CHECK_TOKEN].
+     * Prepares the deploy [token] before it touches the staging tree: records its attempt (so only
+     * its check may start, and older deploys' checks won't), then stops every session of an older
+     * deploy, forgetting stale records without signalling. It never signals a newer deploy's
+     * session, and it does nothing (and fails) if a newer deploy is already recorded, so a prepare
+     * that Magisk runs late for an abandoned attempt can't disturb the next one. Succeeds only once
+     * no older check is left. Also clears leftovers of earlier attempts.
      */
-    internal fun buildStopCheckCommand(next: String = STOPPED_CHECK_TOKEN): String {
-        require(CHECK_TOKEN_PATTERN.matches(next)) { "bad check token" }
-        return START_CHECK_SESSIONS +
-            "failed=0; { mkdir -p \"\$S\" && chmod 0700 \"\$S\" && echo \"$next\" > \"\$S/current\"; } || " +
-            "{ echo \"start check: could not write \$S/current\" >&2; failed=1; }; " +
-            "rm -f \"\$S\"/timedout.* \"\$S\"/.new.*; stop_sessions || failed=1; exit \"\$failed\""
+    internal fun buildPrepareCheckCommand(token: String): String {
+        require(CHECK_TOKEN_PATTERN.matches(token)) { "bad check token" }
+        return START_CHECK_SESSIONS + "need_boot; " +
+            "{ mkdir -p \"\$S\" && chmod 0700 \"\$S\"; } || exit 1; " +
+            "for a in \"\$S\"/attempt.*; do [ -f \"\$a\" ] || continue; ab=; read -r ab < \"\$a\"; " +
+            "if [ \"\$ab\" = \"\$boot\" ] && newer \"\${a##*/attempt.}\" \"$token\"; then " +
+            "echo \"start check: a newer update attempt has started\" >&2; exit 1; fi; done; " +
+            "{ echo \"\$boot\" > \"\$S/.new.\$\$\" && mv -f \"\$S/.new.\$\$\" \"\$S/attempt.$token\"; } || " +
+            "{ echo \"start check: could not record this update attempt\" >&2; exit 1; }; " +
+            "failed=0; stop_sessions before \"$token\" || failed=1; " +
+            // Leftover deadline markers and half-written records of processes that are gone.
+            "for f in \"\$S\"/timedout.* \"\$S\"/.new.*; do [ -e \"\$f\" ] || continue; p=\${f##*.}; " +
+            "case \$p in ''|*[!0-9]*) continue;; esac; [ -d \"/proc/\$p\" ] || rm -f \"\$f\"; done; " +
+            // Markers of other boots, and (once their checks are gone) of older attempts; never a
+            // newer attempt's, nor one whose boot can't be read.
+            "for a in \"\$S\"/attempt.* \"\$S\"/stopped.*; do [ -f \"\$a\" ] || continue; x=\${a##*/attempt.}; x=\${x##*/stopped.}; " +
+            "[ \"\$x\" != \"$token\" ] || continue; ab=; read -r ab < \"\$a\"; " +
+            "if [ -z \"\$ab\" ]; then :; elif [ \"\$ab\" != \"\$boot\" ]; then rm -f \"\$a\"; " +
+            "elif [ \"\$failed\" -eq 0 ] && ! newer \"\$x\" \"$token\"; then rm -f \"\$a\"; fi; done; " +
+            "exit \"\$failed\""
     }
 
-    /** A new token for one deploy's start check. */
-    private fun newCheckToken(): String = UUID.randomUUID().toString().replace("-", "")
+    /**
+     * Stops the deploy [token]'s start check: marks the attempt stopped first (so a check that hasn't
+     * recorded its session yet won't start), then stops that deploy's sessions and waits until they
+     * are gone. It acts only on [token]'s own records, so a stop that Magisk runs late for an
+     * abandoned attempt can't touch another deploy's check. Succeeds only once none is left.
+     */
+    internal fun buildStopCheckCommand(token: String): String {
+        require(CHECK_TOKEN_PATTERN.matches(token)) { "bad check token" }
+        return START_CHECK_SESSIONS + "need_boot; " +
+            "[ -d \"\$S\" ] || exit 0; failed=0; " +
+            "{ echo \"\$boot\" > \"\$S/.new.\$\$\" && mv -f \"\$S/.new.\$\$\" \"\$S/stopped.$token\"; } || " +
+            "{ echo \"start check: could not mark this attempt stopped\" >&2; failed=1; }; " +
+            "stop_sessions only \"$token\" || failed=1; exit \"\$failed\""
+    }
+
+    /**
+     * A new token for one deploy's start check, from [elapsedMs] since boot (monotonic, so a later
+     * deploy's token is newer, also across kiosk restarts).
+     */
+    internal fun newCheckToken(elapsedMs: Long = SystemClock.elapsedRealtime()): String =
+        "${elapsedMs / 1000}x${elapsedMs % 1000}x" + UUID.randomUUID().toString().replace("-", "").take(12)
 
     /** [text] as one single-quoted shell word. */
     private fun shQuote(text: String): String = "'" + text.replace("'", "'\\''") + "'"
@@ -439,8 +504,12 @@ object DaemonBundleInstaller {
             return DeployResult.SkippedNotInstalled
         }
 
-        // False while a start check may still be running in the staging tree.
-        var stagingFree = true
+        // Whether this deploy has confirmed no earlier start check runs in the root staging tree, and
+        // so owns it; until then (e.g. a bundle that fails to extract) only the app-side copy is
+        // cleaned up.
+        var ownsStaging = false
+        // False while this deploy's own start check may still be running in the staging tree.
+        var stagingFree = false
         return try {
             val count = extractTarGz(tarGzFile, stageDir)
             val mainPy = File(stageDir, "src/main.py")
@@ -451,14 +520,14 @@ object DaemonBundleInstaller {
 
             // 1. Stop any start check an earlier attempt left running, and let only this deploy's
             // check start, before the staging tree is touched.
-            stagingFree = false
-            if (!stopStartChecks(host, next = checkToken)) {
+            if (!stopStartChecks(host, buildPrepareCheckCommand(checkToken))) {
                 host.logError("Left $DAEMON_STAGING_DIR alone: an earlier start check could not be stopped")
                 return DeployResult.Failed(
                     "a start check from an earlier update could not be stopped; the installed version was kept " +
                         "(restarting the Tonal stops it)"
                 )
             }
+            ownsStaging = true
             stagingFree = true
 
             // 2. Build the replacement tree next to the live one, preserving the existing config.yaml.
@@ -477,7 +546,7 @@ object DaemonBundleInstaller {
             } finally {
                 // Also when the update is cancelled or the kiosk stopped waiting: destroying su may
                 // leave the check running.
-                stagingFree = stopStartChecks(host)
+                stagingFree = stopStartChecks(host, buildStopCheckCommand(checkToken))
             }
             if (!stagingFree) {
                 host.logError("Left $DAEMON_STAGING_DIR alone: its start check could not be stopped")
@@ -508,10 +577,10 @@ object DaemonBundleInstaller {
             DeployResult.StagedNeedsRestart
         } catch (e: CancellationException) {
             // The update was cancelled (e.g. WEIGHT OFF on the update screen): don't leave a staged tree behind.
-            removeStagingTreeIf(host, stagingFree)
+            if (ownsStaging) removeStagingTreeIf(host, stagingFree)
             throw e
         } catch (e: Exception) {
-            removeStagingTreeIf(host, stagingFree)
+            if (ownsStaging) removeStagingTreeIf(host, stagingFree)
             host.logError("Failed to extract/deploy daemon bundle", e)
             DeployResult.Failed(e.message ?: "Failed to extract daemon bundle")
         } finally {
@@ -520,13 +589,13 @@ object DaemonBundleInstaller {
     }
 
     /**
-     * Runs [buildStopCheckCommand] ([next] becomes the only check allowed to start) and returns
-     * whether every start check is confirmed gone. Finishes even if the caller is being cancelled.
+     * Runs [command] ([buildPrepareCheckCommand] or [buildStopCheckCommand]) and returns whether the
+     * start checks it stops are confirmed gone. Finishes even if the caller is being cancelled.
      */
-    private suspend fun stopStartChecks(host: DeployHost, next: String = STOPPED_CHECK_TOKEN): Boolean =
+    private suspend fun stopStartChecks(host: DeployHost, command: String): Boolean =
         withContext(NonCancellable) {
             try {
-                val res = host.runWithTimeout(buildStopCheckCommand(next), START_CHECK_STOP_TIMEOUT_MS)
+                val res = host.runWithTimeout(command, START_CHECK_STOP_TIMEOUT_MS)
                 if (res?.isSuccess == true) {
                     true
                 } else {
@@ -546,7 +615,7 @@ object DaemonBundleInstaller {
         if (stagingFree) {
             removeStagingTree(host)
         } else {
-            host.logError("Left $DAEMON_STAGING_DIR in place: a start check may still be running in it")
+            host.logError("Left $DAEMON_STAGING_DIR in place: this deploy didn't confirm no start check runs in it")
         }
     }
 
@@ -571,9 +640,10 @@ object DaemonBundleInstaller {
     /**
      * Replaces the live daemon with the checked [DAEMON_STAGING_DIR] (the old tree becomes
      * [DAEMON_BACKUP_DIR]) and, if the new tree has a `start-daemon.sh`, installs that checked,
-     * root-owned copy as the boot script (an existing boot script becomes [BOOT_SCRIPT_BACKUP]). The
-     * backups of the deploy before are deleted first (also when this swap then fails), so
-     * [rollbackBackup] only ever restores what this deploy replaced.
+     * root-owned copy as the boot script (an existing boot script becomes [BOOT_SCRIPT_BACKUP]; if
+     * there was none, [BOOT_SCRIPT_CREATED] records that). The backups of the deploy before are
+     * deleted first (also when this swap then fails), so [rollbackBackup] only ever undoes what this
+     * deploy changed.
      *
      * The boot script is prepared as [BOOT_SCRIPT_STAGED] and renamed onto [BOOT_SCRIPT] last, so
      * [BOOT_SCRIPT] is either the old or the complete new one. If preparing it fails, the daemon tree
@@ -581,15 +651,16 @@ object DaemonBundleInstaller {
      * fails as well, which the command can't recover from).
      */
     internal fun buildSwapCommand(): String = buildString {
-        append("rm -rf \"$DAEMON_BACKUP_DIR\" \"$BOOT_SCRIPT_BACKUP\" \"$LEGACY_BOOT_SCRIPT_BACKUP\" \"$BOOT_SCRIPT_STAGED\" && ")
+        append("rm -rf \"$DAEMON_BACKUP_DIR\" \"$BOOT_SCRIPT_BACKUP\" \"$BOOT_SCRIPT_CREATED\" \"$LEGACY_BOOT_SCRIPT_BACKUP\" \"$BOOT_SCRIPT_STAGED\" && ")
         append("mkdir -p /data/adb/service.d && ")
         append("mv \"$DAEMON_DIR\" \"$DAEMON_BACKUP_DIR\" && ")
         append("(mv \"$DAEMON_STAGING_DIR\" \"$DAEMON_DIR\" || (mv \"$DAEMON_BACKUP_DIR\" \"$DAEMON_DIR\"; exit 1)) && ")
         append("([ ! -f \"$DAEMON_DIR/start-daemon.sh\" ] || ")
         append("(cp \"$DAEMON_DIR/start-daemon.sh\" \"$BOOT_SCRIPT_STAGED\" && chown 0:0 \"$BOOT_SCRIPT_STAGED\" && ")
-        append("chmod 0700 \"$BOOT_SCRIPT_STAGED\" && ([ ! -f \"$BOOT_SCRIPT\" ] || cp \"$BOOT_SCRIPT\" \"$BOOT_SCRIPT_BACKUP\") && ")
+        append("chmod 0700 \"$BOOT_SCRIPT_STAGED\" && ")
+        append("(if [ -f \"$BOOT_SCRIPT\" ]; then cp \"$BOOT_SCRIPT\" \"$BOOT_SCRIPT_BACKUP\"; else echo > \"$BOOT_SCRIPT_CREATED\"; fi) && ")
         append("mv \"$BOOT_SCRIPT_STAGED\" \"$BOOT_SCRIPT\") || ")
-        append("(rm -f \"$BOOT_SCRIPT_STAGED\" \"$BOOT_SCRIPT_BACKUP\"; ")
+        append("(rm -f \"$BOOT_SCRIPT_STAGED\" \"$BOOT_SCRIPT_BACKUP\" \"$BOOT_SCRIPT_CREATED\"; ")
         append("mv \"$DAEMON_DIR\" \"$DAEMON_STAGING_DIR\" && mv \"$DAEMON_BACKUP_DIR\" \"$DAEMON_DIR\"; exit 1))")
     }
 
@@ -689,14 +760,20 @@ object DaemonBundleInstaller {
         }
     }
 
-    /** Puts [DAEMON_BACKUP_DIR] and [BOOT_SCRIPT_BACKUP] back in place; see [rollbackBackup]. */
+    /**
+     * Puts [DAEMON_BACKUP_DIR] and [BOOT_SCRIPT_BACKUP] back in place, or removes the boot script the
+     * swap created ([BOOT_SCRIPT_CREATED]); a boot script the swap didn't replace is left alone. See
+     * [rollbackBackup].
+     */
     internal const val ROLLBACK_COMMAND: String =
         "if [ -d \"$DAEMON_BACKUP_DIR\" ]; then " +
             "rm -rf \"$DAEMON_STAGING_DIR\" && " +
             "mv \"$DAEMON_DIR\" \"$DAEMON_STAGING_DIR\" 2>/dev/null || true; " +
             "mv \"$DAEMON_BACKUP_DIR\" \"$DAEMON_DIR\" && rm -rf \"$DAEMON_STAGING_DIR\"; " +
             "fi; " +
-            "if [ -f \"$BOOT_SCRIPT_BACKUP\" ]; then mv \"$BOOT_SCRIPT_BACKUP\" \"$BOOT_SCRIPT\" && chmod 0700 \"$BOOT_SCRIPT\"; fi"
+            "if [ -f \"$BOOT_SCRIPT_BACKUP\" ]; then mv \"$BOOT_SCRIPT_BACKUP\" \"$BOOT_SCRIPT\" && chmod 0700 \"$BOOT_SCRIPT\"; " +
+            "elif [ -f \"$BOOT_SCRIPT_CREATED\" ]; then rm -f \"$BOOT_SCRIPT\"; fi && " +
+            "rm -f \"$BOOT_SCRIPT_CREATED\""
 
     /**
      * Shell snippet appended after `pm install -r` succeeds to restart the updated daemon. It keeps
