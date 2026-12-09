@@ -7187,4 +7187,86 @@ class StepChangeWeightOffTest {
         withTimeoutOrNull(5_000) { while (motorLog().none { it.startsWith("set_weight:70.0") }) delay(20) }
         assertTrue(motorLog().any { it.startsWith("set_weight:70.0!") }, "${motorLog()}")
     }
+
+    /** Alex and Bea, with Bea's bench (140 lb) and row (100 lb) PRs, for a Work-In superset of both. */
+    private val workInSeed = """
+        {
+          "users": [
+            { "id": "u-alex", "name": "Alex", "avatarColor": "#3B82F6", "weightUnit": "LB" },
+            { "id": "u-bea", "name": "Bea", "avatarColor": "#10B981", "weightUnit": "LB" }
+          ],
+          "exercises": [
+            { "id": "ex-bench", "name": "Bench Press", "muscleGroup": "Chest", "accessory": "HANDLES", "defaultWeight": 45, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" },
+            { "id": "ex-row", "name": "Seated Row", "muscleGroup": "Back", "accessory": "HANDLES", "defaultWeight": 40, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "LOW" }
+          ],
+          "personalRecords": [
+            { "id": "pr-bea-bench", "userId": "u-bea", "exerciseId": "ex-bench", "maxWeightLb": 140, "oneRepMaxEst": 160 },
+            { "id": "pr-bea-row", "userId": "u-bea", "exerciseId": "ex-row", "maxWeightLb": 100, "oneRepMaxEst": 120 }
+          ]
+        }
+    """.trimIndent()
+
+    @Test
+    fun `a Work-In partner's refused load for the logged exercise never goes out after their next step's`() = withRepo(seed = workInSeed) {
+        startRepo()
+        repo.setPartnerMode(true)
+        fun frame(on: Boolean, reps: Int = 0, lb: Double = 100.0, mode: String = "chains", pct: Int = 25) =
+            repo.handleLocalTelemetryFrame(
+                TelemetryFrame(
+                    weightEnabled = on, repCount = reps, accessory = "HANDLES",
+                    targetWeightLb = lb, profileMode = mode, modifierPct = pct
+                )
+            )
+        frame(on = false)
+        // Bench (chains 25%), then row (standard)
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(
+                id = "", userId = "u-alex", name = "Work-In",
+                blocks = listOf(
+                    WorkoutBlock(
+                        blockType = "SUPERSET",
+                        items = listOf(
+                            WorkoutBlockItem("ex-bench", sets = 2, targetReps = 10, mode = "chains", modifierPct = 25, targetWeightLb = 100.0),
+                            WorkoutBlockItem("ex-row", sets = 2, targetReps = 10, targetWeightLb = 60.0)
+                        )
+                    )
+                )
+            )
+        )
+        withTimeout(5_000) {
+            while (repo.uiStateFlow.value.routineSteps.size != 4 || commands("set_weight").isEmpty() || "reset_reps" !in commandTypes()) delay(20)
+        }
+        clearCommands()
+        frame(on = false)
+        frame(on = true)
+        frame(on = true, reps = 8)
+        frame(on = false)
+        // From here the daemon refuses every load (as with the weight on): Bea's bench load from the log is
+        // owed, until her row load goes out with the advance and is refused in turn
+        refuseLoads.set(LOAD_REFUSED_ENGAGED)
+        repo.logCompletedSet(8)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+        assertEquals("u-bea", repo.localEngine.getSessionState().activeUserId)
+        fun weights() = commands("set_weight").map {
+            "${it["weight_lb"]!!.jsonPrimitive.double}/${it["profile"]!!.jsonPrimitive.content}/${it["modifier_pct"]!!.jsonPrimitive.content}"
+        }
+        withTimeout(5_000) { while (weights().size < 2) delay(20) }
+        // 85% of Bea's bench PR in the logged chains, then 85% of her row PR in the row's standard
+        assertEquals(listOf("120.0/chains/25", "85.0/standard/0"), weights())
+        awaitOwedWeight(85.0)
+        // The daemon takes loads again, and reports the weight off: the row's load is what goes out
+        refuseLoads.set(null)
+        withTimeoutOrNull(10_000) {
+            while (weights().size < 3) {
+                frame(on = false)
+                delay(50)
+            }
+        }
+        repeat(10) {
+            frame(on = false)
+            delay(50)
+        }
+        assertEquals(listOf("120.0/chains/25", "85.0/standard/0", "85.0/standard/0"), weights())
+        assertNull(repo.owedWeightForTest())
+    }
 }

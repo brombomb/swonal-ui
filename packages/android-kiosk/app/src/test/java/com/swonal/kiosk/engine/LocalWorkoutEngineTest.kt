@@ -8,7 +8,9 @@ import com.swonal.kiosk.db.applyPulledSync
 import com.swonal.kiosk.db.exportRestoreBundle
 import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.model.ExercisePref as P
+import com.swonal.kiosk.model.PartnerRotation
 import com.swonal.kiosk.model.RestTimerPrefs
+import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.UnknownExerciseException
 import com.swonal.kiosk.model.WeightLimits
 import com.swonal.kiosk.model.WorkoutBlock
@@ -1343,7 +1345,7 @@ class LocalWorkoutEngineTest {
     }
 
     @Test
-    fun `a Work-In partner's weight is for the routine's next step when it differs from the logged set`() = runBlocking {
+    fun `a Work-In partner gets the logged set's weight at once and their weight for a differing next step back`() = runBlocking {
         engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
         val state = engine.getAppState(daemonConnected = true)
         val (alex, taylor) = state.users
@@ -1363,45 +1365,55 @@ class LocalWorkoutEngineTest {
         val asked = mutableListOf<String>()
         fun next(exerciseId: String, mode: String, pct: Int, lb: Double) =
             PartnerNextStep(exerciseId, mode, pct) { uid -> asked += uid; lb }
-        // Alex logs bench at 100 lb with chains 25%; each case starts on Alex's turn
-        suspend fun alexLogs(nextStep: PartnerNextStep): Double {
+        // Alex logs bench at 100 lb with chains 25%; each case starts on Alex's turn. Whatever comes next,
+        // Taylor's weight for the logged bench goes out at once, as before: 85% of their 135 lb bench PR,
+        // in the logged chains at 25%, so a step held as logged keeps a load that matches it
+        val benchLoad = taylor.id to Triple(115.0, "chains", 25)
+        suspend fun alexLogs(nextStep: PartnerNextStep?, remote: Boolean = false): PartnerRotation {
             engine.activateUser(alex)
             engine.setActiveSession(session.id, null)
             engine.setPartnerMode(true, listOf(alex.id, taylor.id))
             val res = engine.logSet(
                 sessionId = session.id, userId = alex.id, exerciseId = bench.id, setNumber = 1,
-                mode = "chains", modifierPct = 25, weightLb = 100.0, repsCompleted = 8, partnerNextStep = nextStep
+                mode = "chains", modifierPct = 25, weightLb = 100.0, repsCompleted = 8, remote = remote,
+                partnerNextStep = nextStep
             )
-            assertEquals(taylor.id, res.partnerRotation?.rotatedToUserId)
-            return res.partnerRotation!!.targetWeightLb
+            val rotation = res.partnerRotation!!
+            assertEquals(taylor.id, rotation.rotatedToUserId)
+            assertEquals(115.0, rotation.targetWeightLb, 0.01)
+            return rotation
         }
 
-        // Another exercise Taylor has a PR on: 85% of it (to 5 lb), in that step's mode and %
+        // Another exercise Taylor has a PR on: 85% of it (to 5 lb), for that step
         val prTarget = round(taylorPrs.getValue(withPr.id).maxWeightLb * 0.85 / 5.0) * 5.0
-        assertEquals(prTarget, alexLogs(next(withPr.id, "standard", 0, 60.0)), 0.01)
-        assertEquals(taylor.id to Triple(prTarget, "standard", 0), sent.last())
+        val withPrRotation = alexLogs(next(withPr.id, "standard", 0, 60.0))
+        assertEquals(prTarget, withPrRotation.nextStepTargetLb!!, 0.01)
+        assertEquals(listOf(benchLoad), sent)
         assertTrue(asked.isEmpty(), "a PR comes before the step's weight")
+        // Never in the payload: phones and server-app see the rotation as before
+        val json = SwonalJson.encodeToString(PartnerRotation.serializer(), withPrRotation)
+        assertFalse("nextStepTargetLb" in json, json)
 
-        // No PR on it: the step's weight for Taylor, in its mode and %
-        assertEquals(60.0, alexLogs(next(noPr.id, "eccentric", 20, 60.0)), 0.01)
-        assertEquals(taylor.id to Triple(60.0, "eccentric", 20), sent.last())
+        // No PR on it: the step's weight for Taylor
+        sent.clear()
+        assertEquals(60.0, alexLogs(next(noPr.id, "eccentric", 20, 60.0)).nextStepTargetLb!!, 0.01)
+        assertEquals(listOf(benchLoad), sent)
         assertEquals(listOf(taylor.id), asked)
 
         // A load-adding next step caps the weight for its own mode and %: 190 lb with chains 50% peaks
         // over 200 lb, so 133 lb
-        assertEquals(133.0, alexLogs(next(noPr.id, "chains", 50, 190.0)), 0.01)
-        assertEquals(taylor.id to Triple(133.0, "chains", 50), sent.last())
+        assertEquals(133.0, alexLogs(next(noPr.id, "chains", 50, 190.0)).nextStepTargetLb!!, 0.01)
 
-        // The same exercise, mode and % next: the weight for the logged set, as before (85% of Taylor's
-        // 135 lb bench PR), in its chains at 25%; the step's weight isn't asked for
+        // The same exercise in another mode: the same 85% of the bench PR, for that step's mode
         asked.clear()
-        assertEquals(115.0, alexLogs(next(bench.id, "chains", 25, 60.0)), 0.01)
-        assertEquals(taylor.id to Triple(115.0, "chains", 25), sent.last())
+        assertEquals(115.0, alexLogs(next(bench.id, "standard", 0, 60.0)).nextStepTargetLb!!, 0.01)
+        // The same exercise, mode and % next: nothing more, and the step's weight isn't asked for
+        assertNull(alexLogs(next(bench.id, "chains", 25, 60.0)).nextStepTargetLb)
+        // Nor for a routine's last step or Free Lift, nor a phone's log
+        assertNull(alexLogs(null).nextStepTargetLb)
+        assertNull(alexLogs(next(noPr.id, "standard", 0, 60.0), remote = true).nextStepTargetLb)
         assertTrue(asked.isEmpty())
-        // The same exercise in another mode: its mode, on the same 85% of the bench PR
-        assertEquals(115.0, alexLogs(next(bench.id, "standard", 0, 60.0)), 0.01)
-        assertEquals(taylor.id to Triple(115.0, "standard", 0), sent.last())
-        assertTrue(asked.isEmpty())
+        assertTrue(sent.all { it == benchLoad }, "$sent")
         assertTrue(daemonWeights.isEmpty(), "sent as the partner's own weight only")
     }
 

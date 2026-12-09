@@ -4,8 +4,9 @@ import com.swonal.kiosk.model.Units
 
 /**
  * The routine step a Work-In partner lifts next, for [LocalWorkoutEngine.logSet]: when it is another
- * exercise than the set logged, or the same one in another mode or %, the partner's weight is worked
- * out for it and sent in its mode and %, rather than for the set just logged.
+ * exercise than the set logged, or the same one in another mode or %, the partner's weight is also
+ * worked out for it ([com.swonal.kiosk.model.PartnerRotation.nextStepTargetLb]), for the kiosk to
+ * send in its mode and % with the advance to it. The weight sent at once is still the logged set's.
  *
  * @param prescribedWeightLb the step's weight for a lifter, the last fallback for the partner's weight
  *   (after 85% of their PR on [exerciseId]): a fixed step's typed weight, or what an AUTO step loads
@@ -20,8 +21,7 @@ class PartnerNextStep(
     /**
      * Whether this step differs from a set logged on [loggedExerciseId] at [loggedMode] and
      * [loggedModifierPct]: another exercise, mode or effective %. [LocalWorkoutEngine.logSet] decides
-     * with it which load the partner gets, and the kiosk's log follow-up with the same values, to
-     * send that load again in the same mode and %.
+     * with it whether the partner's weight for this step is worked out too.
      */
     fun differsFrom(loggedExerciseId: String, loggedMode: String, loggedModifierPct: Int): Boolean =
         exerciseId != loggedExerciseId ||

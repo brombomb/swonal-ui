@@ -33,10 +33,12 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * A Work-In partner's weight in a routine is for the step they lift next: after Alex logs a set, Sam
- * gets a weight worked out for the routine's next step's exercise (85% of Sam's PR on it, else the step's
- * weight for Sam), capped for that step's mode and %, and loaded in that mode and %. A next step like the
- * logged set, and Free Lift, keep the weight for the logged set. Same harness as [AutoAdjustRepositoryTest].
+ * A Work-In partner's weight in a routine is for the step they lift next: after Alex logs a set, Sam's
+ * weight for the logged exercise goes out at once, as before (and is what `partner_rotated` announces),
+ * and the advance to a next step unlike the logged set loads Sam's weight for that step (85% of Sam's PR
+ * on its exercise, else the step's weight for Sam), capped for its mode and %, in that mode and %. A step
+ * held as logged keeps Sam's load for the logged exercise. A next step like the logged set, and Free
+ * Lift, keep the weight for the logged set. Same harness as [AutoAdjustRepositoryTest].
  */
 class WorkInNextStepWeightTest {
 
@@ -132,7 +134,7 @@ class WorkInNextStepWeightTest {
      * on, [weightOn]); returns once the log has finished, so it sends nothing more, on Sam's turn on the
      * next step.
      */
-    private fun alexLogsFirstStep(lb: Double, mode: String, pct: Int, weightOn: Boolean = false) {
+    private fun alexLogsFirstStep(lb: Double, mode: String, pct: Int, weightOn: Boolean = false, stepAfter: Int = 1) {
         frame(on = false, lb = lb, mode = mode, pct = pct)
         frame(on = true, lb = lb, mode = mode, pct = pct)
         frame(on = true, reps = 8, lb = lb, mode = mode, pct = pct)
@@ -140,15 +142,18 @@ class WorkInNextStepWeightTest {
         val logFinished = CountDownLatch(1)
         repo.beforeLogSetFinishForTest = { logFinished.countDown() }
         repo.logCompletedSet(8)
-        assertTrue(logFinished.await(5, TimeUnit.SECONDS), "the log finished")
+        assertTrue(logFinished.await(15, TimeUnit.SECONDS), "the log finished")
         assertEquals("u-sam", repo.localEngine.getSessionState().activeUserId)
-        assertEquals(1, repo.uiStateFlow.value.currentStepIdx, "advanced")
+        assertEquals(stepAfter, repo.uiStateFlow.value.currentStepIdx, if (stepAfter == 1) "advanced" else "held")
     }
 
-    /** Sam's turn, once the log has finished: exactly one rotation weight, [lb], loaded in [mode] at [pct]. */
-    private fun assertPartnerLoad(lb: Double, mode: String, pct: Int) {
+    /**
+     * Sam's turn, once the log has finished: [lb] loaded in [mode] at [pct], and exactly one rotation
+     * announced, at Sam's weight for the logged exercise ([announcedLb]).
+     */
+    private fun assertPartnerLoad(lb: Double, mode: String, pct: Int, announcedLb: Double = lb) {
         awaitTrue("rotation announced") { rotationWeights.isNotEmpty() }
-        assertEquals(listOf(lb), rotationWeights)
+        assertEquals(listOf(announcedLb), rotationWeights)
         val t = telemetry()
         assertEquals(lb, t.targetWeightLb)
         assertEquals(mode, t.profileMode)
@@ -164,8 +169,9 @@ class WorkInNextStepWeightTest {
         assertEquals(listOf(BENCH, ROW, BENCH, ROW), repo.uiStateFlow.value.routineSteps.map { it.exerciseId })
         alexLogsFirstStep(100.0, "chains", 25)
         assertEquals(ROW, repo.uiStateFlow.value.activeExerciseId)
-        // Sam's row PR is 100 lb: 85 lb in standard, not 85% of Sam's 140 lb bench (120 lb) with chains on
-        assertPartnerLoad(85.0, "standard", 0)
+        // Sam's row PR is 100 lb: 85 lb in standard, not 85% of Sam's 140 lb bench (120 lb, still what the
+        // rotation announces) with chains on
+        assertPartnerLoad(85.0, "standard", 0, announcedLb = 120.0)
     }
 
     @Test
@@ -173,7 +179,7 @@ class WorkInNextStepWeightTest {
         startWorkIn(listOf(WorkoutBlock(items = listOf(item(BENCH, 100.0, "chains", 25))), WorkoutBlock(items = listOf(item(PRESS, 60.0)))))
         alexLogsFirstStep(100.0, "chains", 25)
         assertEquals(PRESS, repo.uiStateFlow.value.activeExerciseId)
-        assertPartnerLoad(60.0, "standard", 0)
+        assertPartnerLoad(60.0, "standard", 0, announcedLb = 120.0)
     }
 
     @Test
@@ -199,6 +205,34 @@ class WorkInNextStepWeightTest {
     }
 
     @Test
+    fun `the partner's next-step load is checked against the frame shown as the advance sends`() {
+        // Alex lifts bench at 85 lb standard, Sam's row weight (85% of their 100 lb row PR), and logs it
+        // with the weight still on: the engine's send of Sam's bench weight is refused under load, so the
+        // frame shows the row's load when the log looks. The weight-off frame the advance waits for shows
+        // the motor on another load: Sam's row load must go out all the same
+        startWorkIn(listOf(WorkoutBlock(blockType = "SUPERSET", items = listOf(item(BENCH, 85.0, sets = 2), item(ROW, 60.0, sets = 2)))))
+        onDisable = { frame(on = false, lb = 120.0, mode = "standard", pct = 0) }
+        alexLogsFirstStep(85.0, "standard", 0, weightOn = true)
+        assertEquals(ROW, repo.uiStateFlow.value.activeExerciseId)
+        assertPartnerLoad(85.0, "standard", 0, announcedLb = 120.0)
+    }
+
+    @Test
+    fun `a step held as logged keeps the partner's load for the logged exercise`() {
+        // Bench (chains 25%), then row. The engine's send of Sam's bench weight goes out with the weight
+        // off; then the weight comes on before the advance and doesn't go off, so the bench step is held
+        startWorkIn(listOf(WorkoutBlock(blockType = "SUPERSET", items = listOf(item(BENCH, 100.0, "chains", 25, sets = 2), item(ROW, 60.0, sets = 2)))))
+        repo.beforeLogSetAdvanceForTest = {
+            repo.beforeLogSetAdvanceForTest = null
+            frame(on = true, lb = 120.0, mode = "chains", pct = 25)
+        }
+        alexLogsFirstStep(100.0, "chains", 25, stepAfter = 0)
+        assertEquals(BENCH, repo.uiStateFlow.value.activeExerciseId)
+        // Sam's bench load (85% of their 140 lb bench PR, in its chains), never their row's under the bench
+        assertPartnerLoad(120.0, "chains", 25)
+    }
+
+    @Test
     fun `the same exercise, mode and percent next keeps the rotation weight as before`() {
         startWorkIn(listOf(WorkoutBlock(items = listOf(item(BENCH, 100.0, "chains", 25, sets = 2)))))
         alexLogsFirstStep(100.0, "chains", 25)
@@ -211,7 +245,7 @@ class WorkInNextStepWeightTest {
         startWorkIn(listOf(WorkoutBlock(items = listOf(item(BENCH, 100.0))), WorkoutBlock(items = listOf(item(SQUAT, 80.0, "chains", 50)))))
         alexLogsFirstStep(100.0, "standard", 0)
         assertEquals(SQUAT, repo.uiStateFlow.value.activeExerciseId)
-        assertPartnerLoad(133.0, "chains", 50)
+        assertPartnerLoad(133.0, "chains", 50, announcedLb = 120.0)
     }
 
     @Test
@@ -227,7 +261,7 @@ class WorkInNextStepWeightTest {
         alexLogsFirstStep(100.0, "chains", 25)
         assertEquals(PRESS, repo.uiStateFlow.value.activeExerciseId)
         // Sam's AUTO weight, not Alex's (30), the step's stored 45 or a bench-based weight
-        assertPartnerLoad(72.0, "standard", 0)
+        assertPartnerLoad(72.0, "standard", 0, announcedLb = 120.0)
     }
 
     @Test
