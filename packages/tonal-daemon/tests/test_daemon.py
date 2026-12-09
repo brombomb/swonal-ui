@@ -4005,8 +4005,9 @@ async def test_held_press_disengage_never_undoes_an_app_engage_that_came_first(m
 
 @pytest.mark.asyncio
 async def test_held_press_disengage_failure_still_reports_the_refusal(monkeypatch):
-    """The disengage write fails (EIO): the bridge goes to FAULT, as for any failed disengage,
-    and the refusal and the press are still broadcast."""
+    """The disengage write fails (EIO) after a press that came while the weight was off: the
+    latch may still be on, so the bridge goes to FAULT with the weight reported possibly on, the
+    refusal and the press are still broadcast, and the heartbeat watchdog retries the disengage."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     log: list = []
     ctrl = LinkFakeController("ctrl", log)
@@ -4021,16 +4022,51 @@ async def test_held_press_disengage_failure_still_reports_the_refusal(monkeypatc
             ctrl._write("disable_resistance")
             raise OSError(5, "write failed: [Errno 5] I/O error")
 
+        real_disable = ctrl.disable_resistance
         ctrl.disable_resistance = disable_eio
         bridge.set_button_engage_hold(True)
+        assert bridge.weight_enabled is False
         mark = len(log)
         await daemon_main.handle_ble_event(dict(HANDLE_TOGGLE))
         assert _motor_writes(log, "ctrl", mark) == ["disable_resistance"]
         assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is True  # not confirmed off: /health must not say off
         assert [b.get("reason") for b in broadcasts] == ["STEP_LOAD_PENDING", None]
         assert broadcasts[1]["type"] == "handle_event"
+
+        ctrl.disable_resistance = real_disable
+        bridge.last_heartbeat = time.monotonic() - 61.0
+        mark = len(log)
+        assert await bridge._check_watchdog() is True
+        assert _motor_writes(log, "ctrl", mark) == ["disable_resistance"]
+        assert bridge.weight_enabled is False
+        assert bridge.state == "FAULT"  # as for any failed disengage
     finally:
         await _stop_loop(bridge)
+
+
+@pytest.mark.asyncio
+async def test_held_press_disengage_cancelled_mid_write_is_not_reported_off(monkeypatch):
+    """Cancelled while the disengage write is in flight: it may not have reached the board, so
+    the bridge stays in FAULT with the weight reported possibly on, never IDLE_WEIGHT_OFF."""
+    bridge = MotorBridge(make_test_config(mock_mode=True))
+    bridge.state = "IDLE_WEIGHT_OFF"
+    bridge.set_button_engage_hold(True)
+    writing = asyncio.Event()
+
+    async def hung_disable() -> None:
+        writing.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(bridge, "_disable_resistance_unlocked", hung_disable)
+    press = asyncio.ensure_future(bridge.toggle_resistance(from_button=True))
+    await asyncio.wait_for(writing.wait(), 1.0)
+    press.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await press
+    assert bridge.weight_enabled is True
+    assert bridge.state == "FAULT"
+    assert not bridge._cmd_lock.locked()
 
 
 @pytest.mark.asyncio

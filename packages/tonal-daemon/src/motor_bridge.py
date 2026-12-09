@@ -1617,10 +1617,15 @@ class MotorBridge:
         weight was commanded on while the refused press waited for the lock (an app's own engage
         is never undone), in STOCK_MODE or DISCONNECTED (the daemon doesn't drive the motor
         then), and on a read-only link (_read_only_link: like the automatic cutoffs, it would
-        only fail and put the bridge in FAULT). A failed disengage
-        is only logged (a failed write leaves FAULT, as for any disengage, and the guard keeps
-        retrying); the refusal is still raised, so the apps are told why the press didn't
-        engage.
+        only fail and put the bridge in FAULT).
+
+        If the disengage fails or is cancelled mid-write, the latch may still be on, though
+        weight_enabled may read False (the press came while the weight was off). So it is set
+        True with FAULT, as after a failed enable: /health and the apps then report the weight
+        possibly on, and the heartbeat watchdog and the uncommanded-engage guard keep retrying.
+        A later successful disengage clears it; FAULT stays, as for any failed disengage. The
+        failure is otherwise only logged and the refusal still raised, so the apps are told why
+        the press didn't engage.
         """
         if self.state in ("STOCK_MODE", "DISCONNECTED") or self._read_only_link():
             return
@@ -1628,7 +1633,11 @@ class MotorBridge:
             return
         try:
             await self._disable_resistance_unlocked()
-        except Exception as exc:
+        except BaseException as exc:
+            self.weight_enabled = True
+            self.state = "FAULT"
+            if not isinstance(exc, Exception):
+                raise  # cancelled mid-write: still not confirmed off
             logger.critical("Disengage after a refused button engage FAILED: %s", exc)
 
     async def set_accessory(self, accessory: str, require_disengaged: bool = False) -> None:
