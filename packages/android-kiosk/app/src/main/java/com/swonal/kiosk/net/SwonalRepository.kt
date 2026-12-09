@@ -8397,9 +8397,10 @@ class SwonalRepository(
             // A Partner Work-In rotation sets the partner's weight inside logSet, but that is
             // skipped while the weight is engaged (never change weight under load). Still owed?
             // Compared with what setWeight sends for it: within the daemon's weight range, which the
-            // engine's rotation target (5-200 lb) can be outside.
+            // engine's rotation target (5-200 lb) can be outside. In the mode and % the set was logged
+            // at, as the engine's send: a "No reps counted" prompt's, even if the target changed since.
             val rotation = resp.partnerRotation
-            val rotationLoad = rotation?.let { weightCommandFor(it.targetWeightLb, telemetry.profileMode, telemetry.modifierPct) }
+            val rotationLoad = rotation?.let { weightCommandFor(it.targetWeightLb, loggedMode, loggedModifierPct) }
             val rotationWeightOwed = rotationLoad != null &&
                 _telemetryFlow.value.targetWeightLb != rotationLoad.weightLb
             // The partner's load for the routine's next step, when it differs from the logged set (another
@@ -8501,7 +8502,7 @@ class SwonalRepository(
                         // and only while the logged set is still shown, checked with the send under
                         // telemetryLock (an exercise change applies under it, and sends its own weight).
                         sendLifterWeight(rotation.rotatedToUserId, workIn = true, stillValid = stillOnLoggedSet) {
-                            setWeightTracked(rotation.targetWeightLb, telemetry.profileMode, telemetry.modifierPct, allowWhileEngaged = false)
+                            setWeightTracked(rotation.targetWeightLb, loggedMode, loggedModifierPct, allowWhileEngaged = false)
                         }
                     }
                 }
@@ -8597,7 +8598,7 @@ class SwonalRepository(
                                 // For the partner rotated to only.
                                 rotationWeightOwed && onRotatedLifter() -> sendLifterWeight(rotation.rotatedToUserId, workIn = true, stillValid = onRotatedLifter) {
                                     setWeightTracked(
-                                        rotation.targetWeightLb, telemetry.profileMode, telemetry.modifierPct,
+                                        rotation.targetWeightLb, loggedMode, loggedModifierPct,
                                         allowWhileEngaged = false, owedIfLinkLost = false
                                     )
                                 }
