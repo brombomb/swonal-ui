@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import functools
 import glob
 import inspect
 import json
@@ -84,6 +86,24 @@ TELEMETRY_LOOP_FAULT_RETRY_SEC = 2.0
 # Telemetry-loop errors are logged (with their traceback) at most once per this many seconds,
 # with a count of the ones not logged since, instead of one line per failed tick (~10 per second).
 TELEMETRY_LOOP_ERROR_LOG_INTERVAL_SEC = 10.0
+
+# Event-loop stall watchdog (LoopStallWatchdog). The heartbeat watchdog, the bar-tilt, inactivity
+# and uncommanded-engage checks and the link recovery all run in the hardware telemetry loop. If it
+# stops ticking (the asyncio event loop is blocked, or the loop task hangs on an await), the
+# process stays up with none of them running, and the supervisor only restarts a daemon that
+# exits. No tick for this long, in hardware mode, ends the process. It must exceed the heartbeat
+# watchdog's default watchdog_timeout_sec (5 s), so a missed heartbeat is handled by the loop first.
+LOOP_STALL_TIMEOUT_SEC = 10.0
+LOOP_STALL_CHECK_INTERVAL_SEC = 1.0
+# A bring-up or reconnect pauses the watchdog (see _pauses_loop_stall_watchdog()): swolectl's
+# handshake alone can wait 4 x 3 s for frames, plus up to 1 s per write and
+# LINK_DISENGAGE_CONFIRM_SEC. A single pause that lasts longer than this counts as a stall too.
+LOOP_STALL_PAUSE_MAX_SEC = 60.0
+# How long the watchdog waits for its last-resort WEIGHT OFF and its CRITICAL log line before it
+# exits anyway (swolectl's serial write timeout is 1 s).
+LOOP_STALL_EXIT_GRACE_SEC = 1.5
+# The exit status the supervisor logs for a stall ("daemon exited (status 70)"; EX_SOFTWARE).
+LOOP_STALL_EXIT_CODE = 70
 
 
 def quantize_arm_rotation_notch(raw_value: int, prev_notch: int = 1) -> int:
@@ -370,6 +390,183 @@ class _LatchSampleTap:
         return samples
 
 
+class LoopStallWatchdog:
+    """Ends the process when the hardware telemetry loop stops ticking, so the supervisor
+    restarts the daemon (see LOOP_STALL_TIMEOUT_SEC).
+
+    A daemon thread, not an asyncio task: it has to run while the event loop doesn't. The loop
+    calls tick() at the top of every iteration (good, failed and link-lost ones alike). The first
+    tick of a loop task arms the watchdog and starts the thread; the end of that task (release_port()
+    cancels it for Stock mode and shutdown) disarms it, so the next loop task's first tick arms it
+    again from a fresh timestamp. Never armed in mock mode. pause() covers work during which the loop
+    may legitimately not tick (a bring-up or reconnect holds _cmd_lock for seconds); a tick or the
+    end of a pause restarts the timeout.
+
+    On a stall it sends a last-resort WEIGHT OFF and logs CRITICAL, each from a thread of its own
+    that it waits for at most LOOP_STALL_EXIT_GRACE_SEC, then calls os._exit(LOOP_STALL_EXIT_CODE):
+    the stalled loop may hold a lock either one needs. The restarted daemon's first bring-up sends a
+    disengage before anything else and waits for the board to report resistance off (see
+    _bring_up_link_unlocked(): the state starts as DISCONNECTED, so the weight counts as possibly
+    on).
+    """
+
+    def __init__(self, bridge: "MotorBridge", clock: Callable[[], float] = time.monotonic):
+        self._bridge = bridge
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._last_tick: Optional[float] = None  # None: disarmed
+        self._task: Optional[asyncio.Task] = None  # the loop task that armed it
+        self._event_loop: Optional[asyncio.AbstractEventLoop] = None
+        self._pauses: list = []  # start times of the pauses in progress
+        self._thread: Optional[threading.Thread] = None
+        self._fired = False
+
+    @property
+    def armed(self) -> bool:
+        return self._last_tick is not None
+
+    def tick(self) -> None:
+        """Called by the hardware telemetry loop at the top of each iteration."""
+        if self._bridge.mock_mode:
+            return
+        now = self._clock()
+        task = asyncio.current_task()
+        with self._lock:
+            if self._task is task and self._last_tick is not None:
+                self._last_tick = now
+                return
+            self._task = task
+            self._last_tick = now
+            self._event_loop = asyncio.get_running_loop()
+            start_thread = self._thread is None
+            if start_thread:
+                self._thread = threading.Thread(
+                    target=self._run, name="swonal-loop-stall-watchdog", daemon=True
+                )
+        if task is not None:
+            task.add_done_callback(self._on_task_done)
+        if start_thread:
+            self._thread.start()
+
+    def _on_task_done(self, task: "asyncio.Task") -> None:
+        with self._lock:
+            if self._task is task:
+                self._task = None
+                self._last_tick = None
+
+    @contextlib.contextmanager
+    def pause(self):
+        """While inside, the loop not ticking is no stall (unless one pause outlasts
+        LOOP_STALL_PAUSE_MAX_SEC). Leaving restarts the timeout if armed."""
+        started = self._clock()
+        with self._lock:
+            self._pauses.append(started)
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._pauses.remove(started)
+                if self._last_tick is not None:
+                    self._last_tick = self._clock()
+
+    def _run(self) -> None:
+        while True:
+            time.sleep(LOOP_STALL_CHECK_INTERVAL_SEC)
+            with self._lock:
+                loop = self._event_loop
+                if loop is not None and loop.is_closed():
+                    # The daemon is shutting down (or a test's event loop ended). A tick on a
+                    # new event loop starts a new thread.
+                    self._thread = None
+                    return
+            if self.check():
+                return
+
+    def check(self) -> bool:
+        """One watchdog pass. Fires (and returns True) on a stall: no tick for longer than
+        LOOP_STALL_TIMEOUT_SEC outside a pause, or a pause longer than LOOP_STALL_PAUSE_MAX_SEC."""
+        now = self._clock()
+        with self._lock:
+            loop = self._event_loop
+            if (
+                self._fired
+                or self._last_tick is None
+                or self._bridge.mock_mode
+                or loop is None
+                or loop.is_closed()
+                or not loop.is_running()
+            ):
+                return False
+            if self._pauses:
+                paused_for = now - min(self._pauses)
+                if paused_for <= LOOP_STALL_PAUSE_MAX_SEC:
+                    return False
+                reason = "a bring-up or reconnect has paused this check for %.1f s" % paused_for
+            else:
+                stalled_for = now - self._last_tick
+                if stalled_for <= LOOP_STALL_TIMEOUT_SEC:
+                    return False
+                reason = "no tick for %.1f s" % stalled_for
+            self._fired = True
+        self._fire(reason)
+        return True
+
+    def _fire(self, reason: str) -> None:
+        message = (
+            "Hardware telemetry loop STALLED (%s): the heartbeat watchdog, the bar-tilt, "
+            "inactivity and uncommanded-engage checks and the link recovery are not running. "
+            "Sending a last-resort WEIGHT OFF, then exiting with status %d so the supervisor "
+            "restarts the daemon; its startup sends a disengage first and waits for the board to "
+            "report resistance off." % (reason, LOOP_STALL_EXIT_CODE)
+        )
+        # Real time, not self._clock: this bounds how long the exit can wait.
+        deadline = time.monotonic() + LOOP_STALL_EXIT_GRACE_SEC
+        workers = [
+            threading.Thread(
+                target=self._last_resort_weight_off, name="swonal-stall-weight-off", daemon=True
+            ),
+            threading.Thread(
+                target=logger.critical, args=(message,), name="swonal-stall-log", daemon=True
+            ),
+        ]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(max(0.0, deadline - time.monotonic()))
+        os._exit(LOOP_STALL_EXIT_CODE)
+
+    def _last_resort_weight_off(self) -> None:
+        """Best effort, from a worker thread. The asyncio _cmd_lock can't be taken from another
+        thread, and the stalled loop may hold it, so this goes straight to swolectl: its _send()
+        takes its own threading lock, so the frame can't interleave with one the loop is writing.
+        If that lock is held by a write that hangs, this thread waits, but _fire() does not."""
+        bridge = self._bridge
+        ctrl = bridge._controller
+        if ctrl is None or not bridge._motor_commands_allowed():
+            return  # nothing open, or read-only (swolectl refuses every motor command)
+        off = getattr(ctrl, "disable_resistance", None)
+        if not callable(off):
+            off = getattr(ctrl, "disable_power", None)
+        if not callable(off) or inspect.iscoroutinefunction(off):
+            return  # an async (test/mock) controller needs the event loop that is stalled
+        try:
+            off()
+        except Exception as exc:
+            logger.warning("Loop-stall last-resort WEIGHT OFF failed: %s", exc)
+
+
+def _pauses_loop_stall_watchdog(method: Callable[..., Any]) -> Callable[..., Any]:
+    """Decorator for MotorBridge coroutines that can keep the telemetry loop from ticking for
+    seconds without a stall (see LoopStallWatchdog.pause())."""
+
+    @functools.wraps(method)
+    async def wrapper(self: "MotorBridge", *args: Any, **kwargs: Any) -> Any:
+        with self._loop_stall.pause():
+            return await method(self, *args, **kwargs)
+
+    return wrapper
+
+
 class MotorBridge:
     """Manages communication with Tonal V1 Luminary Micro controller or offline mock."""
 
@@ -467,6 +664,7 @@ class MotorBridge:
         self._off_epoch = 0
         self._telemetry_callbacks: list[Callable[[dict], Any]] = []
         self._loop_task: Optional[asyncio.Task] = None
+        self._loop_stall = LoopStallWatchdog(self)  # ticked by _hardware_telemetry_loop()
         self._controller = controller
         self._frame_callback_ctrl: Any = None  # the controller _on_swolectl_frame is registered on
         self._arm_cache_path = Path(
@@ -820,6 +1018,7 @@ class MotorBridge:
             return
         raise RuntimeError("Motor board link lost: reconnect failed (see log)")
 
+    @_pauses_loop_stall_watchdog
     async def _bring_up_link_unlocked(self) -> None:
         """Open the controller if needed and bring it up (caller holds _cmd_lock, link not lost).
 
@@ -2167,6 +2366,7 @@ class MotorBridge:
                 )
             await asyncio.sleep(0.02)
 
+    @_pauses_loop_stall_watchdog
     async def _try_reconnect(self) -> bool:
         """Close the dead controller, reopen the (re-enumerated) port, disengage first."""
         async with self._cmd_lock:
@@ -2426,6 +2626,7 @@ class MotorBridge:
     async def _hardware_telemetry_loop(self) -> None:
         self._end_loop_error_streak(recovered=False)
         while True:
+            self._loop_stall.tick()
             try:
                 if self._link_lost:
                     self._end_loop_error_streak(recovered=False)

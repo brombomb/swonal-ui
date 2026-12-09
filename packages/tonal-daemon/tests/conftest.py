@@ -1,3 +1,5 @@
+import os
+
 import pytest
 
 import src.main as daemon_main
@@ -20,3 +22,16 @@ def use_example_config(monkeypatch):
         return real_load_config(path or example)
 
     monkeypatch.setattr(daemon_main, "load_config", load_config)
+
+
+@pytest.fixture(autouse=True)
+def never_end_the_test_run(monkeypatch):
+    """The daemon's loop-stall watchdog (src.motor_bridge.LoopStallWatchdog) ends the process
+    with os._exit. If it fires during a test, fail that test instead of ending the whole run.
+    Tests of the watchdog patch os._exit themselves (and so replace this recorder)."""
+    calls = []
+    monkeypatch.setattr(os, "_exit", calls.append)
+    yield
+    assert not calls, "os._exit%r was called during this test (the loop-stall watchdog?)" % (
+        tuple(calls),
+    )
