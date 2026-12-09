@@ -234,8 +234,9 @@ class Rig:
     def trimmer(self, sup_pid, daemon):
         """The (trimmer, its sleep) pids of supervisor `sup_pid`, once it has exactly one of each.
 
-        The trimmer is the supervisor's only child besides the daemon (a daemon that hangs keeps the
-        supervisor in `wait`, so no short-lived child of its own is running).
+        The trimmer is the supervisor's only live child besides the daemon (a daemon that hangs keeps the
+        supervisor in `wait`, so no short-lived child of its own is running). An earlier trimmer that has
+        ended is a zombie, which `_children` leaves out; callers wait for one still running first.
         """
         found = []
 
@@ -772,22 +773,36 @@ def test_a_daemon_that_dies_at_once_is_still_restarted(rig):
     _wait_for(lambda: rig.log_text().count("] tonal-daemon.supervisor: daemon started") >= 8, timeout=20,
               what="8 daemon starts")
     assert sup.poll() is None
+    # A trimmer that lost its SIGTERM would stay until the supervisor is gone, and the stop waits for every
+    # trimmer: the stop command then has to SIGKILL the supervisor after STOP_TIMEOUT + 5 s.
+    assert rig.command("stop").returncode == 0
+    assert sup.wait(timeout=5) == 0
+    assert f"supervisor pid {sup.pid} stopped" in rig.log_text()
+
+
+def _fake_bin(rig):
+    """A directory to put first on the supervisor's PATH, for stand-ins of the commands it runs."""
+    fake_bin = rig.dir / "bin"
+    fake_bin.mkdir(exist_ok=True)
+    return fake_bin
+
+
+def _path_with(fake_bin):
+    return f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}"
 
 
 @needs_proc
 def test_the_trimmer_ends_its_sleep_with_a_signal_that_cannot_be_lost(rig):
     # A sleep forked a moment before is still a copy of the trimmer until it runs `sleep`, and the trimmer's TERM trap
-    # catches a SIGTERM sent to it then and loses it (seen under dash): the trimmer then waited out its sleep, and the
-    # supervisor waited for the trimmer instead of restarting the daemon. A `sleep` that ignores SIGTERM stands in for
-    # that, so the trimmer must end its sleep with SIGKILL: else it waits out the sleep, or, when the trap broke its
-    # wait, leaves the sleep running.
-    fake_bin = rig.dir / "bin"
-    fake_bin.mkdir()
-    fake_sleep = fake_bin / "sleep"
+    # catches a SIGTERM sent to it then and loses it (seen under dash): the trimmer then waited out its sleep (and the
+    # supervisor, which then waited for its trimmer, didn't restart the daemon). A `sleep` that ignores SIGTERM stands
+    # in for that, so the trimmer must end its sleep with SIGKILL: else it waits out the sleep, or, when the trap broke
+    # its wait, leaves the sleep running.
+    fake_sleep = _fake_bin(rig) / "sleep"
     fake_sleep.write_text(f"#!/bin/sh\ntrap '' TERM\nexec {shutil.which('sleep')} \"$@\"\n")
     fake_sleep.chmod(0o755)
     rig.set_mode("hang")
-    sup = rig.start(PATH=f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}", SWONAL_LOG_TRIM_INTERVAL=37)
+    sup = rig.start(PATH=_path_with(fake_sleep.parent), SWONAL_LOG_TRIM_INTERVAL=37)
     rig.wait_starts(1)
     first = rig.daemon_pids()[0]
     trimmer, sleep = rig.trimmer(sup.pid, first)
@@ -796,6 +811,183 @@ def test_the_trimmer_ends_its_sleep_with_a_signal_that_cannot_be_lost(rig):
     rig.wait_starts(2, timeout=5)
     # Far less than the 37 s the sleep would last.
     _wait_for(lambda: not _alive(trimmer) and not _alive(sleep), timeout=2, what="the first trimmer and its sleep gone")
+    assert sup.poll() is None
+
+
+def _runs_from_path(rig, name):
+    """Whether the rig's shell runs `name` from PATH (BusyBox may run its own applet instead)."""
+    probe = rig.dir / "probe"
+    probe.mkdir(exist_ok=True)
+    marker = rig.dir / f"probe_{name}"
+    script = probe / name
+    script.write_text(f'#!/bin/sh\ntouch "{marker}"\n')
+    script.chmod(0o755)
+    subprocess.run(
+        rig.shell + ["-c", f"{name} < /dev/null > /dev/null 2>&1"],
+        env=dict(rig.env, PATH=_path_with(probe)),
+        timeout=10,
+        check=False,
+    )
+    return marker.exists()
+
+
+class _BlockingTail:
+    """A `tail` on PATH that blocks on one log, standing in for stalled I/O, until `release()`."""
+
+    def __init__(self, rig, target):
+        if not _runs_from_path(rig, "tail"):
+            pytest.skip("this shell runs its own tail, not the one on PATH")
+        self.calls = rig.dir / "tail_calls"
+        self.release_file = rig.dir / "tail_release"
+        self.bin = _fake_bin(rig)
+        fake_tail = self.bin / "tail"
+        fake_tail.write_text(
+            "#!/bin/sh\n"
+            'case "$*" in\n'
+            f'    *"{target}"*)\n'
+            f'        echo "$$" >> "{self.calls}"\n'
+            "        n=0\n"
+            f'        while [ ! -e "{self.release_file}" ] && [ "$n" -lt 600 ]; do\n'
+            f"            {shutil.which('sleep')} 0.05\n"
+            "            n=$((n + 1))\n"
+            "        done\n"
+            "        ;;\n"
+            "esac\n"
+            f'exec {shutil.which("tail")} "$@"\n'
+        )
+        fake_tail.chmod(0o755)
+
+    def count(self):
+        return len(self.calls.read_text().split()) if self.calls.exists() else 0
+
+    def release(self):
+        self.release_file.touch()
+
+
+PADDING = "".join(f"padding line {i}\n" for i in range(3000))
+
+
+@needs_proc
+@pytest.mark.parametrize("which", ["librespot", "daemon"])
+def test_a_trim_that_blocks_does_not_hold_up_the_restart(rig, which):
+    # Log I/O must never come before a restart: the board holds its last resistance until the daemon is back. The
+    # restart must not wait for the trimmer stuck in a trim; the next run's trimmer (and, for daemon.log, the pre-start
+    # trim) must not trim next to it; once released, the stopped trimmer must leave the log alone (it was still in
+    # tail when told to stop), so the next trimmer trims it. For daemon.log, a run started while that trim may still
+    # move its lines counts as having come up: its quick exit gets the base delay, not a doubled one.
+    target = rig.librespot_log if which == "librespot" else rig.log
+    tail = _BlockingTail(rig, target)
+    if which == "librespot":
+        rig.librespot_log.write_text(PADDING)
+    rig.set_mode("hang")
+    sup = rig.start(
+        PATH=_path_with(tail.bin),
+        SWONAL_LOG_MAX_BYTES=1000,
+        # A trimmed log is then under the limit, so the next trimmer trims it once.
+        SWONAL_LOG_KEEP_LINES=5,
+        SWONAL_LOG_TRIM_INTERVAL=1,
+        SWONAL_RESTART_WINDOW=2,
+        SWONAL_RESTART_DELAY=1,
+    )
+    rig.wait_starts(1)
+    first = rig.daemon_pids()[0]
+    if which == "daemon":
+        with open(rig.log, "a") as f:
+            f.write(PADDING)
+    _wait_for(lambda: tail.count() >= 1, timeout=8, what="the trim to block")
+    blocked, _ = rig.trimmer(sup.pid, first)
+    size = target.stat().st_size
+
+    os.kill(first, signal.SIGKILL)
+    rig.wait_starts(2, timeout=3)
+    if which == "daemon":
+        # Run 2 started while the blocked trimmer may still move daemon.log's lines.
+        os.kill(rig.daemon_pids()[1], signal.SIGKILL)
+        rig.wait_starts(3, timeout=3)
+        assert "; restarting in 2 s" not in rig.log_text()
+        assert rig.log_text().count("; restarting in 1 s") == 2
+    time.sleep(2.5)
+    assert tail.count() == 1, "nothing trims next to the blocked trim"
+    assert _alive(blocked)
+    assert target.stat().st_size >= size
+
+    tail.release()
+    _wait_for(lambda: not _alive(blocked), timeout=5, what="the blocked trimmer to end")
+    _wait_for(lambda: f"trimmed {target} to its last" in rig.log_text(), timeout=5, what="the next trimmer's trim")
+    assert tail.count() == 2, "the stopped trimmer left the log alone, and the next one trimmed it"
+    assert rig.log_text().count(f"trimmed {target} to its last") == 1
+    assert not Path(str(target) + ".tmp").exists()
+    assert sup.poll() is None
+
+
+@needs_proc
+@pytest.mark.parametrize("how", ["signal", "stop_file"])
+def test_an_exit_waits_for_a_trim_in_progress(rig, how):
+    # No restart follows a stop or a stop file, so the supervisor waits for its trimmers before it exits: else one could
+    # be left trimming next to the next supervisor's pre-start trim.
+    tail = _BlockingTail(rig, rig.librespot_log)
+    rig.librespot_log.write_text(PADDING)
+    rig.set_mode("hang")
+    sup = rig.start(PATH=_path_with(tail.bin), SWONAL_LOG_MAX_BYTES=1000, SWONAL_LOG_TRIM_INTERVAL=1)
+    rig.wait_starts(1)
+    daemon = rig.daemon_pids()[0]
+    _wait_for(lambda: tail.count() >= 1, timeout=8, what="the trim to block")
+    blocked, _ = rig.trimmer(sup.pid, daemon)
+
+    if how == "signal":
+        os.kill(sup.pid, signal.SIGTERM)
+    else:
+        rig.stopfile.touch()
+        os.kill(daemon, signal.SIGKILL)
+    _wait_for(lambda: not _alive(daemon), timeout=10, what="the daemon to stop")
+    time.sleep(1.5)
+    assert sup.poll() is None, "the supervisor waits for the blocked trimmer"
+    assert _alive(blocked)
+
+    tail.release()
+    assert sup.wait(timeout=5) == 0
+    assert not _alive(blocked)
+    if how == "signal":
+        assert f"supervisor pid {sup.pid} stopped" in rig.log_text()
+    else:
+        assert "present, not restarting" in rig.log_text()
+
+
+def test_kept_lines_that_cannot_be_appended_back_are_kept_and_logged(rig):
+    # Once the log is emptied, a failed append of its kept lines must not delete them: they stay in daemon.log.kept,
+    # and a WARNING names that file.
+    if not _runs_from_path(rig, "cat"):
+        pytest.skip("this shell runs its own cat, not the one on PATH")
+    calls = rig.dir / "cat_calls"
+    fake_cat = _fake_bin(rig) / "cat"
+    fake_cat.write_text(
+        "#!/bin/sh\n"
+        'case "$1" in\n'
+        f'    *.tmp) echo call >> "{calls}"; exit 1 ;;\n'
+        "esac\n"
+        f'exec {shutil.which("cat")} "$@"\n'
+    )
+    fake_cat.chmod(0o755)
+    rig.log.write_text("".join(f"old line {i}\n" for i in range(5000)))
+    rig.set_mode("hang")
+    sup = rig.start(PATH=_path_with(fake_cat.parent), SWONAL_LOG_MAX_BYTES=1000)
+    rig.wait_starts(1)
+    rig.wait_log("daemon started")
+    assert calls.exists()
+
+    kept = Path(str(rig.log) + ".kept")
+    lines = kept.read_text().splitlines()
+    # The last 2000 lines: the newest old lines, then the supervisor's own lines logged before the trim.
+    assert len(lines) == 2000
+    old_lines = [line for line in lines if line.startswith("old line ")]
+    assert old_lines == [f"old line {i}" for i in range(5000 - len(old_lines), 5000)]
+    assert len(old_lines) >= 1990
+    assert not Path(str(rig.log) + ".tmp").exists()
+    assert (
+        f"[WARNING] tonal-daemon.supervisor: could not copy the last 2000 lines of {rig.log} back after emptying it; "
+        f"they are in {kept}" in rig.log_text()
+    )
+    assert "trimmed" not in rig.log_text()
     assert sup.poll() is None
 
 

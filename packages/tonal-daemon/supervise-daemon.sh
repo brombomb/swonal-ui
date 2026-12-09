@@ -51,7 +51,7 @@
 # LOG_MAX_BYTES (5 MB) is cut to its last LOG_KEEP_LINES (2000) lines, in place (see trim_log):
 # librespot's log (written by the daemon) from the start of a run, the daemon log once the run has
 # lasted RESTART_WINDOW seconds (see trim_while_running). daemon.log is also cut before each start,
-# as before.
+# as before, unless an earlier run's trimmer may still be trimming it.
 #
 # The SWONAL_* variables exist for the tests; on the Tonal the defaults are used.
 
@@ -176,7 +176,10 @@ clear_pidfile() {
 # the truncation is lost. The file is emptied and the kept lines appended (not copied over it), so
 # a line written during the copy is kept, before the kept lines or between two of cat's writes.
 # `true`, not `:`, empties it: a failed redirection on a special builtin like `:` ends a POSIX
-# shell.
+# shell. In the trimmer, a stop that came before or while tail copied leaves the log as it is
+# (trim_stop).
+# If the kept lines can't be appended back once the log is emptied, they are kept in $1.kept (the
+# temporary copy renamed, so the next trim's copy can't overwrite it) and that is logged.
 trim_log() {
     [ -f "$1" ] || return 0
     size=$(wc -c < "$1" 2>/dev/null | tr -d ' ')
@@ -184,12 +187,25 @@ trim_log() {
         '' | *[!0-9]*) return 0 ;;
     esac
     [ "$size" -gt "$LOG_MAX_BYTES" ] || return 0
-    if tail -n "$LOG_KEEP_LINES" "$1" > "$1.tmp" 2>/dev/null \
-        && { true > "$1"; } 2>/dev/null \
-        && cat "$1.tmp" >> "$1" 2>/dev/null; then
-        log INFO "trimmed $1 to its last $LOG_KEEP_LINES lines (it was $size bytes)"
+    if [ "${trim_stop:-0}" -eq 1 ]; then
+        return 0
     fi
-    rm -f "$1.tmp"
+    if ! tail -n "$LOG_KEEP_LINES" "$1" > "$1.tmp" 2>/dev/null \
+        || [ "${trim_stop:-0}" -eq 1 ] \
+        || ! { true > "$1"; } 2>/dev/null; then
+        rm -f "$1.tmp"
+        return 0
+    fi
+    if cat "$1.tmp" >> "$1" 2>/dev/null; then
+        rm -f "$1.tmp"
+        log INFO "trimmed $1 to its last $LOG_KEEP_LINES lines (it was $size bytes)"
+        return 0
+    fi
+    kept="$1.tmp"
+    if mv -f "$1.tmp" "$1.kept" 2>/dev/null; then
+        kept="$1.kept"
+    fi
+    log WARNING "could not copy the last $LOG_KEEP_LINES lines of $1 back after emptying it; they are in $kept"
 }
 
 # Keep the supervisor out of the low-memory killer's reach. Logged once, at start; a failure (not
@@ -277,9 +293,14 @@ wait_for_exit() {
 child=""
 sleeper=""
 trimmer=""
+# Trimmers already told to stop that may still be finishing a trim, reaped once they have ended:
+# "pid", or "pid:log" for one whose run had reached RESTART_WINDOW, so it may be trimming daemon.log.
+trimmers_left=""
+# 1 for a run started while a "pid:log" trimmer was still running (see came_up).
+log_unsure=0
 
-# SIGTERM / SIGINT: stop the daemon (SIGTERM so it disengages, SIGKILL after STOP_TIMEOUT s) and the
-# trimmer, then exit.
+# SIGTERM / SIGINT: stop the daemon (SIGTERM so it disengages, SIGKILL after STOP_TIMEOUT s), then
+# the trimmers, and wait for them (wait_trimmers: the daemon is already down); then exit.
 on_signal() {
     if [ -n "$sleeper" ]; then
         kill "$sleeper" 2>/dev/null
@@ -294,7 +315,7 @@ on_signal() {
         kill "$killer" 2>/dev/null
         log INFO "daemon pid $child stopped ($(describe_status "$status"))"
     fi
-    stop_trimmer
+    wait_trimmers
     clear_pidfile
     log INFO "supervisor pid $$ stopped; the daemon will not be restarted"
     exit 0
@@ -304,6 +325,7 @@ on_signal() {
 exit_if_stop_file() {
     if [ -e "$STOPFILE" ]; then
         log INFO "daemon exited ($(describe_status "$1")); stop file $STOPFILE present, not restarting"
+        wait_trimmers
         clear_pidfile
         exit 0
     fi
@@ -313,6 +335,7 @@ exit_if_stop_file() {
 exit_if_stock_owns_motor() {
     if stock_owns_motor; then
         log WARNING "daemon exited ($(describe_status "$1")); not restarting it: $STOCK_SERVICE is enabled, so Stock Tonal owns the motor. To start the daemon again run start-daemon.sh (98-swonal-daemon.sh) or reboot."
+        wait_trimmers
         clear_pidfile
         exit 0
     fi
@@ -335,6 +358,9 @@ log_lines() {
 # (see trim_while_running), so in a shorter run the daemon's lines follow line $2.
 came_up() {
     [ "$1" -ge "$RESTART_WINDOW" ] && return 0
+    # An earlier trimmer may have moved this run's lines either way (see trim_while_running): count it
+    # as having come up, so the error can only give the base delay, never a grown one.
+    [ "$log_unsure" -eq 1 ] && return 0
     tail -n "+$(($2 + 1))" "$LOG" 2>/dev/null | grep -q -F "$STARTED_LINE"
 }
 
@@ -385,12 +411,18 @@ backoff() {
 # started line after line $lines_before, and a trim moves lines up, so before then it could hide a
 # daemon that came up. A trim only moves lines up, so it never makes an older run's started line
 # look like this run's; from RESTART_WINDOW s on, the run counts as having come up anyway.
-# SIGTERM ends it, after a trim in progress: the trap kills the sleep, so the wait returns at once.
-# With SIGKILL: a sleep forked a moment before has not yet run `sleep`, and is still a copy of the
-# trimmer whose TERM trap would catch a SIGTERM and lose it (seen under dash), leaving the trimmer
-# in a 60 s wait and the supervisor waiting for it instead of restarting the daemon. (A TERM just
-# after `wait` reaped a sleep that ended by itself would signal its freed pid; reusing it needs a
-# full pid wrap within microseconds.)
+# SIGTERM (stop_trimmer, once its daemon has exited) ends it. A restart doesn't wait for it, so it
+# never waits for the trimmer's log I/O. A trim in progress finishes, unless it has not yet emptied
+# the log (still in tail), in which case trim_log leaves that log alone; no further trim starts. The trimmer checks the run's
+# age and then trim_stop before a daemon.log trim, so a trim that starts after the daemon's exit
+# was decided before the SIGTERM, before $ran was measured: that run counts as having come up.
+# The trap kills the sleep, so the wait returns at once. With SIGKILL: a sleep forked a moment
+# before has not yet run `sleep`, and is still a copy of the trimmer whose TERM trap would catch a
+# SIGTERM and lose it (seen under dash), leaving the trimmer in a 60 s wait. (A TERM just after
+# `wait` reaped a sleep that ended by itself would signal its freed pid; reusing it needs a full
+# pid wrap within microseconds.)
+# A trimmer started while an earlier one is still finishing (in $trimmers_left, copied at the fork)
+# trims nothing until that one has ended, so two never trim at once.
 # A SIGTERM that arrives before the trap is set is lost under dash, mksh and BusyBox ash: the
 # signal handler inherited from the supervisor catches it (on_signal does not run), and the
 # subshell drops it when it resets that trap. stop_trimmer only sends it once the daemon has exited
@@ -400,6 +432,11 @@ backoff() {
 # none) it trims nothing, so it never trims next to that one's run, but it stays until SIGTERM, so
 # its pid can't be reused before stop_trimmer signals it. (In the at-once exit above that pid may
 # already be free when stop_trimmer signals it, microseconds later.)
+# A trim of daemon.log still under way when the next daemon starts (I/O stalled for longer than the
+# restart delay) can move that run's lines either way: its truncation can erase that run's started
+# line, its copy-back can add older ones after $lines_before. So a run started while such a trimmer
+# ("pid:log") is still running counts as having come up (log_unsure, see came_up): a daemon that may
+# hold weight never gets a grown delay for it.
 trim_while_running() {
     trim_stop=0
     trim_sleep=""
@@ -420,31 +457,97 @@ trim_while_running() {
         if [ "$trim_stop" -eq 1 ] || ! kill -0 "$$" 2>/dev/null; then
             exit 0
         fi
-        if [ "$(read_pidfile)" != "$$" ]; then
+        if [ "$(read_pidfile)" != "$$" ] || ! earlier_trimmers_done; then
             continue
         fi
-        if [ $(($(now) - started)) -ge "$RESTART_WINDOW" ]; then
+        # The age first, then trim_stop: see above.
+        if [ $(($(now) - started)) -ge "$RESTART_WINDOW" ] && [ "$trim_stop" -eq 0 ]; then
             trim_log "$LOG"
         fi
-        trim_log "$LIBRESPOT_LOG"
+        if [ "$trim_stop" -eq 0 ]; then
+            trim_log "$LIBRESPOT_LOG"
+        fi
     done
 }
 
+# In the trimmer: true once none of the trimmers in $trimmers_left (its copy) is still running.
+earlier_trimmers_done() {
+    still=""
+    for t in $trimmers_left; do
+        if child_running "${t%%:*}"; then
+            still="$still $t"
+        fi
+    done
+    trimmers_left=$still
+    [ -z "$still" ]
+}
+
+# True if $1 is a child of the supervisor ($$, also in its subshells) that has not exited. A
+# zombie has exited; a freed pid taken by a process that is not the supervisor's child has another
+# parent (one taken by another child of the supervisor counts as running: that only holds trimming
+# back). Without /proc/$1/stat (not on Linux), kill -0 decides, and a zombie counts as running
+# until the shell reaps it (most shells reap children as they exit): until then trimming, and for a
+# "pid:log" trimmer the pre-start trim, stay held back, never the restart.
+child_running() {
+    if { read -r stat < "/proc/$1/stat"; } 2>/dev/null; then
+        # "pid (comm) state ppid ...": comm may itself contain ") ".
+        # shellcheck disable=SC2086
+        set -- ${stat##*") "}
+        [ "$2" = "$$" ] || return 1
+        case "$1" in
+            Z | X | x) return 1 ;;
+        esac
+        return 0
+    fi
+    kill -0 "$1" 2>/dev/null
+}
+
+# A stop handled between the fork and trimmer=$! leaves this trimmer unsignalled: it trims nothing
+# once on_signal has cleared the pidfile, and ends within LOG_TRIM_INTERVAL s, its supervisor gone.
 start_trimmer() {
     trim_while_running &
     trimmer=$!
 }
 
-# Stop the trimmer and wait for it, so none is left over when the daemon exits or on stop. Only
-# called once the daemon has exited and been reaped (see trim_while_running). A plain wait, not
-# wait_for_exit: the trimmer exits only on SIGTERM or once its supervisor is gone, and a kill -0
-# loop would hang on a pid reused by another process.
+# Tell the run's trimmer to stop, without waiting for it: it goes to $trimmers_left, and is reaped
+# once it has ended (here, before each start, or on stop). Only called once the daemon has exited
+# and been reaped (see trim_while_running). The run's age is taken after the SIGTERM: a trimmer
+# decides on a daemon.log trim before its trap runs, so at an age no greater than this one, and a
+# run still younger than RESTART_WINDOW here had a trimmer that never trims daemon.log.
 stop_trimmer() {
     if [ -n "$trimmer" ]; then
         kill -TERM "$trimmer" 2>/dev/null
-        wait "$trimmer"
+        if [ $(($(now) - started)) -ge "$RESTART_WINDOW" ]; then
+            trimmers_left="$trimmers_left $trimmer:log"
+        else
+            trimmers_left="$trimmers_left $trimmer"
+        fi
         trimmer=""
     fi
+    reap_trimmers
+}
+
+# Reap the stopped trimmers that have ended; one still running is left for later, never waited for.
+reap_trimmers() {
+    left=""
+    for t in $trimmers_left; do
+        if child_running "${t%%:*}"; then
+            left="$left $t"
+        else
+            wait "${t%%:*}" 2>/dev/null
+        fi
+    done
+    trimmers_left=$left
+}
+
+# Stop the trimmers and wait for them all, for an exit (stop, stop file, Stock Tonal): no restart
+# follows, so this may wait for log I/O, and no trimmer is left to trim next to a later supervisor.
+wait_trimmers() {
+    stop_trimmer
+    for t in $trimmers_left; do
+        wait "${t%%:*}" 2>/dev/null
+    done
+    trimmers_left=""
 }
 
 run() {
@@ -463,14 +566,25 @@ run() {
     restarts=0
     quick_exits=0
     while :; do
+        # Not while an earlier trimmer may still be trimming daemon.log ("pid:log"): that trim is left
+        # to finish, the next check trims it if needed, and the run counts as having come up.
         # In a foreground subshell: the shell runs on_signal for a stop only once the subshell has
         # finished, instead of between the trim's steps, which would leave daemon.log emptied with its
         # kept lines only in daemon.log.tmp. The subshell ignores SIGTERM and SIGINT itself, for a
         # signal sent to the whole process group.
-        (
-            trap '' TERM INT
-            trim_log "$LOG"
-        )
+        reap_trimmers
+        case "$trimmers_left" in
+            *:log*)
+                log_unsure=1
+                ;;
+            *)
+                log_unsure=0
+                (
+                    trap '' TERM INT
+                    trim_log "$LOG"
+                )
+                ;;
+        esac
         lines_before=$(log_lines)
         started=$(now)
         start_daemon
@@ -479,8 +593,10 @@ run() {
         wait_for_exit "$child"
         status=$?
         child=""
-        # Before $ran is measured: a trim of daemon.log happened at RESTART_WINDOW s or later by the
-        # same clock, so the run then counts as having come up, whatever the trim did to its lines.
+        # Before $ran is measured: a trim of daemon.log in this run was decided at RESTART_WINDOW s
+        # or later by the same clock, before this SIGTERM, so the run then counts as having come up,
+        # whatever the trim did to its lines. Not waited for (see stop_trimmer); the exits below
+        # (stop file, Stock Tonal) do wait for every trimmer.
         stop_trimmer
         ran=$(($(now) - started))
         if [ "$ran" -lt 0 ]; then
