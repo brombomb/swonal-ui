@@ -491,7 +491,7 @@ class LoopStallWatchdog:
                 "Hardware telemetry loop ended without release_port() (%s): its cutoffs are not "
                 "running. If the daemon keeps running, the loop-stall watchdog restarts it once "
                 "it has seen no tick for %.0f s (longer during a bring-up or reconnect).",
-                "cancelled" if exc is None else repr(exc),
+                "cancelled" if task.cancelled() else repr(exc),
                 LOOP_STALL_TIMEOUT_SEC,
                 exc_info=exc,
             )
@@ -571,7 +571,10 @@ class LoopStallWatchdog:
         # used (see conftest.py).
         exit_process = os._exit
         try:
-            off, no_off = self._weight_off_call()
+            try:
+                off, no_off = self._weight_off_call()
+            except Exception as exc:
+                off, no_off = None, "Could not look up the motor controller's disengage (%s)" % exc
             if off is not None:
                 action = (
                     "Sending a last-resort WEIGHT OFF, then exiting with status %d so the "
@@ -590,24 +593,20 @@ class LoopStallWatchdog:
             )
             # Real time, not self._clock: this bounds how long the exit can wait.
             deadline = time.monotonic() + LOOP_STALL_EXIT_GRACE_SEC
-            workers = [
-                threading.Thread(
-                    target=logger.critical, args=(message,), name="swonal-stall-log", daemon=True
-                )
-            ]
+            # The log line first, and each start on its own: one that can't start (e.g. thread
+            # exhaustion) must not stop the other.
+            workers = [((logger.critical, (message,)), "swonal-stall-log")]
             if off is not None:
-                workers.insert(
-                    0,
-                    threading.Thread(
-                        target=self._last_resort_weight_off,
-                        args=(off,),
-                        name="swonal-stall-weight-off",
-                        daemon=True,
-                    ),
-                )
-            for worker in workers:
-                worker.start()
-            for worker in workers:
+                workers.append(((self._last_resort_weight_off, (off,)), "swonal-stall-weight-off"))
+            started = []
+            for (target, args), name in workers:
+                worker = threading.Thread(target=target, args=args, name=name, daemon=True)
+                try:
+                    worker.start()
+                except Exception:  # nothing to report it with that can't block
+                    continue
+                started.append(worker)
+            for worker in started:
                 worker.join(max(0.0, deadline - time.monotonic()))
         finally:
             # Whatever failed above: exiting is what restarts the daemon.

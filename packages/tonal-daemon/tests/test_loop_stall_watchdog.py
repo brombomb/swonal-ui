@@ -114,8 +114,6 @@ class _Board:
 
 
 @pytest.fixture(autouse=True)
-
-
 def _stop_boards():
     yield
     while _BOARDS:
@@ -127,8 +125,6 @@ def _stop_boards():
 
 
 @pytest.fixture
-
-
 def exits(monkeypatch):
     """Records the watchdog's os._exit calls instead of ending the test run."""
     record = SimpleNamespace(codes=[], fired=threading.Event())
@@ -142,8 +138,6 @@ def exits(monkeypatch):
 
 
 @pytest.fixture
-
-
 def manual_checks(monkeypatch):
     """The watchdog thread starts but never checks: the test calls check() itself."""
     monkeypatch.setattr(LoopStallWatchdog, "_run", lambda self: None)
@@ -316,9 +310,7 @@ async def test_a_reinit_bring_up_pauses_it_up_to_its_limit(manual_checks, exits)
         await bridge.release_port()
 
 
-async def test_a_reconnect_pauses_it_and_rearms_without_a_false_fire(
-    manual_checks, exits, monkeypatch
-):
+async def test_a_reconnect_pauses_it_without_a_false_fire(manual_checks, exits, monkeypatch):
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 0.05)
     clock = _Clock()
     log: list = []
@@ -421,9 +413,23 @@ async def test_the_exit_happens_even_if_its_worker_threads_cannot_start(
     watchdog.tick()
     monkeypatch.setattr(motor_bridge_mod, "threading", SimpleNamespace(Thread=_NoThreads))
     clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
-    with pytest.raises(RuntimeError, match="can't start new thread"):
-        watchdog.check()  # on the Tonal os._exit doesn't return; the fake here does
+    assert watchdog.check() is True
     assert exits.codes == [LOOP_STALL_EXIT_CODE]
+    watchdog.disarm()  # this test's task is no telemetry loop: don't log its end
+
+
+async def test_the_stall_is_logged_even_if_the_weight_off_thread_cannot_start(
+    manual_checks, exits, monkeypatch, caplog
+):
+    clock = _Clock()
+    watchdog = LoopStallWatchdog(MotorBridge(_config(), controller=_Board([])), clock=clock)
+    watchdog.tick()
+    monkeypatch.setattr(motor_bridge_mod, "threading", SimpleNamespace(Thread=_NoWeightOffThread))
+    clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
+    with caplog.at_level("CRITICAL", logger="tonal-daemon"):
+        assert watchdog.check() is True
+    assert exits.codes == [LOOP_STALL_EXIT_CODE]
+    assert any("STALLED" in r.getMessage() for r in caplog.records)
     watchdog.disarm()  # this test's task is no telemetry loop: don't log its end
 
 
@@ -464,6 +470,15 @@ class _NoThreads(threading.Thread):
 
     def start(self) -> None:
         raise RuntimeError("can't start new thread")
+
+
+class _NoWeightOffThread(threading.Thread):
+    """Only the last-resort WEIGHT OFF's worker thread can't start."""
+
+    def start(self) -> None:
+        if self.name == "swonal-stall-weight-off":
+            raise RuntimeError("can't start new thread")
+        super().start()
 
 
 class _Transport:
@@ -514,8 +529,6 @@ async def test_the_weight_off_attempt_never_blocks_the_exit_when_the_write_lock_
 
 
 @pytest.mark.parametrize("case", ["read_only", "no_controller", "not_open", "write_fails"])
-
-
 async def test_the_exit_goes_ahead_without_a_weight_off(manual_checks, exits, case, caplog):
     clock = _Clock()
     log: list = []
