@@ -175,8 +175,9 @@ live in `com.swonal.kiosk.strength` (`StrengthMoves`, `StrengthEngine`).
   only so the move is listed with its reason.
 - **What doesn't count:** bodyweight moves (Push-Up), off-Tonal moves, time-tracked moves, exercises
   whose group is "Full Body" or other text, sets whose exercise row is missing (an exercise deleted from
-  the library keeps counting), and sets at 0 lb. The report still lists them with the reason; they never
-  change a number.
+  the library keeps counting), and sets at 0 lb. Each move that doesn't count is still listed in the
+  report with its reason and never changes a number. A move with only 0 lb sets is listed as no weight
+  (`NO_WEIGHT`); a move with any heavier set scores normally and just skips its 0 lb sets.
 
 ## PR plan
 
