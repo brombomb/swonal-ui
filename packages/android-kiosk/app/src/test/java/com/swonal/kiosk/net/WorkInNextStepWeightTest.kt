@@ -205,10 +205,10 @@ class WorkInNextStepWeightTest {
     }
 
     @Test
-    fun `the partner's next-step load is checked against the frame shown as the advance sends`() {
+    fun `the partner's next-step load goes out even when the dial showed it at the log`() {
         // Alex lifts bench at 85 lb standard, Sam's row weight (85% of their 100 lb row PR), and logs it
         // with the weight still on: the engine's send of Sam's bench weight is refused under load, so the
-        // frame shows the row's load when the log looks. The weight-off frame the advance waits for shows
+        // dial shows the row's load when the log looks. The weight-off frame the advance waits for shows
         // the motor on another load: Sam's row load must go out all the same
         startWorkIn(listOf(WorkoutBlock(blockType = "SUPERSET", items = listOf(item(BENCH, 85.0, sets = 2), item(ROW, 60.0, sets = 2)))))
         onDisable = { frame(on = false, lb = 120.0, mode = "standard", pct = 0) }
@@ -220,11 +220,13 @@ class WorkInNextStepWeightTest {
     @Test
     fun `a step held as logged keeps the partner's load for the logged exercise`() {
         // Bench (chains 25%), then row. The engine's send of Sam's bench weight goes out with the weight
-        // off; then the weight comes on before the advance and doesn't go off, so the bench step is held
+        // off; then the weight comes on before the advance (at the load the dial shows by then) and
+        // doesn't go off, so the bench step is held
         startWorkIn(listOf(WorkoutBlock(blockType = "SUPERSET", items = listOf(item(BENCH, 100.0, "chains", 25, sets = 2), item(ROW, 60.0, sets = 2)))))
         repo.beforeLogSetAdvanceForTest = {
             repo.beforeLogSetAdvanceForTest = null
-            frame(on = true, lb = 120.0, mode = "chains", pct = 25)
+            val shown = telemetry()
+            frame(on = true, lb = shown.targetWeightLb, mode = shown.profileMode, pct = shown.modifierPct)
         }
         alexLogsFirstStep(100.0, "chains", 25, stepAfter = 0)
         assertEquals(BENCH, repo.uiStateFlow.value.activeExerciseId)

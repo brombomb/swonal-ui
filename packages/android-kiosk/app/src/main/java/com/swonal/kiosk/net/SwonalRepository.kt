@@ -8390,6 +8390,12 @@ class SwonalRepository(
             val partnerNextStepLoad = rotation?.nextStepTargetLb?.let { lb ->
                 loggedSteps.getOrNull(loggedIdx + 1)?.let { weightCommandFor(lb, it.mode, it.modifierPct) }
             }
+            // Owed unless the motor itself has it ([motorHasLoad]): not the copy shown alone, which shows
+            // the engine's send even if the daemon then refused it, and may match this load (same weight,
+            // mode and % for another exercise). Skipping the send on it would drop that refused one
+            // (settleChangeWeight) with the motor still on the previous lifter's load.
+            fun partnerNextStepOwed(): Boolean =
+                partnerNextStepLoad != null && synchronized(weightSendLock) { !motorHasLoad(partnerNextStepLoad) }
             // The owed weight is only for the lifter it was rotated to; someone may have picked
             // another lifter since. Read the engine's session state, not the UI copy: logSet's
             // rotation and the lifter picker (switchUser) both update it synchronously, while the
@@ -8509,8 +8515,9 @@ class SwonalRepository(
                                 motorAccessoryGate.pending
                             ).any { !next.equals(it, ignoreCase = true) }
                         })
-                    // The load for the next set: after a rotation the rotation decides it (as before);
-                    // otherwise the step's template. Compare what setWeight would actually send
+                    // The load for the next set: after a rotation, the partner's load for the next step when
+                    // it differs from the logged set, else the rotation's (as before); otherwise the step's
+                    // template. Compare what setWeight would actually send
                     // (within the daemon's weight range).
                     // A fixed step its typed weight; an AUTO step the lifter's Auto-Adjust weight, with this set's
                     // adjustment (noted above, under the lock). Not after a rotation: the rotation decides it.
@@ -8525,7 +8532,7 @@ class SwonalRepository(
                             next.modifierPct != current.modifierPct
                     }
                     val changesLoad = when {
-                        partnerNextStepLoad != null -> !partnerNextStepLoad.isShownBy(_telemetryFlow.value)
+                        partnerNextStepLoad != null -> partnerNextStepOwed()
                         rotation != null -> rotationWeightOwed
                         else -> stepChangesLoad(nextStepWeightLb)
                     }
@@ -8543,7 +8550,7 @@ class SwonalRepository(
                     // The next step's attachment applies after a partner rotation too, when it differs.
                     // With nothing needing the weight off, that attachment is the logged step's own:
                     // the weight isn't turned off if it comes on during the send.
-                    val sendNextStep = { nextAccessory: String?, changesAttachment: Boolean, needsOff: Boolean, partnerNextStepOwed: Boolean ->
+                    val sendNextStep = { nextAccessory: String?, changesAttachment: Boolean, needsOff: Boolean, nextStepLoadOwed: Boolean ->
                         sendAttachmentAndWeight(
                             nextAccessory?.takeIf { rotation == null || changesAttachment },
                             disengageIfRefused = needsOff
@@ -8554,7 +8561,7 @@ class SwonalRepository(
                                     allowWhileEngaged = false, owedIfLinkLost = false
                                 )
                                 // For the partner rotated to only: their load for the next step, in its mode and %
-                                partnerNextStepLoad != null -> if (partnerNextStepOwed && onRotatedLifter()) {
+                                partnerNextStepLoad != null -> if (nextStepLoadOwed && onRotatedLifter()) {
                                     sendLifterWeight(rotation.rotatedToUserId, workIn = true, stillValid = onRotatedLifter) {
                                         setWeightTracked(
                                             partnerNextStepLoad.weightLb, partnerNextStepLoad.mode, partnerNextStepLoad.modifierPct,
@@ -8592,11 +8599,11 @@ class SwonalRepository(
                         // go out under load either.
                         val nextAccessory = nextAttachment()
                         val changesAttachment = changesExercise(nextAccessory)
-                        // The partner's next-step load checked here, against the frame shown now: one since
-                        // (say, one that put the previous load back after a refusal) can change it.
-                        val partnerNextStepOwed = partnerNextStepLoad?.isShownBy(_telemetryFlow.value) == false
+                        // The partner's next-step load checked here, against what the motor has now: a frame
+                        // since (say, one that put the previous load back after a refusal) can change it.
+                        val partnerNextStepOwedNow = partnerNextStepOwed()
                         val changesLoadNow = if (partnerNextStepLoad != null) {
-                            partnerNextStepOwed
+                            partnerNextStepOwedNow
                         } else if (rotation != null) {
                             changesLoad
                         } else {
@@ -8611,7 +8618,7 @@ class SwonalRepository(
                             // during the send: the step shown keeps its attachment and load either way.
                             changeAttachmentSend = null
                             changeWeightSeqAtStart = null
-                            if (!stillEngaged) sendResult = sendNextStep(nextAccessory, changesAttachment, needsOffAtSend, partnerNextStepOwed)
+                            if (!stillEngaged) sendResult = sendNextStep(nextAccessory, changesAttachment, needsOffAtSend, partnerNextStepOwedNow)
                             val sent = !stillEngaged && sendResult == MotorSend.SENT
                             refused = needsOffAtSend && !sent
                             if (!refused) {

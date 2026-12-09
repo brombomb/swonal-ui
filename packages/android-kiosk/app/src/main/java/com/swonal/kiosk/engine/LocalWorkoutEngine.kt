@@ -800,10 +800,9 @@ class LocalWorkoutEngine(
      *   with the Work-In partner's send: the lookup of that weight suspends, and an exercise or step
      *   change can apply meanwhile and send its own weight. Not used by [daemonSetWeight].
      * @param rememberedPartnerWeightLb set by the kiosk for a Free Lift set only: the next Work-In
-     *   partner's remembered Free Lift weight on the exercise it is called with (null: none; always
-     *   [exerciseId] in Free Lift, which has no [partnerNextStep]), used for their weight before the
-     *   PR-based target ([partnerTargetLb]). Null (the default) keeps the PR-based target, so Free
-     *   Lift memory never reaches a routine step's partner.
+     *   partner's remembered Free Lift weight on [exerciseId] (null: none), used for their weight
+     *   before the PR-based target ([partnerTargetLb]). Null (the default) keeps the PR-based target,
+     *   so Free Lift memory never reaches a routine step's partner.
      * @param partnerNextStep the routine step the Work-In partner lifts next, set by the kiosk's own
      *   routine log when there is one (never with [rememberedPartnerWeightLb]). If it differs from
      *   this set ([PartnerNextStep.differsFrom]), the partner's weight for it (85% of their PR on its
@@ -936,8 +935,17 @@ class LocalWorkoutEngine(
                 if (setLifterWeight != null) setLifterWeight(nextUserId, partnerTargetLb, mode, modifierPct, stillValid)
                 else if (stillValid()) daemonSetWeight(partnerTargetLb, mode, modifierPct)
                 // Worked out after the send, which it doesn't hold up. Never Free Lift memory: a routine step's.
+                // The set is saved and the partner rotated by now: a failed lookup only leaves the partner
+                // with the weight just sent (null), as when the next step is like this set.
                 val nextStepTargetLb = partnerStep?.let { next ->
-                    partnerTargetLb(nextUserId, next.exerciseId, safeWeight, next.mode, next.modifierPct, prescribedWeightLb = next.prescribedWeightLb)
+                    try {
+                        partnerTargetLb(nextUserId, next.exerciseId, safeWeight, next.mode, next.modifierPct, prescribedWeightLb = next.prescribedWeightLb)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        runCatching { android.util.Log.w("LocalWorkoutEngine", "Work-In partner's next-step weight not worked out: ${t.message}", t) }
+                        null
+                    }
                 }
                 rotation = PartnerRotation(nextUserId, partnerTargetLb, nextStepTargetLb)
             }

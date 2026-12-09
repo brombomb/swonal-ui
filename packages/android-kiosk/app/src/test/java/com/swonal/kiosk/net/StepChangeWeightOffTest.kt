@@ -7188,8 +7188,8 @@ class StepChangeWeightOffTest {
         assertTrue(motorLog().any { it.startsWith("set_weight:70.0!") }, "${motorLog()}")
     }
 
-    /** Alex and Bea, with Bea's bench (140 lb) and row (100 lb) PRs, for a Work-In superset of both. */
-    private val workInSeed = """
+    /** Alex and Bea, with Bea's bench (140 lb) and row ([beaRowPrLb]) PRs, for a Work-In superset of both. */
+    private fun workInSeed(beaRowPrLb: Int = 100) = """
         {
           "users": [
             { "id": "u-alex", "name": "Alex", "avatarColor": "#3B82F6", "weightUnit": "LB" },
@@ -7201,16 +7201,34 @@ class StepChangeWeightOffTest {
           ],
           "personalRecords": [
             { "id": "pr-bea-bench", "userId": "u-bea", "exerciseId": "ex-bench", "maxWeightLb": 140, "oneRepMaxEst": 160 },
-            { "id": "pr-bea-row", "userId": "u-bea", "exerciseId": "ex-row", "maxWeightLb": 100, "oneRepMaxEst": 120 }
+            { "id": "pr-bea-row", "userId": "u-bea", "exerciseId": "ex-row", "maxWeightLb": $beaRowPrLb, "oneRepMaxEst": 160 }
           ]
         }
     """.trimIndent()
 
     @Test
-    fun `a Work-In partner's refused load for the logged exercise never goes out after their next step's`() = withRepo(seed = workInSeed) {
+    fun `a Work-In partner's refused load for the logged exercise never goes out after their next step's`() =
+        withRepo(seed = workInSeed()) {
+            workInRefusedBenchThenRow(benchMode = "chains", benchPct = 25, expected = listOf("120.0/chains/25", "85.0/standard/0"))
+        }
+
+    @Test
+    fun `a Work-In partner's next-step load equal to their refused one still goes out`() = withRepo(seed = workInSeed(beaRowPrLb = 140)) {
+        // Bench and row both in standard, and Bea's row weight is her bench weight (85% of 140 lb): the dial
+        // shows it from the engine's send, but the daemon refused that one, so the row's must still go out
+        workInRefusedBenchThenRow(benchMode = "standard", benchPct = 0, expected = listOf("120.0/standard/0", "120.0/standard/0"))
+    }
+
+    /**
+     * Alex logs bench (100 lb, [benchMode] / [benchPct]) on a Work-In bench → row (standard) superset with
+     * Bea, while the daemon refuses every load: Bea's load for the bench, then her row load, are sent
+     * ([expected]) and refused. Once loads are taken again with the weight off, her row load (the last of
+     * [expected]) goes out, and nothing else, and nothing is left owed.
+     */
+    private suspend fun Harness.workInRefusedBenchThenRow(benchMode: String, benchPct: Int, expected: List<String>) {
         startRepo()
         repo.setPartnerMode(true)
-        fun frame(on: Boolean, reps: Int = 0, lb: Double = 100.0, mode: String = "chains", pct: Int = 25) =
+        fun frame(on: Boolean, reps: Int = 0, lb: Double = 100.0, mode: String = benchMode, pct: Int = benchPct) =
             repo.handleLocalTelemetryFrame(
                 TelemetryFrame(
                     weightEnabled = on, repCount = reps, accessory = "HANDLES",
@@ -7226,7 +7244,7 @@ class StepChangeWeightOffTest {
                     WorkoutBlock(
                         blockType = "SUPERSET",
                         items = listOf(
-                            WorkoutBlockItem("ex-bench", sets = 2, targetReps = 10, mode = "chains", modifierPct = 25, targetWeightLb = 100.0),
+                            WorkoutBlockItem("ex-bench", sets = 2, targetReps = 10, mode = benchMode, modifierPct = benchPct, targetWeightLb = 100.0),
                             WorkoutBlockItem("ex-row", sets = 2, targetReps = 10, targetWeightLb = 60.0)
                         )
                     )
@@ -7251,9 +7269,11 @@ class StepChangeWeightOffTest {
             "${it["weight_lb"]!!.jsonPrimitive.double}/${it["profile"]!!.jsonPrimitive.content}/${it["modifier_pct"]!!.jsonPrimitive.content}"
         }
         withTimeout(5_000) { while (weights().size < 2) delay(20) }
-        // 85% of Bea's bench PR in the logged chains, then 85% of her row PR in the row's standard
-        assertEquals(listOf("120.0/chains/25", "85.0/standard/0"), weights())
-        awaitOwedWeight(85.0)
+        // 85% of Bea's bench PR in the logged bench's mode, then 85% of her row PR in the row's standard
+        assertEquals(expected, weights())
+        assertTrue(commands("set_weight").all { it.requiresDisengaged() }, "${motorLog()}")
+        val rowLoad = expected.last()
+        awaitOwedWeight(rowLoad.substringBefore('/').toDouble())
         // The daemon takes loads again, and reports the weight off: the row's load is what goes out
         refuseLoads.set(null)
         withTimeoutOrNull(10_000) {
@@ -7266,7 +7286,8 @@ class StepChangeWeightOffTest {
             frame(on = false)
             delay(50)
         }
-        assertEquals(listOf("120.0/chains/25", "85.0/standard/0", "85.0/standard/0"), weights())
+        assertEquals(expected + rowLoad, weights())
+        assertTrue(commands("set_weight").all { it.requiresDisengaged() }, "${motorLog()}")
         assertNull(repo.owedWeightForTest())
     }
 }
