@@ -6,8 +6,9 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 /**
- * What the routine builder keeps of an item's modifier % (RoutineBuilderDialog.saveRoutine) and the
- * choices its % button steps through (RoutineBuilderDialog.renderBlocks).
+ * What the routine builder keeps of an item's modifier % (RoutineBuilderDialog.saveRoutine), the
+ * choices its % button steps through and the % a mode switch leaves (RoutineBuilderDialog.renderBlocks),
+ * and the per-mode caps they share with the motor command.
  */
 class RoutineModifierPctTest {
 
@@ -62,7 +63,8 @@ class RoutineModifierPctTest {
     }
 
     @Test
-    fun `save keeps a modifier for exactly the modes the builder shows the percent button for`() {
+    fun `save keeps a modifier for exactly the modes modeSupportsModifier accepts`() {
+        // The builder shows the % button for these modes (RoutineBuilderDialog.renderBlocks).
         (listOf("standard", "chains", "eccentric", "spotter", "burnout", "smart_flex") + experimentalModes)
             .forEach { mode ->
                 val shown = Units.modeSupportsModifier(mode)
@@ -164,5 +166,15 @@ class RoutineModifierPctTest {
         assertEquals(0, Units.maxModifierPctForMode("burnout"))
         assertEquals(0, Units.effectiveModifierPct("burnout", 40))
         assertEquals(0, Units.clampModifierPctForMode("spotter", 40))
+        // Same results as before the caps moved into maxModifierPctForMode.
+        assertEquals(100, Units.effectiveModifierPct("CHAINS", 150))
+        assertEquals(0, Units.effectiveModifierPct("eccentric", -5))
+        assertEquals(0, Units.effectiveModifierPct("unknown_mode", -5))
+        assertEquals(0, Units.effectiveModifierPct("unknown_mode", 150))
+        assertEquals(60, Units.effectiveModifierPct("Smart_Flex", 61))
+        assertEquals(5, Units.clampModifierPctForMode("Eccentric", -5))
+        assertEquals(100, Units.clampModifierPctForMode("chains", 101))
+        assertEquals(0, Units.clampModifierPctForMode("unknown_mode", -5))
+        assertEquals(0, Units.clampModifierPctForMode("unknown_mode", 150))
     }
 }

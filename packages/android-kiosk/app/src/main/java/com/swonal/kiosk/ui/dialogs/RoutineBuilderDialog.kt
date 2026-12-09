@@ -451,7 +451,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                     baseModes
                 }
                 val modeLower = item.mode.lowercase(Locale.US)
-                val supportsModifierPct = Units.modeSupportsModifier(modeLower)
+                val showsModifierPct = Units.modeSupportsModifier(modeLower)
                 paramsRow.addView(makeStepperButton(item.mode.replace('_', ' ').uppercase(Locale.US)) {
                     val curIdx = modes.indexOf(modeLower)
                     val nextIdx = if (curIdx < 0) 0 else (curIdx + 1) % modes.size
@@ -461,10 +461,10 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                     renderBlocks()
                 }.apply {
                     layoutParams = LinearLayout.LayoutParams(0, paramHeight, 1.2f).apply {
-                        if (supportsModifierPct) marginEnd = dp(4)
+                        if (showsModifierPct) marginEnd = dp(4)
                     }
                 })
-                if (supportsModifierPct) {
+                if (showsModifierPct) {
                     paramsRow.addView(makeStepperButton("+${item.modifierPct}%") {
                         item.modifierPct = Units.nextRoutineModifierPct(item.mode, item.modifierPct)
                         renderBlocks()
