@@ -3,6 +3,8 @@ package com.swonal.kiosk.util
 import android.content.Context
 import android.os.SystemClock
 import android.widget.Toast
+import com.swonal.kiosk.receiver.BootPlanner
+import com.swonal.kiosk.receiver.DaemonPresence
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -17,10 +19,10 @@ import kotlinx.coroutines.launch
  *
  * Callers must block engaging and confirm resistance is off first (see
  * `SwonalRepository.holdEngageBlockForPowerAction` and `disableWeightAndConfirmOff`). The one
- * exception is a Restart tapped again while the daemon that owns the motor gives no answer at
- * all, for longer than a supervised daemon restart takes, and the weight doesn't read on
- * ([PowerActionLockPolicy]): nothing can confirm then, and the daemon turns resistance off when
- * the reboot starts it again.
+ * exception is a Restart tapped again while the daemon gives no answer at all, for longer than a
+ * supervised daemon restart takes, the weight doesn't read on, and a live check shows Swonal owns
+ * the motor ([PowerActionLockPolicy]): nothing can confirm then, and the daemon tries to turn
+ * resistance off when the reboot starts it again.
  */
 object DevicePower {
 
@@ -214,6 +216,24 @@ object DevicePower {
     fun cancelAttemptInProgressToast() {
         attemptInProgressToast?.cancel()
         attemptInProgressToast = null
+    }
+
+    /** Bound on each root command of [swonalOwnsMotorNow]. */
+    const val OWNERSHIP_CHECK_TIMEOUT_MS = 10_000L
+
+    /**
+     * Live, read-only root check that Swonal owns the motor now
+     * ([PowerActionLockPolicy.swonalOwnsMotor]); false if it can't tell (su refused, timed out, or
+     * the output was unexpected).
+     */
+    suspend fun swonalOwnsMotorNow(): Boolean {
+        val probe = RootShell.runWithTimeout(BootPlanner.daemonProbeCommand(), OWNERSHIP_CHECK_TIMEOUT_MS)
+            ?: return false
+        val daemon = BootPlanner.parseDaemonProbe(probe.exitCode, probe.stdout)
+        if (daemon != DaemonPresence.INSTALLED) return false
+        val state = RootShell.runWithTimeout(BootPlanner.motorStateCheckCommand(), OWNERSHIP_CHECK_TIMEOUT_MS)
+            ?: return false
+        return PowerActionLockPolicy.swonalOwnsMotor(daemon, BootPlanner.parseMotorStateCheck(state.exitCode, state.stdout))
     }
 
     const val LOCKED_UNTIL_REBOOT_MESSAGE =

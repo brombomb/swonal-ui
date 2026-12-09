@@ -1,5 +1,9 @@
 package com.swonal.kiosk.util
 
+import com.swonal.kiosk.receiver.BootPlanner
+import com.swonal.kiosk.receiver.DaemonPresence
+import com.swonal.kiosk.receiver.MotorStateCheck
+import com.swonal.kiosk.receiver.StockServiceState
 import com.swonal.kiosk.util.PowerActionLockPolicy.LockAnswer
 import com.swonal.kiosk.util.PowerActionLockPolicy.Outcome
 import com.swonal.kiosk.util.PowerActionLockPolicy.Step
@@ -27,16 +31,13 @@ class PowerActionLockPolicyTest {
     private fun ctx(
         owns: Boolean = true,
         weightOn: Boolean = false,
-        confirmed: Boolean = false,
-        unanswered: Long = 0L
-    ) = PowerActionLockPolicy.Context(owns, weightOn, confirmed, unanswered)
+        silent: Boolean = false
+    ) = PowerActionLockPolicy.Context(owns, weightOn, silent)
 
     /** Every context, for answers that must not depend on it. */
     private fun allContexts() = listOf(true, false).flatMap { owns ->
         listOf(true, false).flatMap { weightOn ->
-            listOf(true, false).flatMap { confirmed ->
-                listOf(0L, grace).map { ctx(owns, weightOn, confirmed, it) }
-            }
+            listOf(true, false).map { silent -> ctx(owns, weightOn, silent) }
         }
     }
 
@@ -59,9 +60,9 @@ class PowerActionLockPolicyTest {
     }
 
     @Test
-    fun `without the motor takeover, no answer keeps today's refusal for both actions`() {
+    fun `unless a live check shows Swonal owns the motor, no answer keeps today's refusal for both actions`() {
         for (action in DevicePower.Action.values()) {
-            for (c in allContexts().filter { !it.daemonOwnsMotor }) {
+            for (c in allContexts().filter { !it.swonalOwnsMotor }) {
                 assertEquals(Step.REFUSE, PowerActionLockPolicy.afterLockRequest(action, LockAnswer.NO_ANSWER, c))
             }
         }
@@ -69,7 +70,7 @@ class PowerActionLockPolicyTest {
 
     @Test
     fun `no answer never lets Shut Down through`() {
-        for (c in allContexts().filter { it.daemonOwnsMotor }) {
+        for (c in allContexts().filter { it.swonalOwnsMotor }) {
             assertEquals(
                 Step.REFUSE_SHUT_DOWN_UNANSWERED,
                 PowerActionLockPolicy.afterLockRequest(shutDown, LockAnswer.NO_ANSWER, c)
@@ -78,8 +79,8 @@ class PowerActionLockPolicyTest {
     }
 
     @Test
-    fun `no answer while the weight reads on refuses Restart, first tap or second`() {
-        for (c in allContexts().filter { it.daemonOwnsMotor && it.weightReportedOn }) {
+    fun `no answer while the weight reads on refuses Restart, before the second tap or after`() {
+        for (c in allContexts().filter { it.swonalOwnsMotor && it.weightReportedOn }) {
             assertEquals(
                 Step.REFUSE_RESTART_WEIGHT_ON,
                 PowerActionLockPolicy.afterLockRequest(restart, LockAnswer.NO_ANSWER, c)
@@ -88,26 +89,51 @@ class PowerActionLockPolicyTest {
     }
 
     @Test
-    fun `no answer on a first Restart asks for a second tap, however long it has been silent`() {
-        for (unanswered in listOf(0L, grace, 10 * grace)) {
-            assertEquals(
-                Step.ASK_TO_CONFIRM_RESTART,
-                PowerActionLockPolicy.afterLockRequest(restart, LockAnswer.NO_ANSWER, ctx(unanswered = unanswered))
-            )
+    fun `no answer on a first Restart asks for a second tap, and only silence since it restarts`() {
+        assertEquals(
+            Step.ASK_TO_CONFIRM_RESTART,
+            PowerActionLockPolicy.afterLockRequest(restart, LockAnswer.NO_ANSWER, ctx(silent = false))
+        )
+        assertEquals(
+            Step.RESTART_WITHOUT_CONFIRMATION,
+            PowerActionLockPolicy.afterLockRequest(restart, LockAnswer.NO_ANSWER, ctx(silent = true))
+        )
+    }
+
+    // --- swonalOwnsMotor --------------------------------------------------------------------
+
+    @Test
+    fun `Swonal owns the motor only when its daemon is installed and stock's motor service is disabled`() {
+        fun check(stock: StockServiceState, portRootOnly: Boolean = true) = MotorStateCheck(stock, portRootOnly)
+        assertTrue(PowerActionLockPolicy.swonalOwnsMotor(DaemonPresence.INSTALLED, check(StockServiceState.DISABLED)))
+        // USB re-enumeration can reset the port's permissions; stock still can't drive it.
+        assertTrue(PowerActionLockPolicy.swonalOwnsMotor(DaemonPresence.INSTALLED, check(StockServiceState.DISABLED, false)))
+        // Handed to stock Tonal (since boot or right now), or can't tell: not Swonal's.
+        assertFalse(PowerActionLockPolicy.swonalOwnsMotor(DaemonPresence.INSTALLED, check(StockServiceState.ENABLED)))
+        assertFalse(PowerActionLockPolicy.swonalOwnsMotor(DaemonPresence.INSTALLED, check(StockServiceState.UNKNOWN)))
+        assertFalse(PowerActionLockPolicy.swonalOwnsMotor(DaemonPresence.INSTALLED, null))
+        for (daemon in listOf(DaemonPresence.NOT_FOUND, DaemonPresence.UNKNOWN)) {
+            assertFalse(PowerActionLockPolicy.swonalOwnsMotor(daemon, check(StockServiceState.DISABLED)))
         }
     }
 
     @Test
-    fun `a confirmed Restart keeps asking until the daemon has been silent for the grace period`() {
-        assertEquals(20_000L, grace)
-        assertEquals(
-            Step.RETRY_LOCK,
-            PowerActionLockPolicy.afterLockRequest(restart, LockAnswer.NO_ANSWER, ctx(confirmed = true, unanswered = grace - 1L))
+    fun `the live check reads the boot hook's root probes`() {
+        // The same read-only probes the boot hook records its outcome from.
+        val installed = BootPlanner.parseDaemonProbe(0, "swonal-daemon-probe:found:/data/x")
+        assertEquals(DaemonPresence.INSTALLED, installed)
+        val disabled = BootPlanner.parseMotorStateCheck(
+            0,
+            "swonal-motor-check:stock=disabled\nswonal-motor-check:port=missing\nswonal-motor-check:done"
         )
-        assertEquals(
-            Step.RESTART_WITHOUT_CONFIRMATION,
-            PowerActionLockPolicy.afterLockRequest(restart, LockAnswer.NO_ANSWER, ctx(confirmed = true, unanswered = grace))
+        assertTrue(PowerActionLockPolicy.swonalOwnsMotor(installed, disabled))
+        val enabled = BootPlanner.parseMotorStateCheck(
+            0,
+            "swonal-motor-check:stock=enabled\nswonal-motor-check:port=missing\nswonal-motor-check:done"
         )
+        assertFalse(PowerActionLockPolicy.swonalOwnsMotor(installed, enabled))
+        // A check cut short (or not root) can't tell.
+        assertFalse(PowerActionLockPolicy.swonalOwnsMotor(installed, BootPlanner.parseMotorStateCheck(2, "")))
     }
 
     @Test
@@ -127,9 +153,12 @@ class PowerActionLockPolicyTest {
     fun `the Restart message says why, how long to tap again, and names the power switch`() {
         val msg = PowerActionLockPolicy.RESTART_UNANSWERED_MESSAGE
         assertTrue(msg.startsWith("Swonal's motor software isn't answering"))
-        assertTrue(msg.contains("Open Quick Preferences and tap Restart again within 30 s to restart anyway"))
-        assertTrue(msg.contains("turns the weight off when it starts"))
-        assertTrue(msg.contains("power switch on the back of the Tonal"))
+        // The popup's tap-to-confirm stays: tap Restart, then tap again, inside the window.
+        assertTrue(msg.contains("open Quick Preferences and tap Restart, then tap again to confirm, within 30 s"))
+        // Tries, not promises; the power switch if it still feels on.
+        assertTrue(msg.contains("tries to turn the weight off when it starts"))
+        assertTrue(msg.contains("if the weight still feels on after the restart, or is on now, use the power switch on the back of the Tonal"))
+        assertFalse(msg.contains("turns the weight off"))
         // The dial can't be trusted with the daemon gone: never send the lifter to WEIGHT OFF here.
         assertFalse(msg.contains("WEIGHT OFF"))
     }
@@ -145,13 +174,13 @@ class PowerActionLockPolicyTest {
     }
 
     @Test
-    fun `the weight-on refusal names the power switch and the confirmed message the grace period`() {
+    fun `the weight-on refusal names the power switch and the confirmed message the wait`() {
         val weightOn = PowerActionLockPolicy.RESTART_WEIGHT_ON_MESSAGE
         assertTrue(weightOn.contains("won't restart"))
         assertTrue(weightOn.contains("power switch on the back of the Tonal"))
         assertFalse(weightOn.contains("WEIGHT OFF"))
         assertEquals(
-            "Restart confirmed. Tonal restarts in about 20 s if the motor software still isn't answering.",
+            "Restart confirmed. Tonal restarts within about 30 s if the motor software still isn't answering.",
             PowerActionLockPolicy.RESTART_CONFIRMED_MESSAGE
         )
     }
@@ -213,31 +242,46 @@ class PowerActionLockPolicyTest {
 
     // --- resolveLock ------------------------------------------------------------------------
 
-    /** A fake daemon: answers in order (the last one repeats), each after [answerDelayMs]. */
+    /**
+     * A fake daemon: answers in the order requests are sent (the last one repeats), each after
+     * [answerDelayMs]; requests may overlap.
+     */
     private class FakeDaemon(private val answers: List<LockAnswer>, private val answerDelayMs: Long = 0L) {
         var requests = 0
+        var inFlight = 0
+        var maxInFlight = 0
         suspend fun request(): LockAnswer {
-            if (answerDelayMs > 0L) delay(answerDelayMs)
-            return answers[minOf(requests++, answers.size - 1)]
+            val index = requests++
+            inFlight++
+            maxInFlight = maxOf(maxInFlight, inFlight)
+            try {
+                if (answerDelayMs > 0L) delay(answerDelayMs)
+                return answers[minOf(index, answers.size - 1)]
+            } finally {
+                inFlight--
+            }
         }
     }
 
     private class Run(val daemon: FakeDaemon, val confirmation: RestartConfirmation) {
         var asked = 0
         var confirmed = 0
+        var ownershipChecks = 0
+        var weightOnToldAtMs = -1L
         var outcome: Outcome? = null
         var settledAtMs = -1L
+        var inFlightAtSettle = -1
     }
 
     /**
-     * Runs [PowerActionLockPolicy.resolveLock] on the test clock; [tapAtMs] taps Restart then, and
-     * [weightOnFromMs] makes the weight read on from then.
+     * Runs [PowerActionLockPolicy.resolveLock] on the test clock; [tapAtMs] taps Restart then,
+     * [weightOnFromMs] makes the weight read on from then, and [ownsAt] is the live ownership check.
      */
     private fun TestScope.resolve(
         action: DevicePower.Action,
         daemon: FakeDaemon,
         tapAtMs: Long? = null,
-        owns: Boolean = true,
+        ownsAt: (Long) -> Boolean = { true },
         weightOnFromMs: Long = Long.MAX_VALUE
     ): Run {
         val confirmation = RestartConfirmation { testScheduler.currentTime }
@@ -246,13 +290,20 @@ class PowerActionLockPolicyTest {
             PowerActionLockPolicy.resolveLock(
                 action = action,
                 requestLock = { daemon.request() },
-                daemonOwnsMotor = owns,
+                swonalOwnsMotor = {
+                    run.ownershipChecks++
+                    ownsAt(testScheduler.currentTime)
+                },
                 weightReportedOn = { testScheduler.currentTime >= weightOnFromMs },
                 confirmation = confirmation,
                 nowMs = { testScheduler.currentTime },
                 onAskToConfirmRestart = { run.asked++ },
-                onRestartConfirmed = { run.confirmed++ }
-            ).also { run.settledAtMs = testScheduler.currentTime }
+                onRestartConfirmed = { run.confirmed++ },
+                onWeightReadOnAfterTap = { run.weightOnToldAtMs = testScheduler.currentTime }
+            ).also {
+                run.settledAtMs = testScheduler.currentTime
+                run.inFlightAtSettle = daemon.inFlight
+            }
         }
         if (tapAtMs != null) {
             advanceTimeBy(tapAtMs - testScheduler.currentTime)
@@ -263,6 +314,8 @@ class PowerActionLockPolicyTest {
         runCurrent()
         assertTrue(job.isCompleted, "resolveLock should have settled")
         run.outcome = job.getCompleted()
+        // No lock request may still be out once it returns: the caller may release the lock next.
+        assertEquals(0, run.inFlightAtSettle)
         return run
     }
 
@@ -273,6 +326,7 @@ class PowerActionLockPolicyTest {
             assertEquals(Outcome.CONFIRM_OFF, run.outcome)
             assertEquals(1, run.daemon.requests)
             assertEquals(0, run.asked)
+            assertEquals(0, run.ownershipChecks)
         }
     }
 
@@ -283,16 +337,18 @@ class PowerActionLockPolicyTest {
             assertEquals(Outcome.REFUSE, run.outcome)
             assertEquals(1, run.daemon.requests)
             assertEquals(0, run.asked)
+            assertEquals(0, run.ownershipChecks)
         }
     }
 
     @Test
-    fun `without the motor takeover no answer refuses at once, as before`() = runTest {
+    fun `when stock Tonal owns the motor now, or the check can't tell, no answer refuses at once`() = runTest {
         for (action in DevicePower.Action.values()) {
-            val run = resolve(action, FakeDaemon(listOf(LockAnswer.NO_ANSWER)), owns = false)
+            val run = resolve(action, FakeDaemon(listOf(LockAnswer.NO_ANSWER)), ownsAt = { false })
             assertEquals(Outcome.REFUSE, run.outcome)
             assertEquals(1, run.daemon.requests)
             assertEquals(0, run.asked)
+            assertEquals(1, run.ownershipChecks)
         }
     }
 
@@ -317,6 +373,23 @@ class PowerActionLockPolicyTest {
         val run = resolve(restart, FakeDaemon(listOf(LockAnswer.NO_ANSWER)), tapAtMs = 3_000L, weightOnFromMs = 10_000L)
         assertEquals(Outcome.REFUSE_RESTART_WEIGHT_ON, run.outcome)
         assertEquals(10_000L, run.settledAtMs)
+        assertEquals(10_000L, run.weightOnToldAtMs)
+    }
+
+    @Test
+    fun `with a hung daemon the lifter hears about the weight at once, and a late answer doesn't undo the refusal`() = runTest {
+        // Every request takes 10 s; the third one (sent at t=13 s) would be acknowledged at 23 s.
+        val answers = listOf(LockAnswer.NO_ANSWER, LockAnswer.NO_ANSWER, LockAnswer.ACKNOWLEDGED, LockAnswer.NO_ANSWER)
+        val run = resolve(
+            restart,
+            FakeDaemon(answers, answerDelayMs = 10_000L),
+            tapAtMs = 12_000L,
+            weightOnFromMs = 15_000L
+        )
+        assertEquals(15_000L, run.weightOnToldAtMs)
+        assertEquals(Outcome.REFUSE_RESTART_WEIGHT_ON, run.outcome)
+        // Still waits for the requests out (the last, sent at 14 s, ends at 24 s).
+        assertEquals(24_000L, run.settledAtMs)
     }
 
     @Test
@@ -335,10 +408,19 @@ class PowerActionLockPolicyTest {
         assertEquals(Outcome.RESTART_WITHOUT_CONFIRMATION, run.outcome)
         assertEquals(1, run.asked)
         assertEquals(1, run.confirmed)
-        // Silence counted from the first request after the tap (t=3 s): settles at t=23 s.
+        // Silence counted from the first request after the tap (t=3 s): the last goes out at 23 s.
         assertEquals(3_000L + grace, run.settledAtMs)
         // The first request, then one per second from t=3 s to t=23 s.
         assertEquals(1 + 21, run.daemon.requests)
+        // Checked live before asking, and again right before restarting.
+        assertEquals(2, run.ownershipChecks)
+    }
+
+    @Test
+    fun `a hand-off to stock Tonal while the Restart waits stops it`() = runTest {
+        val run = resolve(restart, FakeDaemon(listOf(LockAnswer.NO_ANSWER)), tapAtMs = 3_000L, ownsAt = { it < 5_000L })
+        assertEquals(Outcome.REFUSE, run.outcome)
+        assertEquals(2, run.ownershipChecks)
     }
 
     @Test
@@ -351,14 +433,16 @@ class PowerActionLockPolicyTest {
     }
 
     @Test
-    fun `a daemon in the middle of a supervised restart is caught by the retries and confirm-off runs`() = runTest {
-        // Refused for 8 s (restart delay + start), then it answers.
+    fun `a daemon in the middle of a supervised restart is caught by the requests and confirm-off runs`() = runTest {
+        // Refused for 8 requests (restart delay + start), then it answers.
         val answers = List(8) { LockAnswer.NO_ANSWER } + LockAnswer.ACKNOWLEDGED
         val run = resolve(restart, FakeDaemon(answers), tapAtMs = 3_000L)
         assertEquals(Outcome.CONFIRM_OFF, run.outcome)
         assertEquals(1, run.asked)
         assertEquals(1, run.confirmed)
+        // The first request, then t=3..10 s; the answer at 10 s stops any more going out.
         assertEquals(9, run.daemon.requests)
+        assertEquals(11_000L, run.settledAtMs)
     }
 
     @Test
@@ -366,15 +450,27 @@ class PowerActionLockPolicyTest {
         val run = resolve(restart, FakeDaemon(listOf(LockAnswer.NO_ANSWER, LockAnswer.ERROR)), tapAtMs = 5_000L)
         assertEquals(Outcome.REFUSE, run.outcome)
         assertEquals(2, run.daemon.requests)
+        // An answer means the daemon is up: no second ownership check needed.
+        assertEquals(1, run.ownershipChecks)
     }
 
     @Test
-    fun `a hung daemon (every request times out) still gets a confirmed Restart through`() = runTest {
+    fun `a hung daemon is still asked about once a second, and every request finishes before it settles`() = runTest {
         // Each request takes the daemon client's 10 s read timeout: first no-answer at t=10 s.
         val run = resolve(restart, FakeDaemon(listOf(LockAnswer.NO_ANSWER), answerDelayMs = 10_000L), tapAtMs = 12_000L)
         assertEquals(Outcome.RESTART_WITHOUT_CONFIRMATION, run.outcome)
-        // Sent at t=12 s (back at 22 s: 10 s silent) → retry; sent at 23 s, back at 33 s (21 s) → restart.
-        assertEquals(3, run.daemon.requests)
-        assertEquals(33_000L, run.settledAtMs)
+        // Sent once a second from t=12 s to t=32 s, without waiting for earlier ones.
+        assertEquals(1 + 21, run.daemon.requests)
+        assertTrue(run.daemon.maxInFlight >= 10)
+        // The last one (sent at 32 s) gives up at 42 s; resolveLock waits for it.
+        assertEquals(42_000L, run.settledAtMs)
+    }
+
+    @Test
+    fun `a hung daemon that answers late still counts as an answer`() = runTest {
+        // The third request (sent at t=13 s) is answered 10 s later: confirm-off, not a blind restart.
+        val answers = listOf(LockAnswer.NO_ANSWER, LockAnswer.NO_ANSWER, LockAnswer.ACKNOWLEDGED, LockAnswer.NO_ANSWER)
+        val run = resolve(restart, FakeDaemon(answers, answerDelayMs = 10_000L), tapAtMs = 12_000L)
+        assertEquals(Outcome.CONFIRM_OFF, run.outcome)
     }
 }
