@@ -470,8 +470,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                 })
                 if (supportsModifierPct) {
                     paramsRow.addView(makeStepperButton("+${item.modifierPct}%") {
-                        val pctSteps = listOf(10, 15, 20, 25, 30, 35, 40, 50)
-                        item.modifierPct = pctSteps.firstOrNull { it > item.modifierPct } ?: pctSteps.first()
+                        item.modifierPct = Units.nextRoutineModifierPct(item.mode, item.modifierPct)
                         renderBlocks()
                     }.apply {
                         layoutParams = LinearLayout.LayoutParams(0, paramHeight, 0.9f)

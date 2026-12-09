@@ -94,18 +94,37 @@ object Units {
         else -> 0
     }
 
-    /** True for the modes whose modifier % adds load: eccentric, chains and smart_flex. */
-    fun supportsModifierPct(mode: String): Boolean = when (mode.lowercase(Locale.US)) {
-        "eccentric", "chains", "smart_flex" -> true
-        else -> false
+    /**
+     * The modifier % a routine item keeps when it is saved: its own, within 0-100, for every mode
+     * that takes a modifier ([modeSupportsModifier], the same check the routine builder uses to
+     * show the % button, so experimental modes included), else 0. The motor command applies the
+     * mode's own cap ([effectiveModifierPct]).
+     */
+    fun routineItemModifierPct(mode: String, modifierPct: Int): Int =
+        if (modeSupportsModifier(mode)) modifierPct.coerceIn(0, 100) else 0
+
+    /**
+     * Every modifier % the routine builder offers, lowest first: 5 to 60 in steps of 5, then
+     * 70 to 100 in steps of 10 (only chains goes past 60, see [clampModifierPctForMode]).
+     */
+    private val ROUTINE_MODIFIER_PCT_STEPS: List<Int> = (5..60 step 5).toList() + (70..100 step 10).toList()
+
+    /** The modifier % choices for [mode] in the routine builder: empty for modes without a modifier. */
+    fun routineModifierPctSteps(mode: String): List<Int> {
+        val maxPct = clampModifierPctForMode(mode, Int.MAX_VALUE)
+        return ROUTINE_MODIFIER_PCT_STEPS.filter { it <= maxPct }
     }
 
     /**
-     * The modifier % a routine item keeps when it is saved: its own (0-100; the motor command
-     * applies the mode's own cap, [effectiveModifierPct]) for the modes that add load, else 0.
+     * The modifier % after one tap on the routine builder's % button: the next choice above
+     * [currentPct] (a value between two choices goes to the one above it), wrapping to the lowest
+     * choice from the highest (or from above it). 0 for modes without a modifier.
      */
-    fun routineItemModifierPct(mode: String, modifierPct: Int): Int =
-        if (supportsModifierPct(mode)) modifierPct.coerceIn(0, 100) else 0
+    fun nextRoutineModifierPct(mode: String, currentPct: Int): Int {
+        val steps = routineModifierPctSteps(mode)
+        if (steps.isEmpty()) return 0
+        return steps.firstOrNull { it > currentPct } ?: steps.first()
+    }
 
     fun effectiveModifierPct(mode: String, modifierPct: Int): Int {
         return when (mode.lowercase(Locale.US)) {
