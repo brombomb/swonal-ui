@@ -9,8 +9,11 @@ import com.swonal.kiosk.model.ExerciseFields
  *
  * [baselineLb] is the estimated 1RM (dial lb, Tonal scale) of a typical intermediate lifter on Tonal; a
  * move scores [StrengthEngine.POINTS_AT_BASELINE] points at it. These are tunable estimates, not
- * Tonal's own values. `*_SINGLE` types are one-handle moves: the dial number is taken at face value, so
- * their baselines are about half the two-handle ones. Alternating moves use their two-handle type.
+ * Tonal's own values. `*_SINGLE` types are one-handle moves or single-leg hinges, with about half the
+ * two-handle, two-leg baseline: a one-handle move takes the dial number at face value, and a single-leg
+ * move loads both cables as usual but carries about half a two-leg lift. [HINGE_SINGLE] covers both the
+ * one-handle deadlifts (suitcase, single-arm) and the single-leg RDLs. Alternating moves use their
+ * two-handle type.
  * `GENERIC_*` types score custom exercises (and catalog moves edited into another region's group).
  */
 enum class StrengthMoveType(val region: StrengthRegion, val baselineLb: Double, val compound: Boolean) {
@@ -171,7 +174,7 @@ object StrengthMoves {
         "romanian-deadlift" to StrengthMoveType.HINGE,
         "sumo-deadlift" to StrengthMoveType.HINGE,
         "barbell-hip-thrust" to StrengthMoveType.HIP_THRUST,
-        "single-leg-rdl" to StrengthMoveType.HINGE_SINGLE,
+        "single-leg-rdl" to StrengthMoveType.HINGE_SINGLE, // single-leg: about half a two-leg hinge
         "cable-pull-through" to StrengthMoveType.PULL_THROUGH,
         "pallof-press" to StrengthMoveType.CORE_ANTI_ROTATION,
         "standing-woodchopper" to StrengthMoveType.CORE_CHOP,
@@ -252,7 +255,7 @@ object StrengthMoves {
         "squat-with-row" to StrengthMoveType.SQUAT_ROW,
         "barbell-front-racked-split-squat" to StrengthMoveType.SPLIT_SQUAT,
         "barbell-lying-glute-bridge" to StrengthMoveType.HIP_THRUST,
-        "barbell-single-leg-rdl" to StrengthMoveType.HINGE_SINGLE,
+        "barbell-single-leg-rdl" to StrengthMoveType.HINGE_SINGLE, // single-leg, though on the bar
         "barbell-front-racked-reverse-lunge" to StrengthMoveType.SPLIT_SQUAT,
         "barbell-squat-to-press" to StrengthMoveType.SQUAT_PRESS,
         "standing-hip-abduction" to StrengthMoveType.ANKLE_STRAP,
