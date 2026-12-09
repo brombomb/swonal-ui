@@ -162,9 +162,16 @@ async def _live_bridge(board: _Board, clock=None, factory=None) -> MotorBridge:
     return bridge
 
 
+def _forget(watchdog: LoopStallWatchdog) -> None:
+    """Test cleanup. Once the watchdog has fired (its os._exit faked here), disarm() refuses by
+    design: forget the stall first, then disarm."""
+    with watchdog._lock:
+        watchdog._fired = False
+    assert watchdog.disarm()
+
+
 async def _release(bridge: MotorBridge) -> None:
-    """Test cleanup. Once the watchdog has fired (its os._exit faked here), release_port()
-    refuses by design: forget the stall first."""
+    """Test cleanup: release_port() after _forget() (release_port() refuses after a fire)."""
     with bridge._loop_stall._lock:
         bridge._loop_stall._fired = False
     await bridge.release_port()
@@ -354,7 +361,7 @@ async def test_leaving_a_pause_restarts_the_timeout(manual_checks, exits):
     clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
     assert watchdog.check() is True
     assert exits.codes == [LOOP_STALL_EXIT_CODE]
-    watchdog.disarm()  # this test's task is no telemetry loop: don't log its end
+    _forget(watchdog)  # this test's task is no telemetry loop: don't log its end
 
 
 async def test_a_ticking_loop_never_fires_during_a_long_pause(manual_checks, exits):
@@ -385,7 +392,7 @@ async def test_a_ticking_loop_never_fires_during_a_long_pause(manual_checks, exi
     finally:
         leave.set()
         await other
-    watchdog.disarm()  # this test's task is no telemetry loop: don't log its end
+    _forget(watchdog)  # this test's task is no telemetry loop: don't log its end
 
 
 async def test_a_loop_task_that_ends_without_release_port_stays_armed(
@@ -424,7 +431,7 @@ async def test_the_exit_happens_even_if_its_worker_threads_cannot_start(
     clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
     assert watchdog.check() is True
     assert exits.codes == [LOOP_STALL_EXIT_CODE]
-    watchdog.disarm()  # this test's task is no telemetry loop: don't log its end
+    _forget(watchdog)  # this test's task is no telemetry loop: don't log its end
 
 
 async def test_the_exit_happens_even_if_a_thread_cannot_be_made(manual_checks, exits, monkeypatch):
@@ -436,7 +443,7 @@ async def test_the_exit_happens_even_if_a_thread_cannot_be_made(manual_checks, e
     clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
     assert watchdog.check() is True
     assert exits.codes == [LOOP_STALL_EXIT_CODE]
-    watchdog.disarm()  # this test's task is no telemetry loop: don't log its end
+    _forget(watchdog)  # this test's task is no telemetry loop: don't log its end
 
 
 async def test_the_exit_happens_even_if_its_deadline_cannot_be_set(
@@ -455,7 +462,7 @@ async def test_the_exit_happens_even_if_its_deadline_cannot_be_set(
     with pytest.raises(RuntimeError, match="clock gone"):
         watchdog.check()  # on the Tonal os._exit doesn't return; the fake here does
     assert exits.codes == [LOOP_STALL_EXIT_CODE]
-    watchdog.disarm()  # this test's task is no telemetry loop: don't log its end
+    _forget(watchdog)  # this test's task is no telemetry loop: don't log its end
 
 
 async def test_a_loop_task_that_returns_is_reported_as_returned(manual_checks, exits, caplog):
@@ -493,7 +500,7 @@ async def test_the_stall_is_logged_even_if_the_weight_off_thread_cannot_start(
         "The last-resort WEIGHT OFF's thread could not start (can't start new thread): "
         "no WEIGHT OFF sent." in critical[0]
     )
-    watchdog.disarm()  # this test's task is no telemetry loop: don't log its end
+    _forget(watchdog)  # this test's task is no telemetry loop: don't log its end
 
 
 def test_the_thread_stops_once_its_event_loop_is_closed(monkeypatch, exits):
@@ -524,7 +531,7 @@ async def test_a_pause_longer_than_its_limit_is_a_stall(manual_checks, exits):
             clock.now += 0.1
             assert watchdog.check() is True
     assert exits.codes == [LOOP_STALL_EXIT_CODE]
-    watchdog.disarm()  # this test's task is no telemetry loop: don't log its end
+    _forget(watchdog)  # this test's task is no telemetry loop: don't log its end
 
 
 class _NoThreads(threading.Thread):
@@ -572,14 +579,13 @@ class _Transport:
 async def test_the_weight_off_attempt_never_blocks_the_exit_when_the_write_lock_is_held(
     manual_checks, exits, monkeypatch
 ):
-    """The real swolectl Controller, with its write lock held as by a write the stalled loop is
+    """The daemon's swolectl Controller, its write lock held as by a write the stalled loop is
     stuck in: the watchdog still exits within its grace time, and its disengage goes out once
     the lock is free."""
     monkeypatch.setattr(motor_bridge_mod, "LOOP_STALL_EXIT_GRACE_SEC", 0.3)
     clock = _Clock()
-    ctrl = Controller(port="/dev/null", safety=SafetyPolicy(allow_motor_commands=True))
     transport = _Transport()
-    ctrl._transport = transport  # open without a reader thread
+    ctrl = _gated_controller(transport)  # the daemon's controller, its write lock re-entrant
     watchdog = LoopStallWatchdog(MotorBridge(_config(), controller=ctrl), clock=clock)
     watchdog.tick()
     assert ctrl._write_lock.acquire(timeout=1.0)
@@ -601,7 +607,7 @@ async def test_the_weight_off_attempt_never_blocks_the_exit_when_the_write_lock_
     frame = Frame.decode(transport.writes[0])
     assert frame.message_type == MessageType.RESISTANCE_TOGGLE
     assert int.from_bytes(frame.payload[:2], "little") == ResistanceState.DISABLED
-    watchdog.disarm()  # this test's task is no telemetry loop: don't log its end
+    _forget(watchdog)  # this test's task is no telemetry loop: don't log its end
 
 
 @pytest.mark.parametrize(
@@ -650,7 +656,7 @@ async def test_the_exit_goes_ahead_without_a_weight_off(manual_checks, exits, ca
         assert "%s: no WEIGHT OFF sent." % reason in critical[0]
         assert log == []
         assert warnings == []
-    watchdog.disarm()  # this test's task is no telemetry loop: don't log its end
+    _forget(watchdog)  # this test's task is no telemetry loop: don't log its end
 
 
 async def test_a_loop_waiting_behind_a_bring_up_for_its_weight_off_is_covered(
@@ -706,7 +712,7 @@ async def test_a_watchdog_thread_that_cannot_start_never_ends_the_loop(
     clock.now += LOOP_STALL_TIMEOUT_SEC
     watchdog.tick()
     assert watchdog._thread is not None
-    watchdog.disarm()  # this test's task is no telemetry loop: don't log its end
+    _forget(watchdog)  # this test's task is no telemetry loop: don't log its end
 
 
 async def test_back_to_back_pauses_cannot_put_the_exit_off_for_ever(manual_checks, exits):
@@ -723,7 +729,7 @@ async def test_back_to_back_pauses_cannot_put_the_exit_off_for_ever(manual_check
         clock.now += 0.1
         assert watchdog.check() is True
     assert exits.codes == [LOOP_STALL_EXIT_CODE]
-    watchdog.disarm()  # this test's task is no telemetry loop: don't log its end
+    _forget(watchdog)  # this test's task is no telemetry loop: don't log its end
 
 
 def test_the_stall_timeout_exceeds_the_heartbeat_watchdog():
@@ -734,7 +740,7 @@ def test_the_stall_timeout_exceeds_the_heartbeat_watchdog():
 
 
 def test_the_stall_timeout_exceeds_the_example_configs_heartbeat_watchdog():
-    yaml = pytest.importorskip("yaml")  # not installed for Python 3.8 by the dev extra
+    yaml = pytest.importorskip("yaml")  # a dependency on Python 3.10+ only (pyproject.toml)
     with open(BASE_DIR / "config.example.yaml", encoding="utf-8") as f:
         example = yaml.safe_load(f)
     assert LOOP_STALL_TIMEOUT_SEC > float(example["daemon"]["watchdog_timeout_sec"])
@@ -748,6 +754,13 @@ def _gated_controller(transport=None):
         safety=SafetyPolicy(allow_motor_commands=True, allow_unverified_firmware=True),
     )
     ctrl._transport = transport or _Transport()
+    # Re-entrant, or the gate's _send() would deadlock on swolectl's: fail here, don't hang.
+    assert ctrl._write_lock.acquire(timeout=0.5)
+    try:
+        assert ctrl._write_lock.acquire(timeout=0.5), "the gated write lock is not re-entrant"
+        ctrl._write_lock.release()
+    finally:
+        ctrl._write_lock.release()
     ctrl.set_resistance(20.0)
     ctrl._transport.writes.clear()
     return ctrl
@@ -788,6 +801,34 @@ def test_once_the_exit_is_committed_only_weight_off_frames_are_written():
     ]
 
 
+class _CountingLock:
+    """An RLock that counts the threads waiting for it."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._count = threading.Lock()
+        self.waiting = 0
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        with self._count:
+            self.waiting += 1
+        try:
+            return self._lock.acquire(blocking, timeout)
+        finally:
+            with self._count:
+                self.waiting -= 1
+
+    def release(self) -> None:
+        self._lock.release()
+
+    def __enter__(self) -> "_CountingLock":
+        self.acquire()
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.release()
+
+
 class _HeldTransport(_Transport):
     """Its first write blocks until `release` is set, as a write in progress."""
 
@@ -814,26 +855,30 @@ async def test_a_write_in_progress_goes_out_before_the_weight_off_and_a_later_on
     clock = _Clock()
     watchdog = LoopStallWatchdog(MotorBridge(_config(), controller=ctrl), clock=clock)
     watchdog.tick()
+    lock = ctrl._write_lock = _CountingLock()
     transport.hold = True
     in_progress = threading.Thread(target=ctrl.set_resistance, args=(25.0,), daemon=True)
     in_progress.start()
     assert transport.entered.wait(2.0)  # a new target is being written, holding the write lock
-    clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
-    checker = threading.Thread(target=watchdog.check, daemon=True)
-    checker.start()
-    assert await _wait_for(motor_bridge_mod._STALL_EXIT_COMMITTED.is_set)
-    late: list = []
+    dropped: list = []
 
     def enable() -> None:
         try:
             ctrl.enable_resistance()  # e.g. an enable already handed to a worker thread
         except ControllerError as exc:
-            late.append(exc)
+            dropped.append(exc)
 
+    early_enable = threading.Thread(target=enable, daemon=True)
+    early_enable.start()  # waits for the write lock from before the commit
+    assert await _wait_for(lambda: lock.waiting == 1)
+    clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
+    checker = threading.Thread(target=watchdog.check, daemon=True)
+    checker.start()
+    assert await _wait_for(motor_bridge_mod._STALL_EXIT_COMMITTED.is_set)
     late_enable = threading.Thread(target=enable, daemon=True)
     late_enable.start()
     transport.release.set()
-    for thread in (in_progress, checker, late_enable):
+    for thread in (in_progress, early_enable, checker, late_enable):
         thread.join(timeout=5.0)
         assert not thread.is_alive()
     assert exits.codes == [LOOP_STALL_EXIT_CODE]
@@ -841,8 +886,9 @@ async def test_a_write_in_progress_goes_out_before_the_weight_off_and_a_later_on
         (MessageType.RESISTANCE_PROFILE, None),  # the write in progress finished first
         (MessageType.RESISTANCE_TOGGLE, ResistanceState.DISABLED),
     ]
-    assert len(late) == 1 and "only WEIGHT OFF" in str(late[0])
-    watchdog.disarm()  # fired: refuses, and that's all it does
+    assert len(dropped) == 2 and all("only WEIGHT OFF" in str(exc) for exc in dropped)
+    assert watchdog.disarm() is False  # fired: refuses
+    _forget(watchdog)
 
 
 async def test_once_the_exit_is_committed_release_port_keeps_the_port(manual_checks, exits):

@@ -452,7 +452,7 @@ class LoopStallWatchdog:
 
     Committing to an exit and disarming are exclusive (both under _lock): once check() has
     committed, disarm() refuses, so release_port() keeps the port and a Stock handoff stops
-    before it, and from the commit on the controller writes WEIGHT OFF frames only (see
+    there, before the Stock app is enabled, and from the commit on the controller writes WEIGHT OFF frames only (see
     _stall_gated()).
 
     On a stall it sends a last-resort WEIGHT OFF (if an open controller with a synchronous
@@ -3020,12 +3020,14 @@ class MotorBridge:
                 await self._disable_resistance_unlocked()
             except Exception as exc:
                 logger.error("Failed to disable resistance before port release: %s", exc)
-            self.weight_enabled = False
             if not self._loop_stall.disarm():  # before the loop stops: this end is no stall
+                # The watchdog has committed to exit: keep the port, and the weight as the
+                # disengage above left it (still possibly on if that failed).
                 raise RuntimeError(
                     "The daemon is restarting after a telemetry-loop stall: the motor port is not "
-                    "released (WEIGHT OFF was sent)"
+                    "released (WEIGHT OFF attempted)"
                 )
+            self.weight_enabled = False
             if self._loop_task and not self._loop_task.done():
                 self._loop_task.cancel()
                 try:
