@@ -161,10 +161,13 @@ run() {
         exit 1
     fi
     log INFO "supervisor pid $$ started (restart after ${RESTART_DELAY} s, give up after ${RESTART_MAX} restarts in ${RESTART_WINDOW} s)"
-    # Tells the daemon that something restarts it: only then does its loop-stall watchdog end a
-    # stalled daemon (LOOP_STALL_SUPERVISED_ENV in src/motor_bridge.py).
+    # Tells the daemon that this process restarts it: its loop-stall watchdog ends a stalled
+    # daemon only while this is its parent and the stop file is absent
+    # (LoopStallWatchdog.restart_blocker() in src/motor_bridge.py).
     SWONAL_SUPERVISED=1
-    export SWONAL_SUPERVISED
+    SWONAL_SUPERVISOR_PID=$$
+    SWONAL_SUPERVISOR_STOPFILE=$STOPFILE
+    export SWONAL_SUPERVISED SWONAL_SUPERVISOR_PID SWONAL_SUPERVISOR_STOPFILE
     window_start=$(now)
     restarts=0
     while :; do
