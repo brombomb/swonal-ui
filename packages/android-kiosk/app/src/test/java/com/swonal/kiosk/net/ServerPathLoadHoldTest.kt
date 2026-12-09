@@ -822,13 +822,18 @@ class ServerPathLoadHoldTest {
     /**
      * A kiosk linked to [fake] through the server only (no local daemon link), up and settled, its frames then
      * coming from the test. With [cachedFramesOnly], the server only ever sends frames replayed from its cache.
+     * [daemon]: answers the kiosk's direct daemon link (by default it never comes up).
      */
-    private fun serverOnlyRepo(fake: FakeServer, cachedFramesOnly: Boolean = false): SwonalRepository {
+    private fun serverOnlyRepo(
+        fake: FakeServer,
+        cachedFramesOnly: Boolean = false,
+        daemon: Dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = MockResponse().setResponseCode(404)
+        },
+    ): SwonalRepository {
         // No local daemon link: frames and loads go through the server only.
         val noDaemon = MockWebServer().apply {
-            dispatcher = object : Dispatcher() {
-                override fun dispatch(request: RecordedRequest) = MockResponse().setResponseCode(404)
-            }
+            dispatcher = daemon
             start()
         }
         cleanup += { runCatching { fake.socket?.close(1000, "done") }; runCatching { fake.server.shutdown() } }
@@ -885,6 +890,164 @@ class ServerPathLoadHoldTest {
         Thread.sleep(500) // startup's own attachment sends are done
 
         return repo
+    }
+
+    /**
+     * A kiosk whose direct daemon link is down (until [daemonUp]) and whose server link is up, with a Companion's step
+     * weight (60 lb) held for reps counted on the set shown, then logged and sent through the server. The daemon hasn't
+     * taken it yet (server-app forwards it on its own connection): its frames, on either link, show [motorLb].
+     */
+    private inner class HeldStepSentThroughServer(landMs: Long) {
+        val fake = FakeServer()
+        val motorLb = AtomicReference(25.0)
+        val daemonUp = AtomicBoolean(false)
+        val daemonGot = CopyOnWriteArrayList<JsonObject>()
+        val daemonSocket = AtomicReference<WebSocket?>(null)
+        val statuses = CopyOnWriteArrayList<StepLoadStatus>()
+        val repo = serverOnlyRepo(fake, daemon = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (!daemonUp.get() || !request.getHeader("Upgrade").equals("websocket", ignoreCase = true)) {
+                    return MockResponse().setResponseCode(404)
+                }
+                return MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) = daemonSocket.set(webSocket)
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        daemonGot += SwonalJson.parseToJsonElement(text).jsonObject
+                    }
+                })
+            }
+        })
+
+        init {
+            // The server link stays up (its watchdog wants a message now and then); frames come from the test.
+            val alive = AtomicBoolean(true)
+            val keepalive = Thread {
+                while (alive.get()) {
+                    fake.socket?.let { runCatching { it.send("""{"type":"pong"}""") } }
+                    Thread.sleep(300)
+                }
+            }.apply { isDaemon = true; start() }
+            cleanup += { alive.set(false); keepalive.join(2_000) }
+            repo.heldWeightLandMsForTest = landMs
+
+            // Reps counted on the set shown, the weight back off.
+            listOf(0, 1, 2, 3).forEach { serverFrame(weightOn = true, reps = it) }
+            serverFrame()
+            serverFrame()
+            assertEquals(3, repo.setRepCountFlow.value, "reps counted from the server's frames")
+
+            // A Companion's step weight waits for that set: it holds the button (kept for the direct link, which is down).
+            repo.applyRemoteStepLoad("s1", null, 60.0, null, null, null) { statuses += it }
+            assertEquals(StepLoadStatus.OWED, statuses.last().state)
+
+            // Logged: a weight-off frame sends it through the server, the only link up.
+            repo.resetReps()
+            fake.received.clear()
+            waitUntil({ "the step weight sent through the server (${fake.received}, ${statuses.map { it.state }})" }) {
+                serverFrame()
+                Thread.sleep(40)
+                fake.loads("set_weight").isNotEmpty()
+            }
+            serverFrame()
+            assertEquals(StepLoadStatus.SENT, statuses.last().state)
+        }
+
+        fun serverFrame(weightOn: Boolean = false, reps: Int = 0) = repo.handleServerMessageForTest(
+            WsInboundMessage.Telemetry(
+                TelemetryFrame(weightEnabled = weightOn, targetWeightLb = motorLb.get(), accessory = "HANDLES", repCount = reps)
+            )
+        )
+
+        /** A frame on both links, as the daemon streams it, with the load it has. */
+        fun daemonFrame() {
+            serverFrame()
+            daemonSocket.get()?.let { ws ->
+                runCatching { ws.send("""{"type":"telemetry","weight_enabled":false,"target_weight_lb":${motorLb.get()},"accessory":"HANDLES"}""") }
+            }
+        }
+
+        fun ofType(type: String) = daemonGot.filter { it["type"]?.jsonPrimitive?.content == type }
+        fun holds() = ofType("hold_button_engage").map { it["held"]?.jsonPrimitive?.booleanOrNull }
+
+        /** The direct link comes up, and its new socket has the hold's current value. */
+        fun directLinkUp() {
+            daemonUp.set(true)
+            repo.localDaemon.reconnectNow()
+            waitUntil({ "the direct link up with the hold sent (${daemonGot})" }, timeoutMs = 15_000) { holds().isNotEmpty() }
+        }
+
+        /** Everything the kiosk sent on its direct socket before this is in (a reset_reps after it arrived, in order). */
+        fun directSocketFlushed() {
+            val before = ofType("reset_reps").size
+            assertTrue(repo.localDaemon.resetRepsDirect(), "no direct daemon socket")
+            waitUntil("the direct socket flushed", timeoutMs = 5_000) { ofType("reset_reps").size > before }
+        }
+
+        /** The daemon takes the weight: frames show it, and the button is released. */
+        fun daemonTakesTheWeight() {
+            motorLb.set(60.0)
+            waitUntil({ "the hold released (${holds()})" }) {
+                daemonFrame()
+                Thread.sleep(40)
+                holds().lastOrNull() == false
+            }
+        }
+    }
+
+    @Test
+    fun `a held step weight sent through the server keeps the button held on a new direct socket until a frame shows it`() {
+        val held = HeldStepSentThroughServer(landMs = 60_000L) // the test's own pauses never start a resend
+        // The direct link comes back first: its new socket still holds the button.
+        held.directLinkUp()
+        repeat(5) { held.daemonFrame() }
+        held.directSocketFlushed()
+        assertEquals(listOf<Boolean?>(true), held.holds(), "released ahead of the weight server-app forwards")
+
+        // The Companion moves to a step with only an attachment, the motor's: it carries the hold on, waiting for the
+        // weight still on its way.
+        held.repo.applyRemoteStepLoad("s2", "HANDLES", null, null, null, null) { held.statuses += it }
+        repeat(5) { held.daemonFrame() }
+        held.directSocketFlushed()
+        assertEquals(listOf<Boolean?>(true), held.holds(), "released by a step load with no weight of its own")
+
+        // The daemon takes the weight: a frame shows it, and only then is the button released.
+        held.daemonTakesTheWeight()
+        assertEquals(listOf<Boolean?>(true, false), held.holds())
+        assertTrue(held.ofType("set_weight").isEmpty(), "sent again before the wait for it was up: ${held.daemonGot}")
+    }
+
+    @Test
+    fun `a held step weight still not shown is sent again on the direct socket once it is up, and the hold waits for a frame`() {
+        val held = HeldStepSentThroughServer(landMs = 300L)
+        // The wait for it runs out with the direct link down: nothing can carry it again, so the button stays held.
+        val until = System.currentTimeMillis() + 800L
+        while (System.currentTimeMillis() < until) {
+            held.serverFrame()
+            Thread.sleep(40)
+        }
+        held.directLinkUp()
+        assertEquals(true, held.holds().first(), "the hold was dropped while the direct link was down")
+
+        // With the direct link up, a frame that still doesn't show it sends it again there, flagged, once; the button
+        // stays held until a frame shows it.
+        waitUntil({ "the weight sent again on the direct socket (${held.daemonGot})" }) {
+            held.daemonFrame()
+            Thread.sleep(40)
+            held.ofType("set_weight").isNotEmpty()
+        }
+        repeat(5) { held.daemonFrame() }
+        held.directSocketFlushed()
+        val resent = held.ofType("set_weight")
+        assertEquals(1, resent.size, "${held.daemonGot}")
+        assertEquals(60.0, resent.single()["weight_lb"]?.jsonPrimitive?.content?.toDouble())
+        assertEquals(true, resent.single()[REQUIRE_DISENGAGED]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(listOf<Boolean?>(true), held.holds(), "released on a weight no frame showed")
+
+        held.daemonTakesTheWeight()
+        val order = held.daemonGot.mapNotNull { it["type"]?.jsonPrimitive?.content }
+            .filter { it == "set_weight" || it == "hold_button_engage" }
+        assertEquals(listOf("hold_button_engage", "set_weight", "hold_button_engage"), order)
+        assertEquals(listOf<Boolean?>(true, false), held.holds())
     }
 
     @Test
