@@ -2339,10 +2339,10 @@ class MotorBridge:
         FAULT (enables refused; an enable whose write is already running when FAULT is set ends in
         FAULT too, see _enable_resistance_unlocked()), and while the weight is or may be on, a
         disengage. "May be on" is anything short of _board_disengage_confirmed(): weight_enabled,
-        a latch that reads on or unknown, or, after a disengage write, no newer sample reading off
-        (a returned write is no proof, and swolectl keeps its last sample when frames stop). Until
-        then the disengage is sent again at most every TELEMETRY_LOOP_FAULT_RETRY_SEC; after a
-        re-init took the bridge out of FAULT, at once. The safety_event and the CRITICAL line go
+        a latch that reads on or unknown, or, after a disengage write, no sample received after the
+        write returned reading off (a returned write is no proof, and swolectl keeps its last
+        sample when frames stop). Until then the disengage is sent again at most every
+        TELEMETRY_LOOP_FAULT_RETRY_SEC; after a re-init took the bridge out of FAULT, at once. The safety_event and the CRITICAL line go
         out once per streak.
 
         FAULT is not cleared when ticks succeed again: like the daemon's other FAULTs it lasts
@@ -2403,9 +2403,15 @@ class MotorBridge:
             await self.disable_resistance()
         except Exception as off_exc:
             logger.critical("Telemetry-loop fail-safe disengage failed: %s", off_exc)
-        # A re-init can finish while the disengage waits for _cmd_lock and publish
-        # IDLE_WEIGHT_OFF, but ticks still fail, so the checks still can't run.
-        self.state = "FAULT"
+        else:
+            # As on the reconnect path, only a sample received after the write returned confirms
+            # it: _disable_resistance_unlocked() takes its baseline before the write, so an off
+            # sample decoded while the write was pending would count.
+            self._last_disable_telemetry_obj = getattr(self._controller, "telemetry", None)
+            self._disengage_needs_confirmation = True
+        # FAULT is not set again here: if the bridge left FAULT while the disengage waited for
+        # _cmd_lock, a re-init confirmed the board off meanwhile, and only a failed tick after it
+        # (the next call) enters FAULT again.
 
     async def _hardware_telemetry_loop(self) -> None:
         self._end_loop_error_streak(recovered=False)

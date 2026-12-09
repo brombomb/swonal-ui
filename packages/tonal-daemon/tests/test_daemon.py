@@ -2433,6 +2433,59 @@ async def test_telemetry_loop_failsafe_retries_until_a_fresh_sample_reads_off(mo
         await _stop_loop(bridge)
 
 
+async def test_telemetry_loop_failsafe_ignores_a_sample_decoded_during_its_disengage(monkeypatch):
+    """Only a sample received after the disengage write returned confirms it. An off sample
+    decoded while the write was pending, with no frame after it, must not end the retries."""
+    bridge, ctrl, log, events = await _failing_frames_bridge(monkeypatch)
+    try:
+        await bridge.enable_resistance()
+        original_disable = ctrl.disable_resistance
+
+        def disable_then_go_quiet():
+            original_disable()  # an off sample arrives while the write is still pending...
+            ctrl.sends_samples = False  # ...and is the last one
+
+        ctrl.disable_resistance = disable_then_go_quiet
+        mark = len(log)
+        ctrl._new_sample(left_cable_position=None)
+        assert await _wait_for(lambda: ("ctrl", "disable_resistance") in log[mark:])
+        await asyncio.sleep(1.2)  # retries at most every 0.3 s
+        assert 2 <= log[mark:].count(("ctrl", "disable_resistance")) <= 6
+        assert bridge.state == "FAULT"
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_a_reinit_that_wins_the_lock_over_the_failsafe_disengage_stays_idle(monkeypatch):
+    """A re-init queued ahead of the fail-safe's disengage confirms the board off and publishes
+    IDLE_WEIGHT_OFF. If ticks then succeed, that recovery stands: the disengage that ran after it
+    does not latch FAULT on the earlier failures."""
+    bridge, ctrl, log, events = await _failing_frames_bridge(monkeypatch)
+    held = False
+    try:
+        await bridge.enable_resistance()
+        await bridge._cmd_lock.acquire()  # a command in flight
+        held = True
+        reinit = asyncio.ensure_future(bridge.initialize())  # queues for _cmd_lock first
+        await asyncio.sleep(0.05)
+        ctrl._new_sample(left_cable_position=None)
+        assert await _wait_for(lambda: bridge._loop_fault_disengage_at is not None)
+        assert bridge.state == "FAULT"  # its disengage now waits for _cmd_lock, behind the re-init
+        ctrl._new_sample(left_cable_position=10.0)  # frames build again from here
+        bridge._cmd_lock.release()
+        held = False
+        await reinit
+        assert await _wait_for(lambda: bridge._loop_errors_since is None)  # a good tick
+        await asyncio.sleep(0.3)
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+        await bridge.enable_resistance()
+        assert bridge.state == "ACTIVE_WEIGHT_ON"
+    finally:
+        if held:
+            bridge._cmd_lock.release()
+        await _stop_loop(bridge)
+
+
 async def test_an_enable_whose_write_runs_when_the_failsafe_faults_ends_in_fault(monkeypatch):
     """The fail-safe sets FAULT without _cmd_lock. An enable already past its FAULT check must
     not finish as ACTIVE_WEIGHT_ON: it counts the weight as possibly on, disengages and fails."""
