@@ -152,6 +152,92 @@ class SummaryQueriesDbTest {
         assertEquals(mapOf("Pecs" to 1.0, "Triceps" to 0.5, "Front delts" to 0.5), muscles)
     }
 
+    @Test
+    fun `muscle load weights a profile's muscles and falls back to an exercise's own tags`() = runBlocking {
+        exec("UPDATE exercises SET catalog_key = 'bench-press' WHERE id = '$press'")
+        exec("UPDATE exercises SET catalog_key = 'goblet-squat' WHERE id = '$squat'")
+        // No profile: a catalog key the catalog doesn't have, and stored tags, first one primary.
+        exec("""UPDATE exercises SET catalog_key = 'no-such-exercise', muscle_groups = '["Legs / Posterior","Back"]' WHERE id = '$hinge'""")
+        session("m1", at("2026-12-01 18:00"))
+        set("p1", "m1", at("2026-12-01 18:05"))
+        set("p2", "m1", at("2026-12-01 18:10"))
+        set("q1", "m1", at("2026-12-01 18:15"), exercise = squat)
+        set("g1", "m1", at("2026-12-01 18:20"), exercise = grip)
+        set("h1", "m1", at("2026-12-01 18:25"), exercise = hinge)
+
+        val s = db.historyPeriodSummary(alex, week(now), now, ny)
+        assertEquals(
+            linkedMapOf(
+                "Pecs" to 2.0,
+                "Forearms (custom)" to 1.0, "Front delts" to 1.0, "Glutes" to 1.0, "Legs / Posterior" to 1.0,
+                "Quads" to 1.0, "Triceps" to 1.0,
+                "Abs" to 0.5, "Adductors" to 0.5, "Back" to 0.5
+            ).toList(),
+            s.current.muscleLoad.toList()
+        )
+        // The bars count the same five sets.
+        assertEquals(5, s.current.setsPerGroup.values.sum())
+        assertEquals(1, profileLoads)
+    }
+
+    @Test
+    fun `muscle load counts the lifter's live sets in workouts started in the period only`() = runBlocking {
+        exec("UPDATE exercises SET catalog_key = 'bench-press' WHERE id = '$press'")
+        val wk = week(now) // Mon Nov 30 00:00 to Mon Dec 7 00:00, New York.
+        session("first", wk.startMs)
+        set("own", "first", wk.startMs + 5 * min)
+        set("legacy", "first", wk.startMs + 6 * min) // No lifter on the set: the workout's lifter.
+        set("no-reps", "first", wk.startMs + 7 * min, reps = 0) // The bars count it, so the map does too.
+        set("partner", "first", wk.startMs + 8 * min, lifter = taylor)
+        set("deleted", "first", wk.startMs + 9 * min, deleted = true)
+        exec("UPDATE set_logs SET user_id = NULL WHERE id = 'legacy'")
+        // Started a minute before the week: its set inside the week still belongs to last week.
+        session("before", wk.startMs - min); set("before-set", "before", wk.startMs + min)
+        // Starts exactly at the week's end: next week's.
+        session("after", wk.endMs); set("after-set", "after", wk.endMs + min)
+        session("gone", at("2026-12-02 18:00")); set("gone-set", "gone", at("2026-12-02 18:05"))
+        exec("UPDATE workout_sessions SET deleted_at_ms = 1 WHERE id = 'gone'")
+
+        val stats = db.historyPeriodStats(alex, wk.startMs, wk.endMs)
+        assertEquals(3, stats.totals.sets)
+        assertEquals(listOf("Pecs" to 3.0, "Front delts" to 1.5, "Triceps" to 1.5), stats.muscleLoad.toList())
+        assertEquals(listOf("Pecs" to 1.0, "Front delts" to 0.5, "Triceps" to 0.5),
+            db.historyPeriodStats(taylor, wk.startMs, wk.endMs).muscleLoad.toList())
+        // The workout started before the week counts in last week's load.
+        val lastWeek = db.historyPeriodStats(alex, wk.startMs - 7 * 24 * 60 * min, wk.startMs)
+        assertEquals(1.0, lastWeek.muscleLoad["Pecs"])
+    }
+
+    @Test
+    fun `the previous period's stats leave the muscle load out`() = runBlocking {
+        seed()
+        val s = db.historyPeriodSummary(alex, week(now), now, ny)
+        assertEquals(1, s.previous.totals.sets)
+        assertTrue(s.previous.muscleLoad.isEmpty())
+        // The seed's exercises have no profile: their saved group is the one tag.
+        assertEquals(
+            listOf("Chest" to 2.0, "Forearms (custom)" to 1.0, "Legs" to 1.0, "Legs / Posterior" to 1.0),
+            s.current.muscleLoad.toList()
+        )
+    }
+
+    @Test
+    fun `muscle profiles load before the summary takes the database lock`() = runBlocking {
+        var lockedDuringLoad: Boolean? = null
+        lateinit var own: SwonalDatabase
+        own = SwonalDatabase(":memory:", loadReadinessProfiles = {
+            lockedDuringLoad = own.dbMutex.isLocked
+            emptyMap()
+        })
+        try {
+            val lifter = own.createUser("Sam", weekStart = Calendar.MONDAY).id
+            own.historyPeriodSummary(lifter, week(now), now, ny)
+            assertEquals(false, lockedDuringLoad)
+        } finally {
+            own.close()
+        }
+    }
+
     private val now get() = at("2026-12-04 10:00")
 
     private fun week(anchor: Long) = HistoryCalendar.periodContaining(PeriodKind.WEEK, anchor, ny, Calendar.MONDAY)
