@@ -2406,6 +2406,70 @@ async def test_telemetry_loop_failsafe_turns_off_an_engage_after_a_reinit_at_onc
         await _stop_loop(bridge)
 
 
+async def test_telemetry_loop_failsafe_retries_until_a_fresh_sample_reads_off(monkeypatch):
+    """A returned disengage write is no proof, and swolectl keeps its last sample when frames
+    stop: an off reading kept from before the write must not end the retries."""
+    bridge, ctrl, log, events = await _failing_frames_bridge(monkeypatch, fault_sec=0.5)
+    try:
+        ctrl._new_sample(left_cable_position=None)  # latch reads off in this sample
+        ctrl.sends_samples = False  # ...and it is the last one: no frame arrives after it
+        await bridge.enable_resistance()  # the enable adds no sample: the latch still reads off
+        mark = len(log)
+        assert await _wait_for(
+            lambda: ("ctrl", "disable_resistance") in log[mark:] and not bridge.weight_enabled
+        )  # the write returned
+        await asyncio.sleep(1.2)  # retries at most every 0.3 s
+        disables = log[mark:].count(("ctrl", "disable_resistance"))
+        assert 2 <= disables <= 6
+        assert bridge.state == "FAULT"
+
+        ctrl.sends_samples = True
+        ctrl._new_sample()  # a fresh sample with the latch off confirms it
+        await asyncio.sleep(0.4)
+        settled = log[mark:].count(("ctrl", "disable_resistance"))
+        await asyncio.sleep(1.0)
+        assert log[mark:].count(("ctrl", "disable_resistance")) == settled
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_an_enable_whose_write_runs_when_the_failsafe_faults_ends_in_fault(monkeypatch):
+    """The fail-safe sets FAULT without _cmd_lock. An enable already past its FAULT check must
+    not finish as ACTIVE_WEIGHT_ON: it counts the weight as possibly on, disengages and fails."""
+    bridge, ctrl, log, events = await _failing_frames_bridge(monkeypatch)
+    entered = threading.Event()
+    release = threading.Event()
+    original_enable = ctrl.enable_resistance
+
+    def slow_enable():
+        entered.set()
+        release.wait(timeout=5.0)
+        original_enable()
+
+    ctrl.enable_resistance = slow_enable
+    try:
+        start = len(log)
+        enabling = asyncio.ensure_future(bridge.enable_resistance())
+        assert await _wait_for(entered.is_set)
+        ctrl._new_sample(left_cable_position=None)
+        assert await _wait_for(lambda: bridge.state == "FAULT")
+        await asyncio.sleep(0.3)
+        assert log[start:] == []  # the weight read off: nothing sent (the enable write waits)
+        mark = len(log)
+        release.set()
+        with pytest.raises(RuntimeError, match="entered FAULT during the enable"):
+            await enabling
+        assert log[mark:][:2] == [("ctrl", "enable_resistance"), ("ctrl", "disable_resistance")]
+        assert ("ctrl", "enable_resistance") not in log[mark + 1:]
+        assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is False
+        await asyncio.sleep(0.3)
+        assert bridge.state == "FAULT"
+    finally:
+        release.set()
+        await _stop_loop(bridge)
+
+
 async def test_telemetry_loop_errors_are_logged_at_a_bounded_rate(monkeypatch, caplog):
     monkeypatch.setattr(motor_bridge_mod, "TELEMETRY_LOOP_ERROR_LOG_INTERVAL_SEC", 0.5)
     bridge, ctrl, log, events = await _failing_frames_bridge(monkeypatch, fault_sec=60.0)

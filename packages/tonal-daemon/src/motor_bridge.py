@@ -79,7 +79,7 @@ LINK_DISENGAGE_SETTLE_SAMPLES = 3
 # enters FAULT and turns the weight off if it is or may be on.
 TELEMETRY_LOOP_FAULT_SEC = 2.0
 # Minimum time between the fail-safe's disengages while the weight still is or may be on (the
-# board's latch doesn't read off yet, or the write failed).
+# write failed, or no board sample newer than the disengage has read the latch off yet).
 TELEMETRY_LOOP_FAULT_RETRY_SEC = 2.0
 # Telemetry-loop errors are logged (with their traceback) at most once per this many seconds,
 # with a count of the ones not logged since, instead of one line per failed tick (~10 per second).
@@ -1305,6 +1305,10 @@ class MotorBridge:
             # profile write above runs in a worker thread. Don't send the enable after that.
             if self._link_lost:
                 raise RuntimeError("Cannot enable resistance: motor board link lost (reconnecting)")
+            # The telemetry loop's fail-safe (_telemetry_loop_failsafe()) enters FAULT without
+            # _cmd_lock too.
+            if self.state == "FAULT":
+                raise RuntimeError("Cannot enable resistance: Motor controller in FAULT state")
             try:
                 if hasattr(self._controller, "enable_resistance") and callable(
                     self._controller.enable_resistance
@@ -1344,6 +1348,29 @@ class MotorBridge:
                 self.weight_enabled = True
                 raise RuntimeError(
                     "Motor board link lost during enable (reconnecting; the reconnect disengages first)"
+                )
+            if self.state == "FAULT":
+                # The telemetry loop's fail-safe entered FAULT during the enable write: its safety
+                # checks may not be running, and FAULT stays until a re-init, so don't publish
+                # ACTIVE_WEIGHT_ON. The enable may have reached the board: count the weight as
+                # possibly on and disengage now.
+                logger.critical(
+                    "Enable write finished after the telemetry-loop fail-safe entered FAULT; "
+                    "disengaging (the weight may be on)."
+                )
+                self.weight_enabled = True
+                try:
+                    await self._disable_resistance_unlocked()
+                except Exception as off_exc:
+                    logger.critical(
+                        "Disengage after an enable that ended in FAULT failed: %s", off_exc
+                    )
+                    raise RuntimeError(
+                        "Cannot enable resistance: Motor controller entered FAULT during the "
+                        "enable, and the disengage failed: the weight may be on"
+                    ) from off_exc
+                raise RuntimeError(
+                    "Cannot enable resistance: Motor controller entered FAULT during the enable"
                 )
         self.weight_enabled = True
         self.state = "ACTIVE_WEIGHT_ON"
@@ -2309,12 +2336,14 @@ class MotorBridge:
         """Ticks have kept failing for TELEMETRY_LOOP_FAULT_SEC and this one failed with an error
         that is not a link error. A failed tick skips the checks after the step that raised (the
         uncommanded-engage, bar-tilt and inactivity checks run after the frame is built), so:
-        FAULT (enables refused), and while the weight is or may be on (weight_enabled, or the
-        board's latch not reading off: on, unknown or no sample yet), a disengage. While it still
-        is or may be on (the latch still doesn't read off, or the write failed), the disengage is
-        sent again at most every TELEMETRY_LOOP_FAULT_RETRY_SEC; after something else took the
-        bridge out of FAULT (a re-init, an enable already past its FAULT check), at once. The
-        safety_event and the CRITICAL line go out once per streak.
+        FAULT (enables refused; an enable whose write is already running when FAULT is set ends in
+        FAULT too, see _enable_resistance_unlocked()), and while the weight is or may be on, a
+        disengage. "May be on" is anything short of _board_disengage_confirmed(): weight_enabled,
+        a latch that reads on or unknown, or, after a disengage write, no newer sample reading off
+        (a returned write is no proof, and swolectl keeps its last sample when frames stop). Until
+        then the disengage is sent again at most every TELEMETRY_LOOP_FAULT_RETRY_SEC; after a
+        re-init took the bridge out of FAULT, at once. The safety_event and the CRITICAL line go
+        out once per streak.
 
         FAULT is not cleared when ticks succeed again: like the daemon's other FAULTs it lasts
         until a re-init (Custom mode) or a reconnect after a link loss, both of which send a
@@ -2326,8 +2355,7 @@ class MotorBridge:
         if since is None or now - since < TELEMETRY_LOOP_FAULT_SEC:
             return
         read_only = self._read_only_link()
-        # A latch that is unknown (no sample, or not reported) is not off.
-        possibly_on = self.weight_enabled or not self._read_only_latch_off()
+        possibly_on = not self._board_disengage_confirmed()
         detail = f"{type(exc).__name__}: {exc}"
         first = not self._loop_fault_reported
         if first:
@@ -2337,7 +2365,7 @@ class MotorBridge:
             elif possibly_on:
                 action = "FAULT; turning the weight off."
             else:
-                action = "FAULT; the board reads the weight off, so nothing is sent."
+                action = "FAULT; the board confirms the weight off, so nothing is sent."
             logger.critical(
                 "Hardware telemetry loop has failed for %.1f s (%s): its safety checks after the "
                 "failing step (uncommanded engage, bar tilt, inactivity) may not be running. %s",
@@ -2375,9 +2403,8 @@ class MotorBridge:
             await self.disable_resistance()
         except Exception as off_exc:
             logger.critical("Telemetry-loop fail-safe disengage failed: %s", off_exc)
-        # An enable already past its FAULT check when FAULT was set can finish while the
-        # disengage waits for _cmd_lock and publish ACTIVE_WEIGHT_ON, and the disengage would
-        # then publish IDLE_WEIGHT_OFF from a returned write. The checks still can't run.
+        # A re-init can finish while the disengage waits for _cmd_lock and publish
+        # IDLE_WEIGHT_OFF, but ticks still fail, so the checks still can't run.
         self.state = "FAULT"
 
     async def _hardware_telemetry_loop(self) -> None:
