@@ -36,11 +36,16 @@ object StockTonalControl {
     }
 
     /**
-     * Re-enables the stock UI packages, plus the stock motor service when [daemon] is
-     * [DaemonPresence.NOT_FOUND] (then nothing else would hand Stock Tonal its motor back).
+     * True when re-enabling also enables the stock motor service: only when [daemon] is
+     * [DaemonPresence.NOT_FOUND]. Without a daemon the Stock Tonal UI switch (which goes through
+     * the daemon) can't hand Stock Tonal its motor back, and with "Take over motor on boot" on
+     * neither does the boot hook.
      */
+    fun enablesMotorService(daemon: DaemonPresence): Boolean = daemon == DaemonPresence.NOT_FOUND
+
+    /** Re-enables the stock UI packages, plus the stock motor service when [enablesMotorService]. */
     fun enableCommand(daemon: DaemonPresence): String = buildString {
-        val packages = if (daemon == DaemonPresence.NOT_FOUND) {
+        val packages = if (enablesMotorService(daemon)) {
             STOCK_UI_PACKAGES + BootPlanner.MCB_SERVICE_PACKAGE
         } else {
             STOCK_UI_PACKAGES
@@ -71,27 +76,40 @@ object StockTonalControl {
     }
 
     /**
-     * Runs [DISABLE_NOW_CMD], or the read-only [BootPlanner.daemonProbeCommand] (bounded by
-     * [BootPlanner.ROOT_COMMAND_TIMEOUT_MS]) and then [enableCommandAfterProbe], as root on
-     * [kotlinx.coroutines.Dispatchers.IO]. Returns the result of the
-     * `pm disable` / `pm enable` command (`exitCode == 0` when it ran cleanly).
+     * What [applyDisabled] ran: [command] is the result of the root command (`exitCode == 0` when it
+     * ran cleanly); [daemon] is what the probe before a re-enable found (null when disabling).
      */
-    suspend fun applyDisabled(disabled: Boolean): RootShell.CommandResult {
-        if (disabled) return RootShell.run(DISABLE_NOW_CMD)
-        val probe = RootShell.runWithTimeout(BootPlanner.daemonProbeCommand(), BootPlanner.ROOT_COMMAND_TIMEOUT_MS)
-        return RootShell.run(enableCommandAfterProbe(probe))
-    }
+    data class ApplyResult(val command: RootShell.CommandResult, val daemon: DaemonPresence?)
 
     /**
-     * [enableCommand] for the result of [BootPlanner.daemonProbeCommand], read by
-     * [BootPlanner.parseDaemonProbe]; null means the probe timed out ([DaemonPresence.UNKNOWN]).
-     * Only a positive "absent" answer re-enables the stock motor service.
+     * Runs [DISABLE_NOW_CMD], or the read-only [BootPlanner.daemonProbeCommand] (bounded by
+     * [BootPlanner.ROOT_COMMAND_TIMEOUT_MS]) and then [enableCommand], as root on
+     * [kotlinx.coroutines.Dispatchers.IO].
      */
-    fun enableCommandAfterProbe(probe: RootShell.CommandResult?): String = enableCommand(
-        if (probe == null) {
-            DaemonPresence.UNKNOWN
-        } else {
-            BootPlanner.parseDaemonProbe(probe.exitCode, probe.stdout)
-        }
-    )
+    suspend fun applyDisabled(disabled: Boolean): ApplyResult {
+        if (disabled) return ApplyResult(RootShell.run(DISABLE_NOW_CMD), daemon = null)
+        val daemon = daemonPresenceAfterProbe(
+            RootShell.runWithTimeout(BootPlanner.daemonProbeCommand(), BootPlanner.ROOT_COMMAND_TIMEOUT_MS)
+        )
+        return ApplyResult(RootShell.run(enableCommand(daemon)), daemon)
+    }
+
+    /** Reads the result of [BootPlanner.daemonProbeCommand]; null means the probe timed out. */
+    fun daemonPresenceAfterProbe(probe: RootShell.CommandResult?): DaemonPresence =
+        BootPlanner.parseDaemonProbe(
+            probe?.exitCode ?: RootShell.OUTCOME_UNKNOWN,
+            probe?.stdout.orEmpty(),
+            timedOut = probe == null
+        )
+
+    /** Message after a successful re-enable that probed [daemon]. */
+    fun enabledMessage(daemon: DaemonPresence): String = when (daemon) {
+        DaemonPresence.NOT_FOUND -> "Stock Tonal re-enabled"
+        DaemonPresence.INSTALLED ->
+            "Stock Tonal apps re-enabled. The stock motor service stays off until you choose Stock Tonal UI " +
+                "in Quick Preferences, which hands it the motor through the running Swonal daemon"
+        DaemonPresence.UNKNOWN ->
+            "Stock Tonal apps re-enabled, but root couldn't check for the Swonal daemon, so the stock motor " +
+                "service stays off. Without the daemon, run 'pm enable ${BootPlanner.MCB_SERVICE_PACKAGE}' as root"
+    }
 }

@@ -1801,7 +1801,8 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             stockValueTv.text = if (nextDisabled) "Disabling..." else "Enabling..."
             viewLifecycleOwner.lifecycleScope.launch {
                 try {
-                    val result = com.swonal.kiosk.util.StockTonalControl.applyDisabled(nextDisabled)
+                    val applied = com.swonal.kiosk.util.StockTonalControl.applyDisabled(nextDisabled)
+                    val result = applied.command
                     if (!isAdded) return@launch
                     if (result.exitCode == 0) {
                         stockDisabled = nextDisabled
@@ -1812,7 +1813,9 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                             if (nextDisabled) {
                                 "Stock Tonal disabled system-wide (persists across reboots)"
                             } else {
-                                "Stock Tonal re-enabled"
+                                com.swonal.kiosk.util.StockTonalControl.enabledMessage(
+                                    applied.daemon ?: com.swonal.kiosk.receiver.DaemonPresence.UNKNOWN
+                                )
                             },
                             Toast.LENGTH_LONG
                         ).show()
@@ -1836,8 +1839,8 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                 "and the stock motor service mcb.service); this persists across reboots and hides the Stock Tonal UI " +
                 "shortcut. Enabled: runs `pm enable` on the Stock Tonal apps and launcher. If the Swonal daemon is " +
                 "installed (or root can't check), the stock motor service stays off so the daemon keeps the motor and its " +
-                "supervisor keeps restarting it; switching with Stock Tonal UI turns it on. When the kiosk confirms no " +
-                "daemon is installed, it is re-enabled too. " +
+                "supervisor keeps restarting it; switching with Stock Tonal UI turns it on through the running daemon. " +
+                "When the kiosk confirms no daemon is installed, it is re-enabled too. " +
                 "The daemon's boot scripts may disable Stock Tonal again at the next boot."
         )
 

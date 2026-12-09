@@ -72,23 +72,38 @@ class SystemControlsTest {
 
     @Test
     fun `stock tonal enable re-enables the mcb service only after a probe that found no daemon`() {
-        val withMcb = StockTonalControl.enableCommand(DaemonPresence.NOT_FOUND)
-        val withoutMcb = StockTonalControl.enableCommand(DaemonPresence.INSTALLED)
-        assertTrue(withMcb.contains("pm enable ${BootPlanner.MCB_SERVICE_PACKAGE}"), withMcb)
-        assertFalse(withoutMcb.contains(BootPlanner.MCB_SERVICE_PACKAGE), withoutMcb)
         fun probe(exitCode: Int, stdout: String) = RootShell.CommandResult(exitCode, stdout, "")
-        assertEquals(withMcb, StockTonalControl.enableCommandAfterProbe(probe(0, "swonal-daemon-probe:absent")))
-        assertEquals(
-            withoutMcb,
-            StockTonalControl.enableCommandAfterProbe(
-                probe(0, "swonal-daemon-probe:found:/data/adb/service.d/98-swonal-daemon.sh")
-            )
-        )
+        val absent = StockTonalControl.daemonPresenceAfterProbe(probe(0, "swonal-daemon-probe:absent"))
+        assertEquals(DaemonPresence.NOT_FOUND, absent)
+        assertTrue(StockTonalControl.enablesMotorService(absent))
+        assertTrue(StockTonalControl.enableCommand(absent).contains("pm enable ${BootPlanner.MCB_SERVICE_PACKAGE}"), "absent")
+
+        val found = probe(0, "swonal-daemon-probe:found:/data/adb/service.d/98-swonal-daemon.sh")
+        assertEquals(DaemonPresence.INSTALLED, StockTonalControl.daemonPresenceAfterProbe(found))
         // not root, su could not start, su outcome unknown, probe timed out
-        assertEquals(withoutMcb, StockTonalControl.enableCommandAfterProbe(probe(2, "swonal-daemon-probe:not-root")))
-        assertEquals(withoutMcb, StockTonalControl.enableCommandAfterProbe(probe(RootShell.EXEC_FAILED, "")))
-        assertEquals(withoutMcb, StockTonalControl.enableCommandAfterProbe(probe(RootShell.OUTCOME_UNKNOWN, "")))
-        assertEquals(withoutMcb, StockTonalControl.enableCommandAfterProbe(null))
+        for (unanswered in listOf(
+            probe(2, "swonal-daemon-probe:not-root"),
+            probe(RootShell.EXEC_FAILED, ""),
+            probe(RootShell.OUTCOME_UNKNOWN, ""),
+            null
+        )) {
+            assertEquals(DaemonPresence.UNKNOWN, StockTonalControl.daemonPresenceAfterProbe(unanswered), "$unanswered")
+        }
+        for (daemon in listOf(DaemonPresence.INSTALLED, DaemonPresence.UNKNOWN)) {
+            assertFalse(StockTonalControl.enablesMotorService(daemon), "$daemon")
+            assertFalse(StockTonalControl.enableCommand(daemon).contains(BootPlanner.MCB_SERVICE_PACKAGE), "$daemon")
+        }
+    }
+
+    @Test
+    fun `stock tonal enable message says when the motor service stayed off and why`() {
+        assertEquals("Stock Tonal re-enabled", StockTonalControl.enabledMessage(DaemonPresence.NOT_FOUND))
+        val installed = StockTonalControl.enabledMessage(DaemonPresence.INSTALLED)
+        assertTrue(installed.startsWith("Stock Tonal apps re-enabled. The stock motor service stays off"), installed)
+        assertTrue("running Swonal daemon" in installed, installed)
+        val unknown = StockTonalControl.enabledMessage(DaemonPresence.UNKNOWN)
+        assertTrue("couldn't check for the Swonal daemon" in unknown, unknown)
+        assertTrue("pm enable ${BootPlanner.MCB_SERVICE_PACKAGE}" in unknown, unknown)
     }
 
     @Test
