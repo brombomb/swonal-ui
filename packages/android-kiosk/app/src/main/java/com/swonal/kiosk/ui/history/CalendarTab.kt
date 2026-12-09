@@ -15,6 +15,7 @@ import android.widget.TextView
 import com.swonal.kiosk.db.history.CalendarDay
 import com.swonal.kiosk.db.history.CalendarMonth
 import com.swonal.kiosk.db.history.CalendarShading
+import com.swonal.kiosk.db.history.WeekTotals
 import com.swonal.kiosk.db.history.WorkoutSummary
 import com.swonal.kiosk.db.history.calendarMonth
 import com.swonal.kiosk.history.HistoryCalendar
@@ -34,10 +35,11 @@ import java.util.TimeZone
 /**
  * Calendar tab (design §5): a month grid starting on the lifter's week start, today highlighted,
  * future days greyed, workout days shaded by volume, and days with an award earned marked with a
- * medal ([CalendarAwardMedals]). Tapping a day with one workout opens it; with several, a short
- * list opens over the grid. The list lives inside the History screen's own view, so it closes
- * together with History when weight engages (WEIGHT OFF rule) — it is never a separate window that
- * could outlive the screen.
+ * medal ([CalendarAwardMedals]). A last column totals each row's whole week (all seven days, even
+ * those in the neighbouring months), display only. Tapping a day with one workout opens it; with
+ * several, a short list opens over the grid. The list lives inside the History screen's own view, so
+ * it closes together with History when weight engages (WEIGHT OFF rule) — it is never a separate
+ * window that could outlive the screen.
  */
 class CalendarTab : HistoryPage {
     override val title: String = "Calendar"
@@ -144,7 +146,7 @@ class CalendarTab : HistoryPage {
             host.scope.launch {
                 // calendarMonth's queries run on Dispatchers.IO (withDb); the result is posted back here.
                 val month = try {
-                    host.repo.localDb.calendarMonth(lifterId, anchor, now, tz)
+                    host.repo.localDb.calendarMonth(lifterId, anchor, now, tz, weekStart)
                 } catch (e: CancellationException) {
                     throw e // History closed: stop, don't treat it as a load failure
                 } catch (e: Exception) {
@@ -170,19 +172,26 @@ class CalendarTab : HistoryPage {
                 addView(text(names[dow], 13f, SwonalFonts.interBold(ctx), p.textMuted).apply { gravity = Gravity.CENTER },
                     LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             }
+            addView(text("Week", 13f, SwonalFonts.interBold(ctx), p.textMuted).apply { gravity = Gravity.CENTER },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, CalendarGrid.WEEK_COLUMN_WEIGHT))
         }
 
         private fun renderGrid(month: CalendarMonth?, shownMonth: Long, now: Long) {
             grid.removeAllViews()
             medals.forgetCells()
             val todayKey = HistoryCalendar.dayKey(now, tz)
-            val cells = CalendarGrid.cells(shownMonth, tz, weekStart)
-            for (week in cells.chunked(7)) {
+            val rows = CalendarGrid.cells(shownMonth, tz, weekStart).chunked(7)
+            // Rows and weeks come from the same month and week start, so their counts match; if they ever
+            // didn't, the totals would sit on the wrong rows, so none are shown.
+            val weeks = month?.weeks?.takeIf { it.size == rows.size }
+            val weekOfFormat = SimpleDateFormat(DateFormat.getBestDateTimePattern(Locale.getDefault(), "MMMMd"), Locale.getDefault())
+                .apply { timeZone = tz }
+            rows.forEachIndexed { i, week ->
                 val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
                 for (dayKey in week) {
-                    row.addView(dayCell(dayKey, month?.days?.get(dayKey), todayKey),
-                        LinearLayout.LayoutParams(0, host.dp(76), 1f).apply { setMargins(host.dp(3), host.dp(3), host.dp(3), host.dp(3)) })
+                    row.addView(dayCell(dayKey, month?.days?.get(dayKey), todayKey), cellParams(1f))
                 }
+                row.addView(weekCell(weeks?.get(i), todayKey, weekOfFormat), cellParams(CalendarGrid.WEEK_COLUMN_WEIGHT))
                 grid.addView(row)
             }
             footnote.text = CalendarGrid.footnote(month)
@@ -214,6 +223,41 @@ class CalendarTab : HistoryPage {
             }
             medals.attach(label, dayKey, todayKey, hasWorkout = day != null)
             return label
+        }
+
+        private fun cellParams(weight: Float) =
+            LinearLayout.LayoutParams(0, host.dp(76), weight).apply { setMargins(host.dp(3), host.dp(3), host.dp(3), host.dp(3)) }
+
+        /**
+         * The week's totals at the end of its row: the workout count over the volume, a muted "—" for
+         * a week up to today with none, blank for a week that hasn't started or couldn't be loaded.
+         * Display only, so it never takes a tap or focus.
+         */
+        private fun weekCell(week: WeekTotals?, todayKey: Int, weekOfFormat: SimpleDateFormat): View {
+            val cell = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+            }
+            val shown = CalendarGrid.weekCellContent(week, todayKey)
+            if (week == null || shown == CalendarGrid.WeekCellContent.BLANK) {
+                cell.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                return cell
+            }
+            val weekOf = weekOfFormat.format(Date(HistoryCalendar.startOfDayKey(week.startDayKey, tz)))
+            cell.contentDescription = CalendarGrid.weekDescription(weekOf, week.workouts, week.volumeLb, unit)
+            if (shown == CalendarGrid.WeekCellContent.NONE) {
+                cell.addView(cellLine(text("—", 18f, SwonalFonts.interBold(ctx), p.textMuted)))
+                return cell
+            }
+            cell.addView(cellLine(text(week.workouts.toString(), 20f, SwonalFonts.interExtraBold(ctx), p.textPrimary)))
+            cell.addView(cellLine(text(CalendarGrid.weekVolumeLabel(week.volumeLb, unit), 12f, SwonalFonts.interBold(ctx), p.textMuted)))
+            return cell
+        }
+
+        /** One centred line of a week cell, silent for TalkBack: the cell is read as one. */
+        private fun cellLine(v: TextView) = v.apply {
+            gravity = Gravity.CENTER
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
 
         /** The accent at four strengths; level 4 is the full accent. */
@@ -336,6 +380,62 @@ class CalendarTab : HistoryPage {
 internal object CalendarGrid {
     /** How often a shown calendar checks whether the local date has moved on. */
     const val DAY_CHECK_MS = 60_000L
+
+    /** The week totals column's width against a day column's 1, so "12.4k lb" fits beside seven days. */
+    const val WEEK_COLUMN_WEIGHT = 1.3f
+
+    /** Volumes from this many display units up are shown in thousands ("12.4k lb"). */
+    private const val THOUSAND = 1000.0
+
+    /** A tenth of a thousand: the step "12.4k" is rounded to. */
+    private const val TENTH_OF_THOUSAND = THOUSAND / 10
+
+    /** From this many thousands up the tenths are dropped ("124k lb"). */
+    private const val WHOLE_THOUSANDS_FROM = 100.0
+
+    /** What a week's totals column shows. */
+    enum class WeekCellContent {
+        /** Nothing: the week hasn't started, or the month couldn't be loaded. */
+        BLANK,
+
+        /** A muted "—": the week has started (or is over) with no workouts. */
+        NONE,
+
+        /** The workout count over the volume. */
+        TOTALS
+    }
+
+    /** What the totals column shows for [week] (null when the month couldn't be loaded) on [todayKey]. */
+    fun weekCellContent(week: WeekTotals?, todayKey: Int): WeekCellContent = when {
+        week == null || week.startDayKey > todayKey -> WeekCellContent.BLANK
+        week.workouts == 0 -> WeekCellContent.NONE
+        else -> WeekCellContent.TOTALS
+    }
+
+    /**
+     * A week's volume, compact, in the lifter's unit: "850 lb" under a thousand, then "1k lb",
+     * "12.4k lb", and "124k lb" from a hundred thousand. Rounded first, so 999.6 lb reads "1k lb",
+     * never "1000 lb". kg uses [Units.formatDisplayWeight]'s conversion.
+     */
+    fun weekVolumeLabel(volumeLb: Double, unit: String): String {
+        val shown = Units.formatDisplayWeight(volumeLb, unit)
+        val whole = Math.round(shown)
+        // Thousands rounded to one decimal, e.g. 12,449 -> 12.4.
+        val thousands = Math.round(shown / TENTH_OF_THOUSAND) * TENTH_OF_THOUSAND / THOUSAND
+        val number = when {
+            whole < THOUSAND -> whole.toString()
+            thousands < WHOLE_THOUSANDS_FROM -> String.format(Locale.US, "%.1f", thousands).removeSuffix(".0") + "k"
+            else -> String.format(Locale.US, "%,dk", Math.round(shown / THOUSAND))
+        }
+        return "$number ${WorkoutDetailFormat.unitLabel(unit)}"
+    }
+
+    /** What TalkBack reads for a week's totals: "Week of December 1: 3 workouts, 12,400 lb". */
+    fun weekDescription(weekOf: String, workouts: Int, volumeLb: Double, unit: String): String {
+        if (workouts == 0) return "Week of $weekOf: no workouts"
+        val volume = String.format(Locale.US, "%,d", Math.round(Units.formatDisplayWeight(volumeLb, unit)))
+        return "Week of $weekOf: $workouts ${if (workouts == 1) "workout" else "workouts"}, $volume ${WorkoutDetailFormat.unitLabel(unit)}"
+    }
 
     /**
      * Calls [reload] whenever the local date by [clock] differs from the day the calendar was drawn
