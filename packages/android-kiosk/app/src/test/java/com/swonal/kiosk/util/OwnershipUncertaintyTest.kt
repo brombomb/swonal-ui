@@ -1,18 +1,29 @@
 package com.swonal.kiosk.util
 
 import com.swonal.kiosk.net.ApiHttpException
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.io.PipedInputStream
+import java.io.PipedOutputStream
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.supervisorScope
-import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
-import java.net.ConnectException
-import java.net.SocketTimeoutException
 
 class OwnershipUncertaintyTest {
     private val store = OwnershipUncertainty.InMemoryStore()
@@ -22,6 +33,39 @@ class OwnershipUncertaintyTest {
     private fun afterProcessRestart() = OwnershipUncertainty(store)
 
     private fun ok(exit: Int = 0) = RootShell.CommandResult(exit, "", "")
+
+    @AfterEach
+    fun restoreRootShell() {
+        RootShell.startProcess = { Runtime.getRuntime().exec(it) }
+    }
+
+    /** An su process that runs until destroyed; [reading] opens once the kiosk is reading its output. */
+    private class StuckSu : Process() {
+        val reading = CountDownLatch(1)
+        val destroyed = CountDownLatch(1)
+        private val outWriter = PipedOutputStream()
+        private val errWriter = PipedOutputStream()
+        private val out = PipedInputStream(outWriter)
+        private val err = PipedInputStream(errWriter)
+
+        override fun getOutputStream(): OutputStream = ByteArrayOutputStream()
+        override fun getInputStream(): InputStream {
+            reading.countDown()
+            return out
+        }
+        override fun getErrorStream(): InputStream = err
+        override fun waitFor(): Int {
+            destroyed.await()
+            return 143
+        }
+        override fun exitValue(): Int =
+            if (destroyed.count == 0L) 143 else throw IllegalThreadStateException("still running")
+        override fun destroy() {
+            destroyed.countDown()
+            runCatching { outWriter.close() }
+            runCatching { errWriter.close() }
+        }
+    }
 
     @Test
     fun `set while a change runs, persisted before it, and cleared by a known result`() {
@@ -91,6 +135,40 @@ class OwnershipUncertaintyTest {
         assertTrue(uncertainty.isUncertain())
         b.finish(known = true)
         assertFalse(uncertainty.isUncertain())
+    }
+
+    @Test
+    fun `a toggle cancelled after su started, before runWithTimeout returned, keeps ownership uncertain and refuses Restart`() {
+        val su = StuckSu()
+        RootShell.startProcess = { su }
+        try {
+            runBlocking {
+                // The real runner (RootShell.runWithTimeout), as the Settings toggle uses it.
+                val toggle = launch(Dispatchers.Default) { StockTonalControl.applyDisabled(false, uncertainty) }
+                // su was created and its output is being read: the command may be running.
+                assertTrue(su.reading.await(5, TimeUnit.SECONDS))
+                toggle.cancelAndJoin()
+            }
+            assertTrue(su.destroyed.await(5, TimeUnit.SECONDS), "the su process is destroyed on cancellation")
+            assertTrue(uncertainty.isUncertain())
+            assertTrue(afterProcessRestart().isUncertain())
+            val outcome = runBlocking {
+                PowerActionLockPolicy.resolveLock(
+                    action = DevicePower.Action.RESTART,
+                    requestLock = { PowerActionLockPolicy.LockAnswer.ACKNOWLEDGED },
+                    swonalOwnsMotor = { true },
+                    weightReportedOn = { false },
+                    ownershipUncertain = { uncertainty.isUncertain() },
+                    confirmation = RestartConfirmation { 0L },
+                    nowMs = { 0L },
+                    onAskToConfirmRestart = {},
+                    onRestartConfirmed = {}
+                )
+            }
+            assertEquals(PowerActionLockPolicy.Outcome.REFUSE_OWNERSHIP_UNCERTAIN, outcome)
+        } finally {
+            RootShell.startProcess = { Runtime.getRuntime().exec(it) }
+        }
     }
 
     @Test
