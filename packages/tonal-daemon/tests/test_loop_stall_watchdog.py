@@ -1026,11 +1026,17 @@ async def test_an_unsupervised_daemon_only_logs_and_keeps_running(
         def logged(n):  # the line written and its thread gone, so the next alarm can log
             return len(stalls.lines) == n and not watchdog._log_worker.is_alive()
 
-        assert await _wait_for(lambda: logged(1))
-        assert watchdog.check() is False  # once per timeout, not every check
+        def wait_still_stalled(n):  # on the event loop's own thread: the loop can't tick
+            deadline = time.monotonic() + 3.0
+            while not logged(n) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            return logged(n)
+
+        assert wait_still_stalled(1)
+        assert watchdog.check() is False  # still stalled, but once per timeout, not every check
         clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
         assert watchdog.check() is True  # still stalled: again
-        assert await _wait_for(lambda: logged(2))
+        assert wait_still_stalled(2)
         assert exits.codes == []
         assert not motor_bridge_mod._STALL_EXIT_COMMITTED.is_set()
         assert ("board", "disable_resistance") not in log[mark:]  # the motor is left alone
