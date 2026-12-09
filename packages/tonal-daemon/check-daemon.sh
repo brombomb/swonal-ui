@@ -11,8 +11,12 @@
 # and, when it is there, with Magisk's BusyBox sh (Magisk runs boot scripts with it); and the
 # daemon's Python code and dependencies import with the environment start-daemon.sh gives the
 # daemon. Importing only sets up logging and builds the FastAPI app: no motor port, no network, and
-# no file writes (bytecode writes are off). Stopped after 60 s (SIGKILL 5 s later if needed); the
-# kiosk stops waiting a little later.
+# no file writes (bytecode writes are off).
+#
+# No time limit of its own: the kiosk runs this whole script, and everything it starts (don't start a
+# process group or session of your own), in a session of its own with one deadline (SIGTERM after
+# 60 s, then SIGKILL within 5 s), and kills that session when the check ends, times out or the update
+# is cancelled, before it touches the staged copy again.
 #
 # The in-app update copies files only; it never installs Python packages. A release that needs a new
 # package fails this check on devices that don't have it yet, and the update is refused (install the
@@ -49,25 +53,4 @@ export PYTHONDONTWRITEBYTECODE=1
 # and the swolectl classes only when the motor port opens.
 CHECK='import src.main, uvicorn; from swolectl import Controller, SafetyPolicy'
 
-# Always time-limited, also once nothing waits for the result (a cancelled update, or the kiosk's
-# own deadline): Magisk runs the command from its daemon, so killing su may not stop it.
-LIMIT=60
-KILL_AFTER=5
-if command -v timeout >/dev/null 2>&1; then
-    exec timeout -k "$KILL_AFTER" "$LIMIT" python3 -c "$CHECK"
-fi
-# No timeout(1): the same limits with a watchdog, exiting 124 like timeout when it stops the check.
-python3 -c "$CHECK" &
-pid=$!
-(
-    sleep "$LIMIT"
-    kill -TERM "$pid" 2>/dev/null || exit 0
-    sleep "$KILL_AFTER"
-    kill -KILL "$pid" 2>/dev/null
-) >/dev/null 2>&1 &
-watchdog=$!
-wait "$pid"
-status=$?
-kill "$watchdog" 2>/dev/null
-[ "$status" -ne 143 ] || status=124
-exit "$status"
+exec python3 -c "$CHECK"

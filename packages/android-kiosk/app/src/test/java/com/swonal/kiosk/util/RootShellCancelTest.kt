@@ -6,7 +6,9 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
@@ -49,6 +51,32 @@ class RootShellCancelTest {
             assertEquals(listOf(listOf("su", "-c", "sh check-daemon.sh")), started)
             assertTrue(process.destroyed.count == 0L, "cancelling the caller destroys su")
             assertTrue(!finished, "the cancellation is rethrown, not turned into a result")
+        } finally {
+            process.destroy()
+        }
+    }
+
+    @Test
+    @Timeout(30)
+    fun `a runWithTimeout cancelled while su is starting still destroys it`() {
+        val process = HangingProcess()
+        lateinit var job: Job
+        RootShell.startProcess = {
+            // The caller is cancelled before the started process gets back to it.
+            job.cancel()
+            process
+        }
+        try {
+            runBlocking {
+                job = launch(Dispatchers.Default, start = CoroutineStart.LAZY) {
+                    RootShell.runWithTimeout("sh check-daemon.sh", timeoutMs = 60_000)
+                }
+                job.start()
+                job.join()
+                assertTrue(job.isCancelled)
+            }
+
+            assertTrue(process.destroyed.count == 0L, "the su whose handle was dropped is destroyed")
         } finally {
             process.destroy()
         }

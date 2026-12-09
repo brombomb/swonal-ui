@@ -34,7 +34,21 @@ class DaemonBundleInstallerTest {
         const val BOOT_SCRIPT_STAGED = DaemonBundleInstaller.BOOT_SCRIPT_STAGED
         const val LEGACY_BOOT_SCRIPT_BACKUP = DaemonBundleInstaller.LEGACY_BOOT_SCRIPT_BACKUP
         const val IMPORTS = "import src.main, uvicorn; from swolectl import Controller, SafetyPolicy"
+        const val STATE_DIR = DaemonBundleInstaller.START_CHECK_STATE_DIR
+        const val TOKEN = "testtoken"
+        val PREPARE = DaemonBundleInstaller.buildStopCheckCommand(TOKEN)
+        val CHECK = DaemonBundleInstaller.buildStartCheckCommand(TOKEN)
+        val STOP = DaemonBundleInstaller.buildStopCheckCommand()
+        const val CHECK_TIMEOUT_MS =
+            DaemonBundleInstaller.START_CHECK_TIMEOUT_SEC * 1000L + DaemonBundleInstaller.START_CHECK_TIMEOUT_MARGIN_MS
+        const val STOP_TIMEOUT_MS = DaemonBundleInstaller.START_CHECK_STOP_TIMEOUT_MS
+
+        fun ok() = RootShell.CommandResult(0, "", "")
     }
+
+    /** [DaemonBundleInstaller.deployBundle] with a known start check token. */
+    private suspend fun deploy(tarGz: File, stageDir: File, host: DaemonBundleInstaller.DeployHost) =
+        DaemonBundleInstaller.deployBundle(tarGz, stageDir, host, TOKEN)
 
     @Test
     fun `normalizeAllowedEntryPath accepts daemon code files and rejects traversal or config`() {
@@ -111,30 +125,26 @@ class DaemonBundleInstallerTest {
         val host = RecordingDeployHost()
         val stageDir = tmpDir.resolve("stage dir").toFile()
 
-        val result = DaemonBundleInstaller.deployBundle(writeDaemonBundle(tmpDir), stageDir, host)
+        val result = deploy(writeDaemonBundle(tmpDir), stageDir, host)
 
         assertEquals(DaemonBundleInstaller.DeployResult.StagedNeedsRestart, result)
         val commands = host.commands
-        assertEquals(4, commands.size, "exists check, build, start check, swap: $commands")
+        assertEquals(6, commands.size, "exists check, stop old checks, build, start check, stop it, swap: $commands")
         assertEquals("[ -d \"$DAEMON_DIR\" ]", commands[0])
+        assertEquals(PREPARE, commands[1], "any earlier check is stopped before the staging tree is touched")
 
-        val build = commands[1]
+        val build = commands[2]
         assertTrue(build.contains("cp -R \"${stageDir.absolutePath}/src/.\" \"$STAGING_DIR/src/\""), build)
         assertTrue(build.contains("chown -R 0:0 \"$STAGING_DIR\""), build)
         assertFalse(build.contains("mv "), "nothing is swapped before the start check: $build")
         assertFalse(build.contains(BACKUP_DIR), "previous backups are kept until the swap: $build")
         assertFalse(build.contains(BOOT_SCRIPT), build)
 
-        assertEquals(DaemonBundleInstaller.START_CHECK_COMMAND, commands[2])
-        assertEquals(
-            listOf(
-                DaemonBundleInstaller.START_CHECK_TIMEOUT_SEC * 1000L +
-                    DaemonBundleInstaller.START_CHECK_TIMEOUT_MARGIN_MS
-            ),
-            host.timeouts
-        )
+        assertEquals(CHECK, commands[3])
+        assertEquals(STOP, commands[4], "the check is confirmed stopped before the swap")
+        assertEquals(listOf(STOP_TIMEOUT_MS, CHECK_TIMEOUT_MS, STOP_TIMEOUT_MS), host.timeouts)
 
-        val swap = commands[3]
+        val swap = commands[5]
         assertTrue(
             swap.startsWith(
                 "rm -rf \"$BACKUP_DIR\" \"$BOOT_SCRIPT_BACKUP\" \"$LEGACY_BOOT_SCRIPT_BACKUP\" \"$BOOT_SCRIPT_STAGED\" && "
@@ -152,8 +162,57 @@ class DaemonBundleInstallerTest {
     }
 
     @Test
-    fun `START_CHECK_COMMAND prefers the bundle's check and otherwise imports with start-daemon's environment`() {
-        val cmd = DaemonBundleInstaller.START_CHECK_COMMAND
+    fun `the start check runs the bundle's check, else the built-in one, as the leader of its own session`() {
+        assertTrue(CHECK.contains("cd \"$STAGING_DIR\" || exit 1; "), CHECK)
+        assertFalse(CHECK.contains("cd \"$DAEMON_DIR\""), CHECK)
+        // setsid from the PATH (toybox, BusyBox), else Magisk's BusyBox; without one the check isn't run.
+        assertTrue(
+            CHECK.contains(
+                "if command -v setsid >/dev/null 2>&1; then set -- setsid; " +
+                    "elif [ -x \"/data/adb/magisk/busybox\" ] && \"/data/adb/magisk/busybox\" setsid true >/dev/null 2>&1; then " +
+                    "set -- \"/data/adb/magisk/busybox\" setsid; " +
+                    "else echo \"start check: no setsid (toybox, BusyBox or Magisk's BusyBox) to run it in a session of its own\" >&2; " +
+                    "exit ${DaemonBundleInstaller.NO_SESSION_EXIT_STATUS}; fi; "
+            ),
+            CHECK
+        )
+        assertTrue(CHECK.contains("\"\$@\" sh -c '"), CHECK)
+        assertTrue(CHECK.contains(" sh \"\$S\" \"$TOKEN\" \"\$boot\" </dev/null & starter=\$!; "), CHECK)
+        // The leader records its session, then starts only if its token is still the current one.
+        // (its own start time and the boot id, in one rename, so a reader never sees half a record).
+        val leader = "{ [ -n \"\${20}\" ] && echo \"\${20} \$b\" > \"\$d/.new.\$\$\" && " +
+            "mv -f \"\$d/.new.\$\$\" \"\$d/session.\$\$\"; } || " +
+            "{ echo \"start check: could not record its session\" >&2; exit ${DaemonBundleInstaller.NO_RECORD_EXIT_STATUS}; }; " +
+            "cur=; [ ! -f \"\$d/current\" ] || read -r cur < \"\$d/current\"; " +
+            "[ \"\$cur\" = \"\$t\" ] || { echo \"start check: stopped before it began\" >&2; " +
+            "exit ${DaemonBundleInstaller.STOPPED_EXIT_STATUS}; }; " +
+            "if [ -f \"check-daemon.sh\" ]; then sh \"check-daemon.sh\"; " +
+            "else ( ${DaemonBundleInstaller.START_CHECK_FALLBACK} ); fi; exit \$?"
+        assertTrue(CHECK.contains("sh -c 'd=\$1; t=\$2; b=\$3; "), CHECK)
+        assertTrue(CHECK.contains(leader.replace("'", "'\\''") + "' sh "), CHECK)
+        // One deadline for the whole session, and whatever is left of it is stopped at the end.
+        assertTrue(CHECK.contains("(sleep ${DaemonBundleInstaller.START_CHECK_TIMEOUT_SEC}; "), CHECK)
+        // Only its own session: others are the kiosk's stop's to stop, after it has replaced `current`.
+        assertTrue(
+            CHECK.endsWith(
+                "[ ! -f \"\$S/session.\$starter\" ] || stop_session \"\$S/session.\$starter\" own || " +
+                    "status=${DaemonBundleInstaller.NOT_STOPPED_EXIT_STATUS}; exit \"\$status\""
+            ),
+            CHECK
+        )
+        assertFalse(CHECK.contains("stop_sessions ||"), CHECK)
+        // `kill -SIG -- -PGID` is a usage error in dash (and BusyBox ash parses it differently): no `--`.
+        assertFalse(CHECK.contains("kill -KILL --") || CHECK.contains("kill -0 --") || CHECK.contains("\" -- \"-"), CHECK)
+        assertThrows(IllegalArgumentException::class.java) { DaemonBundleInstaller.buildStartCheckCommand("x; reboot") }
+        assertThrows(IllegalArgumentException::class.java) {
+            DaemonBundleInstaller.buildStartCheckCommand(DaemonBundleInstaller.STOPPED_CHECK_TOKEN)
+        }
+        assertThrows(IllegalArgumentException::class.java) { DaemonBundleInstaller.buildStopCheckCommand("\$(id)") }
+    }
+
+    @Test
+    fun `the built-in check imports with start-daemon's environment`() {
+        val cmd = DaemonBundleInstaller.START_CHECK_FALLBACK
         val termux = "/data/data/com.termux/files/usr"
         assertTrue(cmd.contains("export HOME=\"/data/data/com.termux/files/home\";"), cmd)
         assertTrue(cmd.contains("export PREFIX=\"$termux\";"), cmd)
@@ -161,20 +220,8 @@ class DaemonBundleInstallerTest {
         assertTrue(cmd.contains("export PATH=\"$termux/bin:/data/local/bin:\$PATH\";"), cmd)
         assertTrue(cmd.contains("export PYTHONHOME=\"$termux\";"), cmd)
         assertTrue(cmd.contains("export PYTHONDONTWRITEBYTECODE=1;"), cmd)
-        assertTrue(
-            cmd.startsWith("cd \"$STAGING_DIR\" || exit 1; if [ -f \"check-daemon.sh\" ]; then exec sh \"check-daemon.sh\"; fi; "),
-            "runs the bundle's own check from the staged tree when it has one: $cmd"
-        )
-        assertTrue(
-            cmd.contains(
-                "LIMIT=${DaemonBundleInstaller.START_CHECK_TIMEOUT_SEC}; KILL_AFTER=5; if command -v timeout >/dev/null 2>&1; then " +
-                    "exec timeout -k \"\$KILL_AFTER\" \"\$LIMIT\" python3 -c '$IMPORTS'; fi; "
-            ),
-            cmd
-        )
-        // Without timeout(1), a watchdog applies the same limits.
-        assertTrue(cmd.contains("python3 -c '$IMPORTS' & pid=\$!; "), cmd)
-        assertFalse(cmd.contains("cd \"$DAEMON_DIR\""), cmd)
+        // No limit of its own: the start check's session deadline covers it.
+        assertTrue(cmd.endsWith("export PYTHONDONTWRITEBYTECODE=1; exec python3 -c '$IMPORTS'"), cmd)
         // The shell scripts are syntax-checked with the system shell, before Termux's PATH is exported.
         // Also with Magisk's BusyBox sh, which Magisk runs the boot script with, when it is there.
         val shellCheck = "for f in start-daemon.sh supervise-daemon.sh; do [ -f \"\$f\" ] || continue; " +
@@ -186,7 +233,7 @@ class DaemonBundleInstallerTest {
     }
 
     @Test
-    fun `START_CHECK_COMMAND mirrors the environment start-daemon sh exports`() {
+    fun `the built-in check mirrors the environment start-daemon sh exports`() {
         val startDaemon = locateDaemonFile("start-daemon.sh").readText().replace("\r\n", "\n")
         val exports = startDaemon.lineSequence()
             .map { it.trim() }
@@ -195,7 +242,7 @@ class DaemonBundleInstallerTest {
         assertEquals(5, exports.size, "start-daemon.sh exports: $exports")
         for (export in exports) {
             assertTrue(
-                DaemonBundleInstaller.START_CHECK_COMMAND.contains("$export;"),
+                DaemonBundleInstaller.START_CHECK_FALLBACK.contains("$export;"),
                 "start check is missing `$export`"
             )
         }
@@ -214,7 +261,7 @@ class DaemonBundleInstallerTest {
         """.trimIndent()
         val host = RecordingDeployHost(checkResult = RootShell.CommandResult(1, "", traceback))
 
-        val result = DaemonBundleInstaller.deployBundle(
+        val result = deploy(
             writeDaemonBundle(tmpDir),
             tmpDir.resolve("stage").toFile(),
             host
@@ -238,9 +285,9 @@ class DaemonBundleInstallerTest {
                 "${DaemonBundleInstaller.START_CHECK_TIMEOUT_SEC} s); the installed version was kept"
         )
 
-        // The shell-level `timeout` stopped the import...
+        // The check's deadline stopped its session...
         val shellTimeout = RecordingDeployHost(checkResult = RootShell.CommandResult(124, "", ""))
-        val first = DaemonBundleInstaller.deployBundle(
+        val first = deploy(
             writeDaemonBundle(tmpDir),
             tmpDir.resolve("stage1").toFile(),
             shellTimeout
@@ -250,7 +297,7 @@ class DaemonBundleInstallerTest {
 
         // ...or su never returned and the kiosk gave up.
         val kioskTimeout = RecordingDeployHost(checkResult = null)
-        val second = DaemonBundleInstaller.deployBundle(
+        val second = deploy(
             writeDaemonBundle(tmpDir),
             tmpDir.resolve("stage2").toFile(),
             kioskTimeout
@@ -263,7 +310,7 @@ class DaemonBundleInstallerTest {
     fun `deployBundle reports the exit status when a failed start check prints nothing`(@TempDir tmpDir: Path) = runBlocking {
         val host = RecordingDeployHost(checkResult = RootShell.CommandResult(127, "", ""))
 
-        val result = DaemonBundleInstaller.deployBundle(
+        val result = deploy(
             writeDaemonBundle(tmpDir),
             tmpDir.resolve("stage").toFile(),
             host
@@ -286,7 +333,7 @@ class DaemonBundleInstallerTest {
             checkResult = RootShell.CommandResult(139, "", "WARNING: linker: libpython3.8.so: unused DT entry")
         )
 
-        val result = DaemonBundleInstaller.deployBundle(
+        val result = deploy(
             writeDaemonBundle(tmpDir),
             tmpDir.resolve("stage").toFile(),
             host
@@ -312,7 +359,7 @@ class DaemonBundleInstallerTest {
                 "start-daemon.sh[12]: syntax error: 'fi' unexpected\nstart-daemon.sh: shell syntax check failed"
             )
         )
-        val first = DaemonBundleInstaller.deployBundle(
+        val first = deploy(
             writeDaemonBundle(tmpDir),
             tmpDir.resolve("stage1").toFile(),
             shellCheck
@@ -330,7 +377,7 @@ class DaemonBundleInstallerTest {
         // Only stdout, and far too long for the update screen.
         val longLine = "ModuleNotFoundError: " + String(CharArray(500) { 'x' })
         val stdoutOnly = RecordingDeployHost(checkResult = RootShell.CommandResult(1, longLine, ""))
-        val second = DaemonBundleInstaller.deployBundle(
+        val second = deploy(
             writeDaemonBundle(tmpDir),
             tmpDir.resolve("stage2").toFile(),
             stdoutOnly
@@ -352,14 +399,93 @@ class DaemonBundleInstallerTest {
 
         runBlocking {
             job = launch {
-                result = DaemonBundleInstaller.deployBundle(writeDaemonBundle(tmpDir), tmpDir.resolve("stage").toFile(), host)
+                result = deploy(writeDaemonBundle(tmpDir), tmpDir.resolve("stage").toFile(), host)
             }
             job.join()
         }
 
         assertTrue(job.isCancelled)
         assertNull(result, "a cancel is not turned into a result")
-        // The staged tree is removed although the job is cancelled.
+        // The check is stopped, and only then the staged tree removed, although the job is cancelled.
+        assertRefusedWithoutTouchingLiveDaemon(host)
+    }
+
+    @Test
+    fun `a cancelled deploy whose check can't be confirmed stopped leaves the staged tree alone`(@TempDir tmpDir: Path) {
+        lateinit var job: Job
+        val host = RecordingDeployHost(
+            onCheck = { job.cancel() },
+            stopResult = { n -> if (n == 2) RootShell.CommandResult(1, "", "start check session 4242 is still running after SIGKILL") else ok() }
+        )
+
+        runBlocking {
+            job = launch { deploy(writeDaemonBundle(tmpDir), tmpDir.resolve("stage").toFile(), host) }
+            job.join()
+        }
+
+        assertTrue(job.isCancelled)
+        assertEquals(listOf(CHECK, STOP), host.commands.drop(3), "no cleanup while the check may still run")
+        assertTrue(host.errors.any { it.contains("still running after SIGKILL") }, host.errors.toString())
+        assertTrue(host.errors.any { it.contains("Left $STAGING_DIR in place") }, host.errors.toString())
+    }
+
+    @Test
+    fun `a check the kiosk stopped waiting for is stopped before the staged tree is removed`(@TempDir tmpDir: Path) = runBlocking {
+        val stopped = RecordingDeployHost(checkResult = null)
+        deploy(writeDaemonBundle(tmpDir), tmpDir.resolve("stage1").toFile(), stopped)
+        assertRefusedWithoutTouchingLiveDaemon(stopped)
+
+        // If it can't be confirmed stopped, nothing touches the staged tree; the next deploy stops it first.
+        val stuck = RecordingDeployHost(checkResult = null, stopResult = { n -> if (n == 2) null else ok() })
+        val result = deploy(writeDaemonBundle(tmpDir), tmpDir.resolve("stage2").toFile(), stuck)
+
+        assertEquals(
+            DaemonBundleInstaller.DeployResult.Failed(
+                "the new version's start check could not be stopped; the installed version was kept, " +
+                    "and the next update stops it first (restarting the Tonal stops it)"
+            ),
+            result
+        )
+        assertEquals(listOf(CHECK, STOP), stuck.commands.drop(3))
+        assertEquals(listOf(STOP_TIMEOUT_MS, CHECK_TIMEOUT_MS, STOP_TIMEOUT_MS), stuck.timeouts)
+    }
+
+    @Test
+    fun `a deploy doesn't touch the staging tree while an earlier check can't be stopped`(@TempDir tmpDir: Path) = runBlocking {
+        val host = RecordingDeployHost(stopResult = { RootShell.CommandResult(1, "", "start check session 77 is still running after SIGKILL") })
+
+        val result = deploy(writeDaemonBundle(tmpDir), tmpDir.resolve("stage").toFile(), host)
+
+        assertEquals(
+            DaemonBundleInstaller.DeployResult.Failed(
+                "a start check from an earlier update could not be stopped; the installed version was kept " +
+                    "(restarting the Tonal stops it)"
+            ),
+            result
+        )
+        assertEquals(listOf("[ -d \"$DAEMON_DIR\" ]", PREPARE), host.commands, "no build, check or cleanup")
+    }
+
+    @Test
+    fun `a check that can't get a session of its own is refused without retry`(@TempDir tmpDir: Path) = runBlocking {
+        val host = RecordingDeployHost(
+            checkResult = RootShell.CommandResult(
+                DaemonBundleInstaller.NO_SESSION_EXIT_STATUS,
+                "",
+                "start check: no setsid (toybox, BusyBox or Magisk's BusyBox) to run it in a session of its own"
+            )
+        )
+
+        val result = deploy(writeDaemonBundle(tmpDir), tmpDir.resolve("stage").toFile(), host)
+
+        assertEquals(
+            DaemonBundleInstaller.DeployResult.Failed(
+                "could not run the start check in a session of its own (exit 120: start check: no setsid " +
+                    "(toybox, BusyBox or Magisk's BusyBox) to run it in a session of its own); the installed version was kept",
+                retryable = false
+            ),
+            result
+        )
         assertRefusedWithoutTouchingLiveDaemon(host)
     }
 
@@ -371,7 +497,7 @@ class DaemonBundleInstallerTest {
 
         assertEquals(
             DaemonBundleInstaller.DeployResult.Failed("Daemon bundle missing required source files", retryable = false),
-            DaemonBundleInstaller.deployBundle(tarGz, tmpDir.resolve("stage").toFile(), host)
+            deploy(tarGz, tmpDir.resolve("stage").toFile(), host)
         )
         assertEquals(listOf("[ -d \"$DAEMON_DIR\" ]"), host.commands)
     }
@@ -383,7 +509,7 @@ class DaemonBundleInstallerTest {
             DaemonBundleInstaller.DeployResult.Failed(
                 "the new version's start check was killed (exit 137: out of time or memory); the installed version was kept"
             ),
-            DaemonBundleInstaller.deployBundle(writeDaemonBundle(tmpDir), tmpDir.resolve("stage1").toFile(), killed)
+            deploy(writeDaemonBundle(tmpDir), tmpDir.resolve("stage1").toFile(), killed)
         )
         assertRefusedWithoutTouchingLiveDaemon(killed)
 
@@ -394,9 +520,42 @@ class DaemonBundleInstallerTest {
             DaemonBundleInstaller.DeployResult.Failed(
                 "could not run the start check as root (exit -1: Cannot run program \"su\"); the installed version was kept"
             ),
-            DaemonBundleInstaller.deployBundle(writeDaemonBundle(tmpDir), tmpDir.resolve("stage2").toFile(), noSu)
+            deploy(writeDaemonBundle(tmpDir), tmpDir.resolve("stage2").toFile(), noSu)
         )
         assertRefusedWithoutTouchingLiveDaemon(noSu)
+    }
+
+    @Test
+    fun `a start check that was stopped, couldn't record its session or ran out of time can be retried`(@TempDir tmpDir: Path) = runBlocking {
+        val interrupted = listOf(
+            DaemonBundleInstaller.NOT_STOPPED_EXIT_STATUS to "start check session 4242 is still running after SIGKILL",
+            DaemonBundleInstaller.STOPPED_EXIT_STATUS to "start check: stopped before it began",
+            DaemonBundleInstaller.NO_RECORD_EXIT_STATUS to "start check: could not record its session"
+        )
+        for ((index, case) in interrupted.withIndex()) {
+            val (status, stderr) = case
+            val host = RecordingDeployHost(checkResult = RootShell.CommandResult(status, "", stderr))
+
+            val result = deploy(writeDaemonBundle(tmpDir), tmpDir.resolve("stage$index").toFile(), host)
+
+            assertTrue(result is DaemonBundleInstaller.DeployResult.Failed, "$status: $result")
+            result as DaemonBundleInstaller.DeployResult.Failed
+            assertTrue(result.message.startsWith("the start check did not run to the end ("), "$status: ${result.message}")
+            assertTrue(result.message.contains(stderr), "$status: ${result.message}")
+            assertTrue(result.retryable, "$status is the update's problem, not the release's")
+            assertRefusedWithoutTouchingLiveDaemon(host)
+        }
+
+        // SIGTERM from the deadline whose marker could not be written is still the deadline.
+        val terminated = RecordingDeployHost(checkResult = RootShell.CommandResult(143, "", "Terminated"))
+        assertEquals(
+            DaemonBundleInstaller.DeployResult.Failed(
+                "the new version failed its start check (it did not finish loading within " +
+                    "${DaemonBundleInstaller.START_CHECK_TIMEOUT_SEC} s); the installed version was kept"
+            ),
+            deploy(writeDaemonBundle(tmpDir), tmpDir.resolve("stage-term").toFile(), terminated)
+        )
+        assertRefusedWithoutTouchingLiveDaemon(terminated)
     }
 
     @Test
@@ -406,7 +565,7 @@ class DaemonBundleInstallerTest {
 
         runBlocking {
             job = launch {
-                DaemonBundleInstaller.deployBundle(writeDaemonBundle(tmpDir), tmpDir.resolve("stage").toFile(), host)
+                deploy(writeDaemonBundle(tmpDir), tmpDir.resolve("stage").toFile(), host)
             }
             job.join()
         }
@@ -414,12 +573,13 @@ class DaemonBundleInstallerTest {
         assertTrue(job.isCancelled)
         assertEquals(
             listOf(
-                DaemonBundleInstaller.START_CHECK_COMMAND,
+                CHECK,
+                STOP,
                 DaemonBundleInstaller.buildSwapCommand(),
                 DaemonBundleInstaller.ROLLBACK_COMMAND,
                 "rm -rf \"$STAGING_DIR\""
             ),
-            host.commands.drop(2),
+            host.commands.drop(3),
             "the swap finishes, then is rolled back because the APK won't be installed"
         )
     }
@@ -428,17 +588,17 @@ class DaemonBundleInstallerTest {
     fun `a failed swap is reported and the staged tree removed`(@TempDir tmpDir: Path) = runBlocking {
         val host = RecordingDeployHost(swapResult = RootShell.CommandResult(1, "", "mv: Permission denied"))
 
-        val result = DaemonBundleInstaller.deployBundle(
+        val result = deploy(
             writeDaemonBundle(tmpDir),
             tmpDir.resolve("stage").toFile(),
             host
         )
 
         assertEquals(DaemonBundleInstaller.DeployResult.Failed("Daemon deploy failed: mv: Permission denied"), result)
-        assertEquals(5, host.commands.size, host.commands.toString())
-        assertEquals(DaemonBundleInstaller.START_CHECK_COMMAND, host.commands[2])
-        assertTrue(host.commands[3].contains("mv \"$DAEMON_DIR\" \"$BACKUP_DIR\""), host.commands[3])
-        assertEquals("rm -rf \"$STAGING_DIR\"", host.commands[4])
+        assertEquals(7, host.commands.size, host.commands.toString())
+        assertEquals(listOf(CHECK, STOP), host.commands.subList(3, 5))
+        assertTrue(host.commands[5].contains("mv \"$DAEMON_DIR\" \"$BACKUP_DIR\""), host.commands[5])
+        assertEquals("rm -rf \"$STAGING_DIR\"", host.commands[6])
     }
 
     @Test
@@ -521,49 +681,253 @@ class DaemonBundleInstallerTest {
     }
 
     @Test
-    // A broken watchdog would otherwise hang on the endless import (a blocked read ignores interrupts).
-    @Timeout(value = 120, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-    fun `the built-in fallback stops a hung import even without timeout`(@TempDir tmpDir: Path) {
+    @Timeout(value = 240, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    fun `a hanging check and its child are stopped at the deadline`(@TempDir tmpDir: Path) {
         val dev = FakeDevice(tmpDir)
-        val bin = tmpDir.resolve("bin").toFile().apply { mkdirs() }
-        // Never finishes on its own, but ends on SIGTERM like Python does.
-        File(bin, "python3").apply {
-            writeText("#!/bin/sh\nwhile :; do sleep 1; done\n")
+        val bin = sessionTools(tmpDir)
+        dev.writeStaged("check-daemon.sh", "sleep 300 &\necho \$! > child.pid\nwait\n")
+        assertEquals(0, dev.run(PREPARE, bin).exitCode)
+        val deadline = "(sleep ${DaemonBundleInstaller.START_CHECK_TIMEOUT_SEC}; "
+        assertTrue(CHECK.contains(deadline), CHECK)
+
+        val run = dev.run(CHECK.replace(deadline, "(sleep 20; "), bin, waitSec = 180)
+
+        assertEquals(124, run.exitCode, "the deadline stopped the check: ${run.output}")
+        assertFalse(dev.isRunning(dev.read(STAGING_DIR, "child.pid")), "the check's child is gone too")
+        assertEquals(emptyList<String>(), dev.sessions())
+    }
+
+    @Test
+    @Timeout(value = 240, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    fun `stopping a running check kills its whole session and returns once it is gone`(@TempDir tmpDir: Path) {
+        val dev = FakeDevice(tmpDir)
+        val bin = sessionTools(tmpDir)
+        dev.writeStaged("check-daemon.sh", "sleep 300 &\necho \$! > child.pid\nwait\n")
+        assertEquals(0, dev.run(PREPARE, bin).exitCode)
+        val check = dev.start(CHECK, bin)
+        try {
+            val childPid = dev.file(STAGING_DIR).resolve("child.pid")
+            val started = System.nanoTime()
+            while (!(childPid.isFile && childPid.readText().isNotBlank() && dev.sessions().isNotEmpty())) {
+                assertTrue(TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - started) < 120, "the check didn't start")
+                Thread.sleep(200)
+            }
+
+            // What the kiosk runs when the update is cancelled or it stops waiting, before it removes the tree.
+            val stop = dev.run(STOP, bin, waitSec = 120)
+
+            assertEquals(0, stop.exitCode, stop.output)
+            assertFalse(dev.isRunning(childPid.readText()), "the check's child is gone when the stop returns")
+            assertEquals(emptyList<String>(), dev.sessions())
+            assertTrue(check.waitFor(60, TimeUnit.SECONDS), "the start check command ends too")
+            assertTrue(check.exitValue() != 0, "a stopped check doesn't pass")
+        } finally {
+            check.destroy()
+        }
+    }
+
+    @Test
+    @Timeout(value = 240, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    fun `whatever a passing check leaves running is stopped before it returns`(@TempDir tmpDir: Path) {
+        val dev = FakeDevice(tmpDir)
+        val bin = sessionTools(tmpDir)
+        dev.writeStaged("check-daemon.sh", "sleep 300 &\necho \$! > child.pid\nexit 0\n")
+        assertEquals(0, dev.run(PREPARE, bin).exitCode)
+
+        val run = dev.run(CHECK, bin, waitSec = 180)
+
+        assertEquals(0, run.exitCode, run.output)
+        assertFalse(dev.isRunning(dev.read(STAGING_DIR, "child.pid")))
+        assertEquals(emptyList<String>(), dev.sessions())
+    }
+
+    @Test
+    @Timeout(value = 240, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    fun `a check that a stop came before doesn't start`(@TempDir tmpDir: Path) {
+        val dev = FakeDevice(tmpDir)
+        val bin = sessionTools(tmpDir)
+        dev.writeStaged("check-daemon.sh", "echo ran > ran.txt\n")
+        assertEquals(0, dev.run(STOP, bin).exitCode)
+
+        val run = dev.run(CHECK, bin, waitSec = 180)
+
+        assertEquals(DaemonBundleInstaller.STOPPED_EXIT_STATUS, run.exitCode, run.output)
+        assertTrue(run.output.contains("start check: stopped before it began"), run.output)
+        assertFalse(File(dev.file(STAGING_DIR), "ran.txt").exists(), "nothing of the bundle ran")
+        assertEquals(emptyList<String>(), dev.sessions())
+    }
+
+    @Test
+    @Timeout(value = 240, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    fun `without setsid the check isn't run, and Magisk's BusyBox setsid is used when there is one`(@TempDir tmpDir: Path) {
+        val dev = FakeDevice(tmpDir)
+        val bin = sessionTools(tmpDir)
+        dev.writeStaged("check-daemon.sh", "echo ran > ran.txt\n")
+        val ran = File(dev.file(STAGING_DIR), "ran.txt")
+        val noSetsid = CHECK.replace("command -v setsid ", "command -v no-such-setsid ")
+        assertTrue(noSetsid != CHECK, CHECK)
+        assertEquals(0, dev.run(PREPARE, bin).exitCode)
+
+        val refused = dev.run(noSetsid, bin, waitSec = 120)
+
+        assertEquals(DaemonBundleInstaller.NO_SESSION_EXIT_STATUS, refused.exitCode, refused.output)
+        assertTrue(refused.output.contains("no setsid (toybox, BusyBox or Magisk's BusyBox)"), refused.output)
+        assertFalse(ran.exists(), "not run without a session of its own")
+
+        // A BusyBox that only knows setsid (handing over to this machine's).
+        dev.file("/data/adb/magisk/busybox").apply {
+            parentFile.mkdirs()
+            writeText("#!/bin/sh\n[ \"\$1\" = setsid ] || exit 127\nshift\nexec setsid \"\$@\"\n")
             setExecutable(true)
         }
-        val limit = "LIMIT=${DaemonBundleInstaller.START_CHECK_TIMEOUT_SEC}; "
-        val command = DaemonBundleInstaller.START_CHECK_COMMAND
-        assertTrue(command.contains(limit) && command.contains("command -v timeout "), command)
+        val viaBusyBox = dev.run(noSetsid, bin, waitSec = 180)
+
+        assertEquals(0, viaBusyBox.exitCode, viaBusyBox.output)
+        assertTrue(ran.exists(), "run in a session from Magisk's BusyBox")
+        assertEquals(emptyList<String>(), dev.sessions())
+    }
+
+    @Test
+    fun `a stop that can't confirm a session is gone fails and keeps its record`(@TempDir tmpDir: Path) {
+        val dev = FakeDevice(tmpDir)
+        assertEquals(
+            0,
+            dev.run(
+                "mkdir -p \"$STATE_DIR\" && echo \"1 \$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)\" > \"$STATE_DIR/session.4194305\""
+            ).exitCode
+        )
+        // As if the session survived SIGKILL (and without signalling anything on this machine).
+        val kill = "kill -KILL \"-\$g\" 2>/dev/null;"
+        val wait = "while kill -0 \"-\$g\" 2>/dev/null && [ \"\$i\" -lt 10 ]"
+        val confirm = "if kill -0 \"-\$g\" 2>/dev/null; then"
+        // (An id no process can have: above Linux's highest pid_max, so its leader is "gone" too.)
+        val leaderless = "elif [ -z \"\$own\" ]; then"
+        assertTrue(STOP.contains(kill) && STOP.contains(wait) && STOP.contains(confirm) && STOP.contains(leaderless), STOP)
 
         val run = dev.run(
-            command.replace(limit, "LIMIT=1; ").replace("command -v timeout ", "command -v no-such-timeout "),
-            pathFirst = bin
+            STOP.replace(kill, "true;").replace(wait, "while [ \"\$i\" -lt 1 ]").replace(confirm, "if true; then")
+                .replace(leaderless, "elif false; then")
         )
 
-        assertEquals(124, run.exitCode, "stopped by the watchdog, reported like timeout(1): ${run.output}")
+        assertEquals(1, run.exitCode, run.output)
+        assertTrue(run.output.contains("start check session 4194305 is still running after SIGKILL"), run.output)
+        assertEquals(listOf("session.4194305"), dev.sessions(), "kept, so the next deploy stops it first")
+    }
+
+    @Test
+    @Timeout(value = 240, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    fun `a session whose leader is gone is only signalled by the check that reaped it`(@TempDir tmpDir: Path) {
+        val dev = FakeDevice(tmpDir)
+        val bin = sessionTools(tmpDir)
+        val sessions = STOP.substringBefore("failed=0; ")
+        assertTrue(sessions.endsWith("return \"\$ok\"; }; "), sessions)
+        val r = "/data/swonal/packages/leader-ready"
+
+        val run = dev.run(
+            "rm -f \"$r\"; boot=\$(cat /proc/sys/kernel/random/boot_id 2>/dev/null); " +
+                // A group whose leader has exited, leaving a member behind.
+                "setsid sh -c 'sleep 300 </dev/null >/dev/null 2>&1 & echo \"\$!\" > \"\$1\"' sh \"$r\" </dev/null >/dev/null 2>&1 & p=\$!; " +
+                "wait \"\$p\"; i=0; while [ ! -s \"$r\" ] && [ \"\$i\" -lt 300 ]; do sleep 0.2; i=\$((i+1)); done; read -r child < \"$r\"; " +
+                "mkdir -p \"$STATE_DIR\"; echo \"1 \$boot\" > \"$STATE_DIR/session.\$p\"; " +
+                "($STOP); echo \"stop=\$?\"; if kill -0 \"\$child\" 2>/dev/null; then echo child-alive; fi; " +
+                "[ -f \"$STATE_DIR/session.\$p\" ] && echo record-kept; " +
+                "(${sessions}stop_session \"$STATE_DIR/session.\$p\" own); echo \"own=\$?\"; " +
+                "if kill -0 \"\$child\" 2>/dev/null; then echo child-still-alive; kill -KILL \"-\$p\"; fi",
+            bin,
+            waitSec = 180
+        )
+
+        assertTrue(run.output.contains("stop=1"), "a later stop can't tell the group is the check's: ${run.output}")
+        assertTrue(run.output.contains("has outlived its leader; not signalling it"), run.output)
+        assertTrue(run.output.contains("child-alive") && run.output.contains("record-kept"), run.output)
+        assertTrue(run.output.contains("own=0"), "the start command that reaped the leader stops it: ${run.output}")
+        assertFalse(run.output.contains("child-still-alive"), run.output)
+        assertEquals(emptyList<String>(), dev.sessions())
+    }
+
+    @Test
+    @Timeout(value = 240, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    fun `the deadline still stops the check when its marker can't be written`(@TempDir tmpDir: Path) {
+        val dev = FakeDevice(tmpDir)
+        val bin = sessionTools(tmpDir)
+        dev.writeStaged("check-daemon.sh", "sleep 300 &\necho \$! > child.pid\nwait\n")
+        assertEquals(0, dev.run(PREPARE, bin).exitCode)
+        val deadline = "(sleep ${DaemonBundleInstaller.START_CHECK_TIMEOUT_SEC}; echo > \"\$S/timedout.\$starter\"; "
+        assertTrue(CHECK.contains(deadline), CHECK)
+
+        val run = dev.run(
+            CHECK.replace(deadline, "(sleep 20; echo > \"/data/swonal/no-such-dir/timedout.\$starter\"; "),
+            bin,
+            waitSec = 180
+        )
+
+        assertEquals(143, run.exitCode, "SIGTERM from the deadline, without its marker: ${run.output}")
+        assertFalse(dev.isRunning(dev.read(STAGING_DIR, "child.pid")), "the check's child is gone too")
+        assertEquals(emptyList<String>(), dev.sessions())
+    }
+
+    @Test
+    @Timeout(value = 240, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    fun `a session recorded in an earlier boot is forgotten without signalling it`(@TempDir tmpDir: Path) {
+        // Without a boot id (e.g. Git Bash), records are never dropped for their boot.
+        assumeTrue(File("/proc/sys/kernel/random/boot_id").canRead(), "no boot id on this machine")
+        assertStaleRecordLeavesGroupAlone(tmpDir) { "\$start earlier-boot" }
+    }
+
+    @Test
+    @Timeout(value = 240, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    fun `a session id now used by a process started at another time is forgotten without signalling it`(@TempDir tmpDir: Path) {
+        assertStaleRecordLeavesGroupAlone(tmpDir) { "\$((start + 1)) \$boot" }
+    }
+
+    /**
+     * A real session (its own process group) whose id a record names, with the record's text from
+     * [record] (shell words; `boot` and `start`, the group's real start time, are set): the stop
+     * forgets the record and leaves the group alone. The control: with its real boot and start
+     * time, the same stop kills the group.
+     */
+    private fun assertStaleRecordLeavesGroupAlone(tmpDir: Path, record: () -> String) {
+        val dev = FakeDevice(tmpDir)
+        val bin = sessionTools(tmpDir)
+        fun runWith(recordText: String) = dev.run(
+            "boot=\$(cat /proc/sys/kernel/random/boot_id 2>/dev/null); r=/data/swonal/packages/leader-ready; rm -f \"\$r\"; " +
+                // A session leader that stays itself (`; :`, so the shell doesn't exec sleep), and is
+                // done starting once it has written the file.
+                "setsid sh -c 'echo > \"\$1\"; sleep 300; :' sh \"\$r\" </dev/null >/dev/null 2>&1 & p=\$!; i=0; " +
+                "while [ ! -f \"\$r\" ] && [ \"\$i\" -lt 300 ]; do sleep 0.2; i=\$((i+1)); done; " +
+                "read -r st < \"/proc/\$p/stat\"; set -- \${st##*) }; start=\${20}; " +
+                "mkdir -p \"$STATE_DIR\"; echo \"$recordText\" > \"$STATE_DIR/session.\$p\"; " +
+                "($STOP); echo \"stop=\$?\"; sleep 1; " +
+                "if kill -0 \"-\$p\" 2>/dev/null; then echo still-running; kill -KILL \"-\$p\"; fi",
+            bin,
+            waitSec = 180
+        )
+
+        val stale = runWith(record())
+
+        assertTrue(stale.output.contains("stop=0"), stale.output)
+        assertTrue(stale.output.contains("still-running"), "a group the record no longer names is left alone: ${stale.output}")
+        assertEquals(emptyList<String>(), dev.sessions())
+
+        val current = runWith("\$start \$boot")
+
+        assertTrue(current.output.contains("stop=0"), current.output)
+        assertFalse(current.output.contains("still-running"), "the control: a current record's group is killed: ${current.output}")
+        assertEquals(emptyList<String>(), dev.sessions())
     }
 
     @Test
     fun `the built-in fallback check matches the bundled check-daemon sh`() {
         val script = locateDaemonFile("check-daemon.sh").readText().replace("\r\n", "\n")
-        val cmd = DaemonBundleInstaller.START_CHECK_COMMAND
+        val cmd = DaemonBundleInstaller.START_CHECK_FALLBACK
         val scriptImports = Regex("(?m)^CHECK='([^']+)'$").find(script)?.groupValues?.get(1)
         val fallbackImports = Regex("python3 -c '([^']+)'").find(cmd)?.groupValues?.get(1)
         assertNotNull(scriptImports, "check-daemon.sh defines CHECK='...'")
         assertEquals(scriptImports, fallbackImports)
 
-        // The same limits, applied by timeout(1) or, without it, by the same watchdog.
-        assertTrue(script.contains("\nLIMIT=${DaemonBundleInstaller.START_CHECK_TIMEOUT_SEC}\nKILL_AFTER=5\n"), script)
-        assertTrue(cmd.contains("LIMIT=${DaemonBundleInstaller.START_CHECK_TIMEOUT_SEC}; KILL_AFTER=5; "), cmd)
-        for (text in listOf(
-            "exec timeout -k \"\$KILL_AFTER\" \"\$LIMIT\" python3 -c ",
-            "kill -TERM \"\$pid\" 2>/dev/null || exit 0",
-            "kill -KILL \"\$pid\" 2>/dev/null",
-            "[ \"\$status\" -ne 143 ] || status=124"
-        )) {
-            assertTrue(cmd.contains(text), "fallback is missing `$text`")
-            assertTrue(script.contains(text), "check-daemon.sh is missing `$text`")
-        }
+        // Both hand over to Python with no limit of their own: the session deadline covers them.
+        assertTrue(script.trimEnd().endsWith("\nexec python3 -c \"\$CHECK\""), script)
+        assertTrue(cmd.endsWith("; exec python3 -c '$IMPORTS'"), cmd)
 
         assertTrue(script.contains("MAGISK_BUSYBOX=/data/adb/magisk/busybox\n"), "check-daemon.sh checks with Magisk's BusyBox")
         for (text in listOf("/data/adb/magisk/busybox", "shell syntax check failed (Magisk BusyBox sh)")) {
@@ -578,11 +942,40 @@ class DaemonBundleInstallerTest {
         }
     }
 
+    /**
+     * A directory to put first on the PATH for the session tests: with a `setsid` made with Perl when
+     * this machine has none (Git Bash on Windows), else empty.
+     */
+    private fun sessionTools(tmpDir: Path): File {
+        val bin = tmpDir.resolve("session-bin").toFile().apply { mkdirs() }
+        if (shellSucceeds("command -v setsid")) return bin
+        assumeTrue(shellSucceeds("command -v perl"), "no setsid, and no perl to make one")
+        File(bin, "setsid").apply {
+            writeText(
+                "#!/bin/sh\nexec perl -MPOSIX -e 'POSIX::setsid() >= 0 or die \"setsid: \$!\"; " +
+                    "exec { \$ARGV[0] } @ARGV or die \"exec: \$!\"' \"\$@\"\n"
+            )
+            setExecutable(true)
+        }
+        return bin
+    }
+
+    private fun shellSucceeds(command: String): Boolean {
+        val process = try {
+            ProcessBuilder("sh", "-c", "$command >/dev/null 2>&1").start()
+        } catch (e: java.io.IOException) {
+            assumeTrue(false, "no POSIX sh on this machine: ${e.message}")
+            throw e
+        }
+        assertTrue(process.waitFor(60, TimeUnit.SECONDS), "`$command` did not finish")
+        return process.exitValue() == 0
+    }
+
     @Test
     fun `deployBundle does not run the start check when staging fails`(@TempDir tmpDir: Path) = runBlocking {
         val host = RecordingDeployHost(buildResult = RootShell.CommandResult(1, "", "cp: No space left on device"))
 
-        val result = DaemonBundleInstaller.deployBundle(
+        val result = deploy(
             writeDaemonBundle(tmpDir),
             tmpDir.resolve("stage").toFile(),
             host
@@ -592,8 +985,9 @@ class DaemonBundleInstallerTest {
             DaemonBundleInstaller.DeployResult.Failed("Daemon deploy failed: cp: No space left on device"),
             result
         )
-        assertEquals(3, host.commands.size, host.commands.toString())
-        assertFalse(host.commands.contains(DaemonBundleInstaller.START_CHECK_COMMAND))
+        assertEquals(4, host.commands.size, host.commands.toString())
+        assertEquals(PREPARE, host.commands[1])
+        assertFalse(host.commands.contains(CHECK))
         assertEquals("rm -rf \"$STAGING_DIR\"", host.commands.last())
     }
 
@@ -601,7 +995,7 @@ class DaemonBundleInstallerTest {
     fun `deployBundle skips a device without an installed daemon`(@TempDir tmpDir: Path) = runBlocking {
         val host = RecordingDeployHost(daemonInstalled = false)
 
-        val result = DaemonBundleInstaller.deployBundle(
+        val result = deploy(
             writeDaemonBundle(tmpDir),
             tmpDir.resolve("stage").toFile(),
             host
@@ -621,11 +1015,13 @@ class DaemonBundleInstallerTest {
     }
 
     private fun assertRefusedWithoutTouchingLiveDaemon(host: RecordingDeployHost) {
-        assertEquals(4, host.commands.size, "exists check, build, start check, cleanup: ${host.commands}")
-        assertEquals(DaemonBundleInstaller.START_CHECK_COMMAND, host.commands[2])
-        assertEquals("rm -rf \"$STAGING_DIR\"", host.commands[3])
+        assertEquals(6, host.commands.size, "exists check, stop old checks, build, start check, stop it, cleanup: ${host.commands}")
+        assertEquals(PREPARE, host.commands[1])
+        assertEquals(listOf(CHECK, STOP), host.commands.subList(3, 5), "the check is confirmed stopped first")
+        assertEquals("rm -rf \"$STAGING_DIR\"", host.commands[5])
         for (cmd in host.commands) {
-            assertFalse(cmd.contains("mv "), "no swap after a failed start check: $cmd")
+            // (The start check's only `mv` renames its session record into place.)
+            assertFalse(cmd != CHECK && cmd.contains("mv "), "no swap after a failed start check: $cmd")
             assertFalse(cmd.contains(BACKUP_DIR), "the previous rollback backup is kept: $cmd")
             assertFalse(cmd.contains(BOOT_SCRIPT), "the boot script is untouched: $cmd")
         }
@@ -634,7 +1030,8 @@ class DaemonBundleInstallerTest {
     /**
      * Answers the exists check, the staging build and the swap from [daemonInstalled], [buildResult]
      * and [swapResult] (calling [onSwap] first), the start check from [checkResult]
-     * (calling [onCheck] first), and anything else with success. Cancellation behaves as with [RootShell].
+     * (calling [onCheck] first), the n-th stop of start checks (1 = before staging) from
+     * [stopResult], and anything else with success. Cancellation behaves as with [RootShell].
      */
     private class RecordingDeployHost(
         private val daemonInstalled: Boolean = true,
@@ -642,8 +1039,10 @@ class DaemonBundleInstallerTest {
         private val checkResult: RootShell.CommandResult? = ok(),
         private val swapResult: RootShell.CommandResult = ok(),
         private val onCheck: () -> Unit = {},
-        private val onSwap: () -> Unit = {}
+        private val onSwap: () -> Unit = {},
+        private val stopResult: (Int) -> RootShell.CommandResult? = { ok() }
     ) : DaemonBundleInstaller.DeployHost {
+        private var stops = 0
         val commands = mutableListOf<String>()
         val timeouts = mutableListOf<Long>()
         val errors = mutableListOf<String>()
@@ -664,8 +1063,12 @@ class DaemonBundleInstallerTest {
         override suspend fun runWithTimeout(command: String, timeoutMs: Long): RootShell.CommandResult? = likeRootShell {
             commands += command
             timeouts += timeoutMs
-            onCheck()
-            checkResult
+            if (command.contains("command -v setsid ")) {
+                onCheck()
+                checkResult
+            } else {
+                stopResult(++stops)
+            }
         }
 
         /**
@@ -681,10 +1084,6 @@ class DaemonBundleInstallerTest {
 
         override fun logError(message: String, error: Throwable?) {
             errors += message
-        }
-
-        private companion object {
-            fun ok() = RootShell.CommandResult(0, "", "")
         }
     }
 
@@ -720,22 +1119,45 @@ class DaemonBundleInstallerTest {
         }
 
         /** Runs [command] in `sh` with the device paths mapped under the test's directory. */
-        fun run(command: String, pathFirst: File? = null): ShellRun {
+        fun run(command: String, pathFirst: File? = null, waitSec: Long = 30): ShellRun {
+            val process = start(shell(command, pathFirst).redirectErrorStream(true))
+            val output = process.inputStream.bufferedReader().use { it.readText() }
+            assertTrue(process.waitFor(waitSec, TimeUnit.SECONDS), "shell command did not finish")
+            return ShellRun(process.exitValue(), output)
+        }
+
+        /** Starts [command] like [run] without waiting for it; its output goes to a file. */
+        fun start(command: String, pathFirst: File? = null): Process =
+            start(shell(command, pathFirst).redirectErrorStream(true).redirectOutput(File(rootPath, "background-${System.nanoTime()}.out")))
+
+        fun writeStaged(child: String, text: String) = write(STAGING_DIR, child, text)
+
+        /** Whether the process [pid] (as the shell names it) is still there. */
+        fun isRunning(pid: String): Boolean {
+            val id = pid.trim()
+            assertTrue(id.matches(Regex("[0-9]+")), "not a pid: `$pid`")
+            return run("kill -0 $id 2>/dev/null").exitCode == 0
+        }
+
+        /** The start check sessions recorded in the state directory. */
+        fun sessions(): List<String> =
+            file(STATE_DIR).listFiles().orEmpty().map { it.name }.filter { it.startsWith("session.") }.sorted()
+
+        private fun shell(command: String, pathFirst: File?): ProcessBuilder {
             // From a file, not `sh -c`: on Windows, ProcessBuilder doesn't escape quotes inside an argument.
             val script = File(rootPath, "command-${System.nanoTime()}.sh").apply { writeText(map(command) + "\n") }
-            val builder = ProcessBuilder("sh", script.absolutePath).redirectErrorStream(true)
+            val builder = ProcessBuilder("sh", script.absolutePath)
             if (pathFirst != null) {
                 builder.environment()["PATH"] = pathFirst.absolutePath + File.pathSeparator + builder.environment()["PATH"].orEmpty()
             }
-            val process = try {
-                builder.start()
-            } catch (e: java.io.IOException) {
-                assumeTrue(false, "no POSIX sh on this machine: ${e.message}")
-                throw e
-            }
-            val output = process.inputStream.bufferedReader().use { it.readText() }
-            assertTrue(process.waitFor(30, TimeUnit.SECONDS), "shell command did not finish")
-            return ShellRun(process.exitValue(), output)
+            return builder
+        }
+
+        private fun start(builder: ProcessBuilder): Process = try {
+            builder.start()
+        } catch (e: java.io.IOException) {
+            assumeTrue(false, "no POSIX sh on this machine: ${e.message}")
+            throw e
         }
 
         private fun write(devicePath: String, child: String?, text: String) {
