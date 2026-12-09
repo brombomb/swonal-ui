@@ -4321,7 +4321,8 @@ class SwonalRepository(
          * The weight a hold it keeps waits for on the motor ([weightShown]): the one it asked for
          * ([weightCommandFor], set as it comes in, whether sent, owed or already on the motor); for one with none,
          * that of the held step load it superseded with that weight still on its way ([applyRemoteStepLoad]); else
-         * null.
+         * null. Replaced by what went out when an owed one is delivered ([followRemoteStepLoad]: in standard if
+         * experimental modes were turned off meanwhile) or sent again ([resendHeldStepWeightLocked]).
          */
         var weight: WeightCommand? = null
         /**
@@ -4344,6 +4345,11 @@ class SwonalRepository(
         var weightAckSeq = -1L
         /** Whether the motor had its [weight] as it came in, with nothing sent or on its way since ([motorHasLoad]). */
         var weightAlreadyOn = false
+        /**
+         * The direct daemon socket open when [weightAlreadyOn] was judged (null: none). That counts only while it is still
+         * the open one: a frame from it taken in after a new socket replaced it says nothing about the daemon there.
+         */
+        var weightAlreadyOnVia: WebSocket? = null
         /** The last answer given ("state:reason"), so the same one isn't sent on every frame. */
         var lastAnswer: String? = null
     }
@@ -4450,6 +4456,7 @@ class SwonalRepository(
                         owedWeight = null
                         weightIntentSeq.incrementAndGet()
                         step.weightAlreadyOn = true
+                        step.weightAlreadyOnVia = localDaemon.currentSocket()
                     } else {
                         val result = if (owing) MotorSend.REFUSED
                         else setWeight(c.weightLb, c.mode, c.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false)
@@ -4478,6 +4485,7 @@ class SwonalRepository(
                     step.weightOutAtMs = carried.weightOutAtMs
                     // Its own acknowledgement of that send, never the earlier one's ([ackHeldStepWeightLocked]).
                     step.weightAlreadyOn = carried.weightAlreadyOn
+                    step.weightAlreadyOnVia = carried.weightAlreadyOnVia
                 }
             }
             updateButtonEngageHoldLocked()
@@ -4693,6 +4701,7 @@ class SwonalRepository(
             it.weight = weight
             it.weightOutAtMs = step.weightOutAtMs
             it.weightAlreadyOn = step.weightAlreadyOn
+            it.weightAlreadyOnVia = step.weightAlreadyOnVia
             it.lastAnswer = step.lastAnswer
         }
     }
@@ -4740,14 +4749,16 @@ class SwonalRepository(
 
     /**
      * Under [telemetryLock]: moves [step] past its own owed weight's delivery ([owedWeightDelivered]:
-     * that send is still its weight, and went out just now, [RemoteStepLoad.weightOutAtMs]), and returns
-     * whether it is still the newest weight intent.
+     * that send is still its weight, and went out just now, [RemoteStepLoad.weightOutAtMs]; its weight becomes what
+     * went out, [OwedWeightDelivery.command]), and returns whether it is still the newest weight intent.
      */
     private fun followRemoteStepLoad(step: RemoteStepLoad): Boolean = synchronized(weightSendLock) {
         owedWeightDelivered?.let {
             if (it.fromSeq == step.seq) {
                 step.seq = it.toSeq
                 step.weightOutAtMs = monotonicNowMs()
+                // What went out, which a frame must show to settle it (standard, if experimental modes were turned off).
+                if (step.weight != null) step.weight = it.command
             }
         }
         weightIntentSeq.get() == step.seq
@@ -4820,13 +4831,19 @@ class SwonalRepository(
      * one built before a load still on its way (60 lb on the motor, 30 lb on its way through server-app, then 60 lb
      * again) shows the weight before the motor has it again. Nor does a frame after a send through server-app: no
      * acknowledgement there orders the two, so that weight is sent again on the direct socket once
-     * [HELD_WEIGHT_LAND_MS] is up ([resendHeldStepWeightLocked]), and its acknowledgement then settles it.
+     * [HELD_WEIGHT_LAND_MS] is up ([resendHeldStepWeightLocked]), and its acknowledgement then settles it. An
+     * acknowledgement (or a weight already on as the step load came in) counts only while its socket is still the open
+     * one, and only on a frame that shows the weight: one confirmed on a socket that closed before it was taken in says
+     * nothing about the daemon on its successor (a restarted daemon may have another load), whose own send and
+     * acknowledgement settle it instead.
      */
     private fun heldStepWeightShown(step: RemoteStepLoad, frame: TelemetryFrame): Boolean {
         val weight = step.weight ?: return true
-        if (frame.linkLost) return false
-        if (step.weightAlreadyOn) return weight.isShownBy(frame)
-        return step.weightAckSeq == step.seq && step.weightAck?.confirmed == true
+        if (frame.linkLost || !weight.isShownBy(frame)) return false
+        // Judged with another direct socket open: the resend and its acknowledgement settle it instead.
+        if (step.weightAlreadyOn) return step.weightAlreadyOnVia === localDaemon.currentSocket()
+        val ack = step.weightAck ?: return false
+        return step.weightAckSeq == step.seq && ack.confirmed && ack.ws === localDaemon.currentSocket()
     }
 
     /**
@@ -4887,13 +4904,7 @@ class SwonalRepository(
         if (step.userId != activeLifterKey()) return
         // Within the daemon's range as it is now, as an owed weight goes out ([carryOwedWeight]), and in standard if
         // experimental modes were turned off since ([setWeight] sends none then): the hold waits for that.
-        val c = weightCommandFor(held.weightLb, held.mode, held.modifierPct).let {
-            if (Units.isExperimentalMode(it.mode) && !prefs.experimentalModesEnabled) {
-                weightCommandFor(held.weightLb, STANDARD_PROFILE, 0)
-            } else {
-                it
-            }
-        }
+        val c = deliverableCommand(weightCommandFor(held.weightLb, held.mode, held.modifierPct))
         synchronized(weightSendLock) {
             // Still the newest weight intent, or it isn't this step load's to send (the next settle ends it).
             if (weightIntentSeq.get() != step.seq || owedWeight?.seq == step.seq) return
@@ -5066,8 +5077,21 @@ class SwonalRepository(
      */
     private var owedWeight: OwedWeight? = null
 
-    /** An owed weight that went out: the [weightIntentSeq] it was owed under, and the one its send took. */
-    private class OwedWeightDelivery(val fromSeq: Long, val toSeq: Long)
+    /**
+     * An owed weight that went out: the [weightIntentSeq] it was owed under, the one its send took, and what went out
+     * ([command]: in standard if experimental modes were turned off while it was owed, see [deliverableCommand]).
+     */
+    private class OwedWeightDelivery(val fromSeq: Long, val toSeq: Long, val command: WeightCommand)
+
+    /**
+     * [c] as the kiosk may send it now: an experimental mode goes out in standard once experimental modes are turned
+     * off, as the opt-out does for the motor's weight while it is off ([syncExperimentalModesToDaemon]). For a weight the
+     * kiosk already took on (owed, or a held step weight sent again), which [setWeight] would otherwise refuse each
+     * time, leaving it owed (and a held step load's button hold on) for good: also one owed because it was asked for in
+     * an experimental mode with them already off (any "disabled" message is shown only as it came in).
+     */
+    private fun deliverableCommand(c: WeightCommand): WeightCommand =
+        if (Units.isExperimentalMode(c.mode) && !prefs.experimentalModesEnabled) weightCommandFor(c.weightLb, STANDARD_PROFILE, 0) else c
 
     /**
      * The last owed weight that went out ([deliverOwedWeight], [carryOwedWeight]), so a Companion's
@@ -6072,11 +6096,12 @@ class SwonalRepository(
             if (isWeightCurrentlyEngaged() || motorBoardLinkLost() || loadBlockedNow()) return
             // A Companion's step weight waits for its own attachment, which goes first.
             if (remoteStepLoad?.let { it.accessory != null && it.hasWeight && it.seq == owed.seq } == true) return
-            val c = owed.command
+            // In standard if experimental modes were turned off while it was owed: setWeight would refuse it each time.
+            val c = deliverableCommand(weightCommandFor(owed.command.weightLb, owed.command.mode, owed.command.modifierPct))
             // Sent: the newest weight now, whose own refusal would owe it again.
             if (setWeight(c.weightLb, c.mode, c.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false) == MotorSend.SENT) {
                 owedWeight = null
-                owedWeightDelivered = OwedWeightDelivery(owed.seq, weightIntentSeq.get())
+                owedWeightDelivered = OwedWeightDelivery(owed.seq, weightIntentSeq.get(), c)
                 // Still the same lifter's weight, if it was one ([lifterWeightSeq]).
                 if (owed.seq == lifterWeightSeq) lifterWeightSeq = weightIntentSeq.get()
             }
@@ -6100,13 +6125,14 @@ class SwonalRepository(
             // Not a Companion's step weight ahead of its attachment, which only a frame sends
             // ([deliverOwedRemoteAttachment]): the set would start at the new weight on the old attachment.
             if (remoteStepLoad?.let { it.accessory != null && it.hasWeight && it.seq == owed.seq } == true) return
-            // Within the daemon's range as it is now, as setWeight sends it.
-            val c = weightCommandFor(owed.command.weightLb, owed.command.mode, owed.command.modifierPct)
+            // Within the daemon's range as it is now, as setWeight sends it, and in standard if experimental modes were
+            // turned off while it was owed.
+            val c = deliverableCommand(weightCommandFor(owed.command.weightLb, owed.command.mode, owed.command.modifierPct))
             val atMs = monotonicNowMs()
             // Not taken: the enable can't go out on this socket either, and it is still owed.
             if (!sendWeightOn(ws, viaLocal, c, requireDisengaged = true)) return
             owedWeight = null
-            owedWeightDelivered = OwedWeightDelivery(owed.seq, noteWeightSent(ws, atMs, c, requireDisengaged = true))
+            owedWeightDelivered = OwedWeightDelivery(owed.seq, noteWeightSent(ws, atMs, c, requireDisengaged = true), c)
             if (owed.seq == lifterWeightSeq) lifterWeightSeq = weightIntentSeq.get()
             c
         }

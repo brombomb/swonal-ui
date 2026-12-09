@@ -897,7 +897,13 @@ class ServerPathLoadHoldTest {
      * weight (60 lb) held for reps counted on the set shown, then logged and sent through the server. The daemon hasn't
      * taken it yet (server-app forwards it on its own connection): its frames, on either link, show [motorLb].
      */
-    private inner class HeldStepSentThroughServer(landMs: Long, profile: String? = null, holdSupport: Boolean = true) {
+    private inner class HeldStepSentThroughServer(
+        landMs: Long,
+        profile: String? = null,
+        holdSupport: Boolean = true,
+        /** Experimental modes turned off while the step weight is owed, before the set is logged. */
+        optOutWhileOwed: Boolean = false,
+    ) {
         val fake = FakeServer()
         val motorLb = AtomicReference(25.0)
         val daemonUp = AtomicBoolean(false)
@@ -947,6 +953,7 @@ class ServerPathLoadHoldTest {
             if (profile != null) assertTrue(repo.setExperimentalModesEnabled(true))
             repo.applyRemoteStepLoad("s1", null, 60.0, profile, null, null) { statuses += it }
             assertEquals(StepLoadStatus.OWED, statuses.last().state)
+            if (optOutWhileOwed) assertTrue(repo.setExperimentalModesEnabled(false))
 
             // Logged: a weight-off frame sends it through the server, the only link up.
             repo.resetReps()
@@ -1081,6 +1088,24 @@ class ServerPathLoadHoldTest {
         assertEquals(60.0, resent["weight_lb"]?.jsonPrimitive?.content?.toDouble())
         assertEquals("standard", resent["profile"]?.jsonPrimitive?.content)
         assertEquals(true, resent[REQUIRE_DISENGAGED]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(listOf<Boolean?>(true, false), held.holds())
+    }
+
+    @Test
+    fun `a held step weight owed in an experimental mode goes out in standard once experimental modes are turned off`() {
+        // Owed for reps counted, in an experimental mode; turned off before the log. The log still sends it, in standard
+        // (as the opt-out puts the motor's own weight in standard), flagged, rather than having it refused for good.
+        val held = HeldStepSentThroughServer(landMs = 60_000L, profile = "bell_eccentric", optOutWhileOwed = true)
+        val sent = held.fake.loads("set_weight").single()
+        assertEquals(60.0, sent["weight_lb"]?.jsonPrimitive?.content?.toDouble())
+        assertEquals("standard", sent["profile"]?.jsonPrimitive?.content)
+        assertEquals(true, sent[REQUIRE_DISENGAGED]?.jsonPrimitive?.booleanOrNull)
+        // The hold still waits for the daemon to acknowledge it on the direct socket.
+        held.directLinkUp()
+        assertEquals(listOf<Boolean?>(true), held.holds())
+        held.resendOnce()
+        held.daemonTakesTheWeight()
+        assertEquals("standard", held.ofType("set_weight").single()["profile"]?.jsonPrimitive?.content)
         assertEquals(listOf<Boolean?>(true, false), held.holds())
     }
 
