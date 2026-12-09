@@ -169,7 +169,8 @@ async def handle_ble_event(event: dict) -> None:
             # shows and its set_accessory hasn't landed: engaging now would use the old one (on a
             # HANDLES -> BAR step, with the bar-tilt cutout disarmed). STEP_LOAD_PENDING: an app
             # holds the next step's load (hold_button_engage): engaging now would lift the old
-            # step's weight. Tell every client why nothing happened.
+            # step's weight. toggle_resistance has already tried to send a disengage (the board
+            # latches a button-2 press on by itself). Tell every client why nothing engaged.
             logger.warning("Button engage refused: %s", exc)
             refusal = {"type": "safety_event", "reason": exc.code, "source": "button"}
             refusal.update(exc.safety_event_fields())

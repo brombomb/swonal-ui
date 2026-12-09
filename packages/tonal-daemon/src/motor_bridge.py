@@ -275,10 +275,12 @@ UNKNOWN_ACCESSORY = "UNKNOWN"
 class ButtonEngageHeld(RuntimeError):
     """A Smart Handle / Bar button press asked to engage while an app holds button engages.
 
-    Raised by ``toggle_resistance(from_button=True)``; the subclasses say why (``code`` is the
-    ``reason`` of the ``safety_event`` the daemon broadcasts). Turning the weight off is never
-    refused. A RuntimeError, so callers that already catch RuntimeError from toggle_resistance
-    keep working.
+    Raised by ``toggle_resistance(from_button=True)``, after it has tried to send a disengage
+    (the board latches a button-2 press on by itself; see _disengage_after_held_press_unlocked);
+    the subclasses say why (``code`` is the ``reason``
+    of the ``safety_event`` the daemon broadcasts). Turning the weight off is never refused. A
+    RuntimeError, so callers that already catch RuntimeError from toggle_resistance keep
+    working.
     """
 
     code = ""
@@ -1568,9 +1570,10 @@ class MotorBridge:
         (ButtonEngageHeld) if it would engage while an app holds button engages for a pending
         step load (StepLoadPendingRefused) or an app's declared expected attachment differs from
         the active one (ButtonEngageRefused); checked again under the command lock, so a
-        declaration or hold that lands while the press waits for the lock still holds it.
-        Turning the weight off is never refused. Without a declaration or hold (or without
-        ``from_button``) it behaves as before.
+        declaration or hold that lands while the press waits for the lock still holds it. A
+        refused press also sends a disengage, under the lock, so a latch the board set on by
+        itself for that press doesn't stay on. Turning the weight off is never refused. Without
+        a declaration or hold (or without ``from_button``) it behaves as before.
         """
         if self._link_lost and not self.mock_mode:  # refuse now, don't queue behind a reconnect
             raise RuntimeError("Cannot toggle resistance: motor board link lost (reconnecting)")
@@ -1580,17 +1583,53 @@ class MotorBridge:
             await self._disengage_during_bring_up()
             return self.weight_enabled
         if from_button and not self._toggle_turns_off():
-            self._check_button_engage_allowed()
+            try:
+                self._check_button_engage_allowed()
+            except ButtonEngageHeld:
+                async with self._cmd_lock:
+                    await self._disengage_after_held_press_unlocked()
+                raise
         epoch = self._off_epoch
         async with self._cmd_lock:
             if self._toggle_turns_off():
                 await self._disable_resistance_unlocked()
             else:
                 if from_button:
-                    self._check_button_engage_allowed()
+                    try:
+                        self._check_button_engage_allowed()
+                    except ButtonEngageHeld:
+                        await self._disengage_after_held_press_unlocked()
+                        raise
                 self._refuse_enable_after_weight_off(epoch)
                 await self._enable_resistance_unlocked()
             return self.weight_enabled
+
+    async def _disengage_after_held_press_unlocked(self) -> None:
+        """Disengage after a refused button engage (caller holds _cmd_lock).
+
+        The motor board latches resistance on by itself on a button-2 press (see
+        _is_accessory_button_press), before the daemon decides. Without this, a refused press
+        would leave that latch on (at the old step's weight, or on the old attachment) until the
+        uncommanded-engage guard clears it after its grace period. Like any button press, the
+        refusal waits for the lock (and so for a bring-up in progress) before it is reported.
+
+        Sent in FAULT too, where weight_enabled True only means "possibly on". Skipped when the
+        weight was commanded on while the refused press waited for the lock (an app's own engage
+        is never undone), in STOCK_MODE or DISCONNECTED (the daemon doesn't drive the motor
+        then), and on a read-only link (_read_only_link: like the automatic cutoffs, it would
+        only fail and put the bridge in FAULT). A failed disengage
+        is only logged (a failed write leaves FAULT, as for any disengage, and the guard keeps
+        retrying); the refusal is still raised, so the apps are told why the press didn't
+        engage.
+        """
+        if self.state in ("STOCK_MODE", "DISCONNECTED") or self._read_only_link():
+            return
+        if self.weight_enabled and self.state != "FAULT":
+            return
+        try:
+            await self._disable_resistance_unlocked()
+        except Exception as exc:
+            logger.critical("Disengage after a refused button engage FAILED: %s", exc)
 
     async def set_accessory(self, accessory: str, require_disengaged: bool = False) -> None:
         """Set the selected accessory (HANDLES, BAR, ROPE, ANKLE_STRAPS, BODYWEIGHT).
