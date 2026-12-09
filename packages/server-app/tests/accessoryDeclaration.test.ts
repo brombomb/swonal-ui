@@ -170,14 +170,124 @@ describe('AccessoryDeclaration', () => {
     expect(d.reconnected()).toBeNull();
   });
 
-  it('keeps each declaration, and forgets it as it is cleared', () => {
+  it('keeps each declaration, and forgets it only once the daemon confirms its clear', () => {
     const kept: Array<string | null> = [];
     const d = new AccessoryDeclaration((declared) => kept.push(declared));
     d.stepAttachmentSent('BAR', 'HANDLES');
     d.stepAttachmentRefused('HANDLES');
     expect(kept).toEqual(['BAR']);
     d.liveFrame('BAR');
+    // The clear went out, unconfirmed: a reload now still clears it.
+    expect(kept).toEqual(['BAR']);
+    d.replied(null, true);
     expect(kept).toEqual(['BAR', null]);
+  });
+
+  it("forgets a left-behind declaration once its clear is confirmed, so a later reload sends no clear", () => {
+    // sessionStorage stand-in: a later load sees what this one kept.
+    let stored: string | null = 'BAR';
+    const load = () => {
+      const d = new AccessoryDeclaration((declared) => {
+        stored = declared;
+      });
+      if (stored) d.leftBehind();
+      return d;
+    };
+    const first = load();
+    expect(first.reconnected()).toEqual(declare(null));
+    first.replied(null, true);
+    expect(stored).toBeNull();
+    // Reloaded again with nothing declared since: no clear, so a kiosk's newer declaration stays.
+    expect(load().reconnected()).toBeNull();
+  });
+
+  it('keeps a clear owed across a reload until the daemon confirms it', () => {
+    let stored: string | null = null;
+    const load = () => {
+      const d = new AccessoryDeclaration((declared) => {
+        stored = declared;
+      });
+      if (stored) d.leftBehind();
+      return d;
+    };
+    const first = load();
+    first.stepAttachmentSent('BAR', 'HANDLES');
+    first.stepAttachmentRefused('HANDLES');
+    // The workout ends with this tab's socket closed: the clear can't go out.
+    expect(first.workoutEnded()).toEqual(declare(null));
+    first.notSent();
+    expect(stored).toBe('BAR');
+    // Reloaded before the socket came back: the new load still sends the clear.
+    const second = load();
+    expect(second.reconnected()).toEqual(declare(null));
+    second.replied(null, null);
+    expect(stored).toBeNull();
+  });
+
+  it("sends a clear the daemon couldn't save again only after the daemon link drops (a restart reloads its file)", () => {
+    const kept: Array<string | null> = [];
+    const d = new AccessoryDeclaration((declared) => kept.push(declared));
+    d.stepAttachmentSent('BAR', 'HANDLES');
+    d.stepAttachmentRefused('HANDLES');
+    d.workoutEnded();
+    // NOT_PERSISTED: the hold is gone now, but the daemon's file still names the bar, which a restart brings back.
+    d.replied(null, false);
+    // A reload can't change the daemon's file: the stored copy goes, so a reload sends no clear.
+    expect(kept).toEqual(['BAR', null]);
+    // Nor can a drop of this client's own socket.
+    d.linkDropped();
+    expect(d.reconnected()).toBeNull();
+    // The server's daemon link dropped (the daemon may have restarted with the bar again): the clear goes out again.
+    d.linkDropped(true);
+    expect(d.reconnected()).toEqual(declare(null));
+    // Still not saved: it stays owed for the next restart.
+    d.replied(null, false);
+    d.linkDropped(true);
+    expect(d.reconnected()).toEqual(declare(null));
+    // Saved this time: nothing more is owed.
+    d.replied(null, true);
+    d.linkDropped(true);
+    expect(d.reconnected()).toBeNull();
+  });
+
+  it("owes no clear for another client's unsaved clear", () => {
+    const d = new AccessoryDeclaration();
+    d.replied(null, false);
+    d.linkDropped(true);
+    expect(d.reconnected()).toBeNull();
+  });
+
+  it("settles a clear that another app's later declaration superseded, so a reload doesn't clear that one", () => {
+    const kept: Array<string | null> = [];
+    const d = new AccessoryDeclaration((declared) => kept.push(declared));
+    d.stepAttachmentSent('BAR', 'HANDLES');
+    d.stepAttachmentRefused('HANDLES');
+    d.workoutEnded();
+    // The kiosk declared the rope after this clear landed: the clear's reply shows the rope, superseded.
+    d.replied('ROPE', true, true);
+    expect(kept).toEqual(['BAR', null]);
+    d.linkDropped();
+    expect(d.reconnected()).toBeNull();
+  });
+
+  it("doesn't settle a clear on a reply showing another declaration that isn't marked superseded (it may predate the clear)", () => {
+    const kept: Array<string | null> = [];
+    const d = new AccessoryDeclaration((declared) => kept.push(declared));
+    d.stepAttachmentSent('BAR', 'HANDLES');
+    d.stepAttachmentRefused('HANDLES');
+    d.workoutEnded();
+    d.replied('BAR', true);
+    expect(kept).toEqual(['BAR']);
+    d.linkDropped();
+    expect(d.reconnected()).toEqual(declare(null));
+  });
+
+  it("declares nothing for a refusal of the last step's load that arrives after the workout ended", () => {
+    const d = new AccessoryDeclaration();
+    expect(d.stepAttachmentSent('BAR', 'HANDLES')).toBeNull();
+    expect(d.workoutEnded()).toBeNull();
+    expect(d.stepAttachmentRefused('HANDLES')).toBeNull();
+    expect(d.current).toBeNull();
   });
 
   it('takes the motor attachment again from the first live frame after a link drop (a restarted daemon guesses)', () => {

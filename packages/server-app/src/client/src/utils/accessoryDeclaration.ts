@@ -38,10 +38,17 @@ export class AccessoryDeclaration {
   private unsent = false;
   /** Whether a declaration or clear went out that no relayed reply has confirmed yet (see [linkDropped]). */
   private unconfirmed = false;
+  /**
+   * Whether this client's last clear was answered `persisted: false` (`NOT_PERSISTED`): the daemon holds nothing now,
+   * but its file still names the declaration that clear removed, and a daemon restart would bring it back. Sent again
+   * after the server's daemon link drops ([linkDropped]), which is how a daemon restart shows here.
+   */
+  private unsavedClear = false;
 
   /**
-   * [persist] is told each declaration this client makes, and null as it clears one, so a page reloaded while holding
-   * one can clear it the next time it loads ([leftBehind]).
+   * [persist] is told each declaration this client makes, and null once a reply settles a clear of it ([replied]), so
+   * a page reloaded while holding one, or while its clear isn't settled yet, clears it the next time it loads
+   * ([leftBehind]).
    */
   constructor(private readonly persist: (declared: AccessoryType | null) => void = () => {}) {}
 
@@ -51,8 +58,9 @@ export class AccessoryDeclaration {
   }
 
   /**
-   * An earlier load of this page held a declaration when it went away (a reload). The step that owed it isn't shown
-   * any more, so it is cleared once the server's daemon link reads connected ([reconnected]).
+   * An earlier load of this page held a declaration when it went away (a reload), or had cleared it with no reply
+   * settling that yet. The step that owed it isn't shown any more, so it is cleared once the server's daemon link reads
+   * connected ([reconnected]).
    */
   leftBehind(): void {
     if (this.declared === null) this.unsent = true;
@@ -108,9 +116,14 @@ export class AccessoryDeclaration {
     return active !== this.activeAtDeclare ? this.clear() : null;
   }
 
-  /** The workout ended: what it owed is no longer shown, so the declaration is cleared. */
+  /**
+   * The workout ended: what it owed is no longer shown, so the declaration is cleared, and a refusal arriving after
+   * this no longer declares its last step's attachment ([stepAttachmentRefused]; refusals name no request, so one is
+   * taken for a load sent after this, such as the exercise's own attachment on leaving a routine).
+   */
   workoutEnded(): Record<string, unknown> | null {
     this.lifterPick = null;
+    this.lastStepAttachment = null;
     return this.declared === null ? null : this.clear();
   }
 
@@ -123,29 +136,47 @@ export class AccessoryDeclaration {
   }
 
   /**
-   * The daemon relayed a reply to a declaration ([expected]: the declaration it now holds). Once it shows this
-   * client's own state, nothing this client sent is taken as still in flight. Replies name no sender, so another
-   * client's reply showing the same state counts too, and a clear of this client's lost in flight then isn't sent
-   * again.
+   * The daemon relayed a reply to a declaration ([expected]: the declaration it now holds; [persisted]: false when
+   * saving it failed; [superseded]: another declaration landed after the one answered). Once it shows this client's
+   * own state, nothing this client sent is taken as still in flight. With none held, a clear of this client's is
+   * settled, and the stored declaration dropped ([persist] null), by a null reply, or by a superseded one showing
+   * another declaration (another app declared after this clear, so that one is theirs to clear). A null reply with
+   * `persisted: false` (`NOT_PERSISTED`) means the daemon's file still names what the clear removed: a reload or a
+   * drop of this client's own socket can't change that, so it is sent again only after the server's daemon link
+   * drops ([linkDropped]). Replies name no sender, so another client's reply showing the same state counts too, and
+   * a clear of this client's lost in flight then isn't sent again.
    */
-  replied(expected: unknown): void {
-    if (expected === this.declared) this.unconfirmed = false;
+  replied(expected: unknown, persisted?: unknown, superseded?: unknown): void {
+    if (this.declared !== null) {
+      if (expected === this.declared) this.unconfirmed = false;
+      return;
+    }
+    if (expected === null) {
+      this.unsavedClear = persisted === false && (this.unconfirmed || this.unsavedClear);
+    } else if (superseded === true) {
+      this.unsavedClear = false;
+    } else {
+      return;
+    }
+    this.unconfirmed = false;
+    this.persist(null);
   }
 
   /**
-   * This client's socket closed, or the server's daemon link went down: a declaration or clear that went out and was
-   * never confirmed ([replied]) may have been lost on the way, so it goes out again on [reconnected]. The motor's
-   * attachment at declaration is taken again from the next live frame ([liveFrame]).
+   * This client's socket closed, or ([daemonLink]) the server's daemon link went down: a declaration or clear that
+   * went out and was never confirmed ([replied]) may have been lost on the way, so it goes out again on
+   * [reconnected]. After a daemon link drop (the daemon may have restarted and reloaded its file), so does a clear the
+   * daemon couldn't save. The motor's attachment at declaration is taken again from the next live frame ([liveFrame]).
    */
-  linkDropped(): void {
-    if (this.unconfirmed) this.unsent = true;
+  linkDropped(daemonLink = false): void {
+    if (this.unconfirmed || (daemonLink && this.unsavedClear)) this.unsent = true;
     this.activeAtDeclare = null;
   }
 
   /**
    * The server's link to the daemon is up (the server says so on this client's every connect, and again when its
    * daemon link comes back): a declaration still held goes out again, as the server forwards none while its daemon
-   * link is down, and so does a clear that didn't reach the daemon.
+   * link is down, and so does a clear that didn't reach the daemon or that it couldn't save ([linkDropped]).
    */
   reconnected(): Record<string, unknown> | null {
     const unsent = this.unsent;
@@ -168,11 +199,11 @@ export class AccessoryDeclaration {
     return expectAccessoryMessage(accessory);
   }
 
+  /** The stored declaration stays until a reply settles this clear ([replied]), so a reload before then resends it. */
   private clear(): Record<string, unknown> {
     this.declared = null;
     this.activeAtDeclare = null;
     this.unconfirmed = true;
-    this.persist(null);
     return expectAccessoryMessage(null);
   }
 }

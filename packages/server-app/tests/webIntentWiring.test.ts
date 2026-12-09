@@ -449,7 +449,7 @@ describe("on server-app the web client declares a refused step's attachment to t
     expect(hook.split('liveAccessoryRef.current = frame.accessory;').length - 1).toBe(1);
   });
 
-  it('declares it again whenever the server reports its daemon link up, and notes a link drop when down', () => {
+  it('declares it again whenever the server reports its daemon link up, and notes a daemon link drop when down', () => {
     const status = branch('daemon_status');
     const up = status.indexOf('if (msg.connected && msg.stepLoads !== true) {');
     const down = status.indexOf('} else {', up);
@@ -457,13 +457,13 @@ describe("on server-app the web client declares a refused step's attachment to t
     expect(down).toBeGreaterThan(up);
     expect(status.slice(up, down)).toContain('accessoryDeclaration.reconnected()');
     expect(status.slice(down)).toContain('liveAccessoryRef.current = null;');
-    expect(status.slice(down)).toContain('accessoryDeclaration.linkDropped();');
+    expect(status.slice(down)).toContain('accessoryDeclaration.linkDropped(true);');
   });
 
   it("notes a drop of its own socket, and the daemon's replies, so an unconfirmed clear goes out again", () => {
     const close = hook.indexOf('ws.onclose = () => {');
     expect(hook.slice(close, hook.indexOf('};', close))).toContain('accessoryDeclaration.linkDropped();');
-    expect(branch('accessory_expectation')).toContain('accessoryDeclaration.replied(msg.expected_accessory);');
+    expect(branch('accessory_expectation')).toContain('accessoryDeclaration.replied(msg.expected_accessory, msg.persisted, msg.superseded);');
   });
 
   it('clears on its next load a declaration a reloaded tab left behind, kept per tab', () => {

@@ -248,9 +248,9 @@ const DECLARED_ACCESSORY_KEY = 'swonal_declared_accessory';
 
 /**
  * This page's [AccessoryDeclaration], kept in sessionStorage (this tab's own, which a reload keeps and other tabs
- * don't see) as it changes. A declaration an earlier load of this tab left there is cleared once the server's daemon
- * link reads connected: the step that owed it isn't shown any more. Storage that can't be read or written only loses
- * that clean-up.
+ * don't see) as it changes, and removed only once a reply settles its clear. A declaration an earlier load of this tab
+ * left there (held, or cleared with no reply settling that yet) is cleared once the server's daemon link reads connected:
+ * the step that owed it isn't shown any more. Storage that can't be read or written only loses that clean-up.
  */
 function createAccessoryDeclaration(): AccessoryDeclaration {
   const declaration = new AccessoryDeclaration((declared) => {
@@ -1163,11 +1163,11 @@ export function useSwonalState() {
               if (declaration) ws.send(JSON.stringify(declaration));
             } else {
               liveAccessoryRef.current = null;
-              accessoryDeclaration.linkDropped();
+              accessoryDeclaration.linkDropped(true);
             }
           } else if (msg.type === 'accessory_expectation') {
             // The daemon's reply to a declaration (any client's: the server relays it to all).
-            accessoryDeclaration.replied(msg.expected_accessory);
+            accessoryDeclaration.replied(msg.expected_accessory, msg.persisted, msg.superseded);
           } else if (msg.type === 'tonal_sync_status') {
             tonalSyncWsSeqRef.current += 1;
             setTonalSyncConnected(Boolean(msg.connected));
