@@ -113,12 +113,12 @@ class RoutineModifierPctTest {
     }
 
     @Test
-    fun `percent button wraps to the lowest choice only from the top of the mode's range`() {
+    fun `percent button wraps to the lowest choice from the top of the mode's range or above it`() {
         // Before: 50 was the highest choice, so 55 and 60 wrapped to 10.
         listOf("eccentric", "smart_flex").plus(experimentalModes).forEach { mode ->
             assertEquals(60, Units.nextRoutineModifierPct(mode, 55), mode)
             assertEquals(5, Units.nextRoutineModifierPct(mode, 60), mode)
-            // Above the mode's range (e.g. kept from a chains step): back to the lowest.
+            // Above the mode's range (e.g. a step saved at 80% by another client): back to the lowest.
             assertEquals(5, Units.nextRoutineModifierPct(mode, 80), mode)
         }
         assertEquals(70, Units.nextRoutineModifierPct("chains", 60))
@@ -130,5 +130,39 @@ class RoutineModifierPctTest {
     fun `percent button gives 0 for modes without a modifier`() {
         assertEquals(0, Units.nextRoutineModifierPct("standard", 25))
         assertEquals(0, Units.nextRoutineModifierPct("burnout", 0))
+    }
+
+    @Test
+    fun `switching mode keeps the step's percent within the new mode's range`() {
+        // Before: chains at 80% switched to eccentric kept 80%, shown as +80% while the motor got 60%.
+        assertEquals(60, Units.routineModifierPctForModeChange("eccentric", 80))
+        experimentalModes.forEach { mode ->
+            assertEquals(60, Units.routineModifierPctForModeChange(mode, 100), mode)
+        }
+        assertEquals(80, Units.routineModifierPctForModeChange("chains", 80))
+        assertEquals(30, Units.routineModifierPctForModeChange("smart_flex", 30))
+        assertEquals(5, Units.routineModifierPctForModeChange("eccentric", 3))
+    }
+
+    @Test
+    fun `switching mode gives the default percent when the step had none and 0 for modes without one`() {
+        assertEquals(25, Units.routineModifierPctForModeChange("chains", 0))
+        experimentalModes.forEach { mode ->
+            assertEquals(25, Units.routineModifierPctForModeChange(mode, 0), mode)
+        }
+        assertEquals(0, Units.routineModifierPctForModeChange("spotter", 40))
+        assertEquals(0, Units.routineModifierPctForModeChange("standard", 0))
+    }
+
+    @Test
+    fun `mode maximum percent matches the motor command's caps`() {
+        assertEquals(100, Units.maxModifierPctForMode("chains"))
+        (listOf("eccentric", "smart_flex", "SMART_FLEX") + experimentalModes).forEach { mode ->
+            assertEquals(60, Units.maxModifierPctForMode(mode), mode)
+        }
+        assertEquals(0, Units.maxModifierPctForMode("standard"))
+        assertEquals(0, Units.maxModifierPctForMode("burnout"))
+        assertEquals(0, Units.effectiveModifierPct("burnout", 40))
+        assertEquals(0, Units.clampModifierPctForMode("spotter", 40))
     }
 }

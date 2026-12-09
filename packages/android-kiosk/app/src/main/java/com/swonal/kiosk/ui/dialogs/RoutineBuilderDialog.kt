@@ -457,11 +457,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                     val nextIdx = if (curIdx < 0) 0 else (curIdx + 1) % modes.size
                     val nextMode = modes[nextIdx]
                     item.mode = nextMode
-                    if (Units.modeSupportsModifier(nextMode)) {
-                        if (item.modifierPct <= 0) item.modifierPct = Units.dynamicModeDefaultPct(nextMode)
-                    } else {
-                        item.modifierPct = 0
-                    }
+                    item.modifierPct = Units.routineModifierPctForModeChange(nextMode, item.modifierPct)
                     renderBlocks()
                 }.apply {
                     layoutParams = LinearLayout.LayoutParams(0, paramHeight, 1.2f).apply {

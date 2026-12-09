@@ -105,13 +105,13 @@ object Units {
 
     /**
      * Every modifier % the routine builder offers, lowest first: 5 to 60 in steps of 5, then
-     * 70 to 100 in steps of 10 (only chains goes past 60, see [clampModifierPctForMode]).
+     * 70 to 100 in steps of 10 (only chains goes past 60, see [maxModifierPctForMode]).
      */
-    private val ROUTINE_MODIFIER_PCT_STEPS: List<Int> = (5..60 step 5).toList() + (70..100 step 10).toList()
+    private val ROUTINE_MODIFIER_PCT_STEPS: List<Int> = (MIN_MODIFIER_PCT..60 step 5).toList() + (70..100 step 10).toList()
 
     /** The modifier % choices for [mode] in the routine builder: empty for modes without a modifier. */
     fun routineModifierPctSteps(mode: String): List<Int> {
-        val maxPct = clampModifierPctForMode(mode, Int.MAX_VALUE)
+        val maxPct = maxModifierPctForMode(mode)
         return ROUTINE_MODIFIER_PCT_STEPS.filter { it <= maxPct }
     }
 
@@ -126,20 +126,37 @@ object Units {
         return steps.firstOrNull { it > currentPct } ?: steps.first()
     }
 
-    fun effectiveModifierPct(mode: String, modifierPct: Int): Int {
-        return when (mode.lowercase(Locale.US)) {
-            "eccentric", "smart_flex", in EXPERIMENTAL_DYNAMIC_MODES -> modifierPct.coerceIn(0, 60)
-            "chains" -> modifierPct.coerceIn(0, 100)
-            else -> 0
-        }
+    /**
+     * The modifier % a routine item gets when the builder switches it to [nextMode]: 0 for modes
+     * without a modifier; the mode's default ([dynamicModeDefaultPct]) when it had none; else its
+     * own, within the new mode's range ([clampModifierPctForMode]), so a chains step at 80% becomes
+     * 60% in eccentric, the % the motor command would apply.
+     */
+    fun routineModifierPctForModeChange(nextMode: String, currentPct: Int): Int = when {
+        !modeSupportsModifier(nextMode) -> 0
+        currentPct <= 0 -> dynamicModeDefaultPct(nextMode)
+        else -> clampModifierPctForMode(nextMode, currentPct)
     }
 
+    /** The lowest modifier % a mode with a modifier can be set to ([clampModifierPctForMode]). */
+    const val MIN_MODIFIER_PCT: Int = 5
+
+    /**
+     * The highest modifier % the motor command applies for [mode]: 100 for chains, 60 for the
+     * other modes with a modifier (experimental modes included), else 0.
+     */
+    fun maxModifierPctForMode(mode: String): Int = when (mode.lowercase(Locale.US)) {
+        "eccentric", "smart_flex", in EXPERIMENTAL_DYNAMIC_MODES -> 60
+        "chains" -> 100
+        else -> 0
+    }
+
+    fun effectiveModifierPct(mode: String, modifierPct: Int): Int =
+        modifierPct.coerceIn(0, maxModifierPctForMode(mode))
+
     fun clampModifierPctForMode(mode: String, pct: Int): Int {
-        return when (mode.lowercase(Locale.US)) {
-            "eccentric", "smart_flex", in EXPERIMENTAL_DYNAMIC_MODES -> pct.coerceIn(5, 60)
-            "chains" -> pct.coerceIn(5, 100)
-            else -> 0
-        }
+        val maxPct = maxModifierPctForMode(mode)
+        return if (maxPct <= 0) 0 else pct.coerceIn(MIN_MODIFIER_PCT, maxPct)
     }
 
     fun calculateDynamicAddedWeightLb(baseWeightLb: Double, mode: String, modifierPct: Int): Double {
