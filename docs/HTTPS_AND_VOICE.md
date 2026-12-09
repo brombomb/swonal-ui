@@ -15,6 +15,7 @@ Because stock Tonal V1 tablets run AOSP Android 6.0 without Google Play Services
 4. Once ready, the button turns red (`Voice On`) and continuously listens **100% offline** — zero internet, zero Google services, and no HTTPS needed.
 5. Speak any command (for example, *"add 5 pounds"*, *"weight off"*, *"next exercise"*). Recognized phrases are shown briefly in a toast and executed immediately by the local AI Coach engine.
    - *"Weight off"* (also *"emergency stop"*, *"rack it"*, *"kill weight"*) anywhere in what you say turns the weight off at once, as the dial's **WEIGHT OFF** does, also if the kiosk locks while Voice is on; typed in the coach box, it does the same. The kiosk shows *"Weight release requested."*, and the dial shows when the motor has let go.
+   - When the coach dialog reads a reply aloud, it says *"motor off"* in place of any of these weight-off phrases, so the coach never says a phrase that Voice would act on. The reply on screen is unchanged, and Voice is not paused or slowed for it.
 6. Tap **Voice On** again to stop listening.
 
 > [!TIP]

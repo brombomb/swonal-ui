@@ -497,11 +497,41 @@ class LocalAiCoachEngine(
             "(?:set\\s+(?:the\\s+)?weight\\s+(?:to\\s+)?|change\\s+(?:the\\s+)?weight\\s+to\\s+|make\\s+(?:it|the\\s+weight)\\s+|weight\\s+to\\s+)($NUMBER_TOKEN)\\s*(lb|lbs|pound|pounds|kg|kilos)?\\b",
             RegexOption.IGNORE_CASE
         )
-        /** Phrases asking for the weight off: [isDisengageCommand], and [detectVoiceCommand]'s `set_weight_enabled` false. */
+        /**
+         * Phrases asking for the weight off: [isDisengageCommand], [detectVoiceCommand]'s `set_weight_enabled`
+         * false, and what [spokenCoachText] keeps out of coach playback.
+         */
+        private val DISENGAGE_PHRASES = listOf(
+            "weight off", "turn weight off", "turn off weight", "stop weight", "rack weight", "rack it",
+            "kill weight", "drop load", "emergency stop", "disable weight", "load off"
+        )
+        /** [DISENGAGE_PHRASES] in lowercased command text ([normalizeCommandText]), words split by whitespace. */
         private val DISENGAGE_REGEX = Regex(
-            "\\b(?:weight\\s+off|turn\\s+weight\\s+off|turn\\s+off\\s+weight|stop\\s+weight|rack\\s+weight|rack\\s+it|kill\\s+weight|drop\\s+load|emergency\\s+stop|disable\\s+weight|load\\s+off)\\b"
+            "\\b(?:" + DISENGAGE_PHRASES.joinToString("|") { it.split(' ').joinToString("\\s+") } + ")\\b"
         )
         private val TRAILING_PUNCTUATION_REGEX = Regex("[.!?]+$")
+        /**
+         * [DISENGAGE_PHRASES] in reply text ([spokenCoachText]), as a listener hears them: in any case; with
+         * any run of characters other than letters and digits, or none, between the words ("Weight-off",
+         * "weight. Off", "WeightOff", a no-break space); and with no letter right before or after the phrase
+         * (so "_rack it_" and "5weight off" match, "bodyweight off" doesn't). This rewrites more than commands
+         * on purpose ("Take the load off" too): replacing too much only changes what is said.
+         */
+        private val SPOKEN_DISENGAGE_REGEX = Regex(
+            "(?<!\\p{L})(?:" +
+                DISENGAGE_PHRASES.joinToString("|") { it.split(' ').joinToString("[^\\p{L}\\p{N}]*") } +
+                ")(?!\\p{L})",
+            RegexOption.IGNORE_CASE
+        )
+        /** Characters text-to-speech doesn't say, which could otherwise hide a phrase ("wei­ght off"). */
+        private val SILENT_CHARACTER_REGEX = Regex("[\\u00AD\\u200B\\u200C\\u2060\\uFEFF]")
+        /**
+         * Said in place of a weight-off phrase; it refers to the motor, not to letting go of the handles.
+         * No phrase ends with its first word ("motor") or starts with its last ("off"), so it can't join a
+         * neighbouring word into a phrase. Keep that true if it changes: "weight release", say, would make
+         * "stop weight release" from "Stop, rack it".
+         */
+        private const val SPOKEN_DISENGAGE_REPLACEMENT = "motor off"
         private const val MAX_VOICE_DELTA_LB = 20.0
         private val SELECT_EX_REGEX = Regex(
             "^(?:switch\\s+(?:exercise\\s+|workout\\s+|movement\\s+)?to|change\\s+(?:exercise\\s+|workout\\s+|movement\\s+)?to|select\\s+exercise|load\\s+exercise|start\\s+exercise|do)\\s+(.+)$",
@@ -564,6 +594,16 @@ class LocalAiCoachEngine(
          * [detectVoiceCommand] may return the other command.
          */
         fun isDisengageCommand(prompt: String): Boolean = DISENGAGE_REGEX.containsMatchIn(normalizeCommandText(prompt))
+
+        /**
+         * [reply] as the kiosk says it aloud: every listed weight-off phrase ([DISENGAGE_PHRASES]), in any
+         * case and with any punctuation between its words, becomes "motor off", so the coach never says a
+         * phrase the kiosk's Voice would act on. Characters text-to-speech doesn't say are dropped first.
+         * Only what is spoken changes; the reply shown stays as it is, and nothing holds back or delays a
+         * lifter's own "weight off".
+         */
+        fun spokenCoachText(reply: String): String =
+            SPOKEN_DISENGAGE_REGEX.replace(SILENT_CHARACTER_REGEX.replace(reply, ""), SPOKEN_DISENGAGE_REPLACEMENT)
 
         fun detectVoiceCommand(prompt: String, defaultUnit: String = "LB"): ExtendedCoachSuggestedAction? {
             val q = normalizeCommandText(prompt)
