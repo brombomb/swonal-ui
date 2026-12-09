@@ -8378,7 +8378,8 @@ class SwonalRepository(
             // Compared with what setWeight sends for it: within the daemon's weight range, which the
             // engine's rotation target (5-200 lb) can be outside. When the routine's next step differs
             // from the logged set, the engine worked the weight out for that step: it goes out in the
-            // step's mode and %, so those count too.
+            // step's mode and %, so those count too. Whether it did is the engine's own check, made
+            // here on the same values it was given (the exercise, mode and % logged).
             val rotation = resp.partnerRotation
             val rotationStep = partnerNextStep?.takeIf { it.differsFrom(exercise.id, loggedMode, loggedModifierPct) }
             val rotationMode = rotationStep?.mode ?: telemetry.profileMode
@@ -8546,7 +8547,8 @@ class SwonalRepository(
                                     nextStepWeightLb, nextStep.mode, nextStep.modifierPct,
                                     allowWhileEngaged = false, owedIfLinkLost = false
                                 )
-                                // For the partner rotated to only, in the mode and % the engine worked it out for.
+                                // For the partner rotated to only: in the next step's mode and % when the engine
+                                // worked the weight out for that step, else in the logged frame's (as before).
                                 rotationWeightOwed && onRotatedLifter() -> sendLifterWeight(rotation.rotatedToUserId, workIn = true, stillValid = onRotatedLifter) {
                                     setWeightTracked(
                                         rotation.targetWeightLb, rotationMode, rotationModifierPct,

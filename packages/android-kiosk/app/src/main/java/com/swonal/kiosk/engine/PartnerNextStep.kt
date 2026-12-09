@@ -19,7 +19,9 @@ class PartnerNextStep(
 ) {
     /**
      * Whether this step differs from a set logged on [loggedExerciseId] at [loggedMode] and
-     * [loggedModifierPct]: another exercise, mode or effective %.
+     * [loggedModifierPct]: another exercise, mode or effective %. [LocalWorkoutEngine.logSet] decides
+     * with it which load the partner gets, and the kiosk's log follow-up with the same values, to
+     * send that load again in the same mode and %.
      */
     fun differsFrom(loggedExerciseId: String, loggedMode: String, loggedModifierPct: Int): Boolean =
         exerciseId != loggedExerciseId ||

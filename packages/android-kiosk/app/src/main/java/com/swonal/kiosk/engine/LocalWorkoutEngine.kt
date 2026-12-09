@@ -800,14 +800,16 @@ class LocalWorkoutEngine(
      *   with the Work-In partner's send: the lookup of that weight suspends, and an exercise or step
      *   change can apply meanwhile and send its own weight. Not used by [daemonSetWeight].
      * @param rememberedPartnerWeightLb set by the kiosk for a Free Lift set only: the next Work-In
-     *   partner's remembered Free Lift weight on the exercise asked for (null: none), used for their
-     *   weight before the PR-based target ([partnerTargetLb]). Null (the default) keeps the PR-based
-     *   target, so Free Lift memory never reaches a routine step's partner.
+     *   partner's remembered Free Lift weight on the exercise it is called with (null: none; always
+     *   [exerciseId] in Free Lift, which has no [partnerNextStep]), used for their weight before the
+     *   PR-based target ([partnerTargetLb]). Null (the default) keeps the PR-based target, so Free
+     *   Lift memory never reaches a routine step's partner.
      * @param partnerNextStep the routine step the Work-In partner lifts next, set by the kiosk's own
-     *   routine log when there is one. If it differs from this set ([PartnerNextStep.differsFrom]),
-     *   the partner's weight is for its exercise (85% of their PR on it, else its prescribed weight),
-     *   capped for its mode and %, and sent in that mode and %. Null (the default: Free Lift, a
-     *   routine's last step, a remote log) or a step like this set: for this set, as before.
+     *   routine log when there is one (never with [rememberedPartnerWeightLb]). If it differs from
+     *   this set ([PartnerNextStep.differsFrom]), the partner's weight is for its exercise (85% of
+     *   their PR on it, else its prescribed weight), capped for its mode and %, and sent in that mode
+     *   and %. Null (the default: Free Lift, a routine's last step) or a step like this set: for this
+     *   set, as before. Ignored for a [remote] log.
      */
     suspend fun logSet(
         sessionId: String,
@@ -883,9 +885,11 @@ class LocalWorkoutEngine(
             startRestTimerSeconds(rest)
         }
 
-        // Partner "Work In" rotation matching server-app/apiRoutes.ts:514-553. The partner's load is for
-        // the routine step they lift next when it differs from this set, else for this set.
-        val partnerStep = partnerNextStep?.takeIf { it.differsFrom(exerciseId, mode, modifierPct) }
+        // Partner "Work In" rotation matching server-app/apiRoutes.ts:514-553, except that the kiosk's own
+        // routine log gives the partner a load for the step they lift next when it differs from this set
+        // (server-app's log doesn't know the next step). A remote log never does: the repository sends
+        // its rotation weight in the logged set's mode.
+        val partnerStep = partnerNextStep?.takeIf { !remote && it.differsFrom(exerciseId, mode, modifierPct) }
         val partnerExerciseId = partnerStep?.exerciseId ?: exerciseId
         val partnerMode = partnerStep?.mode ?: mode
         val partnerModifierPct = partnerStep?.modifierPct ?: modifierPct

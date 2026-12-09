@@ -23,10 +23,14 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * A Work-In partner's weight in a routine is for the step they lift next: after Alex logs a set, Sam
@@ -42,6 +46,10 @@ class WorkInNextStepWeightTest {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val rotationWeights = CopyOnWriteArrayList<Double>()
+    /** How many emergency disengages reached the mock daemon's HTTP fallback. */
+    private val disableRequests = AtomicInteger(0)
+    /** Runs on the daemon's side as each disengage arrives (a test reports the weight off from it). */
+    @Volatile private var onDisable: (() -> Unit)? = null
     private lateinit var mockDaemon: NanoHTTPD
     private lateinit var localDaemon: LocalDaemonFailSafeClient
     private lateinit var repo: SwonalRepository
@@ -49,8 +57,13 @@ class WorkInNextStepWeightTest {
     @BeforeEach
     fun setUp() {
         mockDaemon = object : NanoHTTPD("127.0.0.1", 0) {
-            override fun serve(session: IHTTPSession): Response =
-                newFixedLengthResponse(Response.Status.OK, "application/json", """{"ok":true}""")
+            override fun serve(session: IHTTPSession): Response {
+                if (session.uri == "/api/motor/disable") {
+                    disableRequests.incrementAndGet()
+                    onDisable?.invoke()
+                }
+                return newFixedLengthResponse(Response.Status.OK, "application/json", """{"ok":true}""")
+            }
         }
         mockDaemon.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
         localDaemon = LocalDaemonFailSafeClient(
@@ -114,34 +127,38 @@ class WorkInNextStepWeightTest {
         awaitTrue("routine started") { repo.uiStateFlow.value.routineSteps.isNotEmpty() }
     }
 
-    /** Alex lifts the step shown at [lb] in [mode] / [pct] and logs it; waits for Sam's turn on the next step. */
-    private fun alexLogsFirstStep(lb: Double, mode: String, pct: Int) {
+    /**
+     * Alex lifts the step shown at [lb] in [mode] / [pct] and logs it, with the weight released (or still
+     * on, [weightOn]); returns once the log has finished, so it sends nothing more, on Sam's turn on the
+     * next step.
+     */
+    private fun alexLogsFirstStep(lb: Double, mode: String, pct: Int, weightOn: Boolean = false) {
         frame(on = false, lb = lb, mode = mode, pct = pct)
         frame(on = true, lb = lb, mode = mode, pct = pct)
         frame(on = true, reps = 8, lb = lb, mode = mode, pct = pct)
-        frame(on = false, lb = lb, mode = mode, pct = pct)
+        if (!weightOn) frame(on = false, lb = lb, mode = mode, pct = pct)
+        val logFinished = CountDownLatch(1)
+        repo.beforeLogSetFinishForTest = { logFinished.countDown() }
         repo.logCompletedSet(8)
-        awaitTrue("rotated to Sam") { rotationWeights.isNotEmpty() && repo.localEngine.getSessionState().activeUserId == "u-sam" }
-        awaitTrue("advanced") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        assertTrue(logFinished.await(5, TimeUnit.SECONDS), "the log finished")
+        assertEquals("u-sam", repo.localEngine.getSessionState().activeUserId)
+        assertEquals(1, repo.uiStateFlow.value.currentStepIdx, "advanced")
     }
 
-    /** Sam's turn: exactly one rotation weight, [lb], loaded in [mode] at [pct]. */
+    /** Sam's turn, once the log has finished: exactly one rotation weight, [lb], loaded in [mode] at [pct]. */
     private fun assertPartnerLoad(lb: Double, mode: String, pct: Int) {
-        awaitTrue("partner load ($lb $mode $pct)") {
-            val t = telemetry()
-            t.targetWeightLb == lb && t.profileMode == mode && t.modifierPct == pct
-        }
+        awaitTrue("rotation announced") { rotationWeights.isNotEmpty() }
         assertEquals(listOf(lb), rotationWeights)
-        Thread.sleep(300) // room for a second (wrong) send to show up
         val t = telemetry()
         assertEquals(lb, t.targetWeightLb)
         assertEquals(mode, t.profileMode)
         assertEquals(pct, t.modifierPct)
-        assertEquals(listOf(lb), rotationWeights)
     }
 
     @Test
     fun `a superset's next exercise gives the partner 85 percent of their PR on it, in its mode`() {
+        // Sam's Free Lift memory on the row never reaches a routine step
+        remember(ExercisePref("u-sam", ROW, 95.0))
         // Bench (chains 25%) then row (standard), two rounds
         startWorkIn(listOf(WorkoutBlock(blockType = "SUPERSET", items = listOf(item(BENCH, 100.0, "chains", 25, sets = 2), item(ROW, 60.0, sets = 2)))))
         assertEquals(listOf(BENCH, ROW, BENCH, ROW), repo.uiStateFlow.value.routineSteps.map { it.exerciseId })
@@ -164,6 +181,20 @@ class WorkInNextStepWeightTest {
         startWorkIn(listOf(WorkoutBlock(items = listOf(item(BENCH, 100.0, "chains", 25))), WorkoutBlock(items = listOf(item(BENCH, 90.0)))))
         alexLogsFirstStep(100.0, "chains", 25)
         // 85% of Sam's 140 lb bench PR, in the next step's standard mode
+        assertPartnerLoad(120.0, "standard", 0)
+    }
+
+    @Test
+    fun `a set logged with the weight on turns it off, then loads the partner's next step in its mode`() {
+        // The partner's weight (85% of Sam's 140 lb bench PR) is the weight Alex lifts: only the mode
+        // and % change, so the weight must still go off and the next step's standard must go out
+        startWorkIn(listOf(WorkoutBlock(items = listOf(item(BENCH, 120.0, "chains", 25))), WorkoutBlock(items = listOf(item(BENCH, 90.0)))))
+        onDisable = { frame(on = false, lb = 120.0, mode = "chains", pct = 25) }
+        val disablesBefore = disableRequests.get()
+        // Logged while the weight is still on (an Auto-Complete log): the engine's own send is refused
+        alexLogsFirstStep(120.0, "chains", 25, weightOn = true)
+        assertTrue(disableRequests.get() > disablesBefore, "the weight was turned off first")
+        assertEquals(false, telemetry().weightEnabled)
         assertPartnerLoad(120.0, "standard", 0)
     }
 
@@ -208,8 +239,11 @@ class WorkInNextStepWeightTest {
         frame(on = true, lb = 100.0, mode = "chains", pct = 25)
         frame(on = true, reps = 8, lb = 100.0, mode = "chains", pct = 25)
         frame(on = false, lb = 100.0, mode = "chains", pct = 25)
+        val logFinished = CountDownLatch(1)
+        repo.beforeLogSetFinishForTest = { logFinished.countDown() }
         repo.logCompletedSet(8)
-        awaitTrue("rotated to Sam") { rotationWeights.isNotEmpty() }
+        assertTrue(logFinished.await(5, TimeUnit.SECONDS), "the log finished")
+        assertEquals("u-sam", repo.localEngine.getSessionState().activeUserId)
         assertEquals(ROW, repo.uiStateFlow.value.activeExerciseId)
         // 85% of Sam's 100 lb row PR, with the set's chains at 25% kept
         assertPartnerLoad(85.0, "chains", 25)
