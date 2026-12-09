@@ -16,10 +16,10 @@ from typing import Any, Callable, Optional
 
 logger = logging.getLogger("tonal-daemon.librespot")
 
-# The low-memory killer's default weight for a process. supervise-daemon.sh sets the daemon to -1000
-# so the killer never picks it (a daemon killed for memory leaves the motor board holding resistance
-# until its restart), and librespot would inherit that. Music playback is not a safety function, so
-# librespot goes back to the default and stays killable.
+# The low-memory killer's default weight for a process. supervise-daemon.sh sets the daemon to -800
+# so Android's low-memory killer leaves it alone (a daemon killed for memory leaves the motor board
+# holding resistance until its restart), and librespot would inherit that. Music playback is not a
+# safety function, so librespot goes back to the default and stays killable.
 DEFAULT_OOM_SCORE_ADJ = 0
 
 

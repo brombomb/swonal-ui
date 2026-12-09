@@ -1,4 +1,4 @@
-"""librespot goes back to the default oom_score_adj, instead of the daemon's -1000 (see supervise-daemon.sh)."""
+"""librespot goes back to the default oom_score_adj, instead of the daemon's -800 (see supervise-daemon.sh)."""
 
 import asyncio
 import errno

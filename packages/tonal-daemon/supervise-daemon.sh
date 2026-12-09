@@ -37,11 +37,15 @@
 # mode that service is disabled.
 #
 # Out of the low-memory killer's reach: at start the supervisor sets its oom_score_adj to -1000
-# (never killed for memory), and the daemon it starts inherits it. When the motor board is holding
-# resistance, a daemon killed for memory leaves it held until the restart. The trade-off: if the
-# daemon itself used up the memory, the kernel kills other processes instead of it. The daemon sets
-# the librespot player it starts back to 0, so music can still be killed. If the value can't be set
-# (not root, an old kernel), that is logged once and the supervisor runs as before.
+# (never killed for memory), and each daemon it starts to -800. When the motor board is holding
+# resistance, a daemon killed for memory leaves it held until the restart. Android's low-memory
+# killer only takes processes at 0 or above, so it leaves both alone; the kernel's OOM killer, the
+# last resort when memory runs out, can still take a daemon once a leak has it holding most of the
+# memory, and the supervisor then restarts it. The daemon sets the librespot player it starts back
+# to 0, so music can still be killed. If the supervisor's value can't be set (not root, an old
+# kernel), that is logged once, the daemon keeps the value it inherits, and the supervisor runs as
+# before. If a daemon's -800 can't be set, that is logged at that start and the daemon runs at
+# -1000, out of the kernel OOM killer's reach too.
 #
 # Logs kept in bounds while the daemon runs: every LOG_TRIM_INTERVAL seconds, a log over
 # LOG_MAX_BYTES (5 MB) is cut to its last LOG_KEEP_LINES (2000) lines, in place (see trim_log):
@@ -65,6 +69,16 @@ whole_count() {
     case "$1" in
         '' | *[!0-9]* | 0?* | ??????????*) echo "$2" ;;
         *) echo "$1" ;;
+    esac
+}
+
+# $1 if it is an oom_score_adj of 0..1000, else $2. The SWONAL_*OOM_SCORE_ADJ variables (tests
+# only) may set only these: values a process without root can usually raise its own to, unlike the
+# negative defaults.
+oom_value() {
+    case "$1" in
+        [0-9] | [1-9][0-9] | [1-9][0-9][0-9] | 1000) echo "$1" ;;
+        *) echo "$2" ;;
     esac
 }
 
@@ -103,13 +117,13 @@ fi
 # while librespot runs.
 LIBRESPOT_LOG="${SWONAL_LIBRESPOT_LOG:-/data/local/swonal-librespot.log}"
 OOM_SCORE_ADJ_FILE="${SWONAL_OOM_SCORE_ADJ_FILE:-/proc/$$/oom_score_adj}"
-# The lowest value: the kernel's (and Android lmkd's) low-memory killer never picks the process.
-# SWONAL_OOM_SCORE_ADJ (tests only) may set 0..1000: values a process without root can usually
-# set for itself, unlike -1000.
-case "${SWONAL_OOM_SCORE_ADJ:-}" in
-    [0-9] | [1-9][0-9] | [1-9][0-9][0-9] | 1000) OOM_SCORE_ADJ=$SWONAL_OOM_SCORE_ADJ ;;
-    *) OOM_SCORE_ADJ=-1000 ;;
-esac
+# The lowest value: no low-memory killer ever picks the supervisor.
+OOM_SCORE_ADJ=$(oom_value "${SWONAL_OOM_SCORE_ADJ:-}" -1000)
+# Written by each daemon's own process before it runs $DAEMON_CMD, so /proc/self is the daemon.
+DAEMON_OOM_SCORE_ADJ_FILE="${SWONAL_DAEMON_OOM_SCORE_ADJ_FILE:-/proc/self/oom_score_adj}"
+# Below 0, so Android's low-memory killer leaves the daemon alone, but above -1000, so the kernel's
+# OOM killer can still take a daemon once a leak has it holding most of the memory.
+DAEMON_OOM_SCORE_ADJ=$(oom_value "${SWONAL_DAEMON_OOM_SCORE_ADJ:-}" -800)
 PM="${SWONAL_PM:-pm}"
 STOCK_SERVICE="com.riptlabs.mcb.service"
 # Logged by uvicorn once the daemon serves on its port; see came_up.
@@ -178,14 +192,34 @@ trim_log() {
     rm -f "$1.tmp"
 }
 
-# Keep the supervisor (and so the daemon it starts) out of the low-memory killer's reach. Logged
-# once, at start; a failure (not root, no such file) changes nothing else.
+# Keep the supervisor out of the low-memory killer's reach. Logged once, at start; a failure (not
+# root, no such file) changes nothing else, and start_daemon then leaves the daemon's value alone.
+oom_protected=0
 protect_from_oom_killer() {
     if { printf '%s\n' "$OOM_SCORE_ADJ" > "$OOM_SCORE_ADJ_FILE"; } 2>/dev/null; then
-        log INFO "oom_score_adj set to $OOM_SCORE_ADJ, so the low-memory killer leaves the supervisor and the daemon alone"
+        oom_protected=1
+        log INFO "oom_score_adj set to $OOM_SCORE_ADJ for the supervisor; each daemon it starts will set $DAEMON_OOM_SCORE_ADJ, so Android's low-memory killer leaves them alone"
     else
         log WARNING "could not set oom_score_adj to $OOM_SCORE_ADJ ($OOM_SCORE_ADJ_FILE); the low-memory killer may kill the daemon, which is then restarted"
     fi
+}
+
+# Start the daemon in the background; its pid is in $child. The subshell gives itself the daemon's
+# oom_score_adj and then becomes the daemon (exec), so the daemon never runs at the supervisor's
+# -1000. Raising the value needs no root, so once the supervisor's own value is set this works. If
+# it can't be set, that is logged at this start and the daemon keeps -1000: still safe from the
+# low-memory killer, but a leaking daemon is then never the one the kernel kills.
+start_daemon() {
+    (
+        if [ "$oom_protected" -eq 1 ] \
+            && ! { printf '%s\n' "$DAEMON_OOM_SCORE_ADJ" > "$DAEMON_OOM_SCORE_ADJ_FILE"; } 2>/dev/null; then
+            log WARNING "could not set the daemon's oom_score_adj to $DAEMON_OOM_SCORE_ADJ ($DAEMON_OOM_SCORE_ADJ_FILE); it keeps $OOM_SCORE_ADJ"
+        fi
+        # $DAEMON_CMD is split into words on purpose (default: python3 -m src.main).
+        # shellcheck disable=SC2086
+        exec $DAEMON_CMD
+    ) >> "$LOG" 2>&1 < /dev/null &
+    child=$!
 }
 
 # True if the stock motor service is enabled, i.e. Stock Tonal owns the motor. If pm is missing or
@@ -352,6 +386,11 @@ backoff() {
 # daemon that came up. A trim only moves lines up, so it never makes an older run's started line
 # look like this run's; from RESTART_WINDOW s on, the run counts as having come up anyway.
 # SIGTERM ends it, after a trim in progress: the trap kills the sleep, so the wait returns at once.
+# With SIGKILL: a sleep forked a moment before has not yet run `sleep`, and is still a copy of the
+# trimmer whose TERM trap would catch a SIGTERM and lose it (seen under dash), leaving the trimmer
+# in a 60 s wait and the supervisor waiting for it instead of restarting the daemon. (A TERM just
+# after `wait` reaped a sleep that ended by itself would signal its freed pid; reusing it needs a
+# full pid wrap within microseconds.)
 # A SIGTERM that arrives before the trap is set is lost under dash, mksh and BusyBox ash: the
 # signal handler inherited from the supervisor catches it (on_signal does not run), and the
 # subshell drops it when it resets that trap. stop_trimmer only sends it once the daemon has exited
@@ -364,7 +403,7 @@ backoff() {
 trim_while_running() {
     trim_stop=0
     trim_sleep=""
-    trap 'trim_stop=1; if [ -n "$trim_sleep" ]; then kill "$trim_sleep" 2>/dev/null; fi' TERM
+    trap 'trim_stop=1; if [ -n "$trim_sleep" ]; then kill -KILL "$trim_sleep" 2>/dev/null; fi' TERM
     if ! kill -0 "$child" 2>/dev/null; then
         exit 0
     fi
@@ -375,7 +414,7 @@ trim_while_running() {
             wait "$trim_sleep"
         else
             # SIGTERM came before $trim_sleep was set, so the trap could not kill this sleep.
-            kill "$trim_sleep" 2>/dev/null
+            kill -KILL "$trim_sleep" 2>/dev/null
         fi
         trim_sleep=""
         if [ "$trim_stop" -eq 1 ] || ! kill -0 "$$" 2>/dev/null; then
@@ -434,9 +473,7 @@ run() {
         )
         lines_before=$(log_lines)
         started=$(now)
-        # $DAEMON_CMD is split into words on purpose (default: python3 -m src.main).
-        $DAEMON_CMD >> "$LOG" 2>&1 < /dev/null &
-        child=$!
+        start_daemon
         log INFO "daemon started (pid $child)"
         start_trimmer
         wait_for_exit "$child"

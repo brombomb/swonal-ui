@@ -155,6 +155,7 @@ class Rig:
         self.pm_calls = tmp_path / "pm_calls"
         self.librespot_log = tmp_path / "librespot.log"
         self.oom_score_adj = tmp_path / "oom_score_adj"
+        self.daemon_oom_score_adj = tmp_path / "daemon_oom_score_adj"
         # Swonal (Custom) mode: the stock motor service is disabled, so it is not in the enabled list.
         self.pm_out.write_text("package:com.swonal.kiosk\npackage:com.termux\n")
         self.env = dict(
@@ -175,8 +176,9 @@ class Rig:
             FAKE_PM_FAIL=str(self.pm_fail),
             FAKE_PM_CALLS=str(self.pm_calls),
             SWONAL_LIBRESPOT_LOG=str(self.librespot_log),
-            # A stand-in: only root may lower its own oom_score_adj. One test uses the real /proc file.
+            # Stand-ins: only root may lower its own oom_score_adj. One test uses the real /proc files.
             SWONAL_OOM_SCORE_ADJ_FILE=str(self.oom_score_adj),
+            SWONAL_DAEMON_OOM_SCORE_ADJ_FILE=str(self.daemon_oom_score_adj),
         )
         self.procs = []
 
@@ -759,7 +761,9 @@ def test_trimming_does_not_change_whether_a_daemon_came_up(rig):
 def test_a_daemon_that_dies_at_once_is_still_restarted(rig):
     # A daemon command that fails at once (python3 missing, or its exec failing for memory): its trimmer is stopped
     # microseconds after it was forked. A SIGTERM that reaches the trimmer before it has set its own trap is lost (dash,
-    # mksh and BusyBox ash run the inherited trap, then reset it), and the supervisor must not then wait for it for good.
+    # mksh and BusyBox ash catch it with the handler inherited from the supervisor, then reset it), and the supervisor
+    # must not then wait for it for good. The same goes for the trimmer's sleep, which the trimmer may signal just after
+    # forking it (see test_the_trimmer_ends_its_sleep_with_a_signal_that_cannot_be_lost).
     sup = rig.start(SWONAL_DAEMON_CMD=rig.dir / "no-such-daemon", SWONAL_RESTART_DELAY=0, SWONAL_RESTART_DELAY_MAX=1)
     # On one CPU the supervisor usually runs on until it signals the trimmer before the trimmer runs at all.
     if hasattr(os, "sched_setaffinity"):
@@ -767,6 +771,31 @@ def test_a_daemon_that_dies_at_once_is_still_restarted(rig):
 
     _wait_for(lambda: rig.log_text().count("] tonal-daemon.supervisor: daemon started") >= 8, timeout=20,
               what="8 daemon starts")
+    assert sup.poll() is None
+
+
+@needs_proc
+def test_the_trimmer_ends_its_sleep_with_a_signal_that_cannot_be_lost(rig):
+    # A sleep forked a moment before is still a copy of the trimmer until it runs `sleep`, and the trimmer's TERM trap
+    # catches a SIGTERM sent to it then and loses it (seen under dash): the trimmer then waited out its sleep, and the
+    # supervisor waited for the trimmer instead of restarting the daemon. A `sleep` that ignores SIGTERM stands in for
+    # that, so the trimmer must end its sleep with SIGKILL: else it waits out the sleep, or, when the trap broke its
+    # wait, leaves the sleep running.
+    fake_bin = rig.dir / "bin"
+    fake_bin.mkdir()
+    fake_sleep = fake_bin / "sleep"
+    fake_sleep.write_text(f"#!/bin/sh\ntrap '' TERM\nexec {shutil.which('sleep')} \"$@\"\n")
+    fake_sleep.chmod(0o755)
+    rig.set_mode("hang")
+    sup = rig.start(PATH=f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}", SWONAL_LOG_TRIM_INTERVAL=37)
+    rig.wait_starts(1)
+    first = rig.daemon_pids()[0]
+    trimmer, sleep = rig.trimmer(sup.pid, first)
+
+    os.kill(first, signal.SIGKILL)
+    rig.wait_starts(2, timeout=5)
+    # Far less than the 37 s the sleep would last.
+    _wait_for(lambda: not _alive(trimmer) and not _alive(sleep), timeout=2, what="the first trimmer and its sleep gone")
     assert sup.poll() is None
 
 
@@ -830,13 +859,24 @@ def test_the_trimmer_trims_nothing_while_the_pidfile_names_another_supervisor(ri
     _wait_for(lambda: not _alive(trimmer), timeout=5, what="the trimmer gone")
 
 
-def test_the_supervisor_shields_itself_from_the_low_memory_killer(rig):
+def test_the_supervisor_and_each_daemon_are_shielded_from_the_low_memory_killer(rig):
     rig.set_mode("hang")
     rig.start()
-    rig.wait_log("daemon started")
+    # The daemon's process writes its value before it runs the daemon command, so before it records its start.
+    rig.wait_starts(1)
 
     assert rig.oom_score_adj.read_text() == "-1000\n"
-    assert "[INFO] tonal-daemon.supervisor: oom_score_adj set to -1000" in rig.log_text()
+    assert rig.daemon_oom_score_adj.read_text() == "-800\n"
+    assert (
+        "[INFO] tonal-daemon.supervisor: oom_score_adj set to -1000 for the supervisor; each daemon it starts will set -800"
+        in rig.log_text()
+    )
+
+    # Set again for the next daemon.
+    rig.daemon_oom_score_adj.unlink()
+    os.kill(rig.daemon_pids()[0], signal.SIGKILL)
+    rig.wait_starts(2, timeout=5)
+    assert rig.daemon_oom_score_adj.read_text() == "-800\n"
 
 
 def test_an_oom_score_adj_that_cannot_be_written_is_logged_once_and_changes_nothing_else(rig):
@@ -848,36 +888,59 @@ def test_an_oom_score_adj_that_cannot_be_written_is_logged_once_and_changes_noth
 
     warning = "[WARNING] tonal-daemon.supervisor: could not set oom_score_adj to -1000"
     assert rig.log_text().count(warning) == 1
+    # The daemon keeps the value it inherits: without root it could not lower it to -800 anyway.
+    assert not rig.daemon_oom_score_adj.exists()
+    assert "daemon's oom_score_adj" not in rig.log_text()
+    assert sup.poll() is None
+
+
+def test_a_daemon_oom_score_adj_that_cannot_be_written_is_logged_and_the_daemon_still_runs(rig):
+    rig.set_mode("hang")
+    sup = rig.start(SWONAL_DAEMON_OOM_SCORE_ADJ_FILE=rig.dir / "no-such-dir" / "oom_score_adj")
+    rig.wait_starts(1)
+    first = rig.daemon_pids()[0]
+    rig.wait_mode(first, "hang")
+
+    assert (
+        "[WARNING] tonal-daemon.supervisor: could not set the daemon's oom_score_adj to -800" in rig.log_text()
+    )
+    assert _alive(first)
     assert sup.poll() is None
 
 
 @needs_proc
-def test_the_daemon_inherits_the_supervisor_oom_score_adj(rig):
-    # The real /proc file. -1000 needs root, so the test raises the value by one, which any process may do for itself
-    # (a value that differs from what the test runner already has): the supervisor writes its own file (/proc/$$), and
-    # the daemon it starts runs with the same value.
+def test_the_supervisor_and_the_daemon_each_get_their_own_oom_score_adj(rig):
+    # The real /proc files. Negative values need root, so the test uses the next two values above what the test runner
+    # already has, which any process may raise its own to: the supervisor writes its own file (/proc/$$), and each
+    # daemon its own (/proc/self, before it runs the daemon command).
     ambient = int(Path("/proc/self/oom_score_adj").read_text())
-    if ambient >= 1000:
+    if ambient >= 999:
         pytest.skip("oom_score_adj is already at its highest")
-    value = str(max(ambient, 0) + 1)
+    supervisor_value = str(max(ambient, 0) + 1)
+    daemon_value = str(max(ambient, 0) + 2)
     env = dict(rig.env)
     del env["SWONAL_OOM_SCORE_ADJ_FILE"]
+    del env["SWONAL_DAEMON_OOM_SCORE_ADJ_FILE"]
     rig.env = env
     rig.set_mode("hang")
-    sup = rig.start(SWONAL_OOM_SCORE_ADJ=value)
+    sup = rig.start(SWONAL_OOM_SCORE_ADJ=supervisor_value, SWONAL_DAEMON_OOM_SCORE_ADJ=daemon_value)
     rig.wait_starts(1)
-    rig.wait_log("daemon started")
     daemon = rig.daemon_pids()[0]
+    rig.wait_mode(daemon, "hang")
 
-    assert f"oom_score_adj set to {value}," in rig.log_text()
-    assert Path(f"/proc/{sup.pid}/oom_score_adj").read_text().strip() == value
-    assert Path(f"/proc/{daemon}/oom_score_adj").read_text().strip() == value
+    assert (
+        f"oom_score_adj set to {supervisor_value} for the supervisor; each daemon it starts will set {daemon_value},"
+        in rig.log_text()
+    )
+    assert Path(f"/proc/{sup.pid}/oom_score_adj").read_text().strip() == supervisor_value
+    assert Path(f"/proc/{daemon}/oom_score_adj").read_text().strip() == daemon_value
 
 
 @pytest.mark.parametrize("value", ["-5", "1001", "0500", "5x", ""])
 def test_only_the_test_values_of_oom_score_adj_are_taken(rig, value):
     rig.set_mode("hang")
-    rig.start(SWONAL_OOM_SCORE_ADJ=value)
-    rig.wait_log("daemon started")
+    rig.start(SWONAL_OOM_SCORE_ADJ=value, SWONAL_DAEMON_OOM_SCORE_ADJ=value)
+    rig.wait_starts(1)
 
     assert rig.oom_score_adj.read_text() == "-1000\n"
+    assert rig.daemon_oom_score_adj.read_text() == "-800\n"
