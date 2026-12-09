@@ -2625,6 +2625,9 @@ class MainActivity : AppCompatActivity() {
         // Not lifecycleScope: recreating the activity must not cancel the attempt mid-way.
         power.scope.launch {
             var lockAttempted = false
+            // A lock request that got no answer may still be queued in the daemon (see
+            // PowerActionLockPolicy.STALE_LOCK_SETTLE_MS): an abort then releases twice.
+            var lockRequestUnanswered = false
             // Once the command may still take the device down, nothing is released.
             var lockedUntilReboot = retryWhileLocked
             try {
@@ -2645,7 +2648,11 @@ class MainActivity : AppCompatActivity() {
                 var weightOnShown = false
                 val lockOutcome = com.swonal.kiosk.util.PowerActionLockPolicy.resolveLock(
                     action = action,
-                    requestLock = { com.swonal.kiosk.net.AppUpdateManager.requestDaemonMaintenanceLock(daemonUrl, locked = true) },
+                    requestLock = {
+                        com.swonal.kiosk.net.AppUpdateManager.requestDaemonMaintenanceLock(daemonUrl, locked = true).also {
+                            if (it == com.swonal.kiosk.util.PowerActionLockPolicy.LockAnswer.NO_ANSWER) lockRequestUnanswered = true
+                        }
+                    },
                     swonalOwnsMotor = { power.swonalOwnsMotorNow() },
                     weightReportedOn = { repo.isWeightCurrentlyEngaged() },
                     confirmation = power.restartConfirmation,
@@ -2739,8 +2746,12 @@ class MainActivity : AppCompatActivity() {
                 }
                 // Aborted before the command, or the command failed quickly: engaging is allowed again.
                 if (lockAttempted) {
+                    // actionInProgress stays held meanwhile, so no update or new attempt takes the lock.
                     val released = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                        releaseDaemonLockAfterPowerAction(daemonUrl)
+                        com.swonal.kiosk.util.PowerActionLockPolicy.releaseAfterAbort(
+                            release = { releaseDaemonLockAfterPowerAction(daemonUrl) },
+                            lockRequestMayBePending = lockRequestUnanswered
+                        )
                     }
                     // Warn after any attempt: the daemon may have applied the lock even if its
                     // response was lost.
