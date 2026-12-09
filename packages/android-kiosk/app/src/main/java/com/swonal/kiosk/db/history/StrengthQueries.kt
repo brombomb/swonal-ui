@@ -14,9 +14,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-// The read behind the Strength Score (docs/history-design.md, Strength Score): one lifter's counted
-// rows and the exercise rows they name, read under one database lock, then scored by StrengthEngine
-// after the lock. Report-only: nothing here writes. Same rules as History:
+// The read behind the Strength Score (docs/history-design.md, Strength Score): one lifter's rows
+// (0 lb rows included) and the exercise rows they name, read under one database lock, then scored by
+// StrengthEngine after the lock. Report-only: nothing here writes. Same rules as History:
 //  - a set belongs to COALESCE(sl.user_id, ws.user_id); deleted sets and deleted workouts never count;
 //  - a workout whose start can't be normalized (or is before 1970) is left out;
 //  - weights come from the sets (never workout_sessions.total_volume or personal_records).
@@ -84,8 +84,9 @@ private const val EXERCISE_ID_CHUNK = 500
  * completed rep and a weight in `0..?2` lb (which also rejects ±Infinity, and NaN, stored as NULL).
  * Zero-weight rows are kept, so moves that don't count (bodyweight, off the Tonal) still list with their
  * reason; heavier rows are bogus data and left out. Reps are neither capped nor halved here: the engine
- * does both. Rows come oldest workout first (normalized start, then session id, exercise id and reps):
- * the engine sorts workouts itself, so this order is only for a deterministic result.
+ * does both (a non-numeric `reps_completed`, which SQLite ranks above every number, reads as 0 and the
+ * engine drops it). Rows come oldest workout first (normalized start, then session id, exercise id and
+ * reps): the engine sorts workouts itself, so this order is only for a deterministic result.
  *
  * `live_ws` is the same rule as AwardQueries' `LIVE_WORKOUTS` (whose helpers are private to Awards):
  * live workouts with a readable start (≥ 1970) that the lifter owns or logged a live set in. Rows are
