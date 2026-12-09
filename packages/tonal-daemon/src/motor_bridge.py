@@ -107,6 +107,10 @@ LOOP_STALL_PAUSE_MAX_SEC = 60.0
 LOOP_STALL_EXIT_GRACE_SEC = 1.5
 # The exit status the supervisor logs for a stall ("daemon exited (status 70)"; EX_SOFTWARE).
 LOOP_STALL_EXIT_CODE = 70
+# Set to "1" by supervise-daemon.sh for the daemon it starts. Only a supervised daemon exits on a
+# stall: started any other way (start-daemon.sh's fallback without the supervisor, by hand),
+# nothing would start it again and do the startup disengage, so it keeps running instead.
+LOOP_STALL_SUPERVISED_ENV = "SWONAL_SUPERVISED"
 
 
 def quantize_arm_rotation_notch(raw_value: int, prev_notch: int = 1) -> int:
@@ -450,6 +454,11 @@ class LoopStallWatchdog:
     ever: no tick at all for LOOP_STALL_PAUSE_MAX_SEC + LOOP_STALL_TIMEOUT_SEC (70 s) is a stall
     whatever pauses there are. A loop that keeps ticking never fires, however long a pause lasts.
 
+    Only a supervised daemon (LOOP_STALL_SUPERVISED_ENV, set by supervise-daemon.sh) exits on a
+    stall. Any other one sends the same last-resort WEIGHT OFF and CRITICAL line but keeps
+    running, with no commit (below): its cutoffs resume if the loop does, and while the loop stays
+    stalled it alarms again every LOOP_STALL_TIMEOUT_SEC.
+
     Committing to an exit and disarming are exclusive (both under _lock): once check() has
     committed, disarm() refuses, so release_port() keeps the port and a Stock handoff stops
     there, before the Stock app is enabled. From the commit on, the controller writes WEIGHT OFF
@@ -479,6 +488,10 @@ class LoopStallWatchdog:
         self._pauses: list[float] = []  # start times of the pauses in progress
         self._thread: Optional[threading.Thread] = None
         self._fired = False
+        # Whether a supervisor restarts this daemon (see LOOP_STALL_SUPERVISED_ENV).
+        self._supervised = os.environ.get(LOOP_STALL_SUPERVISED_ENV) == "1"
+        self._alarmed_at: Optional[float] = None  # unsupervised: the last stall alarm, this stall
+        self._off_worker: Optional[threading.Thread] = None  # the last WEIGHT OFF attempt
 
     @property
     def armed(self) -> bool:
@@ -497,6 +510,7 @@ class LoopStallWatchdog:
                 self._event_loop = asyncio.get_running_loop()
             self._last_tick = now
             self._last_real_tick = now
+            self._alarmed_at = None  # the loop ticks again: that stall is over
             thread = None
             start_error: Optional[Exception] = None
             if self._thread is None and now >= self._thread_retry_at:
@@ -533,6 +547,7 @@ class LoopStallWatchdog:
                 return False
             self._task = None
             self._last_tick = None
+            self._alarmed_at = None
             return True
 
     def _on_task_done(self, task: "asyncio.Task") -> None:
@@ -542,9 +557,12 @@ class LoopStallWatchdog:
             exc = None if task.cancelled() else task.exception()
             logger.critical(
                 "Hardware telemetry loop ended without release_port() (%s): its cutoffs are not "
-                "running. If the daemon keeps running, the loop-stall watchdog restarts it once "
-                "it has seen no tick for %.0f s (longer during a bring-up or reconnect).",
+                "running. If the daemon keeps running, the loop-stall watchdog %s once it has "
+                "seen no tick for %.0f s (longer during a bring-up or reconnect).",
                 "cancelled" if task.cancelled() else "returned" if exc is None else repr(exc),
+                "restarts it"
+                if self._supervised
+                else "sends a WEIGHT OFF (nothing restarts this unsupervised daemon)",
                 LOOP_STALL_TIMEOUT_SEC,
                 exc_info=exc,
             )
@@ -615,9 +633,20 @@ class LoopStallWatchdog:
                 )
             else:
                 reason = "no tick for %.1f s" % stalled_for
-            self._fired = True
-            _STALL_EXIT_COMMITTED.set()  # no frame but a WEIGHT OFF from now on
-        self._fire(reason)
+            if self._supervised:
+                self._fired = True
+                _STALL_EXIT_COMMITTED.set()  # no frame but a WEIGHT OFF from now on
+            else:
+                # Nothing would restart this daemon: keep it, and its watch, going. While the loop
+                # stays stalled, alarm (WEIGHT OFF and CRITICAL) again every timeout.
+                alarmed = self._alarmed_at
+                if alarmed is not None and now - alarmed <= LOOP_STALL_TIMEOUT_SEC:
+                    return False
+                self._alarmed_at = now
+        if self._supervised:
+            self._fire(reason)
+        else:
+            self._last_resort(reason, exiting=False)
         return True
 
     def _fire(self, reason: str) -> None:
@@ -625,60 +654,82 @@ class LoopStallWatchdog:
         # used (see conftest.py).
         exit_process = os._exit
         try:
+            self._last_resort(reason, exiting=True)
+        finally:
+            # Whatever failed above: exiting is what restarts the daemon.
+            exit_process(LOOP_STALL_EXIT_CODE)
+
+    def _last_resort(self, reason: str, *, exiting: bool) -> None:
+        """The last-resort WEIGHT OFF and the CRITICAL line, each from a worker thread, waited for
+        at most LOOP_STALL_EXIT_GRACE_SEC together."""
+        try:
+            off, no_off = self._weight_off_call()
+        except Exception as exc:
+            off, no_off = None, "Could not look up the motor controller's disengage (%s)" % exc
+        if off is not None and self._off_worker is not None and self._off_worker.is_alive():
+            # Unsupervised, an alarm repeats: don't pile up threads behind a write that hangs.
+            off, no_off = None, "The last WEIGHT OFF attempt is still waiting for the motor link"
+        # Real time, not self._clock: this bounds how long the exit (or the alarm) can wait.
+        deadline = time.monotonic() + LOOP_STALL_EXIT_GRACE_SEC
+        # Each worker made and started on its own, the WEIGHT OFF first: one that can't start
+        # (e.g. thread exhaustion) must not stop the other, and the log says what was sent.
+        started = []
+        if off is not None:
             try:
-                off, no_off = self._weight_off_call()
+                worker = threading.Thread(
+                    target=self._last_resort_weight_off,
+                    args=(off,),
+                    name="swonal-stall-weight-off",
+                    daemon=True,
+                )
+                worker.start()
             except Exception as exc:
-                off, no_off = None, "Could not look up the motor controller's disengage (%s)" % exc
-            # Real time, not self._clock: this bounds how long the exit can wait.
-            deadline = time.monotonic() + LOOP_STALL_EXIT_GRACE_SEC
-            # Each worker made and started on its own, the WEIGHT OFF first: one that can't start
-            # (e.g. thread exhaustion) must not stop the other, and the log says what was sent.
-            started = []
-            if off is not None:
-                try:
-                    worker = threading.Thread(
-                        target=self._last_resort_weight_off,
-                        args=(off,),
-                        name="swonal-stall-weight-off",
-                        daemon=True,
-                    )
-                    worker.start()
-                except Exception as exc:
-                    no_off = "The last-resort WEIGHT OFF's thread could not start (%s)" % exc
-                else:
-                    started.append(worker)
+                no_off = "The last-resort WEIGHT OFF's thread could not start (%s)" % exc
+            else:
+                self._off_worker = worker
+                started.append(worker)
+        if exiting:
             if started:
                 action = (
                     "Sending a last-resort WEIGHT OFF (best effort: a blocked motor link can keep "
                     "it from going out before the exit), then exiting with status %d so the "
-                    "supervisor restarts the daemon; its first motor command is a disengage, which "
-                    "it waits for the board to confirm." % LOOP_STALL_EXIT_CODE
+                    "supervisor restarts the daemon; its first motor command is a disengage, "
+                    "which it waits for the board to confirm." % LOOP_STALL_EXIT_CODE
                 )
             else:
                 action = (
                     "%s: no WEIGHT OFF sent. Exiting with status %d so the supervisor restarts "
                     "the daemon." % (no_off, LOOP_STALL_EXIT_CODE)
                 )
-            message = (
-                "Hardware telemetry loop STALLED (%s): the heartbeat watchdog, the bar-tilt, "
-                "inactivity and uncommanded-engage checks and the link recovery are not running. "
-                "No frame but a WEIGHT OFF goes to the motor board from now on. %s"
-                % (reason, action)
+            action = "No frame but a WEIGHT OFF goes to the motor board from now on. " + action
+        else:
+            sent = (
+                "Sending a last-resort WEIGHT OFF (best effort)."
+                if started
+                else "%s: no WEIGHT OFF sent." % no_off
             )
-            try:
-                worker = threading.Thread(
-                    target=logger.critical, args=(message,), name="swonal-stall-log", daemon=True
-                )
-                worker.start()
-            except Exception:  # nothing to report it with that can't block
-                pass
-            else:
-                started.append(worker)
-            for worker in started:
-                worker.join(max(0.0, deadline - time.monotonic()))
-        finally:
-            # Whatever failed above: exiting is what restarts the daemon.
-            exit_process(LOOP_STALL_EXIT_CODE)
+            action = (
+                "%s Not exiting: %s is not set, so no supervisor would restart this daemon (e.g. "
+                "started without supervise-daemon.sh). It keeps running and repeats this every "
+                "%.0f s while the loop stays stalled. Restart it with start-daemon.sh, or turn "
+                "the Tonal off." % (sent, LOOP_STALL_SUPERVISED_ENV, LOOP_STALL_TIMEOUT_SEC)
+            )
+        message = (
+            "Hardware telemetry loop STALLED (%s): the heartbeat watchdog, the bar-tilt, "
+            "inactivity and uncommanded-engage checks and the link recovery are not running. "
+            "%s" % (reason, action)
+        )
+        try:
+            worker = threading.Thread(
+                target=logger.critical, args=(message,), name="swonal-stall-log", daemon=True
+            )
+            worker.start()
+        except Exception:  # nothing to report it with that can't block
+            pass
+        else:
+            started.append(worker)
+        for worker in started:
+            worker.join(max(0.0, deadline - time.monotonic()))
 
     def _weight_off_call(self) -> tuple[Optional[Callable[[], Any]], str]:
         """The controller's synchronous disengage, or None and why there is none."""

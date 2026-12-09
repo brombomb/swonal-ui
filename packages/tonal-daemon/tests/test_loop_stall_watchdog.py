@@ -7,6 +7,9 @@ the real thread catch it. os._exit is always patched (see the `exits` fixture an
 """
 
 import asyncio
+import os
+import shutil
+import subprocess
 import threading
 import time
 from types import SimpleNamespace
@@ -19,6 +22,7 @@ from src.mode_switcher import ModeSwitcher
 from src.motor_bridge import (
     LOOP_STALL_EXIT_CODE,
     LOOP_STALL_PAUSE_MAX_SEC,
+    LOOP_STALL_SUPERVISED_ENV,
     LOOP_STALL_TIMEOUT_SEC,
     LoopStallWatchdog,
     MotorBridge,
@@ -126,7 +130,9 @@ def _stop_boards():
 
 @pytest.fixture
 def exits(monkeypatch):
-    """Records the watchdog's os._exit calls instead of ending the test run."""
+    """Records the watchdog's os._exit calls instead of ending the test run, for a daemon started
+    by supervise-daemon.sh (the only kind that exits on a stall)."""
+    monkeypatch.setenv(LOOP_STALL_SUPERVISED_ENV, "1")
     record = SimpleNamespace(codes=[], fired=threading.Event())
 
     def fake_exit(code: int) -> None:
@@ -903,9 +909,10 @@ async def test_once_the_exit_is_committed_release_port_keeps_the_port(manual_che
     try:
         clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
         assert bridge._loop_stall.check() is True
+        mark = len(log)  # the watchdog's own WEIGHT OFF is before this
         with pytest.raises(RuntimeError, match="motor port is not released"):
             await bridge.release_port()
-        assert ("board", "disable_resistance") in log  # WEIGHT OFF sent before refusing
+        assert ("board", "disable_resistance") in log[mark:]  # release_port()'s, before refusing
         assert not board.closed
         assert bridge._controller is board
         assert not bridge._loop_task.done()
@@ -972,3 +979,86 @@ async def test_a_watchdog_disarmed_first_never_commits(manual_checks, exits):
     assert bridge._loop_stall.check() is False
     assert not motor_bridge_mod._STALL_EXIT_COMMITTED.is_set()
     assert exits.codes == []
+
+
+async def test_an_unsupervised_daemon_sends_weight_off_and_keeps_running(
+    manual_checks, exits, monkeypatch, caplog
+):
+    """Started without supervise-daemon.sh, nothing would restart it: no exit, no commit."""
+    monkeypatch.delenv(LOOP_STALL_SUPERVISED_ENV)
+    clock = _Clock()
+    log: list = []
+    board = _Board(log)
+    bridge = await _live_bridge(board, clock)
+    watchdog = bridge._loop_stall
+    mark = len(log)  # after the bring-up's own disengage
+    try:
+        with caplog.at_level("CRITICAL", logger="tonal-daemon"):
+            clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
+            assert watchdog.check() is True
+            assert watchdog.check() is False  # once per timeout, not every check
+            clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
+            assert watchdog.check() is True  # still stalled: again
+        assert exits.codes == []
+        assert not motor_bridge_mod._STALL_EXIT_COMMITTED.is_set()
+        assert log[mark:] == [("board", "disable_resistance")] * 2
+        critical = [r.getMessage() for r in caplog.records if r.levelname == "CRITICAL"]
+        assert len(critical) == 2
+        assert all("Not exiting: SWONAL_SUPERVISED is not set" in m for m in critical)
+        assert all("Sending a last-resort WEIGHT OFF" in m for m in critical)
+        await asyncio.sleep(0.1)  # the loop ticks again: its cutoffs run, the watch goes on
+        assert watchdog.armed and watchdog._alarmed_at is None
+        clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
+        assert watchdog.check() is True  # a new stall alarms at once
+    finally:
+        await bridge.release_port()  # never refused: nothing was committed
+    assert board.closed
+
+
+async def test_an_unsupervised_alarm_never_piles_up_weight_off_threads(
+    manual_checks, exits, monkeypatch, caplog
+):
+    monkeypatch.delenv(LOOP_STALL_SUPERVISED_ENV)
+    monkeypatch.setattr(motor_bridge_mod, "LOOP_STALL_EXIT_GRACE_SEC", 0.2)
+    clock = _Clock()
+    transport = _Transport()
+    ctrl = _gated_controller(transport)
+    watchdog = LoopStallWatchdog(MotorBridge(_config(), controller=ctrl), clock=clock)
+    watchdog.tick()
+    assert ctrl._write_lock.acquire(timeout=1.0)  # a write that hangs
+    try:
+        with caplog.at_level("CRITICAL", logger="tonal-daemon"):
+            for _ in range(3):
+                clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
+                assert watchdog.check() is True
+        stuck = [t for t in threading.enumerate() if t.name == "swonal-stall-weight-off"]
+        assert len(stuck) == 1
+        critical = [r.getMessage() for r in caplog.records if r.levelname == "CRITICAL"]
+        assert len(critical) == 3
+        assert "still waiting for the motor link: no WEIGHT OFF sent" in critical[1]
+        assert exits.codes == []
+    finally:
+        ctrl._write_lock.release()
+    assert await _wait_for(lambda: len(transport.writes) == 1)  # the one attempt goes out
+    _forget(watchdog)
+
+
+@pytest.mark.skipif(shutil.which("sh") is None, reason="needs a POSIX sh")
+def test_supervise_daemon_marks_the_daemon_it_starts(tmp_path):
+    seen = tmp_path / "seen"
+    stop = tmp_path / "supervisor.stop"
+    fake = tmp_path / "fake_daemon.sh"
+    fake.write_text('echo "${SWONAL_SUPERVISED-unset}" > "%s"\ntouch "%s"\n' % (seen, stop))
+    env = {k: v for k, v in os.environ.items() if k != LOOP_STALL_SUPERVISED_ENV}
+    env.update(
+        SWONAL_DAEMON_DIR=str(tmp_path),
+        SWONAL_DAEMON_LOG=str(tmp_path / "daemon.log"),
+        SWONAL_SUPERVISOR_PIDFILE=str(tmp_path / "supervisor.pid"),
+        SWONAL_SUPERVISOR_STOPFILE=str(stop),
+        SWONAL_DAEMON_CMD="sh " + str(fake),
+        SWONAL_PM=str(tmp_path / "no-pm"),
+    )
+    script = BASE_DIR / "supervise-daemon.sh"
+    subprocess.run(["sh", str(script), "run"], env=env, timeout=20, check=True)
+    assert seen.read_text().strip() == "1"
+
