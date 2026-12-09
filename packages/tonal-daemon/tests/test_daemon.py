@@ -4246,6 +4246,140 @@ async def test_held_press_in_fault_on_the_board_confirms_off_and_keeps_fault(
         await _stop_loop(bridge)
 
 
+def _watchdog_firings(bridge: MotorBridge) -> list:
+    """Record, for each WATCHDOG_HEARTBEAT_TIMEOUT event, whether a held press was confirming
+    its disengage when the watchdog's disengage returned."""
+    firings: list = []
+
+    def on_event(payload: dict) -> None:
+        if payload.get("reason") == "WATCHDOG_HEARTBEAT_TIMEOUT":
+            firings.append(bridge._held_press_confirming)
+
+    bridge.register_telemetry_callback(on_event)
+    return firings
+
+
+@pytest.mark.asyncio
+async def test_held_press_confirms_once_with_a_stale_heartbeat(monkeypatch, tmp_path):
+    """Regression: no client heartbeat (kiosk disconnected or rebooting) while a held press
+    confirms its disengage. The weight counts as possibly on then, but the heartbeat watchdog
+    pauses instead of asking for a disengage every telemetry tick (each one would make the press
+    confirm again, holding the command lock): one write, confirmed, back to IDLE_WEIGHT_OFF, and
+    no WATCHDOG_HEARTBEAT_TIMEOUT."""
+    log: list = []
+    bridge, first, _gate = _link_bridge_with_reconnect(monkeypatch, tmp_path, log)
+    _capture_broadcasts(monkeypatch, bridge)
+    firings = _watchdog_firings(bridge)
+    await bridge.initialize()
+    monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 1e9)  # only the refusal acts
+    bridge.watchdog_timeout_sec = 0.1
+    try:
+        bridge.set_button_engage_hold(True)
+        writes_before = len(log)
+        bridge.last_heartbeat = time.monotonic() - 10.0  # no client has pinged for a while
+        first._new_sample(device_enabled=True)  # the board latched button 2 on by itself
+        (relayed,) = _bar_button_press(bridge, button_byte=0x11)
+        await asyncio.wait_for(daemon_main.handle_ble_event(relayed), 3.0)
+        assert _motor_writes(log, "old", writes_before) == ["disable_resistance"]
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+        assert bridge.weight_enabled is False
+        assert bridge._held_press_confirming is False
+        assert firings == []
+    finally:
+        await _stop_loop(bridge)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ["unconfirmed", "cancelled"])
+async def test_paused_cutoffs_act_again_once_a_held_press_stops_confirming(
+    monkeypatch, tmp_path, ending
+):
+    """The heartbeat watchdog pauses only while the held press confirms. Once that ends without
+    confirmation (no fresh telemetry, or cancelled), the bridge is in FAULT with the weight
+    possibly on, and with the heartbeat still stale the watchdog disengages on a following
+    tick."""
+    log: list = []
+    bridge, first, _gate = _link_bridge_with_reconnect(monkeypatch, tmp_path, log)
+    firings = _watchdog_firings(bridge)
+    await bridge.initialize()
+    monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 1e9)  # only the refusal acts
+    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.4)  # after bring-up
+    bridge.watchdog_timeout_sec = 0.1
+    writing = release = None
+    if ending == "cancelled":
+        writing, release = _slow_first_disable(first)
+    press = None
+    try:
+        bridge.set_button_engage_hold(True)
+        bridge.last_heartbeat = time.monotonic() - 10.0  # no client has pinged for a while
+        first._new_sample(device_enabled=True)  # the board latched button 2 on by itself
+        if ending == "unconfirmed":
+            first.sends_samples = False  # the write returns, no telemetry follows
+        press = asyncio.ensure_future(bridge.toggle_resistance(from_button=True))
+        if ending == "cancelled":
+            assert await _wait_for(writing.is_set)
+            await asyncio.sleep(0.3)  # several telemetry ticks with the heartbeat stale
+            press.cancel()
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(press, 3.0)
+        else:
+            with pytest.raises(StepLoadPendingRefused):
+                await asyncio.wait_for(press, 3.0)
+        assert bridge._held_press_confirming is False
+        assert await _wait_for(lambda: len(firings) > 0, 2.0)  # the watchdog acts again
+        assert True not in firings  # never while the press was confirming
+        assert await _wait_for(lambda: bridge.weight_enabled is False, 2.0)
+        assert bridge.state == "FAULT"
+    finally:
+        if release is not None:
+            release.set()
+        await _finish_task(press)
+        await _stop_loop(bridge)
+
+
+@pytest.mark.asyncio
+async def test_held_press_confirmation_is_capped_when_weight_offs_keep_coming(
+    monkeypatch, tmp_path
+):
+    """WEIGHT OFF keeps arriving past the lock (any source that bumps _off_epoch, e.g. a
+    failsafe in a loop) while the held press confirms: each one makes it confirm again, but only
+    until HELD_PRESS_CONFIRM_CAP_SEC after its write. Then it stops, releases the command lock,
+    and stays in FAULT with the weight possibly on."""
+    log: list = []
+    bridge, first, _gate = _link_bridge_with_reconnect(monkeypatch, tmp_path, log)
+    await bridge.initialize()
+    monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 1e9)  # only the refusal acts
+    monkeypatch.setattr(motor_bridge_mod, "HELD_PRESS_CONFIRM_CAP_SEC", 0.6)
+
+    async def keep_sending_weight_off():
+        while True:
+            if bridge._can_preempt_bring_up():  # only past the lock, never queued behind it
+                await bridge.disable_resistance()
+            await asyncio.sleep(0.05)
+
+    press = None
+    spam = None
+    try:
+        bridge.set_button_engage_hold(True)
+        writes_before = len(log)
+        first._new_sample(device_enabled=True)  # the board latched button 2 on by itself
+        press = asyncio.ensure_future(bridge.toggle_resistance(from_button=True))
+        assert await _wait_for(lambda: bridge._held_press_confirming)
+        spam = asyncio.ensure_future(keep_sending_weight_off())
+        with pytest.raises(StepLoadPendingRefused):
+            await asyncio.wait_for(press, 5.0)
+        assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is True
+        assert bridge._held_press_confirming is False
+        assert not bridge._cmd_lock.locked()
+        assert len(_motor_writes(log, "old", writes_before)) > 3  # WEIGHT OFFs kept coming
+    finally:
+        await _finish_task(spam)
+        await _finish_task(press)
+        await _stop_loop(bridge)
+
+
 def _count_disengages(monkeypatch, bridge: MotorBridge) -> list:
     """Record the bridge state at each _disable_resistance_unlocked call, then run it."""
     calls: list = []

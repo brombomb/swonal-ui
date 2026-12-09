@@ -72,6 +72,10 @@ LINK_DISENGAGE_CONFIRM_SEC = 1.0
 # board applying the disengage. The window spans more than two such batches.
 LINK_DISENGAGE_SETTLE_SEC = 0.25
 LINK_DISENGAGE_SETTLE_SAMPLES = 3
+# A refused button press confirms its disengage again after each WEIGHT OFF (or cutoff) sent past
+# the command lock meanwhile; past this long after its write it stops and stays in FAULT with the
+# weight counted possibly on (_disengage_after_held_press_unlocked).
+HELD_PRESS_CONFIRM_CAP_SEC = 3 * LINK_DISENGAGE_CONFIRM_SEC
 
 
 def quantize_arm_rotation_notch(raw_value: int, prev_notch: int = 1) -> int:
@@ -1637,19 +1641,22 @@ class MotorBridge:
         treats a latch that reads on as uncommanded), then the bring-up's
         _send_disengage_after_reconnect(), which waits for fresh samples reading off (up to
         LINK_DISENGAGE_CONFIRM_SEC). Meanwhile WEIGHT OFF, a toggle that turns the weight off, and
-        the automatic cutoffs (armed now: the weight counts as possibly on) don't wait for the lock
-        (_bring_up_active, as during a bring-up). Their writes returning leave weight_enabled set
+        the uncommanded-engage guard don't wait for the lock (_bring_up_active, as during a
+        bring-up); the heartbeat watchdog, bar-tilt and inactivity cutoffs pause (they would only
+        ask for the same disengage again, every telemetry tick while the heartbeat is stale) and act
+        again once this ends. Their writes returning leave weight_enabled set
         (_held_press_confirming): only this confirmation clears it, and after any of them it waits
-        for their writes and confirms again from samples received after them. Once confirmed, the
-        bridge is back in IDLE_WEIGHT_OFF with the weight off (or stays in FAULT, with the weight
-        off, if it was in FAULT before). If the write fails, the board doesn't confirm off in time,
-        a WEIGHT OFF sent meanwhile fails or comes after the last confirmation, the link is lost
-        meanwhile, or it is cancelled, it stays in FAULT with weight_enabled True: /health and the
-        apps report the weight possibly on, and the heartbeat watchdog and the uncommanded-engage
-        guard keep retrying. A later successful disengage clears weight_enabled; FAULT stays, as for
-        any failed disengage. The failure is otherwise only logged and the refusal still raised, so
-        the apps are told why the press didn't engage. Without a motor board (--mock) nothing can
-        latch, so it is a plain disengage.
+        for their writes and confirms again from samples received after them, for at most
+        HELD_PRESS_CONFIRM_CAP_SEC after its write. Once confirmed, the bridge is back in
+        IDLE_WEIGHT_OFF with the weight off (or stays in FAULT, with the weight off, if it was in
+        FAULT before). If the write fails, the board doesn't confirm off in time, a WEIGHT OFF sent
+        meanwhile fails or comes after the last confirmation, they keep coming past that cap, the
+        link is lost meanwhile, or it is cancelled, it stays in FAULT with weight_enabled True:
+        /health and the apps report the weight possibly on, and the heartbeat watchdog and the
+        uncommanded-engage guard keep retrying. A later successful disengage clears weight_enabled;
+        FAULT stays, as for any failed disengage. The failure is otherwise only logged and the
+        refusal still raised, so the apps are told why the press didn't engage. Without a motor
+        board (--mock) nothing can latch, so it is a plain disengage.
         """
         if self.state in ("STOCK_MODE", "DISCONNECTED") or self._read_only_link():
             return
@@ -1664,6 +1671,7 @@ class MotorBridge:
             self.state = "FAULT"
             self.weight_enabled = True
             self.last_interaction = time.monotonic()
+            deadline = time.monotonic() + HELD_PRESS_CONFIRM_CAP_SEC
             epoch = self._off_epoch
             self._held_press_confirming = True  # only this confirmation clears weight_enabled
             self._bring_up_offs = []
@@ -1683,6 +1691,11 @@ class MotorBridge:
                         # samples that confirmed this one, and the latch may have been set again
                         # since. Wait for those writes, then confirm again from samples received
                         # after them.
+                        if time.monotonic() >= deadline:
+                            raise RuntimeError(
+                                "WEIGHT OFF kept arriving: disengage not confirmed within "
+                                f"{HELD_PRESS_CONFIRM_CAP_SEC:.1f} s"
+                            )
                         epoch = self._off_epoch
                         await self._wait_for_offs_past_the_lock()
                         await self._confirm_board_off_from_now()
@@ -1695,8 +1708,8 @@ class MotorBridge:
             if off_error is not None:
                 raise off_error
             if self._off_epoch != epoch:
-                # One went past the lock while the drain above waited (a single loop pass): no
-                # samples after its write were checked, so this press can't report off.
+                # One went past the lock while the drain above waited for the writes: no samples
+                # after its write were checked, so this press can't report off.
                 raise RuntimeError("a WEIGHT OFF arrived after the last confirmation")
             if self._link_lost or self._controller_link_dead():
                 # Lost while it waited (the telemetry loop declares it without the lock): the
@@ -2026,11 +2039,17 @@ class MotorBridge:
         for at least `bar_tilt_dwell_ms` while using the Smart Bar.
         Returns True if cutout triggered.
         """
+        # Not while a refused button press confirms its disengage (_held_press_confirming): that
+        # press is already sending and confirming one, bounded by HELD_PRESS_CONFIRM_CAP_SEC, and
+        # ends in FAULT with weight_enabled True if it can't, after which this cutoff acts again.
+        # Its weight_enabled True only means "possibly on" until then: firing here would only
+        # send the same disengage again, each one making the press confirm again.
         if (
             not self.bar_tilt_enabled
             or not self.weight_enabled
             or self.active_accessory != "BAR"
             or self._read_only_link()
+            or self._held_press_confirming
         ):
             self._bar_tilt_start_time = None
             return False
@@ -2058,6 +2077,13 @@ class MotorBridge:
 
     async def _check_watchdog(self) -> bool:
         """Emergency disable resistance if client heartbeat expired (monotonic clock)."""
+        # Not while a refused button press confirms its disengage (_held_press_confirming): that
+        # press is already sending and confirming one, bounded by HELD_PRESS_CONFIRM_CAP_SEC, and
+        # ends in FAULT with weight_enabled True if it can't, after which this cutoff acts again.
+        # Its weight_enabled True only means "possibly on" until then: firing here would only
+        # send the same disengage again, each one making the press confirm again.
+        if self._held_press_confirming:
+            return False
         now = time.monotonic()
         if now - self.last_heartbeat > self.watchdog_timeout_sec:
             if self.weight_enabled and not self._read_only_link():
@@ -2078,7 +2104,17 @@ class MotorBridge:
     ) -> bool:
         """Auto-disengage resistance if cables remain stationary for `inactivity_cutoff_sec` (default 45s)."""
         now = time.monotonic()
-        if not self.weight_enabled or self.inactivity_cutoff_sec <= 0 or self._read_only_link():
+        # Not while a refused button press confirms its disengage (_held_press_confirming): that
+        # press is already sending and confirming one, bounded by HELD_PRESS_CONFIRM_CAP_SEC, and
+        # ends in FAULT with weight_enabled True if it can't, after which this cutoff acts again.
+        # Its weight_enabled True only means "possibly on" until then: firing here would only
+        # send the same disengage again, each one making the press confirm again.
+        if (
+            not self.weight_enabled
+            or self.inactivity_cutoff_sec <= 0
+            or self._read_only_link()
+            or self._held_press_confirming
+        ):
             self._last_cable_activity_ts = now
             self._last_activity_cable_pos = None
             return False
