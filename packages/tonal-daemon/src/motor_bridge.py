@@ -579,7 +579,8 @@ class LoopStallWatchdog:
                 "running. If the daemon keeps running, the loop-stall watchdog %s once it has "
                 "seen no tick for %.0f s (longer during a bring-up or reconnect).",
                 "cancelled" if task.cancelled() else "returned" if exc is None else repr(exc),
-                "sends a WEIGHT OFF and exits (the supervisor decides on a restart)"
+                "exits, after a best-effort WEIGHT OFF if the link allows motor commands (the "
+                "supervisor decides on a restart),"
                 if self.restart_blocker() is None
                 else "logs CRITICAL (nothing would restart this daemon)",
                 LOOP_STALL_TIMEOUT_SEC,

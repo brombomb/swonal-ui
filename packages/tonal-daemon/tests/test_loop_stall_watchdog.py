@@ -1134,7 +1134,11 @@ async def test_an_unsupervised_watchdog_thread_keeps_watching(monkeypatch, exits
         assert block_until(2), "no repeated alarm while stalled"
         resumed = time.monotonic()
         assert await _wait_for(lambda: bridge._loop_stall._last_real_tick >= resumed)  # ticking
-        assert block_until(3), "no alarm on a second stall"
+        # Every line from the first stall written (none comes while the loop ticks), then count:
+        # the second stall has to add one of its own.
+        assert await _wait_for(lambda: not bridge._loop_stall._log_worker.is_alive())
+        first_stall = len(stalls.lines)
+        assert block_until(first_stall + 1), "no alarm on a second stall"
         assert exits.codes == []
         assert ("board", "disable_resistance") not in log[mark:]
         assert bridge._loop_stall._thread.is_alive()
