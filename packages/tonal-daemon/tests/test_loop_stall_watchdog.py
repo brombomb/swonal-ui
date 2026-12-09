@@ -418,6 +418,23 @@ async def test_the_exit_happens_even_if_its_worker_threads_cannot_start(
     watchdog.disarm()  # this test's task is no telemetry loop: don't log its end
 
 
+async def test_the_exit_happens_even_if_a_thread_cannot_be_made(manual_checks, exits, monkeypatch):
+    """Anything that goes wrong after the decision to fire still ends in the exit."""
+
+    def no_thread(**_kwargs):
+        raise RuntimeError("out of memory")
+
+    clock = _Clock()
+    watchdog = LoopStallWatchdog(MotorBridge(_config(), controller=_Board([])), clock=clock)
+    watchdog.tick()
+    monkeypatch.setattr(motor_bridge_mod, "threading", SimpleNamespace(Thread=no_thread))
+    clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
+    with pytest.raises(RuntimeError, match="out of memory"):
+        watchdog.check()  # on the Tonal os._exit doesn't return; the fake here does
+    assert exits.codes == [LOOP_STALL_EXIT_CODE]
+    watchdog.disarm()  # this test's task is no telemetry loop: don't log its end
+
+
 async def test_the_stall_is_logged_even_if_the_weight_off_thread_cannot_start(
     manual_checks, exits, monkeypatch, caplog
 ):
@@ -428,8 +445,17 @@ async def test_the_stall_is_logged_even_if_the_weight_off_thread_cannot_start(
     clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
     with caplog.at_level("CRITICAL", logger="tonal-daemon"):
         assert watchdog.check() is True
+        for thread in threading.enumerate():  # don't count on the exit's grace time
+            if thread.name == "swonal-stall-log":
+                thread.join(timeout=5.0)
     assert exits.codes == [LOOP_STALL_EXIT_CODE]
-    assert any("STALLED" in r.getMessage() for r in caplog.records)
+    critical = [r.getMessage() for r in caplog.records if r.levelname == "CRITICAL"]
+    assert len(critical) == 1
+    assert "Sending a last-resort WEIGHT OFF" not in critical[0]
+    assert (
+        "The last-resort WEIGHT OFF's thread could not start (can't start new thread): "
+        "no WEIGHT OFF sent." in critical[0]
+    )
     watchdog.disarm()  # this test's task is no telemetry loop: don't log its end
 
 
@@ -470,6 +496,14 @@ class _NoThreads(threading.Thread):
 
     def start(self) -> None:
         raise RuntimeError("can't start new thread")
+
+
+class _UnreadableBoard(_Board):
+    """A controller whose is_open raises, as a serial property on a half-closed port might."""
+
+    @property
+    def is_open(self) -> bool:
+        raise OSError("port gone")
 
 
 class _NoWeightOffThread(threading.Thread):
@@ -528,7 +562,9 @@ async def test_the_weight_off_attempt_never_blocks_the_exit_when_the_write_lock_
     watchdog.disarm()  # this test's task is no telemetry loop: don't log its end
 
 
-@pytest.mark.parametrize("case", ["read_only", "no_controller", "not_open", "write_fails"])
+@pytest.mark.parametrize(
+    "case", ["read_only", "no_controller", "not_open", "lookup_fails", "write_fails"]
+)
 async def test_the_exit_goes_ahead_without_a_weight_off(manual_checks, exits, case, caplog):
     clock = _Clock()
     log: list = []
@@ -537,6 +573,8 @@ async def test_the_exit_goes_ahead_without_a_weight_off(manual_checks, exits, ca
         board.broken = True
     if case == "not_open":
         board.closed = True  # e.g. a reconnect's new controller before its bring-up opened it
+    if case == "lookup_fails":
+        board = _UnreadableBoard(log)
     bridge = MotorBridge(
         _config(allow_motor_commands=case != "read_only"),
         controller=None if case == "no_controller" else board,
@@ -562,6 +600,7 @@ async def test_the_exit_goes_ahead_without_a_weight_off(manual_checks, exits, ca
             "read_only": "Read-only link (swolectl refuses every motor command)",
             "no_controller": "No motor controller",
             "not_open": "The motor controller is not open",
+            "lookup_fails": "Could not look up the motor controller's disengage (port gone)",
         }[case]
         assert "%s: no WEIGHT OFF sent." % reason in critical[0]
         assert log == []

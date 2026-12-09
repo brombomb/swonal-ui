@@ -491,7 +491,7 @@ class LoopStallWatchdog:
                 "Hardware telemetry loop ended without release_port() (%s): its cutoffs are not "
                 "running. If the daemon keeps running, the loop-stall watchdog restarts it once "
                 "it has seen no tick for %.0f s (longer during a bring-up or reconnect).",
-                "cancelled" if task.cancelled() else repr(exc),
+                "cancelled" if task.cancelled() else "returned" if exc is None else repr(exc),
                 LOOP_STALL_TIMEOUT_SEC,
                 exc_info=exc,
             )
@@ -575,7 +575,25 @@ class LoopStallWatchdog:
                 off, no_off = self._weight_off_call()
             except Exception as exc:
                 off, no_off = None, "Could not look up the motor controller's disengage (%s)" % exc
+            # Real time, not self._clock: this bounds how long the exit can wait.
+            deadline = time.monotonic() + LOOP_STALL_EXIT_GRACE_SEC
+            # Each worker started on its own, the WEIGHT OFF first: one that can't start (e.g.
+            # thread exhaustion) must not stop the other, and the log says what was really sent.
+            started = []
             if off is not None:
+                worker = threading.Thread(
+                    target=self._last_resort_weight_off,
+                    args=(off,),
+                    name="swonal-stall-weight-off",
+                    daemon=True,
+                )
+                try:
+                    worker.start()
+                except Exception as exc:
+                    no_off = "The last-resort WEIGHT OFF's thread could not start (%s)" % exc
+                else:
+                    started.append(worker)
+            if started:
                 action = (
                     "Sending a last-resort WEIGHT OFF, then exiting with status %d so the "
                     "supervisor restarts the daemon; its first motor command is a disengage, which "
@@ -591,20 +609,14 @@ class LoopStallWatchdog:
                 "inactivity and uncommanded-engage checks and the link recovery are not running. "
                 "%s" % (reason, action)
             )
-            # Real time, not self._clock: this bounds how long the exit can wait.
-            deadline = time.monotonic() + LOOP_STALL_EXIT_GRACE_SEC
-            # The log line first, and each start on its own: one that can't start (e.g. thread
-            # exhaustion) must not stop the other.
-            workers = [((logger.critical, (message,)), "swonal-stall-log")]
-            if off is not None:
-                workers.append(((self._last_resort_weight_off, (off,)), "swonal-stall-weight-off"))
-            started = []
-            for (target, args), name in workers:
-                worker = threading.Thread(target=target, args=args, name=name, daemon=True)
-                try:
-                    worker.start()
-                except Exception:  # nothing to report it with that can't block
-                    continue
+            worker = threading.Thread(
+                target=logger.critical, args=(message,), name="swonal-stall-log", daemon=True
+            )
+            try:
+                worker.start()
+            except Exception:  # nothing to report it with that can't block
+                pass
+            else:
                 started.append(worker)
             for worker in started:
                 worker.join(max(0.0, deadline - time.monotonic()))
