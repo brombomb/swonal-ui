@@ -28,6 +28,15 @@ import {
 } from '../types';
 import { resolveAccessory } from '../utils/accessories';
 import { AccessoryDeclaration, heldButtonEngageNotice } from '../utils/accessoryDeclaration';
+import {
+  answerOwnerProbes,
+  DECLARATION_OWNER_CHANNEL,
+  DECLARED_ACCESSORY_KEY,
+  DECLARED_BY_KEY,
+  ownerStillOpen,
+  storedDeclarationOwner,
+  takeOverLeftBehind,
+} from '../utils/declarationOwner';
 import { soundEngine } from '../utils/soundEngine';
 import { dynamicModeDefaultPct, hexToRgba, WeightUnit } from '../utils/units';
 import {
@@ -243,30 +252,28 @@ export type WorkoutStartOutcome = 'started' | 'failed';
 /** A random tag for this page's step_load ids, so two browsers' ids never collide (the counter keeps them apart here). */
 const STEP_LOAD_ID_PREFIX = Math.random().toString(36).slice(2, 10);
 
-/** Where the declaration this tab holds is kept, so a reload of the tab can clear it. */
-const DECLARED_ACCESSORY_KEY = 'swonal_declared_accessory';
+/** This load of the page: a reload or a duplicated tab gets a new one. */
+const PAGE_ID = Math.random().toString(36).slice(2, 10);
 
 /**
- * This page's [AccessoryDeclaration], kept in sessionStorage (this tab's own, which a reload keeps and other tabs
- * don't see) as it changes, and removed only once a reply settles its clear. A declaration an earlier load of this tab
- * left there (held, or cleared with no reply settling that yet) is cleared once the server's daemon link reads connected:
- * the step that owed it isn't shown any more. Storage that can't be read or written only loses that clean-up.
+ * This page's [AccessoryDeclaration], kept in sessionStorage (this tab's own, which a reload keeps) with this page's
+ * id as it changes, and removed only once a reply settles its clear. What an earlier page left there is checked on
+ * mount (see the effect using [takeOverLeftBehind]). Storage that can't be read or written only loses that clean-up.
  */
 function createAccessoryDeclaration(): AccessoryDeclaration {
-  const declaration = new AccessoryDeclaration((declared) => {
+  return new AccessoryDeclaration((declared) => {
     try {
-      if (declared) window.sessionStorage.setItem(DECLARED_ACCESSORY_KEY, declared);
-      else window.sessionStorage.removeItem(DECLARED_ACCESSORY_KEY);
+      if (declared) {
+        window.sessionStorage.setItem(DECLARED_ACCESSORY_KEY, declared);
+        window.sessionStorage.setItem(DECLARED_BY_KEY, PAGE_ID);
+      } else {
+        window.sessionStorage.removeItem(DECLARED_ACCESSORY_KEY);
+        window.sessionStorage.removeItem(DECLARED_BY_KEY);
+      }
     } catch {
       // Storage unavailable (private mode, quota): only the clean-up after a reload is lost.
     }
   });
-  try {
-    if (window.sessionStorage.getItem(DECLARED_ACCESSORY_KEY)) declaration.leftBehind();
-  } catch {
-    // As above.
-  }
-  return declaration;
 }
 
 export function useSwonalState() {
@@ -412,6 +419,9 @@ export function useSwonalState() {
   const accessoryDeclaration = accessoryDeclarationRef.current;
   // The attachment on the motor by the last live frame (never the server's cached snapshot), or null when unknown.
   const liveAccessoryRef = useRef<AccessoryType | null>(null);
+  // Whether the last daemon_status read connected, to a page that declares (not a kiosk's): a declaration sent now
+  // reaches the daemon.
+  const declarationLinkUpRef = useRef(false);
   // The id of this client's newest step_load: only its answers are shown (an older one's are out of date).
   const lastStepLoadIdRef = useRef<string | null>(null);
   const stepLoadCounterRef = useRef(0);
@@ -708,6 +718,29 @@ export function useSwonalState() {
     },
     [accessoryDeclaration]
   );
+
+  // A declaration this tab's storage holds from an earlier page: a reload's (that page is gone) or, in a tab
+  // duplicated from an open one, a copy of that tab's own. Cleared only once no page answers for its owner: the step
+  // that owed it isn't shown any more. An open tab's copy is dropped and left to that tab ([takeOverLeftBehind]).
+  // Without a BroadcastChannel (or with no owner stored), it is taken as left behind.
+  useEffect(() => {
+    const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel(DECLARATION_OWNER_CHANNEL) : null;
+    if (channel) answerOwnerProbes(channel, PAGE_ID);
+    let cancelled = false;
+    const owner = storedDeclarationOwner(window.sessionStorage);
+    if (owner !== null && owner !== PAGE_ID) {
+      const check = channel && owner ? ownerStillOpen(channel, owner) : Promise.resolve(false);
+      void check.then((open) => {
+        if (cancelled || !takeOverLeftBehind(window.sessionStorage, owner, open, PAGE_ID)) return;
+        accessoryDeclaration.leftBehind();
+        if (declarationLinkUpRef.current) sendDeclaration(accessoryDeclaration.reconnected());
+      });
+    }
+    return () => {
+      cancelled = true;
+      channel?.close();
+    };
+  }, [accessoryDeclaration, sendDeclaration]);
 
   /**
    * Shows [notice] for a few seconds; [stepLoadId] when it is about that step load (see stepLoadStatusNotice).
@@ -1159,9 +1192,11 @@ export function useSwonalState() {
               // Sent on this client's connect and whenever the server's daemon link comes back: a declaration
               // still held (or a clear that couldn't go out) goes out again. Not to a kiosk (stepLoads), which
               // declares the attachments it owes itself.
+              declarationLinkUpRef.current = true;
               const declaration = accessoryDeclaration.reconnected();
               if (declaration) ws.send(JSON.stringify(declaration));
             } else {
+              declarationLinkUpRef.current = false;
               liveAccessoryRef.current = null;
               accessoryDeclaration.linkDropped(true);
             }
@@ -1272,6 +1307,7 @@ export function useSwonalState() {
 
       ws.onclose = () => {
         setWsConnected(false);
+        declarationLinkUpRef.current = false;
         liveAccessoryRef.current = null;
         accessoryDeclaration.linkDropped();
         if (pingTimer) clearInterval(pingTimer);

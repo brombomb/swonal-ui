@@ -466,13 +466,47 @@ describe("on server-app the web client declares a refused step's attachment to t
     expect(branch('accessory_expectation')).toContain('accessoryDeclaration.replied(msg.expected_accessory, msg.persisted, msg.superseded);');
   });
 
-  it('clears on its next load a declaration a reloaded tab left behind, kept per tab', () => {
+  it('keeps its declaration per tab, with the page that stored it', () => {
     const create = hook.indexOf('function createAccessoryDeclaration(): AccessoryDeclaration {');
     expect(create).toBeGreaterThanOrEqual(0);
     const body = hook.slice(create, hook.indexOf('\n}\n', create));
-    expect(body).toContain('window.sessionStorage.setItem(DECLARED_ACCESSORY_KEY, declared)');
-    expect(body).toContain('window.sessionStorage.removeItem(DECLARED_ACCESSORY_KEY)');
-    expect(body).toContain('if (window.sessionStorage.getItem(DECLARED_ACCESSORY_KEY)) declaration.leftBehind();');
+    expect(body).toContain('window.sessionStorage.setItem(DECLARED_ACCESSORY_KEY, declared);');
+    expect(body).toContain('window.sessionStorage.setItem(DECLARED_BY_KEY, PAGE_ID);');
+    expect(body).toContain('window.sessionStorage.removeItem(DECLARED_ACCESSORY_KEY);');
+    expect(body).toContain('window.sessionStorage.removeItem(DECLARED_BY_KEY);');
+    // Not taken as left behind when made: that waits for the owner check below.
+    expect(body).not.toContain('leftBehind');
+  });
+
+  it("clears on load what a closed page left behind, and leaves an open tab's copy (a duplicated tab) to it", () => {
+    const start = hook.indexOf('const owner = storedDeclarationOwner(window.sessionStorage);');
+    expect(start).toBeGreaterThanOrEqual(0);
+    const effect = hook.slice(
+      hook.lastIndexOf('useEffect(() => {', start),
+      hook.indexOf('}, [accessoryDeclaration, sendDeclaration]);', start)
+    );
+    expect(effect).toContain('if (channel) answerOwnerProbes(channel, PAGE_ID);');
+    expect(effect).toContain('if (owner !== null && owner !== PAGE_ID) {');
+    expect(effect).toContain('const check = channel && owner ? ownerStillOpen(channel, owner) : Promise.resolve(false);');
+    // The decision (see declarationOwner.test.ts), then the clear: at once if the daemon link is up, else on connect.
+    const decide = effect.indexOf(
+      'if (cancelled || !takeOverLeftBehind(window.sessionStorage, owner, open, PAGE_ID)) return;'
+    );
+    expect(decide).toBeGreaterThanOrEqual(0);
+    const after = effect.slice(decide);
+    expect(after).toContain('accessoryDeclaration.leftBehind();');
+    expect(after).toContain('if (declarationLinkUpRef.current) sendDeclaration(accessoryDeclaration.reconnected());');
+    expect(effect).toContain('cancelled = true;');
+    expect(effect).toContain('channel?.close();');
+  });
+
+  it('tracks whether a declaration sent now reaches the daemon', () => {
+    const status = branch('daemon_status');
+    const down = status.indexOf('} else {');
+    expect(status.slice(0, down)).toContain('declarationLinkUpRef.current = true;');
+    expect(status.slice(down)).toContain('declarationLinkUpRef.current = false;');
+    const close = hook.indexOf('ws.onclose = () => {');
+    expect(hook.slice(close, hook.indexOf('};', close))).toContain('declarationLinkUpRef.current = false;');
   });
 
   it("clears it once the lifter's own pick is on the motor", () => {
