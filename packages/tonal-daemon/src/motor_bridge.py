@@ -397,6 +397,13 @@ class MotorBridge:
         self._loop_errors_logged_at: Optional[float] = None
         self._loop_fault_reported = False
         self._loop_fault_disengage_at: Optional[float] = None
+        # Set after a disengage the telemetry-loop fail-safe relies on returned in FAULT: the
+        # weight stays reported possibly on (weight_enabled True, FAULT) until a sample newer
+        # than this baseline reads the latch off. See _hold_possibly_on_until_confirmed().
+        self._possibly_on_after_failsafe_disengage = False
+        self._possibly_on_baseline: Any = None
+        self._possibly_on_controller: Any = None
+        self._possibly_on_off_epoch = 0
 
         safety_cfg = config.get("safety", {})
         self.max_weight = float(safety_cfg.get("maximum_resistance_lb", 200.0))
@@ -1285,6 +1292,74 @@ class MotorBridge:
         self._last_disable_telemetry_obj = getattr(self._controller, "telemetry", None)
         self._disengage_needs_confirmation = True
 
+    def _hold_possibly_on_until_confirmed(self) -> None:
+        """After a disengage that the telemetry-loop fail-safe relies on returned in FAULT: keep
+        reporting the weight possibly on (weight_enabled True, FAULT, as after a failed
+        disengage) until a sample received after the write reads the latch off.
+
+        _disable_resistance_unlocked() clears weight_enabled once the write returns, but frames
+        may not be building, so /health and the kiosk would show the weight off while the board
+        may still hold it. The fail-safe goes on retrying at its bounded rate, and the
+        uncommanded-engage guard treats a latch that reads on in FAULT as not commanded.
+        _release_possibly_on_hold() clears this on each tick.
+
+        Nothing is held when not in FAULT (a re-init that won _cmd_lock confirmed the board off),
+        with no hardware link, or during a bring-up (this disengage went past its lock): the
+        bring-up decides weight_enabled itself when it ends, and one that started idle keeps
+        IDLE_WEIGHT_OFF, which a held weight_enabled would contradict. If ticks still fail
+        after it, the next one enters FAULT again and disengages at once."""
+        if (
+            self.state != "FAULT"
+            or self.mock_mode
+            or self._controller is None
+            or self._bring_up_active
+        ):
+            return
+        self._possibly_on_baseline = getattr(self._controller, "telemetry", None)
+        self._possibly_on_controller = self._controller
+        self._possibly_on_off_epoch = self._off_epoch
+        self._possibly_on_after_failsafe_disengage = True
+        self.weight_enabled = True
+
+    def _end_possibly_on_hold(self) -> None:
+        self._possibly_on_after_failsafe_disengage = False
+        self._possibly_on_baseline = None
+        self._possibly_on_controller = None
+
+    def _release_possibly_on_hold(self) -> None:
+        """Called on every hardware tick, before the checks: end the hold once the board
+        confirms the weight off with a sample newer than the disengage write. Never raises.
+
+        If another path has taken weight_enabled over since, only the hold ends, and
+        weight_enabled is left as that path set it: the bridge left FAULT (a re-init or
+        reconnect confirmed off), a bring-up is running or has ended since (it bumps _off_epoch
+        when it may find the weight on, which it always does while the hold is set), or the
+        controller was replaced (a reconnect, or release_port() and a later bring-up). Their
+        own checks (e.g. the reconnect's settle window) must not be overridden by one sample."""
+        if not self._possibly_on_after_failsafe_disengage:
+            return
+        if (
+            self.state != "FAULT"
+            or self._bring_up_active
+            or self._off_epoch != self._possibly_on_off_epoch
+            or self._controller is not self._possibly_on_controller
+        ):
+            self._end_possibly_on_hold()
+            return
+        if self._link_lost:
+            return
+        sample = getattr(self._controller, "telemetry", None)
+        if sample is self._possibly_on_baseline:
+            return
+        if getattr(sample, "device_enabled", None) is not False:
+            return
+        self._end_possibly_on_hold()
+        self.weight_enabled = False
+        logger.warning(
+            "Motor board confirms resistance off after the fail-safe disengage; the motor stays "
+            "in FAULT until it is re-initialized (Custom mode) or the daemon restarts."
+        )
+
     async def _enable_resistance_unlocked(self) -> None:
         if self._link_lost and not self.mock_mode:
             raise RuntimeError("Cannot enable resistance: motor board link lost (reconnecting)")
@@ -1383,6 +1458,7 @@ class MotorBridge:
                         "enable, and the disengage failed: the weight may be on"
                     ) from off_exc
                 self._confirm_disengage_from_samples_after_now()
+                self._hold_possibly_on_until_confirmed()
                 raise RuntimeError(
                     "Cannot enable resistance: Motor controller entered FAULT during the enable"
                 )
@@ -2356,8 +2432,10 @@ class MotorBridge:
         a latch that reads on or unknown, or, after a disengage write, no sample received after the
         write returned reading off (a returned write is no proof, and swolectl keeps its last
         sample when frames stop). Until then the disengage is sent again at most every
-        TELEMETRY_LOOP_FAULT_RETRY_SEC; after a re-init took the bridge out of FAULT, at once. The safety_event and the CRITICAL line go
-        out once per streak.
+        TELEMETRY_LOOP_FAULT_RETRY_SEC; after a re-init took the bridge out of FAULT, at once.
+        After a disengage that returns in FAULT, the weight stays reported possibly on until a
+        newer sample reads off (see _hold_possibly_on_until_confirmed()). The safety_event and
+        the CRITICAL line go out once per streak.
 
         FAULT is not cleared when ticks succeed again: like the daemon's other FAULTs it lasts
         until a re-init (Custom mode) or a reconnect after a link loss, both of which send a
@@ -2419,6 +2497,9 @@ class MotorBridge:
             logger.critical("Telemetry-loop fail-safe disengage failed: %s", off_exc)
         else:
             self._confirm_disengage_from_samples_after_now()
+            # Still FAULT: reported possibly on until a newer sample reads off (it was cleared
+            # when the write returned).
+            self._hold_possibly_on_until_confirmed()
         # FAULT is not set again here: if the bridge left FAULT while the disengage waited for
         # _cmd_lock, a re-init confirmed the board off meanwhile, and only a failed tick after it
         # (the next call) enters FAULT again.
@@ -2436,6 +2517,7 @@ class MotorBridge:
                     await self._on_link_lost("serial reader stopped (device disconnected?)")
                     continue
 
+                self._release_possibly_on_hold()
                 await self._check_watchdog()
 
                 if hasattr(self._controller, "read_telemetry_frame") and callable(
