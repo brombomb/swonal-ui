@@ -9972,9 +9972,10 @@ class SwonalRepository(
         const val MAX_COACH_DELTA_LB = 20.0
         /**
          * The coach's reply when the lifter tells it to turn the weight off ([askCoach]). It says the
-         * weight off was asked for, not that the motor let go: the dial shows that once telemetry
-         * confirms it. It contains no weight-off phrase ([LocalAiCoachEngine.isDisengageCommand]), so a
-         * microphone that hears it spoken never turns it into another weight off.
+         * weight off was asked for, not that the motor let go: only telemetry from the motor shows that
+         * (before the first frame the dial reads off by default). It contains no weight-off phrase
+         * ([LocalAiCoachEngine.isDisengageCommand]), so Voice hearing it spoken as written doesn't send
+         * another weight off.
          */
         const val COACH_WEIGHT_OFF_REPLY = "Weight release requested."
         /**
