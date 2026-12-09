@@ -32,6 +32,7 @@ import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
 import java.io.File
 import java.nio.file.Path
+import kotlin.math.round
 
 class LocalWorkoutEngineTest {
 
@@ -1339,6 +1340,69 @@ class LocalWorkoutEngineTest {
         assertEquals(taylor.id, engine.getSessionState().activeUserId)
         assertEquals(listOf(taylor.id), lifterWeights)
         assertEquals(1, repsResetCount)
+    }
+
+    @Test
+    fun `a Work-In partner's weight is for the routine's next step when it differs from the logged set`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val state = engine.getAppState(daemonConnected = true)
+        val (alex, taylor) = state.users
+        val bench = state.exercises.first { it.name == "Bench Press" }
+        val taylorPrs = engine.getPrs(taylor.id).associateBy { it.exerciseId }
+        val withPr = state.exercises.first { it.id != bench.id && (taylorPrs[it.id]?.maxWeightLb ?: 0.0) > 0.0 }
+        val noPr = state.exercises.first { it.id != bench.id && taylorPrs[it.id] == null }
+        val sent = mutableListOf<Pair<String, Triple<Double, String, Int>>>()
+        engine = LocalWorkoutEngine(
+            db = db,
+            daemonSetWeight = { w, p, m -> daemonWeights += Triple(w, p, m) },
+            daemonResetReps = { repsResetCount++ },
+            daemonSetLifterWeight = { id, w, p, m, _ -> sent += id to Triple(w, p, m) }
+        )
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val session = engine.createSession(alex.id, templateId = null)
+        val asked = mutableListOf<String>()
+        fun next(exerciseId: String, mode: String, pct: Int, lb: Double) =
+            PartnerNextStep(exerciseId, mode, pct) { uid -> asked += uid; lb }
+        // Alex logs bench at 100 lb with chains 25%; each case starts on Alex's turn
+        suspend fun alexLogs(nextStep: PartnerNextStep): Double {
+            engine.activateUser(alex)
+            engine.setActiveSession(session.id, null)
+            engine.setPartnerMode(true, listOf(alex.id, taylor.id))
+            val res = engine.logSet(
+                sessionId = session.id, userId = alex.id, exerciseId = bench.id, setNumber = 1,
+                mode = "chains", modifierPct = 25, weightLb = 100.0, repsCompleted = 8, partnerNextStep = nextStep
+            )
+            assertEquals(taylor.id, res.partnerRotation?.rotatedToUserId)
+            return res.partnerRotation!!.targetWeightLb
+        }
+
+        // Another exercise Taylor has a PR on: 85% of it (to 5 lb), in that step's mode and %
+        val prTarget = round(taylorPrs.getValue(withPr.id).maxWeightLb * 0.85 / 5.0) * 5.0
+        assertEquals(prTarget, alexLogs(next(withPr.id, "standard", 0, 60.0)), 0.01)
+        assertEquals(taylor.id to Triple(prTarget, "standard", 0), sent.last())
+        assertTrue(asked.isEmpty(), "a PR comes before the step's weight")
+
+        // No PR on it: the step's weight for Taylor, in its mode and %
+        assertEquals(60.0, alexLogs(next(noPr.id, "eccentric", 20, 60.0)), 0.01)
+        assertEquals(taylor.id to Triple(60.0, "eccentric", 20), sent.last())
+        assertEquals(listOf(taylor.id), asked)
+
+        // A load-adding next step caps the weight for its own mode and %: 190 lb with chains 50% peaks
+        // over 200 lb, so 133 lb
+        assertEquals(133.0, alexLogs(next(noPr.id, "chains", 50, 190.0)), 0.01)
+        assertEquals(taylor.id to Triple(133.0, "chains", 50), sent.last())
+
+        // The same exercise, mode and % next: the weight for the logged set, as before (85% of Taylor's
+        // 135 lb bench PR), in its chains at 25%; the step's weight isn't asked for
+        asked.clear()
+        assertEquals(115.0, alexLogs(next(bench.id, "chains", 25, 60.0)), 0.01)
+        assertEquals(taylor.id to Triple(115.0, "chains", 25), sent.last())
+        assertTrue(asked.isEmpty())
+        // The same exercise in another mode: its mode, on the same 85% of the bench PR
+        assertEquals(115.0, alexLogs(next(bench.id, "standard", 0, 60.0)), 0.01)
+        assertEquals(taylor.id to Triple(115.0, "standard", 0), sent.last())
+        assertTrue(asked.isEmpty())
+        assertTrue(daemonWeights.isEmpty(), "sent as the partner's own weight only")
     }
 
     @Test
