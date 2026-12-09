@@ -69,6 +69,8 @@ class LoadDialView @JvmOverloads constructor(
     private var engageAnimator: ValueAnimator? = null
     private var pressed: Boolean = false
     private var downOnWeightNumber: Boolean = false
+    /** The press began while the dial showed no motor status ("TAP: WEIGHT OFF"): it stays WEIGHT OFF. */
+    private var downForWeightOff: Boolean = false
 
     // Cached text strings & metrics (zero allocations in onDraw)
     private var cachedWeightStr: String = "25"
@@ -502,20 +504,23 @@ class LoadDialView @JvmOverloads constructor(
                 pressed = true
                 // Safety-first: only allow keypad tap when weight is OFF (and known to be)!
                 downOnWeightNumber = !weightEnabled && !statusUnknown && weightTextHitRect.contains(event.x, event.y)
+                downForWeightOff = statusUnknown
                 invalidate()
                 return true
             }
             MotionEvent.ACTION_UP -> {
                 val startedOnNum = downOnWeightNumber
+                val startedForWeightOff = downForWeightOff
                 pressed = false
                 downOnWeightNumber = false
+                downForWeightOff = false
                 invalidate()
                 if (insideDisk) {
-                    when {
-                        // No motor status: the tap is WEIGHT OFF, whatever the last frame said.
-                        statusUnknown -> onWeightOff?.invoke()
-                        !weightEnabled && startedOnNum && weightTextHitRect.contains(event.x, event.y) -> onEditWeightClick?.invoke()
-                        else -> onToggleWeight?.invoke()
+                    val editTap = startedOnNum && weightTextHitRect.contains(event.x, event.y)
+                    when (dialTapAction(startedForWeightOff, statusUnknown, weightEnabled, editTap)) {
+                        DialTap.WEIGHT_OFF -> onWeightOff?.invoke()
+                        DialTap.EDIT_WEIGHT -> onEditWeightClick?.invoke()
+                        DialTap.TOGGLE -> onToggleWeight?.invoke()
                     }
                     performClick()
                 }
@@ -524,6 +529,7 @@ class LoadDialView @JvmOverloads constructor(
             MotionEvent.ACTION_CANCEL -> {
                 pressed = false
                 downOnWeightNumber = false
+                downForWeightOff = false
                 invalidate()
                 return true
             }
@@ -546,4 +552,23 @@ class LoadDialView @JvmOverloads constructor(
         const val PILL_W = 214f
         const val PILL_TEXT_MAX_W = 186f
     }
+}
+
+/** What a finished tap on the load dial does. */
+internal enum class DialTap { WEIGHT_OFF, EDIT_WEIGHT, TOGGLE }
+
+/**
+ * The action for a tap that ended inside the dial. With no motor status it is WEIGHT OFF, whatever
+ * the last frame said; so is a press that began on "TAP: WEIGHT OFF" when frames came back before
+ * it ended, so that press can never engage. [editTap]: it began and ended on the weight number.
+ */
+internal fun dialTapAction(
+    startedForWeightOff: Boolean,
+    statusUnknown: Boolean,
+    weightEnabled: Boolean,
+    editTap: Boolean
+): DialTap = when {
+    startedForWeightOff || statusUnknown -> DialTap.WEIGHT_OFF
+    !weightEnabled && editTap -> DialTap.EDIT_WEIGHT
+    else -> DialTap.TOGGLE
 }

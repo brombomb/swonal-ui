@@ -836,7 +836,11 @@ class MainActivity : AppCompatActivity() {
         // The dial shows no motor status (the motor software isn't answering): a tap is WEIGHT OFF.
         binding.loadDialView.onWeightOff = { repo.disableWeight(reportIfUnanswered = true) }
         binding.loadDialView.onEditWeightClick = {
-            if (!repo.isWeightCurrentlyEngaged()) {
+            if (repo.isMotorSoftwareUnreachable()) {
+                // Frames stopped, but the dial doesn't show it yet (it's polled): WEIGHT OFF, not a
+                // keypad over a stale "off".
+                repo.disableWeight(reportIfUnanswered = true)
+            } else if (!repo.isWeightCurrentlyEngaged()) {
                 showDialogOnce("weight_keypad") { WeightKeypadDialog() }
             }
         }

@@ -3,9 +3,11 @@ package com.swonal.kiosk.net
 import android.content.Context
 import android.content.SharedPreferences
 import com.swonal.kiosk.model.SwonalJson
+import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutBlockItem
 import com.swonal.kiosk.model.WorkoutTemplate
+import com.swonal.kiosk.model.WsInboundMessage
 import com.swonal.kiosk.receiver.DaemonPresence
 import com.swonal.kiosk.receiver.MotorBootOutcome
 import com.swonal.kiosk.util.PlaintextTestCipher
@@ -14,6 +16,8 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -254,6 +258,21 @@ class MotorUnreachableTest {
         )
     }
 
+    /** Runs [body] while the server relays live weight-off frames at ~10 Hz (from whichever tablet). */
+    private suspend fun Harness.whileServerRelays(body: suspend () -> Unit) = coroutineScope {
+        val relay = launch {
+            while (isActive) {
+                repo.handleServerMessageForTest(WsInboundMessage.Telemetry(TelemetryFrame(weightEnabled = false)))
+                delay(100)
+            }
+        }
+        try {
+            body()
+        } finally {
+            relay.cancel()
+        }
+    }
+
     /** [mixedRoutine], started with the weight off. */
     private suspend fun Harness.startRoutine() {
         repo.startWorkoutTemplate(mixedRoutine())
@@ -411,5 +430,31 @@ class MotorUnreachableTest {
         assertEquals(listOf(MOTOR_UNREACHABLE_NOT_CHANGED), messagesFrom(1) { repo.startWorkoutTemplate(mixedRoutine()) })
         assertEquals(null, repo.uiStateFlow.value.sessionState.activeSessionId)
         assertTrue(repo.uiStateFlow.value.routineSteps.isEmpty())
+    }
+
+    @Test
+    fun `relayed server frames don't hide a local daemon that stopped answering`() = withRepo {
+        repo.motorUnansweredStartupGraceMs = 0L
+        streamFrames(weightOn = false)
+        // This Tonal's daemon stops streaming while the server keeps relaying frames, which may be
+        // another synced tablet's: they say nothing about this motor.
+        streaming.set(null)
+        whileServerRelays {
+            awaitUnreachable(true)
+            assertEquals(listOf(WEIGHT_OFF_UNANSWERED), messagesFrom(1) { repo.toggleWeight() })
+        }
+    }
+
+    @Test
+    fun `with no local daemon expected the server's frames say whether the motor answers`() = withRepo {
+        // No boot record and no local frame: the kiosk reaches a motor only through the server.
+        repo.motorUnansweredStartupGraceMs = 0L
+        whileServerRelays {
+            delay(3_500) // past the 2.5 s window and a few 250 ms checks
+            assertFalse(repo.isMotorSoftwareUnreachable())
+            assertFalse(repo.motorUnreachableFlow.value)
+        }
+        // The server's frames stop: now it isn't answering.
+        awaitUnreachable(true)
     }
 }

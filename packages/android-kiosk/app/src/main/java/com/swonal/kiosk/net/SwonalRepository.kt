@@ -3680,14 +3680,21 @@ class SwonalRepository(
     }
 
     /**
-     * Whether the motor software isn't answering: a daemon is expected ([motorSoftwareExpected]), no
-     * telemetry frame has come from the local daemon or the server within the last
-     * [TELEMETRY_LIVE_MS] (the window the kiosk gives server telemetry, and its own stall watchdog
-     * gives the local socket), and [start] ran more than [motorUnansweredStartupGraceMs] ago (time
-     * for the daemon to come up at boot). A daemon that died, hung, or stopped streaming while its
-     * socket stays open (its `pong` replies keep the socket from looking stalled) all show up here,
-     * so the age of the last frame decides, not whether a socket is open. A link that drops and is
-     * back within the window shows nothing; a daemon restart (a few seconds) does show.
+     * Whether the motor software isn't answering: [start] ran more than
+     * [motorUnansweredStartupGraceMs] ago (time for the daemon to come up at boot), and no telemetry
+     * frame from the motor this kiosk drives came within the last [TELEMETRY_LIVE_MS] (the window
+     * the kiosk gives server telemetry, and its own stall watchdog gives the local socket). Which
+     * frames count:
+     * - With a daemon on this Tonal ([localDaemonExpected]), only its own frames. The server relays
+     *   any synced tablet's telemetry, so a relayed frame may be another Tonal's, and can't show
+     *   that this one's motor answers.
+     * - Otherwise (the kiosk reaches a motor only through the server) the server's live frames,
+     *   once one has come this run; with none, there is no motor software to be missing.
+     *
+     * A daemon that died, hung, or stopped streaming while its socket stays open (its `pong`
+     * replies keep the socket from looking stalled) all show up here, so the age of the last frame
+     * decides, not whether a socket is open. A link that drops and is back within the window shows
+     * nothing; a daemon restart (a few seconds) does show.
      *
      * While it holds, the weight shown is the last frame's and may be wrong either way (a daemon that
      * dies leaves the board holding its resistance): the kiosk says so, and a dial tap only turns the
@@ -3697,23 +3704,22 @@ class SwonalRepository(
     fun isMotorSoftwareUnreachable(): Boolean {
         if (localDaemon.isLastTelemetryFresh(TELEMETRY_LIVE_MS)) return false
         val nowMs = monotonicNowMs()
+        if (nowMs - motorStatusSinceMs <= motorUnansweredStartupGraceMs) return false
+        if (localDaemonExpected()) return true
         // A frame stamped on another thread just after nowMs was read reads as negative age: live.
         val lastFrameAtMs = lastLiveFrameAtMs
-        if (lastFrameAtMs > 0L && nowMs - lastFrameAtMs <= TELEMETRY_LIVE_MS) return false
-        return nowMs - motorStatusSinceMs > motorUnansweredStartupGraceMs && motorSoftwareExpected()
+        return lastFrameAtMs > 0L && nowMs - lastFrameAtMs > TELEMETRY_LIVE_MS
     }
 
     /**
-     * Whether this Tonal should have a daemon answering: one sent a frame this run (the local link's
-     * last frame, kept after it drops, or any live frame shown), or the last boot handed the motor
-     * to the daemon ([MotorBootOutcome.TAKEN_OVER]: found installed). Without either (no daemon
-     * installed, the boot check couldn't run, "Take over motor on boot" off so stock Tonal drives
-     * the motor, a kiosk with no Tonal) a silent link isn't a daemon that stopped answering, and
-     * nothing is said.
+     * Whether this Tonal should have a daemon answering on the local link: it sent a frame this run
+     * (its last frame is kept after the link drops), or the last boot handed it the motor
+     * ([MotorBootOutcome.TAKEN_OVER]: found installed). Without either (no daemon installed, the
+     * boot check couldn't run, "Take over motor on boot" off so stock Tonal drives the motor, a
+     * kiosk with no Tonal) a silent local link isn't a daemon that stopped answering.
      */
-    private fun motorSoftwareExpected(): Boolean =
-        lastLiveFrameAtMs > 0L || localDaemon.lastLocalTelemetry.value != null ||
-            prefs.lastBootMotorOutcome == MotorBootOutcome.TAKEN_OVER
+    private fun localDaemonExpected(): Boolean =
+        localDaemon.lastLocalTelemetry.value != null || prefs.lastBootMotorOutcome == MotorBootOutcome.TAKEN_OVER
 
     /** How long after [start] [isMotorSoftwareUnreachable] waits for a first frame; unit tests shorten it. */
     @Volatile
