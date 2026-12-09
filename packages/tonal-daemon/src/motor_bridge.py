@@ -91,13 +91,16 @@ TELEMETRY_LOOP_ERROR_LOG_INTERVAL_SEC = 10.0
 # and uncommanded-engage checks and the link recovery all run in the hardware telemetry loop. If it
 # stops ticking (the asyncio event loop is blocked, or the loop task hangs on an await), the
 # process stays up with none of them running, and the supervisor only restarts a daemon that
-# exits. No tick for this long, in hardware mode, ends the process. It is a backstop behind the
-# loop's own cutoffs, so it is longer than the heartbeat watchdog's default watchdog_timeout_sec (5 s).
+# exits. No tick for this long, in hardware mode while the daemon holds the motor port and no
+# bring-up or reconnect is in progress, ends the process. It is a backstop behind the loop's own
+# cutoffs, so it is longer than the heartbeat watchdog's default watchdog_timeout_sec (5 s).
 LOOP_STALL_TIMEOUT_SEC = 10.0
 LOOP_STALL_CHECK_INTERVAL_SEC = 1.0
 # A bring-up or reconnect pauses the watchdog (see _pauses_loop_stall_watchdog()): swolectl's
 # handshake alone can wait 4 x 3 s for frames, plus up to 1 s per write and
-# LINK_DISENGAGE_CONFIRM_SEC. A single pause that lasts longer than this counts as a stall too.
+# LINK_DISENGAGE_CONFIRM_SEC. Pauses stop covering a loop that hasn't ticked once the oldest one in
+# progress has lasted this long, and no tick at all for this plus LOOP_STALL_TIMEOUT_SEC is a stall
+# whatever pauses there are (see LoopStallWatchdog.check()).
 LOOP_STALL_PAUSE_MAX_SEC = 60.0
 # How long the watchdog waits for its last-resort WEIGHT OFF and its CRITICAL log line before it
 # exits anyway (swolectl's serial write timeout is 1 s).
@@ -405,17 +408,19 @@ class LoopStallWatchdog:
     holds _cmd_lock for seconds, and the loop may be in it (its own reconnect) or waiting for the
     lock behind it (its WEIGHT OFF, when it can't go past the lock). While a pause is in progress
     the loop not ticking is no stall, until the oldest pause in progress has lasted
-    LOOP_STALL_PAUSE_MAX_SEC: a stall that begins during a bring-up is caught within that limit
-    plus LOOP_STALL_TIMEOUT_SEC. A loop that keeps ticking never fires, however long a pause
-    lasts. A tick or the end of a pause restarts the timeout.
+    LOOP_STALL_PAUSE_MAX_SEC. A tick or the end of a pause restarts the timeout (the loop needs a
+    moment to get the lock and tick again). Overlapping or repeated pauses can't put it off for
+    ever: no tick at all for LOOP_STALL_PAUSE_MAX_SEC + LOOP_STALL_TIMEOUT_SEC (70 s) is a stall
+    whatever pauses there are. A loop that keeps ticking never fires, however long a pause lasts.
 
-    On a stall it sends a last-resort WEIGHT OFF (if a controller with a synchronous disengage is
-    open and motor commands are allowed, see _weight_off_call()) and logs CRITICAL, each from a
-    thread of its own that it waits for at most LOOP_STALL_EXIT_GRACE_SEC, then calls
-    os._exit(LOOP_STALL_EXIT_CODE): the stalled loop may hold a lock either one needs. The restarted daemon's first motor command
-    is a disengage, sent once its handshake has returned, and it waits for the board to report
-    resistance off (see _bring_up_link_unlocked(): the state starts as DISCONNECTED, so the weight
-    counts as possibly on). A read-only daemon can send neither.
+    On a stall it sends a last-resort WEIGHT OFF (if an open controller with a synchronous
+    disengage is there and motor commands are allowed, see _weight_off_call()) and logs CRITICAL,
+    each from a thread of its own that it waits for at most LOOP_STALL_EXIT_GRACE_SEC, then calls
+    os._exit(LOOP_STALL_EXIT_CODE): the stalled loop may hold a lock either one needs. The
+    restarted daemon's first motor command is a disengage, sent once its handshake has returned,
+    and it waits for the board to report resistance off (see _bring_up_link_unlocked(): the state
+    starts as DISCONNECTED, so the weight counts as possibly on). A read-only daemon can send
+    neither.
 
     Limit: the thread needs the GIL, so a hang inside a C call that holds it is not caught.
     """
@@ -424,7 +429,9 @@ class LoopStallWatchdog:
         self._bridge = bridge
         self._clock = clock
         self._lock = threading.Lock()
-        self._last_tick: Optional[float] = None  # None: disarmed
+        self._last_tick: Optional[float] = None  # None: disarmed. The end of a pause sets it too.
+        self._last_real_tick: Optional[float] = None  # the loop's own last tick
+        self._thread_retry_at = float("-inf")  # after a failed thread start, retry from then
         self._task: Optional[asyncio.Task] = None  # the loop task that armed it
         self._event_loop: Optional[asyncio.AbstractEventLoop] = None
         self._pauses: list[float] = []  # start times of the pauses in progress
@@ -436,34 +443,38 @@ class LoopStallWatchdog:
         return self._last_tick is not None
 
     def tick(self) -> None:
-        """Called by the hardware telemetry loop at the top of each iteration."""
+        """Called by the hardware telemetry loop at the top of each iteration. Never raises."""
         if self._bridge.mock_mode:
             return
         now = self._clock()
         task = asyncio.current_task()
         with self._lock:
-            if self._task is task and self._last_tick is not None:
-                self._last_tick = now
-                return
-            self._task = task
+            arming = self._task is not task or self._last_tick is None
+            if arming:
+                self._task = task
+                self._event_loop = asyncio.get_running_loop()
             self._last_tick = now
-            self._event_loop = asyncio.get_running_loop()
-            start_thread = self._thread is None
-            if start_thread:
-                self._thread = threading.Thread(
+            self._last_real_tick = now
+            thread = None
+            if self._thread is None and now >= self._thread_retry_at:
+                thread = self._thread = threading.Thread(
                     target=self._run, name="swonal-loop-stall-watchdog", daemon=True
                 )
-        if task is not None:
+        if arming and task is not None:
             task.add_done_callback(self._on_task_done)
-        if start_thread:
+        if thread is not None:
             try:
-                self._thread.start()
-            except Exception as exc:  # never end the telemetry loop: the next arming retries
+                thread.start()
+            except Exception as exc:  # never end the telemetry loop: retry later
                 with self._lock:
-                    self._thread = None
-                    self._task = None
-                    self._last_tick = None
-                logger.error("Loop-stall watchdog thread could not start: %s", exc)
+                    if self._thread is thread:
+                        self._thread = None
+                    self._thread_retry_at = now + LOOP_STALL_TIMEOUT_SEC
+                logger.error(
+                    "Loop-stall watchdog thread could not start (retrying in %.0f s): %s",
+                    LOOP_STALL_TIMEOUT_SEC,
+                    exc,
+                )
 
     def disarm(self) -> None:
         """The telemetry loop is about to stop on purpose (release_port())."""
@@ -475,12 +486,14 @@ class LoopStallWatchdog:
         with self._lock:
             unexpected = self._task is task and self._last_tick is not None
         if unexpected:
+            exc = None if task.cancelled() else task.exception()
             logger.critical(
                 "Hardware telemetry loop ended without release_port() (%s): its cutoffs are not "
                 "running. If the daemon keeps running, the loop-stall watchdog restarts it once "
                 "it has seen no tick for %.0f s (longer during a bring-up or reconnect).",
-                "cancelled" if task.cancelled() else repr(task.exception()),
+                "cancelled" if exc is None else repr(exc),
                 LOOP_STALL_TIMEOUT_SEC,
+                exc_info=exc,
             )
 
     @contextlib.contextmanager
@@ -517,7 +530,8 @@ class LoopStallWatchdog:
     def check(self) -> bool:
         """One watchdog pass. Fires (and returns True) on a stall: no tick for longer than
         LOOP_STALL_TIMEOUT_SEC, unless a pause is in progress and the oldest one has lasted no
-        longer than LOOP_STALL_PAUSE_MAX_SEC."""
+        longer than LOOP_STALL_PAUSE_MAX_SEC; or no tick of the loop's own for longer than
+        LOOP_STALL_PAUSE_MAX_SEC + LOOP_STALL_TIMEOUT_SEC, whatever pauses there are."""
         now = self._clock()
         with self._lock:
             loop = self._event_loop
@@ -531,9 +545,14 @@ class LoopStallWatchdog:
             ):
                 return False
             stalled_for = now - self._last_tick
-            if stalled_for <= LOOP_STALL_TIMEOUT_SEC:
+            # The end of a pause sets _last_tick, not _last_real_tick (both are set when armed).
+            real_tick = self._last_real_tick if self._last_real_tick is not None else now
+            silent_for = now - real_tick
+            if silent_for > LOOP_STALL_PAUSE_MAX_SEC + LOOP_STALL_TIMEOUT_SEC:
+                reason = "no tick for %.1f s" % silent_for
+            elif stalled_for <= LOOP_STALL_TIMEOUT_SEC:
                 return False
-            if self._pauses:
+            elif self._pauses:
                 paused_for = now - min(self._pauses)
                 if paused_for <= LOOP_STALL_PAUSE_MAX_SEC:
                     return False  # the loop may be in a bring-up or reconnect, or behind one
@@ -548,6 +567,9 @@ class LoopStallWatchdog:
         return True
 
     def _fire(self, reason: str) -> None:
+        # Looked up now, not after the joins: a test's patched os._exit must still be the one
+        # used (see conftest.py).
+        exit_process = os._exit
         try:
             off, no_off = self._weight_off_call()
             if off is not None:
@@ -589,7 +611,7 @@ class LoopStallWatchdog:
                 worker.join(max(0.0, deadline - time.monotonic()))
         finally:
             # Whatever failed above: exiting is what restarts the daemon.
-            os._exit(LOOP_STALL_EXIT_CODE)
+            exit_process(LOOP_STALL_EXIT_CODE)
 
     def _weight_off_call(self) -> tuple[Optional[Callable[[], Any]], str]:
         """The controller's synchronous disengage, or None and why there is none."""
@@ -598,7 +620,10 @@ class LoopStallWatchdog:
             return None, "Read-only link (swolectl refuses every motor command)"
         ctrl = bridge._controller
         if ctrl is None:
-            return None, "No motor controller open"
+            return None, "No motor controller"
+        if not getattr(ctrl, "is_open", True):
+            # E.g. a reconnect's new controller before its bring-up opened the port.
+            return None, "The motor controller is not open"
         off = getattr(ctrl, "disable_resistance", None)
         if not callable(off):
             off = getattr(ctrl, "disable_power", None)

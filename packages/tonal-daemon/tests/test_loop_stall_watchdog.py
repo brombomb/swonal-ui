@@ -114,6 +114,8 @@ class _Board:
 
 
 @pytest.fixture(autouse=True)
+
+
 def _stop_boards():
     yield
     while _BOARDS:
@@ -125,6 +127,8 @@ def _stop_boards():
 
 
 @pytest.fixture
+
+
 def exits(monkeypatch):
     """Records the watchdog's os._exit calls instead of ending the test run."""
     record = SimpleNamespace(codes=[], fired=threading.Event())
@@ -138,6 +142,8 @@ def exits(monkeypatch):
 
 
 @pytest.fixture
+
+
 def manual_checks(monkeypatch):
     """The watchdog thread starts but never checks: the test calls check() itself."""
     monkeypatch.setattr(LoopStallWatchdog, "_run", lambda self: None)
@@ -350,7 +356,6 @@ async def test_leaving_a_pause_restarts_the_timeout(manual_checks, exits):
     watchdog.disarm()  # this test's task is no telemetry loop: don't log its end
 
 
-
 async def test_a_ticking_loop_never_fires_during_a_long_pause(manual_checks, exits):
     """Another task's bring-up can outlast the pause limit while the loop keeps ticking (e.g. a
     re-init on a live link, whose WEIGHT OFF goes past the lock): that is no stall. Once the loop
@@ -380,6 +385,8 @@ async def test_a_ticking_loop_never_fires_during_a_long_pause(manual_checks, exi
         leave.set()
         await other
     watchdog.disarm()  # this test's task is no telemetry loop: don't log its end
+
+
 async def test_a_loop_task_that_ends_without_release_port_stays_armed(
     manual_checks, exits, monkeypatch, caplog
 ):
@@ -412,19 +419,12 @@ async def test_the_exit_happens_even_if_its_worker_threads_cannot_start(
     clock = _Clock()
     watchdog = LoopStallWatchdog(MotorBridge(_config(), controller=_Board([])), clock=clock)
     watchdog.tick()
-
-    class NoThreads(threading.Thread):
-        def start(self) -> None:
-            raise RuntimeError("can't start new thread")
-
-    # Only the watchdog's module sees it (threading itself is left alone).
-    monkeypatch.setattr(motor_bridge_mod, "threading", SimpleNamespace(Thread=NoThreads))
+    monkeypatch.setattr(motor_bridge_mod, "threading", SimpleNamespace(Thread=_NoThreads))
     clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
     with pytest.raises(RuntimeError, match="can't start new thread"):
         watchdog.check()  # on the Tonal os._exit doesn't return; the fake here does
     assert exits.codes == [LOOP_STALL_EXIT_CODE]
     watchdog.disarm()  # this test's task is no telemetry loop: don't log its end
-
 
 
 def test_the_thread_stops_once_its_event_loop_is_closed(monkeypatch, exits):
@@ -434,9 +434,9 @@ def test_the_thread_stops_once_its_event_loop_is_closed(monkeypatch, exits):
     loop.close()
     watchdog._event_loop = loop
     watchdog._last_tick = 0.0  # armed long ago: would fire, but the loop is gone
-    watchdog._thread = threading.Thread(target=watchdog._run, daemon=True)
-    watchdog._thread.start()
-    thread = watchdog._thread
+    thread = threading.Thread(target=watchdog._run, daemon=True)
+    watchdog._thread = thread
+    thread.start()
     thread.join(timeout=2.0)
     assert not thread.is_alive()
     assert watchdog._thread is None  # a tick on a new event loop starts a new thread
@@ -457,6 +457,13 @@ async def test_a_pause_longer_than_its_limit_is_a_stall(manual_checks, exits):
     assert exits.codes == [LOOP_STALL_EXIT_CODE]
     watchdog.disarm()  # this test's task is no telemetry loop: don't log its end
 
+
+class _NoThreads(threading.Thread):
+    """A Thread that can't start, as under thread exhaustion. Patched into the watchdog's module
+    only (threading itself is left alone)."""
+
+    def start(self) -> None:
+        raise RuntimeError("can't start new thread")
 
 
 class _Transport:
@@ -506,14 +513,17 @@ async def test_the_weight_off_attempt_never_blocks_the_exit_when_the_write_lock_
     watchdog.disarm()  # this test's task is no telemetry loop: don't log its end
 
 
+@pytest.mark.parametrize("case", ["read_only", "no_controller", "not_open", "write_fails"])
 
-@pytest.mark.parametrize("case", ["read_only", "no_controller", "write_fails"])
+
 async def test_the_exit_goes_ahead_without_a_weight_off(manual_checks, exits, case, caplog):
     clock = _Clock()
     log: list = []
     board = _Board(log)
     if case == "write_fails":
         board.broken = True
+    if case == "not_open":
+        board.closed = True  # e.g. a reconnect's new controller before its bring-up opened it
     bridge = MotorBridge(
         _config(allow_motor_commands=case != "read_only"),
         controller=None if case == "no_controller" else board,
@@ -530,18 +540,20 @@ async def test_the_exit_goes_ahead_without_a_weight_off(manual_checks, exits, ca
     if case == "write_fails":
         assert "Sending a last-resort WEIGHT OFF" in critical[0]
         assert log == [("board", "disable_resistance")]
-        assert warnings == ["Loop-stall last-resort WEIGHT OFF failed: [Errno 5] write failed: [Errno 5] I/O error"]
+        assert warnings == [
+            "Loop-stall last-resort WEIGHT OFF failed: [Errno 5] write failed: [Errno 5] I/O error"
+        ]
     else:
-        # Read-only: swolectl refuses every motor command, so nothing is tried.
+        # Nothing to send on, or (read-only) swolectl would refuse it: nothing is tried.
         reason = {
             "read_only": "Read-only link (swolectl refuses every motor command)",
-            "no_controller": "No motor controller open",
+            "no_controller": "No motor controller",
+            "not_open": "The motor controller is not open",
         }[case]
         assert "%s: no WEIGHT OFF sent." % reason in critical[0]
         assert log == []
         assert warnings == []
     watchdog.disarm()  # this test's task is no telemetry loop: don't log its end
-
 
 
 async def test_a_loop_waiting_behind_a_bring_up_for_its_weight_off_is_covered(
@@ -561,10 +573,8 @@ async def test_a_loop_waiting_behind_a_bring_up_for_its_weight_off_is_covered(
         monkeypatch.setattr(bridge, "_can_preempt_bring_up", lambda: False)
         bridge.weight_enabled = True
         bridge.watchdog_timeout_sec = 0.0  # the heartbeat watchdog's WEIGHT OFF on the next tick
-        await asyncio.sleep(0.3)  # the loop's next tick sends that WEIGHT OFF and waits
-        clock.now += 0.001  # a tick from now on would record this time
-        await asyncio.sleep(0.3)
-        assert watchdog._last_tick != clock.now, "the loop should be waiting for _cmd_lock"
+        # The loop's next tick sends that WEIGHT OFF, which waits for _cmd_lock.
+        assert await _wait_for(lambda: bool(bridge._cmd_lock._waiters))
         clock.now += 30.0
         assert watchdog.check() is False
     finally:
@@ -580,21 +590,40 @@ async def test_a_loop_waiting_behind_a_bring_up_for_its_weight_off_is_covered(
 async def test_a_watchdog_thread_that_cannot_start_never_ends_the_loop(
     manual_checks, exits, monkeypatch, caplog
 ):
-    watchdog = LoopStallWatchdog(MotorBridge(_config()), clock=_Clock())
-
-    class NoThreads(threading.Thread):
-        def start(self) -> None:
-            raise RuntimeError("can't start new thread")
-
-    monkeypatch.setattr(motor_bridge_mod, "threading", SimpleNamespace(Thread=NoThreads))
+    clock = _Clock()
+    watchdog = LoopStallWatchdog(MotorBridge(_config()), clock=clock)
+    monkeypatch.setattr(motor_bridge_mod, "threading", SimpleNamespace(Thread=_NoThreads))
     with caplog.at_level("ERROR", logger="tonal-daemon"):
-        watchdog.tick()  # no exception into the telemetry loop
-    assert not watchdog.armed
-    assert watchdog._thread is None
-    assert any("thread could not start" in r.getMessage() for r in caplog.records)
-    monkeypatch.setattr(motor_bridge_mod, "threading", threading)
-    watchdog.tick()  # the next tick retries
+        for _ in range(30):  # a second of ticks: no exception into the telemetry loop
+            watchdog.tick()
+            clock.now += 0.033
     assert watchdog.armed
+    assert watchdog._thread is None
+    failed = [r for r in caplog.records if "thread could not start" in r.getMessage()]
+    assert len(failed) == 1  # retried every LOOP_STALL_TIMEOUT_SEC, not every tick
+    monkeypatch.setattr(motor_bridge_mod, "threading", threading)
+    watchdog.tick()
+    assert watchdog._thread is None  # not yet
+    clock.now += LOOP_STALL_TIMEOUT_SEC
+    watchdog.tick()
+    assert watchdog._thread is not None
+    watchdog.disarm()  # this test's task is no telemetry loop: don't log its end
+
+
+async def test_back_to_back_pauses_cannot_put_the_exit_off_for_ever(manual_checks, exits):
+    clock = _Clock()
+    watchdog = LoopStallWatchdog(MotorBridge(_config()), clock=clock)
+    watchdog.tick()
+    for _ in range(7):  # 63 s of pauses, each ending (and restarting the timeout) after 9 s
+        with watchdog.pause():
+            clock.now += 9.0
+            assert watchdog.check() is False
+    with watchdog.pause():
+        clock.now += LOOP_STALL_PAUSE_MAX_SEC + LOOP_STALL_TIMEOUT_SEC - 63.0
+        assert watchdog.check() is False  # exactly 70 s without a tick of the loop's own
+        clock.now += 0.1
+        assert watchdog.check() is True
+    assert exits.codes == [LOOP_STALL_EXIT_CODE]
     watchdog.disarm()  # this test's task is no telemetry loop: don't log its end
 
 
@@ -602,6 +631,7 @@ def test_the_stall_timeout_exceeds_the_heartbeat_watchdog():
     with open(BASE_DIR / "config.example.yaml", encoding="utf-8") as f:
         example = yaml.safe_load(f)
     assert LOOP_STALL_TIMEOUT_SEC > float(example["daemon"]["watchdog_timeout_sec"])
-    assert LOOP_STALL_TIMEOUT_SEC > MotorBridge({"daemon": {"mock_mode": True}}).watchdog_timeout_sec
+    default = MotorBridge({"daemon": {"mock_mode": True}}).watchdog_timeout_sec
+    assert LOOP_STALL_TIMEOUT_SEC > default
     assert LOOP_STALL_EXIT_CODE not in (0, 1, 2, 3)  # 3: uvicorn's "Application startup failed"
     assert 0 < LOOP_STALL_EXIT_CODE < 128  # above 128 the supervisor reports a signal
