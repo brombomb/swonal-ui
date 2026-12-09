@@ -87,20 +87,16 @@ class BootSequence(private val host: Host) {
         )
         for (command in plan.afterKioskExit) {
             if (command.contains(BootPlanner.MCB_SERVICE_PACKAGE)) {
-                // Changes who owns the motor: uncertain until its exit status is seen, and until
-                // reboot if it timed out (Magisk may still run it). Not run at all if that record
-                // can't be saved first (the motor check below records what the state really is).
-                val change = try {
-                    host.ownershipUncertainty.begin()
-                } catch (e: com.swonal.kiosk.util.OwnershipUncertainty.MarkerNotSavedException) {
-                    host.error("Not running '$command': ${e.message}")
-                    continue
-                }
-                var known = false
+                // Changes who owns the motor. A definitive exit status means it finished before
+                // the kiosk launches, and the motor check below records the result. Anything else
+                // (a timeout, an unreadable outcome, a throw) may still be running: ownership is
+                // then uncertain for the rest of this boot.
+                var definitive = false
                 try {
-                    known = !runRoot(command).timedOut
+                    val result = runRoot(command)
+                    definitive = !result.timedOut && result.exitCode != com.swonal.kiosk.util.RootShell.OUTCOME_UNKNOWN
                 } finally {
-                    change.finish(known)
+                    if (!definitive) markOwnershipUncertain(command)
                 }
             } else {
                 runRoot(command)
@@ -108,6 +104,15 @@ class BootSequence(private val host: Host) {
         }
         val outcome = if (plan.motorCommand == null) plan.motorOutcome else confirmMotorState(plan.motorOutcome)
         host.recordBootMotorOutcome(outcome, daemon)
+    }
+
+    private fun markOwnershipUncertain(command: String) {
+        try {
+            host.ownershipUncertainty.mark()
+        } catch (e: com.swonal.kiosk.util.OwnershipUncertainty.MarkerNotSavedException) {
+            // Still uncertain in this process; only a later kiosk process could miss it.
+            host.error("Couldn't save that '$command' may still be running: ${e.message}")
+        }
     }
 
     /** Records what the motor state is after the motor command, not what the plan intended. */

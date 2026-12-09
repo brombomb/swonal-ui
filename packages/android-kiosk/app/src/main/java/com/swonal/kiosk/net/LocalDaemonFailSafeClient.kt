@@ -498,11 +498,8 @@ class LocalDaemonFailSafeClient(
     }
 
     /**
-     * Asks the daemon to hand the motor to stock Tonal. Its handler awaits the hand-off's shell
-     * work, so any response is a known result; so is a request that never reached the daemon. If it
-     * may have reached the daemon but no response came (a timeout, a dropped connection, or the
-     * caller was cancelled), the hand-off may still land, so motor ownership stays uncertain until
-     * reboot ([com.swonal.kiosk.util.StockTonalControl.trackOwnershipChange]).
+     * Asks the daemon to hand the motor to stock Tonal, after marking motor ownership uncertain for
+     * the rest of this boot ([com.swonal.kiosk.util.StockTonalControl.trackOwnershipChange]).
      */
     suspend fun switchToStockModeDirect(): Boolean =
         com.swonal.kiosk.util.StockTonalControl.trackOwnershipChange {
@@ -512,13 +509,11 @@ class LocalDaemonFailSafeClient(
                         .url("${safeLoopbackBaseUrl()}/api/mode/stock")
                         .post("{}".toRequestBody(jsonMediaType))
                         .build()
-                    val ok = stockHandoffHttpClient.newCall(req).execute().use { it.isSuccessful }
-                    com.swonal.kiosk.util.StockTonalControl.Tracked(ok, known = true)
-                } catch (e: Exception) {
-                    com.swonal.kiosk.util.StockTonalControl.Tracked(
-                        false,
-                        known = com.swonal.kiosk.util.StockTonalControl.handOffResultKnown(e)
-                    )
+                    stockHandoffHttpClient.newCall(req).execute().use { it.isSuccessful }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    false
                 }
             }
         }

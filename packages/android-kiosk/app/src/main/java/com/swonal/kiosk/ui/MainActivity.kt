@@ -2741,8 +2741,9 @@ class MainActivity : AppCompatActivity() {
                         otherReplies = power.lockKeeperReplies,
                         otherRepliesMark = keeperRepliesMark,
                         prepare = {
-                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { power.markLockedUntilReboot(ctx) }
+                            val saved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { power.markLockedUntilReboot(ctx) }
                             power.keepLockedUntilReboot(daemonUrl)
+                            saved
                         }
                     )
                     if (next == com.swonal.kiosk.util.PowerActionLockPolicy.BeforeCommand.GO) break
@@ -2757,6 +2758,11 @@ class MainActivity : AppCompatActivity() {
                         com.swonal.kiosk.util.PowerActionLockPolicy.BeforeCommand.CONFIRM_OFF_FIRST -> confirmOff = true
                         com.swonal.kiosk.util.PowerActionLockPolicy.BeforeCommand.REFUSE_OWNERSHIP_UNCERTAIN -> {
                             Toast.makeText(ctx, com.swonal.kiosk.util.StockTonalControl.OWNERSHIP_UNCERTAIN_MESSAGE, Toast.LENGTH_LONG).show()
+                            return@launch
+                        }
+                        com.swonal.kiosk.util.PowerActionLockPolicy.BeforeCommand.REFUSE_RECORD_NOT_SAVED -> {
+                            // The bookkeeping was undone above (nothing was sent), like any refusal here.
+                            Toast.makeText(ctx, com.swonal.kiosk.util.PowerActionLockPolicy.RECORD_NOT_SAVED_MESSAGE, Toast.LENGTH_LONG).show()
                             return@launch
                         }
                         com.swonal.kiosk.util.PowerActionLockPolicy.BeforeCommand.REFUSE_WEIGHT_ON -> {

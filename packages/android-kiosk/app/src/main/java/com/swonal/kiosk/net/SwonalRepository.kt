@@ -9941,20 +9941,16 @@ class SwonalRepository(
             // claim the change this call already holds, so retry the daemon directly instead.
             localDaemon.switchToStockModeDirect() ||
                 if (hasRemoteSync()) {
-                    // The Home Server may forward this to this Tonal's daemon: a reply (any status)
-                    // or a request that never left is a known result; a timeout after it was sent
-                    // leaves ownership uncertain until reboot.
+                    // The Home Server may forward this to this Tonal's daemon: marked first, like
+                    // the direct call.
                     com.swonal.kiosk.util.StockTonalControl.trackOwnershipChange {
                         try {
                             api.switchToStockMode()
-                            com.swonal.kiosk.util.StockTonalControl.Tracked(true, known = true)
+                            true
                         } catch (e: kotlinx.coroutines.CancellationException) {
                             throw e
-                        } catch (e: Exception) {
-                            com.swonal.kiosk.util.StockTonalControl.Tracked(
-                                false,
-                                known = com.swonal.kiosk.util.StockTonalControl.handOffResultKnown(e)
-                            )
+                        } catch (_: Exception) {
+                            false
                         }
                     }
                 } else {
