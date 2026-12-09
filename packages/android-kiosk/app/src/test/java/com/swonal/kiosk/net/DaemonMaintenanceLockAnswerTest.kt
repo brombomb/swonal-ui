@@ -2,6 +2,8 @@ package com.swonal.kiosk.net
 
 import com.swonal.kiosk.util.PowerActionLockPolicy
 import com.swonal.kiosk.util.PowerActionLockPolicy.LockAnswer
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -48,6 +50,28 @@ class DaemonMaintenanceLockAnswerTest {
 
         server.enqueue(MockResponse().setBody("""{"maintenance_locked":true}"""))
         assertTrue(AppUpdateManager.setDaemonMaintenanceLock(daemonUrl(), locked = true))
+    }
+
+    @Test
+    fun `only one maintenance-lock request is on the wire at a time, from any caller`() = runBlocking {
+        val inFlight = java.util.concurrent.atomic.AtomicInteger(0)
+        val maxInFlight = java.util.concurrent.atomic.AtomicInteger(0)
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                val now = inFlight.incrementAndGet()
+                maxInFlight.accumulateAndGet(now) { a, b -> maxOf(a, b) }
+                Thread.sleep(200)
+                inFlight.decrementAndGet()
+                return MockResponse().setBody("""{"maintenance_locked":true}""")
+            }
+        }
+        // Acquisitions and a release, all at once (the Restart attempt, the lock keeper, a release).
+        val answers = listOf(true, true, true, false).map { locked ->
+            async(kotlinx.coroutines.Dispatchers.IO) { AppUpdateManager.requestDaemonMaintenanceLock(daemonUrl(), locked) }
+        }.awaitAll()
+        assertEquals(List(4) { LockAnswer.ACKNOWLEDGED }, answers)
+        assertEquals(4, server.requestCount)
+        assertEquals(1, maxInFlight.get())
     }
 
     @Test

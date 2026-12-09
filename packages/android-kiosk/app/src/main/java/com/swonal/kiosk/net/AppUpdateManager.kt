@@ -16,6 +16,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 import kotlinx.serialization.json.Json
@@ -284,8 +286,24 @@ object AppUpdateManager {
      * refused, timed out, or dropped before a single byte came back), which Restart handles
      * differently ([com.swonal.kiosk.util.PowerActionLockPolicy]). A reply cut short after its
      * first byte (e.g. half a status line) is an answer: something is listening, so it's an error.
+     *
+     * At most one maintenance-lock request is on the wire at a time, from any caller: the next one
+     * goes out only once the previous one has finished, its answer read or its timeout fired and
+     * its socket closed ([maintenanceLockRequests]). So repeated acquisitions can't pile up at the
+     * daemon, and a release can't overtake an acquisition sent before it.
      */
     suspend fun requestDaemonMaintenanceLock(
+        localDaemonUrl: String,
+        locked: Boolean
+    ): LockAnswer = maintenanceLockRequests.withLock { sendMaintenanceLockRequest(localDaemonUrl, locked) }
+
+    /**
+     * Held for the whole of each maintenance-lock request. The blocking call isn't interrupted by
+     * cancellation, so the lock is only released once its socket is done with.
+     */
+    private val maintenanceLockRequests = Mutex()
+
+    private suspend fun sendMaintenanceLockRequest(
         localDaemonUrl: String,
         locked: Boolean
     ): LockAnswer = withContext(Dispatchers.IO) {
