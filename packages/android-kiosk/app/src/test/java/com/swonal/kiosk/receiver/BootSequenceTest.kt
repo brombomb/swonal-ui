@@ -36,6 +36,8 @@ class BootSequenceTest {
     ) : BootSequence.Host {
         val events = mutableListOf<String>()
         var recorded: MotorBootOutcome? = null
+        override val ownershipUncertainty =
+            com.swonal.kiosk.util.OwnershipUncertainty(com.swonal.kiosk.util.OwnershipUncertainty.InMemoryStore())
 
         override fun launchKiosk() {
             events += LAUNCH
@@ -74,6 +76,20 @@ class BootSequenceTest {
             BootPlanner.daemonProbeCommand() -> probe
             BootPlanner.motorStateCheckCommand() -> check
             else -> ok
+        }
+    }
+
+    @Test
+    fun `a motor command that timed out leaves ownership uncertain until reboot, one that finished doesn't`() {
+        for (takeOver in listOf(true, false)) {
+            val motorCommand = if (takeOver) BootPlanner.TAKE_OVER_MOTOR else BootPlanner.RETURN_MOTOR_TO_STOCK
+            val base = responder(check = if (takeOver) checkTakenOver else checkStock)
+            val stuck = FakeHost(takeOver, respond = { if (it == motorCommand) timedOut else base(it) })
+            BootSequence(stuck).run()
+            assertTrue(stuck.ownershipUncertainty.isUncertain(), "takeOver=$takeOver: ${stuck.events}")
+            val done = FakeHost(takeOver, respond = { if (it == motorCommand) failed else base(it) })
+            BootSequence(done).run()
+            assertFalse(done.ownershipUncertainty.isUncertain(), "takeOver=$takeOver: ${done.events}")
         }
     }
 

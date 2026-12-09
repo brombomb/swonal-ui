@@ -3,8 +3,10 @@ package com.swonal.kiosk.util
 import android.content.Context
 import android.content.pm.PackageManager
 import com.swonal.kiosk.receiver.BootPlanner
-import com.swonal.kiosk.receiver.StockServiceState
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 
 /**
  * Instant root-backed control to disable or re-enable the stock Tonal UI and motor service
@@ -22,47 +24,44 @@ object StockTonalControl {
      */
     val ownershipChangeInProgress = AtomicBoolean(false)
 
-    private val unsettledLock = Any()
+    /**
+     * Whether who owns the motor may have changed without the kiosk knowing how (see
+     * [OwnershipUncertainty]). The app replaces this with the persisted store at startup.
+     */
+    @Volatile
+    var ownershipUncertainty = OwnershipUncertainty(OwnershipUncertainty.InMemoryStore())
+
+    /** What a tracked ownership change returned, and whether its result is known. */
+    class Tracked<T>(val value: T, val known: Boolean)
 
     /**
-     * The stock motor service state a kiosk ownership change was heading for when the kiosk lost
-     * sight of it (a root command or a daemon hand-off that timed out or was cancelled, so it may
-     * still land), or [StockServiceState.UNKNOWN] if more than one target may still land. Null when
-     * nothing is unsettled. In memory only.
+     * Runs [change] under [ownershipUncertainty]: recorded before it starts (off the main thread),
+     * cleared only if it reports a known result. A throw or a cancellation leaves it set until reboot.
      */
-    private var unsettledTarget: StockServiceState? = null
-
-    /** Records that a change heading for [target] may still land after the kiosk stopped waiting. */
-    fun markOwnershipUnsettled(target: StockServiceState) {
-        synchronized(unsettledLock) {
-            val current = unsettledTarget
-            unsettledTarget = if (current == null || current == target) target else StockServiceState.UNKNOWN
+    suspend fun <T> trackOwnershipChange(
+        uncertainty: OwnershipUncertainty = ownershipUncertainty,
+        change: suspend () -> Tracked<T>
+    ): T {
+        val started = withContext(Dispatchers.IO) { uncertainty.begin() }
+        var known = false
+        try {
+            val result = change()
+            known = result.known
+            return result.value
+        } finally {
+            // Clearing writes to disk; staying set doesn't (it was persisted when it began).
+            if (known) withContext(NonCancellable + Dispatchers.IO) { started.finish(true) } else started.finish(false)
         }
-    }
-
-    /**
-     * For a live check that just read the stock motor service as [observed]: an unsettled change is
-     * settled once its target is what the check reads (landing later then changes nothing). Returns
-     * true while something is still unsettled, so who owns the motor can't be trusted.
-     */
-    fun ownershipUnsettledAfter(observed: StockServiceState): Boolean = synchronized(unsettledLock) {
-        val target = unsettledTarget ?: return@synchronized false
-        if (target != StockServiceState.UNKNOWN && target == observed) {
-            unsettledTarget = null
-            false
-        } else {
-            true
-        }
-    }
-
-    /** Test hook. */
-    internal fun resetOwnershipUnsettledForTest() {
-        synchronized(unsettledLock) { unsettledTarget = null }
     }
 
     /** Refusal shown when a Restart / Shut Down attempt is running. */
     const val POWER_ATTEMPT_RUNNING_MESSAGE =
         "Wait for the Restart / Shut Down to finish before changing Stock Tonal state"
+
+    /** Refusal shown for Restart / Shut Down while [ownershipUncertainty] is set. */
+    const val OWNERSHIP_UNCERTAIN_MESSAGE =
+        "A Stock Tonal change didn't finish in time, so Swonal can't be sure who controls the motor " +
+            "until Tonal restarts. To restart or shut down, use the power switch on the back of the Tonal."
 
     /** Refusal shown when another ownership change is running. */
     const val ALREADY_CHANGING_MESSAGE = "Stock Tonal state is already changing"
@@ -122,21 +121,28 @@ object StockTonalControl {
     }
 
     /**
-     * Runs `pm disable` / `pm enable` as root, giving up after [BootPlanner.ROOT_COMMAND_TIMEOUT_MS].
-     * Returns null if it timed out. If its outcome couldn't be read (timed out, unreadable, or the
-     * caller was cancelled), the command may still land, so the change is recorded as unsettled
-     * ([markOwnershipUnsettled]) rather than as done or not done.
+     * Whether a hand-off request that threw [e] has a known result: a reply with an error status
+     * (the handler finished), or a request that certainly never reached its target (refused
+     * connection, unknown host, or one that couldn't be built). Anything else, such as a read
+     * timeout after it was sent, may still take effect.
      */
-    suspend fun applyDisabled(disabled: Boolean): RootShell.CommandResult? {
-        var outcomeKnown = false
-        try {
-            val result = RootShell.runWithTimeout(commandFor(disabled), BootPlanner.ROOT_COMMAND_TIMEOUT_MS)
-            outcomeKnown = result != null && result.exitCode != RootShell.OUTCOME_UNKNOWN
-            return result
-        } finally {
-            if (!outcomeKnown) {
-                markOwnershipUnsettled(if (disabled) StockServiceState.DISABLED else StockServiceState.ENABLED)
-            }
+    fun handOffResultKnown(e: Throwable): Boolean =
+        e is com.swonal.kiosk.net.ApiHttpException || e is java.net.ConnectException ||
+            e is java.net.UnknownHostException || e is IllegalArgumentException
+
+    /**
+     * Runs `pm disable` / `pm enable` as root, giving up after [BootPlanner.ROOT_COMMAND_TIMEOUT_MS]
+     * (null then). Tracked by [trackOwnershipChange]: unless an exit status was seen (or su never
+     * started), the command may still land, so ownership stays uncertain until reboot.
+     */
+    suspend fun applyDisabled(
+        disabled: Boolean,
+        uncertainty: OwnershipUncertainty = ownershipUncertainty,
+        runRoot: suspend (String) -> RootShell.CommandResult? = {
+            RootShell.runWithTimeout(it, BootPlanner.ROOT_COMMAND_TIMEOUT_MS)
         }
+    ): RootShell.CommandResult? = trackOwnershipChange(uncertainty) {
+        val result = runRoot(commandFor(disabled))
+        Tracked(result, known = result != null && result.exitCode != RootShell.OUTCOME_UNKNOWN)
     }
 }

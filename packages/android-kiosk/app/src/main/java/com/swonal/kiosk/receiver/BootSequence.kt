@@ -28,6 +28,10 @@ class BootSequence(private val host: Host) {
         /** Opens (or brings to the front) the kiosk's MainActivity. Must not throw. */
         fun launchKiosk()
 
+        /** Where a command that changes who owns the motor is recorded while its result is unknown. */
+        val ownershipUncertainty: com.swonal.kiosk.util.OwnershipUncertainty
+            get() = com.swonal.kiosk.util.StockTonalControl.ownershipUncertainty
+
         /** Runs one root shell command, bounded at [BootPlanner.ROOT_COMMAND_TIMEOUT_MS]. */
         fun su(command: String): BoundedShell.Result
 
@@ -82,7 +86,19 @@ class BootSequence(private val host: Host) {
                 "-> motor ${plan.motorOutcome}"
         )
         for (command in plan.afterKioskExit) {
-            runRoot(command)
+            if (command.contains(BootPlanner.MCB_SERVICE_PACKAGE)) {
+                // Changes who owns the motor: uncertain until its exit status is seen, and until
+                // reboot if it timed out (Magisk may still run it).
+                val change = host.ownershipUncertainty.begin()
+                var known = false
+                try {
+                    known = !runRoot(command).timedOut
+                } finally {
+                    change.finish(known)
+                }
+            } else {
+                runRoot(command)
+            }
         }
         val outcome = if (plan.motorCommand == null) plan.motorOutcome else confirmMotorState(plan.motorOutcome)
         host.recordBootMotorOutcome(outcome, daemon)

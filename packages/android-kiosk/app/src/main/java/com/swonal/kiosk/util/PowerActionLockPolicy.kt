@@ -4,12 +4,19 @@ import com.swonal.kiosk.receiver.DaemonPresence
 import com.swonal.kiosk.receiver.MotorStateCheck
 import com.swonal.kiosk.receiver.StockServiceState
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.ContinuationInterceptor
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -145,7 +152,13 @@ object PowerActionLockPolicy {
         RESTART_NOT_CONFIRMED,
 
         /** Restart now, without a weight-off confirmation. */
-        RESTART_WITHOUT_CONFIRMATION
+        RESTART_WITHOUT_CONFIRMATION,
+
+        /**
+         * Who owns the motor may have changed without the kiosk knowing how (see
+         * [OwnershipUncertainty]): refuse with [StockTonalControl.OWNERSHIP_UNCERTAIN_MESSAGE].
+         */
+        REFUSE_OWNERSHIP_UNCERTAIN
     }
 
     /**
@@ -159,6 +172,8 @@ object PowerActionLockPolicy {
      *   call returns (after the second tap)
      * @param swonalOwnsMotor the live ownership check ([swonalOwnsMotor]); run only after no answer
      * @param weightReportedOn read before every decision; see [Context.weightReportedOn]
+     * @param ownershipUncertain [OwnershipUncertainty.isUncertain]: checked before the first request
+     *   and again before going ahead, on every path (an acknowledged lock included)
      * @param nowMs monotonic clock
      * @param onAskToConfirmRestart called when a Restart starts waiting for its second tap
      * @param onRestartConfirmed called when the second tap came in time, before the lock is asked again
@@ -170,11 +185,32 @@ object PowerActionLockPolicy {
         requestLock: suspend () -> LockAnswer,
         swonalOwnsMotor: suspend () -> Boolean,
         weightReportedOn: () -> Boolean,
+        ownershipUncertain: () -> Boolean,
         confirmation: RestartConfirmation,
         nowMs: () -> Long,
         onAskToConfirmRestart: () -> Unit,
         onRestartConfirmed: () -> Unit,
         onWeightReadOnAfterTap: () -> Unit = {}
+    ): Outcome {
+        if (ownershipUncertain()) return Outcome.REFUSE_OWNERSHIP_UNCERTAIN
+        val outcome = resolveAnswer(
+            action, requestLock, swonalOwnsMotor, weightReportedOn, confirmation, nowMs,
+            onAskToConfirmRestart, onRestartConfirmed, onWeightReadOnAfterTap
+        )
+        val goesAhead = outcome == Outcome.CONFIRM_OFF || outcome == Outcome.RESTART_WITHOUT_CONFIRMATION
+        return if (goesAhead && ownershipUncertain()) Outcome.REFUSE_OWNERSHIP_UNCERTAIN else outcome
+    }
+
+    private suspend fun resolveAnswer(
+        action: DevicePower.Action,
+        requestLock: suspend () -> LockAnswer,
+        swonalOwnsMotor: suspend () -> Boolean,
+        weightReportedOn: () -> Boolean,
+        confirmation: RestartConfirmation,
+        nowMs: () -> Long,
+        onAskToConfirmRestart: () -> Unit,
+        onRestartConfirmed: () -> Unit,
+        onWeightReadOnAfterTap: () -> Unit
     ): Outcome {
         when (val first = requestLock()) {
             LockAnswer.NO_ANSWER -> Unit
@@ -199,6 +235,70 @@ object PowerActionLockPolicy {
                 Context(afterTap.swonalOwnsMotor, weightReportedOn(), silentSinceSecondTap = true)
             )
         )
+    }
+
+    /** What to do right before the power command, after [prepareCommand]. */
+    enum class BeforeCommand {
+        /** Issue the command. */
+        GO,
+
+        /** Refuse: the weight read on (latched) since the decision. */
+        REFUSE_WEIGHT_ON,
+
+        /** Refuse with [StockTonalControl.OWNERSHIP_UNCERTAIN_MESSAGE]. */
+        REFUSE_OWNERSHIP_UNCERTAIN,
+
+        /** The daemon acknowledged the lock after all: confirm the weight is off first, as usual. */
+        CONFIRM_OFF_FIRST,
+
+        /** The daemon answered with an error after all: refuse as usual. */
+        REFUSE
+    }
+
+    /**
+     * Runs [prepare] (the bookkeeping before the command, which does I/O) and then decides, right
+     * before the command, whether to issue it. When [listening] (the no-answer path), a lock request
+     * keeps going out every [LOCK_RETRY_INTERVAL_MS] while [prepare] runs, so the kiosk is still
+     * listening until the command: an answer that arrived by then wins over the restart without
+     * confirmation. Those requests run apart from the caller and are dropped once [prepare] ends,
+     * so a hung daemon can't hold the command back; a late one still landing only takes the lock.
+     * [weightReportedOn] should latch any weight-on reading since the attempt began.
+     */
+    suspend fun prepareCommand(
+        listening: Boolean,
+        requestLock: suspend () -> LockAnswer,
+        weightReportedOn: () -> Boolean,
+        ownershipUncertain: () -> Boolean,
+        prepare: suspend () -> Unit
+    ): BeforeCommand {
+        val answer = AtomicReference<LockAnswer?>(null)
+        // Not children of the caller: a request stuck in a hung daemon must not delay the command.
+        val listener = CoroutineScope(
+            (coroutineContext[ContinuationInterceptor] ?: Dispatchers.Default) + SupervisorJob()
+        )
+        if (listening) {
+            listener.launch {
+                while (answer.get() == null) {
+                    launch {
+                        requestLock().also { if (it != LockAnswer.NO_ANSWER) answer.compareAndSet(null, it) }
+                    }
+                    delay(LOCK_RETRY_INTERVAL_MS)
+                }
+            }
+        }
+        try {
+            prepare()
+        } finally {
+            listener.cancel()
+        }
+        val late = answer.get()
+        return when {
+            ownershipUncertain() -> BeforeCommand.REFUSE_OWNERSHIP_UNCERTAIN
+            weightReportedOn() -> BeforeCommand.REFUSE_WEIGHT_ON
+            late == LockAnswer.ACKNOWLEDGED -> BeforeCommand.CONFIRM_OFF_FIRST
+            late == LockAnswer.ERROR -> BeforeCommand.REFUSE
+            else -> BeforeCommand.GO
+        }
     }
 
     /** What [askAfterSecondTap] found. */

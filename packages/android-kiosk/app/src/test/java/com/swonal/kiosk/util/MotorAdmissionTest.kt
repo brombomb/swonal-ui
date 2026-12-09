@@ -1,6 +1,5 @@
 package com.swonal.kiosk.util
 
-import com.swonal.kiosk.receiver.StockServiceState
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -19,7 +18,6 @@ class MotorAdmissionTest {
     private fun reset() {
         DevicePower.actionInProgress.set(false)
         StockTonalControl.releaseOwnershipChange()
-        StockTonalControl.resetOwnershipUnsettledForTest()
     }
 
     @Test
@@ -59,24 +57,5 @@ class MotorAdmissionTest {
             assertTrue(power[0] != null || stock[0] != null, "both admitted")
             assertTrue(power[0] == null || stock[0] == null, "both refused")
         }
-    }
-
-    @Test
-    fun `an unsettled change keeps ownership untrusted until a live check reads its target`() {
-        assertFalse(StockTonalControl.ownershipUnsettledAfter(StockServiceState.DISABLED))
-        // A hand-off to stock (enable) that timed out: a check still reading disabled can't trust it.
-        StockTonalControl.markOwnershipUnsettled(StockServiceState.ENABLED)
-        assertTrue(StockTonalControl.ownershipUnsettledAfter(StockServiceState.DISABLED))
-        assertTrue(StockTonalControl.ownershipUnsettledAfter(StockServiceState.UNKNOWN))
-        assertFalse(StockTonalControl.ownershipUnsettledAfter(StockServiceState.ENABLED))
-        assertFalse(StockTonalControl.ownershipUnsettledAfter(StockServiceState.DISABLED))
-    }
-
-    @Test
-    fun `two unsettled changes heading opposite ways never settle from a check`() {
-        StockTonalControl.markOwnershipUnsettled(StockServiceState.DISABLED)
-        StockTonalControl.markOwnershipUnsettled(StockServiceState.ENABLED)
-        assertTrue(StockTonalControl.ownershipUnsettledAfter(StockServiceState.ENABLED))
-        assertTrue(StockTonalControl.ownershipUnsettledAfter(StockServiceState.DISABLED))
     }
 }
