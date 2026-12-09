@@ -156,6 +156,89 @@ class LocalDaemonFailSafeClient(
     var onLoadRefused: ((ws: WebSocket, command: String, code: String) -> Unit)? = null
 
     private val frameLock = Any()
+
+    /** Pings sent and pongs received on one socket: the daemon answers each ping in order, after all it read before. */
+    private class SocketPings(val ws: WebSocket) {
+        var sent = 0L
+        var ponged = 0L
+    }
+
+    /**
+     * A weight the kiosk sent on [ws], followed by a ping ([pingAfter]): [confirmed] once a frame on that socket after
+     * the ping's pong shows it ([shows]). The daemon answers the ping only once it has run the send (a refusal comes
+     * back first), so such a frame says the motor had that weight after the send, which a frame alone can't (one
+     * built before a load still on its way can show the same weight). Not the first frame after the pong, whatever
+     * it shows: the daemon sends each frame from a task of its own, so one built just before it took the weight can
+     * still be on its way behind the pong (skipping one narrows that; it doesn't rule out several held up behind a
+     * slow client). Never a `link_lost` frame, whose values aren't live. Never once the daemon answered an error
+     * for a weight on that socket before the pong ([failed]): the send may not have gone in.
+     */
+    class WeightAck internal constructor(
+        internal val ws: WebSocket,
+        internal val ping: Long,
+        internal val shows: (TelemetryFrame) -> Boolean
+    ) {
+        /** Frames on [ws] since the pong, or -1 until it. Written under [pingLock]. */
+        @Volatile
+        internal var framesAfterPong = -1
+        /** An error the daemon answered for a weight (or for no command) on [ws] before the pong. Guarded by [pingLock]. */
+        internal var failed = false
+        @Volatile
+        var confirmed = false
+            internal set
+    }
+
+    /**
+     * Guards [pings] and [pendingAck]. A leaf lock: nothing is taken under it (only a non-blocking socket send), and it
+     * is taken under [expectationLock] or the repository's telemetryLock.
+     */
+    private val pingLock = Any()
+    private var pings: SocketPings? = null
+    /** The newest [WeightAck] (one at a time: a newer send replaces it). */
+    private var pendingAck: WeightAck? = null
+
+    /** Sends a ping on [ws] if it is still the open connection, counted for [WeightAck]. Under [pingLock]. */
+    private fun sendPingLocked(ws: WebSocket): Long? {
+        val p = pings?.takeIf { it.ws === ws } ?: return null
+        if (!sendOn(ws, buildJsonObject { put("type", "ping") })) return null
+        p.sent += 1
+        return p.sent
+    }
+
+    /**
+     * Right after a `set_weight` the caller queued on [ws]: a ping behind it, whose pong means the daemon has run
+     * that send. Returns the [WeightAck] that a later frame showing the weight ([shows]) confirms, or null if [ws]
+     * is no longer the open connection, or the main thread isn't alive: a ping feeds the daemon's heartbeat, which
+     * only a live UI may do ([startPingLoop]); without one the send just isn't acknowledged. It replaces any earlier
+     * one.
+     */
+    fun pingAfter(ws: WebSocket, shows: (TelemetryFrame) -> Boolean): WeightAck? = synchronized(pingLock) {
+        if (!uiAliveCheck()) return null
+        val ping = sendPingLocked(ws) ?: return null
+        WeightAck(ws, ping, shows).also { pendingAck = it }
+    }
+
+    /** In socket order, before the frame is passed on: a [WeightAck] that frame confirms is confirmed before it is handled. */
+    private fun noteFrameForAck(ws: WebSocket, frame: TelemetryFrame) = synchronized(pingLock) {
+        val ack = pendingAck ?: return
+        if (ack.ws !== ws || ack.confirmed || ack.failed || ack.framesAfterPong < 0) return
+        ack.framesAfterPong += 1
+        if (ack.framesAfterPong >= 2 && !frame.linkLost && ack.shows(frame)) ack.confirmed = true
+    }
+
+    /** In socket order: an error for a weight (or for no command) before the pong of a [WeightAck] on [ws] fails it. */
+    private fun noteErrorForAck(ws: WebSocket, command: String?) = synchronized(pingLock) {
+        if (!command.isNullOrEmpty() && command != "set_weight") return
+        val ack = pendingAck ?: return
+        if (ack.ws === ws && ack.framesAfterPong < 0) ack.failed = true
+    }
+
+    private fun notePong(ws: WebSocket) = synchronized(pingLock) {
+        val p = pings?.takeIf { it.ws === ws } ?: return
+        p.ponged += 1
+        val ack = pendingAck ?: return
+        if (ack.ws === ws && ack.framesAfterPong < 0 && p.ponged >= ack.ping) ack.framesAfterPong = 0
+    }
     private var lastSeenAccessory: String? = null
     /** The socket whose first frame has been through [onTelemetryAccessory] (see [hasReconciledCurrentConnection]). */
     @Volatile
@@ -284,6 +367,11 @@ class LocalDaemonFailSafeClient(
                 // clears it), it may have changed while the link was down, and a daemon that outlived
                 // a kiosk process (crash, update) may still hold for a step load this process never saw.
                 ws.send(SwonalJson.encodeToString(holdButtonEngagePayload(buttonEngageHeld)))
+                // Counted afresh: pongs answer this socket's pings only.
+                synchronized(pingLock) {
+                    pings = SocketPings(ws)
+                    pendingAck = null
+                }
                 _connected.value = true
             }
             startPingLoop()
@@ -299,6 +387,7 @@ class LocalDaemonFailSafeClient(
                     betweenTelemetryWritesForTest?.invoke(msg.frame)
                     lastTelemetryMonotonicMs = monotonicMs()
                     noteAccessory(ws, msg.frame)
+                    noteFrameForAck(ws, msg.frame)
                     frameCounter.record(msg.frame.weightEnabled)
                     _localTelemetry.tryEmit(msg.frame)
                 }
@@ -312,6 +401,7 @@ class LocalDaemonFailSafeClient(
                     else msg.event
                 )
                 is WsInboundMessage.ServerError -> {
+                    noteErrorForAck(ws, msg.command)
                     val refused = onLoadRefused
                     when {
                         // A refused declaration or hold changes nothing on the motor: not worth a message.
@@ -321,7 +411,7 @@ class LocalDaemonFailSafeClient(
                         else -> _localErrors.tryEmit(msg.message)
                     }
                 }
-                WsInboundMessage.Pong -> Unit
+                WsInboundMessage.Pong -> notePong(ws)
                 else -> Unit
             }
         }
@@ -373,7 +463,11 @@ class LocalDaemonFailSafeClient(
                 }
                 // Only feed daemon's 5s hardware safety watchdog when Main UI thread is alive
                 if (uiAliveCheck()) {
-                    sendIfOpen(buildJsonObject { put("type", "ping") })
+                    webSocket?.let { ws ->
+                        // Counted for WeightAck; uncounted on a socket the count isn't for (its pongs aren't counted
+                        // either), so the heartbeat never depends on that bookkeeping.
+                        synchronized(pingLock) { sendPingLocked(ws) ?: sendOn(ws, buildJsonObject { put("type", "ping") }) }
+                    }
                 }
                 delay(1500L)
             }
