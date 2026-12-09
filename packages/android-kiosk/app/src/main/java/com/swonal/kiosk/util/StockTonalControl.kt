@@ -3,6 +3,7 @@ package com.swonal.kiosk.util
 import android.content.Context
 import android.content.pm.PackageManager
 import com.swonal.kiosk.receiver.BootPlanner
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Instant root-backed control to disable or re-enable the stock Tonal UI and motor service
@@ -10,6 +11,39 @@ import com.swonal.kiosk.receiver.BootPlanner
  */
 object StockTonalControl {
     const val STOCK_LAUNCHER_PACKAGE = "com.tonal.tonallauncher"
+
+    /**
+     * Set while the kiosk is changing who owns the motor (the Disable Stock Tonal toggle, or a
+     * hand-off to stock Tonal from the kiosk UI or its local API). Take it with
+     * [tryClaimOwnershipChange], which claims it before checking [DevicePower.actionInProgress];
+     * [DevicePower.swonalOwnsMotorNow] reports "not Swonal's" while it is set, so a power attempt
+     * and a kiosk-initiated ownership change can't overlap either way round.
+     */
+    val ownershipChangeInProgress = AtomicBoolean(false)
+
+    /** Refusal shown when a Restart / Shut Down attempt is running. */
+    const val POWER_ATTEMPT_RUNNING_MESSAGE =
+        "Wait for the Restart / Shut Down to finish before changing Stock Tonal state"
+
+    /** Refusal shown when another ownership change is running. */
+    const val ALREADY_CHANGING_MESSAGE = "Stock Tonal state is already changing"
+
+    /**
+     * Claims [ownershipChangeInProgress] for a change of motor owner. Returns null once claimed
+     * (release it with [releaseOwnershipChange]), or the refusal message to show.
+     */
+    fun tryClaimOwnershipChange(): String? {
+        if (!ownershipChangeInProgress.compareAndSet(false, true)) return ALREADY_CHANGING_MESSAGE
+        if (DevicePower.actionInProgress.get()) {
+            ownershipChangeInProgress.set(false)
+            return POWER_ATTEMPT_RUNNING_MESSAGE
+        }
+        return null
+    }
+
+    fun releaseOwnershipChange() {
+        ownershipChangeInProgress.set(false)
+    }
 
     private val STOCK_PACKAGES = listOf(
         BootPlanner.STOCK_APP_PACKAGE,
