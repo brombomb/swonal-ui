@@ -577,17 +577,17 @@ class LoopStallWatchdog:
                 off, no_off = None, "Could not look up the motor controller's disengage (%s)" % exc
             # Real time, not self._clock: this bounds how long the exit can wait.
             deadline = time.monotonic() + LOOP_STALL_EXIT_GRACE_SEC
-            # Each worker started on its own, the WEIGHT OFF first: one that can't start (e.g.
-            # thread exhaustion) must not stop the other, and the log says what was really sent.
+            # Each worker made and started on its own, the WEIGHT OFF first: one that can't start
+            # (e.g. thread exhaustion) must not stop the other, and the log says what was sent.
             started = []
             if off is not None:
-                worker = threading.Thread(
-                    target=self._last_resort_weight_off,
-                    args=(off,),
-                    name="swonal-stall-weight-off",
-                    daemon=True,
-                )
                 try:
+                    worker = threading.Thread(
+                        target=self._last_resort_weight_off,
+                        args=(off,),
+                        name="swonal-stall-weight-off",
+                        daemon=True,
+                    )
                     worker.start()
                 except Exception as exc:
                     no_off = "The last-resort WEIGHT OFF's thread could not start (%s)" % exc
@@ -595,9 +595,10 @@ class LoopStallWatchdog:
                     started.append(worker)
             if started:
                 action = (
-                    "Sending a last-resort WEIGHT OFF, then exiting with status %d so the "
-                    "supervisor restarts the daemon; its first motor command is a disengage, which "
-                    "it waits for the board to confirm." % LOOP_STALL_EXIT_CODE
+                    "Sending a last-resort WEIGHT OFF (best effort: a blocked motor link can hold "
+                    "it up past the exit), then exiting with status %d so the supervisor restarts "
+                    "the daemon; its first motor command is a disengage, which it waits for the "
+                    "board to confirm." % LOOP_STALL_EXIT_CODE
                 )
             else:
                 action = (
@@ -609,10 +610,10 @@ class LoopStallWatchdog:
                 "inactivity and uncommanded-engage checks and the link recovery are not running. "
                 "%s" % (reason, action)
             )
-            worker = threading.Thread(
-                target=logger.critical, args=(message,), name="swonal-stall-log", daemon=True
-            )
             try:
+                worker = threading.Thread(
+                    target=logger.critical, args=(message,), name="swonal-stall-log", daemon=True
+                )
                 worker.start()
             except Exception:  # nothing to report it with that can't block
                 pass

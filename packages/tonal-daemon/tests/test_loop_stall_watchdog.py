@@ -179,7 +179,8 @@ async def test_no_tick_for_the_timeout_sends_weight_off_and_exits(manual_checks,
         critical = [r.getMessage() for r in caplog.records if r.levelname == "CRITICAL"]
         assert len(critical) == 1
         assert critical[0].startswith("Hardware telemetry loop STALLED (no tick for 10.1 s)")
-        assert "last-resort WEIGHT OFF, then exiting with status 70" in critical[0]
+        assert "Sending a last-resort WEIGHT OFF (best effort" in critical[0]
+        assert "then exiting with status 70" in critical[0]
         assert watchdog.check() is False  # it fires once
         assert exits.codes == [LOOP_STALL_EXIT_CODE]
     finally:
@@ -419,20 +420,51 @@ async def test_the_exit_happens_even_if_its_worker_threads_cannot_start(
 
 
 async def test_the_exit_happens_even_if_a_thread_cannot_be_made(manual_checks, exits, monkeypatch):
-    """Anything that goes wrong after the decision to fire still ends in the exit."""
+    """Not even a Thread object can be made: no worker runs, the exit still happens."""
 
     def no_thread(**_kwargs):
-        raise RuntimeError("out of memory")
+        raise MemoryError()
 
     clock = _Clock()
     watchdog = LoopStallWatchdog(MotorBridge(_config(), controller=_Board([])), clock=clock)
     watchdog.tick()
     monkeypatch.setattr(motor_bridge_mod, "threading", SimpleNamespace(Thread=no_thread))
     clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
-    with pytest.raises(RuntimeError, match="out of memory"):
+    assert watchdog.check() is True
+    assert exits.codes == [LOOP_STALL_EXIT_CODE]
+    watchdog.disarm()  # this test's task is no telemetry loop: don't log its end
+
+
+async def test_the_exit_happens_whatever_fails_after_the_decision_to_fire(
+    manual_checks, exits, monkeypatch
+):
+    clock = _Clock()
+    watchdog = LoopStallWatchdog(MotorBridge(_config(), controller=_Board([])), clock=clock)
+    watchdog.tick()
+    clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
+
+    def broken_clock() -> float:
+        raise RuntimeError("clock gone")
+
+    monkeypatch.setattr(motor_bridge_mod, "time", SimpleNamespace(monotonic=broken_clock))
+    with pytest.raises(RuntimeError, match="clock gone"):
         watchdog.check()  # on the Tonal os._exit doesn't return; the fake here does
     assert exits.codes == [LOOP_STALL_EXIT_CODE]
     watchdog.disarm()  # this test's task is no telemetry loop: don't log its end
+
+
+async def test_a_loop_task_that_returns_is_reported_as_returned(manual_checks, exits, caplog):
+    watchdog = LoopStallWatchdog(MotorBridge(_config()))
+
+    async def one_tick() -> None:
+        watchdog.tick()
+
+    with caplog.at_level("CRITICAL", logger="tonal-daemon"):
+        await asyncio.ensure_future(one_tick())
+        await asyncio.sleep(0)  # let the task's done callbacks run
+    ended = "Hardware telemetry loop ended without release_port() (returned)"
+    assert any(r.getMessage().startswith(ended) for r in caplog.records)
+    watchdog.disarm()
 
 
 async def test_the_stall_is_logged_even_if_the_weight_off_thread_cannot_start(
@@ -584,6 +616,9 @@ async def test_the_exit_goes_ahead_without_a_weight_off(manual_checks, exits, ca
     clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
     with caplog.at_level("WARNING", logger="tonal-daemon"):
         assert watchdog.check() is True
+        for thread in threading.enumerate():  # don't count on the exit's grace time
+            if thread.name in ("swonal-stall-weight-off", "swonal-stall-log"):
+                thread.join(timeout=5.0)
     assert exits.codes == [LOOP_STALL_EXIT_CODE]
     critical = [r.getMessage() for r in caplog.records if r.levelname == "CRITICAL"]
     assert len(critical) == 1
