@@ -27,6 +27,7 @@ import {
   WorkoutTemplate,
 } from '../types';
 import { resolveAccessory } from '../utils/accessories';
+import { AccessoryDeclaration, heldButtonEngageNotice } from '../utils/accessoryDeclaration';
 import { soundEngine } from '../utils/soundEngine';
 import { dynamicModeDefaultPct, hexToRgba, WeightUnit } from '../utils/units';
 import {
@@ -242,6 +243,32 @@ export type WorkoutStartOutcome = 'started' | 'failed';
 /** A random tag for this page's step_load ids, so two browsers' ids never collide (the counter keeps them apart here). */
 const STEP_LOAD_ID_PREFIX = Math.random().toString(36).slice(2, 10);
 
+/** Where the declaration this tab holds is kept, so a reload of the tab can clear it. */
+const DECLARED_ACCESSORY_KEY = 'swonal_declared_accessory';
+
+/**
+ * This page's [AccessoryDeclaration], kept in sessionStorage (this tab's own, which a reload keeps and other tabs
+ * don't see) as it changes. A declaration an earlier load of this tab left there is cleared once the server's daemon
+ * link reads connected: the step that owed it isn't shown any more. Storage that can't be read or written only loses
+ * that clean-up.
+ */
+function createAccessoryDeclaration(): AccessoryDeclaration {
+  const declaration = new AccessoryDeclaration((declared) => {
+    try {
+      if (declared) window.sessionStorage.setItem(DECLARED_ACCESSORY_KEY, declared);
+      else window.sessionStorage.removeItem(DECLARED_ACCESSORY_KEY);
+    } catch {
+      // Storage unavailable (private mode, quota): only the clean-up after a reload is lost.
+    }
+  });
+  try {
+    if (window.sessionStorage.getItem(DECLARED_ACCESSORY_KEY)) declaration.leftBehind();
+  } catch {
+    // As above.
+  }
+  return declaration;
+}
+
 export function useSwonalState() {
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [serverMode, setServerMode] = useState<'sync-hub' | 'kiosk'>('kiosk');
@@ -375,6 +402,16 @@ export function useSwonalState() {
   // (not the lifter's own pick), so a refusal of it says the step's load was not loaded rather than "turn the weight
   // off first". Kept per command: a tap of one kind doesn't take the refusal of the step's load of the other.
   const lastLoadWasAppRef = useRef<LastLoadWasApp>({ set_weight: false, set_accessory: false });
+  // Where step loads go out flagged (server-app): the attachment a refused step owes, declared to the daemon so a
+  // Smart Handle / Bar press can't engage on the old one (see AccessoryDeclaration). Its methods return the
+  // expect_accessory to send. Made once: the socket effect below, which runs once, uses the same instance.
+  const accessoryDeclarationRef = useRef<AccessoryDeclaration | null>(null);
+  if (accessoryDeclarationRef.current === null) {
+    accessoryDeclarationRef.current = createAccessoryDeclaration();
+  }
+  const accessoryDeclaration = accessoryDeclarationRef.current;
+  // The attachment on the motor by the last live frame (never the server's cached snapshot), or null when unknown.
+  const liveAccessoryRef = useRef<AccessoryType | null>(null);
   // The id of this client's newest step_load: only its answers are shown (an older one's are out of date).
   const lastStepLoadIdRef = useRef<string | null>(null);
   const stepLoadCounterRef = useRef(0);
@@ -656,6 +693,23 @@ export function useSwonalState() {
   }, []);
 
   /**
+   * Sends an expect_accessory from [accessoryDeclaration], if it gave one. With the socket closed it is noted as not
+   * sent, so the declaration (or its clear) goes out once the server's daemon link reads connected again.
+   */
+  const sendDeclaration = useCallback(
+    (payload: Record<string, unknown> | null) => {
+      if (!payload) return;
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(payload));
+      } else {
+        accessoryDeclaration.notSent();
+      }
+    },
+    [accessoryDeclaration]
+  );
+
+  /**
    * Shows [notice] for a few seconds; [stepLoadId] when it is about that step load (see stepLoadStatusNotice).
    * [untilStepChanges]: kept until the step changes (or another kept notice replaces it) instead; a passing
    * notice shown meanwhile gives way to it again after its few seconds.
@@ -688,8 +742,9 @@ export function useSwonalState() {
    * this client never turns the weight off for one. A kiosk sends it while the weight is off and owes it while the
    * weight is on; [userId]: the lifter it is for, so the kiosk drops it if another lifter is active by then.
    * server-app gets the two loads flagged and refuses them while the weight is on: the lifter is told the step's
-   * load was not loaded. Either way this client keeps no load of its own: it is never resent (a reconnect sends
-   * nothing). False when the socket is closed (nothing was sent).
+   * load was not loaded, and a refused attachment is declared to the daemon ([accessoryDeclaration]) so a button
+   * press can't engage on the old one. Either way this client keeps no load of its own: no load is resent (a
+   * reconnect re-sends only a held attachment declaration). False when the socket is closed (nothing was sent).
    */
   const sendStepIntent = useCallback(
     (accessory: AccessoryType | null, load: WeightLoad | null, userId?: string): boolean => {
@@ -712,11 +767,17 @@ export function useSwonalState() {
       if (accessory) lastLoadWasAppRef.current.set_accessory = true;
       if (load) lastLoadWasAppRef.current.set_weight = true;
       appLoadSeqRef.current += 1;
-      if (accessory) ws.send(JSON.stringify(setAccessoryMessage(accessory, true)));
+      if (accessory) {
+        // A declaration this client holds moves to this step's attachment (or clears, if it is already on the
+        // motor) before the attachment goes out.
+        const declaration = accessoryDeclaration.stepAttachmentSent(accessory, liveAccessoryRef.current);
+        if (declaration) ws.send(JSON.stringify(declaration));
+        ws.send(JSON.stringify(setAccessoryMessage(accessory, true)));
+      }
       if (load) ws.send(JSON.stringify(setWeightMessage(load.weightLb, load.mode, load.modifierPct, true)));
       return true;
     },
-    []
+    [accessoryDeclaration]
   );
 
   const refreshBootstrap = useCallback(async () => {
@@ -999,6 +1060,10 @@ export function useSwonalState() {
             const setReps = trackSetReps(setRepTrackerRef.current, frame, setKeyRef.current);
             publishSetReps(setReps);
             if (!frame.snapshot) {
+              // The motor's attachment: clears this client's declaration once it (or the lifter's pick) is on.
+              liveAccessoryRef.current = frame.accessory;
+              const declaration = accessoryDeclaration.liveFrame(frame.accessory);
+              if (declaration) ws.send(JSON.stringify(declaration));
               if (frame.weight_enabled && !prevWeightEnabledRef.current) {
                 soundEngine.playWeightEngage();
               } else if (!frame.weight_enabled && prevWeightEnabledRef.current) {
@@ -1090,6 +1155,19 @@ export function useSwonalState() {
           } else if (msg.type === 'daemon_status') {
             setDaemonConnected(Boolean(msg.connected));
             stepLoadsSupportedRef.current = msg.stepLoads === true;
+            if (msg.connected && msg.stepLoads !== true) {
+              // Sent on this client's connect and whenever the server's daemon link comes back: a declaration
+              // still held (or a clear that couldn't go out) goes out again. Not to a kiosk (stepLoads), which
+              // declares the attachments it owes itself.
+              const declaration = accessoryDeclaration.reconnected();
+              if (declaration) ws.send(JSON.stringify(declaration));
+            } else {
+              liveAccessoryRef.current = null;
+              accessoryDeclaration.linkDropped();
+            }
+          } else if (msg.type === 'accessory_expectation') {
+            // The daemon's reply to a declaration (any client's: the server relays it to all).
+            accessoryDeclaration.replied(msg.expected_accessory);
           } else if (msg.type === 'tonal_sync_status') {
             tonalSyncWsSeqRef.current += 1;
             setTonalSyncConnected(Boolean(msg.connected));
@@ -1111,16 +1189,34 @@ export function useSwonalState() {
               showMotorNotice(effect.show, status.id);
             }
           } else if (msg.type === 'error') {
+            if (msg.command === 'expect_accessory') {
+              // The server had no daemon link to forward this client's declaration on: sent again once it has.
+              if (msg.code === 'LINK_LOST') accessoryDeclaration.notSent();
+              return;
+            }
             const notice = refusalNotice(msg, lastLoadWasAppRef.current);
             // A step's load refused (under load, or the link down): nothing loads it later, so the lifter is told
             // until the step changes.
             if (notice) showMotorNotice(notice, null, isStepLoadRefusal(notice));
+            // A step's attachment refused: declared until it is on the motor, so a Smart Handle / Bar press
+            // can't start the step on the old one.
+            if (notice && isStepLoadRefusal(notice) && msg.command === 'set_accessory') {
+              const declaration = accessoryDeclaration.stepAttachmentRefused(liveAccessoryRef.current);
+              if (declaration) ws.send(JSON.stringify(declaration));
+            }
           } else if (msg.type === 'session_state') {
             applySharedSessionId((msg.state as SharedSessionState | undefined)?.activeSessionId);
             setSessionState(msg.state);
           } else if (msg.type === 'workout_queued') {
             setSessionState((prev) => ({ ...prev, queuedWorkout: msg.workout }));
           } else if (msg.type === 'safety_event') {
+            // A Smart Handle / Bar engage the daemon held (ACCESSORY_PENDING, STEP_LOAD_PENDING): no cutout (nothing
+            // engaged, nothing was cut), so no banner or cutout cue, as on the kiosk; the lifter is told why.
+            const held = heldButtonEngageNotice(msg, accessoryDeclaration.current);
+            if (held) {
+              showMotorNotice(held);
+              return;
+            }
             setSafetyEvent({
               reason: String(msg.reason || 'SAFETY_CUTOUT'),
               delta: typeof msg.delta === 'number' ? msg.delta : undefined,
@@ -1176,6 +1272,8 @@ export function useSwonalState() {
 
       ws.onclose = () => {
         setWsConnected(false);
+        liveAccessoryRef.current = null;
+        accessoryDeclaration.linkDropped();
         if (pingTimer) clearInterval(pingTimer);
         if (!closed) {
           reconnectTimer = setTimeout(connect, 2000);
@@ -1224,11 +1322,13 @@ export function useSwonalState() {
   const setAccessory = useCallback(
     (accessory: AccessoryType) => {
       lastLoadWasAppRef.current.set_accessory = false;
+      // The lifter's choice: a declaration this client holds is cleared once the pick is on the motor.
+      accessoryDeclaration.lifterPicked(accessory);
       // Flagged: a remote pick changes the attachment only while the weight is off, and is refused under load
       // instead of turning the weight off (only the kiosk touchscreen's own pick does that).
       sendWs(setAccessoryMessage(accessory, true));
     },
-    [sendWs]
+    [sendWs, accessoryDeclaration]
   );
 
   const alignMockArmsToExercise = useCallback(
@@ -1513,6 +1613,9 @@ export function useSwonalState() {
       // Finished, but this client moved on meanwhile (another workout or exercise): leave what it shows alone.
       if (seq !== workoutStartSeqRef.current) return true;
       workoutStartSeqRef.current += 1;
+      // The workout is left: an attachment one of its steps owed is no longer shown, so its declaration is cleared
+      // (the exercise's own attachment asked for below is declared again only if it is refused).
+      sendDeclaration(accessoryDeclaration.workoutEnded());
       // Back to a free lift: the exercise's own attachment instead of the routine item's pick. A free-lift
       // session keeps whatever attachment the lifter chose. Not once another client started a newer workout while
       // this finish was out (its session_state came first): that workout's first step's load stands.
@@ -1531,7 +1634,17 @@ export function useSwonalState() {
       if (completed) setLastCompletedWorkoutSummary(buildWorkoutSummary(completed, sessionPrs));
       return true;
     },
-    [routineSteps, activeExercise, activeUser?.id, sendWs, sendStepIntent, showMotorNotice, resetSetReps]
+    [
+      routineSteps,
+      activeExercise,
+      activeUser?.id,
+      sendWs,
+      sendStepIntent,
+      sendDeclaration,
+      accessoryDeclaration,
+      showMotorNotice,
+      resetSetReps,
+    ]
   );
 
   const logCompletedSet = useCallback(

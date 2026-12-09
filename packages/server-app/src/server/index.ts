@@ -51,6 +51,7 @@ import {
   setExperimentalModesEnabled,
 } from './services/runtimeSettings';
 import { sessionCoordinator } from './services/sessionState';
+import { ACCESSORIES, expectedAccessoryOf } from './accessories';
 import { ROTATION_REFUSAL_MATCH_MS, rotationWeightHold } from './services/rotationWeight';
 import { homeAssistantBus } from './integrations/homeAssistantBus';
 
@@ -77,6 +78,13 @@ export interface SwonalServerHandle {
  * board-link reconnect) must still reach its sender unmarked, or the kiosk owes nothing for it.
  */
 export const CLIENT_REFUSAL_MATCH_MS = 10_000;
+
+/**
+ * safety_event reasons for a Smart Handle / Bar engage the daemon held instead of a cutout: ACCESSORY_PENDING (an
+ * app's declared attachment isn't active, `expect_accessory`) and STEP_LOAD_PENDING (a kiosk holds button engages
+ * while a step load waits). The weight stays off and nothing is cut.
+ */
+const HELD_BUTTON_ENGAGE_REASONS = new Set(['ACCESSORY_PENDING', 'STEP_LOAD_PENDING']);
 
 const DAEMON_FORWARD_TYPES = new Set([
   'set_weight',
@@ -593,12 +601,17 @@ export async function createSwonalServer(
               return;
             }
           } else if (msg.type === 'safety_event') {
-            publishHaState(String(msg.reason || 'SAFETY_CUTOUT'));
-            void homeAssistantBus.publishSessionEvent('safety_cutout', {
-              userId: sessionCoordinator.getState().activeUserId,
-              reason: msg.reason,
-              delta: msg.delta,
-            });
+            // A Smart Handle / Bar engage the daemon held (HELD_BUTTON_ENGAGE_REASONS) is no cutout: nothing engaged
+            // and nothing was cut, so no safety fault or cutout goes to Home Assistant (the kiosk reports none
+            // either). The clients still get it, to say why the press did nothing.
+            if (!HELD_BUTTON_ENGAGE_REASONS.has(String(msg.reason))) {
+              publishHaState(String(msg.reason || 'SAFETY_CUTOUT'));
+              void homeAssistantBus.publishSessionEvent('safety_cutout', {
+                userId: sessionCoordinator.getState().activeUserId,
+                reason: msg.reason,
+                delta: msg.delta,
+              });
+            }
           } else if (msg.type === 'handle_event' && msg.action === 'spotify_next') {
             const activeUserId = sessionCoordinator.getState().activeUserId;
             void prisma.user
@@ -681,6 +694,37 @@ export async function createSwonalServer(
           lastClientPingAt = Date.now();
           sendToDaemon({ type: 'ping' });
           client.send(JSON.stringify({ type: 'pong' }));
+          return;
+        }
+
+        if (type === 'expect_accessory') {
+          // A client's declaration of the attachment its step owes (null clears it), relayed to the daemon, which
+          // holds Smart Handle / Bar engages while it differs from the active attachment (DECISIONS section 8). It
+          // changes no weight, mode or attachment, so it is never refused for an engaged weight or a lost board link.
+          // Only a known attachment or null goes out, normalized; anything else is refused to this client. The
+          // daemon's accessory_expectation reply is relayed to every client like its other messages.
+          const accessory = expectedAccessoryOf(msg);
+          if (accessory === undefined) {
+            client.send(
+              JSON.stringify({
+                type: 'error',
+                code: 'INVALID',
+                command: 'expect_accessory',
+                message: `Invalid accessory: expected one of ${ACCESSORIES.join(', ')} or null`,
+              })
+            );
+            return;
+          }
+          if (!sendToDaemon({ type: 'expect_accessory', accessory })) {
+            client.send(
+              JSON.stringify({
+                type: 'error',
+                code: 'LINK_LOST',
+                command: 'expect_accessory',
+                message: 'Not declared: daemon not connected',
+              })
+            );
+          }
           return;
         }
 

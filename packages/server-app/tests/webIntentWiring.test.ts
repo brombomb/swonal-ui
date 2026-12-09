@@ -403,3 +403,97 @@ describe('the Companion has a Finish Workout button, as the kiosk has', () => {
     }
   });
 });
+
+describe("on server-app the web client declares a refused step's attachment to the daemon", () => {
+  /** The body of the hook's `ws.onmessage` branch for [type], up to the next branch. */
+  function branch(type: string): string {
+    const start = hook.indexOf(`msg.type === '${type}'`);
+    expect(start, `no ${type} branch`).toBeGreaterThanOrEqual(0);
+    const end = hook.indexOf('} else if (', start);
+    return hook.slice(start, end);
+  }
+
+  it("declares the step's attachment when its flagged set_accessory is refused, from the last live frame", () => {
+    const error = branch('error');
+    const refused = error.indexOf("if (notice && isStepLoadRefusal(notice) && msg.command === 'set_accessory') {");
+    expect(refused).toBeGreaterThanOrEqual(0);
+    expect(error.slice(refused)).toContain('accessoryDeclaration.stepAttachmentRefused(liveAccessoryRef.current)');
+  });
+
+  it('notes a declaration the server had no daemon link for, and shows no notice for it', () => {
+    const error = branch('error');
+    const own = error.indexOf("if (msg.command === 'expect_accessory') {");
+    expect(own).toBeGreaterThanOrEqual(0);
+    expect(own).toBeLessThan(error.indexOf('refusalNotice('));
+    expect(error.slice(own, error.indexOf('refusalNotice('))).toContain(
+      "if (msg.code === 'LINK_LOST') accessoryDeclaration.notSent();"
+    );
+  });
+
+  it("moves a held declaration with each step's attachment, before that attachment goes out", () => {
+    const send = callback('sendStepIntent');
+    const moved = send.indexOf('accessoryDeclaration.stepAttachmentSent(accessory, liveAccessoryRef.current)');
+    expect(moved).toBeGreaterThanOrEqual(0);
+    expect(moved).toBeLessThan(send.indexOf('setAccessoryMessage(accessory, true)'));
+    // Only on the flagged path: a kiosk that holds step loads declares them itself.
+    expect(moved).toBeGreaterThan(send.indexOf('if (stepLoadsSupportedRef.current) {'));
+  });
+
+  it('clears it from live frames only, never from the server cached snapshot', () => {
+    const telemetry = branch('telemetry');
+    const live = telemetry.indexOf('if (!frame.snapshot) {');
+    expect(live).toBeGreaterThanOrEqual(0);
+    const update = telemetry.indexOf('liveAccessoryRef.current = frame.accessory;');
+    expect(update).toBeGreaterThan(live);
+    expect(telemetry.indexOf('accessoryDeclaration.liveFrame(frame.accessory)')).toBeGreaterThan(live);
+    expect(hook.split('liveAccessoryRef.current = frame.accessory;').length - 1).toBe(1);
+  });
+
+  it('declares it again whenever the server reports its daemon link up, and notes a link drop when down', () => {
+    const status = branch('daemon_status');
+    const up = status.indexOf('if (msg.connected && msg.stepLoads !== true) {');
+    const down = status.indexOf('} else {', up);
+    expect(up).toBeGreaterThanOrEqual(0);
+    expect(down).toBeGreaterThan(up);
+    expect(status.slice(up, down)).toContain('accessoryDeclaration.reconnected()');
+    expect(status.slice(down)).toContain('liveAccessoryRef.current = null;');
+    expect(status.slice(down)).toContain('accessoryDeclaration.linkDropped();');
+  });
+
+  it("notes a drop of its own socket, and the daemon's replies, so an unconfirmed clear goes out again", () => {
+    const close = hook.indexOf('ws.onclose = () => {');
+    expect(hook.slice(close, hook.indexOf('};', close))).toContain('accessoryDeclaration.linkDropped();');
+    expect(branch('accessory_expectation')).toContain('accessoryDeclaration.replied(msg.expected_accessory);');
+  });
+
+  it('clears on its next load a declaration a reloaded tab left behind, kept per tab', () => {
+    const create = hook.indexOf('function createAccessoryDeclaration(): AccessoryDeclaration {');
+    expect(create).toBeGreaterThanOrEqual(0);
+    const body = hook.slice(create, hook.indexOf('\n}\n', create));
+    expect(body).toContain('window.sessionStorage.setItem(DECLARED_ACCESSORY_KEY, declared)');
+    expect(body).toContain('window.sessionStorage.removeItem(DECLARED_ACCESSORY_KEY)');
+    expect(body).toContain('if (window.sessionStorage.getItem(DECLARED_ACCESSORY_KEY)) declaration.leftBehind();');
+  });
+
+  it("clears it once the lifter's own pick is on the motor", () => {
+    expect(callback('setAccessory')).toContain('accessoryDeclaration.lifterPicked(accessory);');
+  });
+
+  it('clears it when a finish leaves the workout, before the exercise attachment is asked for', () => {
+    const finish = callback('completeWorkout');
+    const cleared = finish.indexOf('sendDeclaration(accessoryDeclaration.workoutEnded());');
+    expect(cleared).toBeGreaterThan(finish.indexOf('if (seq !== workoutStartSeqRef.current) return true;'));
+    expect(cleared).toBeLessThan(finish.indexOf('sendStepIntent(activeExercise.accessory, null, lifterId)'));
+  });
+
+  it('shows a held button engage as a notice, not as a safety cutout', () => {
+    const safety = branch('safety_event');
+    const held = safety.indexOf('const held = heldButtonEngageNotice(msg, accessoryDeclaration.current);');
+    expect(held).toBeGreaterThanOrEqual(0);
+    const heldBody = safety.slice(held, safety.indexOf('setSafetyEvent('));
+    expect(heldBody).toContain('if (held) {');
+    expect(heldBody).toContain('showMotorNotice(held);');
+    expect(heldBody).toContain('return;');
+    expect(heldBody).not.toContain('playSafetyCutout');
+  });
+});
