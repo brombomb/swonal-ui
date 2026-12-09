@@ -243,13 +243,17 @@ object DevicePower {
 
     /**
      * Live, read-only root check that Swonal owns the motor now
-     * ([PowerActionLockPolicy.swonalOwnsMotor]); false if it can't tell (su refused, timed out, or
-     * the output was unexpected).
+     * ([PowerActionLockPolicy.swonalOwnsMotor]) and that [daemonUrl] is the endpoint its daemon
+     * binds ([DaemonEndpoint]); false if it can't tell (su refused, timed out, the output was
+     * unexpected, an endpoint override, or a deployed config binding another port).
      */
-    suspend fun swonalOwnsMotorNow(): Boolean {
+    suspend fun swonalOwnsMotorNow(daemonUrl: String): Boolean {
         // A toggle or hand-off changing the owner right now, or the boot motor work (which, with
         // takeover off, may enable stock's motor service after this check): can't tell.
         if (ownerMayBeChanging()) return false
+        // Silence only means "the motor daemon isn't running" on the endpoint it binds: not with
+        // a Diagnostics override, or a deployed config that binds another port (DaemonEndpoint).
+        if (!DaemonEndpoint.isAuthoritative(daemonUrl)) return false
         val probe = RootShell.runWithTimeout(BootPlanner.daemonProbeCommand(), OWNERSHIP_CHECK_TIMEOUT_MS)
             ?: return false
         val daemon = BootPlanner.parseDaemonProbe(probe.exitCode, probe.stdout)
@@ -257,7 +261,11 @@ object DevicePower {
         val state = RootShell.runWithTimeout(BootPlanner.motorStateCheckCommand(), OWNERSHIP_CHECK_TIMEOUT_MS)
             ?: return false
         val check = BootPlanner.parseMotorStateCheck(state.exitCode, state.stdout) ?: return false
-        return PowerActionLockPolicy.swonalOwnsMotor(daemon, check) && !ownerMayBeChanging()
+        if (!PowerActionLockPolicy.swonalOwnsMotor(daemon, check)) return false
+        val config = RootShell.runWithTimeout(DaemonEndpoint.configCommand(), OWNERSHIP_CHECK_TIMEOUT_MS)
+            ?: return false
+        if (!DaemonEndpoint.configBindsDefaultPort(config.exitCode, config.stdout)) return false
+        return !ownerMayBeChanging()
     }
 
     private fun ownerMayBeChanging(): Boolean =

@@ -189,6 +189,37 @@ class OwnershipUncertaintyTest {
     }
 
     @Test
+    fun `boot work whose sticky mark can't be saved keeps its pending record, so the next process refuses the silence Restart`() {
+        uncertainty.beginBootWork()
+        store.failStickyMarks = true
+        uncertainty.finishBootWork(definitive = false)
+        assertTrue(uncertainty.isUncertain())
+        assertEquals(store.currentBoot, store.pendingBoot, "the pending record stays")
+        assertEquals(null, store.recordedBoot)
+        // A new kiosk process in this boot, with the disk still refusing the mark.
+        val next = afterProcessRestart()
+        assertTrue(next.isUncertain())
+        val outcome = runBlocking {
+            PowerActionLockPolicy.resolveLock(
+                action = DevicePower.Action.RESTART,
+                requestLock = { PowerActionLockPolicy.LockAnswer.NO_ANSWER },
+                swonalOwnsMotor = { true },
+                weightReportedOn = { false },
+                ownershipUncertain = { next.isUncertain() },
+                confirmation = RestartConfirmation { 0L },
+                nowMs = { 0L },
+                onAskToConfirmRestart = {},
+                onRestartConfirmed = {}
+            )
+        }
+        assertEquals(PowerActionLockPolicy.Outcome.REFUSE_OWNERSHIP_UNCERTAIN, outcome)
+        // Once the disk works, the next process converts the leftover into the sticky mark.
+        store.failStickyMarks = false
+        assertTrue(afterProcessRestart().isUncertain())
+        assertEquals(store.currentBoot, store.recordedBoot)
+    }
+
+    @Test
     fun `a startup load while this process's boot command runs isn't taken for a leftover`() {
         val own = OwnershipUncertainty.InMemoryStore()
         val fresh = OwnershipUncertainty(own)

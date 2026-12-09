@@ -2676,7 +2676,7 @@ class MainActivity : AppCompatActivity() {
                 val lockOutcome = com.swonal.kiosk.util.PowerActionLockPolicy.resolveLock(
                     action = action,
                     requestLock = { com.swonal.kiosk.net.AppUpdateManager.requestDaemonMaintenanceLock(daemonUrl, locked = true) },
-                    swonalOwnsMotor = { power.swonalOwnsMotorNow() },
+                    swonalOwnsMotor = { power.swonalOwnsMotorNow(daemonUrl) },
                     weightReportedOn = { repo.isWeightCurrentlyEngaged() || repo.weightOnFrameSince(weightOnMark) },
                     ownershipUncertain = { com.swonal.kiosk.util.StockTonalControl.ownershipUncertainty.isUncertain() },
                     confirmation = power.restartConfirmation,
