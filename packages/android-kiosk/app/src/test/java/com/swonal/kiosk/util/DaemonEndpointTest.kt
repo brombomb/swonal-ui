@@ -150,6 +150,65 @@ class DaemonEndpointTest {
         assertFalse(DaemonEndpoint.listenerAllowsPort(0, listing(mapOf(1 to fdList(5)), listOf(tcpHeader, loopbackListener)), port, timedOut = true))
     }
 
+    /**
+     * Runs the real probe script under `sh` over a fake proc tree holding [processes] (pid to
+     * command line, with NUL-separated arguments, and socket inodes) and a `net/tcp` table. Skipped
+     * where there is no POSIX `sh` or symlinks can't be made (Windows); CI runs it on Linux.
+     */
+    private fun runRealProbe(processes: Map<Int, Pair<String, List<Long>>>, tcp: List<String>): String {
+        val sh = java.io.File("/bin/sh")
+        org.junit.jupiter.api.Assumptions.assumeTrue(sh.canExecute(), "needs a POSIX /bin/sh")
+        val root = java.nio.file.Files.createTempDirectory("fake-proc")
+        try {
+            for ((pid, process) in processes) {
+                val dir = root.resolve(pid.toString())
+                val fd = java.nio.file.Files.createDirectories(dir.resolve("fd"))
+                java.nio.file.Files.write(dir.resolve("cmdline"), process.first.toByteArray())
+                java.nio.file.Files.write(fd.resolve("0"), ByteArray(0))
+                process.second.forEachIndexed { i, inode ->
+                    val link = runCatching {
+                        java.nio.file.Files.createSymbolicLink(fd.resolve((i + 3).toString()), java.nio.file.Paths.get("socket:[$inode]"))
+                    }
+                    org.junit.jupiter.api.Assumptions.assumeTrue(link.isSuccess, "needs symlinks")
+                }
+            }
+            java.nio.file.Files.createDirectories(root.resolve("net"))
+            java.nio.file.Files.write(root.resolve("net").resolve("tcp"), tcp.joinToString(newline, postfix = newline).toByteArray())
+            val script = DaemonEndpoint.listenerScript(procRoot = root.toString(), requireRoot = false)
+            // The inspection shell and the su that started it carry the script on their command lines.
+            for ((pid, argv0) in listOf(9001 to "sh", 9002 to "su")) {
+                val dir = java.nio.file.Files.createDirectories(root.resolve(pid.toString()).resolve("fd")).parent
+                java.nio.file.Files.write(dir.resolve("cmdline"), "$argv0${nul}-c$nul$script$nul".toByteArray())
+            }
+            val process = ProcessBuilder(sh.path, "-c", script).redirectErrorStream(false).start()
+            val out = process.inputStream.bufferedReader().readText()
+            assertEquals(0, process.waitFor(), out)
+            return out.trim()
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    private val nul = 0.toChar()
+    private val newline = 10.toChar().toString()
+    private fun daemonCmdline() = "python3${nul}-m${nul}src.main$nul"
+
+    @Test
+    fun `the real probe script doesn't take the inspection shell or su for a daemon`() {
+        // No daemon running: only the shell running the probe and su, whose command lines hold the script.
+        val none = runRealProbe(emptyMap(), listOf(tcpHeader))
+        assertFalse(none.contains("swonal-daemon-listen:pid="), none)
+        assertTrue(allows(none), none)
+        // A daemon listening on IPv4 loopback: found, and allowed.
+        val listening = runRealProbe(mapOf(1234 to (daemonCmdline() to listOf(4242L))), listOf(tcpHeader, loopbackListener))
+        assertTrue(listening.contains("swonal-daemon-listen:pid=1234"), listening)
+        assertEquals(1, Regex("swonal-daemon-listen:pid=").findAll(listening).count(), listening)
+        assertTrue(allows(listening), listening)
+        // A daemon whose only listener is IPv6 (not in net/tcp): refused.
+        val ipv6 = runRealProbe(mapOf(1234 to (daemonCmdline() to listOf(4300L))), listOf(tcpHeader, loopbackListener))
+        assertFalse(allows(ipv6), ipv6)
+    }
+
     @Test
     fun `output it can't parse refuses`() {
         // No header, a malformed row, a bad pid, stray lines.

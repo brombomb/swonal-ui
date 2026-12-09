@@ -113,6 +113,27 @@ object DevicePower {
     private const val PREFS = "swonal_power_action"
     private const val KEY_BOOT_ID = "locked_until_reboot_boot_id"
     private const val KEY_ELAPSED = "locked_until_reboot_elapsed_ms"
+    private const val KEY_PHASE = "locked_until_reboot_phase"
+
+    /** [PendingPowerRecord] in this app's preferences. */
+    private class PrefsStore(context: Context) : PendingPowerRecord.Store {
+        private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        override fun read(): PendingPowerRecord.Stored? {
+            if (!prefs.contains(KEY_ELAPSED)) return null
+            return PendingPowerRecord.Stored(
+                prefs.getString(KEY_BOOT_ID, "").orEmpty(),
+                prefs.getLong(KEY_ELAPSED, Long.MAX_VALUE),
+                prefs.getString(KEY_PHASE, null)
+            )
+        }
+        override fun write(phase: PendingPowerRecord.Phase): Boolean =
+            prefs.edit()
+                .putString(KEY_BOOT_ID, bootId() ?: "")
+                .putLong(KEY_ELAPSED, SystemClock.elapsedRealtime())
+                .putString(KEY_PHASE, phase.name)
+                .commit()
+        override fun clear(): Boolean = prefs.edit().clear().commit()
+    }
 
     /**
      * Set while the motor stays locked until the next reboot: a power command was issued and may
@@ -129,16 +150,15 @@ object DevicePower {
             .getOrNull()?.takeIf { it.isNotEmpty() }
 
     /**
-     * Remembers, across kiosk process restarts, that the motor lock must stay held until the next
-     * reboot. Written synchronously, before the command runs, so a crash mid-command can't lose it.
-     * Returns whether it reached the disk.
+     * Remembers, across kiosk process restarts, that the motor lock is held for this attempt
+     * ([PendingPowerRecord]): [PendingPowerRecord.Phase.PREPARING] before the kiosk waits for a late
+     * reply or veto (a later process discards it), [PendingPowerRecord.Phase.DISPATCH_POSSIBLE]
+     * immediately before the command (a later process keeps the motor locked until reboot). Written
+     * synchronously, so a crash mid-command can't lose it. Returns whether it reached the disk.
      */
-    fun markLockedUntilReboot(context: Context): Boolean {
+    fun markLockedUntilReboot(context: Context, phase: PendingPowerRecord.Phase): Boolean {
         lockedUntilReboot.set(true)
-        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(KEY_BOOT_ID, bootId() ?: "")
-            .putLong(KEY_ELAPSED, SystemClock.elapsedRealtime())
-            .commit()
+        return PrefsStore(context).write(phase)
     }
 
     private var lockKeeper: Job? = null
@@ -179,8 +199,10 @@ object DevicePower {
 
     /**
      * Call at startup, before anything may release the maintenance lock. If an earlier kiosk process
-     * left the lock held for this boot, mark it locked again so nothing releases it, and return true.
-     * A marker from an earlier boot is deleted.
+     * left the lock held for this boot with a command possibly dispatched, mark it locked again so
+     * nothing releases it, and return true. A marker from an earlier boot, or from an attempt that
+     * died while still preparing ([PendingPowerRecord]), is deleted: the startup release then frees
+     * the lock that attempt took.
      */
     fun restoreLockedUntilReboot(context: Context): Boolean =
         try {
@@ -195,22 +217,7 @@ object DevicePower {
         // the first restore or a running attempt, and re-reading the marker could race that
         // attempt's rollback (reading it just before the rollback clears it).
         if (!restoredThisProcess.compareAndSet(false, true)) return false
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (!prefs.contains(KEY_ELAPSED)) return false
-        val storedBootId = prefs.getString(KEY_BOOT_ID, "").orEmpty()
-        val storedElapsed = prefs.getLong(KEY_ELAPSED, Long.MAX_VALUE)
-        val currentBootId = bootId()
-        val sameBoot = if (storedBootId.isNotEmpty() && currentBootId != null) {
-            storedBootId == currentBootId
-        } else {
-            // No boot ID: uptime only grows within a boot, so a smaller uptime means a reboot.
-            // (Unsure means same boot: staying locked is the safe side.)
-            SystemClock.elapsedRealtime() >= storedElapsed
-        }
-        if (!sameBoot) {
-            prefs.edit().clear().commit()
-            return false
-        }
+        if (!PendingPowerRecord.restore(PrefsStore(context), bootId(), SystemClock.elapsedRealtime())) return false
         lockedUntilReboot.set(true)
         actionInProgress.set(true)
         return true

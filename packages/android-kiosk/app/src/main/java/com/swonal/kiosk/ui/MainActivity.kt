@@ -2746,7 +2746,14 @@ class MainActivity : AppCompatActivity() {
                         otherReplies = power.lockKeeperReplies,
                         otherRepliesMark = keeperRepliesMark,
                         prepare = {
-                            val saved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { power.markLockedUntilReboot(ctx) }
+                            // Preparing until just before the command (a kiosk that dies before then
+                            // left nothing pending); a retry keeps the earlier command's record.
+                            val phase = if (retryWhileLocked) {
+                                com.swonal.kiosk.util.PendingPowerRecord.Phase.DISPATCH_POSSIBLE
+                            } else {
+                                com.swonal.kiosk.util.PendingPowerRecord.Phase.PREPARING
+                            }
+                            val saved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { power.markLockedUntilReboot(ctx, phase) }
                             power.keepLockedUntilReboot(daemonUrl)
                             saved
                         }
@@ -2783,6 +2790,18 @@ class MainActivity : AppCompatActivity() {
                             return@launch
                         }
                     }
+                }
+                // Immediately before the command: from here it may be running, so a later kiosk
+                // process in this boot must keep the motor locked. Not saved: nothing is sent.
+                val dispatchRecorded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    power.markLockedUntilReboot(ctx, com.swonal.kiosk.util.PendingPowerRecord.Phase.DISPATCH_POSSIBLE)
+                }
+                if (!dispatchRecorded && !retryWhileLocked) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { power.clearLockedUntilReboot(ctx) }
+                    power.stopLockKeeper()
+                    lockedUntilReboot = false
+                    Toast.makeText(ctx, com.swonal.kiosk.util.PowerActionLockPolicy.RECORD_NOT_SAVED_MESSAGE, Toast.LENGTH_LONG).show()
+                    return@launch
                 }
                 // Taps meanwhile must not queue "still running" toasts ahead of this one.
                 power.cancelAttemptInProgressToast()
