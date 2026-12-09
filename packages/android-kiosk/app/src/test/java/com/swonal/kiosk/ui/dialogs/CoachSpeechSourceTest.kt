@@ -7,7 +7,8 @@ import java.io.File
 
 /**
  * Unit tests can't run text-to-speech, so this guards the source: coach text is spoken only through
- * LocalAiCoachEngine.spokenCoachText, so the coach never says a weight-off phrase the kiosk's Voice would act on.
+ * LocalAiCoachEngine.spokenCoachText, so coach playback doesn't say a listed weight-off phrase the kiosk's Voice
+ * would act on.
  */
 class CoachSpeechSourceTest {
 

@@ -523,7 +523,10 @@ class LocalAiCoachEngine(
                 ")(?!\\p{L})",
             RegexOption.IGNORE_CASE
         )
-        /** Characters text-to-speech doesn't say, which could otherwise hide a phrase ("wei­ght off"). */
+        /**
+         * Soft hyphen (U+00AD) and the zero-width space, non-joiner, word joiner and no-break space (U+200B,
+         * U+200C, U+2060, U+FEFF): text-to-speech doesn't say them, so inside a word they could hide a phrase.
+         */
         private val SILENT_CHARACTER_REGEX = Regex("[\\u00AD\\u200B\\u200C\\u2060\\uFEFF]")
         /**
          * Said in place of a weight-off phrase; it refers to the motor, not to letting go of the handles.
@@ -596,10 +599,12 @@ class LocalAiCoachEngine(
         fun isDisengageCommand(prompt: String): Boolean = DISENGAGE_REGEX.containsMatchIn(normalizeCommandText(prompt))
 
         /**
-         * [reply] as the kiosk says it aloud: every listed weight-off phrase ([DISENGAGE_PHRASES]), in any
-         * case and with any punctuation between its words, becomes "motor off", so the coach never says a
-         * weight-off phrase the kiosk's Voice would turn into a weight off. Other requests ("add 5 pounds")
-         * are spoken as written. Characters text-to-speech doesn't say are dropped first.
+         * [reply] as the kiosk says it aloud: each listed weight-off phrase ([DISENGAGE_PHRASES]) that isn't
+         * part of a longer word, in any case and with any non-letter, non-digit characters (or none) between
+         * its words, becomes "motor off", so coach playback doesn't say a listed phrase as written. This works
+         * on the text only: a recognizer may still hear a listed phrase in other speech (a near-homophone, or
+         * "bodyweight off"), which can only request a release. Other requests ("add 5 pounds") are spoken as
+         * written. Soft hyphens and the zero-width characters in [SILENT_CHARACTER_REGEX] are dropped first.
          * Only what is spoken changes; the reply shown stays as it is, and nothing holds back or delays a
          * lifter's own "weight off".
          */
