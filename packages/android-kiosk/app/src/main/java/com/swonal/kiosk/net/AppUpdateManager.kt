@@ -786,8 +786,9 @@ object AppUpdateManager {
                             is DaemonBundleInstaller.DeployResult.SkippedNotInstalled -> Unit
                             is DaemonBundleInstaller.DeployResult.Failed -> {
                                 runCatching { RootShell.run("rm -f \"$stagedPath\"") }
+                                val retry = if (deployRes.retryable) " Please retry." else ""
                                 return@withContext UpdateInstallResult.Failed(
-                                    "Could not update tonal-daemon: ${deployRes.message}. Please retry."
+                                    "Could not update tonal-daemon: ${deployRes.message}.$retry"
                                 )
                             }
                         }
