@@ -25,6 +25,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -280,8 +281,9 @@ object AppUpdateManager {
 
     /**
      * [setDaemonMaintenanceLock], but tells an error answer from no answer at all (connection
-     * refused, timed out, or dropped), which Restart handles differently
-     * ([com.swonal.kiosk.util.PowerActionLockPolicy]).
+     * refused, timed out, or dropped before a single byte came back), which Restart handles
+     * differently ([com.swonal.kiosk.util.PowerActionLockPolicy]). A reply cut short after its
+     * first byte (e.g. half a status line) is an answer: something is listening, so it's an error.
      */
     suspend fun requestDaemonMaintenanceLock(
         localDaemonUrl: String,
@@ -293,8 +295,15 @@ object AppUpdateManager {
             .url("$base/api/motor/maintenance")
             .post(body)
             .build()
+        // A socket factory of its own also means a fresh connection: never a pooled one the
+        // daemon may have dropped since. No pool either: the connection could never be reused.
+        val sockets = ReadDetectingSocketFactory()
+        val client = getDaemonHttpClient().newBuilder()
+            .socketFactory(sockets)
+            .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+            .build()
         try {
-            getDaemonHttpClient().newCall(req).execute().use {
+            client.newCall(req).execute().use {
                 if (it.isSuccessful) {
                     LockAnswer.ACKNOWLEDGED
                 } else {
@@ -305,7 +314,7 @@ object AppUpdateManager {
             // Something answered, just not with valid HTTP: not a silent daemon.
             LockAnswer.ERROR
         } catch (e: IOException) {
-            LockAnswer.NO_ANSWER
+            if (sockets.anyByteRead) LockAnswer.ERROR else LockAnswer.NO_ANSWER
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

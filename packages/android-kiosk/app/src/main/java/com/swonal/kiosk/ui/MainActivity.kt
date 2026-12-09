@@ -2572,9 +2572,9 @@ class MainActivity : AppCompatActivity() {
      * daemon's motor maintenance lock is held for the whole attempt (the lock also refuses handle
      * buttons and other clients that reach the daemon directly), and the device only goes down
      * once fresh telemetry confirms weight is off. The daemon starts unlocked after boot. If the
-     * daemon (which owns the motor this boot) doesn't answer the lock request at all, Restart goes
-     * ahead without that confirmation after a second tap, once the daemon has stayed silent past a
-     * supervised restart and unless the weight reads on; Shut Down is refused
+     * daemon doesn't answer the lock request at all while a live check shows it owns the motor,
+     * Restart goes ahead without that confirmation after a second tap, once the daemon has stayed
+     * silent past a supervised restart and unless the weight reads on; Shut Down is refused
      * ([com.swonal.kiosk.util.PowerActionLockPolicy]).
      */
     private fun runPowerAction(action: com.swonal.kiosk.util.DevicePower.Action) {
@@ -2620,7 +2620,6 @@ class MainActivity : AppCompatActivity() {
         val ctx = applicationContext
         val repo = app.repository
         val daemonUrl = app.prefs.localDaemonUrl
-        val daemonOwnsMotor = app.prefs.lastBootMotorOutcome == com.swonal.kiosk.receiver.MotorBootOutcome.TAKEN_OVER
         // No expiry while confirming weight is off (that has its own timeout).
         repo.holdEngageBlockForPowerAction()
         // Not lifecycleScope: recreating the activity must not cancel the attempt mid-way.
@@ -2639,14 +2638,15 @@ class MainActivity : AppCompatActivity() {
                     // response was lost.
                     lockAttempted = true
                 }
-                // An answered lock request confirms off as usual. No answer at all: Restart asks for
-                // a second tap, then goes ahead without confirming off once the daemon has stayed
-                // silent for longer than a supervised restart (refused while the weight reads on);
-                // Shut Down stays refused.
+                // An answered lock request confirms off as usual. No answer at all, while Swonal owns
+                // the motor (checked live, as root): Restart asks for a second tap, then goes ahead
+                // without confirming off once the daemon has stayed silent for longer than a
+                // supervised restart (refused while the weight reads on); Shut Down stays refused.
+                var weightOnShown = false
                 val lockOutcome = com.swonal.kiosk.util.PowerActionLockPolicy.resolveLock(
                     action = action,
                     requestLock = { com.swonal.kiosk.net.AppUpdateManager.requestDaemonMaintenanceLock(daemonUrl, locked = true) },
-                    daemonOwnsMotor = daemonOwnsMotor,
+                    swonalOwnsMotor = { power.swonalOwnsMotorNow() },
                     weightReportedOn = { repo.isWeightCurrentlyEngaged() },
                     confirmation = power.restartConfirmation,
                     nowMs = { android.os.SystemClock.elapsedRealtime() },
@@ -2656,6 +2656,11 @@ class MainActivity : AppCompatActivity() {
                     },
                     onRestartConfirmed = {
                         Toast.makeText(ctx, com.swonal.kiosk.util.PowerActionLockPolicy.RESTART_CONFIRMED_MESSAGE, Toast.LENGTH_LONG).show()
+                    },
+                    // At once: a hung daemon can hold the requests still out for seconds.
+                    onWeightReadOnAfterTap = {
+                        weightOnShown = true
+                        Toast.makeText(ctx, com.swonal.kiosk.util.PowerActionLockPolicy.RESTART_WEIGHT_ON_MESSAGE, Toast.LENGTH_LONG).show()
                     }
                 )
                 val confirmOff = when (lockOutcome) {
@@ -2670,7 +2675,9 @@ class MainActivity : AppCompatActivity() {
                         return@launch
                     }
                     com.swonal.kiosk.util.PowerActionLockPolicy.Outcome.REFUSE_RESTART_WEIGHT_ON -> {
-                        Toast.makeText(ctx, com.swonal.kiosk.util.PowerActionLockPolicy.RESTART_WEIGHT_ON_MESSAGE, Toast.LENGTH_LONG).show()
+                        if (!weightOnShown) {
+                            Toast.makeText(ctx, com.swonal.kiosk.util.PowerActionLockPolicy.RESTART_WEIGHT_ON_MESSAGE, Toast.LENGTH_LONG).show()
+                        }
                         return@launch
                     }
                     com.swonal.kiosk.util.PowerActionLockPolicy.Outcome.RESTART_NOT_CONFIRMED -> {

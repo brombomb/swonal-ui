@@ -11,7 +11,11 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.SocketException
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 /** Restart treats only "no answer" from the daemon's maintenance-lock endpoint as the daemon being down. */
 class DaemonMaintenanceLockAnswerTest {
@@ -64,6 +68,41 @@ class DaemonMaintenanceLockAnswerTest {
         // OkHttp retries a dropped fresh connection, so every attempt must drop.
         repeat(5) { server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START)) }
         assertEquals(LockAnswer.NO_ANSWER, AppUpdateManager.requestDaemonMaintenanceLock(daemonUrl(), locked = true))
+    }
+
+    @Test
+    fun `a reply cut short after its first bytes is an answer, not a dead daemon`() = runBlocking {
+        // Half a response, then the connection closes: something is listening, so it's an error.
+        // A raw socket, since MockWebServer always finishes the status line it sends.
+        ServerSocket(0, 50, InetAddress.getByName("127.0.0.1")).use { listener ->
+            val acceptor = thread(isDaemon = true) {
+                try {
+                    while (true) {
+                        listener.accept().use { socket ->
+                            // Read the whole request first, so closing sends FIN, not a reset that
+                            // could discard the reply bytes before the client reads them.
+                            val request = StringBuilder()
+                            val input = socket.getInputStream()
+                            while (!request.endsWith("}")) {
+                                val b = input.read()
+                                if (b < 0) break
+                                request.append(b.toChar())
+                            }
+                            socket.getOutputStream().apply {
+                                write("HTTP/1.1 500 Internal".toByteArray())
+                                flush()
+                            }
+                        }
+                    }
+                } catch (_: SocketException) {
+                    // Listener closed: test over.
+                }
+            }
+            val answer = AppUpdateManager.requestDaemonMaintenanceLock("http://127.0.0.1:${listener.localPort}", locked = true)
+            assertEquals(LockAnswer.ERROR, answer)
+            listener.close()
+            acceptor.join(1_000L)
+        }
     }
 
     @Test

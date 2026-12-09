@@ -1,25 +1,38 @@
 package com.swonal.kiosk.util
 
+import com.swonal.kiosk.receiver.DaemonPresence
+import com.swonal.kiosk.receiver.MotorStateCheck
+import com.swonal.kiosk.receiver.StockServiceState
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * What Restart / Shut Down do with the answers to their daemon maintenance-lock request.
  *
- * Once Swonal has taken the motor over at boot, the local motor software (the daemon) is what
- * commands the motor board, and every daemon start turns resistance off. A daemon that gives no
- * answer at all is in the middle of a supervised restart (which clears up by itself), hung, or not
- * running (its supervisor gave up, or it can't start); for the last two a reboot is what starts it
- * again. So after a second Restart tap within [RESTART_ANYWAY_WINDOW_MS], the kiosk keeps asking
- * for the lock and restarts without confirming the weight is off only once every request sent in
- * the last [UNANSWERED_GRACE_MS] since that tap went unanswered (longer than a supervised restart):
- * rebooting in the middle of one would cut off the start that turns the weight off. Any answer
- * ends that: an acknowledged lock takes the usual confirm-off path, an error answer the usual
- * refusal. Restart is refused instead while the kiosk's own telemetry still reports the weight on
- * (the power switch releases it at once; a reboot would hold it until the daemon starts again).
- * Shut Down stays refused: it turns off Android only, which would leave nothing to turn the weight
- * off. Without the motor takeover (stock Tonal owns the motor), no answer keeps the usual refusal.
+ * While Swonal's daemon owns the motor, it is what commands the motor board, and every daemon
+ * start tries to turn resistance off (it stays in FAULT, and keeps trying, if it can't confirm
+ * that). A daemon that gives no answer at all is in the middle of a supervised restart (which
+ * clears up by itself), hung, or not running (its supervisor gave up, or it can't start); for the
+ * last two a reboot is what starts it again. So after a second Restart tap within
+ * [RESTART_ANYWAY_WINDOW_MS], the kiosk keeps asking for the lock and restarts without confirming
+ * the weight is off only once every request sent in the [UNANSWERED_GRACE_MS] after that tap went
+ * unanswered (longer than a supervised restart): rebooting in the middle of one would cut off the
+ * start that tries to turn the weight off. Any answer ends that: an acknowledged lock takes the
+ * usual confirm-off path, an error answer the usual refusal. Restart is refused instead while the
+ * kiosk's own telemetry still reports the weight on (the power switch releases it at once; a
+ * reboot would hold it until the daemon starts again). Shut Down stays refused: it turns off
+ * Android only, which would leave nothing to turn the weight off.
+ *
+ * Who owns the motor is checked live, as root, right before asking for the second tap and again
+ * right before restarting ([swonalOwnsMotor]): the boot record goes stale after a hand-off to
+ * stock Tonal, and early in a boot it is still the previous boot's. If stock Tonal owns the motor,
+ * or the check can't tell, no answer keeps the usual refusal.
  */
 object PowerActionLockPolicy {
 
@@ -30,22 +43,29 @@ object PowerActionLockPolicy {
      * How long after the second tap the daemon must have given no answer before Restart goes
      * ahead without a weight-off confirmation: well past a supervised daemon restart
      * (`supervise-daemon.sh` starts it again 2 s after it exits, and it answers once its start,
-     * which turns resistance off, is done; about 7.5 s from kill to "resistance off" when measured
-     * on a V1).
+     * which tries to turn resistance off, is done; about 7.5 s from kill to "resistance off" when
+     * measured on a V1).
      */
     const val UNANSWERED_GRACE_MS = 20_000L
 
-    /** Pause between lock requests while waiting out [UNANSWERED_GRACE_MS]. */
+    /**
+     * How often a lock request goes out after the second tap. Each one is sent without waiting for
+     * the one before (a hung daemon holds each for the client's read timeout), so the daemon is
+     * asked about once a second for the whole [UNANSWERED_GRACE_MS].
+     */
     const val LOCK_RETRY_INTERVAL_MS = 1_000L
 
     enum class LockAnswer {
         /** The daemon took the lock. */
         ACKNOWLEDGED,
 
-        /** The daemon answered with an error status or a malformed response, or the call failed otherwise. */
+        /**
+         * The daemon answered with an error status, a malformed or partial response, or the call
+         * failed otherwise.
+         */
         ERROR,
 
-        /** No answer: connection refused, timed out, or dropped before a response. */
+        /** No answer: connection refused, timed out, or dropped before a single byte came back. */
         NO_ANSWER
     }
 
@@ -65,37 +85,43 @@ object PowerActionLockPolicy {
         /** Restart got no answer: show [RESTART_UNANSWERED_MESSAGE] and wait for a second Restart tap. */
         ASK_TO_CONFIRM_RESTART,
 
-        /** Confirmed Restart, still no answer, but not for [UNANSWERED_GRACE_MS] yet: ask again shortly. */
-        RETRY_LOCK,
-
         /** Confirmed Restart, and no answer for [UNANSWERED_GRACE_MS]: restart without confirming off. */
         RESTART_WITHOUT_CONFIRMATION
     }
 
     /** What the kiosk knows besides the lock answer. */
     data class Context(
-        /** This boot handed the motor to Swonal's daemon (`MotorBootOutcome.TAKEN_OVER`). */
-        val daemonOwnsMotor: Boolean,
+        /** A live root check just now found Swonal owns the motor ([swonalOwnsMotor]). */
+        val swonalOwnsMotor: Boolean,
         /** The kiosk's own telemetry reports the weight engaged (`isWeightCurrentlyEngaged()`). */
         val weightReportedOn: Boolean,
-        /** A second Restart tap came inside the window (see [RestartConfirmation]). */
-        val restartConfirmed: Boolean,
-        /** How long since the first unanswered request sent after that tap was sent; 0 if none. */
-        val unansweredForMs: Long
+        /**
+         * A second Restart tap came inside the window, and every request sent from it until
+         * [UNANSWERED_GRACE_MS] after it went unanswered.
+         */
+        val silentSinceSecondTap: Boolean
     )
 
     fun afterLockRequest(action: DevicePower.Action, answer: LockAnswer, context: Context): Step = when (answer) {
         LockAnswer.ACKNOWLEDGED -> Step.CONFIRM_OFF
         LockAnswer.ERROR -> Step.REFUSE
         LockAnswer.NO_ANSWER -> when {
-            !context.daemonOwnsMotor -> Step.REFUSE
+            !context.swonalOwnsMotor -> Step.REFUSE
             action == DevicePower.Action.SHUT_DOWN -> Step.REFUSE_SHUT_DOWN_UNANSWERED
             context.weightReportedOn -> Step.REFUSE_RESTART_WEIGHT_ON
-            !context.restartConfirmed -> Step.ASK_TO_CONFIRM_RESTART
-            context.unansweredForMs < UNANSWERED_GRACE_MS -> Step.RETRY_LOCK
+            !context.silentSinceSecondTap -> Step.ASK_TO_CONFIRM_RESTART
             else -> Step.RESTART_WITHOUT_CONFIRMATION
         }
     }
+
+    /**
+     * Whether a live root check shows Swonal owns the motor now: its daemon is installed and stock
+     * Tonal's motor service is disabled. Anything else, a check that failed included, is "no".
+     * The port's permissions are not required: stock Tonal can only drive the motor through its
+     * motor service, and USB re-enumeration can reset them.
+     */
+    fun swonalOwnsMotor(daemon: DaemonPresence, check: MotorStateCheck?): Boolean =
+        daemon == DaemonPresence.INSTALLED && check?.stockService == StockServiceState.DISABLED
 
     /** Whether a Restart tap at [nowMs] confirms a request armed at [armedAtMs] (both monotonic). */
     fun confirmsInWindow(armedAtMs: Long, nowMs: Long): Boolean =
@@ -123,67 +149,113 @@ object PowerActionLockPolicy {
 
     /**
      * Requests the maintenance lock for [action] and follows [afterLockRequest] until it settles.
+     * Returns only once every lock request it sent has finished, so none can take the lock after
+     * the caller releases it.
      *
-     * @param requestLock one lock request to the daemon
-     * @param daemonOwnsMotor see [Context.daemonOwnsMotor]
+     * @param requestLock one lock request to the daemon; may be called again before an earlier
+     *   call returns (after the second tap)
+     * @param swonalOwnsMotor the live ownership check ([swonalOwnsMotor]); run only after no answer
      * @param weightReportedOn read before every decision; see [Context.weightReportedOn]
      * @param nowMs monotonic clock
      * @param onAskToConfirmRestart called when a Restart starts waiting for its second tap
      * @param onRestartConfirmed called when the second tap came in time, before the lock is asked again
+     * @param onWeightReadOnAfterTap called as soon as the weight reads on after the second tap, before
+     *   waiting for the requests still out; the outcome is then [Outcome.REFUSE_RESTART_WEIGHT_ON]
      */
     suspend fun resolveLock(
         action: DevicePower.Action,
         requestLock: suspend () -> LockAnswer,
-        daemonOwnsMotor: Boolean,
+        swonalOwnsMotor: suspend () -> Boolean,
         weightReportedOn: () -> Boolean,
         confirmation: RestartConfirmation,
         nowMs: () -> Long,
         onAskToConfirmRestart: () -> Unit,
-        onRestartConfirmed: () -> Unit
+        onRestartConfirmed: () -> Unit,
+        onWeightReadOnAfterTap: () -> Unit = {}
     ): Outcome {
-        var restartConfirmed = false
-        // Silence counts only from requests sent after the second tap: none go out while it waits.
-        var firstUnansweredSentAtMs: Long? = null
-        while (true) {
-            val sentAtMs = nowMs()
-            val answer = requestLock()
-            if (answer == LockAnswer.NO_ANSWER && restartConfirmed && firstUnansweredSentAtMs == null) {
-                firstUnansweredSentAtMs = sentAtMs
-            }
-            val context = Context(
-                daemonOwnsMotor = daemonOwnsMotor,
-                weightReportedOn = weightReportedOn(),
-                restartConfirmed = restartConfirmed,
-                unansweredForMs = firstUnansweredSentAtMs?.let { nowMs() - it } ?: 0L
-            )
-            when (afterLockRequest(action, answer, context)) {
-                Step.CONFIRM_OFF -> return Outcome.CONFIRM_OFF
-                Step.REFUSE -> return Outcome.REFUSE
-                Step.REFUSE_SHUT_DOWN_UNANSWERED -> return Outcome.REFUSE_SHUT_DOWN_UNANSWERED
-                Step.REFUSE_RESTART_WEIGHT_ON -> return Outcome.REFUSE_RESTART_WEIGHT_ON
-                Step.RESTART_WITHOUT_CONFIRMATION -> return Outcome.RESTART_WITHOUT_CONFIRMATION
-                Step.ASK_TO_CONFIRM_RESTART -> {
-                    onAskToConfirmRestart()
-                    if (!confirmation.await()) return Outcome.RESTART_NOT_CONFIRMED
-                    restartConfirmed = true
-                    onRestartConfirmed()
-                }
-                Step.RETRY_LOCK -> delay(LOCK_RETRY_INTERVAL_MS)
-            }
+        suspend fun decide(answer: LockAnswer, silentSinceSecondTap: Boolean): Step {
+            val owns = answer == LockAnswer.NO_ANSWER && swonalOwnsMotor()
+            // Read after the ownership check, which can take a moment.
+            return afterLockRequest(action, answer, Context(owns, weightReportedOn(), silentSinceSecondTap))
         }
+
+        when (val first = decide(requestLock(), silentSinceSecondTap = false)) {
+            Step.ASK_TO_CONFIRM_RESTART -> Unit
+            else -> return outcomeOf(first)
+        }
+        onAskToConfirmRestart()
+        if (!confirmation.await()) return Outcome.RESTART_NOT_CONFIRMED
+        onRestartConfirmed()
+        // Silence counts only from requests sent after the second tap: none go out while it waits.
+        val answer = askAfterSecondTap(requestLock, weightReportedOn, nowMs, onWeightReadOnAfterTap)
+            ?: return Outcome.REFUSE_RESTART_WEIGHT_ON
+        // Ownership is checked again: the motor may have been handed to stock Tonal meanwhile.
+        return outcomeOf(decide(answer, silentSinceSecondTap = true))
+    }
+
+    private fun outcomeOf(step: Step): Outcome = when (step) {
+        Step.CONFIRM_OFF -> Outcome.CONFIRM_OFF
+        Step.REFUSE -> Outcome.REFUSE
+        Step.REFUSE_SHUT_DOWN_UNANSWERED -> Outcome.REFUSE_SHUT_DOWN_UNANSWERED
+        Step.REFUSE_RESTART_WEIGHT_ON -> Outcome.REFUSE_RESTART_WEIGHT_ON
+        Step.RESTART_WITHOUT_CONFIRMATION -> Outcome.RESTART_WITHOUT_CONFIRMATION
+        // Unreachable: only the first request asks, and resolveLock handles that.
+        Step.ASK_TO_CONFIRM_RESTART -> Outcome.REFUSE
+    }
+
+    /**
+     * After the second tap: sends a lock request every [LOCK_RETRY_INTERVAL_MS], without waiting
+     * for earlier ones, until one has gone out [UNANSWERED_GRACE_MS] after the first. Stops sending
+     * at the first answer, or as soon as the weight reads on (calling [onWeightReadOn] at once,
+     * since a hung daemon can hold the requests still out for seconds), then waits for every
+     * request still out. Returns null if the weight read on before any answer (answers after that
+     * don't change it: the lifter was already told), else the first answer
+     * ([LockAnswer.ACKNOWLEDGED] or [LockAnswer.ERROR]), or [LockAnswer.NO_ANSWER] if none came.
+     */
+    private suspend fun askAfterSecondTap(
+        requestLock: suspend () -> LockAnswer,
+        weightReportedOn: () -> Boolean,
+        nowMs: () -> Long,
+        onWeightReadOn: () -> Unit
+    ): LockAnswer? = coroutineScope {
+        val firstAnswer = AtomicReference<LockAnswer?>(null)
+        val sent = ArrayList<Deferred<LockAnswer>>()
+        val startMs = nowMs()
+        var weightOn = false
+        while (firstAnswer.get() == null) {
+            if (weightReportedOn()) {
+                weightOn = true
+                onWeightReadOn()
+                break
+            }
+            val sentAtMs = nowMs()
+            sent += async {
+                requestLock().also { if (it != LockAnswer.NO_ANSWER) firstAnswer.compareAndSet(null, it) }
+            }
+            if (sentAtMs - startMs >= UNANSWERED_GRACE_MS) break
+            delay(LOCK_RETRY_INTERVAL_MS)
+        }
+        // None may take the lock after the caller releases it.
+        sent.awaitAll()
+        if (weightOn) null else firstAnswer.get() ?: LockAnswer.NO_ANSWER
     }
 
     private const val WINDOW_S = RESTART_ANYWAY_WINDOW_MS / 1_000L
-    private const val GRACE_S = UNANSWERED_GRACE_MS / 1_000L
+
+    /** The daemon client's read timeout (`AppUpdateManager`): how long the last request can take. */
+    private const val DAEMON_READ_TIMEOUT_MS = 10_000L
+
+    /** How long after the second tap a still-silent daemon gets the restart: the grace, plus the last request. */
+    private const val CONFIRMED_RESTART_WITHIN_S = (UNANSWERED_GRACE_MS + DAEMON_READ_TIMEOUT_MS) / 1_000L
 
     const val RESTART_UNANSWERED_MESSAGE =
-        "Swonal's motor software isn't answering, so it can't confirm the weight is off. Open Quick " +
-            "Preferences and tap Restart again within $WINDOW_S s to restart anyway — the motor software " +
-            "turns the weight off when it starts. If the weight is on now, use the power switch on the " +
-            "back of the Tonal."
+        "Swonal's motor software isn't answering, so it can't confirm the weight is off. To restart " +
+            "anyway, open Quick Preferences and tap Restart, then tap again to confirm, within $WINDOW_S s. " +
+            "The motor software tries to turn the weight off when it starts; if the weight still feels " +
+            "on after the restart, or is on now, use the power switch on the back of the Tonal."
 
     const val RESTART_CONFIRMED_MESSAGE =
-        "Restart confirmed. Tonal restarts in about $GRACE_S s if the motor software still isn't answering."
+        "Restart confirmed. Tonal restarts within about $CONFIRMED_RESTART_WITHIN_S s if the motor software still isn't answering."
 
     const val RESTART_NOT_CONFIRMED_MESSAGE =
         "Restart cancelled: it wasn't tapped again within $WINDOW_S s."
