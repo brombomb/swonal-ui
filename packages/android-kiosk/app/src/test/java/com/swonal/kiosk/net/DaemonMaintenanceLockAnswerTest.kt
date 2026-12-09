@@ -28,14 +28,71 @@ class DaemonMaintenanceLockAnswerTest {
 
     @BeforeEach
     fun setUp() {
+        AppUpdateManager.resetMaintenanceLockRequestsForTest()
+        // Callers stop waiting after this (10 s in the app); requests stay on the wire regardless.
+        AppUpdateManager.maintenanceLockAnswerTimeoutMs = 1_000L
         server = MockWebServer()
         server.start()
     }
 
     @AfterEach
     fun tearDown() {
+        AppUpdateManager.resetMaintenanceLockRequestsForTest()
+        AppUpdateManager.maintenanceLockAnswerTimeoutMs = 10_000L
         runCatching { server.shutdown() }
     }
+
+    /**
+     * A daemon on a raw socket that reads each request and answers only when told to
+     * ([answer]); [requests] lists the bodies it received, in order.
+     */
+    private class HungDaemon : AutoCloseable {
+        val listener = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        val url = "http://127.0.0.1:${listener.localPort}"
+        val requests: MutableList<String> = java.util.Collections.synchronizedList(ArrayList())
+        private val sockets: MutableList<java.net.Socket> = java.util.Collections.synchronizedList(ArrayList())
+        private val acceptor = thread(isDaemon = true) {
+            try {
+                while (true) {
+                    val socket = listener.accept()
+                    val request = StringBuilder()
+                    val input = socket.getInputStream()
+                    while (!request.endsWith("}")) {
+                        val b = input.read()
+                        if (b < 0) break
+                        request.append(b.toChar())
+                    }
+                    sockets += socket
+                    requests += request.substring(request.indexOf('{'))
+                }
+            } catch (_: SocketException) {
+                // Listener closed: test over.
+            }
+        }
+
+        /** Writes [bytes] to the [index]th connection. */
+        fun answer(index: Int, bytes: String) {
+            sockets[index].getOutputStream().apply {
+                write(bytes.toByteArray())
+                flush()
+            }
+        }
+
+        fun drop(index: Int) = sockets[index].close()
+
+        fun awaitRequests(count: Int, withinMs: Long = 3_000L) {
+            val until = System.nanoTime() + withinMs * 1_000_000L
+            while (requests.size < count && System.nanoTime() < until) Thread.sleep(10L)
+        }
+
+        override fun close() {
+            listener.close()
+            synchronized(sockets) { sockets.forEach { runCatching { it.close() } } }
+            acceptor.join(1_000L)
+        }
+    }
+
+    private val ok = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
 
     private fun daemonUrl() = "http://127.0.0.1:${server.port}"
 
@@ -70,46 +127,69 @@ class DaemonMaintenanceLockAnswerTest {
             async(kotlinx.coroutines.Dispatchers.IO) { AppUpdateManager.requestDaemonMaintenanceLock(daemonUrl(), locked) }
         }.awaitAll()
         assertEquals(List(4) { LockAnswer.ACKNOWLEDGED }, answers)
-        assertEquals(4, server.requestCount)
         assertEquals(1, maxInFlight.get())
+        // Acquisitions at the same time share one request; the release goes on its own.
+        assertTrue(server.requestCount in 2..4, "${server.requestCount} requests")
     }
 
     @Test
-    fun `the one request on the wire survives local timeouts and a caller that gives up`() = runBlocking {
-        // A hung daemon: accepts, reads the request, never answers. Each request ends only at the
-        // client's 10 s read timeout, when its socket closes; the next must not connect before that,
-        // even though the first one's caller has given up meanwhile. (Two timeouts: about 20 s.)
-        ServerSocket(0, 50, InetAddress.getByName("127.0.0.1")).use { listener ->
-            val acceptedAtMs = java.util.Collections.synchronizedList(ArrayList<Long>())
-            val acceptor = thread(isDaemon = true) {
-                repeat(2) {
-                    val socket = try {
-                        listener.accept()
-                    } catch (e: SocketException) {
-                        return@thread
-                    }
-                    acceptedAtMs += System.nanoTime() / 1_000_000L
-                    thread(isDaemon = true) {
-                        socket.use { s ->
-                            val buffer = ByteArray(1024)
-                            runCatching { while (s.getInputStream().read(buffer) >= 0) Unit }
-                        }
-                    }
-                }
+    fun `consecutive local timeouts leave exactly one acquisition outstanding at the daemon`() = runBlocking {
+        HungDaemon().use { daemon ->
+            // The Restart attempt and the lock keeper keep asking; every caller gives up after 1 s.
+            repeat(4) {
+                assertEquals(LockAnswer.NO_ANSWER, AppUpdateManager.requestDaemonMaintenanceLock(daemon.url, locked = true))
             }
-            val url = "http://127.0.0.1:${listener.localPort}"
-            val first = async(kotlinx.coroutines.Dispatchers.IO) { AppUpdateManager.requestDaemonMaintenanceLock(url, locked = true) }
-            while (acceptedAtMs.isEmpty()) kotlinx.coroutines.delay(10L)
-            val second = async(kotlinx.coroutines.Dispatchers.IO) { AppUpdateManager.requestDaemonMaintenanceLock(url, locked = true) }
-            kotlinx.coroutines.delay(200L)
-            first.cancel()
-            kotlinx.coroutines.delay(2_000L)
-            assertEquals(1, acceptedAtMs.size, "a second request connected while the first one's socket was open")
-            assertEquals(LockAnswer.NO_ANSWER, second.await())
-            acceptor.join(2_000L)
-            assertEquals(2, acceptedAtMs.size)
-            // The second connected only once the first timed out locally (10 s read timeout).
-            assertTrue(acceptedAtMs[1] - acceptedAtMs[0] >= 9_000L, "gap ${acceptedAtMs[1] - acceptedAtMs[0]} ms")
+            // A caller that is cancelled doesn't free the slot either.
+            val cancelled = async(kotlinx.coroutines.Dispatchers.IO) { AppUpdateManager.requestDaemonMaintenanceLock(daemon.url, locked = true) }
+            kotlinx.coroutines.delay(100L)
+            cancelled.cancel()
+            assertEquals(LockAnswer.NO_ANSWER, AppUpdateManager.requestDaemonMaintenanceLock(daemon.url, locked = true))
+            daemon.awaitRequests(1)
+            kotlinx.coroutines.delay(300L)
+            assertEquals(listOf("""{"locked":true}"""), daemon.requests.toList())
+            // Once the daemon drops that connection (it restarted, say), the next request goes out.
+            daemon.drop(0)
+            kotlinx.coroutines.delay(300L)
+            assertEquals(LockAnswer.NO_ANSWER, AppUpdateManager.requestDaemonMaintenanceLock(daemon.url, locked = true))
+            daemon.awaitRequests(2)
+            assertEquals(2, daemon.requests.size)
+        }
+    }
+
+    @Test
+    fun `a lock granted after the kiosk gave up is released at once, and nothing overtakes it`() = runBlocking {
+        HungDaemon().use { daemon ->
+            assertEquals(LockAnswer.NO_ANSWER, AppUpdateManager.requestDaemonMaintenanceLock(daemon.url, locked = true))
+            // The attempt is over: release. The acquisition is still on the wire, so the release
+            // waits behind it rather than overtaking it at the daemon.
+            assertEquals(LockAnswer.NO_ANSWER, AppUpdateManager.requestDaemonMaintenanceLock(daemon.url, locked = false))
+            daemon.awaitRequests(1)
+            kotlinx.coroutines.delay(300L)
+            assertEquals(1, daemon.requests.size)
+            // The daemon finally grants the lock: the release goes out at once, with nobody waiting.
+            daemon.answer(0, ok)
+            daemon.awaitRequests(2)
+            assertEquals(listOf("""{"locked":true}""", """{"locked":false}"""), daemon.requests.toList())
+            daemon.answer(1, ok)
+            kotlinx.coroutines.delay(300L)
+            assertEquals(2, daemon.requests.size)
+        }
+    }
+
+    @Test
+    fun `a reply byte after the caller stopped waiting is still recorded`() = runBlocking {
+        HungDaemon().use { daemon ->
+            assertEquals(LockAnswer.NO_ANSWER, AppUpdateManager.requestDaemonMaintenanceLock(daemon.url, locked = true))
+            val mark = AppUpdateManager.maintenanceLockReplies.mark()
+            daemon.answer(0, "H")
+            val until = System.nanoTime() + 3_000_000_000L
+            while (AppUpdateManager.maintenanceLockReplies.replySince(mark) == null && System.nanoTime() < until) {
+                kotlinx.coroutines.delay(10L)
+            }
+            assertNotEquals(null, AppUpdateManager.maintenanceLockReplies.replySince(mark))
+            // A caller that now waits on it (and gives up) takes the byte as an answer.
+            assertEquals(LockAnswer.ERROR, AppUpdateManager.requestDaemonMaintenanceLock(daemon.url, locked = true))
+            assertEquals(1, daemon.requests.size)
         }
     }
 
@@ -130,7 +210,7 @@ class DaemonMaintenanceLockAnswerTest {
 
     @Test
     fun `a connection dropped before any response is no answer`() = runBlocking {
-        // OkHttp retries a dropped fresh connection, so every attempt must drop.
+        // No silent retries any more, but drop any that did happen too.
         repeat(5) { server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START)) }
         assertEquals(LockAnswer.NO_ANSWER, AppUpdateManager.requestDaemonMaintenanceLock(daemonUrl(), locked = true))
     }
@@ -202,7 +282,7 @@ class DaemonMaintenanceLockAnswerTest {
                 requestLock = { AppUpdateManager.requestDaemonMaintenanceLock(url, locked = true) },
                 weightReportedOn = { false },
                 ownershipUncertain = { false },
-                // The marker write: over long before the stalled reply's 10 s read timeout.
+                // The marker write: over long before the caller stops waiting on the stalled reply.
                 prepare = { kotlinx.coroutines.delay(100L); true }
             )
             assertNotEquals(PowerActionLockPolicy.BeforeCommand.GO, next)

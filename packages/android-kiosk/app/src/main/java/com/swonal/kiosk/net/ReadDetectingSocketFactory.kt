@@ -13,7 +13,10 @@ import javax.net.SocketFactory
  * caller can tell "nothing answered" from "something answered, then the reply was cut short".
  * Use one instance per request.
  */
-internal class ReadDetectingSocketFactory : SocketFactory() {
+internal class ReadDetectingSocketFactory(
+    /** Called once, on the first byte any socket from this factory reads. */
+    private val onFirstByte: () -> Unit = {}
+) : SocketFactory() {
 
     private val readFlag = AtomicBoolean(false)
 
@@ -22,11 +25,15 @@ internal class ReadDetectingSocketFactory : SocketFactory() {
 
     private inner class ReadDetectingSocket : Socket() {
         override fun getInputStream(): InputStream = object : FilterInputStream(super.getInputStream()) {
-            override fun read(): Int = super.read().also { if (it >= 0) readFlag.set(true) }
+            override fun read(): Int = super.read().also { if (it >= 0) noteByte() }
 
             override fun read(b: ByteArray, off: Int, len: Int): Int =
-                super.read(b, off, len).also { if (it > 0) readFlag.set(true) }
+                super.read(b, off, len).also { if (it > 0) noteByte() }
         }
+    }
+
+    private fun noteByte() {
+        if (readFlag.compareAndSet(false, true)) onFirstByte()
     }
 
     override fun createSocket(): Socket = ReadDetectingSocket()
