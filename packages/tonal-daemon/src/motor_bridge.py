@@ -393,6 +393,43 @@ class _LatchSampleTap:
         return samples
 
 
+# Set once the loop-stall watchdog has committed to exit (LoopStallWatchdog.check()). From then on
+# the motor controller writes WEIGHT OFF frames only (see _stall_gated()). Never cleared: the
+# process is about to end.
+_STALL_EXIT_COMMITTED = threading.Event()
+
+
+@functools.lru_cache(maxsize=None)
+def _stall_gated(controller_cls: type) -> type:
+    """swolectl's Controller, dropping every frame but a WEIGHT OFF once _STALL_EXIT_COMMITTED is
+    set: an enable or a new target already handed to a worker thread must not reach the board
+    after the watchdog's last-resort WEIGHT OFF. The check runs under the write lock the write
+    itself takes (made re-entrant, so swolectl's _send() can take it again), so a write already
+    in progress when the exit is committed finishes before the WEIGHT OFF, and none starts after
+    the commit."""
+    from swolectl.controller import ControllerError
+    from swolectl.messages import MessageType, ResistanceState
+
+    class StallGatedController(controller_cls):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            self._write_lock = threading.RLock()
+
+        def _send(self, message_type: int, payload: bytes = b"", *, destination: int = 1) -> Any:
+            with self._write_lock:
+                if _STALL_EXIT_COMMITTED.is_set() and not (
+                    message_type == MessageType.RESISTANCE_TOGGLE
+                    and int.from_bytes(bytes(payload[:2]), "little") == ResistanceState.DISABLED
+                ):
+                    raise ControllerError(
+                        "the daemon is exiting after a telemetry-loop stall: only WEIGHT OFF is "
+                        "sent to the motor board"
+                    )
+                return super()._send(message_type, payload, destination=destination)
+
+    return StallGatedController
+
+
 class LoopStallWatchdog:
     """Ends the process when the hardware telemetry loop stops ticking, so the supervisor
     restarts the daemon (see LOOP_STALL_TIMEOUT_SEC).
@@ -412,6 +449,11 @@ class LoopStallWatchdog:
     moment to get the lock and tick again). Overlapping or repeated pauses can't put it off for
     ever: no tick at all for LOOP_STALL_PAUSE_MAX_SEC + LOOP_STALL_TIMEOUT_SEC (70 s) is a stall
     whatever pauses there are. A loop that keeps ticking never fires, however long a pause lasts.
+
+    Committing to an exit and disarming are exclusive (both under _lock): once check() has
+    committed, disarm() refuses, so release_port() keeps the port and a Stock handoff stops
+    before it, and from the commit on the controller writes WEIGHT OFF frames only (see
+    _stall_gated()).
 
     On a stall it sends a last-resort WEIGHT OFF (if an open controller with a synchronous
     disengage is there and motor commands are allowed, see _weight_off_call()) and logs CRITICAL,
@@ -456,10 +498,15 @@ class LoopStallWatchdog:
             self._last_tick = now
             self._last_real_tick = now
             thread = None
+            start_error: Optional[Exception] = None
             if self._thread is None and now >= self._thread_retry_at:
-                thread = self._thread = threading.Thread(
-                    target=self._run, name="swonal-loop-stall-watchdog", daemon=True
-                )
+                try:
+                    thread = self._thread = threading.Thread(
+                        target=self._run, name="swonal-loop-stall-watchdog", daemon=True
+                    )
+                except Exception as exc:  # e.g. MemoryError: never end the telemetry loop
+                    self._thread_retry_at = now + LOOP_STALL_TIMEOUT_SEC
+                    start_error = exc
         if arming and task is not None:
             task.add_done_callback(self._on_task_done)
         if thread is not None:
@@ -470,17 +517,23 @@ class LoopStallWatchdog:
                     if self._thread is thread:
                         self._thread = None
                     self._thread_retry_at = now + LOOP_STALL_TIMEOUT_SEC
-                logger.error(
-                    "Loop-stall watchdog thread could not start (retrying in %.0f s): %s",
-                    LOOP_STALL_TIMEOUT_SEC,
-                    exc,
-                )
+                start_error = exc
+        if start_error is not None:
+            logger.error(
+                "Loop-stall watchdog thread could not start (retrying in %.0f s): %s",
+                LOOP_STALL_TIMEOUT_SEC,
+                start_error,
+            )
 
-    def disarm(self) -> None:
-        """The telemetry loop is about to stop on purpose (release_port())."""
+    def disarm(self) -> bool:
+        """The telemetry loop is about to stop on purpose (release_port()). False, and nothing
+        changed, once check() has committed to the exit: the caller must not release the port."""
         with self._lock:
+            if self._fired:
+                return False
             self._task = None
             self._last_tick = None
+            return True
 
     def _on_task_done(self, task: "asyncio.Task") -> None:
         with self._lock:
@@ -563,6 +616,7 @@ class LoopStallWatchdog:
             else:
                 reason = "no tick for %.1f s" % stalled_for
             self._fired = True
+            _STALL_EXIT_COMMITTED.set()  # no frame but a WEIGHT OFF from now on
         self._fire(reason)
         return True
 
@@ -608,7 +662,8 @@ class LoopStallWatchdog:
             message = (
                 "Hardware telemetry loop STALLED (%s): the heartbeat watchdog, the bar-tilt, "
                 "inactivity and uncommanded-engage checks and the link recovery are not running. "
-                "%s" % (reason, action)
+                "No frame but a WEIGHT OFF goes to the motor board from now on. %s"
+                % (reason, action)
             )
             try:
                 worker = threading.Thread(
@@ -1316,7 +1371,7 @@ class MotorBridge:
         if "allow_unverified_firmware" in sig_params:
             safety_kwargs["allow_unverified_firmware"] = True
         safety = SafetyPolicy(**safety_kwargs)
-        return Controller(port=port, safety=safety)
+        return _stall_gated(Controller)(port=port, safety=safety)
 
     async def bring_up(self, disable_first: bool = False) -> bool:
         """Verify board/firmware revision and start hardware telemetry polling.
@@ -2966,7 +3021,11 @@ class MotorBridge:
             except Exception as exc:
                 logger.error("Failed to disable resistance before port release: %s", exc)
             self.weight_enabled = False
-            self._loop_stall.disarm()  # before the loop stops: this end is no stall
+            if not self._loop_stall.disarm():  # before the loop stops: this end is no stall
+                raise RuntimeError(
+                    "The daemon is restarting after a telemetry-loop stall: the motor port is not "
+                    "released (WEIGHT OFF was sent)"
+                )
             if self._loop_task and not self._loop_task.done():
                 self._loop_task.cancel()
                 try:

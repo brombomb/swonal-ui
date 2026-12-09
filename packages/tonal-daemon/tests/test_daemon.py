@@ -2399,8 +2399,8 @@ async def test_telemetry_loop_failsafe_turns_off_an_engage_after_a_reinit_at_onc
             assert await _wait_for(
                 lambda: ("ctrl", "disable_resistance") in log[mark:], timeout=1.0
             )
-        assert await _wait_for(lambda: bridge.state == "FAULT")
-        assert bridge.weight_enabled is False
+        # The state, not the log: the fake logs the write before the bridge has resumed.
+        assert await _wait_for(lambda: bridge.state == "FAULT" and not bridge.weight_enabled)
         assert len(_loop_fault_events(events)) == 1  # same streak
     finally:
         await _stop_loop(bridge)

@@ -3,6 +3,7 @@ import os
 import pytest
 
 import src.main as daemon_main
+import src.motor_bridge as motor_bridge
 
 
 @pytest.fixture(autouse=True)
@@ -29,10 +30,12 @@ def never_end_the_test_run(monkeypatch):
     """The daemon's loop-stall watchdog (src.motor_bridge.LoopStallWatchdog) ends the process
     with os._exit. If it fires during a test, report an error in that test's teardown instead of
     ending the whole run.
-    Tests of the watchdog patch os._exit themselves (and so replace this recorder)."""
+    Tests of the watchdog patch os._exit themselves (and so replace this recorder). A stall that
+    fired leaves the process-wide "only WEIGHT OFF frames" gate set: clear it for the next test."""
     calls = []
     monkeypatch.setattr(os, "_exit", calls.append)
     yield
+    motor_bridge._STALL_EXIT_COMMITTED.clear()
     assert not calls, "os._exit%r was called during this test (the loop-stall watchdog?)" % (
         tuple(calls),
     )

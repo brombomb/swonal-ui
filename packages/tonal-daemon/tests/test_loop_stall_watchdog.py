@@ -12,10 +12,10 @@ import time
 from types import SimpleNamespace
 
 import pytest
-import yaml
 
 import src.motor_bridge as motor_bridge_mod
 from src.main import BASE_DIR
+from src.mode_switcher import ModeSwitcher
 from src.motor_bridge import (
     LOOP_STALL_EXIT_CODE,
     LOOP_STALL_PAUSE_MAX_SEC,
@@ -23,7 +23,7 @@ from src.motor_bridge import (
     LoopStallWatchdog,
     MotorBridge,
 )
-from swolectl.controller import Controller, SafetyPolicy
+from swolectl.controller import Controller, ControllerError, SafetyPolicy
 from swolectl.frame import Frame
 from swolectl.messages import MessageType, ResistanceState
 
@@ -162,6 +162,14 @@ async def _live_bridge(board: _Board, clock=None, factory=None) -> MotorBridge:
     return bridge
 
 
+async def _release(bridge: MotorBridge) -> None:
+    """Test cleanup. Once the watchdog has fired (its os._exit faked here), release_port()
+    refuses by design: forget the stall first."""
+    with bridge._loop_stall._lock:
+        bridge._loop_stall._fired = False
+    await bridge.release_port()
+
+
 async def test_no_tick_for_the_timeout_sends_weight_off_and_exits(manual_checks, exits, caplog):
     clock = _Clock()
     log: list = []
@@ -184,7 +192,7 @@ async def test_no_tick_for_the_timeout_sends_weight_off_and_exits(manual_checks,
         assert watchdog.check() is False  # it fires once
         assert exits.codes == [LOOP_STALL_EXIT_CODE]
     finally:
-        await bridge.release_port()
+        await _release(bridge)
 
 
 async def test_a_blocked_event_loop_is_caught_by_the_watchdog_thread(monkeypatch, exits):
@@ -203,7 +211,7 @@ async def test_a_blocked_event_loop_is_caught_by_the_watchdog_thread(monkeypatch
         assert exits.codes == [LOOP_STALL_EXIT_CODE]
         assert log[mark:] == [("board", "disable_resistance")]
     finally:
-        await bridge.release_port()
+        await _release(bridge)
 
 
 async def test_normal_ticks_never_fire(manual_checks, exits):
@@ -218,7 +226,7 @@ async def test_normal_ticks_never_fire(manual_checks, exits):
         assert watchdog.armed
         assert exits.codes == []
     finally:
-        await bridge.release_port()
+        await _release(bridge)
 
 
 async def test_never_armed_in_mock_mode(manual_checks, exits):
@@ -234,7 +242,7 @@ async def test_never_armed_in_mock_mode(manual_checks, exits):
         assert bridge._loop_stall.check() is False
         assert exits.codes == []
     finally:
-        await bridge.release_port()
+        await _release(bridge)
 
 
 async def test_disarmed_while_released_and_rearmed_on_reacquire_without_a_false_fire(
@@ -262,7 +270,7 @@ async def test_disarmed_while_released_and_rearmed_on_reacquire_without_a_false_
         assert exits.codes == [LOOP_STALL_EXIT_CODE]
         assert log[mark:] == [("second", "disable_resistance")]
     finally:
-        await bridge.release_port()
+        await _release(bridge)
 
 
 async def test_not_armed_during_the_startup_bring_up(manual_checks, exits):
@@ -286,7 +294,7 @@ async def test_not_armed_during_the_startup_bring_up(manual_checks, exits):
         assert bridge._loop_stall.check() is False
         assert exits.codes == []
     finally:
-        await bridge.release_port()
+        await _release(bridge)
 
 
 async def test_a_reinit_bring_up_pauses_it_up_to_its_limit(manual_checks, exits):
@@ -308,7 +316,7 @@ async def test_a_reinit_bring_up_pauses_it_up_to_its_limit(manual_checks, exits)
     finally:
         board.hold_bring_up.set()
         await reinit
-        await bridge.release_port()
+        await _release(bridge)
 
 
 async def test_a_reconnect_pauses_it_without_a_false_fire(manual_checks, exits, monkeypatch):
@@ -332,7 +340,7 @@ async def test_a_reconnect_pauses_it_without_a_false_fire(manual_checks, exits, 
         assert watchdog.check() is False
         assert exits.codes == []
     finally:
-        await bridge.release_port()
+        await _release(bridge)
 
 
 async def test_leaving_a_pause_restarts_the_timeout(manual_checks, exits):
@@ -403,7 +411,7 @@ async def test_a_loop_task_that_ends_without_release_port_stays_armed(
         assert watchdog.check() is True
         assert exits.codes == [LOOP_STALL_EXIT_CODE]
     finally:
-        await bridge.release_port()
+        await _release(bridge)
 
 
 async def test_the_exit_happens_even_if_its_worker_threads_cannot_start(
@@ -421,14 +429,10 @@ async def test_the_exit_happens_even_if_its_worker_threads_cannot_start(
 
 async def test_the_exit_happens_even_if_a_thread_cannot_be_made(manual_checks, exits, monkeypatch):
     """Not even a Thread object can be made: no worker runs, the exit still happens."""
-
-    def no_thread(**_kwargs):
-        raise MemoryError()
-
     clock = _Clock()
     watchdog = LoopStallWatchdog(MotorBridge(_config(), controller=_Board([])), clock=clock)
     watchdog.tick()
-    monkeypatch.setattr(motor_bridge_mod, "threading", SimpleNamespace(Thread=no_thread))
+    monkeypatch.setattr(motor_bridge_mod, "threading", SimpleNamespace(Thread=_no_thread))
     clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
     assert watchdog.check() is True
     assert exits.codes == [LOOP_STALL_EXIT_CODE]
@@ -537,6 +541,11 @@ class _UnreadableBoard(_Board):
     @property
     def is_open(self) -> bool:
         raise OSError("port gone")
+
+
+def _no_thread(**_kwargs):
+    """A Thread that can't even be made, as under memory exhaustion."""
+    raise MemoryError()
 
 
 class _NoWeightOffThread(threading.Thread):
@@ -672,15 +681,17 @@ async def test_a_loop_waiting_behind_a_bring_up_for_its_weight_off_is_covered(
         assert await _wait_for(lambda: not bridge.weight_enabled)  # its WEIGHT OFF went out
         assert exits.codes == []
     finally:
-        await bridge.release_port()
+        await _release(bridge)
 
 
+@pytest.mark.parametrize("fails", ["start", "make"])
 async def test_a_watchdog_thread_that_cannot_start_never_ends_the_loop(
-    manual_checks, exits, monkeypatch, caplog
+    manual_checks, exits, monkeypatch, caplog, fails
 ):
     clock = _Clock()
     watchdog = LoopStallWatchdog(MotorBridge(_config()), clock=clock)
-    monkeypatch.setattr(motor_bridge_mod, "threading", SimpleNamespace(Thread=_NoThreads))
+    thread = _NoThreads if fails == "start" else _no_thread
+    monkeypatch.setattr(motor_bridge_mod, "threading", SimpleNamespace(Thread=thread))
     with caplog.at_level("ERROR", logger="tonal-daemon"):
         for _ in range(30):  # a second of ticks: no exception into the telemetry loop
             watchdog.tick()
@@ -716,10 +727,178 @@ async def test_back_to_back_pauses_cannot_put_the_exit_off_for_ever(manual_check
 
 
 def test_the_stall_timeout_exceeds_the_heartbeat_watchdog():
-    with open(BASE_DIR / "config.example.yaml", encoding="utf-8") as f:
-        example = yaml.safe_load(f)
-    assert LOOP_STALL_TIMEOUT_SEC > float(example["daemon"]["watchdog_timeout_sec"])
     default = MotorBridge({"daemon": {"mock_mode": True}}).watchdog_timeout_sec
     assert LOOP_STALL_TIMEOUT_SEC > default
     assert LOOP_STALL_EXIT_CODE not in (0, 1, 2, 3)  # 3: uvicorn's "Application startup failed"
     assert 0 < LOOP_STALL_EXIT_CODE < 128  # above 128 the supervisor reports a signal
+
+
+def test_the_stall_timeout_exceeds_the_example_configs_heartbeat_watchdog():
+    yaml = pytest.importorskip("yaml")  # not installed for Python 3.8 by the dev extra
+    with open(BASE_DIR / "config.example.yaml", encoding="utf-8") as f:
+        example = yaml.safe_load(f)
+    assert LOOP_STALL_TIMEOUT_SEC > float(example["daemon"]["watchdog_timeout_sec"])
+
+
+def _gated_controller(transport=None):
+    """The production controller (swolectl's, gated by _stall_gated()), open on a fake transport
+    without a reader thread, with a 20 lb target configured."""
+    ctrl = motor_bridge_mod._stall_gated(Controller)(
+        port="/dev/null",
+        safety=SafetyPolicy(allow_motor_commands=True, allow_unverified_firmware=True),
+    )
+    ctrl._transport = transport or _Transport()
+    ctrl.set_resistance(20.0)
+    ctrl._transport.writes.clear()
+    return ctrl
+
+
+def _toggles(writes: list) -> list:
+    """The frames written, as (message type, resistance state or None)."""
+    frames = [Frame.decode(data) for data in writes]
+    return [
+        (
+            f.message_type,
+            int.from_bytes(f.payload[:2], "little")
+            if f.message_type == MessageType.RESISTANCE_TOGGLE
+            else None,
+        )
+        for f in frames
+    ]
+
+
+def test_the_daemons_controllers_are_gated():
+    ctrl = MotorBridge(_config())._make_controller("/dev/null")  # not opened
+    assert isinstance(ctrl, Controller)
+    assert type(ctrl) is motor_bridge_mod._stall_gated(Controller)
+
+
+def test_once_the_exit_is_committed_only_weight_off_frames_are_written():
+    ctrl = _gated_controller()
+    ctrl.enable_resistance()  # before the commit: written
+    motor_bridge_mod._STALL_EXIT_COMMITTED.set()
+    with pytest.raises(ControllerError, match="only WEIGHT OFF"):
+        ctrl.enable_resistance()
+    with pytest.raises(ControllerError, match="only WEIGHT OFF"):
+        ctrl.set_resistance(30.0)
+    ctrl.disable_resistance()
+    assert _toggles(ctrl._transport.writes) == [
+        (MessageType.RESISTANCE_TOGGLE, ResistanceState.ENABLED),
+        (MessageType.RESISTANCE_TOGGLE, ResistanceState.DISABLED),
+    ]
+
+
+class _HeldTransport(_Transport):
+    """Its first write blocks until `release` is set, as a write in progress."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.hold = False
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def write(self, data: bytes) -> int:
+        if self.hold:
+            self.hold = False
+            self.entered.set()
+            assert self.release.wait(5.0)
+        return super().write(data)
+
+
+async def test_a_write_in_progress_goes_out_before_the_weight_off_and_a_later_one_never(
+    manual_checks, exits, monkeypatch
+):
+    monkeypatch.setattr(motor_bridge_mod, "LOOP_STALL_EXIT_GRACE_SEC", 3.0)
+    transport = _HeldTransport()
+    ctrl = _gated_controller(transport)
+    clock = _Clock()
+    watchdog = LoopStallWatchdog(MotorBridge(_config(), controller=ctrl), clock=clock)
+    watchdog.tick()
+    transport.hold = True
+    in_progress = threading.Thread(target=ctrl.set_resistance, args=(25.0,), daemon=True)
+    in_progress.start()
+    assert transport.entered.wait(2.0)  # a new target is being written, holding the write lock
+    clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
+    checker = threading.Thread(target=watchdog.check, daemon=True)
+    checker.start()
+    assert await _wait_for(motor_bridge_mod._STALL_EXIT_COMMITTED.is_set)
+    late: list = []
+
+    def enable() -> None:
+        try:
+            ctrl.enable_resistance()  # e.g. an enable already handed to a worker thread
+        except ControllerError as exc:
+            late.append(exc)
+
+    late_enable = threading.Thread(target=enable, daemon=True)
+    late_enable.start()
+    transport.release.set()
+    for thread in (in_progress, checker, late_enable):
+        thread.join(timeout=5.0)
+        assert not thread.is_alive()
+    assert exits.codes == [LOOP_STALL_EXIT_CODE]
+    assert _toggles(transport.writes) == [
+        (MessageType.RESISTANCE_PROFILE, None),  # the write in progress finished first
+        (MessageType.RESISTANCE_TOGGLE, ResistanceState.DISABLED),
+    ]
+    assert len(late) == 1 and "only WEIGHT OFF" in str(late[0])
+    watchdog.disarm()  # fired: refuses, and that's all it does
+
+
+async def test_once_the_exit_is_committed_release_port_keeps_the_port(manual_checks, exits):
+    clock = _Clock()
+    log: list = []
+    board = _Board(log)
+    bridge = await _live_bridge(board, clock)
+    try:
+        clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
+        assert bridge._loop_stall.check() is True
+        with pytest.raises(RuntimeError, match="motor port is not released"):
+            await bridge.release_port()
+        assert ("board", "disable_resistance") in log  # WEIGHT OFF sent before refusing
+        assert not board.closed
+        assert bridge._controller is board
+        assert not bridge._loop_task.done()
+        assert bridge.state != "STOCK_MODE"
+    finally:
+        await _release(bridge)
+
+
+async def test_once_the_exit_is_committed_the_switch_to_stock_stops(
+    manual_checks, exits, monkeypatch
+):
+    clock = _Clock()
+    board = _Board([])
+    bridge = await _live_bridge(board, clock)
+    launched: list = []
+
+    async def shell(cmd, **_kwargs):
+        launched.append(cmd)
+        raise AssertionError("the Stock app must not be launched")
+
+    monkeypatch.setattr("src.mode_switcher.asyncio.create_subprocess_shell", shell)
+    ble = SimpleNamespace(disconnect_all=lambda: asyncio.sleep(0))
+    switcher = ModeSwitcher(bridge, ble, "http://127.0.0.1:3000")
+    try:
+        clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
+        assert bridge._loop_stall.check() is True
+        res = await switcher.switch_to_stock()
+        assert res["status"] == "error"
+        assert "telemetry-loop stall" in res["message"]
+        assert launched == []
+        assert not board.closed
+    finally:
+        await _release(bridge)
+
+
+async def test_a_watchdog_disarmed_first_never_commits(manual_checks, exits):
+    """The other order: release_port() disarms before a check sees the stall."""
+    clock = _Clock()
+    board = _Board([])
+    bridge = await _live_bridge(board, clock)
+    await bridge.release_port()
+    assert board.closed
+    clock.now += LOOP_STALL_PAUSE_MAX_SEC + LOOP_STALL_TIMEOUT_SEC + 1.0
+    assert bridge._loop_stall.check() is False
+    assert not motor_bridge_mod._STALL_EXIT_COMMITTED.is_set()
+    assert exits.codes == []
