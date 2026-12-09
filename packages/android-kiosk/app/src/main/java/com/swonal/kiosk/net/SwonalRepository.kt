@@ -28,6 +28,7 @@ import com.swonal.kiosk.util.SecretCipher
 import com.swonal.kiosk.util.WeightOffConfirmation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -1678,8 +1679,12 @@ class SwonalRepository(
                         )
                     }
                     if (connected) {
+                        val ws = localDaemon.currentSocket()
                         val health = localDaemon.fetchDirectHealth()
-                        if (health != null) applyDaemonHealth(health)
+                        if (health != null) {
+                            noteDirectHoldSupport(ws, health)
+                            applyDaemonHealth(health)
+                        }
                         scheduleLaunchRestoreIfPending()
                         if (prefs.experimentalModesEnabled || experimentalSyncPending.get()) {
                             syncExperimentalModesToDaemon(reportFailure = false)
@@ -2106,11 +2111,54 @@ class SwonalRepository(
     internal var afterRefreshSnapshotForTest: (suspend () -> Unit)? = null
 
     private suspend fun refreshDaemonHealth() {
-        val health = localDaemon.fetchDirectHealth()
+        val ws = localDaemon.currentSocket()
+        val health = localDaemon.fetchDirectHealth()?.also { noteDirectHoldSupport(ws, it) }
             ?: runCatching {
                 if (prefs.syncMode == SyncMode.SERVER_SYNC && prefs.syncServerUrl.isNotBlank()) api.getDaemonHealth() else null
             }.getOrNull()
         if (health != null) applyDaemonHealth(health)
+    }
+
+    /**
+     * The direct daemon socket whose daemon's `/health` was last read while that socket was open, and
+     * whether it reported the button-engage hold ([DaemonHealth.stepLoadHold]); null until one was. A daemon
+     * without the command ignores the hold, so a held step weight is never sent again for it
+     * ([resendHeldStepWeightLocked]): the kiosk then sends it once, as on `main`. Per socket, so a
+     * daemon restarted on another version is asked again.
+     */
+    @Volatile
+    private var holdSupport: HoldSupport? = null
+
+    /** What the `/health` of the daemon on [ws] said: whether it holds button engages. One value, written at once. */
+    private class HoldSupport(val ws: WebSocket, val supported: Boolean)
+
+    /** [health], fetched directly from the daemon while [ws] was its open socket: notes whether it holds button engages. */
+    private fun noteDirectHoldSupport(ws: WebSocket?, health: DaemonHealth) {
+        if (ws == null || localDaemon.currentSocket() !== ws) return
+        holdSupport = HoldSupport(ws, supported = health.stepLoadHold != null)
+    }
+
+    private val holdSupportProbing = AtomicBoolean(false)
+    @Volatile
+    private var holdSupportProbedAtMs = 0L
+
+    /**
+     * Reads the daemon's `/health` again for [ws] when no read for it got through (a busy daemon just after a restart,
+     * or a reconnect the connection collector didn't see): one at a time, at most every [HOLD_SUPPORT_PROBE_MS]. Only
+     * while a held step weight waits for a resend, so a daemon without the command is asked once per socket.
+     */
+    private fun probeHoldSupport(ws: WebSocket, nowMs: Long) {
+        if (holdSupport?.ws === ws || nowMs - holdSupportProbedAtMs < HOLD_SUPPORT_PROBE_MS) return
+        if (!holdSupportProbing.compareAndSet(false, true)) return
+        holdSupportProbedAtMs = nowMs
+        // Atomic: started even if the scope is cancelled first, so the finally always clears the flag.
+        scope.launch(start = CoroutineStart.ATOMIC) {
+            try {
+                localDaemon.fetchDirectHealth()?.let { noteDirectHoldSupport(ws, it) }
+            } finally {
+                holdSupportProbing.set(false)
+            }
+        }
     }
 
     private fun applyDaemonHealth(health: DaemonHealth) {
@@ -4822,6 +4870,13 @@ class SwonalRepository(
         val now = monotonicNowMs()
         if (now - outAtMs < (heldWeightLandMsForTest ?: HELD_WEIGHT_LAND_MS)) return
         val ws = localDaemon.currentSocket() ?: return
+        // Only for a daemon known to hold button engages: one without the command ignores the hold, so a resend
+        // would only go out over a load another client picked since (sent once, as on `main`). Not known yet for this
+        // socket: asked (a later frame sends it once it is).
+        if (holdSupport?.let { it.ws === ws && it.supported } != true) {
+            probeHoldSupport(ws, now)
+            return
+        }
         if (!localDaemon.isUiAlive()) return
         if (sourceSwitched || frame.weightEnabled || frame.linkLost || setRepTracker.countedReps > 0) return
         if ((now - arrivedAtMs) !in 0L..MotorAccessoryGate.TELEMETRY_FRESH_MS) return
@@ -4854,7 +4909,12 @@ class SwonalRepository(
         ackHeldStepWeightLocked(step)
         _telemetryFlow.update { it.copy(targetWeightLb = c.weightLb, profileMode = c.mode, modifierPct = c.modifierPct) }
         carried(true)
+        afterHeldWeightResendForTest?.invoke()
     }
+
+    /** Unit tests only: runs under [telemetryLock] after each resend, so a test can stop further ones before the next frame. */
+    @Volatile
+    internal var afterHeldWeightResendForTest: (() -> Unit)? = null
 
     /** Unit tests only: replaces [HELD_WEIGHT_LAND_MS], so a test's own pauses can't start a resend (or so one starts soon). */
     @Volatile
@@ -10291,6 +10351,9 @@ class SwonalRepository(
          * the link's latency, with room for a slow link.
          */
         private const val WEIGHT_SHOWN_AFTER_SEND_MS = 1_000L
+
+        /** How often a direct socket whose `/health` couldn't be read is asked again ([probeHoldSupport]). */
+        private const val HOLD_SUPPORT_PROBE_MS = 5_000L
 
         /**
          * How long after a held Companion step load's weight went out a live frame, with that weight still not settled

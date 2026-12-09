@@ -161,6 +161,9 @@ class StepChangeWeightOffTest {
 
         fun clearCommands() = synchronized(wsCommands) { wsCommands.clear() }
 
+        /** Every command type the daemon received, pings included, in order. */
+        fun rawCommandTypes(): List<String> = synchronized(wsCommands) { wsCommands.mapNotNull { it["type"]?.jsonPrimitive?.content } }
+
         /** How many `reset_reps` the daemon has received since the commands were last cleared. */
         fun resetsSent(): Int = commandTypes().count { it == "reset_reps" }
 
@@ -226,7 +229,8 @@ class StepChangeWeightOffTest {
         val wsCommands = mutableListOf<JsonObject>()
         val confirmOff = AtomicBoolean(false)
         val rejectExpect = AtomicBoolean(false)
-        val healthJson = AtomicReference("{}")
+        // A daemon with the button-engage hold (#238), unless a test says otherwise.
+        val healthJson = AtomicReference("""{"step_load_hold":false}""")
         val refuseLoads = AtomicReference<String?>(null)
         val onDisable = AtomicReference<(() -> Unit)?>(null)
         val daemonSocket = AtomicReference<WebSocket?>(null)
@@ -769,6 +773,9 @@ class StepChangeWeightOffTest {
     private suspend fun Harness.startRepo() {
         repo.start()
         withTimeout(5_000) { while (!repo.uiStateFlow.value.hardwareConnected) delay(20) }
+        // The socket's first hold value: a cleared one goes out once the daemon answers a ping, so a test's
+        // clearCommands() never comes before it.
+        withTimeout(5_000) { while (commands("hold_button_engage").isEmpty()) delay(20) }
         delay(300) // the start's own state refresh is done
     }
 
@@ -5418,13 +5425,62 @@ class StepChangeWeightOffTest {
             assertTrue(motorLog().filter { it.startsWith("set_weight") }.all { it == "set_weight:45.0!" }, "${motorLog()}")
             assertEquals(listOf<Boolean?>(true), buttonHolds(), "released on a weight no frame showed")
 
-            // Sent again less often, so one send's acknowledgement can come in before the next replaces it.
-            repo.heldWeightLandMsForTest = 2_000L
+            // The next resend is the last, so the acknowledgement the release waits for is that one's.
+            repo.afterHeldWeightResendForTest = { repo.heldWeightLandMsForTest = 60_000L }
             whileDaemonStreams(weightOn = false, accessory = "ROPE", targetLb = 45.0) { awaitButtonHolds(true, false) }
             val log = commandTypes().filter { it == "set_weight" || it == "hold_button_engage" }
             assertEquals("hold_button_engage", log.first(), "$log")
             assertEquals("hold_button_engage", log.last(), "$log")
             assertTrue(log.size >= 3 && log.subList(1, log.size - 1).all { it == "set_weight" }, "$log")
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a held step weight is sent once, as on main, to a daemon without the button-engage hold`() = withRepo {
+        // An older daemon: its /health has no step_load_hold, and it ignores the hold.
+        healthJson.set("{}")
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            repsCountedWeightOff()
+            ws.send(stepLoad("s1", "ROPE", 45.0))
+            received.awaitStepLoad("s1", "owed")
+
+            // Logged: it goes out, and the motor never shows it. Long past the wait for it, it isn't sent again: the
+            // daemon doesn't hold presses for it, so a resend could only land over a load another client picked since.
+            repo.heldWeightLandMsForTest = 300L
+            repo.resetReps()
+            whileDaemonStreams(weightOn = false) { withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) } }
+            received.awaitStepLoad("s1", "sent")
+            whileDaemonStreams(weightOn = false) { delay(1_500) }
+            awaitKioskSocketFlushed()
+            assertEquals(1, commands("set_weight").size, "${motorLog()}")
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a held step weight is sent again once the daemon's health, unreadable at connect, shows the hold`() = withRepo {
+        // The daemon's /health can't be read when the socket comes up (busy just after a restart): not known to hold.
+        healthJson.set("not json")
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            repsCountedWeightOff()
+            ws.send(stepLoad("s1", "ROPE", 45.0))
+            received.awaitStepLoad("s1", "owed")
+
+            repo.heldWeightLandMsForTest = 300L
+            repo.resetReps()
+            whileDaemonStreams(weightOn = false) { withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) } }
+            received.awaitStepLoad("s1", "sent")
+            // Now it answers, and shows the hold: asked again while the weight waits for a resend, then sent again.
+            healthJson.set("""{"step_load_hold":true}""")
+            whileDaemonStreams(weightOn = false) { withTimeout(10_000) { while (commands("set_weight").size < 2) delay(20) } }
+            assertTrue(motorLog().filter { it.startsWith("set_weight") }.all { it == "set_weight:45.0!" }, "${motorLog()}")
             ws.close(1000, null)
         }
     }
@@ -5552,10 +5608,10 @@ class StepChangeWeightOffTest {
             // The weight is sent again for it, and the daemon refuses that (the weight came on): it is owed again.
             refuseOnlyType.set("set_weight")
             refuseLoads.set(LOAD_REFUSED_ENGAGED)
+            repo.afterHeldWeightResendForTest = { repo.heldWeightLandMsForTest = 60_000L } // one resend only
             repo.heldWeightLandMsForTest = 300L
             whileDaemonStreams(weightOn = false, accessory = "BAR") {
                 withTimeout(5_000) { while (commands("set_weight").size < 2) delay(20) }
-                repo.heldWeightLandMsForTest = 60_000L
                 withTimeout(5_000) { while (repo.owedWeightForTest() != 45.0) delay(20) }
             }
             refuseLoads.set(null)
@@ -5598,11 +5654,11 @@ class StepChangeWeightOffTest {
             // Its resend is refused as the motor board link drops: the weight is owed again.
             refuseOnlyType.set("set_weight")
             refuseLoads.set(LOAD_REFUSED_LINK_LOST)
+            repo.afterHeldWeightResendForTest = { repo.heldWeightLandMsForTest = 60_000L } // one resend only
             repo.heldWeightLandMsForTest = 300L
             whileDaemonStreams(weightOn = false, accessory = "BAR") {
                 withTimeout(5_000) { while (commands("set_weight").size < 2) delay(20) }
             }
-            repo.heldWeightLandMsForTest = 60_000L
             whileDaemonStreams(weightOn = false, accessory = "BAR", linkLost = true) {
                 withTimeout(5_000) { while (repo.owedWeightForTest() != 45.0) delay(20) }
             }
@@ -5778,13 +5834,19 @@ class StepChangeWeightOffTest {
     @Test
     fun `a new daemon socket clears a button hold an earlier connection or kiosk process left`() = withRepo {
         startRepo()
-        // Nothing held in this process: the new socket still says so first, as a daemon that outlived a kiosk
-        // process (crash, update) may still hold for a step load this process never saw.
+        // Nothing held in this process: the new socket is still told so, as a daemon that outlived a kiosk process
+        // (crash, update) may still hold for a step load this process never saw. Once the daemon answers a ping (or
+        // sends a frame), not at open: a cleared hold needn't come before anything, and a second write at open can
+        // lose the daemon's first frame if it closes the socket at once. Once only.
         dropLink()
         clearCommands()
         restoreLink()
         awaitButtonHolds(false)
-        assertEquals("hold_button_engage", commandTypes().first { it != "expect_accessory" }, "${commandTypes()}")
+        whileDaemonStreams(weightOn = false) { delay(300) }
+        awaitKioskSocketFlushed()
+        assertEquals(listOf<Boolean?>(false), buttonHolds())
+        val raw = rawCommandTypes()
+        assertTrue(raw.indexOf("ping") in 0 until raw.indexOf("hold_button_engage"), "sent at open: $raw")
     }
 
     @Test

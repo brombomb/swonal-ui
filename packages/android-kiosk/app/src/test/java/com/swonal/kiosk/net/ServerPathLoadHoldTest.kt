@@ -157,12 +157,6 @@ class ServerPathLoadHoldTest {
     }
 
     companion object {
-        /**
-         * How often a held weight is sent again while a test lets it be: long enough for one send's acknowledgement
-         * and a frame after it to come in before the next (each send replaces the acknowledgement the hold waits for).
-         */
-        private const val RESEND_EVERY_MS = 2_000L
-
         /** The server link comes up in well under a second; a cold or busy JVM can take far longer. */
         private const val LINK_UP_TIMEOUT_MS = 30_000L
 
@@ -903,7 +897,7 @@ class ServerPathLoadHoldTest {
      * weight (60 lb) held for reps counted on the set shown, then logged and sent through the server. The daemon hasn't
      * taken it yet (server-app forwards it on its own connection): its frames, on either link, show [motorLb].
      */
-    private inner class HeldStepSentThroughServer(landMs: Long, profile: String? = null) {
+    private inner class HeldStepSentThroughServer(landMs: Long, profile: String? = null, holdSupport: Boolean = true) {
         val fake = FakeServer()
         val motorLb = AtomicReference(25.0)
         val daemonUp = AtomicBoolean(false)
@@ -912,6 +906,10 @@ class ServerPathLoadHoldTest {
         val statuses = CopyOnWriteArrayList<StepLoadStatus>()
         val repo = serverOnlyRepo(fake, daemon = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
+                if (daemonUp.get() && request.path == "/health") {
+                    // A daemon with the hold reports it (#238); an older one has no such field.
+                    return MockResponse().setResponseCode(200).setBody(if (holdSupport) """{"step_load_hold":false}""" else "{}")
+                }
                 if (!daemonUp.get() || !request.getHeader("Upgrade").equals("websocket", ignoreCase = true)) {
                     return MockResponse().setResponseCode(404)
                 }
@@ -993,6 +991,15 @@ class ServerPathLoadHoldTest {
             waitUntil("the direct socket flushed", timeoutMs = 5_000) { ofType("reset_reps").size > before }
         }
 
+        /**
+         * The next resend goes out (at once if [now]) and is the last: the hook stops further ones before the next frame,
+         * so the acknowledgement the release waits for is that send's, however long it takes to come in.
+         */
+        fun resendOnce(now: Boolean = true) {
+            repo.afterHeldWeightResendForTest = { repo.heldWeightLandMsForTest = 60_000L }
+            if (now) repo.heldWeightLandMsForTest = 0L
+        }
+
         /** The daemon takes the weight ([lb]): frames show it, and the button is released. */
         fun daemonTakesTheWeight(lb: Double = 60.0) {
             motorLb.set(lb)
@@ -1030,7 +1037,7 @@ class ServerPathLoadHoldTest {
 
         // Once the wait is up it goes out again on the direct socket, and a frame after the daemon acknowledged it there
         // releases the button.
-        held.repo.heldWeightLandMsForTest = RESEND_EVERY_MS
+        held.resendOnce()
         held.daemonTakesTheWeight()
         assertEquals(listOf<Boolean?>(true, false), held.holds())
         assertEquals(listOf(60.0), held.ofType("set_weight").map { it["weight_lb"]?.jsonPrimitive?.content?.toDouble() })
@@ -1055,7 +1062,7 @@ class ServerPathLoadHoldTest {
         assertEquals(listOf<Boolean?>(true), held.holds(), "released on a frame from before the replacement send")
 
         // It goes out again on the direct socket once the wait is up; a frame after its acknowledgement releases.
-        held.repo.heldWeightLandMsForTest = RESEND_EVERY_MS
+        held.resendOnce()
         held.daemonTakesTheWeight(lb = 25.0)
         assertEquals(listOf<Boolean?>(true, false), held.holds())
         assertEquals(listOf(25.0), held.ofType("set_weight").map { it["weight_lb"]?.jsonPrimitive?.content?.toDouble() })
@@ -1068,7 +1075,7 @@ class ServerPathLoadHoldTest {
         // Turned off on the kiosk (the daemon may not have it yet): a resend never asks for the experimental profile.
         assertTrue(held.repo.setExperimentalModesEnabled(false))
         held.directLinkUp()
-        held.repo.heldWeightLandMsForTest = RESEND_EVERY_MS
+        held.resendOnce()
         held.daemonTakesTheWeight()
         val resent = held.ofType("set_weight").single()
         assertEquals(60.0, resent["weight_lb"]?.jsonPrimitive?.content?.toDouble())
@@ -1107,8 +1114,8 @@ class ServerPathLoadHoldTest {
         }
         assertEquals(listOf<Boolean?>(true), held.holds(), "released on a weight no frame showed")
 
-        // Sent again less often, so one send's acknowledgement can come in before the next replaces it.
-        held.repo.heldWeightLandMsForTest = RESEND_EVERY_MS
+        // The next resend is the last, so the acknowledgement the release waits for is that one's.
+        held.resendOnce(now = false)
         held.daemonTakesTheWeight()
         val order = held.daemonGot.mapNotNull { it["type"]?.jsonPrimitive?.content }
             .filter { it == "set_weight" || it == "hold_button_engage" }
@@ -1116,6 +1123,22 @@ class ServerPathLoadHoldTest {
         assertEquals("hold_button_engage", order.last(), "$order")
         assertTrue(order.subList(1, order.size - 1).all { it == "set_weight" }, "$order")
         assertEquals(listOf<Boolean?>(true, false), held.holds())
+    }
+
+    @Test
+    fun `a held step weight is never sent again for a daemon without the button-engage hold`() {
+        val held = HeldStepSentThroughServer(landMs = 300L, holdSupport = false)
+        // The direct link comes up with the weight still not shown, long past the wait for it: a daemon without the
+        // command ignores the hold, so the weight went out once (through the server), as on main, and stays so.
+        held.directLinkUp()
+        val until = System.currentTimeMillis() + 1_500L
+        while (System.currentTimeMillis() < until) {
+            held.daemonFrame()
+            Thread.sleep(40)
+        }
+        held.directSocketFlushed()
+        assertTrue(held.ofType("set_weight").isEmpty(), "sent again for a daemon without the hold: ${held.daemonGot}")
+        assertEquals(1, held.fake.loads("set_weight").size, "${held.fake.received}")
     }
 
     @Test
