@@ -46,6 +46,48 @@ class AppUpdateManagerTest {
         assertEquals(listOf("rollback"), calls)
     }
 
+    @Test
+    fun `an update cancelled before pm install starts doesn't start it and undoes the daemon swap`() {
+        val calls = mutableListOf<String>()
+        lateinit var job: Job
+        runBlocking {
+            job = launch {
+                job.cancel()
+                AppUpdateManager.installStagedApk(
+                    INSTALL_CMD,
+                    daemonSwapped = true,
+                    runRoot = { command ->
+                        calls += command
+                        RootShell.CommandResult(0, "Success", "")
+                    },
+                    rollbackDaemon = {
+                        currentCoroutineContext().ensureActive()
+                        calls += "rollback"
+                    }
+                )
+                calls += "returned"
+            }
+            job.join()
+        }
+
+        assertTrue(job.isCancelled)
+        assertEquals(listOf("rollback"), calls, "no pm install, and the new daemon is taken back out")
+    }
+
+    @Test
+    fun `sameSigners accepts only the installed app's exact certificates`() {
+        val release = byteArrayOf(1, 2, 3)
+        val other = byteArrayOf(9, 9, 9)
+
+        assertTrue(AppUpdateManager.sameSigners(listOf(release.copyOf()), listOf(release)))
+        assertTrue(AppUpdateManager.sameSigners(listOf(other, release), listOf(release.copyOf(), other.copyOf())))
+        assertFalse(AppUpdateManager.sameSigners(listOf(other), listOf(release)), "another signer")
+        assertFalse(AppUpdateManager.sameSigners(listOf(release, other), listOf(release)), "an extra signer")
+        assertFalse(AppUpdateManager.sameSigners(emptyList(), listOf(release)), "an unsigned APK")
+        assertFalse(AppUpdateManager.sameSigners(null, listOf(release)), "unreadable signatures")
+        assertFalse(AppUpdateManager.sameSigners(listOf(release), null))
+    }
+
     private class CancelledInstall(val job: Job, val calls: List<String>)
 
     /**

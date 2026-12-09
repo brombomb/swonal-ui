@@ -73,10 +73,13 @@ object DaemonBundleInstaller {
      */
     internal const val START_CHECK_TIMEOUT_MARGIN_MS = 15_000L
 
-    /** Exit status of `timeout` when it had to stop the command. */
+    /** Exit status of the start check when `timeout` or its watchdog had to stop the import. */
     private const val TIMEOUT_EXIT_STATUS = 124
 
-    /** Exit status of a command killed by SIGKILL: `timeout -k` after the grace period, or the low-memory killer. */
+    /**
+     * Exit status of a command killed by SIGKILL: by `timeout -k` or the watchdog after the grace
+     * period, or by the low-memory killer.
+     */
     private const val KILLED_EXIT_STATUS = 137
 
     /** Exit status of a Python script that ended with an uncaught exception (SyntaxError, ImportError, …). */
@@ -101,9 +104,11 @@ object DaemonBundleInstaller {
      * existed) the same check built in: the bundle's `start-daemon.sh` (the next boot script) and
      * `supervise-daemon.sh` must pass `sh -n` with the system shell and, when it is there, with
      * [MAGISK_BUSYBOX]'s `sh`, and [START_CHECK_IMPORTS] must import with `start-daemon.sh`'s
-     * environment. `timeout` (Termux coreutils, or toybox's) stops a hung import, with SIGKILL
-     * [START_CHECK_KILL_AFTER_SEC] later if needed; the kiosk also gives up after
-     * [START_CHECK_TIMEOUT_SEC] plus [START_CHECK_TIMEOUT_MARGIN_MS] in case `timeout` is missing.
+     * environment. The import is stopped after [START_CHECK_TIMEOUT_SEC], with SIGKILL
+     * [START_CHECK_KILL_AFTER_SEC] later if needed: by `timeout` (Termux coreutils, or toybox's), or
+     * by a shell watchdog when there is none (exit 124 either way, 137 after a SIGKILL). The check bounds itself because
+     * Magisk runs the command from its daemon, so destroying `su` (a cancelled update, or the kiosk
+     * giving up after [START_CHECK_TIMEOUT_SEC] plus [START_CHECK_TIMEOUT_MARGIN_MS]) may not stop it.
      * Bytecode writes are off so the checked tree stays exactly what was copied.
      */
     internal const val START_CHECK_COMMAND: String =
@@ -121,9 +126,14 @@ object DaemonBundleInstaller {
             "export PATH=\"$TERMUX_PREFIX/bin:/data/local/bin:\$PATH\"; " +
             "export PYTHONHOME=\"$TERMUX_PREFIX\"; " +
             "export PYTHONDONTWRITEBYTECODE=1; " +
+            "LIMIT=$START_CHECK_TIMEOUT_SEC; KILL_AFTER=$START_CHECK_KILL_AFTER_SEC; " +
             "if command -v timeout >/dev/null 2>&1; then " +
-            "timeout -k $START_CHECK_KILL_AFTER_SEC $START_CHECK_TIMEOUT_SEC python3 -c '$START_CHECK_IMPORTS'; " +
-            "else python3 -c '$START_CHECK_IMPORTS'; fi"
+            "exec timeout -k \"\$KILL_AFTER\" \"\$LIMIT\" python3 -c '$START_CHECK_IMPORTS'; fi; " +
+            "python3 -c '$START_CHECK_IMPORTS' & pid=\$!; " +
+            "(sleep \"\$LIMIT\"; kill -TERM \"\$pid\" 2>/dev/null || exit 0; " +
+            "sleep \"\$KILL_AFTER\"; kill -KILL \"\$pid\" 2>/dev/null) >/dev/null 2>&1 & watchdog=\$!; " +
+            "wait \"\$pid\"; status=\$?; kill \"\$watchdog\" 2>/dev/null; " +
+            "[ \"\$status\" -ne 143 ] || status=124; exit \"\$status\""
 
     private val ALLOWED_ROOT_FILES = setOf(
         "pyproject.toml",
