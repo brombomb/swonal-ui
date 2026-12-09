@@ -375,8 +375,6 @@ class PowerActionLockPolicyTest {
         weightReportedOn: () -> Boolean = { false },
         ownershipUncertain: () -> Boolean = { false },
         prepareMs: Long = 50L,
-        keeper: LockReplyLog? = null,
-        keeperMark: Long = 0L,
         recordSaved: Boolean = true
     ): Pair<PowerActionLockPolicy.BeforeCommand, Long> {
         var doneAtMs = -1L
@@ -386,8 +384,6 @@ class PowerActionLockPolicyTest {
                 requestLock = { daemon.request() },
                 weightReportedOn = weightReportedOn,
                 ownershipUncertain = ownershipUncertain,
-                otherReplies = keeper,
-                otherRepliesMark = keeperMark,
                 prepare = { delay(prepareMs); recordSaved }
             ).also { doneAtMs = testScheduler.currentTime }
         }
@@ -453,70 +449,11 @@ class PowerActionLockPolicyTest {
     }
 
     @Test
-    fun `a lock keeper reply during preparation counts as the daemon answering`() = runTest {
-        // Our own requests to a hung daemon all go unanswered; the keeper's request is answered.
-        for ((keeperAnswer, expected) in listOf(
-            LockAnswer.ACKNOWLEDGED to PowerActionLockPolicy.BeforeCommand.CONFIRM_OFF_FIRST,
-            LockAnswer.ERROR to PowerActionLockPolicy.BeforeCommand.REFUSE
-        )) {
-            val keeper = LockReplyLog()
-            val mark = keeper.mark()
-            val keeperJob = launch {
-                delay(20L)
-                keeper.record { delay(10L); keeperAnswer }
-            }
-            val (next, _) = prepare(daemon = FakeDaemon(listOf(LockAnswer.NO_ANSWER), answerDelayMs = 10_000L), keeper = keeper, keeperMark = mark)
-            keeperJob.cancel()
-            assertEquals(expected, next, "keeper $keeperAnswer")
-        }
-    }
-
-    @Test
-    fun `an error from either source refuses, even when an acknowledgement comes before or after it`() = runTest {
-        val refuse = PowerActionLockPolicy.BeforeCommand.REFUSE
-
-        // An earlier keeper error, then a keeper acknowledgement.
-        run {
-            val keeper = LockReplyLog()
-            val mark = keeper.mark()
-            val keeperJob = launch {
-                delay(10L)
-                keeper.record { LockAnswer.ERROR }
-                delay(10L)
-                keeper.record { LockAnswer.ACKNOWLEDGED }
-            }
-            val (next, _) = prepare(daemon = FakeDaemon(listOf(LockAnswer.NO_ANSWER), answerDelayMs = 10_000L), keeper = keeper, keeperMark = mark)
-            keeperJob.cancel()
-            assertEquals(refuse, next, "keeper error then keeper ack")
-        }
-        // An earlier keeper error, then our own acknowledgement.
-        run {
-            val keeper = LockReplyLog()
-            val mark = keeper.mark()
-            val keeperJob = launch {
-                delay(10L)
-                keeper.record { LockAnswer.ERROR }
-            }
-            val (next, _) = prepare(daemon = FakeDaemon(listOf(LockAnswer.ACKNOWLEDGED), answerDelayMs = 40L), keeper = keeper, keeperMark = mark)
-            keeperJob.cancel()
-            assertEquals(refuse, next, "keeper error then own ack")
-        }
-        // Our own acknowledgement, then a keeper error.
-        run {
-            val keeper = LockReplyLog()
-            val mark = keeper.mark()
-            val keeperJob = launch {
-                delay(30L)
-                keeper.record { LockAnswer.ERROR }
-            }
-            val (next, _) = prepare(daemon = FakeDaemon(listOf(LockAnswer.ACKNOWLEDGED), answerDelayMs = 10L), keeper = keeper, keeperMark = mark)
-            keeperJob.cancel()
-            assertEquals(refuse, next, "own ack then keeper error")
-        }
-        // Our own requests go one at a time, so the first answer stops them: nothing of ours is still
-        // out to follow it.
+    fun `our own requests go one at a time, so the first answer decides`() = runTest {
+        // An acknowledgement takes the confirm-off path, an error refuses; nothing of ours is still
+        // out to follow the first answer.
         for ((answers, expected) in listOf(
-            listOf(LockAnswer.ERROR, LockAnswer.ACKNOWLEDGED) to refuse,
+            listOf(LockAnswer.ERROR, LockAnswer.ACKNOWLEDGED) to PowerActionLockPolicy.BeforeCommand.REFUSE,
             listOf(LockAnswer.ACKNOWLEDGED, LockAnswer.ERROR) to PowerActionLockPolicy.BeforeCommand.CONFIRM_OFF_FIRST
         )) {
             val daemon = FakeDaemon(answers, answerDelayMs = 2_500L)
@@ -530,12 +467,10 @@ class PowerActionLockPolicyTest {
     private suspend fun recheckAfterDispatchWrite(
         listening: Boolean = true,
         saved: Boolean = true,
-        keeper: LockReplyLog = LockReplyLog(),
         duringWrite: suspend (weightOn: () -> Unit) -> Unit = {}
     ): Pair<PowerActionLockPolicy.BeforeCommand, Int> {
         var weightLatched = false
         var writes = 0
-        val mark = keeper.mark()
         val next = PowerActionLockPolicy.recordDispatchAndRecheck(
             listening = listening,
             recordDispatch = {
@@ -544,9 +479,7 @@ class PowerActionLockPolicyTest {
                 saved
             },
             weightReportedOn = { weightLatched },
-            ownershipUncertain = { false },
-            otherReplies = keeper,
-            otherRepliesMark = mark
+            ownershipUncertain = { false }
         )
         return next to writes
     }
@@ -562,33 +495,8 @@ class PowerActionLockPolicyTest {
     }
 
     @Test
-    fun `a lock keeper acknowledgement or error during the dispatch write stops the no-answer command`() = runTest {
-        val acked = LockReplyLog()
-        val (afterAck, _) = recheckAfterDispatchWrite(keeper = acked) { acked.record { LockAnswer.ACKNOWLEDGED } }
-        assertEquals(PowerActionLockPolicy.BeforeCommand.CONFIRM_OFF_FIRST, afterAck)
-        val errored = LockReplyLog()
-        val (afterError, _) = recheckAfterDispatchWrite(keeper = errored) { errored.record { LockAnswer.ERROR } }
-        assertEquals(PowerActionLockPolicy.BeforeCommand.REFUSE, afterError)
-        // An error wins over an acknowledgement, in either order.
-        val both = LockReplyLog()
-        val (afterBoth, _) = recheckAfterDispatchWrite(keeper = both) {
-            both.record { LockAnswer.ACKNOWLEDGED }
-            both.record { LockAnswer.ERROR }
-        }
-        assertEquals(PowerActionLockPolicy.BeforeCommand.REFUSE, afterBoth)
-        // On the confirm-off path the daemon already answered: keeper replies don't stop it.
-        val answered = LockReplyLog()
-        val (confirmOff, _) = recheckAfterDispatchWrite(listening = false, keeper = answered) { answered.record { LockAnswer.ERROR } }
-        assertEquals(PowerActionLockPolicy.BeforeCommand.GO, confirmOff)
-    }
-
-    @Test
     fun `nothing landing during the dispatch write goes ahead, and an unsaved write refuses`() = runTest {
         assertEquals(PowerActionLockPolicy.BeforeCommand.GO, recheckAfterDispatchWrite().first)
-        // A keeper reply from before the mark doesn't count.
-        val earlier = LockReplyLog()
-        earlier.record { LockAnswer.ERROR }
-        assertEquals(PowerActionLockPolicy.BeforeCommand.GO, recheckAfterDispatchWrite(keeper = earlier).first)
         assertEquals(PowerActionLockPolicy.BeforeCommand.REFUSE_RECORD_NOT_SAVED, recheckAfterDispatchWrite(saved = false).first)
         // Not saved and weight on: nothing is sent either way; the record refusal comes first.
         assertEquals(
@@ -609,31 +517,6 @@ class PowerActionLockPolicyTest {
         assertEquals(PowerActionLockPolicy.BeforeCommand.REFUSE_WEIGHT_ON, weightOn)
         // The confirm-off path (the daemon acknowledged and the weight was confirmed off) is unchanged.
         val (confirmed, _) = prepare(listening = false, recordSaved = false)
-        assertEquals(PowerActionLockPolicy.BeforeCommand.GO, confirmed)
-    }
-
-    @Test
-    fun `a lock keeper request still out when preparation ends is waited for`() = runTest {
-        val keeper = LockReplyLog()
-        val mark = keeper.mark()
-        // Sent at 40 ms, answered 5 s later: well after the 50 ms preparation and our own answers.
-        val keeperJob = launch {
-            delay(40L)
-            keeper.record { delay(5_000L); LockAnswer.ACKNOWLEDGED }
-        }
-        val (next, doneAtMs) = prepare(keeper = keeper, keeperMark = mark)
-        keeperJob.cancel()
-        assertEquals(PowerActionLockPolicy.BeforeCommand.CONFIRM_OFF_FIRST, next)
-        assertEquals(5_040L, doneAtMs)
-    }
-
-    @Test
-    fun `a lock keeper reply from before the attempt doesn't count, and the confirm-off path ignores the keeper`() = runTest {
-        val keeper = LockReplyLog()
-        keeper.record { LockAnswer.ACKNOWLEDGED }
-        val (silent, _) = prepare(keeper = keeper, keeperMark = keeper.mark())
-        assertEquals(PowerActionLockPolicy.BeforeCommand.GO, silent)
-        val (confirmed, _) = prepare(listening = false, keeper = keeper, keeperMark = 0L)
         assertEquals(PowerActionLockPolicy.BeforeCommand.GO, confirmed)
     }
 

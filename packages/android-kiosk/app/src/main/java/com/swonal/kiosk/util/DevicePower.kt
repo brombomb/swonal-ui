@@ -164,12 +164,6 @@ object DevicePower {
     private var lockKeeper: Job? = null
 
     /**
-     * Every maintenance-lock reply, the lock keeper's included (see
-     * [PowerActionLockPolicy.prepareCommand]): [com.swonal.kiosk.net.AppUpdateManager.maintenanceLockReplies].
-     */
-    val lockReplies: LockReplyLog get() = com.swonal.kiosk.net.AppUpdateManager.maintenanceLockReplies
-
-    /**
      * While locked until reboot, keeps re-asserting the daemon maintenance lock (idempotent): the
      * daemon holds it in memory only, so it is lost if the daemon restarts, or not yet taken if the
      * daemon wasn't reachable when the kiosk restored this state. Retries every second until the
@@ -180,7 +174,7 @@ object DevicePower {
         if (lockKeeper?.isActive == true) return
         lockKeeper = scope.launch {
             while (lockedUntilReboot.get()) {
-                // Recorded in [lockReplies]; waits while a Restart / Shut Down holds admission closed.
+                // Waits while a Restart / Shut Down owns the lock channel.
                 val answer = com.swonal.kiosk.net.AppUpdateManager.requestDaemonMaintenanceLock(daemonUrl, locked = true)
                 delay(if (answer == PowerActionLockPolicy.LockAnswer.ACKNOWLEDGED) 5_000L else 1_000L)
             }
@@ -193,11 +187,21 @@ object DevicePower {
         lockKeeper = null
     }
 
-    /** Forgets the marker: the command failed quickly, so nothing is pending. */
-    fun clearLockedUntilReboot(context: Context) {
-        lockedUntilReboot.set(false)
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().commit()
+    /**
+     * Forgets the marker: nothing was sent, or the command failed quickly, so nothing is pending.
+     * Returns whether the record is gone from the disk ([PendingPowerRecord.discard]). If it isn't,
+     * [lockedUntilReboot] stays set and the caller must keep holding the motor locked (a later
+     * kiosk process in this boot would restore the record).
+     */
+    fun clearLockedUntilReboot(context: Context): Boolean {
+        val cleared = PendingPowerRecord.discard(PrefsStore(context))
+        if (cleared) lockedUntilReboot.set(false)
+        return cleared
     }
+
+    /** Shown when [clearLockedUntilReboot] couldn't remove the record after a rollback. */
+    const val RECORD_NOT_CLEARED_MESSAGE =
+        "Couldn't clear the Restart record, so the motor stays locked until Tonal restarts."
 
     /**
      * Call at startup, before anything may release the maintenance lock. If an earlier kiosk process

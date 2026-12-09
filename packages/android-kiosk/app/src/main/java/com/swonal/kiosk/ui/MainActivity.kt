@@ -2650,6 +2650,10 @@ class MainActivity : AppCompatActivity() {
             var lockAttempted = false
             // Once the command may still take the device down, nothing is released.
             var lockedUntilReboot = retryWhileLocked
+            // Acquisitions this attempt abandons (timed out, may still land at the daemon later).
+            val lockChannelMark = com.swonal.kiosk.net.AppUpdateManager.maintenanceLockChannel.mark()
+            // A rollback whose record couldn't be cleared from the disk: keep holding until reboot.
+            var recordNotCleared = false
             try {
                 // On a retry the daemon holds its lock in memory only, so a daemon restart drops it:
                 // it is requested again below (it's idempotent); stay locked whatever the answer.
@@ -2671,9 +2675,6 @@ class MainActivity : AppCompatActivity() {
                 // it disengaged nothing that could explain a weight-on frame). On the confirm-off
                 // path frames count from the point the weight was confirmed off.
                 val weightOnMark = repo.weightOnMark()
-                // Lock replies from here, to any request (the lock keeper runs during a retry, and from
-                // the bookkeeping on), count as the daemon answering too.
-                val lockRepliesMark = power.lockReplies.mark()
                 val lockOutcome = com.swonal.kiosk.util.PowerActionLockPolicy.resolveLock(
                     action = action,
                     requestLock = { com.swonal.kiosk.net.AppUpdateManager.requestDaemonMaintenanceLock(daemonUrl, locked = true) },
@@ -2725,16 +2726,18 @@ class MainActivity : AppCompatActivity() {
                 var res: com.swonal.kiosk.util.RootShell.CommandResult? = null
                 val untilCommand = com.swonal.kiosk.util.PowerActionLockPolicy.untilCommand(
                     startWithConfirmOff = confirmOff,
+                    // The attempt owns the lock channel from here: the keeper stops, open lock
+                    // connections close, and only this attempt's own requests go out.
+                    stopKeeper = { power.stopLockKeeper() },
+                    takeChannel = { com.swonal.kiosk.net.AppUpdateManager.takeMaintenanceLockChannel() },
+                    requestLock = { owner -> owner.request(daemonUrl, locked = true) },
                     confirmOff = { repo.disableWeightAndConfirmOff() },
-                    requestLock = { com.swonal.kiosk.net.AppUpdateManager.requestDaemonMaintenanceLock(daemonUrl, locked = true) },
                     // The separate server app can reach the daemon directly: read it again each time.
                     weightEngagedNow = { repo.isWeightCurrentlyEngaged() },
                     weightOnMark = { repo.weightOnMark() },
                     weightOnFrameSince = { mark -> repo.weightOnFrameSince(mark) },
                     attemptWeightMark = weightOnMark,
                     ownershipUncertain = { com.swonal.kiosk.util.StockTonalControl.ownershipUncertainty.isUncertain() },
-                    replies = power.lockReplies,
-                    repliesMark = lockRepliesMark,
                     prepare = {
                         // From here the command may take the device down even if we stop waiting for
                         // it (a timed-out su client doesn't stop it: Magisk runs it in a shell of its
@@ -2747,9 +2750,7 @@ class MainActivity : AppCompatActivity() {
                         } else {
                             com.swonal.kiosk.util.PendingPowerRecord.Phase.PREPARING
                         }
-                        val saved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { power.markLockedUntilReboot(ctx, phase) }
-                        power.keepLockedUntilReboot(daemonUrl)
-                        saved
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { power.markLockedUntilReboot(ctx, phase) }
                     },
                     // Immediately before the command: from here it may be running, so a later kiosk
                     // process in this boot must keep the motor locked (a retry's earlier record is
@@ -2762,13 +2763,20 @@ class MainActivity : AppCompatActivity() {
                     },
                     undo = {
                         if (!retryWhileLocked) {
-                            // Nothing was sent: undo the bookkeeping so the lock is released below.
-                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { power.clearLockedUntilReboot(ctx) }
-                            power.stopLockKeeper()
-                            lockedUntilReboot = false
+                            // Nothing was sent: undo the bookkeeping so the lock is released below,
+                            // but only once the record is gone from the disk. Otherwise keep holding.
+                            if (kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { power.clearLockedUntilReboot(ctx) }) {
+                                lockedUntilReboot = false
+                            } else {
+                                recordNotCleared = true
+                            }
                         }
                     },
                     dispatch = {
+                        // A refused earlier pass's record was written over by this one's.
+                        recordNotCleared = false
+                        // The channel is released: re-assert the lock while the command runs.
+                        power.keepLockedUntilReboot(daemonUrl)
                         // Taps meanwhile must not queue "still running" toasts ahead of this one.
                         power.cancelAttemptInProgressToast()
                         Toast.makeText(ctx, action.progressMessage, Toast.LENGTH_LONG).show()
@@ -2808,12 +2816,16 @@ class MainActivity : AppCompatActivity() {
                     android.os.SystemClock.elapsedRealtime() - startedMs < power.QUICK_FAILURE_MS
                 if (quickFailure && !retryWhileLocked) {
                     // su refused or the command was rejected outright: nothing is pending. Stop the
-                    // lock keeper (and wait for its in-flight request) before releasing below.
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { power.clearLockedUntilReboot(ctx) }
+                    // lock keeper (and wait for its in-flight request) before releasing below, once
+                    // the record is gone from the disk; otherwise keep holding until reboot.
                     power.stopLockKeeper()
-                    lockedUntilReboot = false
                     val reason = result!!.stderr.ifBlank { "root access denied" }
-                    Toast.makeText(ctx, "Couldn't ${action.failureVerb}: $reason", Toast.LENGTH_LONG).show()
+                    if (kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { power.clearLockedUntilReboot(ctx) }) {
+                        lockedUntilReboot = false
+                        Toast.makeText(ctx, "Couldn't ${action.failureVerb}: $reason", Toast.LENGTH_LONG).show()
+                    } else {
+                        recordNotCleared = true
+                    }
                 } else {
                     // Timed out, failed late, returned while still up, or a retry (an earlier command
                     // may still be pending): keep the motor locked until a reboot.
@@ -2825,8 +2837,14 @@ class MainActivity : AppCompatActivity() {
                 }
             } finally {
                 if (retryWhileLocked) power.retryInFlight.set(false) else power.primaryInFlight.set(false)
+                if (recordNotCleared) {
+                    android.util.Log.e("SwonalPower", "Couldn't clear the pending-power record after a rollback; holding the motor lock until reboot")
+                    Toast.makeText(ctx, power.RECORD_NOT_CLEARED_MESSAGE, Toast.LENGTH_LONG).show()
+                }
                 if (lockedUntilReboot) {
-                    // Keep the daemon lock, the engage block and actionInProgress until reboot.
+                    // Keep the daemon lock (the keeper re-asserts it; it was stopped while the attempt
+                    // owned the lock channel), the engage block and actionInProgress until reboot.
+                    power.keepLockedUntilReboot(daemonUrl)
                     repo.holdEngageBlockForPowerAction()
                     return@launch
                 }
@@ -2836,8 +2854,9 @@ class MainActivity : AppCompatActivity() {
                         releaseDaemonLockAfterPowerAction(daemonUrl)
                     }
                     // Warn after any attempt: the daemon may have applied the lock even if its
-                    // response was lost.
-                    if (!released) {
+                    // response was lost, or may still apply an acquisition this attempt abandoned,
+                    // even after the release (it can't retire a stale one until the D1 follow-up).
+                    if (!released || com.swonal.kiosk.net.AppUpdateManager.maintenanceLockChannel.acquisitionAbandonedSince(lockChannelMark)) {
                         Toast.makeText(
                             ctx,
                             "Couldn't confirm the motor lock was released, so weight may not engage until Tonal restarts.",

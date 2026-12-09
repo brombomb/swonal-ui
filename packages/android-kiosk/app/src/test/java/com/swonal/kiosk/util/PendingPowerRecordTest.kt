@@ -61,4 +61,25 @@ class PendingPowerRecordTest {
     fun `no record restores nothing`() {
         assertFalse(restoreAfterProcessDeath())
     }
+
+    @Test
+    fun `a rollback clears the record, retrying a failed clear`() {
+        val store = PendingPowerRecord.InMemoryStore()
+        store.write(PendingPowerRecord.Phase.DISPATCH_POSSIBLE)
+        store.failClears = 2
+        assertTrue(PendingPowerRecord.discard(store))
+        assertNull(store.stored)
+        // So a later kiosk process in this boot doesn't keep the motor locked.
+        assertFalse(PendingPowerRecord.restore(store, "boot-1", 2_000L))
+    }
+
+    @Test
+    fun `a rollback whose clear keeps failing reports it, and the record still holds the motor`() {
+        val store = PendingPowerRecord.InMemoryStore()
+        store.write(PendingPowerRecord.Phase.DISPATCH_POSSIBLE)
+        store.failClears = 3
+        assertFalse(PendingPowerRecord.discard(store))
+        // The caller keeps holding; a later process in this boot would too.
+        assertTrue(PendingPowerRecord.restore(store, "boot-1", 2_000L))
+    }
 }

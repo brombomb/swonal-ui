@@ -46,6 +46,16 @@ object PendingPowerRecord {
         return true
     }
 
+    /**
+     * Removes the record after a rollback (nothing was sent), trying [attempts] times. Returns
+     * whether it is gone from the disk: if not, the caller must keep holding the motor locked as if
+     * the command may have run, because a later kiosk process in this boot would restore it.
+     */
+    fun discard(store: Store, attempts: Int = 3): Boolean {
+        repeat(attempts) { if (store.clear()) return true }
+        return false
+    }
+
     /** Tests. */
     class InMemoryStore(var bootId: String = "boot-1", var elapsedMs: Long = 1_000L) : Store {
         @Volatile var stored: Stored? = null
@@ -56,7 +66,13 @@ object PendingPowerRecord {
             stored = Stored(bootId, elapsedMs, phase.name)
             return true
         }
+        /** How many of the next clears fail (the record stays). */
+        @Volatile var failClears = 0
         override fun clear(): Boolean {
+            if (failClears > 0) {
+                failClears--
+                return false
+            }
             stored = null
             return true
         }

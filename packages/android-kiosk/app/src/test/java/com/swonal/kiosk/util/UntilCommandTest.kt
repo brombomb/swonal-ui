@@ -4,9 +4,10 @@ import com.swonal.kiosk.util.PowerActionLockPolicy.BeforeCommand
 import com.swonal.kiosk.util.PowerActionLockPolicy.LockAnswer
 import com.swonal.kiosk.util.PowerActionLockPolicy.UntilCommand
 import com.swonal.kiosk.util.WeightOffConfirmation.Result
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -18,10 +19,13 @@ import org.junit.jupiter.api.assertThrows
 
 /**
  * The Restart / Shut Down wiring from the lock outcome to the command
- * ([PowerActionLockPolicy.untilCommand]), as `MainActivity.runPowerAction` runs it.
+ * ([PowerActionLockPolicy.untilCommand]), as `MainActivity.runPowerAction` runs it, over a real
+ * [LockChannel] with a fake daemon behind it.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class UntilCommandTest {
+
+    private val url = "http://127.0.0.1:8765"
 
     /** Telemetry frames as the repository latches them: a mark is a frame count. */
     private class Weight {
@@ -45,44 +49,56 @@ class UntilCommandTest {
     }
 
     /** One attempt's fakes, and what happened to them. */
-    private inner class Attempt(
-        val scope: TestScope,
-        val startWithConfirmOff: Boolean,
-        val replies: LockReplyLog = LockReplyLog(),
-        val weight: Weight = Weight()
-    ) {
+    private inner class Attempt(val scope: TestScope, val startWithConfirmOff: Boolean) {
+        val weight = Weight()
+        val events = ArrayList<String>()
+
+        /** What the daemon answers each request with (and how long it takes): a silent daemon by default. */
+        var daemon: suspend (locked: Boolean) -> LockChannel.Sent = {
+            delay(10_000L)
+            LockChannel.Sent(LockAnswer.NO_ANSWER, abandoned = true)
+        }
+        var requestsSent = 0
+        val channel = LockChannel { _, locked ->
+            requestsSent++
+            daemon(locked)
+        }
+
+        /** The request on the wire when the attempt takes the channel (cancelled then). */
+        var onTheWire: kotlinx.coroutines.Job? = null
         var confirmOff: suspend () -> Result = { Result.CONFIRMED_OFF }
-        var requestLock: suspend () -> LockAnswer = { delay(10_000L); LockAnswer.NO_ANSWER }
         var duringPrepare: suspend () -> Unit = {}
         var duringRecordDispatch: suspend () -> Unit = {}
         var duringDispatch: suspend () -> Unit = {}
         var recordDispatchCalls = 0
         var undoCalls = 0
         var dispatched = false
-        val repliesMark = replies.mark()
         val attemptMark = weight.mark()
 
         suspend fun run(): UntilCommand = PowerActionLockPolicy.untilCommand(
             startWithConfirmOff = startWithConfirmOff,
+            stopKeeper = { events += "stop keeper" },
+            takeChannel = {
+                events += "take channel"
+                channel.takeOwnership { onTheWire?.cancel() }
+            },
+            requestLock = { owner -> owner.request(url, locked = true) },
             confirmOff = { confirmOff() },
-            requestLock = { requestLock() },
             weightEngagedNow = { weight.on },
             weightOnMark = { weight.mark() },
             weightOnFrameSince = { weight.onSince(it) },
             attemptWeightMark = attemptMark,
             ownershipUncertain = { false },
-            replies = replies,
-            repliesMark = repliesMark,
             prepare = { duringPrepare(); true },
             recordDispatch = { recordDispatchCalls++; duringRecordDispatch(); true },
             undo = { undoCalls++ },
-            dispatch = { duringDispatch(); dispatched = true }
+            dispatch = {
+                events += "dispatch"
+                assertFalse(channel.isOwned, "the channel is released before the command")
+                duringDispatch()
+                dispatched = true
+            }
         )
-
-        /** A lock request by someone else (the lock keeper), started now in the background. */
-        fun keeperRequest(request: suspend () -> LockAnswer) {
-            scope.backgroundScope.launch { replies.record(request) }
-        }
     }
 
     private fun assertRefused(expected: BeforeCommand, confirmedOff: Boolean, actual: UntilCommand) {
@@ -122,6 +138,7 @@ class UntilCommandTest {
         assertEquals(UntilCommand.Dispatched, attempt.run())
         assertTrue(attempt.dispatched)
         assertEquals(0, attempt.undoCalls)
+        assertEquals(0, attempt.requestsSent, "the confirm-off path asks nothing again")
     }
 
     @Test
@@ -141,44 +158,69 @@ class UntilCommandTest {
         assertFalse(attempt.dispatched)
     }
 
-    // --- lock replies on the no-answer path -----------------------------------------------------
+    // --- the attempt owns the lock channel --------------------------------------------------------
 
     @Test
-    fun `a keeper request trying to start during the dispatch write waits until after the command`() = runTest {
+    fun `the keeper stops before the attempt takes the channel, and a silent daemon gets the restart`() = runTest {
         val attempt = Attempt(this, startWithConfirmOff = false)
-        var keeperSent = false
-        attempt.duringRecordDispatch = {
-            // The keeper wakes now and would send a request the daemon could answer (H, then a stall).
-            attempt.keeperRequest {
-                keeperSent = true
-                attempt.replies.noteReply(LockAnswer.ACKNOWLEDGED)
-                delay(10_000L)
-                LockAnswer.ERROR
-            }
-            runCurrent()
-            delay(500L)
-        }
-        attempt.duringDispatch = { assertFalse(keeperSent, "a keeper request started before the command") }
         assertEquals(UntilCommand.Dispatched, attempt.run())
-        assertFalse(keeperSent)
-        // Admission reopened after the command: the keeper goes ahead.
-        runCurrent()
-        assertTrue(keeperSent)
+        assertEquals(listOf("stop keeper", "take channel", "dispatch"), attempt.events)
+        assertTrue(attempt.requestsSent >= 1)
     }
 
     @Test
-    fun `a keeper request out at the decision that sends a byte and stalls refuses`() = runTest {
+    fun `a reply to a request from before the attempt can't steer it - its connection is closed`() = runTest {
         val attempt = Attempt(this, startWithConfirmOff = false)
-        attempt.duringPrepare = {
-            attempt.keeperRequest {
-                delay(200L)
-                // The daemon sends H, then stalls; the keeper's caller gives up 10 s later.
-                attempt.replies.noteReply(LockAnswer.ACKNOWLEDGED)
+        // The keeper's request from before is on the wire; the daemon would acknowledge it in 5 s.
+        var staleAnswered = false
+        var staleClosed = false
+        attempt.daemon = { locked ->
+            if (attempt.requestsSent == 1) {
+                try {
+                    delay(5_000L)
+                    staleAnswered = true
+                    LockChannel.Sent(LockAnswer.ACKNOWLEDGED, abandoned = false)
+                } catch (e: CancellationException) {
+                    staleClosed = true
+                    throw e
+                }
+            } else {
                 delay(10_000L)
-                LockAnswer.ERROR
+                LockChannel.Sent(LockAnswer.NO_ANSWER, abandoned = true)
             }
+        }
+        val stale = async { runCatching { attempt.channel.request(url, locked = true) } }
+        attempt.onTheWire = stale
+        runCurrent()
+        assertEquals(UntilCommand.Dispatched, attempt.run())
+        assertTrue(staleClosed, "taking the channel closed the old connection")
+        assertFalse(staleAnswered)
+    }
+
+    @Test
+    fun `another caller waits while the attempt owns the channel`() = runTest {
+        val attempt = Attempt(this, startWithConfirmOff = false)
+        var otherSent = false
+        attempt.duringPrepare = {
+            // An update (or the keeper) asks for the lock mid-attempt.
+            async { attempt.channel.request(url, locked = true); otherSent = true }
             runCurrent()
         }
+        attempt.duringRecordDispatch = {
+            assertFalse(otherSent)
+            assertEquals(1, attempt.requestsSent, "only the attempt's own request went out")
+        }
+        assertEquals(UntilCommand.Dispatched, attempt.run())
+        // Released before the command: it goes now.
+        runCurrent()
+        assertEquals(2, attempt.requestsSent)
+    }
+
+    @Test
+    fun `a reply with no complete status refuses the no-answer restart`() = runTest {
+        val attempt = Attempt(this, startWithConfirmOff = false)
+        // H, then a stall: an error once the read gives up, never an acknowledgement.
+        attempt.daemon = { delay(10_000L); LockChannel.Sent(LockAnswer.ERROR, abandoned = false) }
         assertRefused(BeforeCommand.REFUSE, confirmedOff = false, attempt.run())
         assertEquals(0, attempt.recordDispatchCalls)
         assertFalse(attempt.dispatched)
@@ -186,83 +228,50 @@ class UntilCommandTest {
     }
 
     @Test
-    fun `a reply byte to a request still on the wire, during the dispatch write, stops the no-answer command`() = runTest {
+    fun `only the attempt's own completed acknowledgement takes the confirm-off path`() = runTest {
         val attempt = Attempt(this, startWithConfirmOff = false)
-        // A request whose caller already gave up hears its first byte during the write.
-        attempt.duringRecordDispatch = { attempt.replies.noteReply(LockAnswer.ACKNOWLEDGED) }
-        // So the daemon is answering after all: confirm off first, which a stalled daemon can't.
-        attempt.confirmOff = { Result.NO_RESPONSE }
-        val result = attempt.run()
-        assertTrue(result is UntilCommand.NotConfirmedOff && result.result == Result.NO_RESPONSE, "$result")
-        assertFalse(attempt.dispatched)
-        assertEquals(1, attempt.undoCalls)
-    }
-
-    @Test
-    fun `an answer during the dispatch write takes the confirm-off path, then goes ahead once confirmed`() = runTest {
-        val attempt = Attempt(this, startWithConfirmOff = false)
-        var writes = 0
-        attempt.duringRecordDispatch = { if (writes++ == 0) attempt.replies.noteReply(LockAnswer.ACKNOWLEDGED) }
+        attempt.daemon = { delay(10L); LockChannel.Sent(LockAnswer.ACKNOWLEDGED, abandoned = false) }
+        var confirmations = 0
+        attempt.confirmOff = { confirmations++; Result.CONFIRMED_OFF }
         assertEquals(UntilCommand.Dispatched, attempt.run())
-        assertEquals(2, attempt.recordDispatchCalls)
+        assertEquals(1, confirmations)
         assertEquals(1, attempt.undoCalls)
-        assertTrue(attempt.dispatched)
+        assertEquals(1, attempt.recordDispatchCalls, "no dispatch record before the confirm-off pass")
     }
 
-    @Test
-    fun `an error during the dispatch write refuses`() = runTest {
-        val attempt = Attempt(this, startWithConfirmOff = false)
-        attempt.duringRecordDispatch = { attempt.replies.noteReply(LockAnswer.ERROR) }
-        assertRefused(BeforeCommand.REFUSE, confirmedOff = false, attempt.run())
-        assertFalse(attempt.dispatched)
-    }
+    // --- the channel is released on every way out -------------------------------------------------
 
     @Test
-    fun `GO when a drained keeper request genuinely gets no answer`() = runTest {
-        val attempt = Attempt(this, startWithConfirmOff = false)
-        attempt.duringPrepare = {
-            attempt.keeperRequest { delay(10_000L); LockAnswer.NO_ANSWER }
-            runCurrent()
-        }
-        assertEquals(UntilCommand.Dispatched, attempt.run())
-        assertTrue(attempt.dispatched)
-        assertEquals(0, attempt.undoCalls)
-    }
-
-    // --- admission reopens on every way out ------------------------------------------------------
-
-    @Test
-    fun `admission reopens on every way out`() = runTest {
-        // Dispatched.
-        Attempt(this, startWithConfirmOff = false).also { attempt ->
-            attempt.duringDispatch = { assertFalse(attempt.replies.admissionOpen, "closed through the command") }
-            assertEquals(UntilCommand.Dispatched, attempt.run())
-            assertTrue(attempt.replies.admissionOpen)
-        }
+    fun `the channel is released on every way out`() = runTest {
         // Refused before the dispatch write.
         Attempt(this, startWithConfirmOff = false).also { attempt ->
             attempt.duringPrepare = { attempt.weight.pulse() }
             assertRefused(BeforeCommand.REFUSE_WEIGHT_ON, confirmedOff = false, attempt.run())
-            assertTrue(attempt.replies.admissionOpen)
+            assertFalse(attempt.channel.isOwned)
         }
-        // Refused after it.
+        // Refused on a reply.
         Attempt(this, startWithConfirmOff = false).also { attempt ->
-            attempt.duringRecordDispatch = { attempt.replies.noteReply(LockAnswer.ERROR) }
+            attempt.daemon = { LockChannel.Sent(LockAnswer.ERROR, abandoned = false) }
             assertRefused(BeforeCommand.REFUSE, confirmedOff = false, attempt.run())
-            assertTrue(attempt.replies.admissionOpen)
+            assertFalse(attempt.channel.isOwned)
         }
-        // Back to confirm off, which failed.
-        Attempt(this, startWithConfirmOff = false).also { attempt ->
-            attempt.duringRecordDispatch = { attempt.replies.noteReply(LockAnswer.ACKNOWLEDGED) }
-            attempt.confirmOff = { assertTrue(attempt.replies.admissionOpen); Result.NO_RESPONSE }
+        // Not confirmed off.
+        Attempt(this, startWithConfirmOff = true).also { attempt ->
+            attempt.confirmOff = { Result.NO_RESPONSE }
             assertTrue(attempt.run() is UntilCommand.NotConfirmedOff)
-            assertTrue(attempt.replies.admissionOpen)
+            assertFalse(attempt.channel.isOwned)
         }
         // The command threw.
         Attempt(this, startWithConfirmOff = false).also { attempt ->
             attempt.duringDispatch = { throw IllegalStateException("su crashed") }
             assertThrows<IllegalStateException> { attempt.run() }
-            assertTrue(attempt.replies.admissionOpen)
+            assertFalse(attempt.channel.isOwned)
+        }
+        // The bookkeeping threw.
+        Attempt(this, startWithConfirmOff = false).also { attempt ->
+            attempt.duringPrepare = { throw IllegalStateException("disk") }
+            assertThrows<IllegalStateException> { attempt.run() }
+            assertFalse(attempt.channel.isOwned)
         }
     }
 }
