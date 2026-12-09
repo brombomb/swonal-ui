@@ -89,7 +89,7 @@ class ExerciseChartRulesTest {
             listOf(
                 row("a", t, 100.0, 5),
                 row("a", t, 100.0, 7, mode = "chains", volume = 742.5), // the stored volume, not weight × reps
-                row("a", t, 300.0, 0, volume = 0.0), // no rep: neither summed nor counted
+                row("a", t, 300.0, 0, volume = 999.0), // no rep: neither summed nor counted
                 row("b", t + 1000, 50.0, 10),
                 row("c", t + 2000, 80.0, 0, volume = 0.0) // a workout with no rep: no point
             ),

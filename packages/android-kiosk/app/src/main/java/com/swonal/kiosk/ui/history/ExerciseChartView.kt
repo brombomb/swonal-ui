@@ -59,7 +59,7 @@ object ExerciseChartMath {
     /**
      * An axis that covers [min]..[max] on step boundaries, never below 0. A flat series (one point, or
      * the same value every time) gets room above and below so it sits mid-chart instead of on an edge.
-     * Whole-number data (reps) never gets a fractional step; no step is finer than [minStep], so two
+     * Whole-number data (reps, volume) never gets a fractional step; no step is finer than [minStep], so two
      * close weights never spread across an axis of meaningless hundredths.
      */
     fun scale(
@@ -133,8 +133,10 @@ object ExerciseChartMath {
             ExerciseChartRules.Metric.BEST_WEIGHT -> "${w(pt.best.weightLb)} $unitLabel × ${pt.best.reps}"
             ExerciseChartRules.Metric.ESTIMATED_1RM ->
                 "Est. 1RM ${w(pt.estimated1RmLb)} $unitLabel (${w(pt.estimated1RmSet.weightLb)} × ${pt.estimated1RmSet.reps})"
-            ExerciseChartRules.Metric.VOLUME ->
-                "${WorkoutDetailFormat.formatVolume(pt.volumeLb, unit)} $unitLabel · ${pt.setCount} ${if (pt.setCount == 1) "set" else "sets"}"
+            ExerciseChartRules.Metric.VOLUME -> {
+                val sets = if (pt.setCount == 1) "set" else "sets"
+                "${WorkoutDetailFormat.formatVolume(pt.volumeLb, unit)} $unitLabel · ${pt.setCount} $sets"
+            }
         }
         val mode = when (metric) {
             ExerciseChartRules.Metric.BEST_WEIGHT -> pt.bestMode
@@ -311,7 +313,9 @@ class ExerciseChartView(context: Context, private val palette: SwonalPalette) : 
         scale = ExerciseChartMath.scale(lo, hi, wholeNumbers = wholeNumbers)
         val ticks = scale.ticks
         tickLabels = ticks.map { ExerciseChartMath.tickLabel(it, scale.step) }
-        labelWidth = tickLabels.fold(labelPaint.measureText(MIN_LABEL_TEXT)) { w, label -> maxOf(w, labelPaint.measureText(label)) }
+        labelWidth = tickLabels.fold(labelPaint.measureText(MIN_LABEL_TEXT)) { widest, label ->
+            maxOf(widest, labelPaint.measureText(label))
+        }
         tickYs = FloatArray(ticks.size)
         xs = FloatArray(count)
         ys = FloatArray(count)
@@ -494,8 +498,9 @@ internal object ExerciseChartSection {
     data class State(val range: ExerciseChartRules.Range, val metric: ExerciseChartRules.Metric)
 
     /**
-     * The choices the chart opens with: [saved] when the page kept some, Volume included (bodyweight always charts reps),
-     * else the shortest range with a workout and Best set. Published at once, so Back restores exactly this.
+     * The choices the chart opens with: [saved] when the page kept some, Volume included (bodyweight
+     * always charts reps), else the shortest range with a workout and Best set. Published at once, so
+     * Back restores exactly this.
      */
     fun initialState(
         points: List<ExerciseChartPoint>,
@@ -615,7 +620,7 @@ internal object ExerciseChartSection {
                     times, values, prs, start, end,
                     startLabel = ExerciseUi.date(start),
                     endLabel = "Today",
-                    // Reps count whole sets; volume is shown whole, like everywhere else in History.
+                    // Reps are whole numbers, and volume is shown whole, as everywhere else in History.
                     wholeNumbers = metric == ExerciseChartRules.Metric.REPS || metric == ExerciseChartRules.Metric.VOLUME,
                     selectedIndex = shown.lastIndex
                 )

@@ -49,7 +49,7 @@ object ExerciseChartRules {
 
     enum class Metric { BEST_WEIGHT, ESTIMATED_1RM, REPS, VOLUME }
 
-    /** One live set with a rep, tagged with its workout, with its stored volume in lb. */
+    /** One live set of the exercise, tagged with its workout, with its stored volume in lb ([points] skips sets with no rep). */
     data class SetInWorkout(
         val sessionId: String,
         val startMs: Long,

@@ -4,6 +4,7 @@ import com.swonal.kiosk.db.history.ExerciseChartPoint
 import com.swonal.kiosk.db.history.ExerciseChartRules
 import com.swonal.kiosk.db.history.ExerciseChartRules.Metric
 import com.swonal.kiosk.db.history.PrRule
+import com.swonal.kiosk.model.Units
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -128,13 +129,12 @@ class ExerciseChartMathTest {
 
     @Test
     fun `volume axes from 1k to 50k have grouped, whole, distinct labels in lb and kg`() {
-        val lbToKg = 0.45359237
         val series = listOf(
             1000.0 to 1200.0, 1000.0 to 5000.0, 3200.0 to 3450.0, 3450.0 to 3450.0,
             8000.0 to 12500.0, 12000.0 to 50000.0, 1000.0 to 50000.0, 49000.0 to 50000.0
         )
         for ((lo, hi) in series) {
-            for (factor in listOf(1.0, lbToKg)) {
+            for (factor in listOf(1.0, Units.LB_TO_KG)) {
                 val s = ExerciseChartMath.scale(lo * factor, hi * factor, wholeNumbers = true)
                 assertTrue(s.lo <= lo * factor && s.hi >= hi * factor, "covers $lo..$hi × $factor: $s")
                 val labels = s.ticks.map { ExerciseChartMath.tickLabel(it, s.step) }
