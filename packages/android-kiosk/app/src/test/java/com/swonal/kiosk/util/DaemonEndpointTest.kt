@@ -18,6 +18,10 @@ class DaemonEndpointTest {
     private val defaultUrl = SwonalPreferences.DEFAULT_DAEMON_URL
     private val ran = mutableListOf<String>()
     private var configOutput = configDump("daemon:\n  host: 0.0.0.0\n  port: 8765\n")
+    private val nul = 0.toChar()
+    private var environOutput = environDump("PATH=/system/bin${nul}HOME=/data")
+    private var environExit = 0
+    private val port = DaemonEndpoint.authoritativePort
     private val originalUncertainty = StockTonalControl.ownershipUncertainty
 
     @BeforeEach
@@ -34,6 +38,7 @@ class DaemonEndpointTest {
                         "swonal-motor-check:done"
                 )
                 DaemonEndpoint.configCommand() -> FakeSu(configOutput)
+                DaemonEndpoint.environCommand() -> FakeSu(environOutput, exitCode = environExit)
                 else -> FakeSu("", exitCode = 1)
             }
         }
@@ -63,10 +68,78 @@ class DaemonEndpointTest {
             append("swonal-daemon-config:done\n")
         }
 
+    private fun environDump(vararg environs: String): String = buildString {
+        environs.forEachIndexed { i, env ->
+            append("swonal-daemon-env:pid=${100 + i}\n").append(env).append(nul).append("\n").append("swonal-daemon-env:end\n")
+        }
+        append("swonal-daemon-env:done\n")
+    }
+
+    private fun accepted(yaml: String) = DaemonEndpoint.configBindsPort(0, configDump(yaml), port)
+
     @Test
-    fun `the silence path is allowed on the default endpoint with the default port deployed`() {
+    fun `the silence path is allowed on the default endpoint with the plain default config`() {
         assertTrue(runBlocking { DevicePower.swonalOwnsMotorNow(defaultUrl) })
         assertTrue(DaemonEndpoint.configCommand() in ran)
+        assertTrue(DaemonEndpoint.environCommand() in ran)
+    }
+
+    @Test
+    fun `the bundled config example is accepted`() {
+        val example = java.io.File("../../tonal-daemon/config.example.yaml")
+        assertTrue(example.isFile, example.absolutePath)
+        assertTrue(DaemonEndpoint.configFileBindsPort(example.readLines(), port))
+    }
+
+    @Test
+    fun `a top-level merge key, anchor, alias, tag or second document refuses`() {
+        configOutput = configDump("base: &b\n  port: 9000\n<<: *b\ndaemon:\n  port: 8765\n")
+        assertFalse(runBlocking { DevicePower.swonalOwnsMotorNow(defaultUrl) })
+        for (yaml in listOf(
+            "<<: {port: 9000}\ndaemon:\n  port: 8765\n",
+            "daemon:\n  <<: *base\n  port: 8765\n",
+            "daemon: &d\n  port: 8765\n",
+            "daemon:\n  port: !!int 8765\n",
+            "daemon:\n  port: 8765\n---\ndaemon:\n  port: 9000\n",
+            "%YAML 1.1\ndaemon:\n  port: 8765\n",
+            "daemon: {port: 8765}\n",
+            "safety: {\n  x: 1 }\ndaemon:\n  port: 8765\n"
+        )) {
+            assertFalse(accepted(yaml), yaml)
+        }
+    }
+
+    @Test
+    fun `a non-loopback host refuses`() {
+        configOutput = configDump("daemon:\n  host: 192.168.1.20\n  port: 8765\n")
+        assertFalse(runBlocking { DevicePower.swonalOwnsMotorNow(defaultUrl) })
+        for (host in listOf("127.0.0.1", "\"localhost\"", "'0.0.0.0'", "\"::\"")) {
+            assertTrue(accepted("daemon:\n  host: $host\n  port: 8765\n"), host)
+        }
+        for (host in listOf("10.0.0.2", "\"\"", "127.0.0.1 extra", "[::]")) {
+            assertFalse(accepted("daemon:\n  host: $host\n  port: 8765\n"), host)
+        }
+    }
+
+    @Test
+    fun `a DAEMON_PORT or supervisor override refuses, and the default or no daemon running passes`() {
+        environOutput = environDump("PATH=/system/bin${nul}DAEMON_PORT=9000")
+        assertFalse(runBlocking { DevicePower.swonalOwnsMotorNow(defaultUrl) })
+        for (env in listOf("DAEMON_PORT=", "DAEMON_PORT=08765", "SWONAL_DAEMON_DIR=/data/other", "SWONAL_DAEMON_CMD=python3 -m src.main --port 9000")) {
+            assertFalse(DaemonEndpoint.environAllowsPort(0, environDump("HOME=/data", env), port), env)
+        }
+        assertTrue(DaemonEndpoint.environAllowsPort(0, environDump("DAEMON_PORT=8765${nul}SWONAL_DAEMON_DIR=/data/swonal/packages/tonal-daemon"), port))
+        assertTrue(DaemonEndpoint.environAllowsPort(0, environDump(), port), "no daemon running")
+    }
+
+    @Test
+    fun `an environ that can't be read refuses`() {
+        environOutput = "swonal-daemon-env:pid=100\n"
+        environExit = 4
+        assertFalse(runBlocking { DevicePower.swonalOwnsMotorNow(defaultUrl) })
+        assertFalse(DaemonEndpoint.environAllowsPort(0, "swonal-daemon-env:pid=100\nDAEMON_PORT=8765\n", port), "cut short")
+        assertFalse(DaemonEndpoint.environAllowsPort(5, "", port), "grep doesn't work")
+        assertFalse(DaemonEndpoint.environAllowsPort(0, environDump(), port, timedOut = true))
     }
 
     @Test
@@ -87,30 +160,33 @@ class DaemonEndpointTest {
     }
 
     @Test
-    fun `a port that can't be established refuses the silence path`() {
+    fun `a config the strict reading can't establish refuses the silence path`() {
         configOutput = "swonal-daemon-config:dir=/data/swonal/packages/tonal-daemon\n"
         assertFalse(runBlocking { DevicePower.swonalOwnsMotorNow(defaultUrl) }, "cut short")
-        for (yaml in listOf("daemon: {port: 8765}\n", "daemon:\n  port: *p\n", "daemon:\n  <<: *base\n", "daemon:\n  port: \"87x\"\n")) {
-            assertFalse(DaemonEndpoint.configBindsDefaultPort(0, configDump(yaml)), yaml)
+        for (yaml in listOf(
+            "daemon:\n  port: *p\n", "daemon:\n  port: \"8765\"\n", "daemon:\n  port: 87x\n", "daemon:\n  port: 010\n",
+            "daemon:\n  port: 8_765\n", "daemon:\n  port: 9000\n", "daemon:\n  host: 0.0.0.0\n", "serial:\n  port: 8765\n",
+            "daemon:\n  port: 8765\n  port: 9000\n", "daemon:\n  port: 8765\ndaemon:\n  port: 9000\n",
+            "daemon:\n  nested:\n    port: 9000\n  port: 8765\n", "daemon:\n  note: |\n    x\n  port: 8765\n",
+            "\"daemon\":\n  port: 9000\n", "daemon:\n\t port: 8765\n", "  daemon:\n    port: 9000\n"
+        )) {
+            assertFalse(accepted(yaml), yaml)
         }
-        assertFalse(DaemonEndpoint.configBindsDefaultPort(0, "swonal-daemon-config:done\n"), "no installed daemon")
-        assertFalse(DaemonEndpoint.configBindsDefaultPort(2, configDump("daemon:\n  port: 8765\n")), "not root")
-        assertFalse(DaemonEndpoint.configBindsDefaultPort(0, configDump("daemon:\n  port: 8765\n"), timedOut = true))
+        assertFalse(DaemonEndpoint.configBindsPort(0, configDump(null), port), "no config file")
+        assertFalse(DaemonEndpoint.configBindsPort(0, "swonal-daemon-config:done\n", port), "no installed daemon")
+        assertFalse(DaemonEndpoint.configBindsPort(2, configDump("daemon:\n  port: 8765\n"), port), "not root")
+        assertFalse(DaemonEndpoint.configBindsPort(0, configDump("daemon:\n  port: 8765\n"), port, timedOut = true))
     }
 
     @Test
     fun `config files are read the way the daemon reads its port`() {
-        // No config: the daemon's built-in default.
-        assertTrue(DaemonEndpoint.configBindsDefaultPort(0, configDump(null)))
-        // No daemon.port: the default. A serial port elsewhere doesn't count.
-        assertTrue(DaemonEndpoint.configBindsDefaultPort(0, configDump("daemon:\n  host: 0.0.0.0\nserial:\n  port: \"/dev/ttyACM0\"\n")))
-        // Comments, quotes and CRLF.
-        assertTrue(DaemonEndpoint.configBindsDefaultPort(0, configDump("# deployed\r\ndaemon:\r\n  port: '8765'  # default\r\n")))
+        // A serial port elsewhere doesn't count; comments and CRLF are fine.
+        assertTrue(accepted("# deployed\r\ndaemon:\r\n  # bind\r\n  host: \"0.0.0.0\"\r\n  port: 8765  # default\r\nserial:\r\n  port: \"/dev/ttyACM0\"\r\n"))
         // Either file binding another port refuses (an unparseable config.yaml falls back to the example).
-        assertFalse(DaemonEndpoint.configBindsDefaultPort(0, configDump("daemon:\n  port: 8765\n", "daemon:\n  port: 9000\n")))
+        assertFalse(DaemonEndpoint.configBindsPort(0, configDump("daemon:\n  port: 8765\n", "daemon:\n  port: 9000\n"), port))
         // A second install directory counts too.
         val both = configDump("daemon:\n  port: 8765\n").removeSuffix("swonal-daemon-config:done\n") +
             configDump("daemon:\n  port: 9100\n", dir = "/data/local/swonal-daemon")
-        assertFalse(DaemonEndpoint.configBindsDefaultPort(0, both))
+        assertFalse(DaemonEndpoint.configBindsPort(0, both, port))
     }
 }
