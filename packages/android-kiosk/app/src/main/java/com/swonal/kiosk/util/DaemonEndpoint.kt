@@ -50,7 +50,8 @@ object DaemonEndpoint {
      * [listenerCommand] over [procRoot] (tests run it under `sh` against a fake tree). Nothing in
      * the script's own text matches the process pattern (`[s]rc[.]main` only matches `src.main`,
      * and the `grep` self-test spells it in two pieces), so neither the shell running it nor the
-     * `su` that started it is taken for a daemon; its own pid is skipped as well. The self-test
+     * `su` that started it is taken for a daemon; its own pid is skipped as well. A command line it
+     * can't read refuses while that process still exists, and is skipped once it's gone. The self-test
      * first proves `grep` can match, so a `grep` that can't would not read as "no daemon running".
      */
     internal fun listenerScript(procRoot: String, requireRoot: Boolean): String {
@@ -63,8 +64,12 @@ object DaemonEndpoint {
         return rootCheck +
             "echo 'python3 -m sr''c.main' | grep -q '$DAEMON_PATTERN' || exit 5; " +
             "for d in $root/[0-9]*; do p=\"\${d##*/}\"; [ \"\$p\" = \"\$\$\" ] && continue; " +
-            "if grep -q '$DAEMON_PATTERN' \"\$d/cmdline\" 2>/dev/null; then " +
-            "echo \"$PID\$p\"; ls -l \"\$d/fd\" || exit 4; echo '$FD_END'; fi; done; " +
+            // grep: 0 a match, 1 none, anything else couldn't read it. Unreadable while the
+            // process still exists refuses (exit 7); a process that is gone is skipped.
+            "grep -q '$DAEMON_PATTERN' \"\$d/cmdline\" 2>/dev/null; r=\$?; " +
+            "if [ \"\$r\" = 0 ]; then " +
+            "echo \"$PID\$p\"; ls -l \"\$d/fd\" || exit 4; echo '$FD_END'; " +
+            "elif [ \"\$r\" != 1 ] && [ -d \"\$d\" ]; then echo '${PREFIX}cmdline-unreadable'; exit 7; fi; done; " +
             "echo '$TCP'; cat $root/net/tcp || exit 6; echo '$TCP_END'; " +
             "echo '$DONE'"
     }
