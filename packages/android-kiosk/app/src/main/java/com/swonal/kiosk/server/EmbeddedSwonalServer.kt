@@ -840,6 +840,8 @@ class EmbeddedSwonalServer(
          * here (a usable id; a known attachment; a weight in range, as a set_weight's); then the
          * repository sends it now or owes it until the weight is off
          * ([SwonalRepository.applyRemoteStepLoad]). This client alone hears back, with step_load_status.
+         * An AUTO step's weight is the lifter's, as the kiosk's own Next loads it, or nothing is sent
+         * ([SwonalRepository.applyRemoteAutoStepLoad]).
          */
         private fun handleStepLoad(obj: JsonObject) {
             val id = (obj["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content
@@ -884,11 +886,28 @@ class EmbeddedSwonalServer(
                 }
                 weightLb = repo.uiStateFlow.value.weightLimits.clamp(w!!)
             }
+            // An AUTO routine step's weight ("auto": JSON true; anything else is no AUTO step, as before): weight_lb
+            // is then the step's own weight (what Auto-Adjust OFF loads, and what a kiosk without this field loads),
+            // and the step's exercise and rep goal pick the lifter's AUTO weight. Malformed fields are refused.
+            var autoStep: SwonalRepository.RemoteAutoStep? = null
+            if (weightLb != null && (obj["auto"] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull == true) {
+                val exerciseId = (obj["exerciseId"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                    ?.takeIf { it.isNotEmpty() } ?: return invalid("Invalid exerciseId")
+                val targetReps = (obj["targetReps"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+                    ?.takeIf { it in 1..AUTO_TARGET_REPS_MAX } ?: return invalid("Invalid targetReps")
+                autoStep = SwonalRepository.RemoteAutoStep(exerciseId, targetReps)
+            }
             if (accessory == null && weightLb == null) return invalid("A step load needs an accessory or a weight_lb")
             // Given but not a lifter id: refused, never taken as the lifter active now.
             val userId = obj["userId"]?.takeIf { it !is JsonNull }?.let { raw ->
                 (raw as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotEmpty() }
                     ?: return invalid("Invalid userId")
+            }
+            if (autoStep != null && weightLb != null) {
+                // An AUTO weight is a lifter's own: without the lifter it can't be worked out, and the step's own
+                // weight would be a placeholder, so nothing is sent.
+                if (userId == null) return invalid("An AUTO step load needs its userId")
+                return repo.applyRemoteAutoStepLoad(id, accessory, autoStep, weightLb, profile, mod, userId, ::reply)
             }
             repo.applyRemoteStepLoad(id, accessory, weightLb, profile, mod, userId, ::reply)
         }
@@ -945,6 +964,9 @@ class EmbeddedSwonalServer(
     companion object {
         /** Unread step_load_status replies one client may have queued before it is closed. */
         const val REPLY_BACKLOG_MAX = 64
+
+        /** The largest rep goal an AUTO step load may name (the engine keeps a remembered rep goal in 1..500). */
+        const val AUTO_TARGET_REPS_MAX = 500
         const val DEFAULT_JSON_MAX_BYTES = 2L * 1024 * 1024
         const val RESTORE_JSON_MAX_BYTES = 10L * 1024 * 1024
         const val SESSION_TTL_MS = 30L * 24 * 60 * 60 * 1000L

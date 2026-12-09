@@ -54,6 +54,7 @@ import {
   NEXT_LOAD_NOT_SENT,
   NOT_CONNECTED,
   refusalNotice,
+  routineStepLoad,
   setAccessoryMessage,
   setWeightMessage,
   START_UNREACHABLE,
@@ -1443,7 +1444,7 @@ export function useSwonalState() {
         // For the lifter the workout was started for: dropped if another lifter is active by the time it arrives.
         const asked = sendStepIntent(
           ex ? resolveAccessory(ex.accessory, firstStep.accessory) : null,
-          { weightLb: firstStep.targetWeightLb, mode: firstStep.mode, modifierPct: firstStep.modifierPct },
+          routineStepLoad(firstStep),
           targetUserId
         );
         // The socket closed while the server started it: the workout stands, its first load wasn't asked for.
@@ -1685,7 +1686,7 @@ export function useSwonalState() {
             // active, only with the weight off on a daemon at v2.10.0 or later (known limit 19).
             const asked = sendStepIntent(
               ex ? resolveAccessory(ex.accessory, nextStep.accessory) : null,
-              { weightLb: nextStep.targetWeightLb, mode: nextStep.mode, modifierPct: nextStep.modifierPct },
+              routineStepLoad(nextStep),
               lifterId
             );
             if (!asked) showMotorNotice(NEXT_LOAD_NOT_SENT);
@@ -1948,7 +1949,7 @@ export function useSwonalState() {
         const ex = exercises.find((e) => e.id === step.exerciseId);
         sendStepIntent(
           ex ? resolveAccessory(ex.accessory, step.accessory) : null,
-          { weightLb: step.targetWeightLb, mode: step.mode, modifierPct: step.modifierPct },
+          routineStepLoad(step),
           activeUser?.id
         );
         return;

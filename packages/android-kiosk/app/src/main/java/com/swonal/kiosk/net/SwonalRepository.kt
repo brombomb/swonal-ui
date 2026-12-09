@@ -6148,6 +6148,60 @@ class SwonalRepository(
         )
     }
 
+    /** A Companion's AUTO routine step ([applyRemoteAutoStepLoad]): its exercise and rep goal. */
+    class RemoteAutoStep(val exerciseId: String, val targetReps: Int)
+
+    /**
+     * A Companion's step load for an AUTO routine step (`step_load` with `"auto": true`) for [userId]: as
+     * [applyRemoteStepLoad], with the weight the kiosk's own Next loads for that step
+     * ([remoteAutoStepWeightLocked]), clamped as any step load's weight; [stepWeightLb], the step's own weight, only
+     * with Auto-Adjust OFF. It never loads the step's own weight in place of one the kiosk can't work out. Under
+     * [telemetryLock], so the lifter shown can't change in between: a load for a lifter not shown goes to
+     * [applyRemoteStepLoad] with no weight and is dropped there (`USER_CHANGED`), and one whose weight isn't known
+     * yet is refused (`AUTO_UNKNOWN`), sending nothing.
+     */
+    fun applyRemoteAutoStepLoad(
+        id: String,
+        accessory: String?,
+        auto: RemoteAutoStep,
+        stepWeightLb: Double,
+        profileMode: String?,
+        modifierPct: Int?,
+        userId: String,
+        reply: (StepLoadStatus) -> Unit
+    ) {
+        synchronized(telemetryLock) {
+            if (userId != activeLifterKey()) {
+                return applyRemoteStepLoad(id, accessory, null, profileMode, modifierPct, userId, reply)
+            }
+            val weightLb = remoteAutoStepWeightLocked(userId, auto, stepWeightLb)
+            if (weightLb == null) {
+                val reason = StepLoadStatus.REASON_AUTO_UNKNOWN
+                return refuseRemoteStepLoad(StepLoadStatus(id, StepLoadStatus.REFUSED, reason, StepLoadStatus.reasonMessage(reason)), reply)
+            }
+            applyRemoteStepLoad(id, accessory, _uiStateFlow.value.weightLimits.clamp(weightLb), profileMode, modifierPct, userId, reply)
+        }
+    }
+
+    /**
+     * Under [telemetryLock]: what the kiosk's own Next loads for [userId] on [auto] ([routineStepWeightLocked]: their
+     * remembered AUTO weight at its rep goal, else a first-time weight from their records, else
+     * [AutoAdjust.AUTO_FIRST_TIME_WEIGHT_LB]; [stepWeightLb] with Auto-Adjust OFF), or null while that can't be
+     * known: their Auto-Adjust setting not read yet, or, with nothing remembered, their records not the ones shown.
+     * In memory, for the lifter shown (a remote start's [refreshAppState] reads both before it answers).
+     */
+    private fun remoteAutoStepWeightLocked(userId: String, auto: RemoteAutoStep, stepWeightLb: Double): Double? {
+        val on = autoAdjustDesired[userId]?.enabled ?: autoAdjustKnown[userId] ?: return null
+        val recordsNeeded = on && rememberedCache.routineAuto(userId, auto.exerciseId, auto.targetReps) == null
+        if (recordsNeeded && _uiStateFlow.value.prsUserId != userId) return null
+        val step = RoutineStep(
+            blockIndex = 0, blockType = "STRAIGHT_SET", itemIndex = 0, exerciseId = auto.exerciseId, setNumber = 1,
+            totalSetsInItem = 1, targetReps = auto.targetReps, targetWeightLb = stepWeightLb, mode = "standard",
+            modifierPct = 0, restSeconds = 0, autoWeight = true
+        )
+        return routineStepWeightLocked(userId, step)
+    }
+
     /**
      * After a set is logged: tells the lifter how Auto-Adjust changed their weight for [lift] (an AUTO step),
      * as "Next set" when the next set loads it ([nextStep], the same lifter next), else naming the exercise.

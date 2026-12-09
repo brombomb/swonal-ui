@@ -1,4 +1,4 @@
-import type { AccessoryType, DynamicMode, StepLoadStatus } from '../types';
+import type { AccessoryType, DynamicMode, RoutineStep, StepLoadStatus } from '../types';
 import { setWeightCommand } from './units';
 
 // The motor messages this client sends and what it tells the lifter about the answers. The client only asks: a
@@ -10,6 +10,24 @@ export interface WeightLoad {
   weightLb: number;
   mode: DynamicMode;
   modifierPct: number;
+  /**
+   * An AUTO routine step's exercise and rep goal: a kiosk loads the lifter's own AUTO weight for them (Auto-Adjust),
+   * and [weightLb], the step's own weight, only where it has none to give (Auto-Adjust off, or a kiosk too old to
+   * know AUTO step loads). server-app has no Auto-Adjust, so its flagged set_weight carries the step's own weight.
+   */
+  auto?: { exerciseId: string; targetReps: number };
+}
+
+/** The load a routine [step] asks for: its weight, mode and modifier, and for an AUTO step what picks the lifter's. */
+export function routineStepLoad(
+  step: Pick<RoutineStep, 'targetWeightLb' | 'mode' | 'modifierPct' | 'autoWeight' | 'exerciseId' | 'targetReps'>
+): WeightLoad {
+  return {
+    weightLb: step.targetWeightLb,
+    mode: step.mode,
+    modifierPct: step.modifierPct,
+    ...(step.autoWeight === true ? { auto: { exerciseId: step.exerciseId, targetReps: step.targetReps } } : {}),
+  };
 }
 
 /** The weight fields for [load], sized as the kiosk sizes them ([setWeightCommand]). */
@@ -43,7 +61,8 @@ export function setAccessoryMessage(accessory: AccessoryType, requireDisengaged 
 /**
  * The step_load asking a kiosk for a step's attachment and weight. The kiosk sends it while the weight is
  * off and owes it while the weight is on, answering with step_load_status for [id]. [userId]: drop it if the
- * active lifter is no longer this one by the time it arrives.
+ * active lifter is no longer this one by the time it arrives. An AUTO step's load ([WeightLoad.auto]) adds
+ * `auto: true` with the step's exerciseId and targetReps; weight_lb stays the step's own weight.
  */
 export function stepLoadMessage(
   id: string,
@@ -57,6 +76,7 @@ export function stepLoadMessage(
     ...(userId ? { userId } : {}),
     ...(accessory ? { accessory } : {}),
     ...(load ? weightFields(load) : {}),
+    ...(load?.auto ? { auto: true, exerciseId: load.auto.exerciseId, targetReps: load.auto.targetReps } : {}),
   };
 }
 

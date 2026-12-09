@@ -224,7 +224,8 @@ export interface StepLoadStatus {
   id: string | null;
   state: 'sent' | 'owed' | 'superseded' | 'dropped' | 'refused';
   // LOCKED: a locked kiosk sends no load. SET_UNLOGGED: the kiosk holds a step load while the set it shows has
-  // reps not logged.
+  // reps not logged. AUTO_UNKNOWN: an AUTO step's weight for its lifter isn't known on the kiosk yet, so nothing
+  // was sent.
   reason?:
     | 'ENGAGED'
     | 'LINK_LOST'
@@ -232,7 +233,8 @@ export interface StepLoadStatus {
     | 'USER_CHANGED'
     | 'INVALID'
     | 'LOCKED'
-    | 'SET_UNLOGGED';
+    | 'SET_UNLOGGED'
+    | 'AUTO_UNKNOWN';
   message: string;
 }
 
