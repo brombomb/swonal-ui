@@ -7,6 +7,7 @@ the real thread catch it. os._exit is always patched (see the `exits` fixture an
 """
 
 import asyncio
+import logging
 import os
 import threading
 import time
@@ -979,10 +980,38 @@ async def test_a_watchdog_disarmed_first_never_commits(manual_checks, exits):
     assert exits.codes == []
 
 
-async def test_an_unsupervised_daemon_sends_weight_off_and_keeps_running(
-    manual_checks, exits, monkeypatch, caplog
+class _Stalls(logging.Handler):
+    """Collects the watchdog's STALLED lines; with `blocked` set, emit() waits for it to clear."""
+
+    def __init__(self) -> None:
+        super().__init__(logging.CRITICAL)
+        self.lines: list = []
+        self.blocked = threading.Event()
+        self.unblocked = threading.Event()
+        self.unblocked.set()
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if "STALLED" in record.getMessage():
+            self.blocked.set()  # a log write is in progress
+            self.unblocked.wait(10.0)
+            self.lines.append(record.getMessage())
+
+
+@pytest.fixture
+def stalls():
+    handler = _Stalls()
+    target = logging.getLogger("tonal-daemon.motor")
+    target.addHandler(handler)
+    yield handler
+    handler.unblocked.set()
+    target.removeHandler(handler)
+
+
+async def test_an_unsupervised_daemon_only_logs_and_keeps_running(
+    manual_checks, exits, monkeypatch, stalls
 ):
-    """Started without supervise-daemon.sh, nothing would restart it: no exit, no commit."""
+    """Started without supervise-daemon.sh, nothing would restart it: no motor command, no
+    commit, no exit. It runs on as it would without the watchdog."""
     monkeypatch.delenv(LOOP_STALL_SUPERVISED_ENV)
     clock = _Clock()
     log: list = []
@@ -991,61 +1020,57 @@ async def test_an_unsupervised_daemon_sends_weight_off_and_keeps_running(
     watchdog = bridge._loop_stall
     mark = len(log)  # after the bring-up's own disengage
     try:
-        with caplog.at_level("CRITICAL", logger="tonal-daemon"):
-            clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
-            assert watchdog.check() is True
-            assert watchdog.check() is False  # once per timeout, not every check
-            clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
-            assert watchdog.check() is True  # still stalled: again
+        clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
+        assert watchdog.check() is True
+        assert await _wait_for(lambda: len(stalls.lines) == 1)
+        assert watchdog.check() is False  # once per timeout, not every check
+        clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
+        assert watchdog.check() is True  # still stalled: again
+        assert await _wait_for(lambda: len(stalls.lines) == 2)
         assert exits.codes == []
         assert not motor_bridge_mod._STALL_EXIT_COMMITTED.is_set()
-        assert log[mark:].count(("board", "disable_resistance")) == 2
-        critical = [r.getMessage() for r in caplog.records if r.levelname == "CRITICAL"]
-        assert len(critical) == 2
+        assert ("board", "disable_resistance") not in log[mark:]  # the motor is left alone
         why = "Not exiting, as nothing would restart this daemon: SWONAL_SUPERVISED=1 is not set"
-        assert all(why in m for m in critical)
-        assert all("Sending a last-resort WEIGHT OFF" in m for m in critical)
+        assert all(why in m for m in stalls.lines)
+        assert all("No WEIGHT OFF is sent from here" in m for m in stalls.lines)
         # The loop ticks again: its cutoffs run, the watch goes on.
         clock.now += 1.0
         assert await _wait_for(lambda: watchdog._last_real_tick == clock.now)
         assert watchdog.armed
         clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
         assert watchdog.check() is True  # a new stall alarms at once
+        assert await _wait_for(lambda: len(stalls.lines) == 3)
     finally:
         await bridge.release_port()  # never refused: nothing was committed
     assert board.closed
 
 
-async def test_an_unsupervised_alarm_never_piles_up_weight_off_threads(
-    manual_checks, exits, monkeypatch, caplog
+async def test_a_blocked_log_sink_never_piles_up_log_threads(
+    manual_checks, exits, monkeypatch, stalls
 ):
     monkeypatch.delenv(LOOP_STALL_SUPERVISED_ENV)
-    monkeypatch.setattr(motor_bridge_mod, "LOOP_STALL_EXIT_GRACE_SEC", 0.2)
     clock = _Clock()
-    transport = _Transport()
-    ctrl = _gated_controller(transport)
-    watchdog = LoopStallWatchdog(MotorBridge(_config(), controller=ctrl), clock=clock)
+    watchdog = LoopStallWatchdog(MotorBridge(_config(), controller=_Board([])), clock=clock)
     watchdog.tick()
     before = set(threading.enumerate())  # other tests' leftovers don't count
-    assert ctrl._write_lock.acquire(timeout=1.0)  # a write that hangs
+    stalls.unblocked.clear()  # the log write hangs
     try:
-        with caplog.at_level("CRITICAL", logger="tonal-daemon"):
-            for _ in range(3):
-                clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
-                assert watchdog.check() is True
-        stuck = [
-            t
-            for t in threading.enumerate()
-            if t.name == "swonal-stall-weight-off" and t not in before
+        for _ in range(3):
+            clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
+            assert watchdog.check() is True
+        assert stalls.blocked.wait(2.0)
+        logging_threads = [
+            t for t in threading.enumerate() if t.name == "swonal-stall-log" and t not in before
         ]
-        assert stuck == [watchdog._off_worker]
-        critical = [r.getMessage() for r in caplog.records if r.levelname == "CRITICAL"]
-        assert len(critical) == 3
-        assert "still waiting for the motor link: no WEIGHT OFF sent" in critical[1]
-        assert exits.codes == []
+        assert logging_threads == [watchdog._log_worker]  # the later alarms were skipped
     finally:
-        ctrl._write_lock.release()
-    assert await _wait_for(lambda: len(transport.writes) == 1)  # the one attempt goes out
+        stalls.unblocked.set()
+    assert await _wait_for(lambda: not watchdog._log_worker.is_alive())
+    assert len(stalls.lines) == 1
+    clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
+    assert watchdog.check() is True  # the sink is free again: logging resumes
+    assert await _wait_for(lambda: len(stalls.lines) == 2)
+    assert exits.codes == []
     _forget(watchdog)
 
 
@@ -1063,46 +1088,51 @@ def test_only_a_daemon_its_supervisor_would_restart_exits(monkeypatch):
     assert "not set" in blocker()
 
 
-async def test_an_orphaned_daemon_alarms_instead_of_exiting(manual_checks, exits, monkeypatch):
+async def test_an_orphaned_daemon_alarms_instead_of_exiting(
+    manual_checks, exits, monkeypatch, stalls
+):
     monkeypatch.setenv(LOOP_STALL_SUPERVISOR_PID_ENV, str(os.getppid() + 1))
     clock = _Clock()
-    board = _Board([])
+    log: list = []
+    board = _Board(log)
     bridge = await _live_bridge(board, clock)
+    mark = len(log)
     try:
         clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
         assert bridge._loop_stall.check() is True
+        assert await _wait_for(lambda: len(stalls.lines) == 1)
+        assert "is no longer its parent" in stalls.lines[0]
         assert exits.codes == []
         assert not motor_bridge_mod._STALL_EXIT_COMMITTED.is_set()
+        assert ("board", "disable_resistance") not in log[mark:]
     finally:
         await bridge.release_port()
     assert board.closed
 
 
-async def test_an_unsupervised_watchdog_thread_keeps_watching(monkeypatch, exits):
+async def test_an_unsupervised_watchdog_thread_keeps_watching(monkeypatch, exits, stalls):
     """The real thread: it alarms again while the loop stays stalled, and after it recovers and
-    stalls again; it never exits."""
+    stalls again; it never exits, and never sends a motor command."""
     monkeypatch.delenv(LOOP_STALL_SUPERVISED_ENV)
     monkeypatch.setattr(motor_bridge_mod, "LOOP_STALL_TIMEOUT_SEC", 0.5)
     monkeypatch.setattr(motor_bridge_mod, "LOOP_STALL_CHECK_INTERVAL_SEC", 0.05)
     log: list = []
     bridge = await _live_bridge(_Board(log))
 
-    def offs():
-        return log.count(("board", "disable_resistance"))
-
     def block_until(n):  # on the event loop's own thread, as a hung callback would
         deadline = time.monotonic() + 6.0
-        while offs() < n and time.monotonic() < deadline:
+        while len(stalls.lines) < n and time.monotonic() < deadline:
             time.sleep(0.02)
-        return offs() >= n
+        return len(stalls.lines) >= n
 
+    mark = len(log)
     try:
-        first = offs()
-        assert block_until(first + 2), "no repeated alarm while stalled"
+        assert block_until(2), "no repeated alarm while stalled"
         resumed = time.monotonic()
         assert await _wait_for(lambda: bridge._loop_stall._last_real_tick >= resumed)  # ticking
-        assert block_until(first + 3), "no alarm on a second stall"
+        assert block_until(3), "no alarm on a second stall"
         assert exits.codes == []
+        assert ("board", "disable_resistance") not in log[mark:]
         assert bridge._loop_stall._thread.is_alive()
     finally:
         await bridge.release_port()
