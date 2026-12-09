@@ -14,14 +14,27 @@ import android.os.SystemClock
  *
  * While it is set, Restart and Shut Down are refused (see [PowerActionLockPolicy.resolveLock]): the
  * lifter is sent to the power switch on the back of the Tonal.
+ *
+ * The persisted state is read once, by [load] (on Dispatchers.IO at startup); until then it counts
+ * as uncertain, and later checks use memory only. A change may start only once the record is on
+ * disk: if it can't be saved, [begin] throws [MarkerNotSavedException] and the change must not run.
+ * [onMarkerNotSaved] reports that (the app logs it).
  */
-class OwnershipUncertainty(private val store: Store) {
+class OwnershipUncertainty(
+    private val store: Store,
+    private val onMarkerNotSaved: () -> Unit = {}
+) {
 
     /** Where the "uncertain this boot" bit is kept across kiosk process restarts. */
     interface Store {
         fun loadUncertainThisBoot(): Boolean
-        fun saveUncertainThisBoot(uncertain: Boolean)
+
+        /** Returns whether it was written to disk. */
+        fun saveUncertainThisBoot(uncertain: Boolean): Boolean
     }
+
+    /** The record couldn't be saved before an ownership change, so the change wasn't started. */
+    class MarkerNotSavedException : IllegalStateException(MARKER_NOT_SAVED_MESSAGE)
 
     /** One change in flight; [finish] it exactly once (later calls are ignored). */
     inner class Change internal constructor() {
@@ -34,7 +47,8 @@ class OwnershipUncertainty(private val store: Store) {
                 finished = true
                 inFlight--
                 if (!known) ambiguous = true
-                if (inFlight == 0 && ambiguous == false) store.saveUncertainThisBoot(false)
+                // A clear that fails leaves the record on disk: the safe side.
+                if (inFlight == 0 && ambiguous == false && store.saveUncertainThisBoot(false)) onDisk = false
             }
         }
     }
@@ -42,28 +56,67 @@ class OwnershipUncertainty(private val store: Store) {
     private val lock = Any()
     private var inFlight = 0
 
-    /** Loaded on first use: an earlier process's change this boot may still land. */
+    /** Null until [load]: an earlier process's change this boot may still land. */
     private var ambiguous: Boolean? = null
 
-    private fun loadedAmbiguous(): Boolean =
-        ambiguous ?: store.loadUncertainThisBoot().also { ambiguous = it }
+    /** Whether the store holds "uncertain" (so a new change needn't write it again). */
+    private var onDisk = false
 
-    /** Records a change as started, persisted before it runs (so a crash mid-change keeps it). */
-    fun begin(): Change = synchronized(lock) {
-        val wasSet = inFlight > 0 || loadedAmbiguous()
-        inFlight++
-        if (!wasSet) store.saveUncertainThisBoot(true)
-        Change()
+    /**
+     * Reads the persisted state. Call once at startup, on Dispatchers.IO, before power actions are
+     * available; later calls do nothing. Until it runs, [isUncertain] reports uncertain.
+     */
+    fun load() {
+        if (synchronized(lock) { ambiguous != null }) return
+        val persisted = store.loadUncertainThisBoot()
+        synchronized(lock) {
+            if (ambiguous == null) {
+                ambiguous = persisted
+                onDisk = persisted
+            }
+        }
     }
 
-    fun isUncertain(): Boolean = synchronized(lock) { inFlight > 0 || loadedAmbiguous() }
+    /**
+     * Records a change as started, on disk before it runs (so a crash mid-change keeps it). Off the
+     * main thread. Throws [MarkerNotSavedException] if the record can't be saved: the change must
+     * not start then, and this process stays uncertain until it restarts.
+     */
+    fun begin(): Change {
+        load()
+        synchronized(lock) {
+            if (!onDisk) {
+                if (!store.saveUncertainThisBoot(true)) {
+                    ambiguous = true
+                    onMarkerNotSaved()
+                    throw MarkerNotSavedException()
+                }
+                onDisk = true
+            }
+            inFlight++
+            return Change()
+        }
+    }
+
+    /** Memory only: uncertain while a change runs, after an ambiguous one, or before [load]. */
+    fun isUncertain(): Boolean = synchronized(lock) { inFlight > 0 || ambiguous != false }
 
     /** For a process that holds nothing on disk (tests, before the app sets the real store). */
     class InMemoryStore : Store {
         @Volatile var uncertain = false
-        override fun loadUncertainThisBoot() = uncertain
-        override fun saveUncertainThisBoot(uncertain: Boolean) {
+
+        /** Tests: every save fails (nothing is written). */
+        @Volatile var failSaves = false
+
+        @Volatile var loads = 0
+        override fun loadUncertainThisBoot(): Boolean {
+            loads++
+            return uncertain
+        }
+        override fun saveUncertainThisBoot(uncertain: Boolean): Boolean {
+            if (failSaves) return false
             this.uncertain = uncertain
+            return true
         }
     }
 
@@ -85,7 +138,7 @@ class OwnershipUncertainty(private val store: Store) {
             return sameBoot
         }
 
-        override fun saveUncertainThisBoot(uncertain: Boolean) {
+        override fun saveUncertainThisBoot(uncertain: Boolean): Boolean =
             if (uncertain) {
                 prefs.edit()
                     .putString(KEY_BOOT_ID, DevicePower.bootId() ?: "")
@@ -94,12 +147,18 @@ class OwnershipUncertainty(private val store: Store) {
             } else {
                 prefs.edit().clear().commit()
             }
-        }
 
         private companion object {
             const val PREFS = "swonal_motor_ownership"
             const val KEY_BOOT_ID = "uncertain_boot_id"
             const val KEY_ELAPSED = "uncertain_elapsed_ms"
         }
+    }
+
+    companion object {
+        /** Shown when [begin] refused a change because the record couldn't be saved. */
+        const val MARKER_NOT_SAVED_MESSAGE =
+            "Swonal couldn't save a safety record to storage, so it didn't change Stock Tonal state. " +
+                "Check free storage and try again. Until Tonal restarts, use its power switch to restart or shut down."
     }
 }

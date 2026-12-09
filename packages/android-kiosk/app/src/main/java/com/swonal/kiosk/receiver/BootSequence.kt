@@ -88,8 +88,14 @@ class BootSequence(private val host: Host) {
         for (command in plan.afterKioskExit) {
             if (command.contains(BootPlanner.MCB_SERVICE_PACKAGE)) {
                 // Changes who owns the motor: uncertain until its exit status is seen, and until
-                // reboot if it timed out (Magisk may still run it).
-                val change = host.ownershipUncertainty.begin()
+                // reboot if it timed out (Magisk may still run it). Not run at all if that record
+                // can't be saved first (the motor check below records what the state really is).
+                val change = try {
+                    host.ownershipUncertainty.begin()
+                } catch (e: com.swonal.kiosk.util.OwnershipUncertainty.MarkerNotSavedException) {
+                    host.error("Not running '$command': ${e.message}")
+                    continue
+                }
                 var known = false
                 try {
                     known = !runRoot(command).timedOut

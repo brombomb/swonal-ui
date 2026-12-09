@@ -29,7 +29,7 @@ object StockTonalControl {
      * [OwnershipUncertainty]). The app replaces this with the persisted store at startup.
      */
     @Volatile
-    var ownershipUncertainty = OwnershipUncertainty(OwnershipUncertainty.InMemoryStore())
+    var ownershipUncertainty = OwnershipUncertainty(OwnershipUncertainty.InMemoryStore()).apply { load() }
 
     /** What a tracked ownership change returned, and whether its result is known. */
     class Tracked<T>(val value: T, val known: Boolean)
@@ -37,6 +37,8 @@ object StockTonalControl {
     /**
      * Runs [change] under [ownershipUncertainty]: recorded before it starts (off the main thread),
      * cleared only if it reports a known result. A throw or a cancellation leaves it set until reboot.
+     * Throws [OwnershipUncertainty.MarkerNotSavedException], without running [change], if the record
+     * couldn't be saved first.
      */
     suspend fun <T> trackOwnershipChange(
         uncertainty: OwnershipUncertainty = ownershipUncertainty,
@@ -121,14 +123,16 @@ object StockTonalControl {
     }
 
     /**
-     * Whether a hand-off request that threw [e] has a known result: a reply with an error status
-     * (the handler finished), or a request that certainly never reached its target (refused
-     * connection, unknown host, or one that couldn't be built). Anything else, such as a read
-     * timeout after it was sent, may still take effect.
+     * Whether a hand-off request that threw [e] has a known result: a 4xx reply (the Home Server or
+     * the daemon refused it), or a request that certainly never reached its target (refused
+     * connection, unknown host, or one that couldn't be built). Anything else may still take
+     * effect: a read timeout after it was sent, or a 5xx such as the Home Server's 502/503/504,
+     * which doesn't prove whether the daemon received it or finished.
      */
     fun handOffResultKnown(e: Throwable): Boolean =
-        e is com.swonal.kiosk.net.ApiHttpException || e is java.net.ConnectException ||
-            e is java.net.UnknownHostException || e is IllegalArgumentException
+        (e is com.swonal.kiosk.net.ApiHttpException && e.statusCode in 400..499) ||
+            e is java.net.ConnectException || e is java.net.UnknownHostException ||
+            e is IllegalArgumentException
 
     /**
      * Runs `pm disable` / `pm enable` as root, giving up after [BootPlanner.ROOT_COMMAND_TIMEOUT_MS]

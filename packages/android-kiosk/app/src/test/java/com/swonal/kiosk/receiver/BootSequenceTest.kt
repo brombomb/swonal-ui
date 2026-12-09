@@ -32,12 +32,14 @@ class BootSequenceTest {
     private class FakeHost(
         override val takeOverMotor: Boolean,
         override val keepWifiAdb: Boolean = true,
+        val ownershipStore: com.swonal.kiosk.util.OwnershipUncertainty.InMemoryStore =
+            com.swonal.kiosk.util.OwnershipUncertainty.InMemoryStore(),
         private val respond: (String) -> BoundedShell.Result
     ) : BootSequence.Host {
         val events = mutableListOf<String>()
         var recorded: MotorBootOutcome? = null
         override val ownershipUncertainty =
-            com.swonal.kiosk.util.OwnershipUncertainty(com.swonal.kiosk.util.OwnershipUncertainty.InMemoryStore())
+            com.swonal.kiosk.util.OwnershipUncertainty(ownershipStore).apply { load() }
 
         override fun launchKiosk() {
             events += LAUNCH
@@ -90,6 +92,21 @@ class BootSequenceTest {
             val done = FakeHost(takeOver, respond = { if (it == motorCommand) failed else base(it) })
             BootSequence(done).run()
             assertFalse(done.ownershipUncertainty.isUncertain(), "takeOver=$takeOver: ${done.events}")
+        }
+    }
+
+    @Test
+    fun `a motor command whose ownership record can't be saved isn't run, and ownership stays uncertain`() {
+        for (takeOver in listOf(true, false)) {
+            val motorCommand = if (takeOver) BootPlanner.TAKE_OVER_MOTOR else BootPlanner.RETURN_MOTOR_TO_STOCK
+            val store = com.swonal.kiosk.util.OwnershipUncertainty.InMemoryStore().apply { failSaves = true }
+            val host = FakeHost(takeOver, respond = responder(check = checkStock), ownershipStore = store)
+            BootSequence(host).run()
+            assertFalse(host.events.contains("su:$motorCommand"), "takeOver=$takeOver: ${host.events}")
+            assertTrue(host.ownershipUncertainty.isUncertain(), "takeOver=$takeOver")
+            // The check still runs and the kiosk still launches.
+            assertTrue(host.events.contains("su:${BootPlanner.motorStateCheckCommand()}"), "takeOver=$takeOver: ${host.events}")
+            assertTrue(host.events.last() == LAUNCH, "takeOver=$takeOver: ${host.events}")
         }
     }
 

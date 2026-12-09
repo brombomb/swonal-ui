@@ -3,6 +3,7 @@ package com.swonal.kiosk.util
 import com.swonal.kiosk.receiver.DaemonPresence
 import com.swonal.kiosk.receiver.MotorStateCheck
 import com.swonal.kiosk.receiver.StockServiceState
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
@@ -258,8 +259,9 @@ object PowerActionLockPolicy {
      * byte makes it an answer ([LockAnswer] from [requestLock]), which wins over the restart without
      * confirmation. Requests sent by others meanwhile (the lock keeper's, [otherReplies]) count the
      * same way: those still out are waited for, and a reply to one since the attempt began
-     * ([otherRepliesMark]) is an answer too. A hung daemon can therefore hold the command back by up
-     * to one request's read timeout. [weightReportedOn] should latch any weight-on reading since the
+     * ([otherRepliesMark]) is an answer too. An error from either source refuses, even if an
+     * acknowledgement came before or after it. A hung daemon can therefore hold the command back by
+     * up to one request's read timeout. [weightReportedOn] should latch any weight-on reading since the
      * attempt began.
      */
     suspend fun prepareCommand(
@@ -272,14 +274,21 @@ object PowerActionLockPolicy {
         prepare: suspend () -> Unit
     ): BeforeCommand = coroutineScope {
         val outer = this
-        val answer = AtomicReference<LockAnswer?>(null)
+        val ownAck = AtomicBoolean(false)
+        val ownError = AtomicBoolean(false)
         val sent = java.util.Collections.synchronizedList(ArrayList<Deferred<LockAnswer>>())
         // Requests are siblings of the sending loop (in [outer]), so stopping the loop doesn't cancel them.
         val sender = if (listening) {
             launch {
-                while (answer.get() == null) {
+                while (!ownAck.get() && !ownError.get()) {
                     sent += outer.async {
-                        requestLock().also { if (it != LockAnswer.NO_ANSWER) answer.compareAndSet(null, it) }
+                        requestLock().also {
+                            when (it) {
+                                LockAnswer.ACKNOWLEDGED -> ownAck.set(true)
+                                LockAnswer.ERROR -> ownError.set(true)
+                                LockAnswer.NO_ANSWER -> Unit
+                            }
+                        }
                     }
                     delay(LOCK_RETRY_INTERVAL_MS)
                 }
@@ -296,7 +305,13 @@ object PowerActionLockPolicy {
         // Every request finishes on the kiosk's side first (a reply queued at the boundary included).
         synchronized(sent) { ArrayList(sent) }.awaitAll()
         if (listening) otherReplies?.awaitNoneOut()
-        val late = answer.get() ?: if (listening) otherReplies?.replySince(otherRepliesMark) else null
+        // Any error from either source refuses, whatever came before or after it.
+        val keeper = if (listening) otherReplies?.replySince(otherRepliesMark) else null
+        val late = when {
+            ownError.get() || keeper == LockAnswer.ERROR -> LockAnswer.ERROR
+            ownAck.get() || keeper == LockAnswer.ACKNOWLEDGED -> LockAnswer.ACKNOWLEDGED
+            else -> null
+        }
         when {
             ownershipUncertain() -> BeforeCommand.REFUSE_OWNERSHIP_UNCERTAIN
             weightReportedOn() -> BeforeCommand.REFUSE_WEIGHT_ON
