@@ -172,6 +172,46 @@ class OwnershipUncertaintyTest {
     }
 
     @Test
+    fun `a toggle cancelled while su is being started destroys it, keeps ownership uncertain and refuses Restart`() {
+        val su = StuckSu()
+        val inside = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        // Blocks inside the start, after the process exists, until the test has cancelled.
+        RootShell.startProcess = {
+            inside.countDown()
+            release.await(5, TimeUnit.SECONDS)
+            su
+        }
+        try {
+            runBlocking {
+                val toggle = launch(Dispatchers.Default) { StockTonalControl.applyDisabled(false, uncertainty) }
+                assertTrue(inside.await(5, TimeUnit.SECONDS))
+                toggle.cancel()
+                release.countDown()
+                toggle.join()
+            }
+            assertTrue(su.destroyed.await(5, TimeUnit.SECONDS), "the started su process is destroyed")
+            assertTrue(uncertainty.isUncertain())
+            val outcome = runBlocking {
+                PowerActionLockPolicy.resolveLock(
+                    action = DevicePower.Action.RESTART,
+                    requestLock = { PowerActionLockPolicy.LockAnswer.ACKNOWLEDGED },
+                    swonalOwnsMotor = { true },
+                    weightReportedOn = { false },
+                    ownershipUncertain = { uncertainty.isUncertain() },
+                    confirmation = RestartConfirmation { 0L },
+                    nowMs = { 0L },
+                    onAskToConfirmRestart = {},
+                    onRestartConfirmed = {}
+                )
+            }
+            assertEquals(PowerActionLockPolicy.Outcome.REFUSE_OWNERSHIP_UNCERTAIN, outcome)
+        } finally {
+            RootShell.startProcess = { Runtime.getRuntime().exec(it) }
+        }
+    }
+
+    @Test
     fun `a cancellation after su started is rethrown, not reported as su not starting`() {
         var got: Any? = "nothing"
         runBlocking {

@@ -361,7 +361,9 @@ class PowerActionLockPolicyTest {
         daemon: FakeDaemon = FakeDaemon(listOf(LockAnswer.NO_ANSWER)),
         weightReportedOn: () -> Boolean = { false },
         ownershipUncertain: () -> Boolean = { false },
-        prepareMs: Long = 50L
+        prepareMs: Long = 50L,
+        keeper: LockReplyLog? = null,
+        keeperMark: Long = 0L
     ): Pair<PowerActionLockPolicy.BeforeCommand, Long> {
         var doneAtMs = -1L
         val job = async {
@@ -370,6 +372,8 @@ class PowerActionLockPolicyTest {
                 requestLock = { daemon.request() },
                 weightReportedOn = weightReportedOn,
                 ownershipUncertain = ownershipUncertain,
+                otherReplies = keeper,
+                otherRepliesMark = keeperMark,
                 prepare = { delay(prepareMs) }
             ).also { doneAtMs = testScheduler.currentTime }
         }
@@ -420,6 +424,50 @@ class PowerActionLockPolicyTest {
         val (next, doneAtMs) = prepare(daemon = daemon)
         assertEquals(PowerActionLockPolicy.BeforeCommand.REFUSE, next)
         assertEquals(10_000L, doneAtMs)
+    }
+
+    @Test
+    fun `a lock keeper reply during preparation counts as the daemon answering`() = runTest {
+        // Our own requests to a hung daemon all go unanswered; the keeper's request is answered.
+        for ((keeperAnswer, expected) in listOf(
+            LockAnswer.ACKNOWLEDGED to PowerActionLockPolicy.BeforeCommand.CONFIRM_OFF_FIRST,
+            LockAnswer.ERROR to PowerActionLockPolicy.BeforeCommand.REFUSE
+        )) {
+            val keeper = LockReplyLog()
+            val mark = keeper.mark()
+            val keeperJob = launch {
+                delay(20L)
+                keeper.record { delay(10L); keeperAnswer }
+            }
+            val (next, _) = prepare(daemon = FakeDaemon(listOf(LockAnswer.NO_ANSWER), answerDelayMs = 10_000L), keeper = keeper, keeperMark = mark)
+            keeperJob.cancel()
+            assertEquals(expected, next, "keeper $keeperAnswer")
+        }
+    }
+
+    @Test
+    fun `a lock keeper request still out when preparation ends is waited for`() = runTest {
+        val keeper = LockReplyLog()
+        val mark = keeper.mark()
+        // Sent at 40 ms, answered 5 s later: well after the 50 ms preparation and our own answers.
+        val keeperJob = launch {
+            delay(40L)
+            keeper.record { delay(5_000L); LockAnswer.ACKNOWLEDGED }
+        }
+        val (next, doneAtMs) = prepare(keeper = keeper, keeperMark = mark)
+        keeperJob.cancel()
+        assertEquals(PowerActionLockPolicy.BeforeCommand.CONFIRM_OFF_FIRST, next)
+        assertEquals(5_040L, doneAtMs)
+    }
+
+    @Test
+    fun `a lock keeper reply from before the attempt doesn't count, and the confirm-off path ignores the keeper`() = runTest {
+        val keeper = LockReplyLog()
+        keeper.record { LockAnswer.ACKNOWLEDGED }
+        val (silent, _) = prepare(keeper = keeper, keeperMark = keeper.mark())
+        assertEquals(PowerActionLockPolicy.BeforeCommand.GO, silent)
+        val (confirmed, _) = prepare(listening = false, keeper = keeper, keeperMark = 0L)
+        assertEquals(PowerActionLockPolicy.BeforeCommand.GO, confirmed)
     }
 
     @Test

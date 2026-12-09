@@ -2665,6 +2665,9 @@ class MainActivity : AppCompatActivity() {
                 // even if it is off again by the next reading. Used only where the daemon never
                 // answered (so it disengaged nothing that could explain a weight-on frame).
                 val weightOnMark = repo.weightOnMark()
+                // Replies the lock keeper hears from here (it runs during a retry, and from the
+                // bookkeeping on) count as the daemon answering too.
+                val keeperRepliesMark = power.lockKeeperReplies.mark()
                 val lockOutcome = com.swonal.kiosk.util.PowerActionLockPolicy.resolveLock(
                     action = action,
                     requestLock = { com.swonal.kiosk.net.AppUpdateManager.requestDaemonMaintenanceLock(daemonUrl, locked = true) },
@@ -2735,6 +2738,8 @@ class MainActivity : AppCompatActivity() {
                             repo.isWeightCurrentlyEngaged() || (noAnswerPath && repo.weightOnFrameSince(weightOnMark))
                         },
                         ownershipUncertain = { com.swonal.kiosk.util.StockTonalControl.ownershipUncertainty.isUncertain() },
+                        otherReplies = power.lockKeeperReplies,
+                        otherRepliesMark = keeperRepliesMark,
                         prepare = {
                             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { power.markLockedUntilReboot(ctx) }
                             power.keepLockedUntilReboot(daemonUrl)

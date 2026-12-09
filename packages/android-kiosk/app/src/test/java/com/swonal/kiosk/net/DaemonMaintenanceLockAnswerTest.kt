@@ -1,5 +1,6 @@
 package com.swonal.kiosk.net
 
+import com.swonal.kiosk.util.PowerActionLockPolicy
 import com.swonal.kiosk.util.PowerActionLockPolicy.LockAnswer
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
@@ -8,6 +9,7 @@ import okhttp3.mockwebserver.SocketPolicy
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -101,6 +103,49 @@ class DaemonMaintenanceLockAnswerTest {
             val answer = AppUpdateManager.requestDaemonMaintenanceLock("http://127.0.0.1:${listener.localPort}", locked = true)
             assertEquals(LockAnswer.ERROR, answer)
             listener.close()
+            acceptor.join(1_000L)
+        }
+    }
+
+    @Test
+    fun `a daemon that writes one byte during preparation and then stalls doesn't get the restart`() = runBlocking {
+        // A real local socket: the server reads the request, sends one byte, then stalls.
+        ServerSocket(0, 50, InetAddress.getByName("127.0.0.1")).use { listener ->
+            val accepted = mutableListOf<java.net.Socket>()
+            val acceptor = thread(isDaemon = true) {
+                try {
+                    while (true) {
+                        val socket = listener.accept()
+                        synchronized(accepted) { accepted += socket }
+                        val request = StringBuilder()
+                        val input = socket.getInputStream()
+                        while (!request.endsWith("}")) {
+                            val b = input.read()
+                            if (b < 0) break
+                            request.append(b.toChar())
+                        }
+                        socket.getOutputStream().apply {
+                            write('H'.code)
+                            flush()
+                        }
+                    }
+                } catch (_: SocketException) {
+                    // Listener closed: test over.
+                }
+            }
+            val url = "http://127.0.0.1:${listener.localPort}"
+            val next = PowerActionLockPolicy.prepareCommand(
+                listening = true,
+                requestLock = { AppUpdateManager.requestDaemonMaintenanceLock(url, locked = true) },
+                weightReportedOn = { false },
+                ownershipUncertain = { false },
+                // The marker write: over long before the stalled reply's 10 s read timeout.
+                prepare = { kotlinx.coroutines.delay(100L) }
+            )
+            assertNotEquals(PowerActionLockPolicy.BeforeCommand.GO, next)
+            assertEquals(PowerActionLockPolicy.BeforeCommand.REFUSE, next)
+            listener.close()
+            synchronized(accepted) { accepted.forEach { runCatching { it.close() } } }
             acceptor.join(1_000L)
         }
     }

@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Executes privileged system shell commands via root (su).
@@ -93,9 +94,11 @@ object RootShell {
     }
 
     suspend fun runWithTimeout(command: String, timeoutMs: Long): CommandResult? {
+        val started = AtomicReference<Process?>(null)
         val process = try {
-            withContext(Dispatchers.IO) { startProcess(arrayOf("su", "-c", command)) }
+            withContext(Dispatchers.IO) { startProcess(arrayOf("su", "-c", command)).also { started.set(it) } }
         } catch (e: CancellationException) {
+            started.get()?.let { runCatching { it.destroy() } }
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Failed to run root command: $command", e)

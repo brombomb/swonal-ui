@@ -256,14 +256,19 @@ object PowerActionLockPolicy {
      * listening until the command. Once [prepare] ends no more go out, and every request already out
      * is waited for before deciding: one still unfinished is never taken as silence, and any reply
      * byte makes it an answer ([LockAnswer] from [requestLock]), which wins over the restart without
-     * confirmation. A hung daemon can therefore hold the command back by up to one request's read
-     * timeout. [weightReportedOn] should latch any weight-on reading since the attempt began.
+     * confirmation. Requests sent by others meanwhile (the lock keeper's, [otherReplies]) count the
+     * same way: those still out are waited for, and a reply to one since the attempt began
+     * ([otherRepliesMark]) is an answer too. A hung daemon can therefore hold the command back by up
+     * to one request's read timeout. [weightReportedOn] should latch any weight-on reading since the
+     * attempt began.
      */
     suspend fun prepareCommand(
         listening: Boolean,
         requestLock: suspend () -> LockAnswer,
         weightReportedOn: () -> Boolean,
         ownershipUncertain: () -> Boolean,
+        otherReplies: LockReplyLog? = null,
+        otherRepliesMark: Long = 0L,
         prepare: suspend () -> Unit
     ): BeforeCommand = coroutineScope {
         val outer = this
@@ -290,7 +295,8 @@ object PowerActionLockPolicy {
         sender?.join()
         // Every request finishes on the kiosk's side first (a reply queued at the boundary included).
         synchronized(sent) { ArrayList(sent) }.awaitAll()
-        val late = answer.get()
+        if (listening) otherReplies?.awaitNoneOut()
+        val late = answer.get() ?: if (listening) otherReplies?.replySince(otherRepliesMark) else null
         when {
             ownershipUncertain() -> BeforeCommand.REFUSE_OWNERSHIP_UNCERTAIN
             weightReportedOn() -> BeforeCommand.REFUSE_WEIGHT_ON
