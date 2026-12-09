@@ -59,7 +59,7 @@ class BodyMapPathsTest {
 
     @Test
     fun `every path is valid SVG path data inside the viewBox`() {
-        assertEquals(41, kotlinPaths.size)
+        assertEquals(40, kotlinPaths.size) // 36 muscle paths, 2 neutral, 2 outline.
         val xs = BodyMapPaths.VIEW_LEFT..(BodyMapPaths.VIEW_LEFT + BodyMapPaths.VIEW_WIDTH)
         val ys = BodyMapPaths.VIEW_TOP..(BodyMapPaths.VIEW_TOP + BodyMapPaths.VIEW_HEIGHT)
         for (d in kotlinPaths) {
