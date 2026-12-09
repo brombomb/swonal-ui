@@ -18,6 +18,17 @@ class MotorAdmissionTest {
     private fun reset() {
         DevicePower.actionInProgress.set(false)
         StockTonalControl.releaseOwnershipChange()
+        MotorAdmission.powerStateRestored.set(true)
+    }
+
+    @Test
+    fun `a hand-off request before the pending Restart state is restored is refused`() {
+        // The embedded API can take a request before the activity restores it at startup.
+        MotorAdmission.powerStateRestored.set(false)
+        assertEquals(POWER_STATE_NOT_RESTORED_MESSAGE, StockTonalControl.tryClaimOwnershipChange())
+        assertFalse(StockTonalControl.ownershipChangeInProgress.get())
+        MotorAdmission.powerStateRestored.set(true)
+        assertNull(StockTonalControl.tryClaimOwnershipChange())
     }
 
     @Test

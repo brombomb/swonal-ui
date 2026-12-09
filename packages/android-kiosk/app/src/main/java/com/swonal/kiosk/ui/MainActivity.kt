@@ -2623,6 +2623,11 @@ class MainActivity : AppCompatActivity() {
                     ).show()
                     return
                 }
+                // Only Stock Tonal changes wait for the restore; listed for completeness.
+                com.swonal.kiosk.util.MotorAdmission.Refusal.POWER_STATE_NOT_RESTORED -> {
+                    Toast.makeText(this, com.swonal.kiosk.util.POWER_STATE_NOT_RESTORED_MESSAGE, Toast.LENGTH_LONG).show()
+                    return
+                }
             }
             power.primaryInFlight.set(true)
             // The update owns the maintenance lock while it installs; releasing it here would drop

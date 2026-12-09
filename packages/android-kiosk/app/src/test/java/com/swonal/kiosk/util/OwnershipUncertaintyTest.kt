@@ -159,6 +159,71 @@ class OwnershipUncertaintyTest {
         assertFalse(clean.isUncertain())
     }
 
+    @Test
+    fun `a kiosk death between the pending record and the boot command dispatch leaves the boot uncertain`() {
+        uncertainty.beginBootWork()
+        // The process dies before dispatching: the next one finds the record.
+        val next = afterProcessRestart()
+        assertTrue(next.isUncertain())
+        assertEquals(store.currentBoot, store.recordedBoot, "converted into the sticky mark")
+        assertTrue(afterProcessRestart().isUncertain())
+    }
+
+    @Test
+    fun `boot work with a definitive exit removes its record, and one without becomes the sticky mark`() {
+        uncertainty.beginBootWork()
+        assertTrue(uncertainty.isUncertain(), "while the command runs")
+        // This process's own startup load doesn't take its running command for a leftover.
+        uncertainty.load()
+        uncertainty.finishBootWork(definitive = true)
+        assertFalse(uncertainty.isUncertain())
+        assertEquals(null, store.pendingBoot)
+        assertEquals(null, store.recordedBoot)
+        assertFalse(afterProcessRestart().isUncertain())
+
+        uncertainty.beginBootWork()
+        uncertainty.finishBootWork(definitive = false)
+        assertTrue(uncertainty.isUncertain())
+        assertEquals(store.currentBoot, store.recordedBoot)
+        assertTrue(afterProcessRestart().isUncertain())
+    }
+
+    @Test
+    fun `a startup load while this process's boot command runs isn't taken for a leftover`() {
+        val own = OwnershipUncertainty.InMemoryStore()
+        val fresh = OwnershipUncertainty(own)
+        fresh.beginBootWork()
+        fresh.load()
+        fresh.finishBootWork(definitive = true)
+        assertFalse(fresh.isUncertain())
+        assertEquals(null, own.recordedBoot)
+    }
+
+    @Test
+    fun `a pending record from another boot is ignored without being deleted`() {
+        store.pendingBoot = "boot-0"
+        assertFalse(afterProcessRestart().isUncertain())
+        assertEquals("boot-0", store.pendingBoot)
+    }
+
+    @Test
+    fun `a pending record that can't be saved stops the boot command, and a failed removal stays uncertain`() {
+        store.failSaves = true
+        var reported = 0
+        val failing = OwnershipUncertainty(store) { reported++ }.apply { load() }
+        assertTrue(runCatching { failing.beginBootWork() }.exceptionOrNull() is OwnershipUncertainty.MarkerNotSavedException)
+        assertEquals(1, reported)
+        assertFalse(failing.isUncertain(), "nothing was dispatched")
+        // Saved, then the removal fails: the record is left for a later process, and this one stays uncertain.
+        store.failSaves = false
+        failing.beginBootWork()
+        store.failSaves = true
+        failing.finishBootWork(definitive = true)
+        assertTrue(failing.isUncertain())
+        store.failSaves = false
+        assertTrue(afterProcessRestart().isUncertain())
+    }
+
     /** A store whose read blocks until [release], after opening [reading]. */
     private class SlowLoadStore(val inner: OwnershipUncertainty.InMemoryStore) : OwnershipUncertainty.Store {
         val reading = CountDownLatch(1)
@@ -170,6 +235,9 @@ class OwnershipUncertaintyTest {
             return marked
         }
         override fun markThisBoot(): Boolean = inner.markThisBoot()
+        override fun bootWorkPendingThisBoot(): Boolean = inner.bootWorkPendingThisBoot()
+        override fun markBootWorkPending(): Boolean = inner.markBootWorkPending()
+        override fun clearBootWorkPending(): Boolean = inner.clearBootWorkPending()
     }
 
     @Test
