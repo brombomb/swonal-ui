@@ -7,41 +7,32 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
  * Whether the daemon endpoint the kiosk talks to is the one that controls the motor. The
  * silence-based Restart reads "no answer" as "the motor daemon isn't running", which only holds
  * for the authoritative endpoint: the built-in default ([SwonalPreferences.DEFAULT_DAEMON_URL]),
- * which the daemon must also be configured to bind. A Diagnostics override, a deployed config that
- * binds another port, or a `DAEMON_PORT` override could give silence from a stale port while the
- * real daemon runs elsewhere.
+ * and only if a running daemon really listens there. A Diagnostics override, a daemon bound to
+ * another port, or one listening on IPv6 only (Uvicorn on Python 3.8 makes `::` IPv6-only, so
+ * 127.0.0.1 gets no answer while it runs) gives silence while the real daemon runs.
  *
- * Fail closed: anything that can't be established with certainty refuses. The config check
- * accepts only a conservative YAML subset and never tries to read the rest.
+ * The check reads what the running daemon has open, not its config files, and fails closed:
+ * anything it can't read or parse refuses.
  */
 object DaemonEndpoint {
-    /** Install directories with a daemon of their own (see `BootPlanner.DAEMON_INSTALL_MARKERS`). */
-    val DAEMON_DIRS = listOf("/data/swonal/packages/tonal-daemon", "/data/local/swonal-daemon")
-
-    /** The bundled supervisor's default daemon command (`supervise-daemon.sh`: `DAEMON_CMD`). */
-    private const val DEFAULT_DAEMON_CMD = "python3 -m src.main"
-
-    /** Hosts whose binding includes loopback. */
-    private val LOOPBACK_BIND_HOSTS = setOf("127.0.0.1", "localhost", "0.0.0.0", "::")
-
     private val defaultUrl = SwonalPreferences.DEFAULT_DAEMON_URL.toHttpUrlOrNull()
         ?: error("bad DEFAULT_DAEMON_URL")
 
     /** The port the kiosk polls when its endpoint is the authoritative one. */
     val authoritativePort: Int get() = defaultUrl.port
 
-    private val BOM = 0xFEFF.toChar().toString()
-    private val NUL = 0.toChar()
+    /** `/proc/net/tcp` local addresses (little-endian hex) that 127.0.0.1 reaches: loopback, any. */
+    private val LOOPBACK_REACHABLE = setOf("0100007F", "00000000")
 
-    private const val PREFIX = "swonal-daemon-config:"
-    private const val DIR = "${PREFIX}dir="
-    private const val FILE = "${PREFIX}file="
+    /** `/proc/net/tcp` state of a listening socket. */
+    private const val TCP_LISTEN = "0A"
+
+    private const val PREFIX = "swonal-daemon-listen:"
+    private const val PID = "${PREFIX}pid="
+    private const val FD_END = "${PREFIX}fd-end"
+    private const val TCP = "${PREFIX}tcp"
+    private const val TCP_END = "${PREFIX}tcp-end"
     private const val DONE = "${PREFIX}done"
-
-    private const val ENV_PREFIX = "swonal-daemon-env:"
-    private const val ENV_PID = "${ENV_PREFIX}pid="
-    private const val ENV_END = "${ENV_PREFIX}end"
-    private const val ENV_DONE = "${ENV_PREFIX}done"
 
     /** The kiosk's endpoint is exactly the built-in default host and port (no override active). */
     fun isAuthoritative(daemonUrl: String): Boolean {
@@ -50,184 +41,93 @@ object DaemonEndpoint {
     }
 
     /**
-     * Read-only root command printing each installed daemon's config files (the ones its
-     * `load_config` reads: `config.yaml`, then `config.example.yaml`). Constants only.
+     * Read-only root command listing the open file descriptors of every running daemon process
+     * (`python3 -m src.main`), then the IPv4 sockets in `/proc/net/tcp`. The pattern is bracketed so
+     * this command's own shell, whose command line contains it, doesn't match itself; it first
+     * proves `grep` can match, so a `grep` that can't would not read as "no daemon running".
+     * Constants only.
      */
-    fun configCommand(): String {
-        val dirs = DAEMON_DIRS.joinToString(" ") { "'$it'" }
-        return "if [ \"\$(id -u)\" != \"0\" ]; then echo '${PREFIX}not-root'; exit 2; fi; " +
-            "for d in $dirs; do if [ -e \"\$d/src/main.py\" ]; then echo \"$DIR\$d\"; " +
-            "for f in \"\$d/config.yaml\" \"\$d/config.example.yaml\"; do if [ -e \"\$f\" ]; then " +
-            "echo \"$FILE\$f\"; cat \"\$f\" || exit 3; echo; fi; done; fi; done; " +
+    fun listenerCommand(): String =
+        "if [ \"\$(id -u)\" != \"0\" ]; then echo '${PREFIX}not-root'; exit 2; fi; " +
+            "echo 'python3 -m src.main' | grep -q 'src[.]main' || exit 5; " +
+            "for d in /proc/[0-9]*; do if grep -q 'src[.]main' \"\$d/cmdline\" 2>/dev/null; then " +
+            "echo \"$PID\${d#/proc/}\"; ls -l \"\$d/fd\" || exit 4; echo '$FD_END'; fi; done; " +
+            "echo '$TCP'; cat /proc/net/tcp || exit 6; echo '$TCP_END'; " +
             "echo '$DONE'"
-    }
 
     /**
-     * True only when the check ran to the end as root, found an installed daemon with at least one
-     * config file, and every config file is accepted by [configFileBindsPort] for [port].
+     * True when no daemon process is running, or every running one has an IPv4 socket listening
+     * on [port] that 127.0.0.1 reaches (bound to 127.0.0.1 or 0.0.0.0). An IPv6 listener doesn't
+     * count. False if the check failed, was cut short, or printed anything it can't parse.
      */
-    fun configBindsPort(exitCode: Int, stdout: String, port: Int, timedOut: Boolean = false): Boolean {
+    fun listenerAllowsPort(exitCode: Int, stdout: String, port: Int, timedOut: Boolean = false): Boolean {
         if (timedOut || exitCode != 0) return false
-        val lines = stdout.lines()
-        if (lines.none { it.trim() == DONE }) return false
-        if (lines.none { it.startsWith(DIR) }) return false
-        val files = mutableListOf<MutableList<String>>()
-        for (line in lines) {
-            when {
-                line.trim() == DONE -> break
-                line.startsWith(DIR) -> Unit
-                line.startsWith(FILE) -> files.add(mutableListOf())
-                else -> {
-                    val file = files.lastOrNull()
-                    if (file != null) file.add(line) else if (line.isNotBlank()) return false
-                }
-            }
-        }
-        return files.isNotEmpty() && files.all { configFileBindsPort(it, port) }
-    }
-
-    /**
-     * Accepts only a conservative YAML subset: one document of plain block-mapping keys, with no
-     * anchors, aliases, tags, merge keys or directives anywhere, and one top-level `daemon:` block
-     * mapping of plain one-line scalars. Its `port` must be a decimal int literal equal to [port],
-     * and its `host`, if present, must bind loopback. Anything else is refused.
-     */
-    internal fun configFileBindsPort(lines: List<String>, port: Int): Boolean {
-        var daemonSeen = false
-        var inDaemon = false
-        var childIndent = -1
-        var portSeen = false
-        var hostSeen = false
-        for ((index, raw) in lines.withIndex()) {
-            val line = (if (index == 0) raw.removePrefix(BOM) else raw).trimEnd()
-            if (line.isBlank()) continue
-            val indent = line.takeWhile { it == ' ' || it == '\t' }
-            if ('\t' in indent) return false
-            val content = line.substring(indent.length)
-            if (content.startsWith("#")) continue
-            // Directives and document markers (a second document could replace the first).
-            if (indent.isEmpty() && (content.startsWith("%") || content.startsWith("---") || content.startsWith("..."))) return false
-            val code = content.substringBefore(" #").trimEnd()
-            if (hasAnchorAliasOrTag(code)) return false
-            val key = code.substringBefore(':')
-            if (key.trim() == "<<") return false
-            val hasColon = code.contains(':')
-            val value = if (hasColon) code.substringAfter(':') else ""
-            if (indent.isEmpty()) {
-                // Top level: plain `key:` lines only (no quoted or complex keys, no lists).
-                if (!hasColon || !isPlainKey(key) || (value.isNotEmpty() && !value[0].isWhitespace())) return false
-                val trimmed = value.trim()
-                if (key == "daemon") {
-                    if (daemonSeen || trimmed.isNotEmpty()) return false
-                    daemonSeen = true
-                    inDaemon = true
-                } else {
-                    inDaemon = false
-                    // A flow collection can span lines and hide keys from this line-based reading.
-                    if (trimmed.startsWith("{") || trimmed.startsWith("[")) return false
-                }
+        val daemons = mutableListOf<MutableSet<Long>>()
+        val tcpLines = mutableListOf<String>()
+        var section: String? = null
+        var done = false
+        for (raw in stdout.lines()) {
+            val line = raw.trim()
+            if (done) {
+                if (line.isNotEmpty()) return false
                 continue
             }
-            if (!inDaemon) continue
-            // Inside `daemon:`: one level of `key: scalar` lines only.
-            if (childIndent < 0) childIndent = indent.length
-            if (indent.length != childIndent) return false
-            if (!hasColon || !isPlainKey(key) || (value.isNotEmpty() && !value[0].isWhitespace())) return false
-            val scalar = value.trim()
-            if (scalar.isEmpty() || scalar[0] in "{[|>") return false
-            when (key) {
-                "port" -> {
-                    if (portSeen) return false
-                    portSeen = true
-                    if (!isDecimalPort(scalar) || scalar.toInt() != port) return false
+            when (section) {
+                null -> when {
+                    line.startsWith(PID) -> {
+                        line.removePrefix(PID).toLongOrNull() ?: return false
+                        daemons.add(mutableSetOf())
+                        section = PID
+                    }
+                    line == TCP -> section = TCP
+                    line == DONE -> done = true
+                    line.isEmpty() -> Unit
+                    else -> return false
                 }
-                "host" -> {
-                    if (hostSeen) return false
-                    hostSeen = true
-                    if (unquote(scalar) !in LOOPBACK_BIND_HOSTS) return false
+                PID -> when (line) {
+                    FD_END -> section = null
+                    else -> socketInode(line)?.let { daemons.last().add(it) }
+                }
+                TCP -> when (line) {
+                    TCP_END -> section = null
+                    else -> tcpLines.add(line)
                 }
             }
         }
-        return daemonSeen && portSeen
+        if (!done || section != null) return false
+        if (daemons.isEmpty()) return true
+        val listeners = loopbackListeners(tcpLines, port) ?: return false
+        return daemons.all { inodes -> inodes.any { it in listeners } }
+    }
+
+    /** The inode of an `ls -l` fd line `... -> socket:[12345]`, or null for any other fd. */
+    private fun socketInode(lsLine: String): Long? {
+        val start = lsLine.indexOf("-> socket:[")
+        if (start < 0) return null
+        val from = start + "-> socket:[".length
+        val end = lsLine.indexOf(']', from)
+        if (end < 0) return null
+        return lsLine.substring(from, end).toLongOrNull()
     }
 
     /**
-     * Read-only root command printing the environment of every running daemon (`src.main`) and
-     * bundled supervisor process. The patterns are bracketed so this command's own shell, whose
-     * command line contains them, doesn't match itself. Constants only.
+     * Inodes of the `/proc/net/tcp` sockets listening on [port] at an address 127.0.0.1 reaches.
+     * Null when the table isn't the expected shape (no header, or a row it can't parse).
      */
-    fun environCommand(): String =
-        "if [ \"\$(id -u)\" != \"0\" ]; then echo '${ENV_PREFIX}not-root'; exit 2; fi; " +
-            // A grep that can't match would read as "no daemon running": prove it works first.
-            "echo 'python3 src.main' | grep -q -e 'src[.]main' -e 'supervise[-]daemon' || exit 5; " +
-            "for d in /proc/[0-9]*; do " +
-            "if grep -q -e 'src[.]main' -e 'supervise[-]daemon' \"\$d/cmdline\" 2>/dev/null; then " +
-            "echo \"$ENV_PID\${d#/proc/}\"; cat \"\$d/environ\" || exit 4; echo; echo '$ENV_END'; fi; done; " +
-            "echo '$ENV_DONE'"
-
-    /**
-     * True only when the check ran to the end as root and no daemon or supervisor environment
-     * moves the daemon off [port]: `DAEMON_PORT` absent or equal to it, and the supervisor's
-     * `SWONAL_DAEMON_DIR` / `SWONAL_DAEMON_CMD` absent or the bundled defaults. No such process
-     * running passes. An environment it can't read refuses.
-     */
-    fun environAllowsPort(exitCode: Int, stdout: String, port: Int, timedOut: Boolean = false): Boolean {
-        if (timedOut || exitCode != 0) return false
-        val lines = stdout.split('\n')
-        if (lines.none { it.trim() == ENV_DONE }) return false
-        var block: StringBuilder? = null
-        for (line in lines) {
-            val open = block
-            when {
-                open == null && line.trim() == ENV_DONE -> return true
-                open == null && line.startsWith(ENV_PID) -> block = StringBuilder()
-                open == null -> if (line.isNotBlank()) return false
-                line.trim() == ENV_END -> {
-                    if (!environmentAllowsPort(open.toString(), port)) return false
-                    block = null
-                }
-                else -> open.append(line).append('\n')
-            }
+    private fun loopbackListeners(lines: List<String>, port: Int): Set<Long>? {
+        val rows = lines.filter { it.isNotEmpty() }
+        if (rows.isEmpty() || !rows[0].startsWith("sl ")) return null
+        val inodes = mutableSetOf<Long>()
+        for (row in rows.drop(1)) {
+            val fields = row.split(' ').filter { it.isNotEmpty() }
+            if (fields.size < 10 || !fields[0].endsWith(":")) return null
+            val local = fields[1].split(':')
+            if (local.size != 2 || local[0].length != 8 || local[1].length != 4) return null
+            val localPort = local[1].toIntOrNull(16) ?: return null
+            val state = fields[3]
+            val inode = fields[9].toLongOrNull() ?: return null
+            if (state == TCP_LISTEN && localPort == port && local[0].uppercase() in LOOPBACK_REACHABLE) inodes.add(inode)
         }
-        return false
+        return inodes
     }
-
-    private fun environmentAllowsPort(environ: String, port: Int): Boolean {
-        val entries = environ.split(NUL, '\n').filter { it.isNotEmpty() }
-        for (entry in entries) {
-            val name = entry.substringBefore('=')
-            val value = entry.substringAfter('=', "")
-            when (name) {
-                "DAEMON_PORT" -> if (!isDecimalPort(value) || value.toInt() != port) return false
-                "SWONAL_DAEMON_DIR" -> if (value !in DAEMON_DIRS) return false
-                "SWONAL_DAEMON_CMD" -> if (value != DEFAULT_DAEMON_CMD) return false
-            }
-        }
-        return true
-    }
-
-    /** An anchor (`&x`), alias (`*x`) or tag (`!x`) starting a token. */
-    private fun hasAnchorAliasOrTag(code: String): Boolean {
-        for (i in code.indices) {
-            val c = code[i]
-            if (c != '&' && c != '*' && c != '!') continue
-            val startsToken = i == 0 || code[i - 1] == ' ' || code[i - 1] in ":-[{,"
-            if (startsToken && i + 1 < code.length && !code[i + 1].isWhitespace()) return true
-        }
-        return false
-    }
-
-    private fun isPlainKey(key: String): Boolean =
-        key.isNotEmpty() && (key[0].isLetter() || key[0] == '_') && key.all { it.isLetterOrDigit() || it == '_' }
-
-    /** A YAML 1.1 decimal int with no sign, underscores or leading zero (`010` would be octal). */
-    private fun isDecimalPort(value: String): Boolean =
-        value.isNotEmpty() && value.length <= 5 && value[0] in '1'..'9' && value.all { it in '0'..'9' }
-
-    private fun unquote(value: String): String =
-        if (value.length >= 2 && (value[0] == '"' || value[0] == '\'') && value.last() == value[0]) {
-            value.substring(1, value.length - 1)
-        } else {
-            value
-        }
 }

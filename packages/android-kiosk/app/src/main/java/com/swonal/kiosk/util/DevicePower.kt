@@ -245,7 +245,7 @@ object DevicePower {
      * Live, read-only root check that Swonal owns the motor now
      * ([PowerActionLockPolicy.swonalOwnsMotor]) and that [daemonUrl] is the endpoint its daemon
      * binds ([DaemonEndpoint]); false if it can't tell (su refused, timed out, the output was
-     * unexpected, an endpoint override, or a deployed config or `DAEMON_PORT` binding another port).
+     * unexpected, an endpoint override, or a running daemon not listening there on IPv4).
      */
     suspend fun swonalOwnsMotorNow(daemonUrl: String): Boolean {
         // A toggle or hand-off changing the owner right now, or the boot motor work (which, with
@@ -262,12 +262,9 @@ object DevicePower {
             ?: return false
         val check = BootPlanner.parseMotorStateCheck(state.exitCode, state.stdout) ?: return false
         if (!PowerActionLockPolicy.swonalOwnsMotor(daemon, check)) return false
-        val config = RootShell.runWithTimeout(DaemonEndpoint.configCommand(), OWNERSHIP_CHECK_TIMEOUT_MS)
+        val listener = RootShell.runWithTimeout(DaemonEndpoint.listenerCommand(), OWNERSHIP_CHECK_TIMEOUT_MS)
             ?: return false
-        if (!DaemonEndpoint.configBindsPort(config.exitCode, config.stdout, DaemonEndpoint.authoritativePort)) return false
-        val environ = RootShell.runWithTimeout(DaemonEndpoint.environCommand(), OWNERSHIP_CHECK_TIMEOUT_MS)
-            ?: return false
-        if (!DaemonEndpoint.environAllowsPort(environ.exitCode, environ.stdout, DaemonEndpoint.authoritativePort)) return false
+        if (!DaemonEndpoint.listenerAllowsPort(listener.exitCode, listener.stdout, DaemonEndpoint.authoritativePort)) return false
         return !ownerMayBeChanging()
     }
 

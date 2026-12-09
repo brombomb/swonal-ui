@@ -181,7 +181,7 @@ class PowerActionLockPolicyTest {
         assertTrue(weightOn.contains("power switch on the back of the Tonal"))
         assertFalse(weightOn.contains("WEIGHT OFF"))
         assertEquals(
-            "Restart confirmed. Tonal restarts within about 30 s if the motor software still isn't answering.",
+            "Restart confirmed. Tonal restarts within about 40 s if the motor software still isn't answering.",
             PowerActionLockPolicy.RESTART_CONFIRMED_MESSAGE
         )
     }
@@ -420,14 +420,26 @@ class PowerActionLockPolicyTest {
     }
 
     @Test
-    fun `requests keep going out during a slow preparation, and an unfinished one is waited for, not taken as silence`() = runTest {
+    fun `during a slow preparation only one request is out at a time, and an unfinished one is waited for, not taken as silence`() = runTest {
         // A hung daemon: each request gives up, with no reply byte, after the 10 s read timeout.
         val daemon = FakeDaemon(listOf(LockAnswer.NO_ANSWER), answerDelayMs = 10_000L)
         val (next, doneAtMs) = prepare(daemon = daemon, prepareMs = 2_500L)
         assertEquals(PowerActionLockPolicy.BeforeCommand.GO, next)
-        // At 0, 1 and 2 s; the last one (sent at 2 s) is waited for until 12 s.
-        assertEquals(3, daemon.requests)
-        assertEquals(12_000L, doneAtMs)
+        // The one sent at 0 s is still out when preparation ends: no second one, and it is waited for until 10 s.
+        assertEquals(1, daemon.requests)
+        assertEquals(1, daemon.maxInFlight)
+        assertEquals(10_000L, doneAtMs)
+    }
+
+    @Test
+    fun `during a long preparation the next request goes out a second after the previous one finished`() = runTest {
+        // Each request takes 3 s: sent at 0, 4, 8 and 12 s; the last is waited for until 15 s.
+        val daemon = FakeDaemon(listOf(LockAnswer.NO_ANSWER), answerDelayMs = 3_000L)
+        val (next, doneAtMs) = prepare(daemon = daemon, prepareMs = 12_500L)
+        assertEquals(PowerActionLockPolicy.BeforeCommand.GO, next)
+        assertEquals(4, daemon.requests)
+        assertEquals(1, daemon.maxInFlight)
+        assertEquals(15_000L, doneAtMs)
     }
 
     @Test
@@ -501,16 +513,16 @@ class PowerActionLockPolicyTest {
             keeperJob.cancel()
             assertEquals(refuse, next, "own ack then keeper error")
         }
-        // Our own error then our own acknowledgement, and the other order: several of our requests
-        // are out before the first answer.
-        for (answers in listOf(
-            listOf(LockAnswer.ERROR, LockAnswer.ACKNOWLEDGED),
-            listOf(LockAnswer.ACKNOWLEDGED, LockAnswer.ERROR)
+        // Our own requests go one at a time, so the first answer stops them: nothing of ours is still
+        // out to follow it.
+        for ((answers, expected) in listOf(
+            listOf(LockAnswer.ERROR, LockAnswer.ACKNOWLEDGED) to refuse,
+            listOf(LockAnswer.ACKNOWLEDGED, LockAnswer.ERROR) to PowerActionLockPolicy.BeforeCommand.CONFIRM_OFF_FIRST
         )) {
             val daemon = FakeDaemon(answers, answerDelayMs = 2_500L)
             val (next, _) = prepare(daemon = daemon, prepareMs = 3_000L)
-            assertTrue(daemon.requests >= 2, "requests ${daemon.requests}")
-            assertEquals(refuse, next, "own $answers")
+            assertEquals(1, daemon.requests, "own $answers")
+            assertEquals(expected, next, "own $answers")
         }
     }
 
@@ -632,8 +644,9 @@ class PowerActionLockPolicyTest {
 
     @Test
     fun `with a hung daemon the lifter hears about the weight at once, and a late answer doesn't undo the refusal`() = runTest {
-        // Every request takes 10 s; the third one (sent at t=13 s) would be acknowledged at 23 s.
-        val answers = listOf(LockAnswer.NO_ANSWER, LockAnswer.NO_ANSWER, LockAnswer.ACKNOWLEDGED, LockAnswer.NO_ANSWER)
+        // Every request takes 10 s; the one sent at the tap (12 s) is acknowledged at 22 s, after the
+        // weight read on at 15 s.
+        val answers = listOf(LockAnswer.NO_ANSWER, LockAnswer.ACKNOWLEDGED)
         val run = resolve(
             restart,
             FakeDaemon(answers, answerDelayMs = 10_000L),
@@ -642,8 +655,8 @@ class PowerActionLockPolicyTest {
         )
         assertEquals(15_000L, run.weightOnToldAtMs)
         assertEquals(Outcome.REFUSE_RESTART_WEIGHT_ON, run.outcome)
-        // Still waits for the requests out (the last, sent at 14 s, ends at 24 s).
-        assertEquals(24_000L, run.settledAtMs)
+        // Still waits for the request out (sent at 12 s, ends at 22 s).
+        assertEquals(22_000L, run.settledAtMs)
     }
 
     @Test
@@ -710,20 +723,21 @@ class PowerActionLockPolicyTest {
     }
 
     @Test
-    fun `a hung daemon is still asked about once a second, and every request finishes before it settles`() = runTest {
+    fun `a hung daemon gets one request at a time, and every request finishes before it settles`() = runTest {
         // Each request takes the daemon client's 10 s read timeout: first no-answer at t=10 s.
         val run = resolve(restart, FakeDaemon(listOf(LockAnswer.NO_ANSWER), answerDelayMs = 10_000L), tapAtMs = 12_000L)
         assertEquals(Outcome.RESTART_WITHOUT_CONFIRMATION, run.outcome)
-        // Sent once a second from t=12 s to t=33 s, without waiting for earlier ones.
-        assertEquals(1 + 22, run.daemon.requests)
-        assertTrue(run.daemon.maxInFlight >= 10)
-        // The last one (sent at 33 s) gives up at 43 s; resolveLock waits for it.
-        assertEquals(43_000L, run.settledAtMs)
+        // After the tap: sent at 12, 22 and 32 s, each once the previous one gave up; the final
+        // ownership check runs from 32 s (20 s after the tap); the last one goes out after it, at 42 s.
+        assertEquals(1 + 4, run.daemon.requests)
+        assertEquals(1, run.daemon.maxInFlight)
+        // The last one gives up at 52 s; resolveLock waits for it.
+        assertEquals(52_000L, run.settledAtMs)
     }
 
     @Test
     fun `a hand-off to stock Tonal before the final ownership check is caught with a hung daemon`() = runTest {
-        // The final check runs with the grace request (32 s); stock took the motor at 30 s.
+        // The final check runs at 32 s (20 s after the tap); stock took the motor at 30 s.
         val run = resolve(
             restart,
             FakeDaemon(listOf(LockAnswer.NO_ANSWER), answerDelayMs = 10_000L),
@@ -732,7 +746,8 @@ class PowerActionLockPolicyTest {
         )
         assertEquals(Outcome.REFUSE, run.outcome)
         assertEquals(2, run.ownershipChecks)
-        assertEquals(43_000L, run.settledAtMs)
+        assertEquals(1, run.daemon.maxInFlight)
+        assertEquals(52_000L, run.settledAtMs)
     }
 
     // A slow final ownership check (5 s each): the first delays the ask to 5 s; tap at 8 s; the
@@ -829,9 +844,9 @@ class PowerActionLockPolicyTest {
 
     @Test
     fun `a weight that reads on while the last requests finish is told at once, and latched`() = runTest {
-        // Hung daemon: the last request (#22) goes out at 33 s and is acknowledged at 43 s; weight
-        // on from 36 s. The late acknowledgement must not turn the refusal into confirm-off.
-        val answers = List(22) { LockAnswer.NO_ANSWER } + LockAnswer.ACKNOWLEDGED
+        // Hung daemon, one request at a time: sent at 12, 22 and 32 s; the last (#4) is acknowledged
+        // at 42 s; weight on from 36 s. The late acknowledgement must not turn the refusal into confirm-off.
+        val answers = List(3) { LockAnswer.NO_ANSWER } + LockAnswer.ACKNOWLEDGED
         val run = resolve(
             restart,
             FakeDaemon(answers, answerDelayMs = 10_000L),
@@ -840,28 +855,38 @@ class PowerActionLockPolicyTest {
         )
         assertEquals(36_000L, run.weightOnToldAtMs)
         assertEquals(Outcome.REFUSE_RESTART_WEIGHT_ON, run.outcome)
-        assertEquals(43_000L, run.settledAtMs)
+        assertEquals(4, run.daemon.requests)
+        assertEquals(42_000L, run.settledAtMs)
     }
 
     @Test
-    fun `after the second tap, an error drained after an acknowledgement refuses`() = runTest {
-        // Requests sent at t=12 s and t=13 s are answered 10 s later: an acknowledgement at 22 s,
-        // then an error at 23 s while the kiosk drains what is still out.
-        val answers = listOf(LockAnswer.NO_ANSWER, LockAnswer.ACKNOWLEDGED, LockAnswer.ERROR, LockAnswer.NO_ANSWER)
-        val run = resolve(restart, FakeDaemon(answers, answerDelayMs = 10_000L), tapAtMs = 12_000L)
-        assertEquals(Outcome.REFUSE, run.outcome)
+    fun `after the second tap, the first answer ends the requests, so nothing is still out to contradict it`() = runTest {
+        // One request at a time: the one sent at 12 s is answered at 22 s, and no other is out.
+        val acked = resolve(
+            restart,
+            FakeDaemon(listOf(LockAnswer.NO_ANSWER, LockAnswer.ACKNOWLEDGED, LockAnswer.ERROR), answerDelayMs = 10_000L),
+            tapAtMs = 12_000L
+        )
+        assertEquals(Outcome.CONFIRM_OFF, acked.outcome)
+        assertEquals(2, acked.daemon.requests)
+        assertEquals(1, acked.daemon.maxInFlight)
     }
 
     @Test
-    fun `after the second tap, an error drained before an acknowledgement refuses`() = runTest {
-        val reversed = listOf(LockAnswer.NO_ANSWER, LockAnswer.ERROR, LockAnswer.ACKNOWLEDGED, LockAnswer.NO_ANSWER)
-        val other = resolve(restart, FakeDaemon(reversed, answerDelayMs = 10_000L), tapAtMs = 12_000L)
-        assertEquals(Outcome.REFUSE, other.outcome)
+    fun `after the second tap, a first answer that is an error refuses, with nothing else out`() = runTest {
+        val errored = resolve(
+            restart,
+            FakeDaemon(listOf(LockAnswer.NO_ANSWER, LockAnswer.ERROR, LockAnswer.ACKNOWLEDGED), answerDelayMs = 10_000L),
+            tapAtMs = 12_000L
+        )
+        assertEquals(Outcome.REFUSE, errored.outcome)
+        assertEquals(2, errored.daemon.requests)
     }
 
     @Test
     fun `a hung daemon that answers late still counts as an answer`() = runTest {
-        // The third request (sent at t=13 s) is answered 10 s later: confirm-off, not a blind restart.
+        // The third request (sent at t=22 s, once the second gave up) is answered 10 s later:
+        // confirm-off, not a blind restart.
         val answers = listOf(LockAnswer.NO_ANSWER, LockAnswer.NO_ANSWER, LockAnswer.ACKNOWLEDGED, LockAnswer.NO_ANSWER)
         val run = resolve(restart, FakeDaemon(answers, answerDelayMs = 10_000L), tapAtMs = 12_000L)
         assertEquals(Outcome.CONFIRM_OFF, run.outcome)

@@ -262,9 +262,10 @@ object PowerActionLockPolicy {
     /**
      * Runs [prepare] (the bookkeeping before the command, which does I/O) and then decides, right
      * before the command, whether to issue it. When [listening] (the no-answer path), a lock request
-     * keeps going out every [LOCK_RETRY_INTERVAL_MS] while [prepare] runs, so the kiosk is still
-     * listening until the command. Once [prepare] ends no more go out, and every request already out
-     * is waited for before deciding: one still unfinished is never taken as silence, and any reply
+     * keeps going out while [prepare] runs, one at a time: the next [LOCK_RETRY_INTERVAL_MS] after
+     * the previous one finished, so the kiosk is still listening until the command without piling
+     * up acquisitions at a hung daemon. Once [prepare] ends no more go out, and the request still
+     * out is waited for before deciding: one still unfinished is never taken as silence, and any reply
      * byte makes it an answer ([LockAnswer] from [requestLock]), which wins over the restart without
      * confirmation. Requests sent by others meanwhile (the lock keeper's, [otherReplies]) count the
      * same way: those still out are waited for, and a reply to one since the attempt began
@@ -287,11 +288,12 @@ object PowerActionLockPolicy {
         val ownAck = AtomicBoolean(false)
         val ownError = AtomicBoolean(false)
         val sent = java.util.Collections.synchronizedList(ArrayList<Deferred<LockAnswer>>())
-        // Requests are siblings of the sending loop (in [outer]), so stopping the loop doesn't cancel them.
+        // Requests are siblings of the sending loop (in [outer]), so stopping the loop doesn't cancel
+        // them. One at a time: the next only after the previous one finished.
         val sender = if (listening) {
             launch {
                 while (!ownAck.get() && !ownError.get()) {
-                    sent += outer.async {
+                    val request = outer.async {
                         requestLock().also {
                             when (it) {
                                 LockAnswer.ACKNOWLEDGED -> ownAck.set(true)
@@ -300,6 +302,8 @@ object PowerActionLockPolicy {
                             }
                         }
                     }
+                    sent += request
+                    request.join()
                     delay(LOCK_RETRY_INTERVAL_MS)
                 }
             }
@@ -352,13 +356,15 @@ object PowerActionLockPolicy {
     }
 
     /**
-     * After the second tap: sends a lock request every [LOCK_RETRY_INTERVAL_MS], without waiting
-     * for earlier ones. Once one has gone out [UNANSWERED_GRACE_MS] after the first, it checks
-     * again who owns the motor and keeps sending, and checking the weight, until that check is
-     * done, so the kiosk is still listening while it runs and the last request goes out after it.
-     * Stops sending at the first answer, or as soon as the weight reads on (calling
-     * [onWeightReadOn] at once), then waits for every request still out, still checking the weight
-     * every [LOCK_RETRY_INTERVAL_MS] meanwhile (a hung daemon can hold them for seconds). An error
+     * After the second tap: every [LOCK_RETRY_INTERVAL_MS] it checks the weight and sends a lock
+     * request, but only once the previous one has finished: at most one is out at a time, so a
+     * hung daemon doesn't collect a pile of acquisitions that could land late. From
+     * [UNANSWERED_GRACE_MS] after the tap it checks again who owns the motor, and keeps sending, and
+     * checking the weight, until that check is done and a request has gone out after it, so the
+     * kiosk is still listening while it runs. Stops sending at the first answer, or as soon as the
+     * weight reads on (calling [onWeightReadOn] at once), then waits for the request still out,
+     * still checking the weight every [LOCK_RETRY_INTERVAL_MS] meanwhile (a hung daemon can hold it
+     * for seconds). An error
      * from any of them is latched too: it refuses even if an acknowledgement came before or after
      * it. A weight-on reading is latched: an answer after it doesn't change the refusal (the lifter
      * was already told). The kiosk can't change who owns the motor while the attempt runs
@@ -387,19 +393,23 @@ object PowerActionLockPolicy {
         while (!answered()) {
             checkWeight()
             if (weightOn) break
-            val sentAtMs = nowMs()
-            sent += async {
-                requestLock().also {
-                    when (it) {
-                        LockAnswer.ACKNOWLEDGED -> acknowledged.set(true)
-                        LockAnswer.ERROR -> errored.set(true)
-                        LockAnswer.NO_ANSWER -> Unit
+            val tickMs = nowMs()
+            val previous = sent.lastOrNull()
+            if (previous == null || previous.isCompleted) {
+                sent += async {
+                    requestLock().also {
+                        when (it) {
+                            LockAnswer.ACKNOWLEDGED -> acknowledged.set(true)
+                            LockAnswer.ERROR -> errored.set(true)
+                            LockAnswer.NO_ANSWER -> Unit
+                        }
                     }
                 }
+                // This one went out after the final ownership check finished: the last one.
+                val check = ownership
+                if (check != null && check.isCompleted) break
             }
-            val check = ownership
-            if (check != null && check.isCompleted) break
-            if (check == null && sentAtMs - startMs >= UNANSWERED_GRACE_MS) ownership = async { swonalOwnsMotor() }
+            if (ownership == null && tickMs - startMs >= UNANSWERED_GRACE_MS) ownership = async { swonalOwnsMotor() }
             delay(LOCK_RETRY_INTERVAL_MS)
         }
         // Every request finishes on the kiosk's side first, so its answer still counts.
@@ -424,9 +434,10 @@ object PowerActionLockPolicy {
 
     /**
      * About how long after the second tap a still-silent daemon gets the restart: the grace, plus
-     * the last request's timeout (the ownership check runs alongside the requests).
+     * up to two requests' timeouts with a hung daemon (one may still be out when the ownership
+     * check ends, and the last one goes out after it; the check runs alongside them).
      */
-    private const val CONFIRMED_RESTART_WITHIN_S = (UNANSWERED_GRACE_MS + DAEMON_READ_TIMEOUT_MS) / 1_000L
+    private const val CONFIRMED_RESTART_WITHIN_S = (UNANSWERED_GRACE_MS + 2 * DAEMON_READ_TIMEOUT_MS) / 1_000L
 
     const val RESTART_UNANSWERED_MESSAGE =
         "Swonal's motor software isn't answering, so it can't confirm the weight is off. To restart " +
