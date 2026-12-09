@@ -2519,12 +2519,13 @@ class SwonalRepository(
                 }
             }
             is WsInboundMessage.Safety -> {
-                // Paired only on the current socket: a closing one's late events never mark the new one's presses.
-                if (via == null || via === serverWs) serverHeldPresses.onSafetyEvent(msg.event.reason, monotonicNowMs())
+                // Paired only on the current socket, and only with a press on that same socket: a closing one's late
+                // events never mark the new one's presses, nor does its held press mark a press on its replacement.
+                if (via == null || via === serverWs) serverHeldPresses.onSafetyEvent(msg.event.reason, monotonicNowMs(), via)
                 handleSafetyEvent(msg.event)
             }
             is WsInboundMessage.Handle -> {
-                val held = (via == null || via === serverWs) && serverHeldPresses.isHeldToggle(msg.event.action, monotonicNowMs())
+                val held = (via == null || via === serverWs) && serverHeldPresses.isHeldToggle(msg.event.action, monotonicNowMs(), via)
                 if (msg.event.action == "spotify_next") {
                     refreshMusicNow()
                 } else if (msg.event.action == "toggle_weight" && !held) {
@@ -2745,8 +2746,16 @@ class SwonalRepository(
     /** For tests: handle one local daemon frame on the caller's thread, as the local telemetry collector does. */
     internal fun handleLocalTelemetryFrame(frame: TelemetryFrame) = handleTelemetryFrame(frame, TelemetrySource.LOCAL)
 
-    /** For tests: handle one message from the Swonal server on the caller's thread, as its socket does. */
-    internal fun handleServerMessageForTest(msg: WsInboundMessage) = handleServerWsMessage(msg)
+    /**
+     * For tests: handle one message from the Swonal server on the caller's thread, as its socket does. [via]: the
+     * socket it came on; null passes as the current one, and pairs held presses only with other null-socket messages.
+     */
+    internal fun handleServerMessageForTest(msg: WsInboundMessage, via: WebSocket? = null) = handleServerWsMessage(msg, via)
+
+    /** Makes [ws] the current server socket, as [openServerSocket] does, without a connection. */
+    internal fun setServerSocketForTest(ws: WebSocket?) {
+        serverWs = ws
+    }
 
     /** Unit tests only: runs once a frame's arrival is stamped, before it takes [frameAdmissionLock]; no locks held. */
     @Volatile
@@ -3563,7 +3572,7 @@ class SwonalRepository(
     @Volatile
     private var heldPressShownReason: String? = null
 
-    /** Marks the server link's handle events for presses the daemon held, as the local link does. */
+    /** Marks the server link's handle events for presses the daemon held, as the local link does, per server socket. */
     private val serverHeldPresses = HeldButtonPressMatcher()
 
     private fun handleSafetyEvent(event: SafetyEvent) {

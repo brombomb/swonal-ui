@@ -13,30 +13,43 @@ class HeldButtonPressMatcherTest {
     fun `the toggle right after a held press's safety_event is the held press, once`() {
         listOf(SwonalRepository.STEP_LOAD_PENDING, SwonalRepository.ACCESSORY_PENDING).forEach { reason ->
             val matcher = HeldButtonPressMatcher()
-            matcher.onSafetyEvent(reason, 1_000L)
-            assertTrue(matcher.isHeldToggle("toggle_weight", 1_005L), reason)
-            assertFalse(matcher.isHeldToggle("toggle_weight", 1_010L), "a second press is a new one ($reason)")
+            matcher.onSafetyEvent(reason, 1_000L, null)
+            assertTrue(matcher.isHeldToggle("toggle_weight", 1_005L, null), reason)
+            assertFalse(matcher.isHeldToggle("toggle_weight", 1_010L, null), "a second press is a new one ($reason)")
         }
     }
 
     @Test
     fun `a toggle with no held press before it, or after a cutout, is a real press`() {
         val matcher = HeldButtonPressMatcher()
-        assertFalse(matcher.isHeldToggle("toggle_weight", 0L))
-        matcher.onSafetyEvent(SwonalRepository.STEP_LOAD_PENDING, 1_000L)
-        matcher.onSafetyEvent("BAR_TILT", 1_001L)
-        assertFalse(matcher.isHeldToggle("toggle_weight", 1_002L))
+        assertFalse(matcher.isHeldToggle("toggle_weight", 0L, null))
+        matcher.onSafetyEvent(SwonalRepository.STEP_LOAD_PENDING, 1_000L, null)
+        matcher.onSafetyEvent("BAR_TILT", 1_001L, null)
+        assertFalse(matcher.isHeldToggle("toggle_weight", 1_002L, null))
     }
 
     @Test
     fun `a handle_event that came too late, or another action, never marks a later press`() {
         val matcher = HeldButtonPressMatcher()
-        matcher.onSafetyEvent(SwonalRepository.STEP_LOAD_PENDING, 1_000L)
-        assertFalse(matcher.isHeldToggle("toggle_weight", 1_000L + window + 1))
+        matcher.onSafetyEvent(SwonalRepository.STEP_LOAD_PENDING, 1_000L, null)
+        assertFalse(matcher.isHeldToggle("toggle_weight", 1_000L + window + 1, null))
 
-        matcher.onSafetyEvent(SwonalRepository.STEP_LOAD_PENDING, 5_000L)
-        assertFalse(matcher.isHeldToggle("spotify_next", 5_001L))
-        assertFalse(matcher.isHeldToggle("toggle_weight", 5_002L), "the next handle event after it ends the pairing")
+        matcher.onSafetyEvent(SwonalRepository.STEP_LOAD_PENDING, 5_000L, null)
+        assertFalse(matcher.isHeldToggle("spotify_next", 5_001L, null))
+        assertFalse(matcher.isHeldToggle("toggle_weight", 5_002L, null), "the next handle event after it ends the pairing")
+    }
+
+    @Test
+    fun `a held press on one socket never marks a press on another`() {
+        val matcher = HeldButtonPressMatcher()
+        val closed = Any()
+        val replacement = Any()
+        matcher.onSafetyEvent(SwonalRepository.STEP_LOAD_PENDING, 1_000L, closed)
+        assertFalse(matcher.isHeldToggle("toggle_weight", 1_005L, replacement), "a press on the replacement socket")
+        assertFalse(matcher.isHeldToggle("toggle_weight", 1_010L, closed), "the match was consumed")
+
+        matcher.onSafetyEvent(SwonalRepository.STEP_LOAD_PENDING, 2_000L, replacement)
+        assertTrue(matcher.isHeldToggle("toggle_weight", 2_005L, replacement), "the same socket's press is held")
     }
 
     @Test

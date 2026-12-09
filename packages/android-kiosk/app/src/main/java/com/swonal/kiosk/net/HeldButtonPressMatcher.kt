@@ -8,26 +8,36 @@ package com.swonal.kiosk.net
  * (`toggle_weight`) as for any press. Nothing was toggled, so that press is no engage request: it must not close
  * the "No reps counted" prompt or delay an owed load as one would.
  *
- * Fed with one socket's messages in the order they arrived (the server link feeds only its current socket's). A
- * `toggle_weight` counts as held
- * only if it is the first handle event after a held press's `safety_event`, with no other `safety_event` between
- * them, and within [HANDLE_EVENT_WINDOW_MS] of it, so a `handle_event` that never came can't mark a later press.
+ * Fed with messages in the order they arrived. A `toggle_weight` counts as held only if it came on the same socket
+ * as a held press's `safety_event` (the `socket` both are given: the server link has one matcher for all its
+ * sockets and passes each; the local link has one per socket and passes null), is the first handle event after it, with no other `safety_event` between
+ * them, and arrives within [HANDLE_EVENT_WINDOW_MS] of it. So a `handle_event` that never came, or a socket that
+ * closed before sending it, can't mark a later press.
  */
 internal class HeldButtonPressMatcher {
     private var heldAtMs = NONE
 
-    /** A `safety_event` with [reason] arrived at [nowMs] (monotonic ms). */
+    /** The socket the held press's `safety_event` came on (compared by identity), while one is held. */
+    private var heldSocket: Any? = null
+
+    /** A `safety_event` with [reason] arrived at [nowMs] (monotonic ms) on [socket]. */
     @Synchronized
-    fun onSafetyEvent(reason: String, nowMs: Long) {
+    fun onSafetyEvent(reason: String, nowMs: Long, socket: Any?) {
         heldAtMs = if (isHeldButtonPress(reason)) nowMs else NONE
+        heldSocket = if (heldAtMs != NONE) socket else null
     }
 
-    /** Whether a `handle_event` [action] arriving at [nowMs] is the press the daemon just held. Consumes the match. */
+    /**
+     * Whether a `handle_event` [action] arriving at [nowMs] on [socket] is the press the daemon just held there.
+     * Consumes the match, whichever socket the event came on.
+     */
     @Synchronized
-    fun isHeldToggle(action: String, nowMs: Long): Boolean {
+    fun isHeldToggle(action: String, nowMs: Long, socket: Any?): Boolean {
         val at = heldAtMs
+        val sameSocket = heldSocket === socket
         heldAtMs = NONE
-        return action == TOGGLE_WEIGHT && at != NONE && nowMs - at in 0L..HANDLE_EVENT_WINDOW_MS
+        heldSocket = null
+        return action == TOGGLE_WEIGHT && at != NONE && sameSocket && nowMs - at in 0L..HANDLE_EVENT_WINDOW_MS
     }
 
     companion object {

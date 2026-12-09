@@ -270,7 +270,7 @@ class LocalDaemonFailSafeClient(
 
     private fun socketListener() = object : WebSocketListener() {
         private var awaitingFirstFrame = true
-        /** Marks this socket's handle events for presses the daemon held ([HandleEvent.heldByDaemon]). */
+        /** Marks this socket's handle events for presses the daemon held ([HandleEvent.heldByDaemon]); one per socket, so no socket is passed. */
         private val heldPresses = HeldButtonPressMatcher()
 
         override fun onOpen(ws: WebSocket, response: Response) {
@@ -303,12 +303,12 @@ class LocalDaemonFailSafeClient(
                     _localTelemetry.tryEmit(msg.frame)
                 }
                 is WsInboundMessage.Safety -> {
-                    heldPresses.onSafetyEvent(msg.event.reason, monotonicMs())
+                    heldPresses.onSafetyEvent(msg.event.reason, monotonicMs(), null)
                     _localSafety.tryEmit(msg.event)
                 }
                 // Marked here, in socket order: the safety and handle flows are collected separately.
                 is WsInboundMessage.Handle -> _localHandleEvents.tryEmit(
-                    if (heldPresses.isHeldToggle(msg.event.action, monotonicMs())) msg.event.copy(heldByDaemon = true)
+                    if (heldPresses.isHeldToggle(msg.event.action, monotonicMs(), null)) msg.event.copy(heldByDaemon = true)
                     else msg.event
                 )
                 is WsInboundMessage.ServerError -> {

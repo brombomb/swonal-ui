@@ -25,6 +25,9 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Request
+import okhttp3.WebSocket
+import okio.ByteString
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -473,6 +476,54 @@ class RepCountPromptWeightOnTest {
         // A press the daemon didn't hold still closes it.
         repo.handleServerMessageForTest(WsInboundMessage.Handle(HandleEvent(action = "toggle_weight")))
         awaitTrue("DismissRepPrompt effect") { effects.any { it is KioskEffect.DismissRepPrompt } }
+    }
+
+    @Test
+    fun `a held press on a server socket that closed never keeps its replacement's press from closing the prompt`() {
+        openPromptOverFreshOffFrames()
+        val closed = idleServerSocket()
+        val replacement = idleServerSocket()
+        try {
+            // The old socket brings a held press's safety_event, then closes before its handle_event.
+            repo.setServerSocketForTest(closed)
+            repo.handleServerMessageForTest(WsInboundMessage.Safety(SafetyEvent(reason = SwonalRepository.STEP_LOAD_PENDING)), closed)
+            // Its replacement is current within a second and brings a real press.
+            repo.setServerSocketForTest(replacement)
+            repo.handleServerMessageForTest(WsInboundMessage.Handle(HandleEvent(action = "toggle_weight")), replacement)
+            awaitTrue("DismissRepPrompt effect") { effects.any { it is KioskEffect.DismissRepPrompt } }
+            assertFalse(repo.repPromptMayStayOpen(), "the replacement socket's press was taken for the held one")
+        } finally {
+            repo.setServerSocketForTest(null)
+        }
+    }
+
+    @Test
+    fun `a Smart Handle press the daemon held on the current server socket leaves the prompt open`() {
+        openPromptOverFreshOffFrames()
+        val socket = idleServerSocket()
+        try {
+            repo.setServerSocketForTest(socket)
+            repo.handleServerMessageForTest(WsInboundMessage.Safety(SafetyEvent(reason = SwonalRepository.STEP_LOAD_PENDING)), socket)
+            repo.handleServerMessageForTest(WsInboundMessage.Handle(HandleEvent(action = "toggle_weight")), socket)
+            assertTrue(effects.none { it is KioskEffect.DismissRepPrompt }, "a held press closed the prompt: $effects")
+            assertTrue(repo.repPromptMayStayOpen(), "a held press counted as an engage request")
+
+            // The socket's next press, not held, still closes it.
+            repo.handleServerMessageForTest(WsInboundMessage.Handle(HandleEvent(action = "toggle_weight")), socket)
+            awaitTrue("DismissRepPrompt effect") { effects.any { it is KioskEffect.DismissRepPrompt } }
+        } finally {
+            repo.setServerSocketForTest(null)
+        }
+    }
+
+    /** A server socket that never connects: only its identity matters. */
+    private fun idleServerSocket(): WebSocket = object : WebSocket {
+        override fun request(): Request = Request.Builder().url("http://127.0.0.1:9/ws").build()
+        override fun queueSize(): Long = 0L
+        override fun send(text: String): Boolean = false
+        override fun send(bytes: ByteString): Boolean = false
+        override fun close(code: Int, reason: String?): Boolean = true
+        override fun cancel() = Unit
     }
 
     @Test
