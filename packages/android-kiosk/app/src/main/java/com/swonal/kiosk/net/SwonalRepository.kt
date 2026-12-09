@@ -342,6 +342,16 @@ const val SET_LOGGED_MOTOR_UNREACHABLE = "Set logged. Can't reach the motor. Che
  */
 const val WEIGHT_OFF_UNANSWERED =
     "The motor software isn't answering, so WEIGHT OFF may not have worked. If the weight is on, use the power switch on the back of the Tonal."
+/**
+ * The lifter pressed WEIGHT OFF, no route to a motor took it, and none was expected to (no daemon
+ * on this Tonal as far as the kiosk knows, e.g. stock Tonal drives the motor): not an outage, but
+ * WEIGHT OFF still wasn't confirmed.
+ */
+const val WEIGHT_OFF_NO_MOTOR_LINK =
+    "Swonal isn't connected to the motor, so WEIGHT OFF may not have worked. If the weight is on, use the power switch on the back of the Tonal."
+/** A client asked to turn the weight on while the motor software isn't answering: refused, nothing sent. */
+const val ENGAGE_REFUSED_MOTOR_UNANSWERED =
+    "The motor software isn't answering, so the weight wasn't turned on. If the weight is on, use the power switch on the back of the Tonal."
 /** The daemon held a handle / bar button engage: the attachment declared for the step hasn't landed yet. */
 const val ACCESSORY_PENDING_MESSAGE = "Attachment still syncing, press the button again."
 /**
@@ -3721,6 +3731,9 @@ class SwonalRepository(
     private fun localDaemonExpected(): Boolean =
         localDaemon.lastLocalTelemetry.value != null || prefs.lastBootMotorOutcome == MotorBootOutcome.TAKEN_OVER
 
+    /** Whether any motor software should be answering: a local daemon, or a server frame came this run. */
+    private fun motorSoftwareExpected(): Boolean = localDaemonExpected() || lastLiveFrameAtMs > 0L
+
     /** How long after [start] [isMotorSoftwareUnreachable] waits for a first frame; unit tests shorten it. */
     @Volatile
     internal var motorUnansweredStartupGraceMs = MOTOR_SOFTWARE_STARTUP_GRACE_MS
@@ -3942,8 +3955,10 @@ class SwonalRepository(
      * without it, and then the kiosk says it may not have worked ([WEIGHT_OFF_UNANSWERED]) when the
      * motor software isn't answering ([isMotorSoftwareUnreachable], told at once), or when the local
      * daemon took neither the socket nor the HTTP disengage and no live server telemetry shows
-     * another route to it (told once that is known). Internal disengages (a step change, the screen
-     * going to sleep, the kiosk leaving the foreground) leave it off: they say what they did themselves.
+     * another route to it (told once that is known; [WEIGHT_OFF_NO_MOTOR_LINK] instead when no motor
+     * software was expected, e.g. stock Tonal drives the motor). Internal disengages (a step change,
+     * the screen going to sleep, the kiosk leaving the foreground) leave it off: they say what they
+     * did themselves.
      */
     fun disableWeight(reportIfUnanswered: Boolean = false) {
         // Queue it on the local socket now, so a command sent right after (e.g. a web client's
@@ -3954,7 +3969,8 @@ class SwonalRepository(
         scope.launch(Dispatchers.IO) {
             val localTookIt = localDaemon.emergencyDisableWeight()
             if (reportIfUnanswered && !toldUnanswered && !localTookIt && !serverTelemetryLive()) {
-                _effectsFlow.tryEmit(KioskEffect.ShowMessage(WEIGHT_OFF_UNANSWERED))
+                val msg = if (motorSoftwareExpected()) WEIGHT_OFF_UNANSWERED else WEIGHT_OFF_NO_MOTOR_LINK
+                _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg))
             }
         }
         sendWs(buildJsonObject { put("type", "disable_weight") })
@@ -3987,11 +4003,11 @@ class SwonalRepository(
             disableWeight()
             return
         }
-        // A client's engage request while the motor software isn't answering: the weight shown may be
-        // stale either way, so it only turns the weight off (as a dial tap does), and says nothing on
-        // the kiosk: nobody here pressed WEIGHT OFF, and the banner already shows.
+        // A client's engage request while the motor software isn't answering: refused, and nothing is
+        // sent. Not turned into WEIGHT OFF (as a dial tap is): it asked for weight, and someone may be
+        // lifting the load it would drop.
         if (isMotorSoftwareUnreachable()) {
-            disableWeight()
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage(ENGAGE_REFUSED_MOTOR_UNANSWERED))
             return
         }
         if (!isUiAliveForWatchdog()) {

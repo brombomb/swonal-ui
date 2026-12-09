@@ -398,17 +398,31 @@ class MotorUnreachableTest {
     }
 
     @Test
-    fun `a Companion engage while the motor isn't answering only turns the weight off`() = withRepo {
+    fun `a Companion engage while the motor isn't answering is refused and sends nothing`() = withRepo {
         repo.motorUnansweredStartupGraceMs = 0L
-        streamFrames(weightOn = false)
+        streamFrames(weightOn = true)
         streaming.set(null)
         awaitUnreachable(true)
 
         clearCommands()
-        // Nobody at the kiosk pressed WEIGHT OFF (and the banner already shows): nothing said there.
-        assertEquals(emptyList<String>(), messagesFrom(0) { repo.setWeightEnabled(true) })
-        assertTrue("disable_weight" in commandTypes())
+        val disablesBefore = disableRequests()
+        // It asked for weight: refused, and not turned into WEIGHT OFF under someone who may be lifting.
+        assertEquals(listOf(ENGAGE_REFUSED_MOTOR_UNANSWERED), messagesFrom(1) { repo.setWeightEnabled(true) })
         assertFalse("enable_weight" in commandTypes())
+        assertFalse("disable_weight" in commandTypes())
+        assertEquals(disablesBefore, disableRequests())
+    }
+
+    @Test
+    fun `WEIGHT OFF that reached no motor says so without blaming a daemon none was expected`() = withRepo {
+        // No boot record and no frame this run (stock Tonal, or a kiosk without the daemon), and
+        // nothing answers on the daemon's port.
+        repo.motorUnansweredStartupGraceMs = 0L
+        gone.set(true)
+        closeSocket()
+        withTimeout(5_000) { while (repo.localDaemon.connected.value) delay(20) }
+        assertFalse(repo.isMotorSoftwareUnreachable())
+        assertEquals(listOf(WEIGHT_OFF_NO_MOTOR_LINK), messagesFrom(1) { repo.disableWeight(reportIfUnanswered = true) })
     }
 
     @Test
