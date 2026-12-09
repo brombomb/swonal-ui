@@ -378,15 +378,7 @@ private class AwardsPanel(
     }
 
     /** A track with its filled share: the fill weighted by [fraction], the rest empty. */
-    private fun progressBar(fraction: Float): View = LinearLayout(ctx).apply {
-        orientation = LinearLayout.HORIZONTAL
-        background = p.elevatedPillDrawable(density, BAR_RADIUS_DP, interactive = false)
-        if (fraction > 0f) {
-            addView(View(ctx).apply { background = p.accentPillDrawable(density, BAR_RADIUS_DP, interactive = false) },
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, fraction))
-        }
-        if (fraction < 1f) addView(View(ctx), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f - fraction))
-    }
+    private fun progressBar(fraction: Float): View = awardProgressBar(ctx, p, density, fraction, BAR_RADIUS_DP)
 
     private fun tile(label: String, value: String): View = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
