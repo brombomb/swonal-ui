@@ -95,15 +95,24 @@ export function stepLoadStatusNotice(status: Pick<StepLoadStatus, 'state' | 'mes
  * longer holds, or null. Only the answer to this client's newest step load ([newestId]) counts. Once that one is
  * sent, any step load's notice shown ([noticeStepLoadId] not null) is cleared, an older one's too: an owed load it
  * spoke of was replaced by the one that just went out. A notice about something else (a refused manual load) stays.
+ *
+ * `untilStepChanges`: an AUTO step refused because the kiosk can't tell its weight yet (AUTO_UNKNOWN). Nothing was
+ * loaded and nothing loads it later, while the motor is ready to engage on the previous step's load, so the lifter
+ * is told until the step changes, as for a refused step load on server-app (isStepLoadRefusal). A `'clear'` leaves
+ * that kept notice: a newer load for the same step (a lifter switch's weight) doesn't load what the refused one didn't.
  */
 export function stepLoadAnswerEffect(
-  status: Pick<StepLoadStatus, 'id' | 'state' | 'message'>,
+  status: Pick<StepLoadStatus, 'id' | 'state' | 'message' | 'reason'>,
   newestId: string | null,
   noticeStepLoadId: string | null
-): { show: string } | 'clear' | null {
+): { show: string; untilStepChanges?: true } | 'clear' | null {
   if (status.id === null || status.id !== newestId) return null;
   const notice = stepLoadStatusNotice(status);
-  if (notice) return { show: notice };
+  if (notice) {
+    return status.state === 'refused' && status.reason === 'AUTO_UNKNOWN'
+      ? { show: notice, untilStepChanges: true }
+      : { show: notice };
+  }
   return noticeStepLoadId !== null ? 'clear' : null;
 }
 

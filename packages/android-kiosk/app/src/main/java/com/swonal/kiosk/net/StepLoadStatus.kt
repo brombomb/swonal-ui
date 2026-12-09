@@ -52,7 +52,7 @@ class StepLoadStatus(
             REASON_USER_CHANGED -> "The lifter changed, so the step load was dropped"
             REASON_LOCKED -> "Kiosk is locked: the step load was not sent"
             REASON_SET_UNLOGGED -> "Next weight loads once this set is logged"
-            REASON_AUTO_UNKNOWN -> "The kiosk is still loading this lifter's AUTO weight, so the step load was not sent. Go to the step again in a moment."
+            REASON_AUTO_UNKNOWN -> "The kiosk was still loading this lifter's AUTO weight, so this step's attachment and weight were not loaded. Go to the step again in a moment, or set them yourself before lifting."
             else -> "Invalid step load"
         }
     }

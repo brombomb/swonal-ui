@@ -363,8 +363,9 @@ export function useSwonalState() {
   // The notice kept until the step changes (a step's load that was refused and nothing loads later), or null. A
   // passing notice shown over it gives way to it again when it clears.
   const motorNoticeStickyRef = useRef<string | null>(null);
-  // App loads sent flagged so far (appLoadSeqRef), when the kept notice was shown and when the last step change was
-  // handled: a step change clears only a kept notice about loads sent before it (stepChangeClearsStepLoadRefusal).
+  // App loads sent so far, flagged or as step loads (appLoadSeqRef), when the kept notice was shown and when the last
+  // step change was handled: a step change clears only a kept notice about loads sent before it
+  // (stepChangeClearsStepLoadRefusal).
   const appLoadSeqRef = useRef(0);
   const motorNoticeStickySeqRef = useRef(0);
   const appLoadSeqAtStepChangeRef = useRef(0);
@@ -517,8 +518,9 @@ export function useSwonalState() {
   // The step shown, without the lifter: a lifter switch leaves the step, and a refused load of it, as they were.
   const stepKey = `${currentStepIdx}:${activeExercise?.id ?? 'none'}`;
   useEffect(() => {
-    // New routine step or exercise: a notice that the previous step's load was refused no longer holds (not one
-    // about this step's own loads, refused before this effect ran).
+    // New routine step or exercise, or a workout started or ended (new routineSteps, even on the same step index and
+    // exercise): a notice that the previous step's load was refused no longer holds (not one about this step's own
+    // loads, refused before this effect ran).
     if (
       motorNoticeStickyRef.current &&
       stepChangeClearsStepLoadRefusal(motorNoticeStickySeqRef.current, appLoadSeqAtStepChangeRef.current)
@@ -528,7 +530,7 @@ export function useSwonalState() {
       if (!motorNoticeTimerRef.current) setMotorNotice(null);
     }
     appLoadSeqAtStepChangeRef.current = appLoadSeqRef.current;
-  }, [stepKey]);
+  }, [stepKey, routineSteps]);
   // The shared session as last reported by the server (bootstrap or `session_state`).
   const sharedSessionIdRef = useRef<string | null>(null);
   /**
@@ -705,6 +707,9 @@ export function useSwonalState() {
         stepLoadCounterRef.current += 1;
         const id = `${STEP_LOAD_ID_PREFIX}-${stepLoadCounterRef.current}`;
         lastStepLoadIdRef.current = id;
+        // Counted as a flagged load is: a refusal kept until the step changes (AUTO_UNKNOWN) can come back before
+        // the step change that sent it is handled, and must outlast it.
+        appLoadSeqRef.current += 1;
         ws.send(JSON.stringify(stepLoadMessage(id, userId, accessory, load)));
         return true;
       }
@@ -1102,14 +1107,14 @@ export function useSwonalState() {
             const effect = stepLoadAnswerEffect(status, lastStepLoadIdRef.current, motorNoticeStepLoadIdRef.current);
             if (effect === 'clear') {
               // The newest load went out: a "loads when you turn the weight off" for it, or for one it replaced,
-              // no longer holds.
+              // no longer holds. A refusal kept until the step changes (AUTO_UNKNOWN) stays: a newer load for the
+              // same step (a lifter switch's weight) doesn't load what the refused one didn't.
               if (motorNoticeTimerRef.current) clearTimeout(motorNoticeTimerRef.current);
               motorNoticeTimerRef.current = null;
               motorNoticeStepLoadIdRef.current = null;
-              motorNoticeStickyRef.current = null;
-              setMotorNotice(null);
+              setMotorNotice(motorNoticeStickyRef.current);
             } else if (effect) {
-              showMotorNotice(effect.show, status.id);
+              showMotorNotice(effect.show, status.id, effect.untilStepChanges === true);
             }
           } else if (msg.type === 'error') {
             const notice = refusalNotice(msg, lastLoadWasAppRef.current);

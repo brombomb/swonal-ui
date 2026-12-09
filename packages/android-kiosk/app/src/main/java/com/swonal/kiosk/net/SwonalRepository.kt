@@ -6160,9 +6160,11 @@ class SwonalRepository(
      * ([remoteAutoStepWeightLocked]), clamped as any step load's weight; [stepWeightLb], the step's own weight, only
      * with Auto-Adjust OFF. It never loads the step's own weight in place of one the kiosk can't work out. Under
      * [telemetryLock], so the lifter shown can't change in between. A load [applyRemoteStepLoad] would answer
-     * before it looks at the weight (the kiosk locked, no motor link, or a lifter not shown) goes there with no
-     * weight, for the same answer (`LOCKED`, `NO_MOTOR`, `USER_CHANGED`); one whose weight isn't known yet is
-     * refused (`AUTO_UNKNOWN`), sending nothing.
+     * before it looks at the weight gets that answer here, from these checks: the kiosk locked (`LOCKED`), no motor
+     * link (`NO_MOTOR`), a lifter not shown (`USER_CHANGED`). It is never handed on with no weight: the kiosk lock
+     * and the motor link change without [telemetryLock], so a second look in [applyRemoteStepLoad] could pass (an
+     * unlock, a daemon reconnect) and load the attachment alone, answered `sent`, on the last weight. One whose
+     * weight isn't known yet is refused (`AUTO_UNKNOWN`), sending nothing.
      */
     fun applyRemoteAutoStepLoad(
         id: String,
@@ -6174,21 +6176,36 @@ class SwonalRepository(
         userId: String,
         reply: (StepLoadStatus) -> Unit
     ) {
+        fun status(state: String, reason: String) = StepLoadStatus(id, state, reason, StepLoadStatus.reasonMessage(reason))
         synchronized(telemetryLock) {
-            val answeredBeforeWeight = _uiStateFlow.value.authRequired ||
-                (localDaemon.currentSocket() == null && !canSendMotorViaServer()) ||
-                userId != activeLifterKey()
-            if (answeredBeforeWeight) {
-                return applyRemoteStepLoad(id, accessory, null, profileMode, modifierPct, userId, reply)
+            // As applyRemoteStepLoad answers them, in its order. Answered as found here: the lock and the link
+            // change without telemetryLock, so a second look could disagree.
+            val early = when {
+                _uiStateFlow.value.authRequired -> status(StepLoadStatus.REFUSED, StepLoadStatus.REASON_LOCKED)
+                localDaemon.currentSocket() == null && !canSendMotorViaServer() ->
+                    status(StepLoadStatus.REFUSED, StepLoadStatus.REASON_NO_MOTOR)
+                userId != activeLifterKey() -> status(StepLoadStatus.DROPPED, StepLoadStatus.REASON_USER_CHANGED)
+                else -> null
+            }
+            afterRemoteAutoStepCheckForTest?.invoke()
+            if (early != null) {
+                // A refusal still asks for a newer step (it ends the step load held); a drop for another lifter
+                // doesn't, as in applyRemoteStepLoad.
+                if (early.state == StepLoadStatus.REFUSED) refuseRemoteStepLoad(early, reply) else reply(early)
+                return
             }
             val weightLb = remoteAutoStepWeightLocked(userId, auto, stepWeightLb, profileMode, modifierPct)
-            if (weightLb == null) {
-                val reason = StepLoadStatus.REASON_AUTO_UNKNOWN
-                return refuseRemoteStepLoad(StepLoadStatus(id, StepLoadStatus.REFUSED, reason, StepLoadStatus.reasonMessage(reason)), reply)
-            }
+                ?: return refuseRemoteStepLoad(status(StepLoadStatus.REFUSED, StepLoadStatus.REASON_AUTO_UNKNOWN), reply)
             applyRemoteStepLoad(id, accessory, _uiStateFlow.value.weightLimits.clamp(weightLb), profileMode, modifierPct, userId, reply)
         }
     }
+
+    /**
+     * Tests only: runs in [applyRemoteAutoStepLoad] under [telemetryLock], after its lock, motor-link and lifter
+     * checks and before it answers or loads, so a test can change what those checks read in between.
+     */
+    @Volatile
+    internal var afterRemoteAutoStepCheckForTest: (() -> Unit)? = null
 
     /**
      * Under [telemetryLock]: what the kiosk's own Next loads for [userId] on [auto] (as [routineStepWeightLocked]:

@@ -126,7 +126,8 @@ describe('the web client asks for step loads and never turns the weight off to m
     const effect = hook.indexOf('if (\n      motorNoticeStickyRef.current &&');
     expect(effect).toBeGreaterThanOrEqual(0);
     const end = hook.indexOf('}, [', effect);
-    expect(hook.slice(end, hook.indexOf(';', end))).toBe('}, [stepKey])');
+    // A workout started or ended is a step change too, even on the same step index and exercise.
+    expect(hook.slice(end, hook.indexOf(';', end))).toBe('}, [stepKey, routineSteps])');
     const body = hook.slice(effect, end);
     expect(body).toContain(
       'stepChangeClearsStepLoadRefusal(motorNoticeStickySeqRef.current, appLoadSeqAtStepChangeRef.current)'

@@ -5617,11 +5617,13 @@ class StepChangeWeightOffTest {
         targetReps: Int,
         userId: String?,
         profile: String = "standard",
-        modifierPct: Int = 0
+        modifierPct: Int = 0,
+        accessory: String? = null
     ): String =
         """{"type":"step_load","id":"$id","weight_lb":$weightLb,"profile":"$profile","modifier_pct":$modifierPct,""" +
             """"auto":true,"exerciseId":"$exerciseId","targetReps":$targetReps""" +
-            (userId?.let { ""","userId":"$it"""" } ?: "") + "}"
+            (userId?.let { ""","userId":"$it"""" } ?: "") +
+            (accessory?.let { ""","accessory":"$it"""" } ?: "") + "}"
 
     /** A Bench Press routine for [lifter] whose one step is AUTO at rep goal [targetReps] (its own weight: 45 lb). */
     private suspend fun Harness.autoBenchRoutine(lifter: String, targetReps: Int, mode: String = "standard", modifierPct: Int = 0): WorkoutTemplate {
@@ -5834,6 +5836,63 @@ class StepChangeWeightOffTest {
                 delay(200)
                 assertEquals(emptyList<JsonObject>(), motorChanges(), "${motorLog()}")
             }
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a Companion's AUTO step load refused while locked stays refused if the kiosk unlocks before it is answered`() = withRepo {
+        startRepo()
+        startRoutine()
+        val bench = repo.uiStateFlow.value.exercises.first { it.name == "Bench Press" }
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            whileDaemonStreams(weightOn = false) {
+                clearCommands()
+                setLocked(true)
+                // Unlocked after the AUTO path's checks found it locked: a second look at the lock (as a load handed
+                // on with no weight got) would pass and load the attachment alone, answered `sent` on the old weight.
+                repo.afterRemoteAutoStepCheckForTest = { setLocked(false) }
+                try {
+                    ws.send(autoStepLoad("k1", 45.0, bench.id, 8, userId("Alex"), accessory = "ROPE"))
+                    val refused = received.awaitStepLoad("k1", "refused")
+                    assertEquals(StepLoadStatus.REASON_LOCKED, refused.str("reason"))
+                } finally {
+                    repo.afterRemoteAutoStepCheckForTest = null
+                }
+                delay(200)
+                assertEquals(emptyList<JsonObject>(), motorChanges(), "${motorLog()}")
+                assertEquals(listOf("refused"), received.ofType("step_load_status").filter { it.str("id") == "k1" }.map { it.str("state") })
+            }
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a Companion's AUTO step load with no motor link is refused and supersedes the owed one before it`() = withRepo {
+        startRepo()
+        startRoutine()
+        val bench = repo.uiStateFlow.value.exercises.first { it.name == "Bench Press" }
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            daemonReports(weightOn = true)
+            clearCommands()
+            ws.send(stepLoad("s1", "ROPE", 45.0))
+            received.awaitStepLoad("s1", "owed")
+            dropLink()
+            // The same answer as a plain step load with no motor link: refused, ending the step load held.
+            ws.send(autoStepLoad("s2", 50.0, bench.id, 8, userId("Alex"), accessory = "BAR"))
+            val refused = received.awaitStepLoad("s2", "refused")
+            assertEquals(StepLoadStatus.REASON_NO_MOTOR, refused.str("reason"))
+            assertEquals(StepLoadStatus.reasonMessage(StepLoadStatus.REASON_NO_MOTOR), refused.str("message"))
+            received.awaitStepLoad("s1", "superseded")
+            assertNull(repo.owedWeightForTest())
+
+            // The link is back with the weight off: neither step's load goes out.
+            restoreLink()
+            whileDaemonStreams(weightOn = false) { delay(500) }
+            val stale = motorLog().filter { "ROPE" in it || "BAR" in it || "45.0" in it || "50.0" in it }
+            assertEquals(emptyList<String>(), stale)
             ws.close(1000, null)
         }
     }
