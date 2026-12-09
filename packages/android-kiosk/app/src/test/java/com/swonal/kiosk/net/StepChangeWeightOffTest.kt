@@ -5279,6 +5279,11 @@ class StepChangeWeightOffTest {
             whileDaemonStreams(weightOn = false) { delay(500) }
             assertEquals(emptyList<JsonObject>(), motorChanges())
             assertEquals(listOf<Boolean?>(true), buttonHolds())
+            // A press held now isn't told to log a set that is already logged.
+            val said = messagesFrom(1) {
+                daemonSends("""{"type":"safety_event","reason":"STEP_LOAD_PENDING","source":"button","message":"Refused","timestamp":1.0}""")
+            }
+            assertEquals(listOf(STEP_LOAD_SENDING_MESSAGE), said)
 
             // Unlocked: the weight-off frame sends it, then releases the button.
             setLocked(false)

@@ -509,9 +509,10 @@ class LocalDaemonFailSafeClient(
      * held, a press that would turn the weight on is refused (the daemon broadcasts a `safety_event`
      * STEP_LOAD_PENDING instead). A press that turns the weight off, and an app's own Weight On, are
      * never held. Sent only when [held] differs from the last value set here; the current value
-     * (false until a hold is set) also goes out first on every new socket, before the ping loop
-     * starts, so a hold left on the daemon by an earlier connection or kiosk process never outlives
-     * it. Cheap when unchanged: called on every telemetry frame. Fire and forget: nothing waits for a
+     * (false until a hold is set) also goes out on every new socket, right after the declaration and
+     * before the ping loop starts, so a hold left on the daemon by an earlier connection or kiosk
+     * process is cleared as soon as this one connects (until then it stays: the daemon keeps it
+     * across a disconnect). Cheap when unchanged: called on every telemetry frame. Fire and forget: nothing waits for a
      * reply, and a daemon without the command ignores it.
      */
     fun setButtonEngageHold(held: Boolean) {

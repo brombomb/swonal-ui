@@ -2,8 +2,11 @@ package com.swonal.kiosk.net
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.swonal.kiosk.model.HandleEvent
+import com.swonal.kiosk.model.SafetyEvent
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.TelemetryFrame
+import com.swonal.kiosk.model.WsInboundMessage
 import com.swonal.kiosk.ui.dialogs.guardRepPrompt
 import com.swonal.kiosk.util.IdleActivityTracker
 import com.swonal.kiosk.util.PlaintextTestCipher
@@ -453,6 +456,21 @@ class RepCountPromptWeightOnTest {
 
         // A press the daemon didn't hold still closes it.
         sendFrame("""{"type":"handle_event","action":"toggle_weight","source":"ble"}""")
+        awaitTrue("DismissRepPrompt effect") { effects.any { it is KioskEffect.DismissRepPrompt } }
+    }
+
+    @Test
+    fun `a Smart Handle press the daemon held, relayed by the server, leaves the prompt open`() {
+        openPromptOverFreshOffFrames()
+
+        // The same pair as the daemon sends it, through the server link (handled in order, on its thread).
+        repo.handleServerMessageForTest(WsInboundMessage.Safety(SafetyEvent(reason = SwonalRepository.STEP_LOAD_PENDING)))
+        repo.handleServerMessageForTest(WsInboundMessage.Handle(HandleEvent(action = "toggle_weight")))
+        assertTrue(effects.none { it is KioskEffect.DismissRepPrompt }, "a held press closed the prompt: $effects")
+        assertTrue(repo.repPromptMayStayOpen(), "a held press counted as an engage request")
+
+        // A press the daemon didn't hold still closes it.
+        repo.handleServerMessageForTest(WsInboundMessage.Handle(HandleEvent(action = "toggle_weight")))
         awaitTrue("DismissRepPrompt effect") { effects.any { it is KioskEffect.DismissRepPrompt } }
     }
 

@@ -342,6 +342,11 @@ const val ACCESSORY_PENDING_MESSAGE = "Attachment still syncing, press the butto
 const val STEP_LOAD_PENDING_MESSAGE =
     "The next step's weight loads once this set is logged. Log the set, or tap Weight On to continue this set."
 /**
+ * As [STEP_LOAD_PENDING_MESSAGE], once the set is logged: the next step's load is still held back (a lock, a
+ * refusal's backoff, a part the motor refused and the kiosk sends again).
+ */
+const val STEP_LOAD_SENDING_MESSAGE = "The next step's weight is still on its way to the motor. Press the button again in a moment."
+/**
  * The daemon refused the attachment or weight of what is shown (require_disengaged, ENGAGED): the
  * weight was on when it ran. Owed, and sent once the weight reads off.
  */
@@ -2514,11 +2519,12 @@ class SwonalRepository(
                 }
             }
             is WsInboundMessage.Safety -> {
-                serverHeldPresses.onSafetyEvent(msg.event.reason, monotonicNowMs())
+                // Paired only on the current socket: a closing one's late events never mark the new one's presses.
+                if (via == null || via === serverWs) serverHeldPresses.onSafetyEvent(msg.event.reason, monotonicNowMs())
                 handleSafetyEvent(msg.event)
             }
             is WsInboundMessage.Handle -> {
-                val held = serverHeldPresses.isHeldToggle(msg.event.action, monotonicNowMs())
+                val held = (via == null || via === serverWs) && serverHeldPresses.isHeldToggle(msg.event.action, monotonicNowMs())
                 if (msg.event.action == "spotify_next") {
                     refreshMusicNow()
                 } else if (msg.event.action == "toggle_weight" && !held) {
@@ -3561,7 +3567,12 @@ class SwonalRepository(
     private val serverHeldPresses = HeldButtonPressMatcher()
 
     private fun handleSafetyEvent(event: SafetyEvent) {
-        val heldMessage = HeldButtonPressMatcher.heldPressMessage(event.reason)
+        // With no reps counted, the set the step load waited for is already logged: it is still on its way out.
+        val heldMessage = if (event.reason == STEP_LOAD_PENDING && setRepTracker.countedReps == 0) {
+            STEP_LOAD_SENDING_MESSAGE
+        } else {
+            HeldButtonPressMatcher.heldPressMessage(event.reason)
+        }
         if (heldMessage != null) {
             // The daemon refused a handle / bar button engage (the attachment declared for the step shown
             // hasn't reached it yet, or a Companion's step load waits for the set shown to be logged):
@@ -4387,7 +4398,8 @@ class SwonalRepository(
      * while reps are counted on the set shown (it waits for that set to be logged): a press would otherwise start a
      * set at the previous step's load. Held until that step load no longer owes anything (delivered, superseded or
      * dropped), not just until the reps are logged: a lock or a refusal's backoff can still keep it from going out
-     * after the log. The kiosk's Weight On is not held and still continues the set shown
+     * after the log, and a part the daemon refused and the kiosk owes again brings it back. A newer step load starts
+     * on its own: it holds only if reps are counted when it is owed. The kiosk's Weight On is not held and still continues the set shown
      * ([remoteAttachmentHoldsEngageLocked]). Sent only on the kiosk's direct daemon link (server-app doesn't relay
      * it), and only when the value changes.
      */
@@ -4479,7 +4491,9 @@ class SwonalRepository(
     /**
      * Under [telemetryLock], as a newer step load comes in: the one before is settled (it may have
      * gone out since the last frame), and if it still owes anything, that is dropped (its weight is no
-     * longer the newest) and its Companion told `superseded`.
+     * longer the newest) and its Companion told `superseded`. It leaves the button-engage hold to its
+     * caller, which must call [updateButtonEngageHoldLocked] once the newer step load (if any) is in
+     * place, so a hold that carries on isn't released and set again in between.
      */
     private fun supersedeRemoteStepLoadLocked() {
         val previous = remoteStepLoad ?: return
