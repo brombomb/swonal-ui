@@ -116,7 +116,7 @@ describe('the web client asks for step loads and never turns the weight off to m
     const show = callback('showMotorNotice');
     expect(show).toContain('motorNoticeStickyRef.current = notice;');
     expect(show.indexOf('if (untilStepChanges) {')).toBeLessThan(show.indexOf('setTimeout('));
-    expect(show).toContain('motorNoticeStickySeqRef.current = appLoadSeqRef.current;');
+    expect(show).toContain('motorNoticeStickySeqRef.current = stickySeq ?? appLoadSeqRef.current;');
     // A passing notice doesn't drop it: it is shown again once that notice's few seconds are up.
     expect(show).not.toMatch(/motorNoticeStickyRef\.current = (false|null|untilStepChanges)/);
     expect(show.slice(show.indexOf('setTimeout('))).toContain('setMotorNotice(motorNoticeStickyRef.current);');
@@ -150,12 +150,13 @@ describe('the web client asks for step loads and never turns the weight off to m
     expect(body).not.toContain('step_load');
   });
 
-  it('shows only the answer to its own newest step load', () => {
+  it("shows only the answer to its own newest step load (and a same-step load's AUTO_UNKNOWN refusal)", () => {
     const at = hook.indexOf("msg.type === 'step_load_status'");
     expect(at).toBeGreaterThanOrEqual(0);
-    // stepLoadAnswerEffect (motorCommands.test.ts) ignores any answer but the newest step load's.
-    expect(hook.slice(at, at + 400)).toContain(
-      'stepLoadAnswerEffect(status, lastStepLoadIdRef.current, motorNoticeStepLoadIdRef.current)'
+    // stepLoadAnswerEffect (motorCommands.test.ts) ignores any answer but the newest step load's (and an AUTO_UNKNOWN
+    // refusal of one sent for the step shown: autoStepLoad.test.ts).
+    expect(hook.slice(at, at + 600).replace(/\s+/g, ' ')).toContain(
+      'stepLoadAnswerEffect( status, lastStepLoadIdRef.current, motorNoticeStepLoadIdRef.current, stepLoadsForStepRef.current )'
     );
   });
 

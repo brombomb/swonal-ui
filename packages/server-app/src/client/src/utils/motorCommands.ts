@@ -90,29 +90,44 @@ export function stepLoadStatusNotice(status: Pick<StepLoadStatus, 'state' | 'mes
   return typeof status.message === 'string' && status.message ? status.message : null;
 }
 
+/** A step_load this client sent for the step shown: its id, and how many app loads it had sent then (appLoadSeqRef). */
+export interface SentStepLoad {
+  id: string;
+  seq: number;
+}
+
 /**
  * What a step_load_status does to the notice shown: `{ show }` its message, `'clear'` a step load's notice that no
- * longer holds, or null. Only the answer to this client's newest step load ([newestId]) counts. Once that one is
- * sent, any step load's notice shown ([noticeStepLoadId] not null) is cleared, an older one's too: an owed load it
- * spoke of was replaced by the one that just went out. A notice about something else (a refused manual load) stays.
+ * longer holds, or null. Only the answer to this client's newest step load ([newestId]) counts, except an
+ * AUTO_UNKNOWN refusal (below). Once that one is sent, any step load's notice shown ([noticeStepLoadId] not null) is
+ * cleared, an older one's too: an owed load it spoke of was replaced by the one that just went out. A notice about
+ * something else (a refused manual load) stays.
  *
  * `untilStepChanges`: an AUTO step refused because the kiosk can't tell its weight yet (AUTO_UNKNOWN). Nothing was
  * loaded and nothing loads it later, while the motor is ready to engage on the previous step's load, so the lifter
  * is told until the step changes, as for a refused step load on server-app (isStepLoadRefusal). A `'clear'` leaves
  * that kept notice: a newer load for the same step (a lifter switch's weight) doesn't load what the refused one didn't.
+ * For the same reason an AUTO_UNKNOWN refusal of an older load for the step shown ([stepLoads]: the step loads sent for
+ * it) is shown too, even when that newer load was sent before the refusal came back; one for a step the lifter has
+ * left is not, even the newest load when the step change that left it sent none. `sentAtSeq`: the refused load's
+ * own [SentStepLoad.seq], so a newer load sent since doesn't keep the notice past the next step change
+ * (stepChangeClearsStepLoadRefusal).
  */
 export function stepLoadAnswerEffect(
   status: Pick<StepLoadStatus, 'id' | 'state' | 'message' | 'reason'>,
   newestId: string | null,
-  noticeStepLoadId: string | null
-): { show: string; untilStepChanges?: true } | 'clear' | null {
-  if (status.id === null || status.id !== newestId) return null;
+  noticeStepLoadId: string | null,
+  stepLoads: readonly SentStepLoad[]
+): { show: string; untilStepChanges?: true; sentAtSeq?: number } | 'clear' | null {
+  if (status.id === null) return null;
   const notice = stepLoadStatusNotice(status);
-  if (notice) {
-    return status.state === 'refused' && status.reason === 'AUTO_UNKNOWN'
-      ? { show: notice, untilStepChanges: true }
-      : { show: notice };
+  if (notice !== null && status.state === 'refused' && status.reason === 'AUTO_UNKNOWN') {
+    // The newest load too, only while it is the step shown's: a step change that sends none leaves it newest.
+    const sent = stepLoads.find((load) => load.id === status.id);
+    return sent ? { show: notice, untilStepChanges: true, sentAtSeq: sent.seq } : null;
   }
+  if (status.id !== newestId) return null;
+  if (notice) return { show: notice };
   return noticeStepLoadId !== null ? 'clear' : null;
 }
 

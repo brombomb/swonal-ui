@@ -2,7 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { flattenTemplateBlocks } from '../src/client/src/hooks/useSwonalState';
-import { routineStepLoad, setWeightMessage, stepLoadAnswerEffect, stepLoadMessage } from '../src/client/src/utils/motorCommands';
+import {
+  routineStepLoad,
+  setWeightMessage,
+  stepChangeClearsStepLoadRefusal,
+  stepLoadAnswerEffect,
+  stepLoadMessage,
+} from '../src/client/src/utils/motorCommands';
 import type { WorkoutBlock } from '../src/client/src/types';
 
 // An AUTO routine step (kiosk Auto-Adjust Weights) has no fixed weight: its stored targetWeightLb is only what a
@@ -69,25 +75,81 @@ describe('an AUTO routine step asks a kiosk for the lifter\'s AUTO weight', () =
     const message =
       "The kiosk was still loading this lifter's AUTO weight, so this step's attachment and weight were not loaded. Go to the step again in a moment, or set them yourself before lifting.";
     const status = { id: 'id-3', state: 'refused' as const, reason: 'AUTO_UNKNOWN' as const, message };
-    expect(stepLoadAnswerEffect(status, 'id-3', null)).toEqual({ show: message, untilStepChanges: true });
+    expect(stepLoadAnswerEffect(status, 'id-3', null, [{ id: 'id-3', seq: 4 }])).toEqual({
+      show: message,
+      untilStepChanges: true,
+      sentAtSeq: 4,
+    });
     // Any other refusal passes, as before.
     const noMotor = { id: 'id-4', state: 'refused' as const, reason: 'NO_MOTOR' as const, message: 'Motor not connected' };
-    expect(stepLoadAnswerEffect(noMotor, 'id-4', null)).toEqual({ show: 'Motor not connected' });
-    // An older step load's refusal still shows nothing.
-    expect(stepLoadAnswerEffect(status, 'id-5', null)).toBeNull();
+    expect(stepLoadAnswerEffect(noMotor, 'id-4', null, [{ id: 'id-4', seq: 5 }])).toEqual({ show: 'Motor not connected' });
+    // An older step load's refusal, for a step no longer shown, still shows nothing.
+    expect(stepLoadAnswerEffect(status, 'id-5', null, [{ id: 'id-5', seq: 6 }])).toBeNull();
   });
 
-  it('wires the kept AUTO_UNKNOWN notice so the step change that sent it does not clear it', () => {
+  it("shows an AUTO_UNKNOWN refusal of an older load for the step shown, after a lifter switch's newer weight", () => {
+    const refused = { id: 'id-1', state: 'refused' as const, reason: 'AUTO_UNKNOWN' as const, message: 'not loaded' };
+    const sent = { id: 'id-2', state: 'sent' as const, message: '' };
+    // Next sent id-1 (app load 2, and the step change was handled at 2); a lifter switch then sent id-2 (3) for the
+    // same step, before id-1's refusal came back.
+    const stepLoads = [
+      { id: 'id-2', seq: 3 },
+      { id: 'id-1', seq: 2 },
+    ];
+    // id-2 answered first: nothing was shown, so there is nothing to clear; then the refusal is shown and kept.
+    expect(stepLoadAnswerEffect(sent, 'id-2', null, stepLoads)).toBeNull();
+    const shown = stepLoadAnswerEffect(refused, 'id-2', null, stepLoads);
+    expect(shown).toEqual({ show: 'not loaded', untilStepChanges: true, sentAtSeq: 2 });
+    // Kept from id-1's own count, not the switch's: the next step change (the last one handled at 2) clears it, as
+    // the switch's count (3) would not.
+    expect(stepChangeClearsStepLoadRefusal((shown as { sentAtSeq: number }).sentAtSeq, 2)).toBe(true);
+    expect(stepChangeClearsStepLoadRefusal(3, 2)).toBe(false);
+    // The refusal answered first: id-2's 'sent' then gives 'clear', which the hook answers by showing the kept notice.
+    expect(stepLoadAnswerEffect(sent, 'id-2', 'id-1', stepLoads)).toBe('clear');
+    // A step the lifter has left: its loads are no longer the step shown's, the newest one either when the step
+    // change sent none (a partner rotation: the list is emptied, id-1 stays the newest).
+    expect(stepLoadAnswerEffect(refused, 'id-3', null, [{ id: 'id-3', seq: 4 }])).toBeNull();
+    expect(stepLoadAnswerEffect(refused, 'id-1', null, [])).toBeNull();
+    // Only AUTO_UNKNOWN: an older load's other answers stay out of date.
+    const owed = { id: 'id-1', state: 'owed' as const, reason: 'ENGAGED' as const, message: 'owed' };
+    expect(stepLoadAnswerEffect(owed, 'id-2', null, stepLoads)).toBeNull();
+    const noMotor = { id: 'id-1', state: 'refused' as const, reason: 'NO_MOTOR' as const, message: 'no motor' };
+    expect(stepLoadAnswerEffect(noMotor, 'id-2', null, stepLoads)).toBeNull();
+  });
+
+  it('wires the kept AUTO_UNKNOWN notice to the step it is about', () => {
     const hook = fs
       .readFileSync(path.resolve(__dirname, '../src/client/src/hooks/useSwonalState.ts'), 'utf8')
       .replace(/\r\n/g, '\n');
-    expect(hook).toContain('showMotorNotice(effect.show, status.id, effect.untilStepChanges === true)');
+    // Kept from the count its own load was sent at.
+    expect(hook).toContain(
+      'showMotorNotice(effect.show, status.id, effect.untilStepChanges === true, effect.sentAtSeq)'
+    );
     // A step load counts as an app load (appLoadSeqRef), so a refusal that comes back before its step change is
-    // handled is kept past it (stepChangeClearsStepLoadRefusal).
+    // handled is kept past it (stepChangeClearsStepLoadRefusal); each starts the step shown's list again.
     const branchStart = hook.indexOf('if (stepLoadsSupportedRef.current) {');
     expect(branchStart).toBeGreaterThan(-1);
     const stepLoadBranch = hook.slice(branchStart, hook.indexOf('return true;', branchStart));
-    expect(stepLoadBranch).toContain('appLoadSeqRef.current += 1;');
+    const counted = stepLoadBranch.indexOf('appLoadSeqRef.current += 1;');
+    expect(counted).toBeGreaterThan(-1);
+    expect(stepLoadBranch.indexOf('stepLoadsForStepRef.current = [{ id, seq: appLoadSeqRef.current }];')).toBeGreaterThan(
+      counted
+    );
+    // A lifter switch's weight adds the loads it followed, only when a step load went out.
+    const switchUser = hook.slice(hook.indexOf('const switchUser = useCallback('), hook.indexOf('const updateUserPreferences'));
+    const before = switchUser.indexOf('const sameStepLoads = stepLoadsForStepRef.current;');
+    expect(before).toBeGreaterThan(-1);
+    expect(before).toBeLessThan(switchUser.indexOf('const asked = sendStepIntent('));
+    expect(switchUser).toContain('if (asked && stepLoadsForStepRef.current !== sameStepLoads) {');
+    expect(switchUser).toContain('stepLoadsForStepRef.current = [...stepLoadsForStepRef.current, ...sameStepLoads];');
+    // A step change drops the loads sent before the one before it, a step change that sends none included.
+    const effect = hook.indexOf('if (\n      motorNoticeStickyRef.current &&');
+    const effectEnd = hook.indexOf('}, [stepKey, routineSteps]);', effect);
+    expect(effect).toBeGreaterThan(-1);
+    const stepChange = hook.slice(effect, effectEnd);
+    const pruned = stepChange.indexOf('(load) => load.seq > appLoadSeqAtStepChangeRef.current');
+    expect(pruned).toBeGreaterThan(-1);
+    expect(pruned).toBeLessThan(stepChange.indexOf('appLoadSeqAtStepChangeRef.current = appLoadSeqRef.current;'));
     // A newer step load for the same step going out (a lifter switch's weight) leaves the kept notice shown.
     const answer = hook.slice(hook.indexOf("msg.type === 'step_load_status'"), hook.indexOf("msg.type === 'error'"));
     const clear = answer.slice(answer.indexOf("if (effect === 'clear') {"), answer.indexOf('} else if (effect) {'));
