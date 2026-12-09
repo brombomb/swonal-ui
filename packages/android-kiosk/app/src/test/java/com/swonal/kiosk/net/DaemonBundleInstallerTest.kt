@@ -602,6 +602,39 @@ class DaemonBundleInstallerTest {
     }
 
     @Test
+    fun `a cancel during the swap whose rollback fails keeps every tree and doesn't claim a restore`(@TempDir tmpDir: Path) {
+        lateinit var job: Job
+        var cancelMessage: String? = null
+        val host = RecordingDeployHost(
+            onSwap = { job.cancel() },
+            rollbackResult = RootShell.CommandResult(1, "", "rollback: could not put the previous daemon tree back")
+        )
+
+        runBlocking {
+            job = launch {
+                try {
+                    deploy(writeDaemonBundle(tmpDir), tmpDir.resolve("stage").toFile(), host)
+                } catch (e: CancellationException) {
+                    cancelMessage = e.message
+                    throw e
+                }
+            }
+            job.join()
+        }
+
+        assertTrue(job.isCancelled)
+        assertEquals(
+            listOf(CHECK, STOP, DaemonBundleInstaller.buildSwapCommand(), DaemonBundleInstaller.ROLLBACK_COMMAND),
+            host.commands.drop(3),
+            "nothing is removed after a failed rollback: the trees left are needed for manual recovery"
+        )
+        assertEquals("Daemon deploy cancelled; putting the previous daemon back failed", cancelMessage)
+        assertTrue(host.errors.any { it.contains("could not put the previous daemon tree back") }, host.errors.toString())
+        assertNotNull(AppUpdateManager.updatesBlockedUntilRestart(), "another update's swap would delete the kept backup")
+        AppUpdateManager.clearUpdatesBlockedForTest()
+    }
+
+    @Test
     fun `a failed swap is reported and the staged tree removed`(@TempDir tmpDir: Path) = runBlocking {
         val host = RecordingDeployHost(swapResult = RootShell.CommandResult(1, "", "mv: Permission denied"))
 
@@ -724,6 +757,60 @@ class DaemonBundleInstallerTest {
         assertEquals("old boot", dev.read(BOOT_SCRIPT))
         assertFalse(dev.file(BOOT_SCRIPT_BACKUP).exists())
     }
+
+    @Test
+    fun `a rollback that can't restore the previous tree puts the new one back and stops before the boot script`(@TempDir tmpDir: Path) {
+        val dev = FakeDevice(tmpDir)
+        assertEquals(0, dev.runSwap(failBootScriptPrep = false).exitCode)
+
+        val run = dev.run(failMv("*/tonal-daemon.bak") + DaemonBundleInstaller.ROLLBACK_COMMAND.replace("chmod 0700", "true"))
+
+        assertTrue(run.exitCode != 0, run.output)
+        assertTrue(run.output.contains("could not put the previous daemon tree back"), run.output)
+        assertEquals("new", dev.read(DAEMON_DIR, "marker"), "the new tree is live again, not a missing daemon")
+        assertEquals("old", dev.read(BACKUP_DIR, "marker"), "the previous tree is kept for manual recovery")
+        assertFalse(dev.file(STAGING_DIR).exists())
+        assertEquals("new boot", dev.read(BOOT_SCRIPT), "the boot script still matches the live tree")
+        assertEquals("old boot", dev.read(BOOT_SCRIPT_BACKUP))
+    }
+
+    @Test
+    fun `a rollback that can restore neither tree deletes neither`(@TempDir tmpDir: Path) {
+        val dev = FakeDevice(tmpDir)
+        assertEquals(0, dev.runSwap(failBootScriptPrep = false).exitCode)
+
+        val run = dev.run(failMv("*/tonal-daemon.bak", "*/tonal-daemon.new") + DaemonBundleInstaller.ROLLBACK_COMMAND.replace("chmod 0700", "true"))
+
+        assertTrue(run.exitCode != 0, run.output)
+        assertFalse(dev.file(DAEMON_DIR).exists())
+        assertEquals("new", dev.read(STAGING_DIR, "marker"), "the new tree is kept where the rollback moved it")
+        assertEquals("old", dev.read(BACKUP_DIR, "marker"))
+        assertEquals("new boot", dev.read(BOOT_SCRIPT))
+        assertEquals("old boot", dev.read(BOOT_SCRIPT_BACKUP))
+    }
+
+    @Test
+    fun `a rollback fails without changing anything when it has no previous tree or can't move the new one aside`(@TempDir tmpDir: Path) {
+        val dev = FakeDevice(tmpDir)
+        assertEquals(0, dev.runSwap(failBootScriptPrep = false).exitCode)
+
+        val stuck = dev.run(failMv("*/tonal-daemon") + DaemonBundleInstaller.ROLLBACK_COMMAND.replace("chmod 0700", "true"))
+        assertTrue(stuck.exitCode != 0, stuck.output)
+        assertEquals("new", dev.read(DAEMON_DIR, "marker"))
+        assertEquals("old", dev.read(BACKUP_DIR, "marker"))
+        assertEquals("new boot", dev.read(BOOT_SCRIPT))
+
+        assertTrue(dev.file(BACKUP_DIR).deleteRecursively())
+        val noBackup = dev.run(DaemonBundleInstaller.ROLLBACK_COMMAND.replace("chmod 0700", "true"))
+        assertTrue(noBackup.exitCode != 0, noBackup.output)
+        assertEquals("new", dev.read(DAEMON_DIR, "marker"))
+        assertEquals("new boot", dev.read(BOOT_SCRIPT))
+        assertEquals("old boot", dev.read(BOOT_SCRIPT_BACKUP))
+    }
+
+    /** A shell `mv` that fails when its source matches one of [patterns] (`case` patterns). */
+    private fun failMv(vararg patterns: String): String =
+        "mv() { case \"\$1\" in ${patterns.joinToString("|")}) echo \"mv: cannot move \$1\" >&2; return 1;; esac; command mv \"\$@\"; }; "
 
     @Test
     @Timeout(value = 240, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
@@ -1247,6 +1334,7 @@ class DaemonBundleInstallerTest {
         private val swapResult: RootShell.CommandResult = ok(),
         private val onCheck: () -> Unit = {},
         private val onSwap: () -> Unit = {},
+        private val rollbackResult: RootShell.CommandResult = ok(),
         private val stopResult: (Int) -> RootShell.CommandResult? = { ok() }
     ) : DaemonBundleInstaller.DeployHost {
         private var stops = 0
@@ -1263,6 +1351,7 @@ class DaemonBundleInstallerTest {
                     onSwap()
                     swapResult
                 }
+                command == DaemonBundleInstaller.ROLLBACK_COMMAND -> rollbackResult
                 else -> ok()
             }
         }
