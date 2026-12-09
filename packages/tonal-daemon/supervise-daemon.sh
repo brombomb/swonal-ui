@@ -36,6 +36,19 @@
 # supervisor logs it and exits, as the daemon would have stayed down before. In Swonal (Custom)
 # mode that service is disabled.
 #
+# Out of the low-memory killer's reach: at start the supervisor sets its oom_score_adj to -1000
+# (never killed for memory), and the daemon it starts inherits it. When the motor board is holding
+# resistance, a daemon killed for memory leaves it held until the restart. The trade-off: if the
+# daemon itself used up the memory, the kernel kills other processes instead of it. The daemon sets
+# the librespot player it starts back to 0, so music can still be killed. If the value can't be set
+# (not root, an old kernel), that is logged once and the supervisor runs as before.
+#
+# Logs kept in bounds while the daemon runs: every LOG_TRIM_INTERVAL seconds, a log over
+# LOG_MAX_BYTES (5 MB) is cut to its last LOG_KEEP_LINES (2000) lines, in place (see trim_log):
+# librespot's log (written by the daemon) from the start of a run, the daemon log once the run has
+# lasted RESTART_WINDOW seconds (see trim_while_running). daemon.log is also cut before each start,
+# as before.
+#
 # The SWONAL_* variables exist for the tests; on the Tonal the defaults are used.
 
 # $1 if it is a whole number of seconds (0..99999), else $2. Shell arithmetic is integer-only:
@@ -43,6 +56,14 @@
 whole_seconds() {
     case "$1" in
         '' | *[!0-9]* | 0?* | ??????*) echo "$2" ;;
+        *) echo "$1" ;;
+    esac
+}
+
+# $1 if it is a whole number (0..999999999), else $2: for byte and line counts.
+whole_count() {
+    case "$1" in
+        '' | *[!0-9]* | 0?* | ??????????*) echo "$2" ;;
         *) echo "$1" ;;
     esac
 }
@@ -69,7 +90,26 @@ if [ "$RESTART_DELAY_MAX" -lt "$RESTART_DELAY" ]; then
     RESTART_DELAY_MAX=$RESTART_DELAY
 fi
 STOP_TIMEOUT="${SWONAL_STOP_TIMEOUT:-15}"
-LOG_MAX_BYTES="${SWONAL_LOG_MAX_BYTES:-5242880}"
+LOG_MAX_BYTES=$(whole_count "${SWONAL_LOG_MAX_BYTES:-}" 5242880)
+LOG_KEEP_LINES=$(whole_count "${SWONAL_LOG_KEEP_LINES:-}" 2000)
+if [ "$LOG_KEEP_LINES" -lt 1 ]; then
+    LOG_KEEP_LINES=1
+fi
+LOG_TRIM_INTERVAL=$(whole_seconds "${SWONAL_LOG_TRIM_INTERVAL:-}" 60)
+if [ "$LOG_TRIM_INTERVAL" -lt 1 ]; then
+    LOG_TRIM_INTERVAL=1
+fi
+# Written by the daemon (LibrespotBridge, its log_path default), which keeps it open for append
+# while librespot runs.
+LIBRESPOT_LOG="${SWONAL_LIBRESPOT_LOG:-/data/local/swonal-librespot.log}"
+OOM_SCORE_ADJ_FILE="${SWONAL_OOM_SCORE_ADJ_FILE:-/proc/$$/oom_score_adj}"
+# The lowest value: the kernel's (and Android lmkd's) low-memory killer never picks the process.
+# SWONAL_OOM_SCORE_ADJ (tests only) may set 0..1000: values a process without root can usually
+# set for itself, unlike -1000.
+case "${SWONAL_OOM_SCORE_ADJ:-}" in
+    [0-9] | [1-9][0-9] | [1-9][0-9][0-9] | 1000) OOM_SCORE_ADJ=$SWONAL_OOM_SCORE_ADJ ;;
+    *) OOM_SCORE_ADJ=-1000 ;;
+esac
 PM="${SWONAL_PM:-pm}"
 STOCK_SERVICE="com.riptlabs.mcb.service"
 # Logged by uvicorn once the daemon serves on its port; see came_up.
@@ -112,10 +152,39 @@ clear_pidfile() {
     fi
 }
 
-# Same rule start-daemon.sh always used: keep the last 2000 lines once the log passes 5 MB.
-rotate_log() {
-    if [ -f "$LOG" ] && [ "$(wc -c < "$LOG" 2>/dev/null || echo 0)" -gt "$LOG_MAX_BYTES" ]; then
-        tail -n 2000 "$LOG" > "$LOG.tmp" 2>/dev/null && mv "$LOG.tmp" "$LOG" 2>/dev/null
+# If log file $1 is over LOG_MAX_BYTES, keep only its last LOG_KEEP_LINES lines (the rule
+# start-daemon.sh always used: the last 2000 lines once it passes 5 MB). A log whose kept lines
+# alone are over the limit (very long lines) is rewritten at every check; nothing writes such
+# lines. In place, never with mv: the daemon writes its logs through file descriptors opened for
+# append, and after a mv it would go on writing to the old file, gone from the directory but still
+# filling /data. Like logrotate's
+# copytruncate it can't be exact while the daemon writes: a line written between tail's read and
+# the truncation is lost. The file is emptied and the kept lines appended (not copied over it), so
+# a line written during the copy is kept, before the kept lines or between two of cat's writes.
+# `true`, not `:`, empties it: a failed redirection on a special builtin like `:` ends a POSIX
+# shell.
+trim_log() {
+    [ -f "$1" ] || return 0
+    size=$(wc -c < "$1" 2>/dev/null | tr -d ' ')
+    case "$size" in
+        '' | *[!0-9]*) return 0 ;;
+    esac
+    [ "$size" -gt "$LOG_MAX_BYTES" ] || return 0
+    if tail -n "$LOG_KEEP_LINES" "$1" > "$1.tmp" 2>/dev/null \
+        && { true > "$1"; } 2>/dev/null \
+        && cat "$1.tmp" >> "$1" 2>/dev/null; then
+        log INFO "trimmed $1 to its last $LOG_KEEP_LINES lines (it was $size bytes)"
+    fi
+    rm -f "$1.tmp"
+}
+
+# Keep the supervisor (and so the daemon it starts) out of the low-memory killer's reach. Logged
+# once, at start; a failure (not root, no such file) changes nothing else.
+protect_from_oom_killer() {
+    if { printf '%s\n' "$OOM_SCORE_ADJ" > "$OOM_SCORE_ADJ_FILE"; } 2>/dev/null; then
+        log INFO "oom_score_adj set to $OOM_SCORE_ADJ, so the low-memory killer leaves the supervisor and the daemon alone"
+    else
+        log WARNING "could not set oom_score_adj to $OOM_SCORE_ADJ ($OOM_SCORE_ADJ_FILE); the low-memory killer may kill the daemon, which is then restarted"
     fi
 }
 
@@ -173,8 +242,10 @@ wait_for_exit() {
 
 child=""
 sleeper=""
+trimmer=""
 
-# SIGTERM / SIGINT: stop the daemon (SIGTERM so it disengages, SIGKILL after STOP_TIMEOUT s), then exit.
+# SIGTERM / SIGINT: stop the daemon (SIGTERM so it disengages, SIGKILL after STOP_TIMEOUT s) and the
+# trimmer, then exit.
 on_signal() {
     if [ -n "$sleeper" ]; then
         kill "$sleeper" 2>/dev/null
@@ -189,6 +260,7 @@ on_signal() {
         kill "$killer" 2>/dev/null
         log INFO "daemon pid $child stopped ($(describe_status "$status"))"
     fi
+    stop_trimmer
     clear_pidfile
     log INFO "supervisor pid $$ stopped; the daemon will not be restarted"
     exit 0
@@ -225,8 +297,8 @@ log_lines() {
 # started. uvicorn logs STARTED_LINE once the app's startup (the motor bring-up, which turns
 # resistance off first, or leaves the motor in FAULT) has finished and its port is open, so apps
 # could connect and engage weight. A daemon whose startup or port bind failed never logs it, so it
-# counts as a quick exit. The log is only rotated before a start, so the daemon's lines follow
-# line $2.
+# counts as a quick exit. The log is not trimmed during a run until it has lasted RESTART_WINDOW s
+# (see trim_while_running), so in a shorter run the daemon's lines follow line $2.
 came_up() {
     [ "$1" -ge "$RESTART_WINDOW" ] && return 0
     tail -n "+$(($2 + 1))" "$LOG" 2>/dev/null | grep -q -F "$STARTED_LINE"
@@ -273,6 +345,69 @@ backoff() {
     sleeper=""
 }
 
+# The trimmer: runs in the background while a daemon runs (started by start_trimmer). Every
+# LOG_TRIM_INTERVAL s it trims the logs. It leaves daemon.log alone until the run has lasted
+# RESTART_WINDOW s (same clock and start time the supervisor uses for $ran): came_up looks for the
+# started line after line $lines_before, and a trim moves lines up, so before then it could hide a
+# daemon that came up. A trim only moves lines up, so it never makes an older run's started line
+# look like this run's; from RESTART_WINDOW s on, the run counts as having come up anyway.
+# SIGTERM ends it, after a trim in progress: the trap kills the sleep, so the wait returns at once.
+# A SIGTERM that arrives before the trap is set is lost under dash, mksh and BusyBox ash: the
+# signal handler inherited from the supervisor catches it (on_signal does not run), and the
+# subshell drops it when it resets that trap. stop_trimmer only sends it once the daemon has exited
+# and been reaped, so right after setting the trap the trimmer checks for its daemon: one that is
+# gone means that signal may have been lost, and the trimmer exits at once. It also ends once its
+# supervisor is gone (SIGKILL can't be trapped). While the pidfile names another supervisor (or
+# none) it trims nothing, so it never trims next to that one's run, but it stays until SIGTERM, so
+# its pid can't be reused before stop_trimmer signals it. (In the at-once exit above that pid may
+# already be free when stop_trimmer signals it, microseconds later.)
+trim_while_running() {
+    trim_stop=0
+    trim_sleep=""
+    trap 'trim_stop=1; if [ -n "$trim_sleep" ]; then kill "$trim_sleep" 2>/dev/null; fi' TERM
+    if ! kill -0 "$child" 2>/dev/null; then
+        exit 0
+    fi
+    while :; do
+        sleep "$LOG_TRIM_INTERVAL" &
+        trim_sleep=$!
+        if [ "$trim_stop" -eq 0 ]; then
+            wait "$trim_sleep"
+        else
+            # SIGTERM came before $trim_sleep was set, so the trap could not kill this sleep.
+            kill "$trim_sleep" 2>/dev/null
+        fi
+        trim_sleep=""
+        if [ "$trim_stop" -eq 1 ] || ! kill -0 "$$" 2>/dev/null; then
+            exit 0
+        fi
+        if [ "$(read_pidfile)" != "$$" ]; then
+            continue
+        fi
+        if [ $(($(now) - started)) -ge "$RESTART_WINDOW" ]; then
+            trim_log "$LOG"
+        fi
+        trim_log "$LIBRESPOT_LOG"
+    done
+}
+
+start_trimmer() {
+    trim_while_running &
+    trimmer=$!
+}
+
+# Stop the trimmer and wait for it, so none is left over when the daemon exits or on stop. Only
+# called once the daemon has exited and been reaped (see trim_while_running). A plain wait, not
+# wait_for_exit: the trimmer exits only on SIGTERM or once its supervisor is gone, and a kill -0
+# loop would hang on a pid reused by another process.
+stop_trimmer() {
+    if [ -n "$trimmer" ]; then
+        kill -TERM "$trimmer" 2>/dev/null
+        wait "$trimmer"
+        trimmer=""
+    fi
+}
+
 run() {
     stop_supervisor
     echo "$$" > "$PIDFILE"
@@ -285,19 +420,31 @@ run() {
         exit 1
     fi
     log INFO "supervisor pid $$ started (restart after ${RESTART_DELAY} s, doubled after each further exit before the daemon came up, up to ${RESTART_DELAY_MAX} s)"
+    protect_from_oom_killer
     restarts=0
     quick_exits=0
     while :; do
-        rotate_log
+        # In a foreground subshell: the shell runs on_signal for a stop only once the subshell has
+        # finished, instead of between the trim's steps, which would leave daemon.log emptied with its
+        # kept lines only in daemon.log.tmp. The subshell ignores SIGTERM and SIGINT itself, for a
+        # signal sent to the whole process group.
+        (
+            trap '' TERM INT
+            trim_log "$LOG"
+        )
         lines_before=$(log_lines)
         started=$(now)
         # $DAEMON_CMD is split into words on purpose (default: python3 -m src.main).
         $DAEMON_CMD >> "$LOG" 2>&1 < /dev/null &
         child=$!
         log INFO "daemon started (pid $child)"
+        start_trimmer
         wait_for_exit "$child"
         status=$?
         child=""
+        # Before $ran is measured: a trim of daemon.log happened at RESTART_WINDOW s or later by the
+        # same clock, so the run then counts as having come up, whatever the trim did to its lines.
+        stop_trimmer
         ran=$(($(now) - started))
         if [ "$ran" -lt 0 ]; then
             ran=0

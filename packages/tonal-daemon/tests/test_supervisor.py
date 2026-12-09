@@ -53,6 +53,22 @@ case "$mode" in
         trap '' TERM
         while :; do sleep 0.05; done
         ;;
+    spew | up-spew)
+        if [ "$mode" = up-spew ]; then
+            echo "INFO:     Uvicorn running on http://127.0.0.1:8765 (Press CTRL+C to quit)" >&2
+            echo "up $$" >> "$FAKE_STARTS"
+        fi
+        # Writes fast into both logs through descriptors held open for append, as the daemon does: stderr
+        # (the supervisor's >> daemon.log) and librespot's log (LibrespotBridge opens it with "a").
+        exec 3>> "$SWONAL_LIBRESPOT_LOG"
+        n=0
+        while :; do
+            n=$((n + 1))
+            echo "spew $$ $n" >&2
+            echo "librespot $$ $n" >&3
+            sleep 0.01
+        done
+        ;;
 esac
 """
 
@@ -81,6 +97,8 @@ def _shells():
 
 
 SHELLS = _shells()
+# Tests that look at processes, descriptors or oom_score_adj through /proc.
+needs_proc = pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs Linux /proc")
 
 
 def _alive(pid):
@@ -91,6 +109,22 @@ def _alive(pid):
     # A zombie still answers kill -0; ask ps whether it has really gone.
     out = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
     return bool(out) and not out.startswith("Z")
+
+
+def _children(pid):
+    """Pids of the live processes whose parent is `pid` (Linux /proc)."""
+    kids = []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            stat = Path("/proc", entry, "stat").read_text()
+        except OSError:
+            continue
+        # Field 4 is the parent pid; the command name before it is in parentheses and may contain spaces.
+        if int(stat.rsplit(")", 1)[1].split()[1]) == pid and _alive(int(entry)):
+            kids.append(int(entry))
+    return kids
 
 
 def _wait_for(cond, timeout=10.0, what="condition"):
@@ -119,6 +153,8 @@ class Rig:
         self.pm_out = tmp_path / "pm_out"
         self.pm_fail = tmp_path / "pm_fail"
         self.pm_calls = tmp_path / "pm_calls"
+        self.librespot_log = tmp_path / "librespot.log"
+        self.oom_score_adj = tmp_path / "oom_score_adj"
         # Swonal (Custom) mode: the stock motor service is disabled, so it is not in the enabled list.
         self.pm_out.write_text("package:com.swonal.kiosk\npackage:com.termux\n")
         self.env = dict(
@@ -138,6 +174,9 @@ class Rig:
             FAKE_PM_OUT=str(self.pm_out),
             FAKE_PM_FAIL=str(self.pm_fail),
             FAKE_PM_CALLS=str(self.pm_calls),
+            SWONAL_LIBRESPOT_LOG=str(self.librespot_log),
+            # A stand-in: only root may lower its own oom_score_adj. One test uses the real /proc file.
+            SWONAL_OOM_SCORE_ADJ_FILE=str(self.oom_score_adj),
         )
         self.procs = []
 
@@ -190,11 +229,37 @@ class Rig:
         _wait_for(lambda: line.search(self.starts.read_text()), timeout, f"daemon {pid} to read its mode")
         assert line.search(self.starts.read_text()).group(1) == mode
 
+    def trimmer(self, sup_pid, daemon):
+        """The (trimmer, its sleep) pids of supervisor `sup_pid`, once it has exactly one of each.
+
+        The trimmer is the supervisor's only child besides the daemon (a daemon that hangs keeps the
+        supervisor in `wait`, so no short-lived child of its own is running).
+        """
+        found = []
+
+        def one():
+            others = [c for c in _children(sup_pid) if c != daemon]
+            if len(others) != 1:
+                return False
+            sleeps = _children(others[0])
+            if len(sleeps) != 1:
+                return False
+            found[:] = [others[0], sleeps[0]]
+            return True
+
+        _wait_for(one, what="the supervisor's one trimmer and its sleep")
+        return tuple(found)
+
     def cleanup(self):
         for p in self.procs:
             if p.poll() is None:
-                p.kill()
-                p.wait()
+                # SIGTERM first, so the supervisor also stops its trimmer.
+                p.terminate()
+                try:
+                    p.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    p.wait()
         for pid in self.daemon_pids():
             try:
                 os.kill(pid, signal.SIGKILL)
@@ -522,14 +587,17 @@ def test_stale_pidfile_is_not_trusted(rig):
 
 def test_log_is_rotated_before_each_start(rig):
     rig.log.write_text("".join("old line %d\n" % i for i in range(5000)))
+    inode = rig.log.stat().st_ino
     rig.set_mode("hang")
     rig.start(SWONAL_LOG_MAX_BYTES=1000)
     rig.wait_starts(1)
     _wait_for(lambda: "daemon started" in rig.log_text(), what="start line")
 
     lines = rig.log_text().splitlines()
-    assert len(lines) <= 2002, "the last 2000 lines are kept, then the new start lines"
+    assert len(lines) <= 2002, "the last 2000 lines are kept, then the trim and start lines"
     assert "old line 4999" in lines and "old line 2999" not in lines
+    assert f"trimmed {rig.log} to its last 2000 lines" in rig.log_text()
+    assert rig.log.stat().st_ino == inode, "trimmed in place"
 
 
 def test_start_daemon_stops_the_old_supervisor_before_the_daemon_and_starts_a_new_one():
@@ -572,8 +640,10 @@ def test_an_early_return_from_wait_while_the_daemon_lives_is_not_an_exit(rig):
     """
     rig.set_mode("hang")
     flag = rig.log.parent / "early_wait_done"
+    # Only the wait for the daemon: the trimmer waits for its sleep at about the same time, in a subshell.
     shim = (
-        'wait() { if [ ! -e "%s" ]; then : > "%s"; sleep 0.3; return 128; fi; command wait "$@"; }; '
+        'wait() { if [ ! -e "%s" ] && [ "$1" = "$child" ]; then : > "%s"; sleep 0.3; return 128; fi; '
+        'command wait "$@"; }; '
         "set -- run; . %s"
     ) % (flag, flag, SUPERVISOR)
     p = subprocess.Popen(
@@ -592,3 +662,222 @@ def test_an_early_return_from_wait_while_the_daemon_lives_is_not_an_exit(rig):
     os.kill(rig.daemon_pids()[0], signal.SIGKILL)
     rig.wait_starts(2, timeout=5)
     assert "daemon exited (status 137, signal 9)" in rig.log_text()
+
+
+def _numbers(text, prefix):
+    """The counters on the fake daemon's lines that start with `prefix` (a regex, e.g. "spew 123")."""
+    return [int(m) for m in re.findall(rf"^{prefix} (\d+)$", text, re.MULTILINE)]
+
+
+@needs_proc
+def test_logs_are_trimmed_in_place_while_the_daemon_keeps_writing(rig):
+    # Before, daemon.log was cut only before a start and librespot's log only at boot: a daemon that ran for weeks
+    # while logging a fault every second could fill /data.
+    rig.set_mode("spew")
+    sup = rig.start(SWONAL_LOG_MAX_BYTES=2000, SWONAL_LOG_KEEP_LINES=20, SWONAL_LOG_TRIM_INTERVAL=1,
+                    SWONAL_RESTART_WINDOW=1)
+    rig.wait_starts(1)
+    daemon = rig.daemon_pids()[0]
+    rig.wait_mode(daemon, "spew")
+    _wait_for(lambda: rig.librespot_log.exists(), what="librespot's log")
+    inodes = (rig.log.stat().st_ino, rig.librespot_log.stat().st_ino)
+
+    rig.wait_log(f"trimmed {rig.log} to its last 20 lines")
+    rig.wait_log(f"trimmed {rig.librespot_log} to its last 20 lines")
+    # The daemon goes on writing into the trimmed files: the same files, not unlinked copies of them (where a mv
+    # would leave it, still filling /data).
+    _wait_for(lambda: f"spew {daemon} 1\n" not in rig.log_text(), what="the daemon's first lines trimmed away")
+    # `or [0]`: a read can land between a trim's truncate and its copy.
+    trimmed_at = max(_numbers(rig.log_text(), rf"spew {daemon}") or [0])
+    _wait_for(lambda: max(_numbers(rig.log_text(), rf"spew {daemon}") or [0]) > trimmed_at + 50, what="more daemon output")
+    assert os.readlink(f"/proc/{daemon}/fd/2") == str(rig.log)
+    assert os.readlink(f"/proc/{daemon}/fd/3") == str(rig.librespot_log)
+    assert (rig.log.stat().st_ino, rig.librespot_log.stat().st_ino) == inodes
+    assert rig.daemon_pids() == [daemon] and sup.poll() is None, "the daemon was not restarted"
+
+    assert rig.command("stop").returncode == 0
+    sup.wait(timeout=5)
+    for path, prefix in ((rig.log, rf"spew {daemon}"), (rig.librespot_log, rf"librespot {daemon}")):
+        text = path.read_text()
+        assert "\0" not in text, "no hole: every writer appends"
+        assert len(text) < 20000, "kept in bounds"
+        numbers = _numbers(text, prefix)
+        # The last trim's kept lines and everything after them. Like logrotate's copytruncate, a trim loses what the
+        # daemon writes between tail's read and the truncation (a line or so here), never more.
+        assert len(numbers) >= 20, path.name
+        missing = set(range(min(numbers), max(numbers) + 1)) - set(numbers)
+        assert len(missing) <= 10, (path.name, sorted(missing))
+        assert not Path(str(path) + ".tmp").exists()
+
+
+def test_trimming_does_not_change_whether_a_daemon_came_up(rig):
+    # came_up looks for uvicorn's started line after the log's line count before the start, so a trim during a short
+    # run could hide it: that daemon would count as a quick exit and wait a grown delay while it may hold weight.
+    rig.set_mode("spew")
+    # A 5 s window: the short runs below last about 1-2 s, well clear of it in whole seconds.
+    sup = rig.start(SWONAL_RESTART_DELAY=0, SWONAL_RESTART_DELAY_MAX=8, SWONAL_RESTART_WINDOW=5,
+                    SWONAL_LOG_MAX_BYTES=500, SWONAL_LOG_KEEP_LINES=5, SWONAL_LOG_TRIM_INTERVAL=1)
+    librespot_trim = f"trimmed {rig.librespot_log} to its last 5 lines"
+    delays = []
+
+    def kill_after_a_trim(n, mode, next_mode):
+        """Let daemon n run until the trimmer trimmed librespot's log in its run, kill it, note the delay."""
+        rig.wait_starts(n, timeout=5)
+        pid = rig.daemon_pids()[n - 1]
+        rig.wait_mode(pid, mode)
+        rig.set_mode(next_mode)
+        rig.wait_log(f"daemon started (pid {pid})")
+        trims = rig.log_text().count(librespot_trim)
+        _wait_for(lambda: rig.log_text().count(librespot_trim) > trims, what="a trim in this run")
+        # Far more than 5 lines since its start, yet its first line is still there: daemon.log was not trimmed.
+        assert len(_numbers(rig.log_text(), rf"spew {pid}")) > 5
+        assert f"spew {pid} 1\n" in rig.log_text(), "daemon.log is left alone in a short run"
+        os.kill(pid, signal.SIGKILL)
+        # Read the delay now: the trim before the next start keeps only the last 5 lines.
+        rig.wait_starts(n + 1, timeout=5)
+        delays.append(rig.delays()[-1])
+
+    kill_after_a_trim(1, "spew", "up-spew")
+    # The second comes up, then writes far more than 5 lines. Had daemon.log been trimmed, its started line would be
+    # gone and it would count as a quick exit (a 1 s delay instead of 0).
+    kill_after_a_trim(2, "up-spew", "spew")
+    # The third never comes up: the second's started line before its start doesn't count.
+    kill_after_a_trim(3, "spew", "spew")
+    # The fourth runs past the window, so daemon.log is trimmed during its run; it came up.
+    fourth = rig.daemon_pids()[3]
+    rig.wait_mode(fourth, "spew")
+    rig.wait_log(f"spew {fourth} 1\n")
+    _wait_for(lambda: f"spew {fourth} 1\n" not in rig.log_text(), what="daemon.log trimmed in the fourth run")
+    os.kill(fourth, signal.SIGKILL)
+    rig.wait_starts(5, timeout=5)
+    delays.append(rig.delays()[-1])
+
+    assert delays == [0, 0, 1, 0]
+    assert sup.poll() is None
+
+
+def test_a_daemon_that_dies_at_once_is_still_restarted(rig):
+    # A daemon command that fails at once (python3 missing, or its exec failing for memory): its trimmer is stopped
+    # microseconds after it was forked. A SIGTERM that reaches the trimmer before it has set its own trap is lost (dash,
+    # mksh and BusyBox ash run the inherited trap, then reset it), and the supervisor must not then wait for it for good.
+    sup = rig.start(SWONAL_DAEMON_CMD=rig.dir / "no-such-daemon", SWONAL_RESTART_DELAY=0, SWONAL_RESTART_DELAY_MAX=1)
+    # On one CPU the supervisor usually runs on until it signals the trimmer before the trimmer runs at all.
+    if hasattr(os, "sched_setaffinity"):
+        os.sched_setaffinity(sup.pid, {min(os.sched_getaffinity(0))})
+
+    _wait_for(lambda: rig.log_text().count("] tonal-daemon.supervisor: daemon started") >= 8, timeout=20,
+              what="8 daemon starts")
+    assert sup.poll() is None
+
+
+@needs_proc
+def test_the_trimmer_ends_with_its_daemon_and_on_stop(rig):
+    rig.set_mode("hang")
+    # A long interval, so the trimmer is in its sleep: neither may be left behind.
+    sup = rig.start(SWONAL_LOG_TRIM_INTERVAL=37)
+    rig.wait_starts(1)
+    first = rig.daemon_pids()[0]
+    trimmer, sleep = rig.trimmer(sup.pid, first)
+
+    os.kill(first, signal.SIGKILL)
+    rig.wait_starts(2, timeout=5)
+    second = rig.daemon_pids()[1]
+    _wait_for(lambda: not _alive(trimmer) and not _alive(sleep), timeout=5, what="the first trimmer gone")
+    # The next daemon gets a trimmer of its own, and only one.
+    trimmer, sleep = rig.trimmer(sup.pid, second)
+
+    assert rig.command("stop").returncode == 0
+    sup.wait(timeout=5)
+    _wait_for(lambda: not _alive(trimmer) and not _alive(sleep), timeout=5, what="the second trimmer gone")
+
+
+@needs_proc
+def test_the_trimmer_ends_if_the_supervisor_is_killed(rig):
+    # SIGKILL can't be trapped: the trimmer notices on its next round, so it never runs next to a new supervisor's.
+    rig.set_mode("hang")
+    sup = rig.start(SWONAL_LOG_TRIM_INTERVAL=1)
+    rig.wait_starts(1)
+    trimmer, _sleep = rig.trimmer(sup.pid, rig.daemon_pids()[0])
+
+    sup.kill()
+    sup.wait()
+
+    _wait_for(lambda: not _alive(trimmer), timeout=5, what="the trimmer gone")
+
+
+@needs_proc
+def test_the_trimmer_trims_nothing_while_the_pidfile_names_another_supervisor(rig):
+    # A supervisor that took over (its pid in the pidfile) runs its own trimmer: an old one must not trim next to it.
+    rig.set_mode("hang")
+    sup = rig.start(SWONAL_LOG_TRIM_INTERVAL=1, SWONAL_RESTART_WINDOW=1, SWONAL_LOG_MAX_BYTES=1000,
+                    SWONAL_LOG_KEEP_LINES=20)
+    rig.wait_starts(1)
+    trimmer, _sleep = rig.trimmer(sup.pid, rig.daemon_pids()[0])
+
+    rig.pidfile.write_text("1\n")
+    # Past any round that read the pidfile before it changed, then a log well over the limit.
+    time.sleep(1.5)
+    rig.log.write_text("".join(f"old line {i}\n" for i in range(3000)))
+
+    # It trims nothing from then on (the next supervisor's trimmer does), but stays until its own supervisor stops it:
+    # exiting by itself would let its pid be reused before that supervisor signals it.
+    time.sleep(2.5)
+    assert len(rig.log.read_text().splitlines()) >= 3000
+    assert _alive(trimmer) and sup.poll() is None
+    rig.pidfile.write_text(str(sup.pid))
+    assert rig.command("stop").returncode == 0
+    sup.wait(timeout=5)
+    _wait_for(lambda: not _alive(trimmer), timeout=5, what="the trimmer gone")
+
+
+def test_the_supervisor_shields_itself_from_the_low_memory_killer(rig):
+    rig.set_mode("hang")
+    rig.start()
+    rig.wait_log("daemon started")
+
+    assert rig.oom_score_adj.read_text() == "-1000\n"
+    assert "[INFO] tonal-daemon.supervisor: oom_score_adj set to -1000" in rig.log_text()
+
+
+def test_an_oom_score_adj_that_cannot_be_written_is_logged_once_and_changes_nothing_else(rig):
+    rig.set_mode("hang")
+    sup = rig.start(SWONAL_OOM_SCORE_ADJ_FILE=rig.dir / "no-such-dir" / "oom_score_adj")
+    rig.wait_starts(1)
+    os.kill(rig.daemon_pids()[0], signal.SIGKILL)
+    rig.wait_starts(2, timeout=5)
+
+    warning = "[WARNING] tonal-daemon.supervisor: could not set oom_score_adj to -1000"
+    assert rig.log_text().count(warning) == 1
+    assert sup.poll() is None
+
+
+@needs_proc
+def test_the_daemon_inherits_the_supervisor_oom_score_adj(rig):
+    # The real /proc file. -1000 needs root, so the test raises the value by one, which any process may do for itself
+    # (a value that differs from what the test runner already has): the supervisor writes its own file (/proc/$$), and
+    # the daemon it starts runs with the same value.
+    ambient = int(Path("/proc/self/oom_score_adj").read_text())
+    if ambient >= 1000:
+        pytest.skip("oom_score_adj is already at its highest")
+    value = str(max(ambient, 0) + 1)
+    env = dict(rig.env)
+    del env["SWONAL_OOM_SCORE_ADJ_FILE"]
+    rig.env = env
+    rig.set_mode("hang")
+    sup = rig.start(SWONAL_OOM_SCORE_ADJ=value)
+    rig.wait_starts(1)
+    rig.wait_log("daemon started")
+    daemon = rig.daemon_pids()[0]
+
+    assert f"oom_score_adj set to {value}," in rig.log_text()
+    assert Path(f"/proc/{sup.pid}/oom_score_adj").read_text().strip() == value
+    assert Path(f"/proc/{daemon}/oom_score_adj").read_text().strip() == value
+
+
+@pytest.mark.parametrize("value", ["-5", "1001", "0500", "5x", ""])
+def test_only_the_test_values_of_oom_score_adj_are_taken(rig, value):
+    rig.set_mode("hang")
+    rig.start(SWONAL_OOM_SCORE_ADJ=value)
+    rig.wait_log("daemon started")
+
+    assert rig.oom_score_adj.read_text() == "-1000\n"

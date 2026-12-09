@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+import errno
 import functools
 import json
 import logging
@@ -15,12 +16,36 @@ from typing import Any, Callable, Optional
 
 logger = logging.getLogger("tonal-daemon.librespot")
 
+# The low-memory killer's default weight for a process. supervise-daemon.sh sets the daemon to -1000
+# so the killer never picks it (a daemon killed for memory leaves the motor board holding resistance
+# until its restart), and librespot would inherit that. Music playback is not a safety function, so
+# librespot goes back to the default and stays killable.
+DEFAULT_OOM_SCORE_ADJ = 0
+
 
 async def _to_thread(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     if hasattr(asyncio, "to_thread"):
         return await asyncio.to_thread(fn, *args, **kwargs)
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(None, functools.partial(fn, *args, **kwargs))
+
+
+def _reset_oom_score_adj(pid: int, proc_root: str = "/proc") -> None:
+    """Give process `pid` the default oom_score_adj (DEFAULT_OOM_SCORE_ADJ) instead of the daemon's.
+
+    Best effort: a process that already exited or is exiting (or a kernel without the file) is logged at debug
+    level, any other failure (a denied write) as a warning; neither raises. Older kernels answer EINVAL for a process
+    that is exiting: the value written is always valid, so EINVAL means the same as gone.
+    """
+    path = os.path.join(proc_root, str(pid), "oom_score_adj")
+    try:
+        with open(path, "w", encoding="ascii") as f:
+            f.write(f"{DEFAULT_OOM_SCORE_ADJ}\n")
+    except OSError as exc:
+        if isinstance(exc, (FileNotFoundError, ProcessLookupError)) or exc.errno == errno.EINVAL:
+            logger.debug("Could not reset oom_score_adj of pid %s (gone): %s", pid, exc)
+            return
+        logger.warning("Could not reset oom_score_adj of pid %s to %s: %s", pid, DEFAULT_OOM_SCORE_ADJ, exc)
 
 
 class LibrespotBridge:
@@ -290,6 +315,7 @@ class LibrespotBridge:
             self.last_error = str(exc)
             logger.error("Failed to spawn librespot: %s", exc)
             return self.get_status()
+        await _to_thread(_reset_oom_score_adj, self.process.pid)
 
         if access_token or self.has_cached_credentials():
             try:
