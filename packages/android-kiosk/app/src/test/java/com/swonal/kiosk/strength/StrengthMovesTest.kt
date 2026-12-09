@@ -1,20 +1,18 @@
 package com.swonal.kiosk.strength
 
 import com.swonal.kiosk.db.CatalogExercise
-import com.swonal.kiosk.db.ExerciseCatalog
+import com.swonal.kiosk.db.ExerciseCatalogTest
 import com.swonal.kiosk.db.history.HistoryRules
 import com.swonal.kiosk.model.Units
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
-import java.io.File
 
-/** The move map (design §3.4) pinned to packages/catalog/exercises.json, and classify() (rule R2). */
+/** The move map pinned to packages/catalog/exercises.json, and [StrengthMoves.classify] (docs/history-design.md §15). */
 class StrengthMovesTest {
 
     companion object {
-        // Unit tests run from packages/android-kiosk/app.
-        private val CATALOG_FILE = File("../../catalog/exercises.json")
         private const val PUSH_UP = "push-up"
 
         private val CATALOG_REGION = mapOf(
@@ -23,10 +21,7 @@ class StrengthMovesTest {
             "Core" to StrengthRegion.CORE
         )
 
-        fun catalog(): List<CatalogExercise> {
-            assertTrue(CATALOG_FILE.exists(), "packages/catalog/exercises.json must exist")
-            return ExerciseCatalog.parse(CATALOG_FILE.readText())
-        }
+        fun catalog(): List<CatalogExercise> = ExerciseCatalogTest.catalog()
 
         fun CatalogExercise.toStrength() =
             StrengthExercise(id, name, key, muscleGroup, accessory, place, sides, tracking)
@@ -119,9 +114,17 @@ class StrengthMovesTest {
         for ((text, group) in cases) {
             assertEquals(StrengthClass.Scored(group, StrengthMoves.genericType(group)), StrengthMoves.classify(custom(text)), text)
         }
+        assertEquals(
+            mapOf(
+                StrengthGroup.CHEST to StrengthMoveType.GENERIC_CHEST, StrengthGroup.BACK to StrengthMoveType.GENERIC_BACK,
+                StrengthGroup.SHOULDERS to StrengthMoveType.GENERIC_SHOULDERS, StrengthGroup.ARMS to StrengthMoveType.GENERIC_ARMS,
+                StrengthGroup.LEGS_SQUAT to StrengthMoveType.GENERIC_LEGS_SQUAT,
+                StrengthGroup.LEGS_HINGE to StrengthMoveType.GENERIC_LEGS_HINGE, StrengthGroup.CORE to StrengthMoveType.GENERIC_CORE
+            ),
+            StrengthGroup.values().associateWith { StrengthMoves.genericType(it) }
+        )
         // Each generic type sits in its group's region.
         for (g in StrengthGroup.values()) assertEquals(g.region, StrengthMoves.genericType(g).region, g.name)
-        assertEquals(StrengthMoveType.GENERIC_CHEST, StrengthMoves.genericType(StrengthGroup.CHEST))
     }
 
     @Test
@@ -147,6 +150,15 @@ class StrengthMovesTest {
             StrengthClass.Scored(StrengthGroup.CORE, StrengthMoveType.GENERIC_CORE),
             StrengthMoves.classify(custom("Core", key = "not-a-catalog-key"))
         )
+    }
+
+    @Test
+    fun `alternating is read trimmed and case-insensitively`() {
+        val ex = custom("Arms")
+        assertTrue(StrengthMoves.isAlternating(ex.copy(sides = " Alternating ")))
+        assertFalse(StrengthMoves.isAlternating(ex))
+        assertFalse(StrengthMoves.isAlternating(ex.copy(sides = null)))
+        assertFalse(StrengthMoves.isAlternating(null))
     }
 
     @Test

@@ -39,7 +39,7 @@ data class StrengthExercise(
 /** A score; [regions] and [groups] hold only trained parts, in enum order. */
 data class StrengthScore(val overall: Int, val regions: Map<StrengthRegion, Int>, val groups: Map<StrengthGroup, Int>)
 
-/** The score right after one workout that had a scored set. */
+/** The score right after one workout that had a counted set (above 0 lb) of a scored move. */
 data class StrengthPoint(val sessionId: String, val startedMs: Long, val score: StrengthScore)
 
 /** One exercise the lifter did: its current points, or why it doesn't count. */

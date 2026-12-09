@@ -7,8 +7,8 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 /**
- * Engine rules R3–R16 (design §3.2) with hand-computed values. Points = 500 × Epley 1RM ÷ baseline;
- * a 1-rep set's estimate is its weight.
+ * [StrengthEngine] rules (docs/history-design.md §15) with hand-computed values. Points = 500 × Epley 1RM ÷
+ * baseline; a 1-rep set's estimate is its weight.
  */
 class StrengthEngineTest {
 
@@ -68,6 +68,18 @@ class StrengthEngineTest {
         assertEquals(StrengthScore(500, mapOf(StrengthRegion.UPPER to 500), mapOf(StrengthGroup.CHEST to 500)), r.current)
         assertEquals(listOf(StrengthPoint("w1", DAY_MS, r.current!!)), r.history)
         assertEquals(listOf(StrengthMoveScore("bench", "Bench Press", StrengthGroup.CHEST, null, 500, 120.0, 1)), r.moves)
+    }
+
+    @Test
+    fun `a workout's best is its best estimate, and its rows count once`() {
+        // Bench 100 × 1 (100) and 90 × 10 (120) → best 120 → 500, weight 2 (one workout, compound);
+        // fly 1000, weight 1: (2·500 + 1000) / 3 = 666.7. Heaviest row instead: 833.3 → 611; per row: 600.
+        val r = report(
+            row("w1", 1, BENCH, 1, 100.0), row("w1", 1, BENCH, 10, 90.0), row("w1", 1, BENCH, 5, 0.0),
+            row("w1", 1, FLY, 1, 110.0)
+        )
+        assertEquals(667, r.current?.overall)
+        assertEquals(StrengthMoveScore("bench", "Bench Press", StrengthGroup.CHEST, null, 500, 120.0, 1), r.moves[1])
     }
 
     @Test
@@ -201,9 +213,9 @@ class StrengthEngineTest {
 
     @Test
     fun `workouts that start together are ordered by session id`() {
-        // a: bench 150 → 625; then b adds fly 55 → (2·625 + 500) / 3 = 583. Rows arrive b first.
-        val r = report(row("b", 1, FLY, 1, 55.0), row("a", 1, BENCH, 1, 150.0))
-        assertEquals(listOf("a", "b"), r.history.map { it.sessionId })
+        // Ordinal: "B" sorts before "a". B: bench 150 → 625; then a adds fly 55 → (2·625 + 500) / 3 = 583.
+        val r = report(row("a", 1, FLY, 1, 55.0), row("B", 1, BENCH, 1, 150.0))
+        assertEquals(listOf("B", "a"), r.history.map { it.sessionId })
         assertEquals(listOf(625, 583), overalls(r))
     }
 
@@ -280,7 +292,7 @@ class StrengthEngineTest {
     fun `moves list scored ones by group and points, then the rest by name`() {
         val apple = ex("c1", null, "Chest", "apple")
         val alpha = ex("c2", null, "Chest", "Alpha")
-        val noName = ex("u2", null, null, name = null)
+        val noName = ex("UC", null, null, name = null)
         val exercises = ALL + listOf(apple, alpha, noName).associateBy { it.id }
         val r = StrengthEngine.report(
             listOf(
@@ -292,17 +304,26 @@ class StrengthEngineTest {
                 row("w1", 1, FLY, 1, 110.0), // chest 1000
                 row("w1", 1, PUSH_UP, 10, 0.0),
                 row("w1", 1, CURL, 10, 0.0), // no weight
-                row("w1", 1, noName, 5, 50.0), // custom group with no name → OTHER_GROUP, last
-                StrengthSetRow("w1", DAY_MS, "u1", 5, 50.0) // unknown exercise, no name
+                row("w1", 1, noName, 5, 50.0), // no group and no name → OTHER_GROUP
+                StrengthSetRow("w1", DAY_MS, "ub", 5, 50.0) // unknown exercise, no name; ordinal "UC" < "ub"
             ),
             exercises
         )
         assertEquals(
-            listOf("fly", "c2", "c1", "bench", "row", "chop", "curl", "pushup", "u1", "u2"),
+            listOf("fly", "c2", "c1", "bench", "row", "chop", "curl", "pushup", "UC", "ub"),
             r.moves.map { it.exerciseId }
         )
         assertEquals(StrengthGroup.ARMS, r.moves.first { it.exerciseId == "curl" }.group)
-        assertNull(r.moves.first { it.exerciseId == "u1" }.group)
+        assertNull(r.moves.first { it.exerciseId == "ub" }.group)
+    }
+
+    @Test
+    fun `moves sort by unrounded points`() {
+        // Bench 120.2 → 500.8 and a generic chest move at 90.1 → 500.6: both show 501, bench first.
+        val apple = ex("c1", null, "Chest", "apple")
+        val r = StrengthEngine.report(listOf(row("w1", 1, apple, 1, 90.1), row("w1", 1, BENCH, 1, 120.2)), ALL + ("c1" to apple))
+        assertEquals(listOf("bench", "c1"), r.moves.map { it.exerciseId })
+        assertEquals(listOf(501, 501), r.moves.map { it.points })
     }
 
     @Test

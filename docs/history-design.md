@@ -154,7 +154,8 @@ live in `com.swonal.kiosk.strength` (`StrengthMoves`, `StrengthEngine`).
   weighted average of its moves: each weighs its workouts (at most 10), doubled for compound moves.
   A region (Upper body, Lower body, Core) is the plain average of its trained groups, and the overall
   is the plain average of the trained regions. Untrained groups and regions are left out, not counted
-  as 0, so one core set gives a core score. Only the shown numbers are rounded (half up).
+  as 0, so one core set gives a core score. Apart from the 1RM estimate's 0.1 lb rounding, only the
+  shown numbers are rounded (half up).
 - **Estimated 1RM.** Epley, as on the PRs tab, at the logged (dial) weight, so modes add nothing. Reps
   above 12 count as 12. Alternating moves log both sides' reps, so their reps are halved (rounded up).
   One-handle moves take the dial number at face value and have about half the two-handle baseline.
@@ -167,8 +168,8 @@ live in `com.swonal.kiosk.strength` (`StrengthMoves`, `StrengthEngine`).
   pins every catalog key to one. A custom exercise counts when its muscle group is one of the seven
   standard ones (any case), with a generic type for that group; a library move edited into another
   region's group scores as that group's generic type.
-- **What doesn't count:** bodyweight moves (Push-Up), off-Tonal moves, time-tracked moves, custom
-  exercises whose group is "Full Body" or other text, and sets at 0 lb. The report still lists them
+- **What doesn't count:** bodyweight moves (Push-Up), off-Tonal moves, time-tracked moves, exercises
+  whose group is "Full Body" or other text, sets of an exercise that no longer exists, and sets at 0 lb. The report still lists them
   with the reason; they never change a number.
 
 ## PR plan

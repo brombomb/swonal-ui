@@ -95,8 +95,8 @@ object StrengthMoves {
     fun classify(ex: StrengthExercise?): StrengthClass {
         if (ex == null) return StrengthClass.NotScored(NotScoredReason.UNKNOWN_EXERCISE)
         if (ExerciseHistoryRules.isBodyweight(ex.accessory)) return StrengthClass.NotScored(NotScoredReason.BODYWEIGHT)
-        if (ex.place.matches(ExerciseFields.PLACE_OFF_TONAL)) return StrengthClass.NotScored(NotScoredReason.OFF_TONAL)
-        if (ex.tracking.matches(ExerciseFields.TRACKING_TIME)) return StrengthClass.NotScored(NotScoredReason.TIMED)
+        if (ex.place.equalsTrimmedIgnoreCase(ExerciseFields.PLACE_OFF_TONAL)) return StrengthClass.NotScored(NotScoredReason.OFF_TONAL)
+        if (ex.tracking.equalsTrimmedIgnoreCase(ExerciseFields.TRACKING_TIME)) return StrengthClass.NotScored(NotScoredReason.TIMED)
         val group = groupOf(HistoryRules.displayMuscleGroup(ex.muscleGroup))
             ?: return StrengthClass.NotScored(NotScoredReason.OTHER_GROUP)
         val keyType = ex.catalogKey?.let { TYPES[it] }?.takeIf { it.region == group.region }
@@ -118,7 +118,10 @@ object StrengthMoves {
     private fun groupOf(displayGroup: String): StrengthGroup? =
         StrengthGroup.values().firstOrNull { it.label == displayGroup }
 
-    private fun String?.matches(value: String): Boolean = this?.trim().equals(value, ignoreCase = true)
+    /** Whether [ex] alternates sides, so its logged reps count both sides (compared like place and tracking). */
+    fun isAlternating(ex: StrengthExercise?): Boolean = ex?.sides.equalsTrimmedIgnoreCase(ExerciseFields.SIDES_ALTERNATING)
+
+    private fun String?.equalsTrimmedIgnoreCase(value: String): Boolean = this?.trim().equals(value, ignoreCase = true)
 
     /**
      * The movement type of every catalog move, by catalog key: all 146 library moves except Push-Up,
