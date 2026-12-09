@@ -1832,8 +1832,13 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         }
         card.addView(stockRow)
         addDescription(
-            "Immediately runs `pm disable` / `pm enable` as root on Stock Tonal (machineclient2, launcher, and mcb.service). " +
-                "Persists across reboots and hides the Stock Tonal UI shortcut while disabled."
+            "Disabled: immediately runs `pm disable` as root on Stock Tonal (machineclient2, com.tonal.app, launcher, " +
+                "and the stock motor service mcb.service); this persists across reboots and hides the Stock Tonal UI " +
+                "shortcut. Enabled: runs `pm enable` on the Stock Tonal apps and launcher. If the Swonal daemon is " +
+                "installed (or root can't check), the stock motor service stays off so the daemon keeps the motor and its " +
+                "supervisor keeps restarting it; switching with Stock Tonal UI turns it on. When the kiosk confirms no " +
+                "daemon is installed, it is re-enabled too. " +
+                "The daemon's boot scripts may disable Stock Tonal again at the next boot."
         )
 
         var takeOver = app.prefs.takeOverMotorOnBoot
