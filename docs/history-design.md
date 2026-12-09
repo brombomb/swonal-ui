@@ -169,8 +169,9 @@ live in `com.swonal.kiosk.strength` (`StrengthMoves`, `StrengthEngine`).
   standard ones (any case), with a generic type for that group; a library move edited into another
   region's group scores as that group's generic type.
 - **What doesn't count:** bodyweight moves (Push-Up), off-Tonal moves, time-tracked moves, exercises
-  whose group is "Full Body" or other text, sets of an exercise that no longer exists, and sets at 0 lb. The report still lists them
-  with the reason; they never change a number.
+  whose group is "Full Body" or other text, sets whose exercise row is missing (an exercise deleted from
+  the library keeps counting), and sets at 0 lb. The report still lists them with the reason; they never
+  change a number.
 
 ## PR plan
 
