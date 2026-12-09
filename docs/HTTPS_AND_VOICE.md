@@ -13,9 +13,9 @@ Because stock Tonal V1 tablets run AOSP Android 6.0 without Google Play Services
 2. Grant the **Microphone** permission when prompted (one-time).
 3. On your **first tap only**, Swonal copies the **bundled** English acoustic model (`vosk-model-small-en-us-0.15`, packaged inside the APK) into private app storage in ~1–2 seconds. The button briefly shows `Loading...`.
 4. Once ready, the button turns red (`Voice On`) and continuously listens **100% offline** — zero internet, zero Google services, and no HTTPS needed.
-5. Speak any command (for example, *"add 5 pounds"*, *"weight off"*, *"next exercise"*). Recognized phrases are shown briefly in a toast and executed immediately by the local AI Coach engine.
+5. Speak any command (for example, *"add 5 pounds"*, *"weight off"*, *"next exercise"*). Recognized phrases are shown briefly in a toast and sent to the AI Coach: a weight-off phrase acts at once (below); a weight step (*"add 5 pounds"*, *"drop 10"*) or a rest skip shows a suggestion you tap to apply; other commands only get a coach reply.
    - *"Weight off"* (also *"emergency stop"*, *"rack it"*, *"kill weight"*) anywhere in what you say turns the weight off at once, as the dial's **WEIGHT OFF** does, also if the kiosk locks while Voice is on; typed in the coach box, it does the same. The kiosk shows *"Weight release requested."*, and the dial shows when the motor has let go.
-   - When the coach dialog reads a reply aloud, it says *"motor off"* in place of any of these weight-off phrases, so the coach never says a phrase that Voice would act on. The reply on screen is unchanged, and Voice is not paused or slowed for it.
+   - When the coach dialog reads a reply aloud, it says *"motor off"* in place of any of these weight-off phrases, so the kiosk's Voice never hears the coach ask for the weight off. Only weight-off phrases are rewritten: other requests in a reply, such as *"add 5 pounds"*, are spoken as written. If the kiosk's Voice picks one up, it is asked as a new coach question and at most shows a suggestion you tap to apply; the weight never changes on its own. The reply on screen is unchanged, and Voice is not paused or slowed for it.
 6. Tap **Voice On** again to stop listening.
 
 > [!TIP]

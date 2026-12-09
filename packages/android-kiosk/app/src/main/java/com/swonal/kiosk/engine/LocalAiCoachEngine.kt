@@ -598,7 +598,8 @@ class LocalAiCoachEngine(
         /**
          * [reply] as the kiosk says it aloud: every listed weight-off phrase ([DISENGAGE_PHRASES]), in any
          * case and with any punctuation between its words, becomes "motor off", so the coach never says a
-         * phrase the kiosk's Voice would act on. Characters text-to-speech doesn't say are dropped first.
+         * weight-off phrase the kiosk's Voice would turn into a weight off. Other requests ("add 5 pounds")
+         * are spoken as written. Characters text-to-speech doesn't say are dropped first.
          * Only what is spoken changes; the reply shown stays as it is, and nothing holds back or delays a
          * lifter's own "weight off".
          */
