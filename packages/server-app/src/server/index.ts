@@ -222,6 +222,10 @@ export async function createSwonalServer(
 
   let daemonWs: WebSocket | null = null;
   let daemonConnected = false;
+  // A new id for each daemon link (null while down), sent with every daemon_status: a client that reconnects sees
+  // from it whether the daemon link dropped while it was away (such as a daemon restart it missed). A restart of this
+  // server starts a new link too, so it reads as one.
+  let daemonLinkId: string | null = null;
   // Whether the daemon's last frame on its current socket reported its motor-board link down (read from the
   // daemon's own frames, also while sync telemetry replaces them in latestTelemetry).
   let daemonBoardLinkLost = false;
@@ -544,7 +548,8 @@ export async function createSwonalServer(
 
       ws.on('open', () => {
         daemonConnected = true;
-        broadcastToClients({ type: 'daemon_status', connected: true });
+        daemonLinkId = crypto.randomUUID();
+        broadcastToClients({ type: 'daemon_status', connected: true, daemonLinkId });
         ws.send(JSON.stringify({ type: 'ping' }));
         syncPersistedExperimentalModesOnReconnect();
       });
@@ -635,11 +640,12 @@ export async function createSwonalServer(
 
       ws.on('close', () => {
         daemonConnected = false;
+        daemonLinkId = null;
         daemonBoardLinkLost = false;
         daemonWs = null;
         // A rotation weight held for this link never goes out on the next one (see daemonDisconnected).
         rotationWeightHold.daemonDisconnected();
-        broadcastToClients({ type: 'daemon_status', connected: false });
+        broadcastToClients({ type: 'daemon_status', connected: false, daemonLinkId: null });
         if (!closing) {
           reconnectTimer = setTimeout(connectToDaemon, 2500);
         }
@@ -676,7 +682,7 @@ export async function createSwonalServer(
     }
     browserClients.add(client);
     lastClientPingAt = Date.now();
-    client.send(JSON.stringify({ type: 'daemon_status', connected: daemonConnected }));
+    client.send(JSON.stringify({ type: 'daemon_status', connected: daemonConnected, daemonLinkId }));
     client.send(JSON.stringify({ type: 'tonal_sync_status', connected: tonalSyncClients.size > 0 }));
     client.send(
       JSON.stringify({ type: 'session_state', state: sessionCoordinator.getState() })

@@ -14,6 +14,16 @@ export const ACCESSORY_PENDING = 'ACCESSORY_PENDING';
 /** The safety_event reason for a Smart Handle / Bar engage the daemon held while a kiosk's step load waits. */
 export const STEP_LOAD_PENDING = 'STEP_LOAD_PENDING';
 
+/**
+ * Whether a `daemon_status` reading connected with daemon link id [next] shows that the server's daemon link dropped
+ * since this client last saw it up with id [previous] (null: not seen up since this client's start or the last drop it
+ * saw), while this client's own socket was down: a daemon restart it missed, say, or a `server-app` restart (each link
+ * gets a new id). A server that sends no id (a kiosk serving the page) shows none.
+ */
+export function missedDaemonLinkDrop(previous: string | null, next: unknown): boolean {
+  return typeof next === 'string' && previous !== null && next !== previous;
+}
+
 /** The `expect_accessory` message declaring [accessory] (null clears the declaration). */
 export function expectAccessoryMessage(accessory: AccessoryType | null): Record<string, unknown> {
   return { type: 'expect_accessory', accessory };

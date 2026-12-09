@@ -157,6 +157,25 @@ describe('takeOverIfLeftBehind', () => {
     await expect(takeOverIfLeftBehind(storage({ [DECLARED_ACCESSORY_KEY]: 'BAR' }), open(), 'mount-2')).resolves.toBe(true);
   });
 
+  it("survives StrictMode's repeated effect setup without a probe: the cancelled run takes nothing over", async () => {
+    const cases: Array<[ReturnType<typeof storage>, BroadcastChannel | null]> = [
+      // Stored by an earlier version: no owner to ask.
+      [storage({ [DECLARED_ACCESSORY_KEY]: 'BAR' }), open()],
+      // No BroadcastChannel.
+      [held('mount-0'), null],
+    ];
+    for (const [s, channel] of cases) {
+      let firstCancelled = false;
+      const first = takeOverIfLeftBehind(s, channel, 'mount-1', () => firstCancelled);
+      // StrictMode runs the cleanup, then the setup again, synchronously, with the same mount (same id).
+      firstCancelled = true;
+      const second = takeOverIfLeftBehind(s, channel, 'mount-1', () => false);
+      await expect(first).resolves.toBe(false);
+      await expect(second).resolves.toBe(true);
+      expect(s.map.get(DECLARED_BY_KEY)).toBe('mount-1');
+    }
+  });
+
   it('takes nothing over once the mount ended meanwhile', async () => {
     const s = held('mount-1');
     await expect(takeOverIfLeftBehind(s, open(), 'mount-2', () => true, 100)).resolves.toBe(false);

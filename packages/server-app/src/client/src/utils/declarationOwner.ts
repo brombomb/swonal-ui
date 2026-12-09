@@ -111,6 +111,8 @@ export async function takeOverIfLeftBehind(
 ): Promise<boolean> {
   const owner = storedDeclarationOwner(storage);
   if (owner === null || owner === ownerId) return false;
-  const open = channel && owner ? await ownerStillOpen(channel, owner, timeoutMs) : false;
+  // Awaited also without a probe, so nothing is taken over before a mount that ends at once (React StrictMode's
+  // repeated effect setup) can cancel it: the repeated setup then finds the declaration still left behind.
+  const open = channel && owner ? await ownerStillOpen(channel, owner, timeoutMs) : await Promise.resolve(false);
   return !cancelled() && takeOverLeftBehind(storage, owner, open, ownerId);
 }

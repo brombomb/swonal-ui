@@ -4,6 +4,7 @@ import {
   accessoryPendingNotice,
   expectAccessoryMessage,
   heldButtonEngageNotice,
+  missedDaemonLinkDrop,
   STEP_LOAD_PENDING_FALLBACK,
 } from '../src/client/src/utils/accessoryDeclaration';
 import { expectedAccessoryOf } from '../src/server/accessories';
@@ -347,6 +348,20 @@ describe('AccessoryDeclaration', () => {
     d.notSent();
     expect(d.reconnected()).toEqual(declare(null));
     expect(d.reconnected()).toBeNull();
+  });
+});
+
+describe('missedDaemonLinkDrop', () => {
+  it('is true only for another daemon link than the one last seen up', () => {
+    // First seen after this client started (or after a drop it saw): nothing missed.
+    expect(missedDaemonLinkDrop(null, 'link-a')).toBe(false);
+    // The same link: only this client's own socket dropped.
+    expect(missedDaemonLinkDrop('link-a', 'link-a')).toBe(false);
+    // Another link: the daemon link dropped while this client's socket was down.
+    expect(missedDaemonLinkDrop('link-a', 'link-b')).toBe(true);
+    // A server that names no link (a kiosk serving the page): nothing to tell.
+    expect(missedDaemonLinkDrop('link-a', undefined)).toBe(false);
+    expect(missedDaemonLinkDrop('link-a', null)).toBe(false);
   });
 });
 

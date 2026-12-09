@@ -502,6 +502,25 @@ describe("on server-app the web client declares a refused step's attachment to t
     expect(effect).toContain('channel?.close();');
   });
 
+  it('notes a daemon link drop it missed while its own socket was down (another daemon link id on reconnect)', () => {
+    const status = branch('daemon_status');
+    const up = status.indexOf('if (msg.connected && msg.stepLoads !== true) {');
+    const down = status.indexOf('} else {', up);
+    const upBranch = status.slice(up, down);
+    // Checked against the id last seen before that one is replaced, and noted before the re-send, so a clear the
+    // daemon couldn't save goes out now (the decision: missedDaemonLinkDrop in accessoryDeclaration.test.ts).
+    const missed = upBranch.indexOf('if (missedDaemonLinkDrop(daemonLinkIdRef.current, msg.daemonLinkId)) {');
+    expect(missed).toBeGreaterThanOrEqual(0);
+    const dropped = upBranch.indexOf('accessoryDeclaration.linkDropped(true);', missed);
+    expect(dropped).toBeGreaterThan(missed);
+    const stored = upBranch.indexOf(
+      "daemonLinkIdRef.current = typeof msg.daemonLinkId === 'string' ? msg.daemonLinkId : null;"
+    );
+    expect(stored).toBeGreaterThan(dropped);
+    expect(upBranch.indexOf('accessoryDeclaration.reconnected()')).toBeGreaterThan(stored);
+    expect(status.slice(down)).toContain('daemonLinkIdRef.current = null;');
+  });
+
   it('tracks whether a declaration sent now reaches the daemon', () => {
     const status = branch('daemon_status');
     const down = status.indexOf('} else {');

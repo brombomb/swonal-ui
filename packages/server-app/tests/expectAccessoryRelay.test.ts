@@ -201,6 +201,39 @@ describe('expect_accessory with a daemon link', () => {
     });
 
   });
+
+  // Last in this block: it drops the daemon link, which the server takes a few seconds to bring back.
+  it('names each daemon link in daemon_status, so a client that reconnects sees a link drop it missed', async () => {
+    const statuses = (got: Array<Record<string, unknown>>) => got.filter((m) => m.type === 'daemon_status');
+    /** The daemon_status a newly admitted client gets. */
+    async function admitted(): Promise<Record<string, unknown>> {
+      const c = await openClient(srv);
+      try {
+        await until("a new client's daemon_status", () => statuses(c.got).length > 0);
+        return statuses(c.got)[0];
+      } finally {
+        c.ws.close();
+      }
+    }
+    const first = await admitted();
+    expect(first.connected).toBe(true);
+    expect(typeof first.daemonLinkId).toBe('string');
+    // A client admitted on the same link gets the same id.
+    expect((await admitted()).daemonLinkId).toBe(first.daemonLinkId);
+    // The link drops: null while down, also for a client admitted then.
+    const old = daemonSocket!;
+    daemonSocket = null;
+    old.terminate();
+    await until('the link down', () => statuses(client.got).some((m) => m.connected === false));
+    expect(statuses(client.got).find((m) => m.connected === false)!.daemonLinkId).toBeNull();
+    expect(await admitted()).toEqual({ type: 'daemon_status', connected: false, daemonLinkId: null });
+    // It comes back with another id, which a client admitted (or reconnecting) now gets too.
+    await until('the link back', () => statuses(client.got).some((m) => m.connected === true), 10000);
+    const back = statuses(client.got).find((m) => m.connected === true)!.daemonLinkId;
+    expect(typeof back).toBe('string');
+    expect(back).not.toBe(first.daemonLinkId);
+    expect((await admitted()).daemonLinkId).toBe(back);
+  }, 20000);
 });
 
 describe('expect_accessory with no daemon link', () => {

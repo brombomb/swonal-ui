@@ -27,7 +27,7 @@ import {
   WorkoutTemplate,
 } from '../types';
 import { resolveAccessory } from '../utils/accessories';
-import { AccessoryDeclaration, heldButtonEngageNotice } from '../utils/accessoryDeclaration';
+import { AccessoryDeclaration, heldButtonEngageNotice, missedDaemonLinkDrop } from '../utils/accessoryDeclaration';
 import {
   answerOwnerProbes,
   DECLARATION_OWNER_CHANNEL,
@@ -432,6 +432,9 @@ export function useSwonalState() {
   // Whether the last daemon_status read connected, to a page that declares (not a kiosk's): a declaration sent now
   // reaches the daemon.
   const declarationLinkUpRef = useRef(false);
+  // The id of the server's daemon link this client last saw up (daemon_status), or null: one that differs on a
+  // reconnect means the daemon link dropped while this client's socket was down.
+  const daemonLinkIdRef = useRef<string | null>(null);
   // The id of this client's newest step_load: only its answers are shown (an older one's are out of date).
   const lastStepLoadIdRef = useRef<string | null>(null);
   const stepLoadCounterRef = useRef(0);
@@ -1202,10 +1205,17 @@ export function useSwonalState() {
               // still held (or a clear that couldn't go out) goes out again. Not to a kiosk (stepLoads), which
               // declares the attachments it owes itself.
               declarationLinkUpRef.current = true;
+              // Another daemon link than the one last seen up: it dropped while this client's socket was down, so
+              // that drop is noted now, as if seen ([missedDaemonLinkDrop]).
+              if (missedDaemonLinkDrop(daemonLinkIdRef.current, msg.daemonLinkId)) {
+                accessoryDeclaration.linkDropped(true);
+              }
+              daemonLinkIdRef.current = typeof msg.daemonLinkId === 'string' ? msg.daemonLinkId : null;
               const declaration = accessoryDeclaration.reconnected();
               if (declaration) ws.send(JSON.stringify(declaration));
             } else {
               declarationLinkUpRef.current = false;
+              daemonLinkIdRef.current = null;
               liveAccessoryRef.current = null;
               accessoryDeclaration.linkDropped(true);
             }
