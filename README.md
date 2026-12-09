@@ -135,6 +135,7 @@ When running the optional `server-app` sync server, the built-in MCP server expo
   - `create_workout_template`: Build personalized multi-block workout routines.
   - `queue_workout_for_session`: Queue an AI-programmed routine directly onto the Tonal screen (even offline, synced via `/ws/sync` & `/api/sync/pull`).
   - `list_workout_templates`, `archive_workout`, `unarchive_workout`: List saved routines (archived ones hidden unless asked; sort newest, recently done or A-Z) and archive one-off routines once done. Archived routines keep their history, can still be started or queued, and can be restored; the kiosk and web lists have the same Archive/Unarchive buttons and sort choices (REST: `GET /api/templates?archived=exclude|only|include&sort=newest|recent|name`, `POST /api/templates/:id/archive` and `/unarchive`).
+  - Routine weights: `list_workout_templates` (with `includeBlocks`), `queue_workout_for_session` and `swonal://users/{userId}/workouts` return every routine block's `targetWeightLb` in pounds, marked `"unit": "LB"`. `get_user_strength_history`'s `unit` is the unit of its `display*` fields only; its `*Lb` fields are pounds. The workout tools read weights in their `unit` argument, and a left-out `unit` means the lifter's own setting (KG for a KG lifter), so send `"unit": "LB"` with blocks you read back.
   - `update_weight`: Set precise target digital weight and training mode.
   - `log_set`: Automatically record completed sets with RPE and volume tracking.
 
