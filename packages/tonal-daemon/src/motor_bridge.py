@@ -107,13 +107,12 @@ LOOP_STALL_PAUSE_MAX_SEC = 60.0
 LOOP_STALL_EXIT_GRACE_SEC = 1.5
 # The exit status the supervisor logs for a stall ("daemon exited (status 70)"; EX_SOFTWARE).
 LOOP_STALL_EXIT_CODE = 70
-# supervise-daemon.sh sets SWONAL_SUPERVISED=1, its own pid and its stop file for the daemon it
-# starts. Only a daemon whose supervisor would restart it exits on a stall (see
+# supervise-daemon.sh sets SWONAL_SUPERVISED=1 and its own pid for the daemon it starts. Only a
+# daemon whose supervisor is still there to restart it exits on a stall (see
 # LoopStallWatchdog.restart_blocker()): started any other way (start-daemon.sh's fallback without
 # the supervisor, by hand), nothing would start it again and do the startup disengage.
 LOOP_STALL_SUPERVISED_ENV = "SWONAL_SUPERVISED"
 LOOP_STALL_SUPERVISOR_PID_ENV = "SWONAL_SUPERVISOR_PID"
-LOOP_STALL_SUPERVISOR_STOPFILE_ENV = "SWONAL_SUPERVISOR_STOPFILE"
 
 
 def quantize_arm_rotation_notch(raw_value: int, prev_notch: int = 1) -> int:
@@ -471,8 +470,8 @@ class LoopStallWatchdog:
     On a stall it sends a last-resort WEIGHT OFF (if an open controller with a synchronous
     disengage is there and motor commands are allowed, see _weight_off_call()) and logs CRITICAL,
     each from a thread of its own that it waits for at most LOOP_STALL_EXIT_GRACE_SEC (the stalled
-    loop may hold a lock either one needs), then, if supervised, calls
-    os._exit(LOOP_STALL_EXIT_CODE). The
+    loop may hold a lock either one needs), then, if supervised, calls os._exit with
+    LOOP_STALL_EXIT_CODE. The
     restarted daemon's first motor command is a disengage, sent once its handshake has returned,
     and it waits for the board to report resistance off (see _bring_up_link_unlocked(): the state
     starts as DISCONNECTED, so the weight counts as possibly on). A read-only daemon can send
@@ -493,29 +492,27 @@ class LoopStallWatchdog:
         self._pauses: list[float] = []  # start times of the pauses in progress
         self._thread: Optional[threading.Thread] = None
         self._fired = False
-        self._alarmed_at: Optional[float] = None  # unsupervised: the last stall alarm, this stall
+        self._alarmed_at: Optional[float] = None  # unsupervised: the last stall alarm
         # The last WEIGHT OFF attempt's thread, and the controller it writes to.
         self._off_worker: Optional[threading.Thread] = None
         self._off_target: Any = None
 
     @staticmethod
     def restart_blocker() -> Optional[str]:
-        """None if exiting now would get this daemon restarted, else why it would not: it was not
-        started by supervise-daemon.sh, that supervisor is gone (this process's parent is someone
-        else), or its stop file is there. Read at each stall, not once: they can change. The
-        supervisor's own no-restart cases (its restart limit, Stock Tonal owning the motor) are not
-        visible from here."""
+        """None if a supervisor is there to restart this daemon when it exits, else why not: it was
+        not started by supervise-daemon.sh, or that supervisor is gone (this process's parent is
+        someone else, e.g. init once the supervisor was killed). Read at each stall, not once: the
+        parent can change. No disk I/O: a stall can be a blocked filesystem. The supervisor's own
+        no-restart cases (its stop file, its restart limit, Stock Tonal owning the motor) are not
+        checked here."""
         env = os.environ
         if env.get(LOOP_STALL_SUPERVISED_ENV) != "1":
             return "%s=1 is not set (not started by supervise-daemon.sh)" % (
                 LOOP_STALL_SUPERVISED_ENV
             )
         supervisor = env.get(LOOP_STALL_SUPERVISOR_PID_ENV, "")
-        if not supervisor.isdigit() or int(supervisor) != os.getppid():
+        if not supervisor.isdecimal() or int(supervisor) != os.getppid():
             return "its supervisor (pid %s) is no longer its parent" % (supervisor or "unknown")
-        stopfile = env.get(LOOP_STALL_SUPERVISOR_STOPFILE_ENV)
-        if stopfile and os.path.exists(stopfile):
-            return "the supervisor's stop file %s is there" % stopfile
         return None
 
     @property
@@ -535,7 +532,6 @@ class LoopStallWatchdog:
                 self._event_loop = asyncio.get_running_loop()
             self._last_tick = now
             self._last_real_tick = now
-            self._alarmed_at = None  # the loop ticks again: that stall is over
             thread = None
             start_error: Optional[Exception] = None
             if self._thread is None and now >= self._thread_retry_at:
@@ -572,7 +568,6 @@ class LoopStallWatchdog:
                 return False
             self._task = None
             self._last_tick = None
-            self._alarmed_at = None
             return True
 
     def _on_task_done(self, task: "asyncio.Task") -> None:

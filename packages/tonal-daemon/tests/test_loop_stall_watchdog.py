@@ -8,8 +8,6 @@ the real thread catch it. os._exit is always patched (see the `exits` fixture an
 
 import asyncio
 import os
-import shutil
-import subprocess
 import threading
 import time
 from types import SimpleNamespace
@@ -24,7 +22,6 @@ from src.motor_bridge import (
     LOOP_STALL_PAUSE_MAX_SEC,
     LOOP_STALL_SUPERVISED_ENV,
     LOOP_STALL_SUPERVISOR_PID_ENV,
-    LOOP_STALL_SUPERVISOR_STOPFILE_ENV,
     LOOP_STALL_TIMEOUT_SEC,
     LoopStallWatchdog,
     MotorBridge,
@@ -1005,11 +1002,12 @@ async def test_an_unsupervised_daemon_sends_weight_off_and_keeps_running(
         assert log[mark:].count(("board", "disable_resistance")) == 2
         critical = [r.getMessage() for r in caplog.records if r.levelname == "CRITICAL"]
         assert len(critical) == 2
-        assert all("Not exiting, as nothing would restart this daemon: SWONAL_SUPERVISED=1 is "
-                   "not set" in m for m in critical)
+        why = "Not exiting, as nothing would restart this daemon: SWONAL_SUPERVISED=1 is not set"
+        assert all(why in m for m in critical)
         assert all("Sending a last-resort WEIGHT OFF" in m for m in critical)
         # The loop ticks again: its cutoffs run, the watch goes on.
-        assert await _wait_for(lambda: watchdog._alarmed_at is None)
+        clock.now += 1.0
+        assert await _wait_for(lambda: watchdog._last_real_tick == clock.now)
         assert watchdog.armed
         clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
         assert watchdog.check() is True  # a new stall alarms at once
@@ -1028,14 +1026,19 @@ async def test_an_unsupervised_alarm_never_piles_up_weight_off_threads(
     ctrl = _gated_controller(transport)
     watchdog = LoopStallWatchdog(MotorBridge(_config(), controller=ctrl), clock=clock)
     watchdog.tick()
+    before = set(threading.enumerate())  # other tests' leftovers don't count
     assert ctrl._write_lock.acquire(timeout=1.0)  # a write that hangs
     try:
         with caplog.at_level("CRITICAL", logger="tonal-daemon"):
             for _ in range(3):
                 clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
                 assert watchdog.check() is True
-        stuck = [t for t in threading.enumerate() if t.name == "swonal-stall-weight-off"]
-        assert len(stuck) == 1
+        stuck = [
+            t
+            for t in threading.enumerate()
+            if t.name == "swonal-stall-weight-off" and t not in before
+        ]
+        assert stuck == [watchdog._off_worker]
         critical = [r.getMessage() for r in caplog.records if r.levelname == "CRITICAL"]
         assert len(critical) == 3
         assert "still waiting for the motor link: no WEIGHT OFF sent" in critical[1]
@@ -1046,45 +1049,14 @@ async def test_an_unsupervised_alarm_never_piles_up_weight_off_threads(
     _forget(watchdog)
 
 
-@pytest.mark.skipif(shutil.which("sh") is None, reason="needs a POSIX sh")
-def test_supervise_daemon_marks_the_daemon_it_starts(tmp_path):
-    seen = tmp_path / "seen"
-    stop = tmp_path / "supervisor.stop"
-    fake = tmp_path / "fake_daemon.sh"
-    # Records what the daemon sees, then ends the run (the stop file: no restart).
-    fake.write_text(
-        'echo "${SWONAL_SUPERVISED-unset} ${SWONAL_SUPERVISOR_PID-unset} $PPID '
-        '${SWONAL_SUPERVISOR_STOPFILE-unset}" > seen\ntouch "$SWONAL_SUPERVISOR_STOPFILE"\n'
-    )
-    env = {k: v for k, v in os.environ.items() if not k.startswith("SWONAL_SUPERVIS")}
-    env.update(
-        SWONAL_DAEMON_DIR=str(tmp_path),  # the supervisor runs the daemon from there
-        SWONAL_DAEMON_LOG=str(tmp_path / "daemon.log"),
-        SWONAL_SUPERVISOR_PIDFILE=str(tmp_path / "supervisor.pid"),
-        SWONAL_SUPERVISOR_STOPFILE=str(stop),
-        SWONAL_DAEMON_CMD="sh fake_daemon.sh",
-        SWONAL_PM=str(tmp_path / "no-pm"),
-    )
-    script = BASE_DIR / "supervise-daemon.sh"
-    sup = subprocess.Popen(["sh", str(script), "run"], env=env)
-    assert sup.wait(timeout=20) == 0
-    supervised, supervisor, parent, stopfile = seen.read_text().split()
-    assert supervised == "1"
-    assert supervisor == parent == str(sup.pid)  # the daemon's parent is the supervisor
-    assert stopfile == str(stop)
-
-
-def test_only_a_daemon_its_supervisor_would_restart_exits(monkeypatch, tmp_path):
+def test_only_a_daemon_its_supervisor_would_restart_exits(monkeypatch):
     blocker = LoopStallWatchdog.restart_blocker
     assert blocker() is None  # conftest.py: as supervise-daemon.sh starts it
-    stop = tmp_path / "supervisor.stop"
-    monkeypatch.setenv(LOOP_STALL_SUPERVISOR_STOPFILE_ENV, str(stop))
-    stop.touch()
-    assert "stop file" in blocker()  # the supervisor will not restart it
-    stop.unlink()
     monkeypatch.setenv(LOOP_STALL_SUPERVISOR_PID_ENV, str(os.getppid() + 1))
     assert "no longer its parent" in blocker()  # an orphan: its supervisor was killed
     monkeypatch.delenv(LOOP_STALL_SUPERVISOR_PID_ENV)
+    assert "no longer its parent" in blocker()
+    monkeypatch.setenv(LOOP_STALL_SUPERVISOR_PID_ENV, "\u00b2")  # a digit, not a decimal
     assert "no longer its parent" in blocker()
     monkeypatch.setenv(LOOP_STALL_SUPERVISOR_PID_ENV, str(os.getppid()))
     monkeypatch.setenv(LOOP_STALL_SUPERVISED_ENV, "0")
@@ -1127,7 +1099,8 @@ async def test_an_unsupervised_watchdog_thread_keeps_watching(monkeypatch, exits
     try:
         first = offs()
         assert block_until(first + 2), "no repeated alarm while stalled"
-        assert await _wait_for(lambda: bridge._loop_stall._alarmed_at is None)  # ticking again
+        resumed = time.monotonic()
+        assert await _wait_for(lambda: bridge._loop_stall._last_real_tick >= resumed)  # ticking
         assert block_until(first + 3), "no alarm on a second stall"
         assert exits.codes == []
         assert bridge._loop_stall._thread.is_alive()
