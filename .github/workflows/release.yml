@@ -426,7 +426,7 @@ jobs:
         run: |
           tar --exclude='__pycache__' --exclude='*.pyc' -czf release-artifacts/swonal-tonal-daemon.tar.gz \
             -C packages/tonal-daemon \
-            src swolectl pyproject.toml requirements-termux-py38.txt start-daemon.sh supervise-daemon.sh
+            src swolectl pyproject.toml requirements-termux-py38.txt start-daemon.sh supervise-daemon.sh check-daemon.sh
 
       - name: Generate Incremental Delta Patch & Checksums
         env:
