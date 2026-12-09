@@ -4000,7 +4000,8 @@ async def test_held_press_counts_the_weight_possibly_on_until_the_board_confirms
 ):
     """While the held press's disengage write is in flight the board's latch may be on: the
     bridge is in FAULT with weight_enabled True, and a WEIGHT OFF meanwhile doesn't wait for the
-    lock. Once fresh telemetry confirms the latch off, it is back in IDLE_WEIGHT_OFF."""
+    lock but leaves the weight possibly on. Once fresh telemetry after both writes confirms the
+    latch off, it is back in IDLE_WEIGHT_OFF."""
     log: list = []
     bridge, first, _gate = _link_bridge_with_reconnect(monkeypatch, tmp_path, log)
     broadcasts = _capture_broadcasts(monkeypatch, bridge)
@@ -4024,7 +4025,9 @@ async def test_held_press_counts_the_weight_possibly_on_until_the_board_confirms
         await asyncio.wait_for(bridge.disable_resistance(), 1.0)  # past the lock
         assert bridge._off_epoch == epoch + 1
         assert not press.done()
-        assert bridge.state == "FAULT"  # a returned WEIGHT OFF write is no latch reading
+        # A returned WEIGHT OFF write is no latch reading: still possibly on.
+        assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is True
 
         release.set()
         await asyncio.wait_for(press, 3.0)
@@ -4047,22 +4050,34 @@ async def test_held_press_stays_possibly_on_without_fresh_telemetry_after_its_wr
     monkeypatch, tmp_path
 ):
     """The disengage write returns, but no board telemetry follows it: nothing confirms the
-    latch off, so the bridge stays in FAULT with weight_enabled True (the watchdog and WEIGHT
-    OFF keep retrying), and the refusal is still broadcast."""
+    latch off. A WEIGHT OFF sent meanwhile (past the lock) returns too and still leaves the
+    weight possibly on; the bridge ends in FAULT with weight_enabled True (the watchdog and
+    WEIGHT OFF keep retrying), and the refusal is still broadcast."""
     log: list = []
     bridge, first, _gate = _link_bridge_with_reconnect(monkeypatch, tmp_path, log)
     broadcasts = _capture_broadcasts(monkeypatch, bridge)
     await bridge.initialize()
     monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 1e9)  # only the refusal acts
-    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.3)  # after bring-up
+    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.6)  # after bring-up
+    press = None
     try:
         bridge.set_button_engage_hold(True)
         writes_before = len(log)
         first._new_sample(device_enabled=True)  # the board latched button 2 on by itself
         first.sends_samples = False  # from here no telemetry arrives
-        for relayed in _bar_button_press(bridge, button_byte=0x11):
-            await daemon_main.handle_ble_event(relayed)
-        assert _motor_writes(log, "old", writes_before) == ["disable_resistance"]
+        (relayed,) = _bar_button_press(bridge, button_byte=0x11)
+        press = asyncio.ensure_future(daemon_main.handle_ble_event(relayed))
+        assert await _wait_for(lambda: len(_motor_writes(log, "old", writes_before)) == 1)
+        await asyncio.wait_for(bridge.disable_resistance(), 1.0)  # past the lock, returns
+        assert not press.done()
+        assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is True
+
+        await asyncio.wait_for(press, 3.0)
+        assert _motor_writes(log, "old", writes_before) == [
+            "disable_resistance",
+            "disable_resistance",
+        ]
         assert bridge.state == "FAULT"
         assert bridge.weight_enabled is True
         assert [b.get("reason") for b in broadcasts] == ["STEP_LOAD_PENDING", None]
@@ -4072,6 +4087,75 @@ async def test_held_press_stays_possibly_on_without_fresh_telemetry_after_its_wr
         assert bridge.weight_enabled is False
         assert bridge.state == "FAULT"  # as after any disengage that wasn't confirmed
     finally:
+        await _finish_task(press)
+        await _stop_loop(bridge)
+
+
+@pytest.mark.asyncio
+async def test_held_press_confirms_again_after_a_weight_off_sent_meanwhile(monkeypatch, tmp_path):
+    """A WEIGHT OFF goes past the lock while the held press confirms, and its write is still in
+    flight when that confirmation finishes; the board then latches on again and that write
+    doesn't turn it off. The press waits for the write and confirms again from samples received
+    after it, so it ends in FAULT with the weight possibly on, not IDLE_WEIGHT_OFF."""
+    log: list = []
+    bridge, first, _gate = _link_bridge_with_reconnect(monkeypatch, tmp_path, log)
+    await bridge.initialize()
+    monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 1e9)  # only the refusal acts
+    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.6)  # after bring-up
+    real_disable = first.disable_resistance
+    started = [threading.Event(), threading.Event()]
+    gates = [threading.Event(), threading.Event()]
+    calls: list = []
+
+    def gated_disable():
+        k = len(calls)
+        calls.append(k)
+        if k == 0:  # the held press's write: lands once released
+            started[0].set()
+            gates[0].wait(5.0)
+            real_disable()
+        elif k == 1:  # the WEIGHT OFF's write: returns once released, the latch stays on
+            started[1].set()
+            gates[1].wait(5.0)
+            first._write("disable_resistance")
+        else:
+            real_disable()
+
+    first.disable_resistance = gated_disable
+    confirmations: list = []
+    real_wait = bridge._wait_for_board_resistance_off
+
+    async def counted_wait(*args, **kwargs):
+        await real_wait(*args, **kwargs)
+        confirmations.append(True)
+
+    monkeypatch.setattr(bridge, "_wait_for_board_resistance_off", counted_wait)
+    press = None
+    weight_off = None
+    try:
+        bridge.set_button_engage_hold(True)
+        first._new_sample(device_enabled=True)  # the board latched button 2 on by itself
+        press = asyncio.ensure_future(bridge.toggle_resistance(from_button=True))
+        assert await _wait_for(started[0].is_set)
+        weight_off = asyncio.ensure_future(bridge.disable_resistance())  # past the lock
+        assert await _wait_for(started[1].is_set)
+        gates[0].set()  # the press's write lands: the board reports off
+        assert await _wait_for(lambda: len(confirmations) == 1)  # its first confirmation
+        await asyncio.sleep(0.5)  # longer than a confirmation takes while the latch reads off
+        assert not press.done()
+        assert len(confirmations) == 1  # it waits for the WEIGHT OFF's write before the next
+        first._new_sample(device_enabled=True)  # the board latched on again
+        gates[1].set()
+        await asyncio.wait_for(weight_off, 3.0)
+        with pytest.raises(StepLoadPendingRefused):
+            await asyncio.wait_for(press, 3.0)
+        assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is True
+    finally:
+        for gate in gates:
+            gate.set()
+        await _finish_task(weight_off)
+        await _finish_task(press)
         await _stop_loop(bridge)
 
 

@@ -482,6 +482,9 @@ class MotorBridge:
         # (_disengage_after_held_press_unlocked()) sets it the same way while it waits for the
         # board to confirm off.
         self._bring_up_active = False
+        # True while a refused button press waits for the board to confirm its disengage: then
+        # only that confirmation clears weight_enabled, not a WEIGHT OFF sent past the lock.
+        self._held_press_confirming = False
         # True from the start of a bring-up that will send its own disengage to end an engagement
         # the daemon commanded (e.g. a re-init from ACTIVE_WEIGHT_ON) until that disengage has
         # been confirmed or has failed, or a WEIGHT OFF has been sent meanwhile: until then the
@@ -1412,7 +1415,11 @@ class MotorBridge:
                 logger.critical("Hardware disable_resistance FAILED: %s", exc)
                 self.state = "FAULT"
                 raise
-        self.weight_enabled = False
+        # While a refused button press waits for the board to confirm its disengage, a WEIGHT OFF
+        # that went past the lock leaves the weight counted possibly on: its write returning is
+        # no latch reading, and that confirmation clears it (_disengage_after_held_press_unlocked).
+        if not self._held_press_confirming:
+            self.weight_enabled = False
         if self.state not in ("FAULT", "STOCK_MODE"):
             self.state = "IDLE_WEIGHT_OFF"
 
@@ -1623,24 +1630,25 @@ class MotorBridge:
         then), and on a read-only link (_read_only_link: like the automatic cutoffs, it would
         only fail and put the bridge in FAULT).
 
-        On the motor board the latch may be on although weight_enabled reads False (the press
-        came while the weight was off), and a returned write is no latch reading. So, as in a
-        bring-up, the weight counts as possibly on until the board's own telemetry confirms it
-        off: FAULT with weight_enabled True from before the write (FAULT, so the
-        uncommanded-engage guard still treats a latch that reads on as uncommanded), then the
-        bring-up's _send_disengage_after_reconnect(), which waits for fresh samples reading off
-        (up to LINK_DISENGAGE_CONFIRM_SEC). Meanwhile WEIGHT OFF, a toggle that turns the weight
-        off, and the automatic cutoffs (armed now: the weight counts as possibly on) don't wait
-        for the lock (_bring_up_active, as during a bring-up); one whose write returns clears
-        weight_enabled, but FAULT stays, as in a bring-up. Once confirmed, the bridge is back in
-        IDLE_WEIGHT_OFF with the weight off (or stays in FAULT, with the weight off, if it was in
-        FAULT before). If the write fails, the board doesn't confirm off in time, a WEIGHT OFF
-        sent meanwhile fails, the link is lost meanwhile, or it is cancelled, it stays in FAULT
-        with weight_enabled True: /health and the apps report the weight
-        possibly on, and the heartbeat watchdog and the uncommanded-engage guard keep retrying.
-        A later successful disengage clears weight_enabled; FAULT stays, as for any failed
-        disengage. The failure is otherwise only logged and the refusal still raised, so the
-        apps are told why the press didn't engage. Without a motor board (--mock) nothing can
+        On the motor board the latch may be on although weight_enabled reads False (the press came
+        while the weight was off), and a returned write is no latch reading. So, as in a bring-up,
+        the weight counts as possibly on until the board's own telemetry confirms it off: FAULT with
+        weight_enabled True from before the write (FAULT, so the uncommanded-engage guard still
+        treats a latch that reads on as uncommanded), then the bring-up's
+        _send_disengage_after_reconnect(), which waits for fresh samples reading off (up to
+        LINK_DISENGAGE_CONFIRM_SEC). Meanwhile WEIGHT OFF, a toggle that turns the weight off, and
+        the automatic cutoffs (armed now: the weight counts as possibly on) don't wait for the lock
+        (_bring_up_active, as during a bring-up). Their writes returning leave weight_enabled set
+        (_held_press_confirming): only this confirmation clears it, and after any of them it waits
+        for their writes and confirms again from samples received after them. Once confirmed, the
+        bridge is back in IDLE_WEIGHT_OFF with the weight off (or stays in FAULT, with the weight
+        off, if it was in FAULT before). If the write fails, the board doesn't confirm off in time,
+        a WEIGHT OFF sent meanwhile fails or comes after the last confirmation, the link is lost
+        meanwhile, or it is cancelled, it stays in FAULT with weight_enabled True: /health and the
+        apps report the weight possibly on, and the heartbeat watchdog and the uncommanded-engage
+        guard keep retrying. A later successful disengage clears weight_enabled; FAULT stays, as for
+        any failed disengage. The failure is otherwise only logged and the refusal still raised, so
+        the apps are told why the press didn't engage. Without a motor board (--mock) nothing can
         latch, so it is a plain disengage.
         """
         if self.state in ("STOCK_MODE", "DISCONNECTED") or self._read_only_link():
@@ -1656,21 +1664,40 @@ class MotorBridge:
             self.state = "FAULT"
             self.weight_enabled = True
             self.last_interaction = time.monotonic()
+            epoch = self._off_epoch
+            self._held_press_confirming = True  # only this confirmation clears weight_enabled
             self._bring_up_offs = []
             self._bring_up_active = True  # from here WEIGHT OFF doesn't wait for _cmd_lock
             try:
-                if self._link_lost:
-                    raise RuntimeError(
-                        "Motor board link lost: cannot send disengage until it reconnects "
-                        "(the reconnect disengages first)"
-                    )
-                if not await self._send_disengage_after_reconnect():
-                    raise RuntimeError("no disengage could be sent, so none was confirmed")
+                try:
+                    if self._link_lost:
+                        raise RuntimeError(
+                            "Motor board link lost: cannot send disengage until it reconnects "
+                            "(the reconnect disengages first)"
+                        )
+                    if not await self._send_disengage_after_reconnect():
+                        raise RuntimeError("no disengage could be sent, so none was confirmed")
+                    while self._off_epoch != epoch:
+                        # A WEIGHT OFF (or cutoff) went past the lock meanwhile (each bumps
+                        # _off_epoch). Its write may still be in flight, or have landed after the
+                        # samples that confirmed this one, and the latch may have been set again
+                        # since. Wait for those writes, then confirm again from samples received
+                        # after them.
+                        epoch = self._off_epoch
+                        await self._wait_for_offs_past_the_lock()
+                        await self._confirm_board_off_from_now()
+                finally:
+                    # Every WEIGHT OFF sent past the lock meanwhile has finished before this
+                    # returns.
+                    off_error = await self._end_bring_up_offs()
             finally:
-                # Every WEIGHT OFF sent past the lock meanwhile has finished before this returns.
-                off_error = await self._end_bring_up_offs()
+                self._held_press_confirming = False
             if off_error is not None:
                 raise off_error
+            if self._off_epoch != epoch:
+                # One went past the lock while the drain above waited (a single loop pass): no
+                # samples after its write were checked, so this press can't report off.
+                raise RuntimeError("a WEIGHT OFF arrived after the last confirmation")
             if self._link_lost or self._controller_link_dead():
                 # Lost while it waited (the telemetry loop declares it without the lock): the
                 # board's last samples prove nothing now. Stay in FAULT for the reconnect, which
@@ -1686,6 +1713,28 @@ class MotorBridge:
         self._mark_disengaged()
         if was_state != "FAULT":
             self.state = "IDLE_WEIGHT_OFF"
+
+    async def _wait_for_offs_past_the_lock(self) -> None:
+        """Wait for the WEIGHT OFF writes sent past the lock so far, without ending that bypass
+        (_end_bring_up_offs() does, and reports their failures). Shielded: if the caller is
+        cancelled, the writes run on and _end_bring_up_offs() still waits for them."""
+        offs = list(self._bring_up_offs)
+        if offs:
+            await asyncio.shield(asyncio.gather(*offs, return_exceptions=True))
+
+    async def _confirm_board_off_from_now(self) -> None:
+        """Wait for the board to report its latch off in samples received from now on (no write
+        is sent); raises as _wait_for_board_resistance_off() does if it doesn't."""
+        ctrl = self._controller
+        tap = self._latch_tap_for(ctrl)
+        before = getattr(ctrl, "telemetry", None)
+        if tap is not None:
+            tap.start()
+        try:
+            await self._wait_for_board_resistance_off(ctrl, before, tap)
+        finally:
+            if tap is not None:
+                tap.stop()
 
     async def set_accessory(self, accessory: str, require_disengaged: bool = False) -> None:
         """Set the selected accessory (HANDLES, BAR, ROPE, ANKLE_STRAPS, BODYWEIGHT).
