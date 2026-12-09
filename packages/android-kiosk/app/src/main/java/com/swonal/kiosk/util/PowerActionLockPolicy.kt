@@ -4,16 +4,10 @@ import com.swonal.kiosk.receiver.DaemonPresence
 import com.swonal.kiosk.receiver.MotorStateCheck
 import com.swonal.kiosk.receiver.StockServiceState
 import java.util.concurrent.atomic.AtomicReference
-import kotlin.coroutines.ContinuationInterceptor
-import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -259,10 +253,11 @@ object PowerActionLockPolicy {
      * Runs [prepare] (the bookkeeping before the command, which does I/O) and then decides, right
      * before the command, whether to issue it. When [listening] (the no-answer path), a lock request
      * keeps going out every [LOCK_RETRY_INTERVAL_MS] while [prepare] runs, so the kiosk is still
-     * listening until the command: an answer that arrived by then wins over the restart without
-     * confirmation. Those requests run apart from the caller and are dropped once [prepare] ends,
-     * so a hung daemon can't hold the command back; a late one still landing only takes the lock.
-     * [weightReportedOn] should latch any weight-on reading since the attempt began.
+     * listening until the command. Once [prepare] ends no more go out, and every request already out
+     * is waited for before deciding: one still unfinished is never taken as silence, and any reply
+     * byte makes it an answer ([LockAnswer] from [requestLock]), which wins over the restart without
+     * confirmation. A hung daemon can therefore hold the command back by up to one request's read
+     * timeout. [weightReportedOn] should latch any weight-on reading since the attempt began.
      */
     suspend fun prepareCommand(
         listening: Boolean,
@@ -270,29 +265,33 @@ object PowerActionLockPolicy {
         weightReportedOn: () -> Boolean,
         ownershipUncertain: () -> Boolean,
         prepare: suspend () -> Unit
-    ): BeforeCommand {
+    ): BeforeCommand = coroutineScope {
+        val outer = this
         val answer = AtomicReference<LockAnswer?>(null)
-        // Not children of the caller: a request stuck in a hung daemon must not delay the command.
-        val listener = CoroutineScope(
-            (coroutineContext[ContinuationInterceptor] ?: Dispatchers.Default) + SupervisorJob()
-        )
-        if (listening) {
-            listener.launch {
+        val sent = java.util.Collections.synchronizedList(ArrayList<Deferred<LockAnswer>>())
+        // Requests are siblings of the sending loop (in [outer]), so stopping the loop doesn't cancel them.
+        val sender = if (listening) {
+            launch {
                 while (answer.get() == null) {
-                    launch {
+                    sent += outer.async {
                         requestLock().also { if (it != LockAnswer.NO_ANSWER) answer.compareAndSet(null, it) }
                     }
                     delay(LOCK_RETRY_INTERVAL_MS)
                 }
             }
+        } else {
+            null
         }
         try {
             prepare()
         } finally {
-            listener.cancel()
+            sender?.cancel()
         }
+        sender?.join()
+        // Every request finishes on the kiosk's side first (a reply queued at the boundary included).
+        synchronized(sent) { ArrayList(sent) }.awaitAll()
         val late = answer.get()
-        return when {
+        when {
             ownershipUncertain() -> BeforeCommand.REFUSE_OWNERSHIP_UNCERTAIN
             weightReportedOn() -> BeforeCommand.REFUSE_WEIGHT_ON
             late == LockAnswer.ACKNOWLEDGED -> BeforeCommand.CONFIRM_OFF_FIRST

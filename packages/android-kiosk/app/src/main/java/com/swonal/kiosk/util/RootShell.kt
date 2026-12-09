@@ -14,6 +14,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 object RootShell {
     private const val TAG = "RootShell"
 
+    /** Starts the su process; a test seam. */
+    internal var startProcess: (Array<String>) -> Process = { Runtime.getRuntime().exec(it) }
+
     suspend fun run(command: String): CommandResult = withContext(Dispatchers.IO) {
         runSync(command)
     }
@@ -91,7 +94,7 @@ object RootShell {
 
     suspend fun runWithTimeout(command: String, timeoutMs: Long): CommandResult? {
         val process = try {
-            withContext(Dispatchers.IO) { Runtime.getRuntime().exec(arrayOf("su", "-c", command)) }
+            withContext(Dispatchers.IO) { startProcess(arrayOf("su", "-c", command)) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

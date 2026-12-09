@@ -402,13 +402,31 @@ class PowerActionLockPolicyTest {
     }
 
     @Test
-    fun `requests keep going out during a slow preparation, and a hung one doesn't hold the command back`() = runTest {
+    fun `requests keep going out during a slow preparation, and an unfinished one is waited for, not taken as silence`() = runTest {
+        // A hung daemon: each request gives up, with no reply byte, after the 10 s read timeout.
         val daemon = FakeDaemon(listOf(LockAnswer.NO_ANSWER), answerDelayMs = 10_000L)
         val (next, doneAtMs) = prepare(daemon = daemon, prepareMs = 2_500L)
         assertEquals(PowerActionLockPolicy.BeforeCommand.GO, next)
-        assertEquals(2_500L, doneAtMs)
-        // At 0, 1 and 2 s.
+        // At 0, 1 and 2 s; the last one (sent at 2 s) is waited for until 12 s.
         assertEquals(3, daemon.requests)
+        assertEquals(12_000L, doneAtMs)
+    }
+
+    @Test
+    fun `a daemon that sends a byte during preparation and then stalls doesn't get the restart`() = runTest {
+        // A reply byte makes the request an answer (an error, as nothing complete came) once its read
+        // gives up 10 s later; the decision waits for it instead of cancelling it.
+        val daemon = FakeDaemon(listOf(LockAnswer.ERROR), answerDelayMs = 10_000L)
+        val (next, doneAtMs) = prepare(daemon = daemon)
+        assertEquals(PowerActionLockPolicy.BeforeCommand.REFUSE, next)
+        assertEquals(10_000L, doneAtMs)
+    }
+
+    @Test
+    fun `a reply that lands right as preparation ends is honoured`() = runTest {
+        // The acknowledgement arrives at 50 ms, the same moment the marker write finishes.
+        val (next, _) = prepare(daemon = FakeDaemon(listOf(LockAnswer.ACKNOWLEDGED), answerDelayMs = 50L), prepareMs = 50L)
+        assertEquals(PowerActionLockPolicy.BeforeCommand.CONFIRM_OFF_FIRST, next)
     }
 
     @Test
