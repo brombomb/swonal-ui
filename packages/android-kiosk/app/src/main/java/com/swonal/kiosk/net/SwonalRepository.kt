@@ -9916,8 +9916,14 @@ class SwonalRepository(
             return false
         }
         val ok = try {
+            // Standalone: the API client would call this kiosk's own embedded route, which can't
+            // claim the change this call already holds, so retry the daemon directly instead.
             localDaemon.switchToStockModeDirect() ||
-                runCatching { api.switchToStockMode(); true }.getOrDefault(false)
+                if (hasRemoteSync()) {
+                    runCatching { api.switchToStockMode(); true }.getOrDefault(false)
+                } else {
+                    localDaemon.switchToStockModeDirect()
+                }
         } finally {
             com.swonal.kiosk.util.StockTonalControl.releaseOwnershipChange()
         }

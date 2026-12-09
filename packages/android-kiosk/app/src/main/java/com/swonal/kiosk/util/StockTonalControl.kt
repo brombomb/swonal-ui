@@ -3,6 +3,7 @@ package com.swonal.kiosk.util
 import android.content.Context
 import android.content.pm.PackageManager
 import com.swonal.kiosk.receiver.BootPlanner
+import com.swonal.kiosk.receiver.StockServiceState
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -15,11 +16,49 @@ object StockTonalControl {
     /**
      * Set while the kiosk is changing who owns the motor (the Disable Stock Tonal toggle, or a
      * hand-off to stock Tonal from the kiosk UI or its local API). Take it with
-     * [tryClaimOwnershipChange], which claims it before checking [DevicePower.actionInProgress];
-     * [DevicePower.swonalOwnsMotorNow] reports "not Swonal's" while it is set, so a power attempt
-     * and a kiosk-initiated ownership change can't overlap either way round.
+     * [tryClaimOwnershipChange], which admits it through [MotorAdmission], the guard a Restart /
+     * Shut Down attempt is admitted through too, so the two can't overlap either way round.
+     * [DevicePower.swonalOwnsMotorNow] reports "not Swonal's" while it is set.
      */
     val ownershipChangeInProgress = AtomicBoolean(false)
+
+    private val unsettledLock = Any()
+
+    /**
+     * The stock motor service state a kiosk ownership change was heading for when the kiosk lost
+     * sight of it (a root command or a daemon hand-off that timed out or was cancelled, so it may
+     * still land), or [StockServiceState.UNKNOWN] if more than one target may still land. Null when
+     * nothing is unsettled. In memory only.
+     */
+    private var unsettledTarget: StockServiceState? = null
+
+    /** Records that a change heading for [target] may still land after the kiosk stopped waiting. */
+    fun markOwnershipUnsettled(target: StockServiceState) {
+        synchronized(unsettledLock) {
+            val current = unsettledTarget
+            unsettledTarget = if (current == null || current == target) target else StockServiceState.UNKNOWN
+        }
+    }
+
+    /**
+     * For a live check that just read the stock motor service as [observed]: an unsettled change is
+     * settled once its target is what the check reads (landing later then changes nothing). Returns
+     * true while something is still unsettled, so who owns the motor can't be trusted.
+     */
+    fun ownershipUnsettledAfter(observed: StockServiceState): Boolean = synchronized(unsettledLock) {
+        val target = unsettledTarget ?: return@synchronized false
+        if (target != StockServiceState.UNKNOWN && target == observed) {
+            unsettledTarget = null
+            false
+        } else {
+            true
+        }
+    }
+
+    /** Test hook. */
+    internal fun resetOwnershipUnsettledForTest() {
+        synchronized(unsettledLock) { unsettledTarget = null }
+    }
 
     /** Refusal shown when a Restart / Shut Down attempt is running. */
     const val POWER_ATTEMPT_RUNNING_MESSAGE =
@@ -32,14 +71,7 @@ object StockTonalControl {
      * Claims [ownershipChangeInProgress] for a change of motor owner. Returns null once claimed
      * (release it with [releaseOwnershipChange]), or the refusal message to show.
      */
-    fun tryClaimOwnershipChange(): String? {
-        if (!ownershipChangeInProgress.compareAndSet(false, true)) return ALREADY_CHANGING_MESSAGE
-        if (DevicePower.actionInProgress.get()) {
-            ownershipChangeInProgress.set(false)
-            return POWER_ATTEMPT_RUNNING_MESSAGE
-        }
-        return null
-    }
+    fun tryClaimOwnershipChange(): String? = MotorAdmission.tryAdmitOwnershipChange()?.message
 
     fun releaseOwnershipChange() {
         ownershipChangeInProgress.set(false)
@@ -90,9 +122,21 @@ object StockTonalControl {
     }
 
     /**
-     * Runs `pm disable` / `pm enable` as root on [kotlinx.coroutines.Dispatchers.IO].
-     * Returns `true` if root executed cleanly (exitCode == 0).
+     * Runs `pm disable` / `pm enable` as root, giving up after [BootPlanner.ROOT_COMMAND_TIMEOUT_MS].
+     * Returns null if it timed out. If its outcome couldn't be read (timed out, unreadable, or the
+     * caller was cancelled), the command may still land, so the change is recorded as unsettled
+     * ([markOwnershipUnsettled]) rather than as done or not done.
      */
-    suspend fun applyDisabled(disabled: Boolean): RootShell.CommandResult =
-        RootShell.run(commandFor(disabled))
+    suspend fun applyDisabled(disabled: Boolean): RootShell.CommandResult? {
+        var outcomeKnown = false
+        try {
+            val result = RootShell.runWithTimeout(commandFor(disabled), BootPlanner.ROOT_COMMAND_TIMEOUT_MS)
+            outcomeKnown = result != null && result.exitCode != RootShell.OUTCOME_UNKNOWN
+            return result
+        } finally {
+            if (!outcomeKnown) {
+                markOwnershipUnsettled(if (disabled) StockServiceState.DISABLED else StockServiceState.ENABLED)
+            }
+        }
+    }
 }

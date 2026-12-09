@@ -868,7 +868,7 @@ class EmbeddedApiRouter(
                         com.swonal.kiosk.receiver.BootMotorGate.STOCK_HANDOFF_REFUSED_MESSAGE
                     )
                 }
-                // Not during a Restart / Shut Down attempt (see StockTonalControl.ownershipChangeInProgress).
+                // Not during a Restart / Shut Down attempt (see MotorAdmission).
                 com.swonal.kiosk.util.StockTonalControl.tryClaimOwnershipChange()?.let { refusal ->
                     return server.jsonError(Status.CONFLICT, refusal)
                 }

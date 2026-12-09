@@ -227,17 +227,24 @@ object DevicePower {
      * the output was unexpected).
      */
     suspend fun swonalOwnsMotorNow(): Boolean {
-        // A toggle or hand-off changing the owner right now: can't tell.
-        if (StockTonalControl.ownershipChangeInProgress.get()) return false
+        // A toggle or hand-off changing the owner right now, or the boot motor work (which, with
+        // takeover off, may enable stock's motor service after this check): can't tell.
+        if (ownerMayBeChanging()) return false
         val probe = RootShell.runWithTimeout(BootPlanner.daemonProbeCommand(), OWNERSHIP_CHECK_TIMEOUT_MS)
             ?: return false
         val daemon = BootPlanner.parseDaemonProbe(probe.exitCode, probe.stdout)
         if (daemon != DaemonPresence.INSTALLED) return false
         val state = RootShell.runWithTimeout(BootPlanner.motorStateCheckCommand(), OWNERSHIP_CHECK_TIMEOUT_MS)
             ?: return false
-        return PowerActionLockPolicy.swonalOwnsMotor(daemon, BootPlanner.parseMotorStateCheck(state.exitCode, state.stdout)) &&
-            !StockTonalControl.ownershipChangeInProgress.get()
+        val check = BootPlanner.parseMotorStateCheck(state.exitCode, state.stdout) ?: return false
+        // A kiosk change the kiosk lost sight of may still land unless this reads its target.
+        if (StockTonalControl.ownershipUnsettledAfter(check.stockService)) return false
+        return PowerActionLockPolicy.swonalOwnsMotor(daemon, check) && !ownerMayBeChanging()
     }
+
+    private fun ownerMayBeChanging(): Boolean =
+        StockTonalControl.ownershipChangeInProgress.get() ||
+            !com.swonal.kiosk.receiver.BootMotorGate.shared.stockHandoffAllowed()
 
     const val LOCKED_UNTIL_REBOOT_MESSAGE =
         "Weight is locked until Tonal restarts. Tap Restart in Settings, or hold the power button."

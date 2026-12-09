@@ -283,7 +283,8 @@ class PowerActionLockPolicyTest {
         tapAtMs: Long? = null,
         ownsAt: (Long) -> Boolean = { true },
         ownershipCheckMs: Long = 0L,
-        weightOnFromMs: Long = Long.MAX_VALUE
+        weightOnFromMs: Long = Long.MAX_VALUE,
+        weightOnUntilMs: Long = Long.MAX_VALUE
     ): Run {
         val confirmation = RestartConfirmation { testScheduler.currentTime }
         val run = Run(daemon, confirmation)
@@ -296,7 +297,7 @@ class PowerActionLockPolicyTest {
                     if (ownershipCheckMs > 0L) delay(ownershipCheckMs)
                     ownsAt(testScheduler.currentTime)
                 },
-                weightReportedOn = { testScheduler.currentTime >= weightOnFromMs },
+                weightReportedOn = { testScheduler.currentTime in weightOnFromMs until weightOnUntilMs },
                 confirmation = confirmation,
                 nowMs = { testScheduler.currentTime },
                 onAskToConfirmRestart = { run.asked++ },
@@ -410,11 +411,12 @@ class PowerActionLockPolicyTest {
         assertEquals(Outcome.RESTART_WITHOUT_CONFIRMATION, run.outcome)
         assertEquals(1, run.asked)
         assertEquals(1, run.confirmed)
-        // Silence counted from the first request after the tap (t=3 s): the last goes out at 23 s.
-        assertEquals(3_000L + grace, run.settledAtMs)
-        // The first request, then one per second from t=3 s to t=23 s.
-        assertEquals(1 + 21, run.daemon.requests)
-        // Checked live before asking, and again once the last request has finished.
+        // Silence counted from the first request after the tap (t=3 s): the grace request goes out
+        // at 23 s with the ownership check, and one more once that check is done (24 s).
+        assertEquals(3_000L + grace + 1_000L, run.settledAtMs)
+        // The first request, then one per second from t=3 s to t=24 s.
+        assertEquals(1 + 22, run.daemon.requests)
+        // Checked live before asking, and again at the end of the grace period.
         assertEquals(2, run.ownershipChecks)
     }
 
@@ -431,7 +433,7 @@ class PowerActionLockPolicyTest {
         // a full grace period of requests before restarting.
         val run = resolve(restart, FakeDaemon(listOf(LockAnswer.NO_ANSWER)), tapAtMs = 25_000L)
         assertEquals(Outcome.RESTART_WITHOUT_CONFIRMATION, run.outcome)
-        assertEquals(25_000L + grace, run.settledAtMs)
+        assertEquals(25_000L + grace + 1_000L, run.settledAtMs)
     }
 
     @Test
@@ -461,47 +463,71 @@ class PowerActionLockPolicyTest {
         // Each request takes the daemon client's 10 s read timeout: first no-answer at t=10 s.
         val run = resolve(restart, FakeDaemon(listOf(LockAnswer.NO_ANSWER), answerDelayMs = 10_000L), tapAtMs = 12_000L)
         assertEquals(Outcome.RESTART_WITHOUT_CONFIRMATION, run.outcome)
-        // Sent once a second from t=12 s to t=32 s, without waiting for earlier ones.
-        assertEquals(1 + 21, run.daemon.requests)
+        // Sent once a second from t=12 s to t=33 s, without waiting for earlier ones.
+        assertEquals(1 + 22, run.daemon.requests)
         assertTrue(run.daemon.maxInFlight >= 10)
-        // The last one (sent at 32 s) gives up at 42 s; resolveLock waits for it.
-        assertEquals(42_000L, run.settledAtMs)
+        // The last one (sent at 33 s) gives up at 43 s; resolveLock waits for it.
+        assertEquals(43_000L, run.settledAtMs)
     }
 
     @Test
-    fun `ownership is checked again after the last request finishes, so a late hand-off is caught`() = runTest {
-        // Hung daemon: the last request ends at 42 s; stock Tonal takes the motor at 35 s, after
-        // the grace request went out but while requests were still out.
+    fun `a hand-off to stock Tonal before the final ownership check is caught with a hung daemon`() = runTest {
+        // The final check runs with the grace request (32 s); stock took the motor at 30 s.
         val run = resolve(
             restart,
             FakeDaemon(listOf(LockAnswer.NO_ANSWER), answerDelayMs = 10_000L),
             tapAtMs = 12_000L,
-            ownsAt = { it < 35_000L }
+            ownsAt = { it < 30_000L }
         )
         assertEquals(Outcome.REFUSE, run.outcome)
         assertEquals(2, run.ownershipChecks)
-        assertEquals(42_000L, run.settledAtMs)
+        assertEquals(43_000L, run.settledAtMs)
+    }
+
+    // A slow final ownership check (5 s each): the first delays the ask to 5 s; tap at 8 s; the
+    // grace request at 28 s starts the final check, which ends at 33 s. Requests #k go out at 7+k s.
+
+    @Test
+    fun `requests keep going out while a slow final ownership check runs, the last one after it`() = runTest {
+        val run = resolve(restart, FakeDaemon(listOf(LockAnswer.NO_ANSWER)), tapAtMs = 8_000L, ownershipCheckMs = 5_000L)
+        assertEquals(Outcome.RESTART_WITHOUT_CONFIRMATION, run.outcome)
+        assertEquals(33_000L, run.settledAtMs)
+        // The first request, then one per second from t=8 s to t=33 s.
+        assertEquals(1 + 26, run.daemon.requests)
     }
 
     @Test
-    fun `a slow final ownership check is waited for, and the weight is read after it`() = runTest {
-        // Each check takes 5 s: the first delays the ask to 5 s; tap at 8 s; last request at 28 s.
-        val ok = resolve(restart, FakeDaemon(listOf(LockAnswer.NO_ANSWER)), tapAtMs = 8_000L, ownershipCheckMs = 5_000L)
-        assertEquals(Outcome.RESTART_WITHOUT_CONFIRMATION, ok.outcome)
-        assertEquals(33_000L, ok.settledAtMs)
+    fun `a daemon that answers during a slow final ownership check takes the confirm-off path`() = runTest {
+        // #23 (sent at 30 s, during the check) is acknowledged.
+        val answers = List(23) { LockAnswer.NO_ANSWER } + LockAnswer.ACKNOWLEDGED
+        val run = resolve(restart, FakeDaemon(answers), tapAtMs = 8_000L, ownershipCheckMs = 5_000L)
+        assertEquals(Outcome.CONFIRM_OFF, run.outcome)
+        assertEquals(24, run.daemon.requests)
+        // The check isn't cut short: it is waited for before returning.
+        assertEquals(33_000L, run.settledAtMs)
     }
 
     @Test
-    fun `a weight that reads on during the slow final ownership check still refuses`() = runTest {
-        // Same timings: the last request at 28 s, the final check from 28 s to 33 s.
-        val on = resolve(
+    fun `an error answer during a slow final ownership check refuses`() = runTest {
+        val answers = List(23) { LockAnswer.NO_ANSWER } + LockAnswer.ERROR
+        val run = resolve(restart, FakeDaemon(answers), tapAtMs = 8_000L, ownershipCheckMs = 5_000L)
+        assertEquals(Outcome.REFUSE, run.outcome)
+        assertEquals(24, run.daemon.requests)
+    }
+
+    @Test
+    fun `a transient weight-on reading during a slow final ownership check is latched and refuses`() = runTest {
+        // On for one second only (30-31 s), off again by the time the check ends at 33 s.
+        val run = resolve(
             restart,
             FakeDaemon(listOf(LockAnswer.NO_ANSWER)),
             tapAtMs = 8_000L,
             ownershipCheckMs = 5_000L,
-            weightOnFromMs = 30_000L
+            weightOnFromMs = 30_000L,
+            weightOnUntilMs = 31_000L
         )
-        assertEquals(Outcome.REFUSE_RESTART_WEIGHT_ON, on.outcome)
+        assertEquals(30_000L, run.weightOnToldAtMs)
+        assertEquals(Outcome.REFUSE_RESTART_WEIGHT_ON, run.outcome)
     }
 
     @Test
@@ -520,9 +546,9 @@ class PowerActionLockPolicyTest {
 
     @Test
     fun `a weight that reads on while the last requests finish is told at once, and latched`() = runTest {
-        // Hung daemon: the last request (#21) goes out at 32 s and is acknowledged at 42 s; weight
+        // Hung daemon: the last request (#22) goes out at 33 s and is acknowledged at 43 s; weight
         // on from 36 s. The late acknowledgement must not turn the refusal into confirm-off.
-        val answers = List(21) { LockAnswer.NO_ANSWER } + LockAnswer.ACKNOWLEDGED
+        val answers = List(22) { LockAnswer.NO_ANSWER } + LockAnswer.ACKNOWLEDGED
         val run = resolve(
             restart,
             FakeDaemon(answers, answerDelayMs = 10_000L),
@@ -531,7 +557,7 @@ class PowerActionLockPolicyTest {
         )
         assertEquals(36_000L, run.weightOnToldAtMs)
         assertEquals(Outcome.REFUSE_RESTART_WEIGHT_ON, run.outcome)
-        assertEquals(42_000L, run.settledAtMs)
+        assertEquals(43_000L, run.settledAtMs)
     }
 
     @Test

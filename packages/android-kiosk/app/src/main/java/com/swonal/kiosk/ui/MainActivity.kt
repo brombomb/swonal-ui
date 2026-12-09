@@ -2607,9 +2607,22 @@ class MainActivity : AppCompatActivity() {
                 return
             }
         } else {
-            if (!power.actionInProgress.compareAndSet(false, true)) {
-                showStillRunning()
-                return
+            // One guard with the Stock Tonal toggle and hand-off: whichever starts first refuses
+            // the other (see MotorAdmission), before the maintenance lock is asked for.
+            when (com.swonal.kiosk.util.MotorAdmission.tryAdmitPowerAction()) {
+                null -> Unit
+                com.swonal.kiosk.util.MotorAdmission.Refusal.POWER_ATTEMPT_RUNNING -> {
+                    showStillRunning()
+                    return
+                }
+                com.swonal.kiosk.util.MotorAdmission.Refusal.OWNERSHIP_CHANGE_RUNNING -> {
+                    Toast.makeText(
+                        this,
+                        com.swonal.kiosk.util.MotorAdmission.powerRefusedForOwnershipChange(action.failureVerb),
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return
+                }
             }
             power.primaryInFlight.set(true)
             // The update owns the maintenance lock while it installs; releasing it here would drop
@@ -2699,9 +2712,10 @@ class MainActivity : AppCompatActivity() {
                 }
                 // From here the command may take the device down even if we stop waiting for it (a
                 // timed-out su client doesn't stop it: Magisk runs it in a shell of its own). Record
-                // that first, synchronously, so even a crash mid-command keeps the motor locked.
+                // that first (awaited, off the main thread), so even a crash mid-command keeps the
+                // motor locked.
                 lockedUntilReboot = true
-                power.markLockedUntilReboot(ctx)
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { power.markLockedUntilReboot(ctx) }
                 power.keepLockedUntilReboot(daemonUrl)
                 // Last check right before going down, after the bookkeeping above (it does I/O): the
                 // separate server app can reach the daemon directly, and on the no-answer path this
@@ -2709,7 +2723,7 @@ class MainActivity : AppCompatActivity() {
                 if (repo.isWeightCurrentlyEngaged()) {
                     if (!retryWhileLocked) {
                         // Nothing was sent: undo the bookkeeping so the lock is released below.
-                        power.clearLockedUntilReboot(ctx)
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { power.clearLockedUntilReboot(ctx) }
                         power.stopLockKeeper()
                         lockedUntilReboot = false
                     }
@@ -2733,7 +2747,7 @@ class MainActivity : AppCompatActivity() {
                 if (quickFailure && !retryWhileLocked) {
                     // su refused or the command was rejected outright: nothing is pending. Stop the
                     // lock keeper (and wait for its in-flight request) before releasing below.
-                    power.clearLockedUntilReboot(ctx)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { power.clearLockedUntilReboot(ctx) }
                     power.stopLockKeeper()
                     lockedUntilReboot = false
                     val reason = res!!.stderr.ifBlank { "root access denied" }
