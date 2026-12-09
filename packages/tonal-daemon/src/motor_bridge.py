@@ -460,7 +460,7 @@ class LoopStallWatchdog:
     It exits only if its supervisor would restart it (restart_blocker(), checked at each stall).
     Otherwise it sends the same last-resort WEIGHT OFF and CRITICAL line but keeps running, with
     no commit (below), and keeps watching: its cutoffs resume if the loop does, and while the loop
-    stays stalled it alarms again every LOOP_STALL_TIMEOUT_SEC.
+    stays stalled it alarms again about every LOOP_STALL_TIMEOUT_SEC.
 
     Committing to an exit and disarming are exclusive (both under _lock): once check() has
     committed, disarm() refuses, so release_port() keeps the port and a Stock handoff stops
@@ -737,7 +737,7 @@ class LoopStallWatchdog:
             )
             action = (
                 "%s Not exiting, as nothing would restart this daemon: %s. It keeps running and "
-                "repeats this every %.0f s while the loop stays stalled. Restart it with "
+                "repeats this about every %.0f s while the loop stays stalled. Restart it with "
                 "start-daemon.sh, or turn the Tonal off." % (sent, blocker, LOOP_STALL_TIMEOUT_SEC)
             )
         message = (
