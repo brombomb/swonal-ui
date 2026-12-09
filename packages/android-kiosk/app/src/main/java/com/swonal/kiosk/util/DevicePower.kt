@@ -2,6 +2,7 @@ package com.swonal.kiosk.util
 
 import android.content.Context
 import android.os.SystemClock
+import android.widget.Toast
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -15,7 +16,11 @@ import kotlinx.coroutines.launch
  * Restart / Shut Down for the Tonal V1 (Quick Preferences → Power), run as root via [RootShell].
  *
  * Callers must block engaging and confirm resistance is off first (see
- * `SwonalRepository.holdEngageBlockForPowerAction` and `disableWeightAndConfirmOff`).
+ * `SwonalRepository.holdEngageBlockForPowerAction` and `disableWeightAndConfirmOff`). The one
+ * exception is a Restart tapped again while the daemon that owns the motor gives no answer at
+ * all, for longer than a supervised daemon restart takes, and the weight doesn't read on
+ * ([PowerActionLockPolicy]): nothing can confirm then, and the daemon turns resistance off when
+ * the reboot starts it again.
  */
 object DevicePower {
 
@@ -39,6 +44,13 @@ object DevicePower {
 
     /** Runs power actions outside any activity's lifecycle, so recreating the activity can't cancel one. */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    /**
+     * A Restart whose lock request got no answer waits here for its second tap
+     * ([PowerActionLockPolicy]). Process-wide, so the tap still reaches it after the activity is
+     * recreated.
+     */
+    val restartConfirmation = RestartConfirmation { SystemClock.elapsedRealtime() }
 
     enum class Action(
         /** Root shell command. Neither returns on success: the device goes down. */
@@ -180,6 +192,28 @@ object DevicePower {
         lockedUntilReboot.set(true)
         actionInProgress.set(true)
         return true
+    }
+
+    /** A Restart / Shut Down tap while an earlier attempt is still running. */
+    const val ATTEMPT_IN_PROGRESS_MESSAGE =
+        "Tonal is still working on the last Restart / Shut Down. Wait for its message before tapping again."
+
+    private var attemptInProgressToast: Toast? = null
+
+    /**
+     * Shows [ATTEMPT_IN_PROGRESS_MESSAGE], replacing the previous one, so repeated taps can't queue
+     * up toasts. Main thread only.
+     */
+    fun showAttemptInProgress(context: Context) {
+        attemptInProgressToast?.cancel()
+        attemptInProgressToast = Toast.makeText(context.applicationContext, ATTEMPT_IN_PROGRESS_MESSAGE, Toast.LENGTH_LONG)
+            .also { it.show() }
+    }
+
+    /** Hides [showAttemptInProgress]'s toast, e.g. before the Restart warning toast. Main thread only. */
+    fun cancelAttemptInProgressToast() {
+        attemptInProgressToast?.cancel()
+        attemptInProgressToast = null
     }
 
     const val LOCKED_UNTIL_REBOOT_MESSAGE =
