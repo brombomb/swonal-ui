@@ -396,18 +396,25 @@ class LoopStallWatchdog:
 
     A daemon thread, not an asyncio task: it has to run while the event loop doesn't. The loop
     calls tick() at the top of every iteration (good, failed and link-lost ones alike). The first
-    tick of a loop task arms the watchdog and starts the thread; the end of that task (release_port()
-    cancels it for Stock mode and shutdown) disarms it, so the next loop task's first tick arms it
-    again from a fresh timestamp. Never armed in mock mode. pause() covers work during which the loop
-    may legitimately not tick (a bring-up or reconnect holds _cmd_lock for seconds); a tick or the
-    end of a pause restarts the timeout.
+    tick of a loop task arms the watchdog and starts the thread. release_port() disarms it before
+    it cancels the loop for Stock mode or shutdown, so the next loop task's first tick arms it
+    again from a fresh timestamp. A loop task that ends any other way stays armed: its cutoffs no
+    longer run, so that ends in a restart too. Never armed in mock mode.
+
+    pause() covers work during which the loop may legitimately not tick: a bring-up or reconnect
+    holds _cmd_lock for seconds, and the loop may be in it (its own reconnect) or waiting for the
+    lock behind it. A pause covers the loop only while the loop has not ticked since the pause
+    began: a loop that ticks during another task's bring-up (a re-init on a live link, whose
+    WEIGHT OFF goes past the lock) is not waiting behind it, so a stall then is still caught. A
+    pause that covers the loop for longer than LOOP_STALL_PAUSE_MAX_SEC is a stall too. A tick or
+    the end of a pause restarts the timeout.
 
     On a stall it sends a last-resort WEIGHT OFF and logs CRITICAL, each from a thread of its own
     that it waits for at most LOOP_STALL_EXIT_GRACE_SEC, then calls os._exit(LOOP_STALL_EXIT_CODE):
-    the stalled loop may hold a lock either one needs. The restarted daemon's first bring-up sends a
-    disengage before anything else and waits for the board to report resistance off (see
-    _bring_up_link_unlocked(): the state starts as DISCONNECTED, so the weight counts as possibly
-    on).
+    the stalled loop may hold a lock either one needs. The restarted daemon's first motor command
+    is a disengage, sent once its handshake has returned, and it waits for the board to report
+    resistance off (see _bring_up_link_unlocked(): the state starts as DISCONNECTED, so the weight
+    counts as possibly on). A read-only daemon can send neither.
     """
 
     def __init__(self, bridge: "MotorBridge", clock: Callable[[], float] = time.monotonic):
@@ -415,9 +422,11 @@ class LoopStallWatchdog:
         self._clock = clock
         self._lock = threading.Lock()
         self._last_tick: Optional[float] = None  # None: disarmed
+        self._ticks = 0  # ticks since the bridge was created
         self._task: Optional[asyncio.Task] = None  # the loop task that armed it
         self._event_loop: Optional[asyncio.AbstractEventLoop] = None
-        self._pauses: list = []  # start times of the pauses in progress
+        # The pauses in progress: (start time, self._ticks at its start).
+        self._pauses: list[tuple[float, int]] = []
         self._thread: Optional[threading.Thread] = None
         self._fired = False
 
@@ -432,6 +441,7 @@ class LoopStallWatchdog:
         now = self._clock()
         task = asyncio.current_task()
         with self._lock:
+            self._ticks += 1
             if self._task is task and self._last_tick is not None:
                 self._last_tick = now
                 return
@@ -448,24 +458,35 @@ class LoopStallWatchdog:
         if start_thread:
             self._thread.start()
 
+    def disarm(self) -> None:
+        """The telemetry loop is about to stop on purpose (release_port())."""
+        with self._lock:
+            self._task = None
+            self._last_tick = None
+
     def _on_task_done(self, task: "asyncio.Task") -> None:
         with self._lock:
-            if self._task is task:
-                self._task = None
-                self._last_tick = None
+            unexpected = self._task is task and self._last_tick is not None
+        if unexpected:
+            logger.critical(
+                "Hardware telemetry loop ended without release_port() (%s): its cutoffs are not "
+                "running. If the daemon keeps running, the loop-stall watchdog restarts it within "
+                "%.0f s.",
+                "cancelled" if task.cancelled() else repr(task.exception()),
+                LOOP_STALL_TIMEOUT_SEC,
+            )
 
     @contextlib.contextmanager
     def pause(self):
-        """While inside, the loop not ticking is no stall (unless one pause outlasts
-        LOOP_STALL_PAUSE_MAX_SEC). Leaving restarts the timeout if armed."""
-        started = self._clock()
+        """See the class docstring. Leaving restarts the timeout if armed."""
         with self._lock:
-            self._pauses.append(started)
+            entry = (self._clock(), self._ticks)
+            self._pauses.append(entry)
         try:
             yield
         finally:
             with self._lock:
-                self._pauses.remove(started)
+                self._pauses.remove(entry)
                 if self._last_tick is not None:
                     self._last_tick = self._clock()
 
@@ -479,12 +500,16 @@ class LoopStallWatchdog:
                     # new event loop starts a new thread.
                     self._thread = None
                     return
-            if self.check():
-                return
+            try:
+                if self.check():
+                    return
+            except Exception as exc:  # keep watching: this thread is the only one that would
+                logger.error("Loop-stall watchdog check failed: %s", exc)
 
     def check(self) -> bool:
         """One watchdog pass. Fires (and returns True) on a stall: no tick for longer than
-        LOOP_STALL_TIMEOUT_SEC outside a pause, or a pause longer than LOOP_STALL_PAUSE_MAX_SEC."""
+        LOOP_STALL_TIMEOUT_SEC while no pause covers the loop, or a pause that has covered it
+        for longer than LOOP_STALL_PAUSE_MAX_SEC."""
         now = self._clock()
         with self._lock:
             loop = self._event_loop
@@ -497,11 +522,13 @@ class LoopStallWatchdog:
                 or not loop.is_running()
             ):
                 return False
-            if self._pauses:
-                paused_for = now - min(self._pauses)
+            # Pauses the loop has not ticked since: it may be in one, or waiting behind it.
+            covering = [started for started, ticks in self._pauses if ticks == self._ticks]
+            if covering:
+                paused_for = now - min(covering)
                 if paused_for <= LOOP_STALL_PAUSE_MAX_SEC:
                     return False
-                reason = "a bring-up or reconnect has paused this check for %.1f s" % paused_for
+                reason = "no tick during a bring-up or reconnect for %.1f s" % paused_for
             else:
                 stalled_for = now - self._last_tick
                 if stalled_for <= LOOP_STALL_TIMEOUT_SEC:
@@ -512,28 +539,40 @@ class LoopStallWatchdog:
         return True
 
     def _fire(self, reason: str) -> None:
+        if self._bridge._motor_commands_allowed():
+            action = (
+                "Sending a last-resort WEIGHT OFF, then exiting with status %d so the supervisor "
+                "restarts the daemon; its first motor command is a disengage, which it waits for "
+                "the board to confirm." % LOOP_STALL_EXIT_CODE
+            )
+        else:
+            action = (
+                "Read-only link: no WEIGHT OFF can be sent. Exiting with status %d so the "
+                "supervisor restarts the daemon." % LOOP_STALL_EXIT_CODE
+            )
         message = (
             "Hardware telemetry loop STALLED (%s): the heartbeat watchdog, the bar-tilt, "
-            "inactivity and uncommanded-engage checks and the link recovery are not running. "
-            "Sending a last-resort WEIGHT OFF, then exiting with status %d so the supervisor "
-            "restarts the daemon; its startup sends a disengage first and waits for the board to "
-            "report resistance off." % (reason, LOOP_STALL_EXIT_CODE)
+            "inactivity and uncommanded-engage checks and the link recovery are not running. %s"
+            % (reason, action)
         )
-        # Real time, not self._clock: this bounds how long the exit can wait.
-        deadline = time.monotonic() + LOOP_STALL_EXIT_GRACE_SEC
-        workers = [
-            threading.Thread(
-                target=self._last_resort_weight_off, name="swonal-stall-weight-off", daemon=True
-            ),
-            threading.Thread(
-                target=logger.critical, args=(message,), name="swonal-stall-log", daemon=True
-            ),
-        ]
-        for worker in workers:
-            worker.start()
-        for worker in workers:
-            worker.join(max(0.0, deadline - time.monotonic()))
-        os._exit(LOOP_STALL_EXIT_CODE)
+        try:
+            # Real time, not self._clock: this bounds how long the exit can wait.
+            deadline = time.monotonic() + LOOP_STALL_EXIT_GRACE_SEC
+            workers = [
+                threading.Thread(
+                    target=self._last_resort_weight_off, name="swonal-stall-weight-off", daemon=True
+                ),
+                threading.Thread(
+                    target=logger.critical, args=(message,), name="swonal-stall-log", daemon=True
+                ),
+            ]
+            for worker in workers:
+                worker.start()
+            for worker in workers:
+                worker.join(max(0.0, deadline - time.monotonic()))
+        finally:
+            # Even if a worker thread couldn't start: exiting is what restarts the daemon.
+            os._exit(LOOP_STALL_EXIT_CODE)
 
     def _last_resort_weight_off(self) -> None:
         """Best effort, from a worker thread. The asyncio _cmd_lock can't be taken from another
@@ -2861,6 +2900,7 @@ class MotorBridge:
             except Exception as exc:
                 logger.error("Failed to disable resistance before port release: %s", exc)
             self.weight_enabled = False
+            self._loop_stall.disarm()  # before the loop stops: this end is no stall
             if self._loop_task and not self._loop_task.done():
                 self._loop_task.cancel()
                 try:
