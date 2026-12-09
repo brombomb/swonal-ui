@@ -30,6 +30,7 @@ internal class StockWorkoutElements(
     private val changedLayout = ViewTreeObserver.OnGlobalLayoutListener { layoutDirty = true }
     private val protectedViews = mutableListOf<View>()
     private val bounds = Rect()
+    private val weightDial = root.findViewById<View>(R.id.loadDialView)
     private val fitCheck = ViewTreeObserver.OnPreDrawListener {
         if (!layoutDirty || !root.isShown || root.width == 0 || root.height == 0) return@OnPreDrawListener true
         layoutDirty = false
@@ -72,6 +73,16 @@ internal class StockWorkoutElements(
             view.getLocalVisibleRect(bounds) && bounds.width() == view.width && bounds.height() == view.height
     }
 
+    /** The dial's central touch area must already fit before an editor can cover the workout. */
+    fun hasReachableWeightDial(): Boolean {
+        val dial = weightDial ?: return false
+        val touchSize = (48 * dial.resources.displayMetrics.density).roundToInt()
+        if (!dial.isShown || dial.width < touchSize || dial.height < touchSize) return false
+        val left = (dial.width - touchSize) / 2
+        val top = (dial.height - touchSize) / 2
+        return dial.getLocalVisibleRect(bounds) && bounds.contains(left, top, left + touchSize, top + touchSize)
+    }
+
     fun stopCheckingFit() {
         val observer = fitObserver ?: return
         val alive = if (observer.isAlive) observer else root.viewTreeObserver
@@ -94,8 +105,9 @@ internal class StockWorkoutElements(
             }
             if (key in PROTECTED_SUBTREES || (locked && view.isClickable)) protectedViews.add(view)
             if (view !== root && !locked) measurements.add(Measurement(view, path))
-            // Third-party media widgets own their internal control and surface hierarchy.
-            if (view is ViewGroup && key != "pvFormDemo") {
+            // Media widgets own their internal hierarchy. The mode scroller is checked as a
+            // single viewport: its off-screen buttons are deliberately reachable by scrolling.
+            if (view is ViewGroup && key != "pvFormDemo" && key != "experimentalModesRow") {
                 for (i in 0 until view.childCount) visit(view.getChildAt(i), path, locked)
             }
         }

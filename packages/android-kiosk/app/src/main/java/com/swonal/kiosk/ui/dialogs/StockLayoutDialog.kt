@@ -29,7 +29,8 @@ class StockLayoutDialog : BaseSwonalDialog() {
     internal fun allowed(): Boolean {
         val ui = repo.uiStateFlow.value
         return ui.activeUser?.id == profile && ui.activeThemeMode == theme &&
-            !ui.authRequired && !ui.authChecking && !repo.isWeightCurrentlyEngaged() && repo.workoutScreenMayChange()
+            !ui.authRequired && !ui.authChecking && !repo.isWeightCurrentlyEngaged() && repo.workoutScreenMayChange() &&
+            host.stockElements.hasReachableWeightDial()
     }
 
     override fun onStart() {

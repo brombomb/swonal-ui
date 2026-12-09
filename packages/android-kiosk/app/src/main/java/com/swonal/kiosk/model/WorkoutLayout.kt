@@ -80,6 +80,8 @@ enum class WorkoutCard(
             "btnStepPlusLarge",
             "restTimerOverlay",
             "setControlDeck",
+            "btnRepMinus",
+            "btnRepPlus",
             "btnCompleteSet",
             "btnCancelAutoComplete",
             "btnFinishWorkout",
@@ -89,6 +91,7 @@ enum class WorkoutCard(
             "btnModeEccentric",
             "btnModeChains",
             "btnModeSmartFlex",
+            "experimentalModesRow",
             "modifierControlRow",
             "authLockScrim"
         )

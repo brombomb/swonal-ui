@@ -54,7 +54,10 @@ class WorkoutScreenLayoutXmlTest {
             assertTrue(id in locked || id in fixed, "$id must be fixed")
             assertTrue(paths.getValue(id).filterNot { it == "rootContainer" }.all { it in fixed }, "$id has an editable ancestor")
         }
-        for (id in listOf("btnAckSafety", "btnRestSkip", "btnModifierMinus", "btnDismissQueued")) {
+        for (id in listOf("btnRepMinus", "btnRepPlus", "experimentalModesRow")) {
+            assertTrue(id in locked, "$id must stay protected when integrating upstream layout changes")
+        }
+        for (id in listOf("btnAckSafety", "btnRestSkip", "btnModifierMinus", "btnDismissQueued", "btnModeBellEccentric")) {
             assertTrue(paths.getValue(id).any { it in locked }, "$id must inherit its ancestor's protection")
         }
         for (id in listOf("tvCompletedReps", "upNextCard", "prBadgePill", "btnHistory")) {
