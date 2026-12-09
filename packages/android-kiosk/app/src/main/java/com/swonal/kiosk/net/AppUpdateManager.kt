@@ -1,7 +1,9 @@
 package com.swonal.kiosk.net
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -14,7 +16,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 import kotlinx.serialization.json.Json
@@ -323,23 +327,60 @@ object AppUpdateManager {
         (this as? JsonPrimitive)?.longOrNull
 
     /**
+     * Whether [apk] is this app (same package name) signed with exactly the installed app's
+     * certificates, as `pm install -r` will require. API 23 reads v1 (JAR) signatures with
+     * [PackageManager.GET_SIGNATURES]; anything unreadable counts as not signed like it. This only
+     * refuses releases whose APK isn't ours: it doesn't authenticate the release's other assets.
+     */
+    // All certificates are compared as a set, as pm install does, not just the first one.
+    @SuppressLint("PackageManagerGetSignatures")
+    @Suppress("DEPRECATION")
+    private fun isSignedLikeInstalledApp(context: Context, apk: File): Boolean {
+        val pm = context.packageManager
+        val archive = runCatching { pm.getPackageArchiveInfo(apk.absolutePath, PackageManager.GET_SIGNATURES) }
+            .getOrNull() ?: return false
+        if (archive.packageName != context.packageName) return false
+        val installed = runCatching { pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES) }
+            .getOrNull() ?: return false
+        return sameSigners(
+            archive.signatures?.map { it.toByteArray() },
+            installed.signatures?.map { it.toByteArray() }
+        )
+    }
+
+    /** True when both sets of signing certificates are present and identical (order ignored). */
+    internal fun sameSigners(apk: List<ByteArray>?, installed: List<ByteArray>?): Boolean {
+        if (apk.isNullOrEmpty() || installed.isNullOrEmpty()) return false
+        return apk.map { it.toList() }.toSet() == installed.map { it.toList() }.toSet()
+    }
+
+    /**
      * Runs [installCmd] (`pm install -r` of the staged APK) as root and, if it fails after
      * [DaemonBundleInstaller.deployBundle] swapped in the new daemon ([daemonSwapped]), puts the
      * previous daemon back. Both run to the end even if the update is cancelled meanwhile (e.g.
      * WEIGHT OFF on the update screen): a cancel doesn't stop the root `pm install` anyway, and
      * losing its result would skip the rollback and leave the new daemon installed under the old APK
      * (it would start at the next boot). The result is returned either way, so the caller can still
-     * handle it; the caller's own cancellation takes effect at its next suspension point.
+     * handle it; the caller's own cancellation takes effect at its next suspension point. An update
+     * cancelled before `pm install` starts doesn't start it: it throws [CancellationException], and
+     * the daemon swap is undone if [daemonSwapped].
      */
     internal suspend fun installStagedApk(
         installCmd: String,
         daemonSwapped: Boolean,
         runRoot: suspend (String) -> RootShell.CommandResult = RootShell::run,
         rollbackDaemon: suspend () -> Unit = DaemonBundleInstaller::rollbackBackup
-    ): RootShell.CommandResult = withContext(NonCancellable) {
-        val res = runRoot(installCmd)
-        if (!res.isSuccess && daemonSwapped) rollbackDaemon()
-        res
+    ): RootShell.CommandResult {
+        if (!currentCoroutineContext().isActive) {
+            // The APK won't be installed, so the new daemon mustn't stay either.
+            if (daemonSwapped) withContext(NonCancellable) { rollbackDaemon() }
+            throw CancellationException("Update cancelled before pm install")
+        }
+        return withContext(NonCancellable) {
+            val res = runRoot(installCmd)
+            if (!res.isSuccess && daemonSwapped) rollbackDaemon()
+            res
+        }
     }
 
     /**
@@ -748,6 +789,15 @@ object AppUpdateManager {
             if (!tmpFile.renameTo(finalFile)) {
                 tmpFile.copyTo(finalFile, overwrite = true)
                 runCatching { tmpFile.delete() }
+            }
+
+            // Refuse a release whose APK pm install would refuse anyway (another signer) before
+            // anything of it runs: the daemon bundle's start check below runs its code as root.
+            onProgress(100, "Verifying APK signature...")
+            if (!isSignedLikeInstalledApp(context, finalFile)) {
+                return@withContext UpdateInstallResult.Failed(
+                    "The downloaded APK is not signed like the installed Swonal Kiosk; update refused"
+                )
             }
 
             if (isWeightEngaged()) {

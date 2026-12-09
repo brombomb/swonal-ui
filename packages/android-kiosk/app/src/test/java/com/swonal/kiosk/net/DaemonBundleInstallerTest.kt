@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.Timeout
 import org.junit.jupiter.api.io.TempDir
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -166,11 +167,13 @@ class DaemonBundleInstallerTest {
         )
         assertTrue(
             cmd.contains(
-                "timeout -k 5 ${DaemonBundleInstaller.START_CHECK_TIMEOUT_SEC} python3 -c '$IMPORTS'"
+                "LIMIT=${DaemonBundleInstaller.START_CHECK_TIMEOUT_SEC}; KILL_AFTER=5; if command -v timeout >/dev/null 2>&1; then " +
+                    "exec timeout -k \"\$KILL_AFTER\" \"\$LIMIT\" python3 -c '$IMPORTS'; fi; "
             ),
             cmd
         )
-        assertTrue(cmd.contains("else python3 -c '$IMPORTS'; fi"), cmd)
+        // Without timeout(1), a watchdog applies the same limits.
+        assertTrue(cmd.contains("python3 -c '$IMPORTS' & pid=\$!; "), cmd)
         assertFalse(cmd.contains("cd \"$DAEMON_DIR\""), cmd)
         // The shell scripts are syntax-checked with the system shell, before Termux's PATH is exported.
         // Also with Magisk's BusyBox sh, which Magisk runs the boot script with, when it is there.
@@ -518,6 +521,29 @@ class DaemonBundleInstallerTest {
     }
 
     @Test
+    // A broken watchdog would otherwise hang on the endless import (a blocked read ignores interrupts).
+    @Timeout(value = 120, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    fun `the built-in fallback stops a hung import even without timeout`(@TempDir tmpDir: Path) {
+        val dev = FakeDevice(tmpDir)
+        val bin = tmpDir.resolve("bin").toFile().apply { mkdirs() }
+        // Never finishes on its own, but ends on SIGTERM like Python does.
+        File(bin, "python3").apply {
+            writeText("#!/bin/sh\nwhile :; do sleep 1; done\n")
+            setExecutable(true)
+        }
+        val limit = "LIMIT=${DaemonBundleInstaller.START_CHECK_TIMEOUT_SEC}; "
+        val command = DaemonBundleInstaller.START_CHECK_COMMAND
+        assertTrue(command.contains(limit) && command.contains("command -v timeout "), command)
+
+        val run = dev.run(
+            command.replace(limit, "LIMIT=1; ").replace("command -v timeout ", "command -v no-such-timeout "),
+            pathFirst = bin
+        )
+
+        assertEquals(124, run.exitCode, "stopped by the watchdog, reported like timeout(1): ${run.output}")
+    }
+
+    @Test
     fun `the built-in fallback check matches the bundled check-daemon sh`() {
         val script = locateDaemonFile("check-daemon.sh").readText().replace("\r\n", "\n")
         val cmd = DaemonBundleInstaller.START_CHECK_COMMAND
@@ -526,11 +552,18 @@ class DaemonBundleInstallerTest {
         assertNotNull(scriptImports, "check-daemon.sh defines CHECK='...'")
         assertEquals(scriptImports, fallbackImports)
 
-        val timeoutArgs = Regex("timeout -k (\\d+) (\\d+) python3")
-        val scriptTimeout = timeoutArgs.find(script)?.groupValues?.drop(1)
-        assertNotNull(scriptTimeout, "check-daemon.sh runs python3 under timeout -k")
-        assertEquals(scriptTimeout, timeoutArgs.find(cmd)?.groupValues?.drop(1))
-        assertEquals(DaemonBundleInstaller.START_CHECK_TIMEOUT_SEC.toString(), scriptTimeout!![1])
+        // The same limits, applied by timeout(1) or, without it, by the same watchdog.
+        assertTrue(script.contains("\nLIMIT=${DaemonBundleInstaller.START_CHECK_TIMEOUT_SEC}\nKILL_AFTER=5\n"), script)
+        assertTrue(cmd.contains("LIMIT=${DaemonBundleInstaller.START_CHECK_TIMEOUT_SEC}; KILL_AFTER=5; "), cmd)
+        for (text in listOf(
+            "exec timeout -k \"\$KILL_AFTER\" \"\$LIMIT\" python3 -c ",
+            "kill -TERM \"\$pid\" 2>/dev/null || exit 0",
+            "kill -KILL \"\$pid\" 2>/dev/null",
+            "[ \"\$status\" -ne 143 ] || status=124"
+        )) {
+            assertTrue(cmd.contains(text), "fallback is missing `$text`")
+            assertTrue(script.contains(text), "check-daemon.sh is missing `$text`")
+        }
 
         assertTrue(script.contains("MAGISK_BUSYBOX=/data/adb/magisk/busybox\n"), "check-daemon.sh checks with Magisk's BusyBox")
         for (text in listOf("/data/adb/magisk/busybox", "shell syntax check failed (Magisk BusyBox sh)")) {
@@ -687,9 +720,15 @@ class DaemonBundleInstallerTest {
         }
 
         /** Runs [command] in `sh` with the device paths mapped under the test's directory. */
-        fun run(command: String): ShellRun {
+        fun run(command: String, pathFirst: File? = null): ShellRun {
+            // From a file, not `sh -c`: on Windows, ProcessBuilder doesn't escape quotes inside an argument.
+            val script = File(rootPath, "command-${System.nanoTime()}.sh").apply { writeText(map(command) + "\n") }
+            val builder = ProcessBuilder("sh", script.absolutePath).redirectErrorStream(true)
+            if (pathFirst != null) {
+                builder.environment()["PATH"] = pathFirst.absolutePath + File.pathSeparator + builder.environment()["PATH"].orEmpty()
+            }
             val process = try {
-                ProcessBuilder("sh", "-c", map(command)).redirectErrorStream(true).start()
+                builder.start()
             } catch (e: java.io.IOException) {
                 assumeTrue(false, "no POSIX sh on this machine: ${e.message}")
                 throw e
