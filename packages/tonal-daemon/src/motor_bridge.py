@@ -148,6 +148,23 @@ def decode_arm_position(payload: bytes) -> dict[str, Any]:
     }
 
 
+def _profile_peak_lb(weight_lb: float, profile: str, modifier_pct: int) -> float:
+    """The peak load, in lb, of the profile swolectl builds for this weight, mode and modifier.
+
+    The bridge sends the weight rounded to 0.1 lb. swolectl's ResistanceProfile.for_mode works in
+    tenths of a pound (base = round(lb * 10), modifier = floor(base * pct / 100 + 0.5)), and its
+    SafetyPolicy checks that peak (base + modifier) against the cap. So a request whose
+    unrounded total is just under the cap can still round over it: 147.05 lb + 36% is 199.99 lb,
+    but its peak is 200.1 lb. ``modifier_pct`` is the effective (already capped) modifier; only
+    MODIFIER_PROFILES add one.
+    """
+    base_tenths = round(round(float(weight_lb), 1) * 10)
+    modifier_tenths = (
+        math.floor(base_tenths * modifier_pct / 100.0 + 0.5) if profile in MODIFIER_PROFILES else 0
+    )
+    return (base_tenths + modifier_tenths) / 10.0
+
+
 def _is_accessory_button_press(payload: bytes) -> bool:
     """True only for a handle/bar button press in a 0x2003 frame (see _on_swolectl_frame).
 
@@ -1132,6 +1149,14 @@ class MotorBridge:
                 f"Requested resistance {total_load:.1f}lb exceeds safety bounds "
                 f"({self.min_weight}-{self.max_weight}lb)"
             )
+        # The same cap on the profile swolectl will build (0.1 lb steps), so the daemon refuses
+        # here, before any state changes, rather than swolectl's SafetyPolicy refusing the write.
+        peak_lb = _profile_peak_lb(weight_lb, profile, effective_mod)
+        if peak_lb > self.max_weight:
+            raise ValueError(
+                f"Requested resistance {peak_lb:.1f}lb (in the motor's 0.1 lb steps) exceeds "
+                f"safety bounds ({self.min_weight}-{self.max_weight}lb)"
+            )
 
         previous_state = (self.target_weight_lb, self.profile_mode, self.modifier_pct)
         self.target_weight_lb = round(float(weight_lb), 1)
@@ -1922,6 +1947,23 @@ class MotorBridge:
         # written. Its other ControllerErrors (not open, SafetyError) are raised before any byte
         # is sent, so match this one by its message, by class name to avoid importing swolectl.
         return type(exc).__name__ == "ControllerError" and str(exc).startswith("short write")
+
+    @staticmethod
+    def is_refused_before_write(exc: BaseException) -> bool:
+        """swolectl refused a profile or toggle write before sending any byte of it.
+
+        That is a swolectl SafetyError (bounds, firmware, motor commands disabled) or a plain
+        swolectl ControllerError other than a short write ("controller is not open"). A short
+        write, swolectl's BringUpError (raised after bring-up frames went out), another
+        backend's errors and serial errors (OSError) are not. Matched by class name and module,
+        to avoid importing swolectl.
+        """
+        if str(exc).startswith("short write"):
+            return False
+        names = {
+            cls.__name__ for cls in type(exc).__mro__ if cls.__module__.split(".")[0] == "swolectl"
+        }
+        return "ControllerError" in names and "BringUpError" not in names
 
     async def _on_link_lost(self, detail: str) -> None:
         if self._link_lost:

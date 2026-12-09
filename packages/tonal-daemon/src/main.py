@@ -393,6 +393,17 @@ async def websocket_endpoint(websocket: WebSocket):
                     await websocket.send_text(
                         json.dumps({"type": "error", "message": str(exc)})
                     )
+                except RuntimeError as exc:
+                    # swolectl refused the profile before writing it (e.g. its SafetyPolicy): the
+                    # bridge put its weight state back and the board's load is unchanged, so
+                    # answer it like a refused value. A short write (part of the frame may have
+                    # reached the board) is re-raised and a serial error (OSError) isn't caught
+                    # here: both still end this connection in the handler below, as before.
+                    if not MotorBridge.is_refused_before_write(exc):
+                        raise
+                    await websocket.send_text(
+                        json.dumps({"type": "error", "message": str(exc)})
+                    )
             elif msg_type == "toggle_weight":
                 try:
                     await motor.toggle_resistance()
