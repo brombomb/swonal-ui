@@ -46,7 +46,7 @@ class SwonalApp : Application(), ImageLoaderFactory {
         val ownership = com.swonal.kiosk.util.OwnershipUncertainty(
             com.swonal.kiosk.util.OwnershipUncertainty.BootScopedPrefsStore(this),
             onMarkerNotSaved = {
-                android.util.Log.e("SwonalApp", "Couldn't save the motor ownership record; refusing the ownership change")
+                android.util.Log.e("SwonalApp", "Couldn't save a motor ownership record to storage")
             }
         )
         com.swonal.kiosk.util.StockTonalControl.ownershipUncertainty = ownership

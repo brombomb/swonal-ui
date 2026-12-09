@@ -7,16 +7,22 @@ import android.os.SystemClock
  * The one process-wide record of whether who owns the motor may have changed this boot without
  * the kiosk being sure how. It is sticky for the boot: [mark] durably records the current boot
  * before any command or request that can change the owner (the Disable Stock Tonal toggle, a
- * hand-off to stock Tonal and its fallbacks), and after a boot hook motor command whose outcome
- * wasn't definitive. Nothing clears it during the boot. A record from another boot simply means
- * "not uncertain": it is never deleted, only overwritten by the next [mark].
+ * hand-off to stock Tonal and its fallbacks). Nothing clears it during the boot. A record from
+ * another boot simply means "not uncertain": it is never deleted, only overwritten by the next
+ * [mark].
+ *
+ * The boot hook's motor command uses a separate record: [beginBootWork] durably writes "boot motor
+ * work pending" before it is dispatched, and [finishBootWork] removes it only after a definitive
+ * exit status (the one narrow clear), or converts it into the sticky mark otherwise. A pending
+ * record this process didn't write (an earlier kiosk process died during the boot work) is read
+ * by [load] as uncertain and converted into the sticky mark too.
  *
  * While it is set, the Restart that goes ahead without the daemon's answer is refused (see
  * [PowerActionLockPolicy.resolveLock]): the lifter is sent to the power switch on the back of the
  * Tonal. Paths where the daemon answers don't look at it.
  *
  * Store access is serialized behind one lock and happens on Dispatchers.IO: [load] once at
- * startup, [mark] before each change. [isUncertain] reads memory only, never blocks, and reports
+ * startup, [mark] before each change, [beginBootWork] / [finishBootWork] around the boot command. [isUncertain] reads memory only, never blocks, and reports
  * uncertain until [load] (or a [mark]) has run.
  */
 class OwnershipUncertainty(
@@ -31,6 +37,15 @@ class OwnershipUncertainty(
 
         /** Records the current boot, overwriting any earlier one. Returns whether it reached the disk. */
         fun markThisBoot(): Boolean
+
+        /** Whether a "boot motor work pending" record is for the current boot. Never deletes anything. */
+        fun bootWorkPendingThisBoot(): Boolean
+
+        /** Records boot motor work as pending for the current boot. Returns whether it reached the disk. */
+        fun markBootWorkPending(): Boolean
+
+        /** Removes the pending record. Returns whether that reached the disk. */
+        fun clearBootWorkPending(): Boolean
     }
 
     /** The record couldn't be saved before an ownership change, so the change wasn't started. */
@@ -43,10 +58,55 @@ class OwnershipUncertainty(
     @Volatile
     private var uncertain: Boolean? = null
 
-    /** Reads the record. Call once at startup, on Dispatchers.IO; later calls do nothing. */
+    /** This process wrote the pending record and its command hasn't finished. */
+    @Volatile
+    private var bootWorkInFlight = false
+
+    /**
+     * Reads the records. Call once at startup, on Dispatchers.IO; later calls do nothing. A pending
+     * boot-work record this process didn't write means an earlier process died during the boot
+     * command: uncertain, and converted into the sticky mark.
+     */
     fun load() {
         synchronized(storeLock) {
-            if (uncertain == null) uncertain = store.markedThisBoot()
+            if (uncertain != null) return
+            val leftover = !bootWorkInFlight && store.bootWorkPendingThisBoot()
+            if (leftover) {
+                if (!store.markThisBoot()) onMarkerNotSaved()
+                uncertain = true
+            } else {
+                uncertain = store.markedThisBoot()
+            }
+        }
+    }
+
+    /**
+     * Before the boot hook dispatches its motor command: durably records it as pending. Throws
+     * [MarkerNotSavedException] if that can't be saved: the command must not be dispatched then.
+     */
+    fun beginBootWork() {
+        synchronized(storeLock) {
+            if (!store.markBootWorkPending()) {
+                onMarkerNotSaved()
+                throw MarkerNotSavedException()
+            }
+            bootWorkInFlight = true
+        }
+    }
+
+    /**
+     * After the boot motor command. [definitive]: it exited with a status, so the pending record is
+     * removed. Otherwise it may still be running: the sticky mark is written first. Never throws.
+     */
+    fun finishBootWork(definitive: Boolean) {
+        synchronized(storeLock) {
+            if (!definitive) {
+                if (!store.markThisBoot()) onMarkerNotSaved()
+                uncertain = true
+            }
+            // Removing the record fails safe: left behind, a later process reads it as uncertain.
+            if (!store.clearBootWorkPending() && definitive) uncertain = true
+            bootWorkInFlight = false
         }
     }
 
@@ -66,14 +126,17 @@ class OwnershipUncertainty(
         }
     }
 
-    /** Memory only, never blocks: uncertain once marked this boot, or before [load]. */
-    fun isUncertain(): Boolean = uncertain != false
+    /** Memory only, never blocks: uncertain once marked this boot, while boot work runs, or before [load]. */
+    fun isUncertain(): Boolean = uncertain != false || bootWorkInFlight
 
     /** For a process that holds nothing on disk (tests, before the app sets the real store). */
     class InMemoryStore : Store {
         /** This boot's ID, and the one the record holds (null: no record). */
         @Volatile var currentBoot = "boot-1"
         @Volatile var recordedBoot: String? = null
+
+        /** The boot a "boot motor work pending" record is for (null: none). */
+        @Volatile var pendingBoot: String? = null
 
         /** Tests: every save fails (nothing is written). */
         @Volatile var failSaves = false
@@ -90,23 +153,27 @@ class OwnershipUncertainty(
             recordedBoot = currentBoot
             return true
         }
+
+        override fun bootWorkPendingThisBoot(): Boolean = pendingBoot == currentBoot
+
+        override fun markBootWorkPending(): Boolean {
+            if (failSaves) return false
+            pendingBoot = currentBoot
+            return true
+        }
+
+        override fun clearBootWorkPending(): Boolean {
+            if (failSaves) return false
+            pendingBoot = null
+            return true
+        }
     }
 
     /** SharedPreferences, tied to this boot like [DevicePower]'s locked-until-reboot marker. */
     class BootScopedPrefsStore(context: Context) : Store {
         private val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-        override fun markedThisBoot(): Boolean {
-            if (!prefs.contains(KEY_ELAPSED)) return false
-            val storedBootId = prefs.getString(KEY_BOOT_ID, "").orEmpty()
-            val currentBootId = DevicePower.bootId()
-            return if (storedBootId.isNotEmpty() && currentBootId != null) {
-                storedBootId == currentBootId
-            } else {
-                // Uptime only grows within a boot; unsure means same boot (the safe side).
-                SystemClock.elapsedRealtime() >= prefs.getLong(KEY_ELAPSED, Long.MAX_VALUE)
-            }
-        }
+        override fun markedThisBoot(): Boolean = thisBoot(KEY_BOOT_ID, KEY_ELAPSED)
 
         override fun markThisBoot(): Boolean =
             prefs.edit()
@@ -114,10 +181,35 @@ class OwnershipUncertainty(
                 .putLong(KEY_ELAPSED, SystemClock.elapsedRealtime())
                 .commit()
 
+        override fun bootWorkPendingThisBoot(): Boolean = thisBoot(KEY_PENDING_BOOT_ID, KEY_PENDING_ELAPSED)
+
+        override fun markBootWorkPending(): Boolean =
+            prefs.edit()
+                .putString(KEY_PENDING_BOOT_ID, DevicePower.bootId() ?: "")
+                .putLong(KEY_PENDING_ELAPSED, SystemClock.elapsedRealtime())
+                .commit()
+
+        override fun clearBootWorkPending(): Boolean =
+            prefs.edit().remove(KEY_PENDING_BOOT_ID).remove(KEY_PENDING_ELAPSED).commit()
+
+        private fun thisBoot(bootIdKey: String, elapsedKey: String): Boolean {
+            if (!prefs.contains(elapsedKey)) return false
+            val storedBootId = prefs.getString(bootIdKey, "").orEmpty()
+            val currentBootId = DevicePower.bootId()
+            return if (storedBootId.isNotEmpty() && currentBootId != null) {
+                storedBootId == currentBootId
+            } else {
+                // Uptime only grows within a boot; unsure means same boot (the safe side).
+                SystemClock.elapsedRealtime() >= prefs.getLong(elapsedKey, Long.MAX_VALUE)
+            }
+        }
+
         private companion object {
             const val PREFS = "swonal_motor_ownership"
             const val KEY_BOOT_ID = "uncertain_boot_id"
             const val KEY_ELAPSED = "uncertain_elapsed_ms"
+            const val KEY_PENDING_BOOT_ID = "boot_work_pending_boot_id"
+            const val KEY_PENDING_ELAPSED = "boot_work_pending_elapsed_ms"
         }
     }
 

@@ -1,5 +1,7 @@
 package com.swonal.kiosk.util
 
+import java.util.concurrent.atomic.AtomicBoolean
+
 /**
  * The one admission guard for the two kiosk operations that must never overlap: a Restart / Shut
  * Down attempt ([DevicePower.actionInProgress]) and a change of who owns the motor
@@ -10,12 +12,20 @@ package com.swonal.kiosk.util
  * change until it is over (or, once its command was sent, until the reboot).
  *
  * Releasing needs no lock: each operation clears its own flag when it ends.
+ *
+ * Until [DevicePower.restoreLockedUntilReboot] has run in this process, a Stock Tonal change is
+ * refused: a pending Restart / Shut Down from an earlier kiosk process may not be restored yet, and
+ * the embedded API can take requests before the activity that restores it opens.
  */
 object MotorAdmission {
     enum class Refusal(val message: String) {
         POWER_ATTEMPT_RUNNING(StockTonalControl.POWER_ATTEMPT_RUNNING_MESSAGE),
-        OWNERSHIP_CHANGE_RUNNING(StockTonalControl.ALREADY_CHANGING_MESSAGE)
+        OWNERSHIP_CHANGE_RUNNING(StockTonalControl.ALREADY_CHANGING_MESSAGE),
+        POWER_STATE_NOT_RESTORED(POWER_STATE_NOT_RESTORED_MESSAGE)
     }
+
+    /** Set by [DevicePower.restoreLockedUntilReboot] once it has run in this process. */
+    val powerStateRestored = AtomicBoolean(false)
 
     private val lock = Any()
 
@@ -37,6 +47,7 @@ object MotorAdmission {
      */
     fun tryAdmitOwnershipChange(): Refusal? = synchronized(lock) {
         when {
+            !powerStateRestored.get() -> Refusal.POWER_STATE_NOT_RESTORED
             StockTonalControl.ownershipChangeInProgress.get() -> Refusal.OWNERSHIP_CHANGE_RUNNING
             DevicePower.actionInProgress.get() -> Refusal.POWER_ATTEMPT_RUNNING
             else -> {
@@ -50,3 +61,6 @@ object MotorAdmission {
     fun powerRefusedForOwnershipChange(failureVerb: String): String =
         "Wait for the Stock Tonal change to finish before you $failureVerb"
 }
+
+/** Shown when a Stock Tonal change comes in before the kiosk restored its Restart / Shut Down state. */
+const val POWER_STATE_NOT_RESTORED_MESSAGE = "Swonal is still starting up. Try the Stock Tonal change again in a moment."

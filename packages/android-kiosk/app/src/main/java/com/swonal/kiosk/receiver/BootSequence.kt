@@ -87,16 +87,24 @@ class BootSequence(private val host: Host) {
         )
         for (command in plan.afterKioskExit) {
             if (command.contains(BootPlanner.MCB_SERVICE_PACKAGE)) {
-                // Changes who owns the motor. A definitive exit status means it finished before
-                // the kiosk launches, and the motor check below records the result. Anything else
-                // (a timeout, an unreadable outcome, a throw) may still be running: ownership is
-                // then uncertain for the rest of this boot.
+                // Changes who owns the motor. Recorded on disk as pending before it is dispatched
+                // (not dispatched if that can't be saved; the motor check below still records the
+                // state). A definitive exit status removes the record: the motor check records
+                // the result. Anything else (a timeout, an unreadable outcome, a throw) may still
+                // be running, so it becomes the sticky mark for the rest of this boot. If this
+                // process dies first, the next one reads the leftover record as uncertain.
+                try {
+                    host.ownershipUncertainty.beginBootWork()
+                } catch (e: com.swonal.kiosk.util.OwnershipUncertainty.MarkerNotSavedException) {
+                    host.error("Not running '$command': ${e.message}")
+                    continue
+                }
                 var definitive = false
                 try {
                     val result = runRoot(command)
                     definitive = !result.timedOut && result.exitCode != com.swonal.kiosk.util.RootShell.OUTCOME_UNKNOWN
                 } finally {
-                    if (!definitive) markOwnershipUncertain(command)
+                    host.ownershipUncertainty.finishBootWork(definitive)
                 }
             } else {
                 runRoot(command)
@@ -104,15 +112,6 @@ class BootSequence(private val host: Host) {
         }
         val outcome = if (plan.motorCommand == null) plan.motorOutcome else confirmMotorState(plan.motorOutcome)
         host.recordBootMotorOutcome(outcome, daemon)
-    }
-
-    private fun markOwnershipUncertain(command: String) {
-        try {
-            host.ownershipUncertainty.mark()
-        } catch (e: com.swonal.kiosk.util.OwnershipUncertainty.MarkerNotSavedException) {
-            // Still uncertain in this process; only a later kiosk process could miss it.
-            host.error("Couldn't save that '$command' may still be running: ${e.message}")
-        }
     }
 
     /** Records what the motor state is after the motor command, not what the plan intended. */

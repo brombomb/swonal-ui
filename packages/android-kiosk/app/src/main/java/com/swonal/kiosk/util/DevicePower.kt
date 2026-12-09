@@ -182,7 +182,15 @@ object DevicePower {
      * left the lock held for this boot, mark it locked again so nothing releases it, and return true.
      * A marker from an earlier boot is deleted.
      */
-    fun restoreLockedUntilReboot(context: Context): Boolean {
+    fun restoreLockedUntilReboot(context: Context): Boolean =
+        try {
+            restoreOnce(context)
+        } finally {
+            // Stock Tonal changes are refused until now (see MotorAdmission).
+            MotorAdmission.powerStateRestored.set(true)
+        }
+
+    private fun restoreOnce(context: Context): Boolean {
         // Once per process: later (a recreated activity) the in-memory state is the truth, owned by
         // the first restore or a running attempt, and re-reading the marker could race that
         // attempt's rollback (reading it just before the rollback clears it).

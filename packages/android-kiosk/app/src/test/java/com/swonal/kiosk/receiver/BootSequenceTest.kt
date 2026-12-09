@@ -156,6 +156,70 @@ class BootSequenceTest {
     }
 
     @Test
+    fun `a kiosk death between the boot command dispatch and its result leaves the boot uncertain`() {
+        val store = com.swonal.kiosk.util.OwnershipUncertainty.InMemoryStore()
+        var seenByNextProcess: Boolean? = null
+        val base = responder(check = checkTakenOver)
+        val host = FakeHost(true, ownershipStore = store, respond = { command ->
+            if (command == BootPlanner.TAKE_OVER_MOTOR) {
+                // Dispatched, no result yet: a process started now (after this one died) reads the disk.
+                seenByNextProcess = com.swonal.kiosk.util.OwnershipUncertainty(store).apply { load() }.isUncertain()
+                ok
+            } else {
+                base(command)
+            }
+        })
+        BootSequence(host).run()
+        assertEquals(true, seenByNextProcess)
+        // That process converted the leftover record into the sticky mark for this boot.
+        assertEquals(store.currentBoot, store.recordedBoot)
+    }
+
+    @Test
+    fun `a boot command whose pending record can't be saved isn't dispatched, and the boot still finishes`() {
+        for (takeOver in listOf(true, false)) {
+            val motorCommand = if (takeOver) BootPlanner.TAKE_OVER_MOTOR else BootPlanner.RETURN_MOTOR_TO_STOCK
+            val store = com.swonal.kiosk.util.OwnershipUncertainty.InMemoryStore().apply { failSaves = true }
+            val host = FakeHost(takeOver, ownershipStore = store, respond = responder(check = checkStock))
+            BootSequence(host).run()
+            assertFalse(host.events.contains("su:$motorCommand"), "takeOver=$takeOver: ${host.events}")
+            assertTrue(host.events.contains("su:${BootPlanner.motorStateCheckCommand()}"), "takeOver=$takeOver: ${host.events}")
+            assertEquals(LAUNCH, host.events.last())
+        }
+    }
+
+    @Test
+    fun `the silence-based Restart is refused while the boot motor work runs`() {
+        val gate = BootMotorGate.shared
+        gate.begin()
+        try {
+            // The live ownership check says "can't tell" during boot work, before any root command.
+            var owns: Boolean? = null
+            kotlinx.coroutines.runBlocking { owns = com.swonal.kiosk.util.DevicePower.swonalOwnsMotorNow() }
+            assertEquals(false, owns)
+            var outcome: com.swonal.kiosk.util.PowerActionLockPolicy.Outcome? = null
+            var asked = 0
+            kotlinx.coroutines.test.runTest {
+                outcome = com.swonal.kiosk.util.PowerActionLockPolicy.resolveLock(
+                    action = com.swonal.kiosk.util.DevicePower.Action.RESTART,
+                    requestLock = { com.swonal.kiosk.util.PowerActionLockPolicy.LockAnswer.NO_ANSWER },
+                    swonalOwnsMotor = { com.swonal.kiosk.util.DevicePower.swonalOwnsMotorNow() },
+                    weightReportedOn = { false },
+                    ownershipUncertain = { false },
+                    confirmation = com.swonal.kiosk.util.RestartConfirmation { testScheduler.currentTime },
+                    nowMs = { testScheduler.currentTime },
+                    onAskToConfirmRestart = { asked++ },
+                    onRestartConfirmed = {}
+                )
+            }
+            assertEquals(com.swonal.kiosk.util.PowerActionLockPolicy.Outcome.REFUSE, outcome)
+            assertEquals(0, asked)
+        } finally {
+            gate.runBootWork { }
+        }
+    }
+
+    @Test
     fun `a boot hook motor command that throws still marks ownership uncertain`() {
         val host = FakeHost(takeOverMotor = true) { command ->
             when (command) {
