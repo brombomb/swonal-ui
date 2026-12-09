@@ -595,10 +595,10 @@ class LoopStallWatchdog:
                     started.append(worker)
             if started:
                 action = (
-                    "Sending a last-resort WEIGHT OFF (best effort: a blocked motor link can hold "
-                    "it up past the exit), then exiting with status %d so the supervisor restarts "
-                    "the daemon; its first motor command is a disengage, which it waits for the "
-                    "board to confirm." % LOOP_STALL_EXIT_CODE
+                    "Sending a last-resort WEIGHT OFF (best effort: a blocked motor link can keep "
+                    "it from going out before the exit), then exiting with status %d so the "
+                    "supervisor restarts the daemon; its first motor command is a disengage, which "
+                    "it waits for the board to confirm." % LOOP_STALL_EXIT_CODE
                 )
             else:
                 action = (

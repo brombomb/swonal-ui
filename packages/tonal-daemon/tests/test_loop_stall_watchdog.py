@@ -435,9 +435,10 @@ async def test_the_exit_happens_even_if_a_thread_cannot_be_made(manual_checks, e
     watchdog.disarm()  # this test's task is no telemetry loop: don't log its end
 
 
-async def test_the_exit_happens_whatever_fails_after_the_decision_to_fire(
+async def test_the_exit_happens_even_if_its_deadline_cannot_be_set(
     manual_checks, exits, monkeypatch
 ):
+    """Guards the finally in _fire(): an error nothing else catches still ends in the exit."""
     clock = _Clock()
     watchdog = LoopStallWatchdog(MotorBridge(_config(), controller=_Board([])), clock=clock)
     watchdog.tick()
