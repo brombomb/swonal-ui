@@ -158,7 +158,8 @@ live in `com.swonal.kiosk.strength` (`StrengthMoves`, `StrengthEngine`).
   shown numbers are rounded (half up).
 - **Estimated 1RM.** Epley, as on the PRs tab, at the logged (dial) weight, so modes add nothing. Reps
   above 12 count as 12. Alternating moves log both sides' reps, so their reps are halved (rounded up).
-  One-handle moves take the dial number at face value and have about half the two-handle baseline.
+  One-handle moves (dial number at face value) and single-leg hinges have about half the two-handle,
+  two-leg baseline.
 - **Can it go down?** A move uses its best estimate over its last 3 workouts with a counted set of it.
   A new best counts at once; it drops only after 3 lighter workouts of that move in a row; time off
   never lowers it.
