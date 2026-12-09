@@ -26,6 +26,7 @@ START_DAEMON = DAEMON_DIR / "start-daemon.sh"
 FAKE_DAEMON = """\
 echo "start $$" >> "$FAKE_STARTS"
 mode=$(cat "$FAKE_MODE" 2>/dev/null || echo exit)
+echo "mode $$ $mode" >> "$FAKE_STARTS"
 case "$mode" in
     exit)
         exit 3
@@ -183,6 +184,12 @@ class Rig:
     def wait_starts(self, n, timeout=10.0):
         _wait_for(lambda: len(self.daemon_pids()) >= n, timeout, "%d daemon start(s)" % n)
 
+    def wait_mode(self, pid, mode, timeout=10.0):
+        """Wait until daemon `pid` has read its mode, and check it read `mode`."""
+        line = re.compile(rf"^mode {pid} (\S+)$", re.MULTILINE)
+        _wait_for(lambda: line.search(self.starts.read_text()), timeout, f"daemon {pid} to read its mode")
+        assert line.search(self.starts.read_text()).group(1) == mode
+
     def cleanup(self):
         for p in self.procs:
             if p.poll() is None:
@@ -312,6 +319,8 @@ def test_a_daemon_that_came_up_restarts_after_the_base_delay_however_short_its_r
     rig.wait_starts(1)
     os.kill(rig.daemon_pids()[0], signal.SIGKILL)
     rig.wait_starts(2, timeout=5)
+    # Switch only once the second has read "hang", or it could come up itself.
+    rig.wait_mode(rig.daemon_pids()[1], "hang")
     rig.set_mode("up")
     os.kill(rig.daemon_pids()[1], signal.SIGKILL)
     # The third comes up and dies well inside the 60 s window: back to the base delay.
