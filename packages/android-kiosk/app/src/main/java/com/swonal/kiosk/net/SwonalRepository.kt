@@ -3744,10 +3744,16 @@ class SwonalRepository(
      *   ([isMotorSoftwareUnreachable]) -> ALWAYS disengage immediately (zero debounce), as a WEIGHT OFF press
      * - If idle -> requires unlocked auth, acknowledged safetyEvent, and 350ms enable debounce, then sends `enable_weight`
      */
-    fun toggleWeight() {
+    fun toggleWeight() = toggleWeight(motorUnreachable = isMotorSoftwareUnreachable())
+
+    /**
+     * [toggleWeight] with [isMotorSoftwareUnreachable] as the caller read it, so a caller that
+     * already checked it ([setWeightEnabled]) acts on that one read.
+     */
+    private fun toggleWeight(motorUnreachable: Boolean) {
         // No live telemetry: the weight shown may be stale either way, so a tap only ever turns the
         // weight off (and says WEIGHT OFF may not have worked), never engages.
-        if (isWeightCurrentlyEngaged() || isMotorSoftwareUnreachable()) {
+        if (isWeightCurrentlyEngaged() || motorUnreachable) {
             disableWeight(reportIfUnanswered = true)
             return
         }
@@ -4015,9 +4021,17 @@ class SwonalRepository(
             return
         }
         if (!isWeightCurrentlyEngaged()) {
-            toggleWeight()
+            afterEngageUnreachableCheckForTest?.invoke()
+            // Not read again: an explicit engage is refused above or goes through the usual engage
+            // checks, never turned into a WEIGHT OFF press. Telemetry that went stale since still
+            // stops it there (the weight is kept off until a fresh frame).
+            toggleWeight(motorUnreachable = false)
         }
     }
+
+    /** Unit tests only: runs in [setWeightEnabled] between its motor-software check and the engage. */
+    @Volatile
+    internal var afterEngageUnreachableCheckForTest: (() -> Unit)? = null
 
     /**
      * Refuse kiosk engage requests until [clearPowerActionEngageBlock] or

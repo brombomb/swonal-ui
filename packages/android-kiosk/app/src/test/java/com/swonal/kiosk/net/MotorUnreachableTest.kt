@@ -414,6 +414,29 @@ class MotorUnreachableTest {
     }
 
     @Test
+    fun `a Companion engage whose frames go stale after its check is never taken as a WEIGHT OFF press`() = withRepo {
+        repo.motorUnansweredStartupGraceMs = 0L
+        streamFrames(weightOn = false)
+        streaming.set(null)
+        repo.markUiHeartbeat(isForeground = true)
+        assertFalse(repo.isMotorSoftwareUnreachable())
+        // The last frame ages past the 2.5 s window between the engage's check and the engage itself.
+        repo.afterEngageUnreachableCheckForTest = { Thread.sleep(2_900L) }
+        clearCommands()
+        val shown = try {
+            messagesFrom(1) { repo.setWeightEnabled(true) }
+        } finally {
+            repo.afterEngageUnreachableCheckForTest = null
+        }
+        assertTrue(repo.isMotorSoftwareUnreachable())
+        // Not a WEIGHT OFF press (whose message this would be): the usual engage checks keep the
+        // weight off on stale telemetry, as they did before, and nothing engages.
+        assertFalse(WEIGHT_OFF_UNANSWERED in shown, "$shown")
+        assertTrue(shown.single().startsWith("Waiting for the motor's status"), "$shown")
+        assertFalse("enable_weight" in commandTypes())
+    }
+
+    @Test
     fun `WEIGHT OFF that reached no motor says so without blaming a daemon none was expected`() = withRepo {
         // No boot record and no frame this run (stock Tonal, or a kiosk without the daemon), and
         // nothing answers on the daemon's port.
