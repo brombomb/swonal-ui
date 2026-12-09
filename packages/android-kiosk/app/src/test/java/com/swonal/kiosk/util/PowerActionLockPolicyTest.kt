@@ -446,6 +446,61 @@ class PowerActionLockPolicyTest {
     }
 
     @Test
+    fun `an error from either source refuses, even when an acknowledgement comes before or after it`() = runTest {
+        val refuse = PowerActionLockPolicy.BeforeCommand.REFUSE
+
+        // An earlier keeper error, then a keeper acknowledgement.
+        run {
+            val keeper = LockReplyLog()
+            val mark = keeper.mark()
+            val keeperJob = launch {
+                delay(10L)
+                keeper.record { LockAnswer.ERROR }
+                delay(10L)
+                keeper.record { LockAnswer.ACKNOWLEDGED }
+            }
+            val (next, _) = prepare(daemon = FakeDaemon(listOf(LockAnswer.NO_ANSWER), answerDelayMs = 10_000L), keeper = keeper, keeperMark = mark)
+            keeperJob.cancel()
+            assertEquals(refuse, next, "keeper error then keeper ack")
+        }
+        // An earlier keeper error, then our own acknowledgement.
+        run {
+            val keeper = LockReplyLog()
+            val mark = keeper.mark()
+            val keeperJob = launch {
+                delay(10L)
+                keeper.record { LockAnswer.ERROR }
+            }
+            val (next, _) = prepare(daemon = FakeDaemon(listOf(LockAnswer.ACKNOWLEDGED), answerDelayMs = 40L), keeper = keeper, keeperMark = mark)
+            keeperJob.cancel()
+            assertEquals(refuse, next, "keeper error then own ack")
+        }
+        // Our own acknowledgement, then a keeper error.
+        run {
+            val keeper = LockReplyLog()
+            val mark = keeper.mark()
+            val keeperJob = launch {
+                delay(30L)
+                keeper.record { LockAnswer.ERROR }
+            }
+            val (next, _) = prepare(daemon = FakeDaemon(listOf(LockAnswer.ACKNOWLEDGED), answerDelayMs = 10L), keeper = keeper, keeperMark = mark)
+            keeperJob.cancel()
+            assertEquals(refuse, next, "own ack then keeper error")
+        }
+        // Our own error then our own acknowledgement, and the other order: several of our requests
+        // are out before the first answer.
+        for (answers in listOf(
+            listOf(LockAnswer.ERROR, LockAnswer.ACKNOWLEDGED),
+            listOf(LockAnswer.ACKNOWLEDGED, LockAnswer.ERROR)
+        )) {
+            val daemon = FakeDaemon(answers, answerDelayMs = 2_500L)
+            val (next, _) = prepare(daemon = daemon, prepareMs = 3_000L)
+            assertTrue(daemon.requests >= 2, "requests ${daemon.requests}")
+            assertEquals(refuse, next, "own $answers")
+        }
+    }
+
+    @Test
     fun `a lock keeper request still out when preparation ends is waited for`() = runTest {
         val keeper = LockReplyLog()
         val mark = keeper.mark()

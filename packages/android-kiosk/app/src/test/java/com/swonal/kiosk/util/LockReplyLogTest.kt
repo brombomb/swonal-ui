@@ -26,6 +26,20 @@ class LockReplyLogTest {
     }
 
     @Test
+    fun `an error since the mark wins over any acknowledgement, before or after it`() = runTest {
+        val log = LockReplyLog()
+        val mark = log.mark()
+        log.record { LockAnswer.ERROR }
+        log.record { LockAnswer.ACKNOWLEDGED }
+        assertEquals(LockAnswer.ERROR, log.replySince(mark))
+        val later = log.mark()
+        log.record { LockAnswer.ACKNOWLEDGED }
+        assertEquals(LockAnswer.ACKNOWLEDGED, log.replySince(later), "an error before the mark doesn't count")
+        log.record { LockAnswer.ERROR }
+        assertEquals(LockAnswer.ERROR, log.replySince(later))
+    }
+
+    @Test
     fun `waiting for requests still out returns once they finish`() = runTest {
         val log = LockReplyLog()
         log.awaitNoneOut()

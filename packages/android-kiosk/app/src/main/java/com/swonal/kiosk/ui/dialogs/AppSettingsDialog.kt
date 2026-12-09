@@ -1840,6 +1840,12 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                             Toast.LENGTH_LONG
                         ).show()
                     }
+                } catch (e: com.swonal.kiosk.util.OwnershipUncertainty.MarkerNotSavedException) {
+                    // Nothing ran: the record that keeps Restart safe couldn't be saved first.
+                    if (isAdded) {
+                        stockValueTv.text = stockLabel(stockDisabled)
+                        Toast.makeText(requireContext(), e.message, Toast.LENGTH_LONG).show()
+                    }
                 } finally {
                     stockBusy = false
                     com.swonal.kiosk.util.StockTonalControl.releaseOwnershipChange()

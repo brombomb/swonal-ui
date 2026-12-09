@@ -10,6 +10,7 @@ import com.swonal.kiosk.net.SwonalPreferences
 import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.net.SwonalTlsConfig
 import com.swonal.kiosk.net.SwonalTlsFactory
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -42,8 +43,16 @@ class SwonalApp : Application(), ImageLoaderFactory {
             return
         }
         // Before anything can change who owns the motor (the boot hook runs in this process too).
-        com.swonal.kiosk.util.StockTonalControl.ownershipUncertainty =
-            com.swonal.kiosk.util.OwnershipUncertainty(com.swonal.kiosk.util.OwnershipUncertainty.BootScopedPrefsStore(this))
+        val ownership = com.swonal.kiosk.util.OwnershipUncertainty(
+            com.swonal.kiosk.util.OwnershipUncertainty.BootScopedPrefsStore(this),
+            onMarkerNotSaved = {
+                android.util.Log.e("SwonalApp", "Couldn't save the motor ownership record; refusing the ownership change")
+            }
+        )
+        com.swonal.kiosk.util.StockTonalControl.ownershipUncertainty = ownership
+        // Read the persisted record off the main thread; until it is read, Restart and Shut Down
+        // count ownership as uncertain, and later checks use memory only.
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch { ownership.load() }
         prefs = SwonalPreferences(this)
         tlsConfig = SwonalTlsFactory.create(this)
         com.swonal.kiosk.net.AppUpdateManager.configureTls(tlsConfig)

@@ -9960,6 +9960,10 @@ class SwonalRepository(
                 } else {
                     localDaemon.switchToStockModeDirect()
                 }
+        } catch (e: com.swonal.kiosk.util.OwnershipUncertainty.MarkerNotSavedException) {
+            // Not sent: the record that keeps Restart safe couldn't be saved first.
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage(e.message.orEmpty()))
+            return false
         } finally {
             com.swonal.kiosk.util.StockTonalControl.releaseOwnershipChange()
         }

@@ -27,10 +27,10 @@ import org.junit.jupiter.api.Test
 
 class OwnershipUncertaintyTest {
     private val store = OwnershipUncertainty.InMemoryStore()
-    private val uncertainty = OwnershipUncertainty(store)
+    private val uncertainty = OwnershipUncertainty(store).apply { load() }
 
     /** A new kiosk process in the same boot. */
-    private fun afterProcessRestart() = OwnershipUncertainty(store)
+    private fun afterProcessRestart() = OwnershipUncertainty(store).apply { load() }
 
     private fun ok(exit: Int = 0) = RootShell.CommandResult(exit, "", "")
 
@@ -97,7 +97,7 @@ class OwnershipUncertaintyTest {
         assertTrue(afterProcessRestart().isUncertain())
         // A reboot (the store drops a marker from an earlier boot) is the only way out.
         store.uncertain = false
-        assertFalse(OwnershipUncertainty(store).isUncertain())
+        assertFalse(afterProcessRestart().isUncertain())
     }
 
     @Test
@@ -107,7 +107,7 @@ class OwnershipUncertaintyTest {
     }
 
     @Test
-    fun `a toggle cancelled after su started keeps ownership uncertain`() = runTest {
+    fun `a toggle whose root runner is cancelled keeps ownership uncertain`() = runTest {
         val thrown = runCatching {
             StockTonalControl.applyDisabled(false, uncertainty) { throw CancellationException("Settings closed") }
         }.exceptionOrNull()
@@ -121,10 +121,75 @@ class OwnershipUncertaintyTest {
             StockTonalControl.Tracked(false, known = StockTonalControl.handOffResultKnown(e))
         }
         handOff(ConnectException("refused"))
-        handOff(ApiHttpException(502, "daemon unreachable"))
+        handOff(ApiHttpException(409, "refused"))
         assertFalse(uncertainty.isUncertain())
         handOff(SocketTimeoutException("read timed out"))
         assertTrue(uncertainty.isUncertain())
+    }
+
+    @Test
+    fun `a Home Server 5xx for the hand-off keeps ownership uncertain, a 4xx or refused connection doesn't`() = runTest {
+        // The Home Server answers 502 when forwarding to the daemon failed, which doesn't prove the
+        // daemon never received it; 503/504 and other 5xx prove nothing either.
+        for (status in listOf(500, 502, 503, 504)) {
+            val each = OwnershipUncertainty(OwnershipUncertainty.InMemoryStore()).apply { load() }
+            StockTonalControl.trackOwnershipChange(each) {
+                StockTonalControl.Tracked(false, known = StockTonalControl.handOffResultKnown(ApiHttpException(status, "x")))
+            }
+            assertTrue(each.isUncertain(), "status $status")
+        }
+        for (e in listOf(ApiHttpException(400, "x"), ApiHttpException(401, "x"), ApiHttpException(409, "x"), ConnectException("refused"))) {
+            val each = OwnershipUncertainty(OwnershipUncertainty.InMemoryStore()).apply { load() }
+            StockTonalControl.trackOwnershipChange(each) {
+                StockTonalControl.Tracked(false, known = StockTonalControl.handOffResultKnown(e))
+            }
+            assertFalse(each.isUncertain(), "$e")
+        }
+    }
+
+    @Test
+    fun `an ownership record that can't be saved stops the change before it runs, and stays uncertain`() = runTest {
+        store.failSaves = true
+        var reported = 0
+        val failing = OwnershipUncertainty(store) { reported++ }.apply { load() }
+        var ran = false
+        val toggle = runCatching { StockTonalControl.applyDisabled(true, failing) { ran = true; ok() } }.exceptionOrNull()
+        assertTrue(toggle is OwnershipUncertainty.MarkerNotSavedException, "got $toggle")
+        assertFalse(ran, "the root command didn't run")
+        val handOff = runCatching {
+            StockTonalControl.trackOwnershipChange(failing) { ran = true; StockTonalControl.Tracked(true, known = true) }
+        }.exceptionOrNull()
+        assertTrue(handOff is OwnershipUncertainty.MarkerNotSavedException, "got $handOff")
+        assertFalse(ran, "the hand-off wasn't sent")
+        assertEquals(2, reported)
+        assertTrue(failing.isUncertain())
+        // Once the disk works again, the next change saves the record before it runs.
+        store.failSaves = false
+        StockTonalControl.applyDisabled(true, failing) { ran = true; ok() }
+        assertTrue(ran)
+        assertTrue(store.uncertain, "saved before it ran")
+        assertTrue(failing.isUncertain(), "an earlier refused change still counts until the process restarts")
+    }
+
+    @Test
+    fun `the persisted record is read once by load, uncertain before it, and memory only after it`() {
+        val own = OwnershipUncertainty.InMemoryStore().apply { uncertain = true }
+        val fresh = OwnershipUncertainty(own)
+        assertTrue(fresh.isUncertain(), "before load")
+        assertEquals(0, own.loads, "isUncertain doesn't touch the store")
+        fresh.load()
+        assertEquals(1, own.loads)
+        assertTrue(fresh.isUncertain())
+        own.uncertain = false
+        fresh.load()
+        repeat(3) { fresh.isUncertain() }
+        assertEquals(1, own.loads, "later checks use memory only")
+        assertTrue(fresh.isUncertain())
+
+        val clean = OwnershipUncertainty(OwnershipUncertainty.InMemoryStore())
+        assertTrue(clean.isUncertain(), "before load")
+        clean.load()
+        assertFalse(clean.isUncertain())
     }
 
     @Test
@@ -212,7 +277,31 @@ class OwnershipUncertaintyTest {
     }
 
     @Test
-    fun `a cancellation after su started is rethrown, not reported as su not starting`() {
+    fun `a cancellation after su started is rethrown`() {
+        val su = StuckSu()
+        RootShell.startProcess = { su }
+        try {
+            var got: Any? = "nothing"
+            runBlocking {
+                val run = launch(Dispatchers.Default) {
+                    got = try {
+                        RootShell.runWithTimeout("id", 30_000L)
+                    } catch (e: CancellationException) {
+                        e
+                    }
+                }
+                assertTrue(su.reading.await(5, TimeUnit.SECONDS))
+                run.cancelAndJoin()
+            }
+            assertTrue(got is CancellationException, "got $got")
+            assertTrue(su.destroyed.await(5, TimeUnit.SECONDS))
+        } finally {
+            RootShell.startProcess = { Runtime.getRuntime().exec(it) }
+        }
+    }
+
+    @Test
+    fun `a cancellation before su starts is rethrown, not reported as su not starting`() {
         var got: Any? = "nothing"
         runBlocking {
             supervisorScope {

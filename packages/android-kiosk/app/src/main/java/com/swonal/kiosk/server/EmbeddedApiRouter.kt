@@ -876,6 +876,9 @@ class EmbeddedApiRouter(
                     if (repo.isWeightCurrentlyEngaged()) repo.disableWeightAndAwait()
                     val ok = repo.localDaemon.switchToStockModeDirect()
                     jsonOk("""{"ok":$ok,"mode":"STOCK"}""")
+                } catch (e: com.swonal.kiosk.util.OwnershipUncertainty.MarkerNotSavedException) {
+                    // Not sent: the record that keeps Restart safe couldn't be saved first.
+                    server.jsonError(Status.SERVICE_UNAVAILABLE, e.message.orEmpty())
                 } finally {
                     com.swonal.kiosk.util.StockTonalControl.releaseOwnershipChange()
                 }

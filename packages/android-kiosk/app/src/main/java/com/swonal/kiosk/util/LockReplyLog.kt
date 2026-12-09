@@ -12,7 +12,9 @@ import kotlinx.coroutines.flow.first
 class LockReplyLog {
     private val lock = Any()
     private var replies = 0L
-    private var lastReply: LockAnswer? = null
+
+    /** The number of the latest reply that was an error (replies are numbered from 1), or 0. */
+    private var lastErrorAt = 0L
     private val inFlight = MutableStateFlow(0)
 
     /** Runs one request, counting it as out until it finishes, and records its reply. */
@@ -23,7 +25,7 @@ class LockReplyLog {
             if (answer != LockAnswer.NO_ANSWER) {
                 synchronized(lock) {
                     replies++
-                    lastReply = answer
+                    if (answer == LockAnswer.ERROR) lastErrorAt = replies
                 }
             }
             return answer
@@ -35,8 +37,17 @@ class LockReplyLog {
     /** Where the log stands now, for [replySince]. */
     fun mark(): Long = synchronized(lock) { replies }
 
-    /** The latest reply since [mark], or null if none came. */
-    fun replySince(mark: Long): LockAnswer? = synchronized(lock) { if (replies > mark) lastReply else null }
+    /**
+     * What came back since [mark]: [LockAnswer.ERROR] if any reply was an error (whatever came
+     * after it), [LockAnswer.ACKNOWLEDGED] if replies came and none was, or null if none came.
+     */
+    fun replySince(mark: Long): LockAnswer? = synchronized(lock) {
+        when {
+            lastErrorAt > mark -> LockAnswer.ERROR
+            replies > mark -> LockAnswer.ACKNOWLEDGED
+            else -> null
+        }
+    }
 
     /** Returns once no request is out (at once if none is). */
     suspend fun awaitNoneOut() {
