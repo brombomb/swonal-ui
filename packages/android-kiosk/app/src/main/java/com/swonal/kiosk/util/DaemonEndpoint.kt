@@ -42,18 +42,35 @@ object DaemonEndpoint {
 
     /**
      * Read-only root command listing the open file descriptors of every running daemon process
-     * (`python3 -m src.main`), then the IPv4 sockets in `/proc/net/tcp`. The pattern is bracketed so
-     * this command's own shell, whose command line contains it, doesn't match itself; it first
-     * proves `grep` can match, so a `grep` that can't would not read as "no daemon running".
-     * Constants only.
+     * (`python3 -m src.main`), then the IPv4 sockets in `/proc/net/tcp`. Constants only.
      */
-    fun listenerCommand(): String =
-        "if [ \"\$(id -u)\" != \"0\" ]; then echo '${PREFIX}not-root'; exit 2; fi; " +
-            "echo 'python3 -m src.main' | grep -q 'src[.]main' || exit 5; " +
-            "for d in /proc/[0-9]*; do if grep -q 'src[.]main' \"\$d/cmdline\" 2>/dev/null; then " +
-            "echo \"$PID\${d#/proc/}\"; ls -l \"\$d/fd\" || exit 4; echo '$FD_END'; fi; done; " +
-            "echo '$TCP'; cat /proc/net/tcp || exit 6; echo '$TCP_END'; " +
+    fun listenerCommand(): String = listenerScript(procRoot = "/proc", requireRoot = true)
+
+    /**
+     * [listenerCommand] over [procRoot] (tests run it under `sh` against a fake tree). Nothing in
+     * the script's own text matches the process pattern (`[s]rc[.]main` only matches `src.main`,
+     * and the `grep` self-test spells it in two pieces), so neither the shell running it nor the
+     * `su` that started it is taken for a daemon; its own pid is skipped as well. The self-test
+     * first proves `grep` can match, so a `grep` that can't would not read as "no daemon running".
+     */
+    internal fun listenerScript(procRoot: String, requireRoot: Boolean): String {
+        val root = "'$procRoot'"
+        val rootCheck = if (requireRoot) {
+            "if [ \"\$(id -u)\" != \"0\" ]; then echo '${PREFIX}not-root'; exit 2; fi; "
+        } else {
+            ""
+        }
+        return rootCheck +
+            "echo 'python3 -m sr''c.main' | grep -q '$DAEMON_PATTERN' || exit 5; " +
+            "for d in $root/[0-9]*; do p=\"\${d##*/}\"; [ \"\$p\" = \"\$\$\" ] && continue; " +
+            "if grep -q '$DAEMON_PATTERN' \"\$d/cmdline\" 2>/dev/null; then " +
+            "echo \"$PID\$p\"; ls -l \"\$d/fd\" || exit 4; echo '$FD_END'; fi; done; " +
+            "echo '$TCP'; cat $root/net/tcp || exit 6; echo '$TCP_END'; " +
             "echo '$DONE'"
+    }
+
+    /** Matches `src.main` and nothing in [listenerScript]'s own text. */
+    private const val DAEMON_PATTERN = "[s]rc[.]main"
 
     /**
      * True when no daemon process is running, or every running one has an IPv4 socket listening
