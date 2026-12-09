@@ -81,15 +81,16 @@ private const val EXERCISE_ID_CHUNK = 500
 /**
  * The Strength Score's rows (bind the lifter as ?1 and [Units.MAX_WEIGHT_LB] as ?2): per (workout,
  * exercise, raw `reps_completed`), the heaviest weight of the lifter's live sets with at least one
- * completed rep and a finite weight in `0..?2` lb. Zero-weight rows are kept, so moves that don't count
- * (bodyweight, off the Tonal) still list with their reason; heavier rows are bogus data and left out.
- * Reps are neither capped nor halved here: the engine does both.
+ * completed rep and a weight in `0..?2` lb (which also rejects ±Infinity, and NaN, stored as NULL).
+ * Zero-weight rows are kept, so moves that don't count (bodyweight, off the Tonal) still list with their
+ * reason; heavier rows are bogus data and left out. Reps are neither capped nor halved here: the engine
+ * does both. Rows come oldest workout first (normalized start, then session id, exercise id and reps):
+ * the engine sorts workouts itself, so this order is only for a deterministic result.
  *
  * `live_ws` is the same rule as AwardQueries' `LIVE_WORKOUTS` (whose helpers are private to Awards):
  * live workouts with a readable start (≥ 1970) that the lifter owns or logged a live set in. Rows are
  * still attributed by `COALESCE(sl.user_id, ws.user_id) = ?1`; the scope only keeps the read from
- * growing with other lifters' history. The finite check is AwardQueries' too (NaN arrives as NULL,
- * which fails every comparison).
+ * growing with other lifters' history.
  */
 internal val STRENGTH_ROWS_SQL = """
     WITH live_ws AS MATERIALIZED (
@@ -107,7 +108,7 @@ internal val STRENGTH_ROWS_SQL = """
     JOIN set_logs sl ON sl.session_id = ws.id
     WHERE COALESCE(sl.user_id, ws.user_id) = ?1 AND sl.deleted_at_ms IS NULL
       AND sl.reps_completed >= 1
-      AND ABS(sl.weight_lb) <= ${Double.MAX_VALUE} AND sl.weight_lb >= 0 AND sl.weight_lb <= ?2
+      AND sl.weight_lb >= 0 AND sl.weight_lb <= ?2
     GROUP BY sl.session_id, sl.exercise_id, sl.reps_completed
     ORDER BY ws.started, sl.session_id, sl.exercise_id, sl.reps_completed
 """.trimIndent()
@@ -139,7 +140,8 @@ private fun strengthRowsUnlocked(c: SQLiteConnection, userId: String): List<Stre
                 sessionId = s.getText(0),
                 startedMs = startedMs,
                 exerciseId = s.getText(2),
-                reps = s.getInt(3),
+                // Read as a long and clamped, so a corrupt huge count can't wrap to a small one.
+                reps = s.getLong(3).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
                 weightLb = s.getDouble(4)
             )
         }

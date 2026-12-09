@@ -3,6 +3,8 @@ package com.swonal.kiosk.db.history
 import androidx.sqlite.execSQL
 import com.swonal.kiosk.db.DatabaseClosedException
 import com.swonal.kiosk.db.SwonalDatabase
+import com.swonal.kiosk.db.useStmt
+import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.strength.NotScoredReason
 import com.swonal.kiosk.strength.StrengthExercise
 import com.swonal.kiosk.strength.StrengthGroup
@@ -215,6 +217,51 @@ class StrengthQueriesDbTest {
             ),
             rows(alex)
         )
+    }
+
+    @Test
+    fun `workouts with the same start come in session id order`() {
+        exercise("press")
+        session("w-b", nov2)
+        set("w-b", weight = "50")
+        session("w-a", "2026-11-02T04:00:00-05:00") // the same instant, stored with an offset
+        set("w-a", weight = "60")
+
+        assertEquals(
+            listOf(StrengthSetRow("w-a", ms(nov2), "press", 10, 60.0), StrengthSetRow("w-b", ms(nov2), "press", 10, 50.0)),
+            rows(alex)
+        )
+    }
+
+    @Test
+    fun `a rep count past Int range is clamped rather than wrapped`() {
+        exercise("press")
+        session("w1", nov2)
+        exec(
+            "INSERT INTO set_logs(id, session_id, exercise_id, set_number, weight_lb, reps_completed, volume_lb, timestamp, updated_at_ms, user_id) " +
+                "VALUES ('huge', 'w1', 'press', 1, 50, ${(1L shl 32) + 1}, 0, '$nov2', 0, '$alex')"
+        )
+
+        assertEquals(listOf(StrengthSetRow("w1", ms(nov2), "press", Int.MAX_VALUE, 50.0)), rows(alex))
+    }
+
+    @Test
+    fun `the rows read reaches only the lifter's workouts, through indexes`() = runBlocking {
+        val plan = db.withDb { c ->
+            c.prepare("EXPLAIN QUERY PLAN $STRENGTH_ROWS_SQL").useStmt { s ->
+                s.bindText(1, alex)
+                s.bindDouble(2, Units.MAX_WEIGHT_LB)
+                val out = ArrayList<Pair<Long, String>>()
+                while (s.step()) out += s.getLong(1) to s.getText(3)
+                out
+            }
+        }
+        // As for Awards' LIVE_WORKOUTS: the one scan is of the materialized live_ws itself; workout_sessions
+        // and set_logs are only searched.
+        assertEquals(listOf(0L to "SCAN ws"), plan.filter { it.second.startsWith("SCAN") }, plan.toString())
+        assertTrue(plan.any { it.second.startsWith("SEARCH workout_sessions USING INDEX idx_sessions_user_started") }, plan.toString())
+        assertTrue(plan.any { it.second.startsWith("SEARCH set_logs USING INDEX idx_setlogs_user_") }, plan.toString())
+        assertTrue(plan.any { it.second.startsWith("SEARCH sl USING INDEX idx_setlogs_session") }, plan.toString())
     }
 
     @Test

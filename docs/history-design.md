@@ -168,6 +168,11 @@ live in `com.swonal.kiosk.strength` (`StrengthMoves`, `StrengthEngine`).
   pins every catalog key to one. A custom exercise counts when its muscle group is one of the seven
   standard ones (any case), with a generic type for that group; a library move edited into another
   region's group scores as that group's generic type.
+- **Which sets count.** `strengthReportFor` (`db/history/StrengthQueries.kt`) reads the lifter's live sets:
+  a set belongs to its own lifter, or to the workout's owner when it names none. Deleted sets and deleted
+  workouts never count, nor do workouts whose start can't be read or is before 1970. A set needs at least one
+  completed rep and a weight from 0 to 200 lb (heavier rows are bad data); sets at 0 lb are read only so the
+  move is listed with its reason. An exercise deleted from the library keeps counting by its stored row.
 - **What doesn't count:** bodyweight moves (Push-Up), off-Tonal moves, time-tracked moves, exercises
   whose group is "Full Body" or other text, sets of an exercise that no longer exists, and sets at 0 lb. The report still lists them
   with the reason; they never change a number.
