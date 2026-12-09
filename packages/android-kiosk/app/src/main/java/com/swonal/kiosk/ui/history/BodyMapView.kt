@@ -30,8 +30,8 @@ internal object BodyMapShading {
     const val OUTLINE_ALPHA = 0.5f
 
     /**
-     * The accent laid over the muscle tone at each level, 1..[LEVELS] (index 0 unused), the same
-     * strengths the Calendar shades workout days with.
+     * The accent laid over the muscle tone at each level, 1..[LEVELS] (index 0 unused). The values
+     * match the Calendar's day shades (CalendarTab), so the two History heat scales read alike.
      */
     private val LEVEL_ALPHAS = floatArrayOf(0f, 0.25f, 0.45f, 0.7f, 1f)
 
@@ -62,14 +62,14 @@ internal object BodyMapShading {
 
     /**
      * What the map says to a screen reader: "Muscles trained: Quads, Glutes, Pecs", naming at most
-     * [DESCRIBED_MUSCLES] heaviest first and counting the rest; "No sets yet" without load; and a
-     * note when the period's sets only have muscle tags the map doesn't draw.
+     * [DESCRIBED_MUSCLES] heaviest first and counting the rest; "No sets yet" when the period has no
+     * sets ([hasSets] false); and "none shown on the map" when its sets work no muscle the map draws
+     * (e.g. only a custom exercise's broad tags, or none at all).
      */
-    fun description(load: Map<String, Double>): String {
+    fun description(load: Map<String, Double>, hasSets: Boolean): String {
+        if (!hasSets) return "No sets yet"
         val shaded = shaded(load)
-        if (shaded.isEmpty()) {
-            return if (load.values.any { it > 0.0 }) "Muscles trained: none shown on the map" else "No sets yet"
-        }
+        if (shaded.isEmpty()) return "Muscles trained: none shown on the map"
         val named = shaded.take(DESCRIBED_MUSCLES).joinToString(", ") { it.first }
         val more = shaded.size - DESCRIBED_MUSCLES
         return if (more > 0) "Muscles trained: $named, and $more more" else "Muscles trained: $named"
@@ -94,7 +94,7 @@ internal object BodyMapShading {
 
 /**
  * Display-only front and back figures for a Summary period, each muscle shaded by its load
- * ([BodyMapShading]) with a small "Lighter → More" legend underneath. The regions are too small
+ * ([BodyMapShading]) with a small "Lighter ■■■■ More" legend underneath. The regions are too small
  * for 48 dp touch targets, so nothing is tappable; the numbers stay in the bars below it.
  * Paths are parsed once per process and scaled into this view's own paths only when its size
  * changes, so drawing allocates nothing.
@@ -118,7 +118,7 @@ internal class BodyMapView(context: Context, palette: SwonalPalette) : View(cont
     /** The accent's color laid over each region (0 = untrained), by [regionSrc] index; set by [setLoad]. */
     private val regionShade = IntArray(regionSrc.size)
 
-    private val matrix = Matrix()
+    private val figureMatrix = Matrix()
     private val mirror = Matrix()
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -153,7 +153,7 @@ internal class BodyMapView(context: Context, palette: SwonalPalette) : View(cont
     // Layout, set by onSizeChanged.
     private var figureWidth = 0f
     private var figureHeight = 0f
-    private val figureLeft = FloatArray(2)
+    private val figureLeft = FloatArray(BodyMapPaths.FIGURES.size)
     private var bodyStroke = 1f
     private var muscleStroke = 1f
     private var captionBaseline = 0f
@@ -162,57 +162,63 @@ internal class BodyMapView(context: Context, palette: SwonalPalette) : View(cont
 
     init {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
-        setLoad(emptyMap())
+        setLoad(emptyMap(), hasSets = false)
     }
 
-    /** Shades the map for [load] (muscle -> weighted sets) and updates its description. */
-    fun setLoad(load: Map<String, Double>) {
+    /**
+     * Shades the map for [load] (muscle -> weighted sets) and updates its description; [hasSets]
+     * says whether the period has any sets at all (its load can be empty even then).
+     */
+    fun setLoad(load: Map<String, Double>, hasSets: Boolean) {
         val levels = BodyMapShading.levels(load)
         regionSrc.forEachIndexed { i, region ->
             val level = levels[region.muscle] ?: 0
             regionShade[i] = if (level == 0) 0 else ColorMath.withAlpha(colors.accent, BodyMapShading.alpha(level))
         }
-        contentDescription = BodyMapShading.description(load)
+        contentDescription = BodyMapShading.description(load, hasSets)
         invalidate()
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec)
-        val maxFigure = MAX_FIGURE_HEIGHT_DP * density
-        val byWidth = ((width - gap) / 2f).coerceAtLeast(0f) * BodyMapPaths.VIEW_HEIGHT / BodyMapPaths.VIEW_WIDTH
-        val figure = minOf(maxFigure, byWidth)
-        val height = figure + gap / 2f + captionHeight + gap + legendHeight
+        val figure = minOf(MAX_FIGURE_HEIGHT_DP * density, figureHeightFor(width))
+        val height = figure + belowFigures()
         setMeasuredDimension(width, resolveSize(ceil(height).toInt(), heightMeasureSpec))
     }
 
+    /** The tallest the figures can be side by side in [width]. */
+    private fun figureHeightFor(width: Int): Float =
+        ((width - gap) / 2f).coerceAtLeast(0f) * BodyMapPaths.VIEW_HEIGHT / BodyMapPaths.VIEW_WIDTH
+
+    /** The height under the figures: the captions and the legend, with their gaps. */
+    private fun belowFigures(): Float = gap / 2f + captionHeight + gap + legendHeight
+
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        val available = (h - gap / 2f - captionHeight - gap - legendHeight).coerceAtLeast(0f)
-        val byWidth = ((w - gap) / 2f).coerceAtLeast(0f) * BodyMapPaths.VIEW_HEIGHT / BodyMapPaths.VIEW_WIDTH
-        figureHeight = minOf(available, byWidth)
+        figureHeight = minOf((h - belowFigures()).coerceAtLeast(0f), figureHeightFor(w))
         val scale = figureHeight / BodyMapPaths.VIEW_HEIGHT
         figureWidth = BodyMapPaths.VIEW_WIDTH * scale
         val start = (w - (2 * figureWidth + gap)) / 2f
         bodyStroke = (BODY_STROKE_UNITS * scale).coerceAtLeast(1f)
         muscleStroke = (MUSCLE_STROKE_UNITS * scale).coerceAtLeast(1f)
-        for (f in 0..1) {
+        for (f in figureLeft.indices) {
             val left = start + f * (figureWidth + gap)
             figureLeft[f] = left
-            matrix.setScale(scale, scale)
-            matrix.postTranslate(left - BodyMapPaths.VIEW_LEFT * scale, -BodyMapPaths.VIEW_TOP * scale)
+            figureMatrix.setScale(scale, scale)
+            figureMatrix.postTranslate(left - BodyMapPaths.VIEW_LEFT * scale, -BodyMapPaths.VIEW_TOP * scale)
             mirror.setScale(-1f, 1f)
             mirror.postTranslate(BodyMapPaths.MIRROR_X, 0f)
-            mirror.postConcat(matrix)
-            outlineSrc.forEachIndexed { i, src -> if (src.figure == f) src.path.transform(matrix, outlinePaths[i]) }
+            mirror.postConcat(figureMatrix)
+            outlineSrc.forEachIndexed { i, src -> if (src.figure == f) src.path.transform(figureMatrix, outlinePaths[i]) }
             neutralSrc.forEachIndexed { i, src ->
                 if (src.figure == f) {
-                    src.path.transform(matrix, neutralPaths[2 * i])
+                    src.path.transform(figureMatrix, neutralPaths[2 * i])
                     src.path.transform(mirror, neutralPaths[2 * i + 1])
                 }
             }
             regionSrc.forEachIndexed { i, src ->
                 if (src.figure == f) {
-                    src.path.transform(matrix, regionPaths[2 * i])
+                    src.path.transform(figureMatrix, regionPaths[2 * i])
                     src.path.transform(mirror, regionPaths[2 * i + 1])
                 }
             }
@@ -246,10 +252,12 @@ internal class BodyMapView(context: Context, palette: SwonalPalette) : View(cont
         }
         stroke.color = colors.separator
         stroke.strokeWidth = muscleStroke
+        for (p in neutralPaths) canvas.drawPath(p, stroke)
         for (p in regionPaths) canvas.drawPath(p, stroke)
         // Captions.
-        canvas.drawText(FRONT, figureLeft[0] + figureWidth / 2f, captionBaseline, captionPaint)
-        canvas.drawText(BACK, figureLeft[1] + figureWidth / 2f, captionBaseline, captionPaint)
+        for (f in figureLeft.indices) {
+            canvas.drawText(BodyMapPaths.FIGURES[f].label, figureLeft[f] + figureWidth / 2f, captionBaseline, captionPaint)
+        }
         drawLegend(canvas)
     }
 
@@ -279,8 +287,6 @@ internal class BodyMapView(context: Context, palette: SwonalPalette) : View(cont
     private class UnitPaths(val outline: List<UnitPath>, val neutral: List<UnitPath>, val regions: List<UnitPath>)
 
     private companion object {
-        const val FRONT = "Front"
-        const val BACK = "Back"
         const val LIGHTER = "Lighter"
         const val MORE = "More"
 

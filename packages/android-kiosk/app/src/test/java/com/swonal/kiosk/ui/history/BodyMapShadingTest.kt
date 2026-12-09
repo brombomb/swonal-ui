@@ -33,15 +33,20 @@ class BodyMapShadingTest {
 
     @Test
     fun `the description names the heaviest muscles and counts the rest`() {
-        assertEquals("No sets yet", BodyMapShading.description(emptyMap()))
-        assertEquals("Muscles trained: none shown on the map", BodyMapShading.description(mapOf("Chest" to 2.0)))
-        assertEquals("Muscles trained: Quads, Glutes", BodyMapShading.description(mapOf("Glutes" to 2.0, "Quads" to 3.0, "Legs" to 9.0)))
+        assertEquals("No sets yet", BodyMapShading.description(emptyMap(), hasSets = false))
+        assertEquals("Muscles trained: none shown on the map", BodyMapShading.description(mapOf("Chest" to 2.0), hasSets = true))
+        // Sets whose exercise has no muscle at all (a missing exercise row): still sets, just none drawn.
+        assertEquals("Muscles trained: none shown on the map", BodyMapShading.description(emptyMap(), hasSets = true))
+        assertEquals(
+            "Muscles trained: Quads, Glutes",
+            BodyMapShading.description(mapOf("Glutes" to 2.0, "Quads" to 3.0, "Legs" to 9.0), hasSets = true)
+        )
         val seven = mapOf(
             "Abs" to 0.5, "Pecs" to 4.0, "Triceps" to 2.0, "Front delts" to 2.0,
             "Quads" to 3.0, "Glutes" to 3.0, "Calves" to 1.0
         )
         // Ties go by name: Glutes before Quads, Front delts before Triceps.
-        assertEquals("Muscles trained: Pecs, Glutes, Quads, Front delts, Triceps, and 2 more", BodyMapShading.description(seven))
+        assertEquals("Muscles trained: Pecs, Glutes, Quads, Front delts, Triceps, and 2 more", BodyMapShading.description(seven, hasSets = true))
     }
 
     @Test

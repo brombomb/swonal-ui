@@ -66,8 +66,7 @@ class PeriodSummaryScreen(private var kind: PeriodKind, private var anchorMs: Lo
 /**
  * The body shared by [SummaryTab] and [PeriodSummaryScreen]: optional 7 days/30 days/Week/Month toggle, arrows,
  * the period's numbers with their change vs the previous period, a body map of the muscles worked
- * ([BodyMapView]) over the sets per muscle group, and the
- * weekly streak. Data loads on Dispatchers.IO; a newer load (or a closed view) drops older results.
+ * ([BodyMapView]) above the sets per muscle group, and the weekly streak. Data loads on Dispatchers.IO; a newer load (or a closed view) drops older results.
  *
  * [anchorMs] is any instant in the period shown (see [HistoryCalendar.anchorOf]); null means "the
  * period holding now", which for a rolling window is the one ending today.
@@ -360,7 +359,7 @@ internal class PeriodSummaryPanel(
         })
         // The body map shows the period's muscles above the bars, which keep the numbers and the change.
         if (cur.setsPerGroup.isNotEmpty()) {
-            addView(BodyMapView(ctx, p).apply { setLoad(cur.muscleLoad) },
+            addView(BodyMapView(ctx, p).apply { setLoad(cur.muscleLoad, hasSets = cur.totals.sets > 0) },
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                     bottomMargin = host.dp(12)
                 })

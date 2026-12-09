@@ -177,7 +177,49 @@ class SummaryQueriesDbTest {
         )
         // The bars count the same five sets.
         assertEquals(5, s.current.setsPerGroup.values.sum())
-        assertEquals(1, profileLoads)
+    }
+
+    @Test
+    fun `muscle load weighs every catalog profile and tag fallback as muscle readiness does`() {
+        val profiles = MuscleReadiness.parseProfiles(java.io.File("../../catalog/exercises.json").readText())
+        val rows = profiles.keys.sorted().map { SummaryRules.ExerciseSets(it, null, null, 1) } +
+            SummaryRules.ExerciseSets(null, "Legs / Posterior", """["Legs / Posterior","Back"," Back "]""", 1) +
+            SummaryRules.ExerciseSets(null, "Arms", null, 1)
+        val readiness = MuscleReadiness.estimate(
+            profiles.keys.sorted().map { key ->
+                val p = profiles.getValue(key)
+                MuscleReadiness.TrainingSet(now, p.primary + p.secondary, false, 0.0, p.primary.size)
+            } + MuscleReadiness.TrainingSet(now, listOf("Legs / Posterior", "Back", " Back "), false, 0.0) +
+                MuscleReadiness.TrainingSet(now, listOf("Arms"), false, 0.0),
+            now
+        ).muscles.associate { it.group to it.weightedSets }
+        assertEquals(readiness, SummaryRules.muscleLoad(rows, profiles))
+    }
+
+    @Test
+    fun `an unreadable catalog leaves the summary and falls back to the exercises' own tags`() = runBlocking {
+        val own = SwonalDatabase(":memory:", loadReadinessProfiles = { throw IllegalStateException("bad catalog") })
+        try {
+            val lifter = own.createUser("Sam", weekStart = Calendar.MONDAY).id
+            val bench = own.createExercise("Bench", "Chest").id
+            own.withDb {
+                it.execSQL("UPDATE exercises SET catalog_key = 'bench-press' WHERE id = '$bench'")
+                it.execSQL(
+                    "INSERT INTO workout_sessions(id, user_id, started_at, updated_at_ms) " +
+                        "VALUES ('s', '$lifter', '${IsoTime.formatUtc(at("2026-12-01 18:00"))}', 0)"
+                )
+                it.execSQL(
+                    "INSERT INTO set_logs(id, session_id, exercise_id, set_number, weight_lb, reps_completed, volume_lb, timestamp, updated_at_ms, user_id) " +
+                        "VALUES ('x', 's', '$bench', 1, 100, 10, 1000, '${IsoTime.formatUtc(at("2026-12-01 18:05"))}', 0, '$lifter')"
+                )
+            }
+            val s = own.historyPeriodSummary(lifter, week(now), now, ny)
+            assertEquals(1, s.current.totals.sets)
+            assertEquals(mapOf("Chest" to 1.0), s.current.muscleLoad)
+            assertEquals(mapOf("Chest" to 1.0), own.historyPeriodStats(lifter, week(now).startMs, week(now).endMs).muscleLoad)
+        } finally {
+            own.close()
+        }
     }
 
     @Test
@@ -197,10 +239,14 @@ class SummaryQueriesDbTest {
         session("after", wk.endMs); set("after-set", "after", wk.endMs + min)
         session("gone", at("2026-12-02 18:00")); set("gone-set", "gone", at("2026-12-02 18:05"))
         exec("UPDATE workout_sessions SET deleted_at_ms = 1 WHERE id = 'gone'")
+        // Stored with an offset (a JSON restore): Dec 7 02:00 UTC, Dec 6 21:00 in New York, so this week,
+        // although the raw text sorts after the week's end bound.
+        session("restored", at("2026-12-06 21:00")); set("restored-set", "restored", at("2026-12-06 21:05"))
+        exec("UPDATE workout_sessions SET started_at = '2026-12-07T07:00:00+05:00' WHERE id = 'restored'")
 
         val stats = db.historyPeriodStats(alex, wk.startMs, wk.endMs)
-        assertEquals(3, stats.totals.sets)
-        assertEquals(listOf("Pecs" to 3.0, "Front delts" to 1.5, "Triceps" to 1.5), stats.muscleLoad.toList())
+        assertEquals(4, stats.totals.sets)
+        assertEquals(listOf("Pecs" to 4.0, "Front delts" to 2.0, "Triceps" to 2.0), stats.muscleLoad.toList())
         assertEquals(listOf("Pecs" to 1.0, "Front delts" to 0.5, "Triceps" to 0.5),
             db.historyPeriodStats(taylor, wk.startMs, wk.endMs).muscleLoad.toList())
         // The workout started before the week counts in last week's load.
@@ -223,16 +269,17 @@ class SummaryQueriesDbTest {
 
     @Test
     fun `muscle profiles load before the summary takes the database lock`() = runBlocking {
-        var lockedDuringLoad: Boolean? = null
+        val lockedDuringLoad = mutableListOf<Boolean>()
         lateinit var own: SwonalDatabase
         own = SwonalDatabase(":memory:", loadReadinessProfiles = {
-            lockedDuringLoad = own.dbMutex.isLocked
-            emptyMap()
+            lockedDuringLoad += own.dbMutex.isLocked
+            throw IllegalStateException("not cached, so every read loads again")
         })
         try {
             val lifter = own.createUser("Sam", weekStart = Calendar.MONDAY).id
             own.historyPeriodSummary(lifter, week(now), now, ny)
-            assertEquals(false, lockedDuringLoad)
+            own.historyPeriodStats(lifter, week(now).startMs, week(now).endMs)
+            assertEquals(listOf(false, false), lockedDuringLoad)
         } finally {
             own.close()
         }

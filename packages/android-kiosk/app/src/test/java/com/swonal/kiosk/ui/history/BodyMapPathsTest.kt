@@ -7,7 +7,7 @@ import org.junit.jupiter.api.Test
 import java.io.File
 
 /**
- * The body map's paths against #231's web map and catalog. PathParser needs Android, so the path
+ * The body map's paths against the web History page's muscle map and the catalog's muscle profiles. PathParser needs Android, so the path
  * strings are checked with a small SVG path-grammar reader here instead.
  */
 class BodyMapPathsTest {
@@ -83,7 +83,6 @@ class BodyMapPathsTest {
 
     private fun webRegions(block: String): List<Pair<String, List<String>>> =
         Regex("""(?:'([^']+)'|([A-Za-z]+)):\s*\[(.*?)]""", RegexOption.DOT_MATCHES_ALL).findAll(block)
-            .filter { it.groupValues[1] != "" || it.groupValues[2] !in setOf("Front", "Back") }
             .map { m -> (m.groupValues[1].ifEmpty { m.groupValues[2] }) to quotedPaths(m.groupValues[3]) }
             .toList()
 

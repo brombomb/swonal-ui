@@ -8,6 +8,7 @@ import com.swonal.kiosk.history.MuscleReadiness
 import com.swonal.kiosk.model.ExerciseFields
 import com.swonal.kiosk.util.IsoTime
 import java.util.TimeZone
+import kotlinx.coroutines.CancellationException
 import kotlin.math.roundToInt
 
 // Week and month summaries (design §6). Same rules as HistoryQueries: the lifter's own live sets,
@@ -92,8 +93,8 @@ object SummaryRules {
     data class ExerciseSets(val catalogKey: String?, val muscleGroup: String?, val muscleGroupsJson: String?, val sets: Int)
 
     /**
-     * Weighted sets per muscle, heaviest first (ties by name), picked the way #231's muscle readiness
-     * picks them: an exercise whose catalog key has a profile in [profiles] counts [PRIMARY_WEIGHT] per
+     * Weighted sets per muscle, heaviest first (ties by name), picked the way [muscleReadiness] picks
+     * them: an exercise whose catalog key has a profile in [profiles] counts [PRIMARY_WEIGHT] per
      * set for each primary muscle and [SECONDARY_WEIGHT] for each secondary one; any other exercise
      * counts its saved muscle tags ([ExerciseFields.effectiveMuscleGroups]), the first as primary.
      */
@@ -163,7 +164,7 @@ private fun historyPrCountUnlocked(c: SQLiteConnection, userId: String, fromMs: 
  */
 suspend fun SwonalDatabase.historyPeriodStats(userId: String, fromMs: Long, untilMs: Long): PeriodStats {
     if (untilMs <= fromMs) return PeriodStats()
-    val profiles = loadReadinessProfiles()
+    val profiles = summaryMuscleProfiles()
     return withDb { c -> historyPeriodStatsUnlocked(c, userId, fromMs, untilMs, profiles) }
 }
 
@@ -185,6 +186,19 @@ private fun SwonalDatabase.historyPeriodStatsUnlocked(
         muscleLoad = profiles?.let { SummaryRules.muscleLoad(historySetsPerExerciseUnlocked(c, userId, fromMs, untilMs), it) }.orEmpty()
     )
 }
+
+/**
+ * The catalog's muscle profiles for the body map, loaded outside the database lock. A catalog that
+ * can't be read leaves the map to the exercises' own muscle tags instead of failing the whole summary.
+ */
+private suspend fun SwonalDatabase.summaryMuscleProfiles(): Map<String, MuscleReadiness.MuscleProfile> =
+    try {
+        loadReadinessProfiles()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        emptyMap()
+    }
 
 /**
  * The lifter's live sets per exercise in their workouts started in [fromMs, untilMs): the same sets
@@ -233,7 +247,7 @@ suspend fun SwonalDatabase.historyPeriodSummary(
     if (w.currentUntilMs <= w.currentFromMs && w.previousUntilMs <= w.previousFromMs) {
         return PeriodSummary(period, w, PeriodStats(), PeriodStats())
     }
-    val profiles = loadReadinessProfiles()
+    val profiles = summaryMuscleProfiles()
     return withDb { c ->
         PeriodSummary(
             period = period,
