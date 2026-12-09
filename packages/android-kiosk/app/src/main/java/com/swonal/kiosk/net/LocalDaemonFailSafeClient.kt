@@ -205,6 +205,9 @@ class LocalDaemonFailSafeClient(
         return p.sent
     }
 
+    /** Whether the main thread is alive, so a ping may feed the daemon's heartbeat ([pingAfter]). */
+    fun isUiAlive(): Boolean = uiAliveCheck()
+
     /**
      * Right after a `set_weight` the caller queued on [ws]: a ping behind it, whose pong means the daemon has run
      * that send. Returns the [WeightAck] that a later frame showing the weight ([shows]) confirms, or null if [ws]

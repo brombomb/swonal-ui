@@ -157,6 +157,12 @@ class ServerPathLoadHoldTest {
     }
 
     companion object {
+        /**
+         * How often a held weight is sent again while a test lets it be: long enough for one send's acknowledgement
+         * and a frame after it to come in before the next (each send replaces the acknowledgement the hold waits for).
+         */
+        private const val RESEND_EVERY_MS = 2_000L
+
         /** The server link comes up in well under a second; a cold or busy JVM can take far longer. */
         private const val LINK_UP_TIMEOUT_MS = 30_000L
 
@@ -1024,7 +1030,7 @@ class ServerPathLoadHoldTest {
 
         // Once the wait is up it goes out again on the direct socket, and a frame after the daemon acknowledged it there
         // releases the button.
-        held.repo.heldWeightLandMsForTest = 0L
+        held.repo.heldWeightLandMsForTest = RESEND_EVERY_MS
         held.daemonTakesTheWeight()
         assertEquals(listOf<Boolean?>(true, false), held.holds())
         assertEquals(listOf(60.0), held.ofType("set_weight").map { it["weight_lb"]?.jsonPrimitive?.content?.toDouble() })
@@ -1049,7 +1055,7 @@ class ServerPathLoadHoldTest {
         assertEquals(listOf<Boolean?>(true), held.holds(), "released on a frame from before the replacement send")
 
         // It goes out again on the direct socket once the wait is up; a frame after its acknowledgement releases.
-        held.repo.heldWeightLandMsForTest = 0L
+        held.repo.heldWeightLandMsForTest = RESEND_EVERY_MS
         held.daemonTakesTheWeight(lb = 25.0)
         assertEquals(listOf<Boolean?>(true, false), held.holds())
         assertEquals(listOf(25.0), held.ofType("set_weight").map { it["weight_lb"]?.jsonPrimitive?.content?.toDouble() })
@@ -1062,7 +1068,7 @@ class ServerPathLoadHoldTest {
         // Turned off on the kiosk (the daemon may not have it yet): a resend never asks for the experimental profile.
         assertTrue(held.repo.setExperimentalModesEnabled(false))
         held.directLinkUp()
-        held.repo.heldWeightLandMsForTest = 0L
+        held.repo.heldWeightLandMsForTest = RESEND_EVERY_MS
         held.daemonTakesTheWeight()
         val resent = held.ofType("set_weight").single()
         assertEquals(60.0, resent["weight_lb"]?.jsonPrimitive?.content?.toDouble())
@@ -1072,7 +1078,7 @@ class ServerPathLoadHoldTest {
     }
 
     @Test
-    fun `a held step weight still not settled is sent again on the direct socket once it is up, and the hold waits for its acknowledgement`() {
+    fun `a held step weight still not settled is sent again on the direct socket while it is up, and the hold waits for an acknowledgement`() {
         val held = HeldStepSentThroughServer(landMs = 300L)
         // The wait for it runs out with the direct link down: nothing can carry it again, so the button stays held.
         val until = System.currentTimeMillis() + 800L
@@ -1083,25 +1089,32 @@ class ServerPathLoadHoldTest {
         held.directLinkUp()
         assertEquals(true, held.holds().first(), "the hold was dropped while the direct link was down")
 
-        // With the direct link up, a frame that still doesn't show it sends it again there, flagged, once; the button
-        // stays held until a frame shows it.
-        waitUntil({ "the weight sent again on the direct socket (${held.daemonGot})" }) {
+        // With the direct link up, a frame that still doesn't show it sends it again there, flagged, and again each
+        // time the wait is up while no frame after an acknowledgement shows it; the button stays held until one does.
+        val resendingFrom = System.currentTimeMillis()
+        waitUntil({ "the weight sent again on the direct socket, twice (${held.daemonGot})" }) {
             held.daemonFrame()
             Thread.sleep(40)
-            held.ofType("set_weight").isNotEmpty()
+            held.ofType("set_weight").size >= 2
         }
-        repeat(5) { held.daemonFrame() }
         held.directSocketFlushed()
-        val resent = held.ofType("set_weight")
-        assertEquals(1, resent.size, "${held.daemonGot}")
-        assertEquals(60.0, resent.single()["weight_lb"]?.jsonPrimitive?.content?.toDouble())
-        assertEquals(true, resent.single()[REQUIRE_DISENGAGED]?.jsonPrimitive?.booleanOrNull)
+        // At most one per wait (300 ms here), not one per frame.
+        val most = (System.currentTimeMillis() - resendingFrom) / 300L + 2
+        assertTrue(held.ofType("set_weight").size <= most, "more than one resend per wait: ${held.ofType("set_weight").size} > $most")
+        for (resent in held.ofType("set_weight")) {
+            assertEquals(60.0, resent["weight_lb"]?.jsonPrimitive?.content?.toDouble())
+            assertEquals(true, resent[REQUIRE_DISENGAGED]?.jsonPrimitive?.booleanOrNull)
+        }
         assertEquals(listOf<Boolean?>(true), held.holds(), "released on a weight no frame showed")
 
+        // Sent again less often, so one send's acknowledgement can come in before the next replaces it.
+        held.repo.heldWeightLandMsForTest = RESEND_EVERY_MS
         held.daemonTakesTheWeight()
         val order = held.daemonGot.mapNotNull { it["type"]?.jsonPrimitive?.content }
             .filter { it == "set_weight" || it == "hold_button_engage" }
-        assertEquals(listOf("hold_button_engage", "set_weight", "hold_button_engage"), order)
+        assertEquals("hold_button_engage", order.first(), "$order")
+        assertEquals("hold_button_engage", order.last(), "$order")
+        assertTrue(order.subList(1, order.size - 1).all { it == "set_weight" }, "$order")
         assertEquals(listOf<Boolean?>(true, false), held.holds())
     }
 

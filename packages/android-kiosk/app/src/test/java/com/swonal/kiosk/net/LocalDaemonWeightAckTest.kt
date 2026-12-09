@@ -1,9 +1,12 @@
 package com.swonal.kiosk.net
 
+import com.swonal.kiosk.model.TelemetryFrame
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -32,6 +35,7 @@ class LocalDaemonWeightAckTest {
     /** Pings each daemon connection got, by connection (0 = first): the test answers them itself. */
     private val pings = CopyOnWriteArrayList<Int>()
     private var tags = 0.0
+    private val passedOn = CopyOnWriteArrayList<TelemetryFrame>()
 
     private fun enqueueDaemonConnection(index: Int) {
         server.enqueue(
@@ -71,20 +75,25 @@ class LocalDaemonWeightAckTest {
     private fun connect(): Pair<LocalDaemonFailSafeClient, WebSocket> {
         // 127.0.0.1, not server.url(): the client only talks to a loopback daemon.
         val client = LocalDaemonFailSafeClient(daemonBaseUrlProvider = { "http://127.0.0.1:${server.port}" }, scope = scope)
+        // Every frame the client passes on, in order: it does so only after the acknowledgement saw it.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { client.localTelemetry.collect { passedOn += it } }
         client.start()
         val daemon = daemonSockets.poll(5, TimeUnit.SECONDS)!!
         waitUntil("the connection") { client.currentSocket() != null }
         return client to daemon
     }
 
-    /** Sends a frame at [lb] and waits until the client has handled it (each frame tagged, so it is told apart). */
+    /**
+     * Sends a frame at [lb] and waits until the client has passed it on ([LocalDaemonFailSafeClient.localTelemetry]),
+     * which it does after the acknowledgement took it in (each frame tagged, so it is told apart).
+     */
     private fun LocalDaemonFailSafeClient.frame(daemon: WebSocket, lb: Double, linkLost: Boolean = false) {
         tags += 0.25
         val tag = tags
         daemon.send(
             """{"type":"telemetry","weight_enabled":false,"target_weight_lb":$lb,"link_lost":$linkLost,"applied_resistance_lb":$tag}"""
         )
-        waitUntil("frame $tag handled") { lastLocalTelemetry.value?.appliedResistanceLb == tag }
+        waitUntil("frame $tag passed on") { passedOn.any { it.appliedResistanceLb == tag } }
     }
 
     /**

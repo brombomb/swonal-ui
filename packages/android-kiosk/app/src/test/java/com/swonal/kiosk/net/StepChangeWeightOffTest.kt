@@ -80,6 +80,11 @@ private fun JsonObject.requiresDisengaged(): Boolean = this[REQUIRE_DISENGAGED]?
  */
 class StepChangeWeightOffTest {
 
+    /** What the daemon's watchdog takes the kiosk UI to be: alive unless a test stops it. */
+    private val uiAlive = AtomicBoolean(true)
+    /** With [Harness.refuseLoads] set, the one command type it refuses (null: attachments and weights both). */
+    private val refuseOnlyType = AtomicReference<String?>(null)
+
     private class MemoryPrefs : SharedPreferences {
         private val data = mutableMapOf<String, Any?>()
         override fun getAll(): MutableMap<String, *> = HashMap(data)
@@ -255,7 +260,9 @@ class StepChangeWeightOffTest {
                 }
                 val type = obj["type"]?.jsonPrimitive?.content
                 val refusal = refuseLoads.get()
-                if (refusal != null && obj.requiresDisengaged() && (type == "set_accessory" || type == "set_weight")) {
+                if (refusal != null && obj.requiresDisengaged() && (type == "set_accessory" || type == "set_weight") &&
+                    refuseOnlyType.get().let { it == null || it == type }
+                ) {
                     webSocket.send("""{"type":"error","code":"$refusal","command":"$type","message":"Refused: weight is engaged"}""")
                 }
             }
@@ -280,7 +287,7 @@ class StepChangeWeightOffTest {
             localDaemonOverride = LocalDaemonFailSafeClient(
                 daemonBaseUrlProvider = { "http://127.0.0.1:${daemon.port}" },
                 scope = scope,
-                uiAliveCheck = { true }
+                uiAliveCheck = { uiAlive.get() }
             ),
             localDbPath = ":memory:",
             seedCatalogJson = seed,
@@ -5384,31 +5391,40 @@ class StepChangeWeightOffTest {
 
             // Logged: it goes out, but the motor doesn't show it (the daemon dropped it without a refusal the kiosk
             // could match). Once the wait for it is up (shortened here), it goes out again, flagged, on the direct
-            // socket, once, and the button stays held: only a frame showing the weight releases it.
+            // socket, and again each time the wait is up while it is still not settled, and the button stays held:
+            // only a frame after a send's acknowledgement showing the weight releases it.
             repo.heldWeightLandMsForTest = 500L
             repo.resetReps()
             whileDaemonStreams(weightOn = false) { withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) } }
+            val resendingFrom = System.currentTimeMillis()
             received.awaitStepLoad("s1", "sent")
-            whileDaemonStreams(weightOn = false) { withTimeout(5_000) { while (commands("set_weight").size < 2) delay(20) } }
+            whileDaemonStreams(weightOn = false) { withTimeout(5_000) { while (commands("set_weight").size < 3) delay(20) } }
             framesAtOldLoad()
             awaitKioskSocketFlushed()
-            assertEquals(listOf("set_weight:45.0!", "set_weight:45.0!"), motorLog().filter { it.startsWith("set_weight") })
+            assertTrue(motorLog().filter { it.startsWith("set_weight") }.all { it == "set_weight:45.0!" }, "${motorLog()}")
+            // At most one per wait (500 ms here), not one per frame.
+            val most = (System.currentTimeMillis() - resendingFrom) / 500L + 2
+            assertTrue(commands("set_weight").size <= most, "more than one resend per wait: ${motorLog()}, at most $most")
             assertEquals(listOf<Boolean?>(true), buttonHolds(), "released on a weight no frame showed")
 
             // A new direct socket (the one that took it may have closed before the daemon ran it): the hold is sent
-            // again first, then the weight goes out again there, once.
+            // again first, then the weight goes out again there.
             dropLink()
             clearCommands()
             restoreLink()
             whileDaemonStreams(weightOn = false) { withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) } }
             framesAtOldLoad()
             awaitKioskSocketFlushed()
-            assertEquals(listOf("set_weight:45.0!"), motorLog().filter { it.startsWith("set_weight") })
+            assertTrue(motorLog().filter { it.startsWith("set_weight") }.all { it == "set_weight:45.0!" }, "${motorLog()}")
             assertEquals(listOf<Boolean?>(true), buttonHolds(), "released on a weight no frame showed")
 
+            // Sent again less often, so one send's acknowledgement can come in before the next replaces it.
+            repo.heldWeightLandMsForTest = 2_000L
             whileDaemonStreams(weightOn = false, accessory = "ROPE", targetLb = 45.0) { awaitButtonHolds(true, false) }
             val log = commandTypes().filter { it == "set_weight" || it == "hold_button_engage" }
-            assertEquals(listOf("hold_button_engage", "set_weight", "hold_button_engage"), log)
+            assertEquals("hold_button_engage", log.first(), "$log")
+            assertEquals("hold_button_engage", log.last(), "$log")
+            assertTrue(log.size >= 3 && log.subList(1, log.size - 1).all { it == "set_weight" }, "$log")
             ws.close(1000, null)
         }
     }
@@ -5477,6 +5493,128 @@ class StepChangeWeightOffTest {
             whileDaemonStreams(weightOn = false, accessory = "HANDLES", targetLb = 45.0) {
                 withTimeout(5_000) { while (buttonHolds().lastOrNull() != false) delay(20) }
             }
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a held step weight the UI couldn't have acknowledged yet is acknowledged once it is back, with nothing sent again`() = withRepo {
+        startRepo()
+        repo.heldWeightLandMsForTest = 60_000L // the test's own pauses never start a resend
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            repsCountedWeightOff()
+            ws.send(stepLoad("s1", "ROPE", 45.0))
+            received.awaitStepLoad("s1", "owed")
+            awaitButtonHolds(true)
+
+            // The UI stops as the log sends it: no ping may follow the send (a ping feeds the daemon's watchdog), so
+            // nothing acknowledges it, and the button stays held.
+            uiAlive.set(false)
+            repo.resetReps()
+            whileDaemonStreams(weightOn = false) { withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) } }
+            received.awaitStepLoad("s1", "sent")
+            framesAtOldLoad()
+            awaitKioskSocketFlushed()
+            assertEquals(listOf<Boolean?>(true), buttonHolds())
+
+            // Back: the next frame has the daemon acknowledge that same send, and a frame after it showing the weight
+            // releases the button. The weight itself is never sent again for it.
+            uiAlive.set(true)
+            framesAtOldLoad()
+            whileDaemonStreams(weightOn = false, accessory = "ROPE", targetLb = 45.0) { awaitButtonHolds(true, false) }
+            assertEquals(listOf("set_weight:45.0!"), motorLog().filter { it.startsWith("set_weight") })
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `an attachment-only step load whose carried weight's resend was refused releases the button once that weight is delivered`() = withRepo {
+        startRepo()
+        repo.heldWeightLandMsForTest = 60_000L // the test's own pauses never start a resend
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            repsCountedWeightOff()
+            ws.send(stepLoad("s1", "ROPE", 45.0))
+            received.awaitStepLoad("s1", "owed")
+            awaitButtonHolds(true)
+
+            // Logged: s1 goes out, but the motor doesn't show it. An attachment-only step load replaces it and carries
+            // the hold on, waiting for that weight.
+            repo.resetReps()
+            whileDaemonStreams(weightOn = false) { withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) } }
+            received.awaitStepLoad("s1", "sent")
+            ws.send("""{"type":"step_load","id":"s2","accessory":"BAR"}""")
+            received.awaitStepLoad("s2", "sent")
+
+            // The weight is sent again for it, and the daemon refuses that (the weight came on): it is owed again.
+            refuseOnlyType.set("set_weight")
+            refuseLoads.set(LOAD_REFUSED_ENGAGED)
+            repo.heldWeightLandMsForTest = 300L
+            whileDaemonStreams(weightOn = false, accessory = "BAR") {
+                withTimeout(5_000) { while (commands("set_weight").size < 2) delay(20) }
+                repo.heldWeightLandMsForTest = 60_000L
+                withTimeout(5_000) { while (repo.owedWeightForTest() != 45.0) delay(20) }
+            }
+            refuseLoads.set(null)
+
+            // Past the refusal's backoff the owed weight goes out, on the same socket: s2 has the daemon acknowledge
+            // that send, and a frame after it showing the weight releases the button.
+            whileDaemonStreams(weightOn = false, accessory = "BAR") {
+                withTimeoutOrNull(15_000) { while (commands("set_weight").size < 3) delay(20) }
+            }
+            assertEquals(3, commands("set_weight").size, "owed ${repo.owedWeightForTest()}, sent ${motorLog()}")
+            awaitKioskSocketFlushed()
+            assertEquals(listOf<Boolean?>(true), buttonHolds(), "released before the motor had the weight")
+            whileDaemonStreams(weightOn = false, accessory = "BAR", targetLb = 45.0) { awaitButtonHolds(true, false) }
+            assertEquals(List(3) { "set_weight:45.0!" }, motorLog().filter { it.startsWith("set_weight") })
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a carried held weight whose resend was refused as the board link dropped is settled once it recovers on the same socket`() = withRepo {
+        startRepo()
+        repo.heldWeightLandMsForTest = 60_000L // the test's own pauses never start a resend
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            repsCountedWeightOff()
+            ws.send(stepLoad("s1", "ROPE", 45.0))
+            received.awaitStepLoad("s1", "owed")
+            awaitButtonHolds(true)
+
+            // Logged: s1 goes out, but the motor doesn't show it. An attachment-only step load replaces it and waits
+            // for that weight.
+            repo.resetReps()
+            whileDaemonStreams(weightOn = false) { withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) } }
+            received.awaitStepLoad("s1", "sent")
+            ws.send("""{"type":"step_load","id":"s2","accessory":"BAR"}""")
+            received.awaitStepLoad("s2", "sent")
+            val socket = repo.localDaemon.currentSocket()
+
+            // Its resend is refused as the motor board link drops: the weight is owed again.
+            refuseOnlyType.set("set_weight")
+            refuseLoads.set(LOAD_REFUSED_LINK_LOST)
+            repo.heldWeightLandMsForTest = 300L
+            whileDaemonStreams(weightOn = false, accessory = "BAR") {
+                withTimeout(5_000) { while (commands("set_weight").size < 2) delay(20) }
+            }
+            repo.heldWeightLandMsForTest = 60_000L
+            whileDaemonStreams(weightOn = false, accessory = "BAR", linkLost = true) {
+                withTimeout(5_000) { while (repo.owedWeightForTest() != 45.0) delay(20) }
+            }
+            refuseLoads.set(null)
+
+            // The board link is back, on the same socket: the owed weight goes out there, gets its own acknowledgement,
+            // and a frame after it showing the weight releases the button.
+            whileDaemonStreams(weightOn = false, accessory = "BAR") {
+                withTimeout(15_000) { while (commands("set_weight").size < 3) delay(20) }
+            }
+            whileDaemonStreams(weightOn = false, accessory = "BAR", targetLb = 45.0) { awaitButtonHolds(true, false) }
+            assertSame(socket, repo.localDaemon.currentSocket(), "the socket changed")
             ws.close(1000, null)
         }
     }
