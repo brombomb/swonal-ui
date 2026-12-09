@@ -195,7 +195,7 @@ class BootSequenceTest {
         try {
             // The live ownership check says "can't tell" during boot work, before any root command.
             var owns: Boolean? = null
-            kotlinx.coroutines.runBlocking { owns = com.swonal.kiosk.util.DevicePower.swonalOwnsMotorNow() }
+            kotlinx.coroutines.runBlocking { owns = com.swonal.kiosk.util.DevicePower.swonalOwnsMotorNow(com.swonal.kiosk.net.SwonalPreferences.DEFAULT_DAEMON_URL) }
             assertEquals(false, owns)
             var outcome: com.swonal.kiosk.util.PowerActionLockPolicy.Outcome? = null
             var asked = 0
@@ -203,7 +203,7 @@ class BootSequenceTest {
                 outcome = com.swonal.kiosk.util.PowerActionLockPolicy.resolveLock(
                     action = com.swonal.kiosk.util.DevicePower.Action.RESTART,
                     requestLock = { com.swonal.kiosk.util.PowerActionLockPolicy.LockAnswer.NO_ANSWER },
-                    swonalOwnsMotor = { com.swonal.kiosk.util.DevicePower.swonalOwnsMotorNow() },
+                    swonalOwnsMotor = { com.swonal.kiosk.util.DevicePower.swonalOwnsMotorNow(com.swonal.kiosk.net.SwonalPreferences.DEFAULT_DAEMON_URL) },
                     weightReportedOn = { false },
                     ownershipUncertain = { false },
                     confirmation = com.swonal.kiosk.util.RestartConfirmation { testScheduler.currentTime },

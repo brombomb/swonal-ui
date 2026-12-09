@@ -96,16 +96,23 @@ class OwnershipUncertainty(
 
     /**
      * After the boot motor command. [definitive]: it exited with a status, so the pending record is
-     * removed. Otherwise it may still be running: the sticky mark is written first. Never throws.
+     * removed. Otherwise it may still be running: the pending record becomes the sticky mark, and is
+     * removed only once that mark is committed. If the mark can't be saved, the pending record stays,
+     * so a later process still starts uncertain. Never throws.
      */
     fun finishBootWork(definitive: Boolean) {
         synchronized(storeLock) {
-            if (!definitive) {
-                if (!store.markThisBoot()) onMarkerNotSaved()
+            if (definitive) {
+                // A removal that fails leaves the record: a later process reads it as uncertain.
+                if (!store.clearBootWorkPending()) uncertain = true
+            } else {
                 uncertain = true
+                if (store.markThisBoot()) {
+                    store.clearBootWorkPending()
+                } else {
+                    onMarkerNotSaved()
+                }
             }
-            // Removing the record fails safe: left behind, a later process reads it as uncertain.
-            if (!store.clearBootWorkPending() && definitive) uncertain = true
             bootWorkInFlight = false
         }
     }
@@ -141,6 +148,9 @@ class OwnershipUncertainty(
         /** Tests: every save fails (nothing is written). */
         @Volatile var failSaves = false
 
+        /** Tests: only the sticky mark's save fails. */
+        @Volatile var failStickyMarks = false
+
         @Volatile var loads = 0
 
         override fun markedThisBoot(): Boolean {
@@ -149,7 +159,7 @@ class OwnershipUncertainty(
         }
 
         override fun markThisBoot(): Boolean {
-            if (failSaves) return false
+            if (failSaves || failStickyMarks) return false
             recordedBoot = currentBoot
             return true
         }
