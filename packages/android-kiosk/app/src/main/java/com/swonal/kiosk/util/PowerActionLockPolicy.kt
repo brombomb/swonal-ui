@@ -5,6 +5,7 @@ import com.swonal.kiosk.receiver.MotorStateCheck
 import com.swonal.kiosk.receiver.StockServiceState
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -263,29 +264,25 @@ object PowerActionLockPolicy {
      * Runs [prepare] (the bookkeeping before the command, which does I/O) and then decides, right
      * before the command, whether to issue it. When [listening] (the no-answer path), a lock request
      * keeps going out while [prepare] runs, one at a time: the next [LOCK_RETRY_INTERVAL_MS] after
-     * the previous one finished, so the kiosk is still listening until the command without piling
-     * up acquisitions at a hung daemon. Once [prepare] ends no more go out, and the request still
-     * out is waited for before deciding: one still unfinished is never taken as silence, and any reply
-     * byte makes it an answer ([LockAnswer] from [requestLock]), which wins over the restart without
-     * confirmation. Requests sent by others meanwhile (the lock keeper's, [otherReplies]) count the
-     * same way: those still out are waited for, and a reply to one since the attempt began
-     * ([otherRepliesMark]) is an answer too. An error from either source refuses, even if an
-     * acknowledgement came before or after it. A hung daemon can therefore hold the command back by
-     * up to one request's read timeout. [weightReportedOn] should latch any weight-on reading since the
-     * attempt began. [prepare] returns whether the pending-power record was saved to disk; on the
-     * no-answer path a restart goes ahead only if it was ([BeforeCommand.REFUSE_RECORD_NOT_SAVED]).
-     * [onRequestsStopped] runs (when [listening]) once this attempt's own requests are done and
-     * before [otherReplies] are drained: [untilCommand] closes admission there, so no other request
-     * can start between the drain and the command.
+     * the previous one finished, so the kiosk is still listening until the command; the first goes
+     * out before [prepare] starts, so at least one fresh request is always answered or given up on
+     * before the decision. Once [prepare]
+     * ends no more go out, and the request still out is waited for before deciding: one still
+     * unfinished is never taken as silence. An acknowledgement (a complete 2xx status) takes the
+     * confirm-off path first; any other reply (an error status, or bytes that never made a
+     * status) refuses, even if an acknowledgement came before or after it. A hung daemon can
+     * therefore hold the command back by up to one request's read timeout. Only this attempt's own
+     * requests count: [untilCommand] owns the lock channel meanwhile, so nobody else's request is
+     * on the wire. [weightReportedOn] should latch any weight-on reading since the weight was
+     * confirmed off, or on the no-answer path since the attempt began. [prepare] returns whether
+     * the pending-power record was saved to disk; on the no-answer path a restart goes ahead only if
+     * it was ([BeforeCommand.REFUSE_RECORD_NOT_SAVED]).
      */
     suspend fun prepareCommand(
         listening: Boolean,
         requestLock: suspend () -> LockAnswer,
         weightReportedOn: () -> Boolean,
         ownershipUncertain: () -> Boolean,
-        otherReplies: LockReplyLog? = null,
-        otherRepliesMark: Long = 0L,
-        onRequestsStopped: () -> Unit = {},
         prepare: suspend () -> Boolean
     ): BeforeCommand = coroutineScope {
         val outer = this
@@ -293,11 +290,12 @@ object PowerActionLockPolicy {
         val ownError = AtomicBoolean(false)
         val sent = java.util.Collections.synchronizedList(ArrayList<Deferred<LockAnswer>>())
         // Requests are siblings of the sending loop (in [outer]), so stopping the loop doesn't cancel
-        // them. One at a time: the next only after the previous one finished.
+        // them. One at a time: the next only after the previous one finished. The first goes out at
+        // once, before [prepare] starts, so the decision always has at least one fresh answer.
         val sender = if (listening) {
-            launch {
+            launch(start = CoroutineStart.UNDISPATCHED) {
                 while (!ownAck.get() && !ownError.get()) {
-                    val request = outer.async {
+                    val request = outer.async(start = CoroutineStart.UNDISPATCHED) {
                         requestLock().also {
                             when (it) {
                                 LockAnswer.ACKNOWLEDGED -> ownAck.set(true)
@@ -322,57 +320,37 @@ object PowerActionLockPolicy {
         sender?.join()
         // Every request finishes on the kiosk's side first (a reply queued at the boundary included).
         synchronized(sent) { ArrayList(sent) }.awaitAll()
-        if (listening) {
-            onRequestsStopped()
-            otherReplies?.awaitNoneOut()
-        }
-        // Any error from either source refuses, whatever came before or after it.
-        val keeper = if (listening) otherReplies?.replySince(otherRepliesMark) else null
-        val late = when {
-            ownError.get() || keeper == LockAnswer.ERROR -> LockAnswer.ERROR
-            ownAck.get() || keeper == LockAnswer.ACKNOWLEDGED -> LockAnswer.ACKNOWLEDGED
-            else -> null
-        }
         when {
             // The marker gates only the no-answer path (see resolveLock).
             listening && ownershipUncertain() -> BeforeCommand.REFUSE_OWNERSHIP_UNCERTAIN
             weightReportedOn() -> BeforeCommand.REFUSE_WEIGHT_ON
             listening && !recordSaved -> BeforeCommand.REFUSE_RECORD_NOT_SAVED
-            late == LockAnswer.ACKNOWLEDGED -> BeforeCommand.CONFIRM_OFF_FIRST
-            late == LockAnswer.ERROR -> BeforeCommand.REFUSE
+            ownError.get() -> BeforeCommand.REFUSE
+            ownAck.get() -> BeforeCommand.CONFIRM_OFF_FIRST
             else -> BeforeCommand.GO
         }
     }
 
     /**
-     * Immediately before the command, after [prepareCommand] said [BeforeCommand.GO]: drains any
-     * request still out in [otherReplies] (none can start while [untilCommand] holds admission
-     * closed), runs [recordDispatch] (the durable "the command may be running" record, which does
-     * I/O) and then checks again, because a weight-on frame or a reply byte (a request still on the
-     * wire after its caller stopped waiting) can land during that write. [weightReportedOn] should
-     * latch any weight-on reading from the point the weight was confirmed off, or on the no-answer
-     * path since the attempt began. When [listening] (the no-answer path), a reply since
-     * [otherRepliesMark] means the daemon answered after all ([BeforeCommand.CONFIRM_OFF_FIRST]),
-     * an error refuses, and the ownership marker refuses too. Anything but [BeforeCommand.GO]
-     * means nothing was dispatched. [recordDispatch] returning false gives
+     * Immediately before the command, after [prepareCommand] said [BeforeCommand.GO]: runs
+     * [recordDispatch] (the durable "the command may be running" record, which does I/O) and then
+     * checks again, because a weight-on frame can land during that write. [weightReportedOn] latches
+     * as for [prepareCommand]; on the no-answer path ([listening]) the ownership marker refuses
+     * too. No lock reply can land meanwhile: [untilCommand] owns the lock channel, its own requests
+     * are all done, and every older connection was closed when it took the channel. Anything but
+     * [BeforeCommand.GO] means nothing was dispatched. [recordDispatch] returning false gives
      * [BeforeCommand.REFUSE_RECORD_NOT_SAVED].
      */
     suspend fun recordDispatchAndRecheck(
         listening: Boolean,
         recordDispatch: suspend () -> Boolean,
         weightReportedOn: () -> Boolean,
-        ownershipUncertain: () -> Boolean,
-        otherReplies: LockReplyLog? = null,
-        otherRepliesMark: Long = 0L
+        ownershipUncertain: () -> Boolean
     ): BeforeCommand {
-        if (listening) otherReplies?.awaitNoneOut()
         if (!recordDispatch()) return BeforeCommand.REFUSE_RECORD_NOT_SAVED
-        val keeper = if (listening) otherReplies?.replySince(otherRepliesMark) else null
         return when {
             listening && ownershipUncertain() -> BeforeCommand.REFUSE_OWNERSHIP_UNCERTAIN
             weightReportedOn() -> BeforeCommand.REFUSE_WEIGHT_ON
-            keeper == LockAnswer.ERROR -> BeforeCommand.REFUSE
-            keeper == LockAnswer.ACKNOWLEDGED -> BeforeCommand.CONFIRM_OFF_FIRST
             else -> BeforeCommand.GO
         }
     }
@@ -397,65 +375,64 @@ object PowerActionLockPolicy {
      * Everything from the lock outcome to the command: the Restart / Shut Down wiring, kept here
      * so it can be tested without Android.
      *
+     * First it owns the lock channel: [stopKeeper] stops the lock keeper and waits for it, then
+     * [takeChannel] closes every open lock connection (so no stale reply byte can be read after
+     * this) and keeps everyone else off the channel. From then on only this attempt's own,
+     * fresh requests ([requestLock], through the owner) count.
+     *
      * Starts on the confirm-off path ([startWithConfirmOff]: [confirmOff] must report the weight
      * confirmed off) or the no-answer path. Then [prepareCommand] (with [prepare], given whether
      * this pass listens for an answer) and, on [BeforeCommand.GO], [recordDispatchAndRecheck] (with
-     * [recordDispatch]), and only then [dispatch]. A weight-on frame counts from the point the
-     * weight was confirmed off ([weightOnMark] taken right after [confirmOff]), or on the no-answer
-     * path from [attemptWeightMark]: so an on-then-off pulse during the bookkeeping or the dispatch
-     * write refuses on either path, even if it's over by the next reading ([weightEngagedNow] is
-     * checked too).
+     * [recordDispatch]). A weight-on frame counts from the point the weight was confirmed off
+     * ([weightOnMark] taken right after [confirmOff]), or on the no-answer path from
+     * [attemptWeightMark]: so an on-then-off pulse during the bookkeeping or the dispatch write
+     * refuses on either path, even if it's over by the next reading ([weightEngagedNow] is checked
+     * too).
      *
-     * On the no-answer path, admission to [replies] closes once this attempt's own requests are
-     * done, before the requests others sent are drained, and stays closed through [dispatch]: no
-     * lock request (the keeper's included) can start between the final decision and the command,
-     * and a reply byte to one still on the wire is recorded in [replies] as it arrives. Admission
-     * reopens on every way out.
-     *
-     * Anything but [BeforeCommand.GO] runs [undo] (nothing was sent: drop the pending-power
-     * record and stop the lock keeper). [BeforeCommand.CONFIRM_OFF_FIRST] (the daemon answered
-     * after all) then goes round again on the confirm-off path.
+     * On [BeforeCommand.GO] the channel is released (so the lock keeper can run again while the
+     * command does), and only then [dispatch] runs. Anything else runs [undo] (nothing was sent:
+     * drop the pending-power record); [BeforeCommand.CONFIRM_OFF_FIRST] (this attempt's own
+     * acquisition was acknowledged) then goes round again on the confirm-off path. The channel is
+     * released on every way out.
      */
     suspend fun <M> untilCommand(
         startWithConfirmOff: Boolean,
+        stopKeeper: suspend () -> Unit,
+        takeChannel: suspend () -> LockChannel.Owner,
+        requestLock: suspend (LockChannel.Owner) -> LockAnswer,
         confirmOff: suspend () -> WeightOffConfirmation.Result,
-        requestLock: suspend () -> LockAnswer,
         weightEngagedNow: () -> Boolean,
         weightOnMark: () -> M,
         weightOnFrameSince: (M) -> Boolean,
         attemptWeightMark: M,
         ownershipUncertain: () -> Boolean,
-        replies: LockReplyLog,
-        repliesMark: Long,
         prepare: suspend (listening: Boolean) -> Boolean,
         recordDispatch: suspend () -> Boolean,
         undo: suspend () -> Unit,
         dispatch: suspend () -> Unit
     ): UntilCommand {
-        var confirmingOff = startWithConfirmOff
-        while (true) {
-            var weightMark = attemptWeightMark
-            if (confirmingOff) {
-                val confirmation = confirmOff()
-                if (confirmation != WeightOffConfirmation.Result.CONFIRMED_OFF) {
-                    return UntilCommand.NotConfirmedOff(confirmation)
+        stopKeeper()
+        val owner = takeChannel()
+        try {
+            var confirmingOff = startWithConfirmOff
+            while (true) {
+                var weightMark = attemptWeightMark
+                if (confirmingOff) {
+                    val confirmation = confirmOff()
+                    if (confirmation != WeightOffConfirmation.Result.CONFIRMED_OFF) {
+                        return UntilCommand.NotConfirmedOff(confirmation)
+                    }
+                    // From here the weight must stay off: a frame reading it on refuses, even if off again.
+                    weightMark = weightOnMark()
                 }
-                // From here the weight must stay off: a frame reading it on refuses, even if off again.
-                weightMark = weightOnMark()
-            }
-            val listening = !confirmingOff
-            val mark = weightMark
-            val weightReportedOn = { weightEngagedNow() || weightOnFrameSince(mark) }
-            var admission: LockReplyLog.Admission? = null
-            try {
+                val listening = !confirmingOff
+                val mark = weightMark
+                val weightReportedOn = { weightEngagedNow() || weightOnFrameSince(mark) }
                 val prepared = prepareCommand(
                     listening = listening,
-                    requestLock = requestLock,
+                    requestLock = { requestLock(owner) },
                     weightReportedOn = weightReportedOn,
                     ownershipUncertain = ownershipUncertain,
-                    otherReplies = replies,
-                    otherRepliesMark = repliesMark,
-                    onRequestsStopped = { admission = replies.closeAdmission() },
                     prepare = { prepare(listening) }
                 )
                 val next = if (prepared != BeforeCommand.GO) {
@@ -465,21 +442,20 @@ object PowerActionLockPolicy {
                         listening = listening,
                         recordDispatch = recordDispatch,
                         weightReportedOn = weightReportedOn,
-                        ownershipUncertain = ownershipUncertain,
-                        otherReplies = replies,
-                        otherRepliesMark = repliesMark
+                        ownershipUncertain = ownershipUncertain
                     )
                 }
                 if (next == BeforeCommand.GO) {
+                    owner.release()
                     dispatch()
                     return UntilCommand.Dispatched
                 }
                 undo()
                 if (next != BeforeCommand.CONFIRM_OFF_FIRST) return UntilCommand.Refused(next, confirmedOff = confirmingOff)
                 confirmingOff = true
-            } finally {
-                admission?.reopen()
             }
+        } finally {
+            owner.release()
         }
     }
 

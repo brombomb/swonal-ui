@@ -16,11 +16,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 import kotlinx.serialization.json.Json
@@ -287,140 +284,91 @@ object AppUpdateManager {
 
     /**
      * [setDaemonMaintenanceLock], but tells an error answer from no answer at all (connection
-     * refused, or nothing back within [maintenanceLockAnswerTimeoutMs]), which Restart handles
-     * differently ([com.swonal.kiosk.util.PowerActionLockPolicy]). A reply cut short or stalled
-     * after its first byte (e.g. half a status line) is an answer: something is listening, so it's
-     * an error.
+     * refused, timed out, or dropped before a single byte came back), which Restart handles
+     * differently ([com.swonal.kiosk.util.PowerActionLockPolicy]). [LockAnswer.ACKNOWLEDGED] only
+     * from a complete 2xx status line; a reply cut short after its first byte (e.g. half a status
+     * line) is an answer, but an error.
      *
-     * At most one maintenance-lock request is on the wire at a time, from any caller, and it stays
-     * there until the daemon answers it or the connection closes: a caller that stops waiting (its
-     * [maintenanceLockAnswerTimeoutMs] ran out, or it was cancelled) doesn't close it. So however
-     * many requests time out on the kiosk's side, at most one acquisition can be waiting at the
-     * daemon. While one is out, a request for the same state waits on it (its answer is the
-     * answer) instead of sending another; a request for the other state goes out once it's
-     * answered. The latest state asked for wins: when the request on the wire finishes, if a
-     * different state was asked for meanwhile, that is sent at once, even if nobody waits for it any
-     * more (so a lock granted after the kiosk gave up and asked for a release is released).
-     *
-     * Every request goes through [maintenanceLockReplies], and every reply byte is recorded there as
-     * it arrives, even when its caller has stopped waiting.
+     * Goes through [maintenanceLockChannel]: one request on the wire at a time, each closed after
+     * the daemon client's 10 s read timeout, and the newest state asked for wins (a superseded
+     * caller gets [LockAnswer.NO_ANSWER] without sending).
      */
     suspend fun requestDaemonMaintenanceLock(
         localDaemonUrl: String,
         locked: Boolean
-    ): LockAnswer = maintenanceLockReplies.record { awaitMaintenanceLockAnswer(localDaemonUrl, locked) }
+    ): LockAnswer = maintenanceLockChannel.request(localDaemonUrl, locked)
 
-    /** Every maintenance-lock reply, from any caller (see [requestDaemonMaintenanceLock]). */
-    val maintenanceLockReplies = com.swonal.kiosk.util.LockReplyLog()
+    /** The one channel to the daemon's maintenance lock (see [com.swonal.kiosk.util.LockChannel]). */
+    val maintenanceLockChannel = com.swonal.kiosk.util.LockChannel { url, locked -> sendMaintenanceLockRequest(url, locked) }
 
-    /** How long a caller waits for its answer: the daemon client's read timeout. */
+    /** The read timeout of each maintenance-lock request (the daemon client's). Tests shorten it. */
     @Volatile
-    internal var maintenanceLockAnswerTimeoutMs = 10_000L
+    internal var maintenanceLockReadTimeoutMs = 10_000L
 
-    private class LockRequest(val url: String, val locked: Boolean) {
-        lateinit var call: Call
-        lateinit var answer: Deferred<LockAnswer>
-        val sockets = ReadDetectingSocketFactory { AppUpdateManager.maintenanceLockReplies.noteReply(LockAnswer.ACKNOWLEDGED) }
+    /** The call on the wire, so a Restart taking the channel can close it. */
+    @Volatile
+    private var lockCallOnTheWire: Call? = null
 
-        /** What a caller that stops waiting now should take: any byte back makes it an answer. */
-        fun answerSoFar(): LockAnswer = if (sockets.anyByteRead) LockAnswer.ERROR else LockAnswer.NO_ANSWER
-    }
+    /**
+     * Takes [maintenanceLockChannel] for a Restart / Shut Down, closing the request on the wire
+     * (its connection too, so no stale reply byte can be read after this).
+     */
+    suspend fun takeMaintenanceLockChannel(): com.swonal.kiosk.util.LockChannel.Owner =
+        maintenanceLockChannel.takeOwnership { lockCallOnTheWire?.cancel() }
 
-    private val lockSlot = Any()
-    private var onTheWire: LockRequest? = null
-
-    /** The latest state asked for, sent when the request on the wire finishes if it differs. */
-    private var wanted: Pair<String, Boolean>? = null
-    private val lockRequestScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
-    private suspend fun awaitMaintenanceLockAnswer(localDaemonUrl: String, locked: Boolean): LockAnswer {
-        val url = SwonalPreferences.normalizeLoopbackDaemonUrl(localDaemonUrl).trimEnd('/')
-        var current: LockRequest? = null
-        val answer = withTimeoutOrNull(maintenanceLockAnswerTimeoutMs) {
-            var heard: LockAnswer? = null
-            while (heard == null) {
-                val request = synchronized(lockSlot) {
-                    wanted = url to locked
-                    onTheWire?.takeIf { !it.answer.isCompleted } ?: sendLockRequest(url, locked)
-                }
-                current = request
-                val reply = request.answer.await()
-                // Another state's request in the way has finished: ours goes out next (or already
-                // has, sent as the latest state asked for).
-                if (request.url == url && request.locked == locked) heard = reply
-            }
-            heard
-        }
-        return answer ?: current?.answerSoFar() ?: LockAnswer.NO_ANSWER
-    }
-
-    /** Starts a request and puts it on the wire. Holding [lockSlot]. */
-    private fun sendLockRequest(url: String, locked: Boolean): LockRequest {
-        val request = LockRequest(url, locked)
+    private suspend fun sendMaintenanceLockRequest(
+        localDaemonUrl: String,
+        locked: Boolean
+    ): com.swonal.kiosk.util.LockChannel.Sent {
+        val base = SwonalPreferences.normalizeLoopbackDaemonUrl(localDaemonUrl).trimEnd('/')
         val body = """{"locked":$locked}""".toRequestBody(jsonMediaType)
         val req = Request.Builder()
-            .url("$url/api/motor/maintenance")
+            .url("$base/api/motor/maintenance")
             .post(body)
             .build()
         // A socket factory of its own also means a fresh connection: never a pooled one the
         // daemon may have dropped since. No pool either: the connection could never be reused.
-        // No read timeout: the request stays on the wire until the daemon answers or the
-        // connection closes (callers stop waiting on their own), and no silent retry may send it
-        // twice.
+        // No silent retry: it could send the request twice.
+        val sockets = ReadDetectingSocketFactory()
         val client = getDaemonHttpClient().newBuilder()
-            .socketFactory(request.sockets)
+            .socketFactory(sockets)
             .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
-            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .readTimeout(maintenanceLockReadTimeoutMs, TimeUnit.MILLISECONDS)
             .retryOnConnectionFailure(false)
             .build()
-        request.call = client.newCall(req)
-        request.answer = lockRequestScope.async {
-            executeLockRequest(request).also { maintenanceLockReplies.noteReply(it) }
-        }
-        onTheWire = request
-        request.answer.invokeOnCompletion { finished(request) }
-        return request
-    }
+        val call = client.newCall(req)
+        lockCallOnTheWire = call
+        try {
+            return suspendCancellableCoroutine { cont ->
+                // Cancelling the caller closes the connection at once.
+                cont.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : okhttp3.Callback {
+                    override fun onResponse(call: Call, response: Response) {
+                        val answer = response.use { if (it.isSuccessful) LockAnswer.ACKNOWLEDGED else LockAnswer.ERROR }
+                        cont.resume(com.swonal.kiosk.util.LockChannel.Sent(answer, abandoned = false))
+                    }
 
-    /** The request on the wire finished: send the latest state asked for if it differs. */
-    private fun finished(request: LockRequest) {
-        synchronized(lockSlot) {
-            if (onTheWire === request) onTheWire = null
-            val next = wanted ?: return
-            if (onTheWire == null && (next.first != request.url || next.second != request.locked)) {
-                sendLockRequest(next.first, next.second)
+                    override fun onFailure(call: Call, e: IOException) {
+                        val sent = when {
+                            // Something answered, just not with valid HTTP: not a silent daemon.
+                            e is ProtocolException || sockets.anyByteRead ->
+                                com.swonal.kiosk.util.LockChannel.Sent(LockAnswer.ERROR, abandoned = false)
+                            // Never reached the daemon.
+                            e is java.net.ConnectException ->
+                                com.swonal.kiosk.util.LockChannel.Sent(LockAnswer.NO_ANSWER, abandoned = false)
+                            // Timed out or closed with nothing back: it may still be applied later.
+                            else -> com.swonal.kiosk.util.LockChannel.Sent(LockAnswer.NO_ANSWER, abandoned = true)
+                        }
+                        cont.resume(sent)
+                    }
+                })
             }
-        }
-    }
-
-    /** Test only: abandons the request on the wire (closing its connection) and forgets the state asked for. */
-    internal fun resetMaintenanceLockRequestsForTest() {
-        val request = synchronized(lockSlot) {
-            wanted = null
-            onTheWire.also { onTheWire = null }
-        }
-        request?.call?.cancel()
-    }
-
-    private fun executeLockRequest(request: LockRequest): LockAnswer {
-        val sockets = request.sockets
-        return try {
-            request.call.execute().use {
-                if (it.isSuccessful) {
-                    LockAnswer.ACKNOWLEDGED
-                } else {
-                    LockAnswer.ERROR
-                }
-            }
-        } catch (e: ProtocolException) {
-            // Something answered, just not with valid HTTP: not a silent daemon.
-            LockAnswer.ERROR
-        } catch (e: IOException) {
-            if (sockets.anyByteRead) LockAnswer.ERROR else LockAnswer.NO_ANSWER
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            LockAnswer.ERROR
+            return com.swonal.kiosk.util.LockChannel.Sent(LockAnswer.ERROR, abandoned = false)
+        } finally {
+            if (lockCallOnTheWire === call) lockCallOnTheWire = null
         }
     }
 

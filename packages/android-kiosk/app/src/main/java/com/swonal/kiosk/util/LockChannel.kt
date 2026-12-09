@@ -1,0 +1,123 @@
+package com.swonal.kiosk.util
+
+import com.swonal.kiosk.util.PowerActionLockPolicy.LockAnswer
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * The kiosk's one channel to the daemon's maintenance lock (`POST /api/motor/maintenance`).
+ *
+ * - **One request on the wire at a time**, first come first served. Each request is bounded by
+ *   [send] itself (the daemon client's read timeout closes its connection), so a silent daemon
+ *   holds the channel for one timeout at most, never indefinitely.
+ * - **The newest state asked for wins.** A caller waiting its turn sends only if its state is
+ *   still the newest one asked for; a superseded caller returns [LockAnswer.NO_ANSWER] without
+ *   sending, and nobody re-sends a state on a later pass. So a release queued behind an
+ *   acquisition is dropped once a newer acquisition is asked for, and can't unlock after it.
+ * - **A Restart / Shut Down can own it** ([takeOwnership]): the request on the wire is cancelled
+ *   (its connection closed, so no stale reply byte can arrive later), everyone else waits until
+ *   [Owner.release], and only the owner's own requests go out meanwhile. The owner decides on
+ *   fresh answers only.
+ * - **Abandoned requests are recorded, not retired**: a request that timed out or was cancelled
+ *   after it may have reached the daemon can still be applied there later (until the daemon's
+ *   generation token, follow-up D1, can retire it). [acquisitionAbandonedSince] reports it.
+ *
+ * [send] returns the answer and whether the request was abandoned (sent, then neither answered nor
+ * refused). It must close its connection when cancelled.
+ */
+class LockChannel(private val send: suspend (url: String, locked: Boolean) -> Sent) {
+
+    /** What one request did: its [answer], and whether it was [abandoned] (may still land). */
+    data class Sent(val answer: LockAnswer, val abandoned: Boolean)
+
+    private val wire = Mutex()
+    private val state = Any()
+    private var generation = 0L
+
+    /** The state the newest request asked for (null before any). */
+    private var newestLocked: Boolean? = null
+
+    /** The generation of the newest acquisition that was abandoned, or 0. */
+    private var lastAbandonedAcquisition = 0L
+
+    private val owned = MutableStateFlow(false)
+
+    /** Holds the channel for a Restart / Shut Down until [release]. */
+    inner class Owner internal constructor() {
+        private val released = AtomicBoolean(false)
+
+        /** Sends [locked] at once (nobody else is on the wire). */
+        suspend fun request(url: String, locked: Boolean): LockAnswer {
+            check(!released.get()) { "released" }
+            return sendNow(next(locked), url, locked)
+        }
+
+        /** Lets everyone else back on the channel (once; later calls do nothing). */
+        fun release() {
+            if (released.compareAndSet(false, true)) {
+                owned.value = false
+                wire.unlock()
+            }
+        }
+    }
+
+    /** Asks for [locked] (see the class comment). */
+    suspend fun request(url: String, locked: Boolean): LockAnswer {
+        val mine = next(locked)
+        while (true) {
+            owned.first { !it }
+            wire.lock()
+            if (owned.value) {
+                // A Restart / Shut Down took the channel while this caller waited its turn.
+                wire.unlock()
+                continue
+            }
+            try {
+                // Superseded: a newer request asked for the other state. Never send a stale state.
+                if (synchronized(state) { newestLocked != locked }) return LockAnswer.NO_ANSWER
+                return sendNow(mine, url, locked)
+            } finally {
+                wire.unlock()
+            }
+        }
+    }
+
+    /**
+     * Takes the channel: others wait from now on, the request on the wire (if any) is cancelled
+     * through [cancelOnTheWire], and this returns once it has finished.
+     */
+    suspend fun takeOwnership(cancelOnTheWire: () -> Unit): Owner {
+        owned.value = true
+        cancelOnTheWire()
+        wire.lock()
+        return Owner()
+    }
+
+    /** Whether a Restart / Shut Down owns the channel now. */
+    val isOwned: Boolean get() = owned.value
+
+    /** A generation mark, for [acquisitionAbandonedSince]. */
+    fun mark(): Long = synchronized(state) { generation }
+
+    /**
+     * Whether an acquisition sent since [mark] was abandoned: it may still be applied at the daemon
+     * later, even after a release the daemon acknowledged (the daemon doesn't order connections it
+     * accepts together, and can't retire a stale acquisition until D1).
+     */
+    fun acquisitionAbandonedSince(mark: Long): Boolean = synchronized(state) { lastAbandonedAcquisition > mark }
+
+    private fun next(locked: Boolean): Long = synchronized(state) {
+        newestLocked = locked
+        ++generation
+    }
+
+    private suspend fun sendNow(mine: Long, url: String, locked: Boolean): LockAnswer {
+        val sent = send(url, locked)
+        synchronized(state) {
+            if (sent.abandoned && locked) lastAbandonedAcquisition = maxOf(lastAbandonedAcquisition, mine)
+        }
+        return sent.answer
+    }
+}
