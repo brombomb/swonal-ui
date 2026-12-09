@@ -31,9 +31,10 @@ import java.util.Locale
 import java.util.TimeZone
 
 /**
- * Awards tab: the lifter's score, current and longest weekly streak, what this week still needs, and
- * the awards closest to done ("Next up"), then every ladder and badge ([AwardsCollection]). Everything
- * is computed from History data by [awardsFor]; a failed read shows an error row, never zeros.
+ * Awards tab, top to bottom: the lifter's score as the headline of the "Awards" title row; the Weekly
+ * streak section (current and longest streak, and what this week still needs); the awards closest to
+ * done ("Next up"); then every ladder and badge ([AwardsCollection]). Everything is computed from
+ * History data by [awardsFor]; a failed read shows an error row, never zeros.
  */
 class AwardsTab : HistoryPage {
     override val title: String = "Awards"
@@ -296,11 +297,43 @@ private class AwardsPanel(
         }
     }
 
+    /**
+     * The tab's top: the "Awards" title with the score headline on its right ("SCORE 1,250 pts", one
+     * TalkBack stop), then the Weekly streak section: the current and longest streak tiles and this
+     * week's status line (read by TalkBack without its emoji).
+     */
     private fun renderHeader(h: AwardsTabModel.Header) {
-        body.addView(sectionTitle("Awards"))
         body.addView(LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
-            val tiles = listOf("Score" to h.score, "Current streak" to h.currentStreak, "Longest streak" to h.longestStreak)
+            // Baseline-aligned (the default), so the score sits on the title's baseline.
+            addView(sectionTitle("Awards"), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                contentDescription = h.scoreDescription
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                addView(mutedText("SCORE", 14f).apply {
+                    typeface = SwonalFonts.interBold(ctx)
+                    maxLines = 1
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                })
+                addView(TextView(ctx).apply {
+                    text = h.score
+                    textSize = 20f
+                    typeface = SwonalFonts.interBlack(ctx)
+                    setTextColor(p.textPrimary)
+                    maxLines = 1
+                    setPadding(host.dp(10), 0, 0, 0)
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                })
+                // The value (the last child) gives the group its baseline, for the row above. Set only
+                // after the children are added: the setter throws for an index that isn't a child yet.
+                baselineAlignedChildIndex = childCount - 1
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        })
+        body.addView(sectionTitle("Weekly streak").apply { setPadding(0, host.dp(16), 0, host.dp(10)) })
+        body.addView(LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            val tiles = listOf("Current streak" to h.currentStreak, "Longest streak" to h.longestStreak)
             tiles.forEachIndexed { i, (label, value) ->
                 addView(tile(label, value), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                     if (i < tiles.lastIndex) marginEnd = host.dp(10)
@@ -310,6 +343,7 @@ private class AwardsPanel(
         })
         body.addView(TextView(ctx).apply {
             text = h.thisWeek
+            contentDescription = h.thisWeekSpoken
             textSize = 16f
             typeface = SwonalFonts.interSemiBold(ctx)
             setTextColor(if (h.thisWeekDone) p.successText else p.textPrimary)
