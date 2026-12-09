@@ -3490,10 +3490,13 @@ def test_websocket_expect_accessory_ack_error_and_health(monkeypatch):
         assert client.get("/health").json()["expected_accessory"] is None
 
 
-def _link_bridge_with_reconnect(monkeypatch, tmp_path, log: list):
-    """A live-hardware bridge on LinkFakeController whose reconnect waits for gate["ok"]."""
+def _link_bridge_with_reconnect(
+    monkeypatch, tmp_path, log: list, controller_cls: type = LinkFakeController
+):
+    """A live-hardware bridge on LinkFakeController (or `controller_cls`) whose reconnect waits
+    for gate["ok"]."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 0.05)
-    first = LinkFakeController("old", log)
+    first = controller_cls("old", log)
     second = LinkFakeController("new", log)
     gate = {"ok": False}
 
@@ -4338,12 +4341,16 @@ async def test_paused_cutoffs_act_again_once_a_held_press_stops_confirming(
         await _stop_loop(bridge)
 
 
-def _timed_disables(ctrl: "LinkFakeController", slow_after_first: float = 0.0):
+def _timed_disables(
+    ctrl: "LinkFakeController", slow_after_first: float = 0.0, serialized: bool = False
+):
     """Record when each disable write starts, and the most writes in flight at once. Every write
-    after the first takes `slow_after_first` seconds in its worker thread."""
+    after the first takes `slow_after_first` seconds in its worker thread. `serialized`: one
+    write at a time, as swolectl's _write_lock sends them."""
     starts: list = []
     in_flight = [0, 0]  # now, most at once
     lock = threading.Lock()
+    write_lock = threading.Lock()
     original = ctrl.disable_resistance
 
     def disable_resistance():
@@ -4353,9 +4360,15 @@ def _timed_disables(ctrl: "LinkFakeController", slow_after_first: float = 0.0):
             in_flight[0] += 1
             in_flight[1] = max(in_flight[1], in_flight[0])
         try:
-            if later and slow_after_first:
-                time.sleep(slow_after_first)
-            original()
+            if serialized:
+                write_lock.acquire()
+            try:
+                if later and slow_after_first:
+                    time.sleep(slow_after_first)
+                original()
+            finally:
+                if serialized:
+                    write_lock.release()
         finally:
             with lock:
                 in_flight[0] -= 1
@@ -4369,8 +4382,8 @@ async def test_held_press_confirmation_is_capped_when_weight_offs_keep_coming(
     monkeypatch, tmp_path
 ):
     """WEIGHT OFF keeps arriving past the lock (any source that bumps _off_epoch, e.g. a
-    failsafe in a loop) while the held press confirms, each new one while earlier writes are
-    still in flight: each makes it confirm again, but the whole confirmation is capped at
+    failsafe in a loop) while the held press confirms, new ones while earlier writes are still
+    in flight: each makes it confirm again, but the whole confirmation is capped at
     HELD_PRESS_CONFIRM_CAP_SEC from the press's write. Then it stops (no write of its own after
     the first), releases the command lock, and stays in FAULT with the weight possibly on."""
     cap = 0.6
@@ -4408,14 +4421,74 @@ async def test_held_press_confirmation_is_capped_when_weight_offs_keep_coming(
         assert bridge.weight_enabled is True
         assert bridge._held_press_confirming is False
         assert not bridge._cmd_lock.locked()
-        assert in_flight[1] >= 2  # a WEIGHT OFF arrived while an earlier write was in flight
         assert len(weight_offs) >= 3  # it did have to confirm again several times
-        # The press wrote once; every other write is one of the WEIGHT OFFs.
-        assert len(_motor_writes(log, "old", writes_before)) <= 1 + len(weight_offs)
+        writes = len(_motor_writes(log, "old", writes_before))
+        # The press wrote once; every other write is one of the WEIGHT OFFs, and those arriving
+        # while one was in flight shared the write that followed it.
+        assert writes < 1 + len(weight_offs)
+        assert in_flight[1] <= 2  # the press's own write and at most one WEIGHT OFF
     finally:
         await _finish_task(spam)
         await _finish_task(press)
         for task in weight_offs:
+            await _finish_task(task)
+        await _stop_loop(bridge)
+
+
+@pytest.mark.asyncio
+async def test_weight_off_behind_a_held_press_waits_for_at_most_two_slow_writes(
+    monkeypatch, tmp_path
+):
+    """A stalled port: each WEIGHT OFF write takes 0.3 s, one at a time (as swolectl sends
+    them), and WEIGHT OFFs arrive every 20 ms while the held press confirms. Those arriving
+    while one is in flight share the write that follows it, so the press drains at most two
+    of them, and a WEIGHT OFF queued for the lock right after the bypass closed gets it soon
+    after the cap, not after one write per request."""
+    cap = 0.6
+    write_time = 0.3
+    log: list = []
+    bridge, first, _gate = _link_bridge_with_reconnect(monkeypatch, tmp_path, log)
+    await bridge.initialize()
+    monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 1e9)  # only the refusal acts
+    monkeypatch.setattr(motor_bridge_mod, "HELD_PRESS_CONFIRM_CAP_SEC", cap)
+    starts, _in_flight = _timed_disables(first, slow_after_first=write_time, serialized=True)
+    weight_offs: list = []
+    queued: list = []
+
+    async def keep_sending_weight_off():
+        while True:
+            if bridge._can_preempt_bring_up():
+                weight_offs.append(asyncio.ensure_future(bridge.disable_resistance()))
+            elif not bridge._bring_up_active and bridge._cmd_lock.locked() and not queued:
+                # The bypass just closed: an emergency WEIGHT OFF now waits for the lock.
+                emergency = asyncio.ensure_future(bridge.disable_resistance())
+                queued.append((time.monotonic(), emergency))
+            await asyncio.sleep(0.02)
+
+    press = None
+    spam = None
+    try:
+        bridge.set_button_engage_hold(True)
+        first._new_sample(device_enabled=True)  # the board latched button 2 on by itself
+        press = asyncio.ensure_future(bridge.toggle_resistance(from_button=True))
+        assert await _wait_for(lambda: bridge._held_press_confirming)
+        spam = asyncio.ensure_future(keep_sending_weight_off())
+        with pytest.raises(StepLoadPendingRefused):
+            await asyncio.wait_for(press, 5.0)
+        assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is True
+        assert len(weight_offs) >= 10
+        # The press's own write, plus at most one in flight and one follow-up at each moment.
+        assert len(starts) <= 1 + int(cap / write_time) + 2
+        assert time.monotonic() - starts[0] <= cap + 2 * write_time + 0.3
+        assert queued, "no WEIGHT OFF was queued behind the closed bypass"
+        queued_at, emergency = queued[0]
+        await asyncio.wait_for(emergency, 3.0)
+        assert time.monotonic() - queued_at <= 3 * write_time + 0.4
+    finally:
+        await _finish_task(spam)
+        await _finish_task(press)
+        for task in weight_offs + [task for _t, task in queued]:
             await _finish_task(task)
         await _stop_loop(bridge)
 
@@ -4461,11 +4534,13 @@ async def test_held_press_checks_the_board_and_the_cap_after_the_last_drain(
     monkeypatch, tmp_path, during_drain
 ):
     """After the last confirmation the press still waits for the WEIGHT OFF writes sent past
-    the lock (_end_bring_up_offs), which yields to the event loop. A sample reading the latch on
-    in that time, or the cap running out meanwhile, must leave it in FAULT with the weight
-    possibly on, not report it off."""
+    the lock (_end_bring_up_offs), which yields to the event loop. A frame reading the latch on
+    in that time (even one the newest sample no longer shows), or the cap running out
+    meanwhile, must leave it in FAULT with the weight possibly on, not report it off."""
     log: list = []
-    bridge, first, _gate = _link_bridge_with_reconnect(monkeypatch, tmp_path, log)
+    bridge, first, _gate = _link_bridge_with_reconnect(
+        monkeypatch, tmp_path, log, controller_cls=BatchedLinkFake
+    )
     await bridge.initialize()
     monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 1e9)  # only the refusal acts
     monkeypatch.setattr(motor_bridge_mod, "HELD_PRESS_CONFIRM_CAP_SEC", 0.8)
@@ -4473,7 +4548,11 @@ async def test_held_press_checks_the_board_and_the_cap_after_the_last_drain(
 
     async def end_bring_up_offs():
         if during_drain == "latch_on":
-            first._new_sample(device_enabled=True)  # no WEIGHT OFF: the latch is set again
+            # No WEIGHT OFF: one read decodes [latch on, latch off], so the newest sample reads
+            # off and only the frame tap sees the on frame.
+            with first._batch_lock:
+                first._emit(device_enabled=True)
+                first._emit(device_enabled=False)
             await asyncio.sleep(0.05)
         else:
             await asyncio.sleep(0.9)  # the drain outlasts the cap
@@ -4562,6 +4641,52 @@ async def test_held_press_cancelled_twice_keeps_the_lock_until_its_write_returns
         assert bridge._held_press_confirming is False
     finally:
         release.set()
+        await _finish_task(press)
+        await _stop_loop(bridge)
+
+
+@pytest.mark.asyncio
+async def test_weight_off_late_in_a_failed_held_press_keeps_the_bar_tilt_dwell(
+    monkeypatch, tmp_path
+):
+    """The bar stays tilted while a held press confirms, and a WEIGHT OFF goes past the lock
+    late in a confirmation that then fails. That WEIGHT OFF must not restart the bar-tilt
+    dwell: the press ends in FAULT with the weight possibly on, and the tilt that came due
+    meanwhile fires on the next tick, not a full dwell later."""
+    log: list = []
+    bridge, first, _gate = _link_bridge_with_reconnect(monkeypatch, tmp_path, log)
+    cutouts: list = []
+    bridge.register_telemetry_callback(
+        lambda e: cutouts.append(time.monotonic()) if e.get("reason") == "BAR_TILT_CUTOUT" else None
+    )
+    await bridge.initialize()
+    monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 1e9)  # only the refusal acts
+    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.8)  # after bring-up
+    bridge.active_accessory = "BAR"
+    bridge.bar_tilt_enabled = True
+    bridge.bar_tilt_dwell_ms = 500
+    press = None
+    try:
+        bridge.set_button_engage_hold(True)
+        # The board latched button 2 on by itself, with the bar tilted; then no fresh telemetry,
+        # so the press can't confirm off. The telemetry loop keeps reading the tilted sample.
+        first._new_sample(
+            device_enabled=True, left_cable_position=120.0, right_cable_position=0.0
+        )
+        first.sends_samples = False
+        press = asyncio.ensure_future(bridge.toggle_resistance(from_button=True))
+        assert await _wait_for(lambda: bridge._held_press_confirming)
+        await asyncio.sleep(0.65)  # the dwell came due, held while the press confirms
+        assert cutouts == []
+        assert bridge._can_preempt_bring_up()
+        await bridge.disable_resistance()  # late in the confirmation, past the lock
+        with pytest.raises(StepLoadPendingRefused):
+            await asyncio.wait_for(press, 3.0)
+        ended = time.monotonic()
+        assert bridge.state == "FAULT"
+        assert await _wait_for(lambda: len(cutouts) > 0, 2.0)
+        assert cutouts[0] - ended < 0.25  # next tick, not a new 0.5 s dwell
+    finally:
         await _finish_task(press)
         await _stop_loop(bridge)
 

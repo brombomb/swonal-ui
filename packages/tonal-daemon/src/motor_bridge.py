@@ -498,6 +498,9 @@ class MotorBridge:
         # True while a refused button press waits for the board to confirm its disengage: then
         # only that confirmation clears weight_enabled, not a WEIGHT OFF sent past the lock.
         self._held_press_confirming = False
+        # Meanwhile, the WEIGHT OFF write waiting to follow the one in flight, which every WEIGHT
+        # OFF arriving until it starts shares (see _held_press_off_to_join()).
+        self._held_press_follow_up: Optional[asyncio.Future] = None
         # True from the start of a bring-up that will send its own disengage to end an engagement
         # the daemon commanded (e.g. a re-init from ACTIVE_WEIGHT_ON) until that disengage has
         # been confirmed or has failed, or a WEIGHT OFF has been sent meanwhile: until then the
@@ -1401,7 +1404,12 @@ class MotorBridge:
             await self._enable_resistance_unlocked()
 
     async def _disable_resistance_unlocked(self) -> None:
-        self._bar_tilt_start_time = None
+        if not self._held_press_confirming:
+            # While a refused button press confirms its disengage, a WEIGHT OFF sent past the lock
+            # leaves the bar-tilt dwell running: the weight still counts as possibly on, and if
+            # the press ends in FAULT a tilt that came due must fire on the next tick, not start a
+            # new dwell (see HELD_PRESS_CONFIRM_CAP_SEC).
+            self._bar_tilt_start_time = None
         self._mock_sim.clear_bar_tilt()
         self.last_interaction = time.monotonic()
         if self._link_lost and not self.mock_mode:
@@ -1488,11 +1496,45 @@ class MotorBridge:
         """
         self._off_epoch += 1
         self._bring_up_disengaging = False
-        off = asyncio.ensure_future(self._disable_resistance_unlocked())
-        self._bring_up_offs.append(off)
+        off = self._held_press_off_to_join()
+        if off is None:
+            off = asyncio.ensure_future(self._disable_resistance_unlocked())
+            self._bring_up_offs.append(off)
         # Shielded: if the caller gives up (e.g. a closed request), the write still completes
         # and the bring-up still waits for it and sees its result.
         await asyncio.shield(off)
+
+    def _held_press_off_to_join(self) -> Optional[asyncio.Future]:
+        """While a refused button press confirms its disengage (only then), at most one WEIGHT OFF
+        write sent past the lock is in flight and at most one waits to follow it, so the press's
+        drain of those writes, and so a WEIGHT OFF queued for the lock behind it, waits for at
+        most two writes however many arrive (swolectl sends them one at a time, each up to its
+        write timeout on a stalled port). Returns the write a WEIGHT OFF arriving now shares, or
+        None to send one now.
+
+        A WEIGHT OFF arriving while one is in flight shares the follow-up write, which starts
+        once that one has returned, so every WEIGHT OFF is still covered by a write that starts
+        after it arrived. No await here: the caller appends a new write before anything else
+        runs."""
+        if not self._held_press_confirming:
+            return None
+        follow_up = self._held_press_follow_up
+        if follow_up is not None and not follow_up.done():
+            return follow_up  # its write hasn't started yet
+        in_flight = [off for off in self._bring_up_offs if not off.done()]
+        if not in_flight:
+            return None
+        follow_up = asyncio.ensure_future(self._held_press_follow_up_off(in_flight))
+        self._held_press_follow_up = follow_up
+        self._bring_up_offs.append(follow_up)
+        return follow_up
+
+    async def _held_press_follow_up_off(self, in_flight: list) -> None:
+        """The follow-up WEIGHT OFF write (_held_press_off_to_join()): sent once the writes in
+        flight have returned (their failures are reported by their own tasks)."""
+        await asyncio.gather(*in_flight, return_exceptions=True)
+        self._held_press_follow_up = None  # from now on a WEIGHT OFF queues the next follow-up
+        await self._disable_resistance_unlocked()
 
     async def _end_bring_up_offs(self) -> Optional[BaseException]:
         """Stop letting WEIGHT OFF past the lock and wait for those already sent. Returns the
@@ -1655,21 +1697,23 @@ class MotorBridge:
         with their timers running, and fire on the next tick if this ends in FAULT (see
         HELD_PRESS_CONFIRM_CAP_SEC). Their writes returning leave weight_enabled set
         (_held_press_confirming): only this confirmation clears it, and after any of them it waits
-        for their writes and confirms again from samples received after them. All of it, each pass
-        included, must finish within HELD_PRESS_CONFIRM_CAP_SEC of the write, and a sample reading
-        the latch on while it drains their writes afterwards fails it. As after a bring-up, an
-        enable or toggle that waited for the lock meanwhile is refused (_off_epoch). Once confirmed,
-        the bridge is back in IDLE_WEIGHT_OFF with the weight off (or stays in FAULT, with the
-        weight off, if it was in FAULT before). If the write fails, the board doesn't confirm off in
-        time, a WEIGHT OFF sent meanwhile fails or comes after the last confirmation, the latch
-        reads on after it, the cap runs out, the link is lost meanwhile, or it is cancelled, it
-        stays in FAULT with weight_enabled True: /health and the apps report the weight possibly on,
-        and the heartbeat watchdog keeps retrying. That lasts until a later WEIGHT OFF's write
-        returns: as for any failed disengage, that clears weight_enabled without waiting for
-        telemetry, so /health then reports the weight off. FAULT stays, and in FAULT the
-        uncommanded-engage guard still disengages a latch that reads on. The failure is otherwise
-        only logged and the refusal still raised, so the apps are told why the press didn't engage.
-        Without a motor board (--mock) nothing can latch, so it is a plain disengage.
+        for their writes and confirms again from samples received after them. Those arriving while
+        one of their writes is in flight share the one write that follows it
+        (_held_press_off_to_join). All of it, each pass included, must finish within
+        HELD_PRESS_CONFIRM_CAP_SEC of the write, and a sample reading the latch on while it drains
+        their writes afterwards fails it. As after a bring-up, an enable or toggle that waited for
+        the lock meanwhile is refused (_off_epoch). Once confirmed, the bridge is back in
+        IDLE_WEIGHT_OFF with the weight off (or stays in FAULT, with the weight off, if it was in
+        FAULT before). If the write fails, the board doesn't confirm off in time, a WEIGHT OFF sent
+        meanwhile fails or comes after the last confirmation, the latch reads on after it, the cap
+        runs out, the link is lost meanwhile, or it is cancelled, it stays in FAULT with
+        weight_enabled True: /health and the apps report the weight possibly on, and the heartbeat
+        watchdog keeps retrying. That lasts until a later WEIGHT OFF's write returns: as for any
+        failed disengage, that clears weight_enabled without waiting for telemetry, so /health then
+        reports the weight off (main's WEIGHT OFF behaviour, on every FAULT path). FAULT stays, and
+        in FAULT the uncommanded-engage guard still disengages a latch that reads on. The failure is
+        otherwise only logged and the refusal still raised, so the apps are told why the press
+        didn't engage. Without a motor board (--mock) nothing can latch, so it is a plain disengage.
         """
         if self.state in ("STOCK_MODE", "DISCONNECTED") or self._read_only_link():
             return
@@ -1687,6 +1731,7 @@ class MotorBridge:
             deadline = time.monotonic() + HELD_PRESS_CONFIRM_CAP_SEC
             epoch = self._off_epoch
             self._held_press_confirming = True  # only this confirmation clears weight_enabled
+            self._held_press_follow_up = None
             self._bring_up_offs = []
             self._bring_up_active = True  # from here WEIGHT OFF doesn't wait for _cmd_lock
             watches: list = []  # the latch watch started right after the last confirmation
