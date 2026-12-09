@@ -9749,11 +9749,15 @@ class SwonalRepository(
 
     // --- AI Coach & Diagnostics ---
 
+    /** Guards [coachRequestSeq] and every coach reply written to the UI state. */
+    private val coachReplyLock = Any()
+
     /**
-     * Bumped by every [askCoach] that answers, so an answer that comes back after a newer [askCoach]
-     * (a weight off included) is dropped instead of replacing that one's reply.
+     * Bumped by every [askCoach] that answers, under [coachReplyLock] together with what it writes
+     * (the weight off's reply, a prompt's loading state), so an answer that comes back after a newer
+     * [askCoach] (a weight off included) is dropped instead of replacing that one's reply or loading state.
      */
-    private val coachRequestSeq = AtomicLong(0L)
+    private var coachRequestSeq = 0L
 
     /** Unit tests only: runs once an [askCoach] answer from the coach has been applied or dropped. */
     @Volatile
@@ -9772,11 +9776,13 @@ class SwonalRepository(
         val trimmed = prompt.trim()
         if (trimmed.isEmpty()) return
         if (LocalAiCoachEngine.isDisengageCommand(trimmed)) {
+            // First, outside the lock: nothing may delay WEIGHT OFF.
             disableWeight()
-            // Before the reply, so an older request's answer can't land after it (see below).
-            coachRequestSeq.incrementAndGet()
-            _uiStateFlow.update {
-                it.copy(coachLoading = false, coachReply = COACH_WEIGHT_OFF_REPLY, coachAction = null)
+            synchronized(coachReplyLock) {
+                coachRequestSeq++
+                _uiStateFlow.update {
+                    it.copy(coachLoading = false, coachReply = COACH_WEIGHT_OFF_REPLY, coachAction = null)
+                }
             }
             // Also as a message: a repeat leaves the state unchanged, and the coach reply isn't always shown.
             _effectsFlow.tryEmit(KioskEffect.ShowMessage(COACH_WEIGHT_OFF_REPLY))
@@ -9787,8 +9793,10 @@ class SwonalRepository(
         val uid = ui.activeUser?.id ?: return
         val telemetry = _telemetryFlow.value
         val vbt = _vbtFlow.value
-        val request = coachRequestSeq.incrementAndGet()
-        _uiStateFlow.update { it.copy(coachLoading = true) }
+        val request = synchronized(coachReplyLock) {
+            _uiStateFlow.update { it.copy(coachLoading = true) }
+            ++coachRequestSeq
+        }
         scope.launch {
             runCatching {
                 localAiCoach.ask(
@@ -9801,26 +9809,19 @@ class SwonalRepository(
                     velocityDropPct = vbt.velocityDropPct
                 )
             }.onSuccess { resp ->
-                val action = sanitizeCoachAction(resp.suggestedAction)
-                // Checked inside the update, which a weight off's reply makes retry: it bumps the
-                // sequence before it writes that reply.
-                _uiStateFlow.update {
-                    if (coachRequestSeq.get() != request) {
-                        it
-                    } else {
-                        it.copy(coachLoading = false, coachReply = resp.reply, coachAction = action)
-                    }
-                }
+                publishCoachAnswer(request, resp.reply, sanitizeCoachAction(resp.suggestedAction))
             }.onFailure { err ->
-                _uiStateFlow.update {
-                    if (coachRequestSeq.get() != request) {
-                        it
-                    } else {
-                        it.copy(coachLoading = false, coachReply = "Coach unavailable: ${err.message}", coachAction = null)
-                    }
-                }
+                publishCoachAnswer(request, "Coach unavailable: ${err.message}", null)
             }
             afterCoachAnswerForTest?.invoke()
+        }
+    }
+
+    /** Shows [request]'s answer, unless a newer [askCoach] has answered or started since. */
+    private fun publishCoachAnswer(request: Long, reply: String, action: CoachSuggestedAction?) {
+        synchronized(coachReplyLock) {
+            if (coachRequestSeq != request) return
+            _uiStateFlow.update { it.copy(coachLoading = false, coachReply = reply, coachAction = action) }
         }
     }
 
@@ -9972,9 +9973,10 @@ class SwonalRepository(
         /**
          * The coach's reply when the lifter tells it to turn the weight off ([askCoach]). It says the
          * weight off was asked for, not that the motor let go: the dial shows that once telemetry
-         * confirms it.
+         * confirms it. It contains no weight-off phrase ([LocalAiCoachEngine.isDisengageCommand]), so a
+         * microphone that hears it spoken never turns it into another weight off.
          */
-        const val COACH_WEIGHT_OFF_REPLY = "Weight off requested."
+        const val COACH_WEIGHT_OFF_REPLY = "Weight release requested."
         /**
          * Home Assistant's workout_completed event describes the whole session (every lifter's sets and
          * volume), so its PR count is whole-session too; only the Nostr share is the owner's own.

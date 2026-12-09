@@ -2,6 +2,7 @@ package com.swonal.kiosk.net
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.swonal.kiosk.engine.LocalAiCoachEngine
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.util.PlaintextTestCipher
 import kotlinx.coroutines.CoroutineScope
@@ -35,6 +36,7 @@ import java.io.File
 import java.nio.file.Files
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -321,6 +323,57 @@ class CoachWeightOffTest {
             release.countDown()
             coach.shutdown()
         }
+    }
+
+    @Test
+    fun `an older prompt's late answer never replaces a newer prompt's`() {
+        val arrivals = AtomicInteger(0)
+        val firstArrived = CountDownLatch(1)
+        val secondArrived = CountDownLatch(1)
+        val releaseFirst = CountDownLatch(1)
+        val releaseSecond = CountDownLatch(1)
+        val coach = MockWebServer()
+        coach.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val n = arrivals.incrementAndGet()
+                if (n == 1) firstArrived.countDown() else secondArrived.countDown()
+                (if (n == 1) releaseFirst else releaseSecond).await(AWAIT_MS, TimeUnit.MILLISECONDS)
+                return MockResponse().setResponseCode(200).setBody("""{"message":{"content":"Answer $n"}}""")
+            }
+        }
+        coach.start()
+        try {
+            withRepo {
+                val answersHandled = Semaphore(0)
+                repo.afterCoachAnswerForTest = { answersHandled.release() }
+                repo.localAiCoach.setConfig(provider = "ollama", baseUrl = "http://127.0.0.1:${coach.port}")
+                repo.askCoach("Form cue?")
+                assertTrue(firstArrived.await(AWAIT_MS, TimeUnit.MILLISECONDS), "the first prompt never reached the coach")
+                repo.askCoach("My PR?")
+                assertTrue(secondArrived.await(AWAIT_MS, TimeUnit.MILLISECONDS), "the second prompt never reached the coach")
+
+                // The first answer comes back while the second is still with the coach: dropped.
+                releaseFirst.countDown()
+                assertTrue(answersHandled.tryAcquire(AWAIT_MS, TimeUnit.MILLISECONDS), "the first answer never came back")
+                assertTrue(repo.uiStateFlow.value.coachLoading, "the first answer ended the second prompt's wait")
+                assertNull(repo.uiStateFlow.value.coachReply)
+
+                releaseSecond.countDown()
+                assertTrue(answersHandled.tryAcquire(AWAIT_MS, TimeUnit.MILLISECONDS), "the second answer never came back")
+                assertEquals("Answer 2", repo.uiStateFlow.value.coachReply)
+                assertFalse(repo.uiStateFlow.value.coachLoading)
+            }
+        } finally {
+            releaseFirst.countDown()
+            releaseSecond.countDown()
+            coach.shutdown()
+        }
+    }
+
+    @Test
+    fun `the weight off reply holds no weight off phrase, so a microphone that hears it asks for no second weight off`() {
+        // CoachPromptDialog speaks the reply while the kiosk's Voice may still be listening.
+        assertFalse(LocalAiCoachEngine.isDisengageCommand(SwonalRepository.COACH_WEIGHT_OFF_REPLY))
     }
 
     @Test
