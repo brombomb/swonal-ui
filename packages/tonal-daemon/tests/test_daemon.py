@@ -2523,6 +2523,76 @@ async def test_an_enable_whose_write_runs_when_the_failsafe_faults_ends_in_fault
         await _stop_loop(bridge)
 
 
+async def test_an_enable_cleanup_disengage_needs_a_sample_after_its_write(monkeypatch):
+    """The disengage after an enable that ended in FAULT confirms only with a sample received
+    after its write returned. An off sample decoded during that write, with no frame after it,
+    leaves the weight possibly on, so the fail-safe goes on sending the disengage."""
+    bridge, ctrl, log, events = await _failing_frames_bridge(monkeypatch)
+    entered = threading.Event()
+    release = threading.Event()
+    original_enable = ctrl.enable_resistance
+    original_disable = ctrl.disable_resistance
+
+    def slow_enable():
+        entered.set()
+        release.wait(timeout=5.0)
+        original_enable()
+
+    def disable_then_go_quiet():
+        original_disable()  # an off sample arrives while the write is still pending...
+        ctrl.sends_samples = False  # ...and is the last one
+
+    ctrl.enable_resistance = slow_enable
+    ctrl.disable_resistance = disable_then_go_quiet
+    try:
+        enabling = asyncio.ensure_future(bridge.enable_resistance())
+        assert await _wait_for(entered.is_set)
+        ctrl._new_sample(left_cable_position=None)
+        assert await _wait_for(lambda: bridge.state == "FAULT")
+        mark = len(log)
+        release.set()
+        with pytest.raises(RuntimeError, match="entered FAULT during the enable"):
+            await enabling
+        await asyncio.sleep(1.2)  # the fail-safe retries at most every 0.3 s
+        sent = log[mark:].count(("ctrl", "disable_resistance"))
+        assert 2 <= sent <= 7  # the cleanup's disengage, then the fail-safe's retries
+        assert bridge.state == "FAULT"
+    finally:
+        release.set()
+        await _stop_loop(bridge)
+
+
+async def test_a_failed_enable_write_cleanup_disengage_needs_a_sample_after_its_write(monkeypatch):
+    """Likewise after an enable write that failed (the board may have taken it): the cleanup's
+    disengage is not confirmed by an off sample decoded during its own write."""
+    bridge, ctrl, log, events = await _failing_frames_bridge(monkeypatch)
+    original_disable = ctrl.disable_resistance
+
+    def enable_fails_and_frames_break():
+        ctrl._write("enable_resistance")
+        ctrl._new_sample(device_enabled=True, left_cable_position=None)  # frames stop building
+        raise OSError(5, "write failed: [Errno 5] I/O error")
+
+    def disable_then_go_quiet():
+        original_disable()  # an off sample arrives while the write is still pending...
+        ctrl.sends_samples = False  # ...and is the last one
+
+    ctrl.enable_resistance = enable_fails_and_frames_break
+    ctrl.disable_resistance = disable_then_go_quiet
+    try:
+        mark = len(log)
+        with pytest.raises(OSError):
+            await bridge.enable_resistance()
+        assert log[mark:] == [("ctrl", "enable_resistance"), ("ctrl", "disable_resistance")]
+        assert bridge.state == "FAULT"
+        assert not bridge._link_lost
+        await asyncio.sleep(1.2)  # fail-safe after 0.3 s, then retries at most every 0.3 s
+        assert 2 <= log[mark:].count(("ctrl", "disable_resistance")) <= 7
+        assert bridge.state == "FAULT"
+    finally:
+        await _stop_loop(bridge)
+
+
 async def test_telemetry_loop_errors_are_logged_at_a_bounded_rate(monkeypatch, caplog):
     monkeypatch.setattr(motor_bridge_mod, "TELEMETRY_LOOP_ERROR_LOG_INTERVAL_SEC", 0.5)
     bridge, ctrl, log, events = await _failing_frames_bridge(monkeypatch, fault_sec=60.0)

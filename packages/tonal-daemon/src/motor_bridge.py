@@ -1274,6 +1274,17 @@ class MotorBridge:
             self._disengage_needs_confirmation = False
         return True
 
+    def _confirm_disengage_from_samples_after_now(self) -> None:
+        """After a disengage write returned, only a sample received from now on confirms it.
+
+        _disable_resistance_unlocked() takes its baseline before it awaits the write, so an off
+        sample decoded while the write was pending would count, even if no frame follows it (and
+        swolectl keeps its last sample when frames stop). Called after the disengages that the
+        telemetry-loop fail-safe relies on; the reconnect path takes the same post-write baseline.
+        """
+        self._last_disable_telemetry_obj = getattr(self._controller, "telemetry", None)
+        self._disengage_needs_confirmation = True
+
     async def _enable_resistance_unlocked(self) -> None:
         if self._link_lost and not self.mock_mode:
             raise RuntimeError("Cannot enable resistance: motor board link lost (reconnecting)")
@@ -1340,6 +1351,8 @@ class MotorBridge:
                                 "Fail-safe disengage after the failed enable also failed: %s",
                                 off_exc,
                             )
+                        else:
+                            self._confirm_disengage_from_samples_after_now()
                 raise
             if self._link_lost:
                 # Lost during the enable write. It may have reached the board, so count the weight
@@ -1369,6 +1382,7 @@ class MotorBridge:
                         "Cannot enable resistance: Motor controller entered FAULT during the "
                         "enable, and the disengage failed: the weight may be on"
                     ) from off_exc
+                self._confirm_disengage_from_samples_after_now()
                 raise RuntimeError(
                     "Cannot enable resistance: Motor controller entered FAULT during the enable"
                 )
@@ -2404,11 +2418,7 @@ class MotorBridge:
         except Exception as off_exc:
             logger.critical("Telemetry-loop fail-safe disengage failed: %s", off_exc)
         else:
-            # As on the reconnect path, only a sample received after the write returned confirms
-            # it: _disable_resistance_unlocked() takes its baseline before the write, so an off
-            # sample decoded while the write was pending would count.
-            self._last_disable_telemetry_obj = getattr(self._controller, "telemetry", None)
-            self._disengage_needs_confirmation = True
+            self._confirm_disengage_from_samples_after_now()
         # FAULT is not set again here: if the bridge left FAULT while the disengage waited for
         # _cmd_lock, a re-init confirmed the board off meanwhile, and only a failed tick after it
         # (the next call) enters FAULT again.
