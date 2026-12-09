@@ -67,6 +67,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /** Whether the kiosk sent this command with require_disengaged. */
@@ -5194,6 +5195,13 @@ class StepChangeWeightOffTest {
         assertEquals(want, buttonHolds())
     }
 
+    /** Whether the kiosk marked its last lift a cutout (CutoutAttribution: no Auto-Adjust from it). */
+    private fun Harness.lastLiftMarkedCutout(): Boolean {
+        fun field(name: String) = SwonalRepository::class.java.getDeclaredField(name).apply { isAccessible = true }.get(repo)
+        val seq = (field("liftSeq") as AtomicLong).get()
+        return (field("cutouts") as CutoutAttribution).isCutout(seq)
+    }
+
     /** Reps counted on the set shown (Bench Press), the weight back off. */
     private suspend fun Harness.repsCountedWeightOff() {
         listOf(0, 1, 2, 3).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
@@ -5373,6 +5381,9 @@ class StepChangeWeightOffTest {
         startRoutine()
         withEmbeddedServer { port ->
             val (ws, received) = companion(port)
+            // A lift just released: a cutout now would mark it (no Auto-Adjust from it); a held press must not.
+            repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true))
+            repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false))
             val held = messagesFrom(1) {
                 daemonSends(
                     """{"type":"safety_event","reason":"STEP_LOAD_PENDING","source":"button",""" +
@@ -5381,6 +5392,7 @@ class StepChangeWeightOffTest {
             }
             assertEquals(listOf(STEP_LOAD_PENDING_MESSAGE), held)
             assertNull(repo.uiStateFlow.value.safetyEvent)
+            assertFalse(lastLiftMarkedCutout(), "a held press marked the lift a cutout")
 
             // A real cutout is handled, and passed on, as before; the held press before it was not passed on (one
             // daemon socket and one Companion socket keep their order).
@@ -5388,6 +5400,7 @@ class StepChangeWeightOffTest {
             withTimeout(5_000) { while (repo.uiStateFlow.value.safetyEvent == null) delay(20) }
             withTimeout(5_000) { while (received.ofType("safety_event").isEmpty()) delay(20) }
             assertEquals(listOf("BAR_TILT"), received.ofType("safety_event").map { it.str("reason") })
+            assertTrue(lastLiftMarkedCutout(), "the check above can't see a cutout")
             ws.close(1000, null)
         }
     }
