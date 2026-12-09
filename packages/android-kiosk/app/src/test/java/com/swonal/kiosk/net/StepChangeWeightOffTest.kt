@@ -73,6 +73,16 @@ import java.util.concurrent.atomic.AtomicReference
 private fun JsonObject.requiresDisengaged(): Boolean = this[REQUIRE_DISENGAGED]?.jsonPrimitive?.booleanOrNull == true
 
 /**
+ * How often the mock daemon sends its keepalive: far inside the kiosk's 2.5 s stall watchdog
+ * ([LocalDaemonFailSafeClient]), so only a stall of over about 2.3 s (2.5 s less one keepalive
+ * period) could leave the link quiet that long.
+ */
+private const val DAEMON_KEEPALIVE_MS = 200L
+
+/** How long a test's teardown waits for the keepalive thread to end (it ends at its next sleep). */
+private const val KEEPALIVE_JOIN_MS = 2_000L
+
+/**
  * The step or exercise shown never changes until the weight is confirmed off: a logged set's
  * advance, Next/Prev, an exercise pick and a workout start turn the weight off first, and when it
  * still reads on they change nothing on screen and send nothing to the motor.
@@ -290,6 +300,26 @@ class StepChangeWeightOffTest {
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             repo.effectsFlow.collect { if (it is KioskEffect.ShowMessage) messages += it.message }
         }
+        // The real daemon streams telemetry many times a second, so its socket is never quiet. This
+        // one sends frames only when a test does, and otherwise only answers the kiosk's pings
+        // (every 1.5 s): a stall of about a second on a loaded runner left 2.5 s without a message,
+        // the kiosk's stall watchdog dropped the link, and the reconnect re-sent the step's
+        // attachment or a test's send found no socket. A pong on its own thread keeps the link up
+        // without telemetry no test asked for (the kiosk only notes that a message came).
+        val keepalive = Thread {
+            try {
+                while (true) {
+                    daemonSocket.get()?.send("""{"type":"pong"}""")
+                    Thread.sleep(DAEMON_KEEPALIVE_MS)
+                }
+            } catch (ignored: InterruptedException) {
+                // The test is over.
+            }
+        }.apply {
+            name = "mock-daemon-keepalive"
+            isDaemon = true
+            start()
+        }
         try {
             runBlocking {
                 repo.localEngine.initialize(seed, includeDemoUsersAndRoutines = false)
@@ -301,6 +331,8 @@ class StepChangeWeightOffTest {
                 Harness(repo, messages, wsCommands, paths, confirmOff, daemonSocket, rejectExpect, healthJson, refuseLoads, onDisable).body()
             }
         } finally {
+            keepalive.interrupt()
+            keepalive.join(KEEPALIVE_JOIN_MS)
             // Close the daemon socket first, or the mock server can't shut down.
             repo.localDaemon.stop()
             runBlocking { withTimeout(5_000) { while (openSockets.get() > 0) delay(20) } }
