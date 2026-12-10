@@ -25,7 +25,10 @@ once the new LOG is in place (EBADF, say) can't be undone: the fds it didn't mov
 which the kiosk's bug report doesn't include, until a later check moves them. If something else
 renames LOG to LOG.1 (a tool, or a daemon from before this scheme), fds 1 and 2 are left on LOG.1
 the same way. Each check first puts the current LOG on fds left on LOG.1, once it can be opened
-(reattach_stdio_log).
+(reattach_stdio_log). Only LOG.1 is recognized: if something renames LOG to any other name (say
+LOG.old), the output stays in that file, never rotated, until the daemon restarts (the supervisor
+reopens LOG for each start). Following any file other than LOG isn't safe: it can't be told apart
+from output deliberately sent elsewhere, such as a terminal or another log file.
 
 Python 3.8 compatible. Nothing here raises into the daemon: a failure is logged once per streak
 and the daemon goes on as before.
@@ -313,6 +316,10 @@ def reattach_stdio_log(
     (whether it is missing or the supervisor's log lines have created it since) and puts it on those
     of `fds` that write to LOG.1, the same way a rotation does (_move_stdio_to_new_file, without the
     rename). Returns True if it moved them. Raises OSError if `path` can't be opened or put on them.
+
+    Only fds still on LOG.1 are recognized. After `path` is renamed to any other name, the fds stay on
+    that file until the daemon restarts, and this returns False: a file other than `path` or LOG.1
+    can't be told apart from output deliberately sent elsewhere (a terminal, another log).
     """
     backup = rotated_path(path)
     try:
@@ -419,8 +426,8 @@ class LogRotator(threading.Thread):
     def check_once(self) -> bool:
         """One check; True if it rotated. A failure is logged the first time only, never raised.
 
-        Output left on LOG.1 (the log renamed away by something else, or a rotation's failed dup2) is
-        first moved back (reattach_once).
+        Output left on LOG.1 (the log renamed to LOG.1 by something else, or a rotation's failed dup2)
+        is first moved back (reattach_once); output on a log renamed to any other name is not.
         """
         self.reattach_once()
         try:
