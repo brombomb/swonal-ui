@@ -718,13 +718,14 @@ class EmbeddedApiRouter(
         // Absent (a Free Lift set from the Companion) = the lifter's Default Rest; their rest timer
         // setting can also turn it off (see LocalWorkoutEngine.logSet).
         val restSeconds = (b["restSeconds"] as? JsonPrimitive)?.intOrNull
-        // The routine's plan (server-app's SetPlanSchema); absent, null or not a number = no plan.
+        // The routine's plan (server-app's SetPlanSchema); absent, null or not a number = no plan, and an
+        // out-of-range value none (sanitized, as the log keeps it): a Free Lift set doesn't count as a routine's.
         val plan = SetPlan(
             targetReps = (b["targetReps"] as? JsonPrimitive)?.intOrNull,
             targetWeightLb = (b["targetWeightLb"] as? JsonPrimitive)?.doubleOrNull,
             blockIndex = (b["blockIndex"] as? JsonPrimitive)?.intOrNull,
             stepIndex = (b["stepIndex"] as? JsonPrimitive)?.intOrNull
-        )
+        ).sanitized()
         // The step this set is followed by, when the Companion runs a routine (server-app's NextStepSchema): a
         // Work-In partner's weight is for it. Missing or malformed = none, as from an older client.
         val partnerNextStep = (b["nextStep"] as? JsonObject)?.let(::companionNextStep)

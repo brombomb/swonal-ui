@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
 import fs from 'fs';
 import os from 'os';
@@ -12,6 +12,23 @@ import { sessionCoordinator } from '../src/server/services/sessionState';
 import { workingMaxWeightLb } from '../src/server/services/historyEdits';
 import { rotationWeightHold } from '../src/server/services/rotationWeight';
 import { invalidateRuntimeSettingsCache, setExperimentalModesEnabled } from '../src/server/services/runtimeSettings';
+
+// The partner's best is read with the real lookup; a test can run something once while the next one is under way
+// (another client's change during the rotation's await).
+const lookupHook: { once: (() => void) | null } = { once: null };
+vi.mock('../src/server/services/historyEdits', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/server/services/historyEdits')>();
+  return {
+    ...actual,
+    workingMaxWeightLb: async (...args: Parameters<typeof actual.workingMaxWeightLb>) => {
+      const hook = lookupHook.once;
+      lookupHook.once = null;
+      const result = await actual.workingMaxWeightLb(...args);
+      hook?.();
+      return result;
+    },
+  };
+});
 
 // A Work-In set logged through the server in a routine: the partner the log rotates to gets a load for the step
 // they lift next (85% of their best on its exercise, else its prescribed weight), in its mode and %, sized so the
@@ -233,6 +250,24 @@ describe('Partner Work-In rotation weight for the routine step lifted next', () 
       ]);
       expect(rotatedBroadcast()?.exerciseId).toBe(nextExerciseId);
     } finally {
+      setExperimentalModesEnabled(false);
+    }
+  });
+
+  it("loads the logged set's load if the owner turns experimental modes off during the partner lookup", async () => {
+    const nextStep = { exerciseId: nextExerciseId, mode: 'perturbation', modifierPct: 20, targetWeightLb: 40, targetReps: 8 };
+    setExperimentalModesEnabled(true);
+    try {
+      // Opted in as the rotation picks the next step; opted out before its weight goes (the daemon would refuse it).
+      lookupHook.once = () => setExperimentalModesEnabled(false);
+      await logSet({ nextStep });
+      expect(lookupHook.once).toBeNull();
+      expect(rotationWeights()).toEqual([
+        { type: 'set_weight', weight_lb: 60, profile: 'standard', modifier_pct: 0, require_disengaged: true },
+      ]);
+      expect(rotatedBroadcast()?.exerciseId).toBe(loggedExerciseId);
+    } finally {
+      lookupHook.once = null;
       setExperimentalModesEnabled(false);
     }
   });

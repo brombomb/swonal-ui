@@ -1173,9 +1173,16 @@ const PUBLIC_USER_SELECT = {
         // A daemon socket close during the lookup: the weight was made for a link that's gone.
         const daemonLinkAtRotation = rotationWeightHold.daemonLinkRevision();
         // For the routine step the partner lifts next when it differs from this set, else for this set.
-        const partnerStep = partnerLoadStep(parsed);
+        let partnerStep = partnerLoadStep(parsed);
         // From the partner's live sets, so an edited or deleted set (History, sync) can't raise it.
-        const partnerMaxLb = await workingMaxWeightLb(prisma, nextUserId, partnerStep.exerciseId);
+        let partnerMaxLb = await workingMaxWeightLb(prisma, nextUserId, partnerStep.exerciseId);
+        // The owner can turn experimental modes off during the lookup: the daemon would then refuse the next step's
+        // experimental mode and the previous lifter's weight would stay on. Chosen again, it is the logged set's load.
+        const partnerStepNow = partnerLoadStep(parsed);
+        if (partnerStepNow.exerciseId !== partnerStep.exerciseId) {
+          partnerMaxLb = await workingMaxWeightLb(prisma, nextUserId, partnerStepNow.exerciseId);
+        }
+        partnerStep = partnerStepNow;
         const rawTarget = partnerMaxLb != null
           ? Math.round((partnerMaxLb * 0.85) / 5) * 5
           : partnerStep.fallbackLb;
