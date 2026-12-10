@@ -380,7 +380,14 @@ def test_startup_whose_profile_write_fails_keeps_the_daemon_up_in_fault(monkeypa
         assert client.post("/api/motor/disable").status_code == 200
 
 
-async def test_reconnect_whose_profile_write_fails_on_a_live_link_keeps_it_in_fault(monkeypatch):
+@pytest.mark.parametrize(
+    "failure",
+    [OSError(5, "write failed: [Errno 5] I/O error"), ControllerError("short write: 10/30")],
+    ids=["eio", "short_write"],
+)
+async def test_reconnect_whose_profile_write_fails_on_a_live_link_keeps_it_in_fault(
+    monkeypatch, failure
+):
     """The board confirmed the weight off and its link still works, but it didn't take the
     minimum profile. The link is kept, in FAULT, as at startup: closing it would leave
     telemetry, the uncommanded-engage guard and WEIGHT OFF without a link until a reconnect
@@ -389,7 +396,7 @@ async def test_reconnect_whose_profile_write_fails_on_a_live_link_keeps_it_in_fa
     log: list = []
     first = ProfileBoard("old", log, held_lb=MIN_LB)
     refusing = ProfileBoard("refusing", log)
-    refusing.profile_error = ControllerError("short write: 10/30")
+    refusing.profile_error = failure
     opened: list = []
 
     def factory(port: str):
@@ -416,6 +423,7 @@ async def test_reconnect_whose_profile_write_fails_on_a_live_link_keeps_it_in_fa
         mark = len(events)
         assert await _wait_for(lambda: any(e.get("type") == "telemetry" for e in events[mark:]))
         await bridge.disable_resistance()
+        assert _writes(log, "refusing")[-1] == "disable_resistance"  # WEIGHT OFF went out
         assert "enable_resistance" not in _writes(log, "refusing")
 
         refusing.profile_error = None  # Switch to Custom Mode once the board takes the write
@@ -900,6 +908,40 @@ async def test_a_link_whose_firmware_is_not_verified_takes_no_load(monkeypatch, 
         with pytest.raises(DisengageNotConfirmedError):
             await bridge.initialize()
         assert _writes(log, "warm")[-1] == ("configure_resistance", MIN_LB)
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_a_bring_up_that_fails_before_its_firmware_check_leaves_loads_refused(
+    monkeypatch, record_path
+):
+    """Switch to Custom Mode on an unverified link whose swolectl handshake then fails: the
+    link stays up, and its firmware is no more verified than before, so loads stay refused."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    bridge = _warm_bridge(log)
+    with pytest.raises(DisengageNotConfirmedError):
+        await bridge.initialize()
+    board = bridge._controller
+
+    def handshake_times_out():
+        raise TimeoutError("no bring-up reply from the motor board")
+
+    board.bring_up = handshake_times_out
+    try:
+        with pytest.raises(TimeoutError):
+            await bridge.initialize()
+        assert bridge._controller is board and bridge._link_lost is False
+        assert bridge.state == "FAULT"
+        status = bridge.firmware_status()
+        assert status["firmware_verified_by"] == "none"
+        assert status["firmware_problem"] == motor_bridge_mod.FIRMWARE_NOT_CHECKED_PROBLEM
+        with pytest.raises(ValueError, match="power-cycle the Tonal to verify motor firmware"):
+            await bridge.set_target_weight(150.0)
+        assert _is_minimum_standard(board.held)
+        assert not any(
+            what == ("configure_resistance", 150.0) for what in _writes(log, "warm")
+        )
     finally:
         await _stop_loop(bridge)
 

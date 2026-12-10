@@ -327,6 +327,11 @@ FIRMWARE_VERIFIED_BY_ANNOUNCEMENT = "announcement"
 FIRMWARE_VERIFIED_BY_LAST_COLD_START = "last_cold_start"
 FIRMWARE_VERIFIED_BY_NONE = "none"
 FIRMWARE_POWER_CYCLE_HINT = "power-cycle the Tonal to verify motor firmware"
+# firmware_problem from the start of a bring-up until its firmware check: a bring-up that fails
+# before that check (e.g. swolectl's handshake times out) leaves the link unverified.
+FIRMWARE_NOT_CHECKED_PROBLEM = (
+    "Motor firmware not verified: this link's bring-up did not get as far as its firmware check"
+)
 
 
 class ButtonEngageRefused(RuntimeError):
@@ -1183,8 +1188,9 @@ class MotorBridge:
 
     async def _bring_up_handshake(self) -> None:
         """Board/firmware check and swolectl's bring-up (no motor command)."""
-        # Nothing verified on this link yet (see firmware_status()).
-        self._set_firmware_status(FIRMWARE_VERIFIED_BY_NONE, None, None)
+        # Nothing verified on this link yet (see firmware_status()): until _verify_link_firmware()
+        # says otherwise, loads are refused (see _check_firmware_verified_for_load()).
+        self._set_firmware_status(FIRMWARE_VERIFIED_BY_NONE, None, FIRMWARE_NOT_CHECKED_PROBLEM)
         expected_board = self.config.get("serial", {}).get(
             "expected_board", "501-0100_rev004"
         )
@@ -1474,11 +1480,11 @@ class MotorBridge:
         raised. The latch is known only from samples, as for every load change (see
         _check_disengaged_for_load()), and swolectl has no write that applies only while the
         board is off: a press after the last sample can engage the board before the write lands.
-        The write can then only lower that load, never raise it: the configured minimum is the
-        lowest weight any profile holds. The uncommanded-engage guard then disengages it. On a
-        read-only link
-        (allow_motor_commands False) swolectl refuses the write, as it refuses the daemon's
-        enables there, so it is skipped and logged.
+        The write then changes that engaged load to the configured minimum, which is no more
+        than any load the daemon itself sends (only a profile left by another writer, e.g. Stock,
+        below a raised minimum, is raised by it). The uncommanded-engage guard then disengages
+        it. On a read-only link (allow_motor_commands False) swolectl refuses the write, as it
+        refuses the daemon's enables there, so it is skipped and logged.
         """
         ctrl = self._controller
         if self.mock_mode or ctrl is None:
@@ -1702,28 +1708,35 @@ class MotorBridge:
         own adjustments) it behaves as before.
 
         While the motor firmware on the live link isn't verified, every change (weight, mode or
-        modifier) is refused with ValueError (see _check_firmware_verified_for_load()).
+        modifier) is refused with ValueError (see _check_firmware_verified_for_load()), before the
+        ``require_disengaged`` check: that refusal is coded, so its load would be owed and re-sent.
+        A change sent during a bring-up waits for its firmware check (under the command lock)
+        instead of being refused by the bring-up's "not checked yet".
         """
-        self._check_firmware_verified_for_load()
+        if not self._bring_up_active:
+            self._check_firmware_verified_for_load()
         if require_disengaged:  # refuse now, don't queue behind a reconnect
             self._check_disengaged_for_load()
         if self._link_lost and not self.mock_mode:  # refuse now, don't queue behind a reconnect
             raise ValueError("Cannot change resistance: motor board link lost (reconnecting)")
         async with self._cmd_lock:
-            self._check_firmware_verified_for_load()  # a bring-up may have run meanwhile
+            self._check_firmware_verified_for_load()
             if require_disengaged:
                 self._check_disengaged_for_load()
             await self._set_target_weight_unlocked(weight_lb, profile, modifier_pct)
 
     def _check_firmware_verified_for_load(self) -> None:
         """Raise ValueError while the motor firmware on the live link isn't verified (/health
-        firmware_problem: see _verify_link_firmware()). The bring-up wrote the minimum to that
-        board, and no load may replace it there: a handle button the firmware handles would
-        engage it. WEIGHT OFF, telemetry and the bring-up's own write are not affected.
+        firmware_problem: see _verify_link_firmware(); set from the start of every bring-up, so a
+        bring-up that fails before its check leaves it set too). The bring-up wrote the minimum
+        to that board, and no load may replace it there: a handle button the firmware handles
+        would engage it. WEIGHT OFF, telemetry and the bring-up's own write are not affected.
+        Checked again under _cmd_lock.
 
-        ValueError, not MotorLoadRefused: its reply has no code, so the kiosk and server-app show
-        the message and owe nothing; a coded refusal (ENGAGED, LINK_LOST) is re-sent once the
-        weight is off or the link is back, and this one only clears with a power cycle."""
+        ValueError, not MotorLoadRefused: its reply has no code, so no client owes the load or
+        re-sends it (a coded refusal, ENGAGED or LINK_LOST, is re-sent once the weight is off or
+        the link is back; this one clears only with a power cycle or a passing bring-up). The
+        kiosk shows the message; the web UI shows no code-less error."""
         problem = self.firmware_status()["firmware_problem"]
         if problem is None:
             return
@@ -2629,8 +2642,10 @@ class MotorBridge:
                     # can't be verified (only a power cycle changes that) or it didn't take the
                     # minimum-weight profile. Keep it, in FAULT, as at startup: closing it would
                     # stop telemetry, the watchdog and the uncommanded-engage guard, and leave
-                    # WEIGHT OFF nothing to send on, until a reconnect succeeds. /health shows the
-                    # firmware reason; Switch to Custom Mode tries the bring-up again.
+                    # WEIGHT OFF nothing to send on, until a reconnect succeeds. /health shows a
+                    # firmware reason, the log a profile one; Switch to Custom Mode tries the
+                    # bring-up again (a profile failure is no longer retried every interval). A
+                    # link that fails later is caught by the telemetry loop, as any link is.
                     # _bring_up_finish() set FAULT and weight_enabled True and started the
                     # telemetry loop.
                     self._link_lost = False
