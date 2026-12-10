@@ -20,6 +20,7 @@ class MotorAdmissionTest {
         StockTonalControl.releaseOwnershipChange()
         MotorAdmission.powerStateRestored.set(true)
         MotorAdmission.liftStartupGate()
+        MotorAdmission.betweenUpdateRefusalReadsForTest = null
     }
 
     @Test
@@ -92,6 +93,18 @@ class MotorAdmissionTest {
         assertNull(MotorAdmission.updateRefusal())
         // A pending Restart / Shut Down was restored: actionInProgress refuses from here.
         DevicePower.actionInProgress.set(true)
+        assertEquals("Tonal is restarting or shutting down", MotorAdmission.updateRefusal())
+    }
+
+    @Test
+    fun `an update checked while the restore applies a pending power action never sees neither`() {
+        MotorAdmission.installStartupGate()
+        // Between the update's two reads, the restore finds a pending Restart / Shut Down (sets
+        // actionInProgress) and MainActivity lifts the gate.
+        MotorAdmission.betweenUpdateRefusalReadsForTest = {
+            DevicePower.actionInProgress.set(true)
+            MotorAdmission.liftStartupGate()
+        }
         assertEquals("Tonal is restarting or shutting down", MotorAdmission.updateRefusal())
     }
 }
