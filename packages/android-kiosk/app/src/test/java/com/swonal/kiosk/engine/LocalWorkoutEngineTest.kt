@@ -1418,6 +1418,51 @@ class LocalWorkoutEngineTest {
     }
 
     @Test
+    fun `a failed lookup of the partner's next-step weight still logs the set and sends the logged set's weight`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val state = engine.getAppState(daemonConnected = true)
+        val (alex, taylor) = state.users
+        val bench = state.exercises.first { it.name == "Bench Press" }
+        val taylorPrs = engine.getPrs(taylor.id).associateBy { it.exerciseId }
+        val noPr = state.exercises.first { it.id != bench.id && taylorPrs[it.id] == null }
+        val sent = mutableListOf<Pair<String, Triple<Double, String, Int>>>()
+        engine = LocalWorkoutEngine(
+            db = db,
+            daemonSetWeight = { w, p, m -> daemonWeights += Triple(w, p, m) },
+            daemonResetReps = { repsResetCount++ },
+            daemonSetLifterWeight = { id, w, p, m, _ -> sent += id to Triple(w, p, m) }
+        )
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val session = engine.createSession(alex.id, templateId = null)
+        engine.activateUser(alex)
+        engine.setActiveSession(session.id, null)
+        engine.setPartnerMode(true, listOf(alex.id, taylor.id))
+        var asked = 0
+        // Taylor has no PR on the next step's exercise, so its weight for them is looked up, and fails.
+        val failing = PartnerNextStep(noPr.id, "standard", 0) { asked++; error("step weight unavailable") }
+
+        val res = engine.logSet(
+            sessionId = session.id, userId = alex.id, exerciseId = bench.id, setNumber = 1,
+            mode = "chains", modifierPct = 25, weightLb = 100.0, repsCompleted = 8,
+            partnerNextStep = failing
+        )
+
+        assertEquals(1, asked)
+        // As on main: the set is saved and Taylor is rotated to with their weight for the logged bench
+        // (85% of their 135 lb PR, in the logged chains at 25%), and no weight for the next step
+        assertEquals(alex.id, res.setLog.userId)
+        assertEquals(listOf(res.setLog.id), db.getSessionWithLogs(session.id)!!.setLogs.map { it.id })
+        val rotation = res.partnerRotation!!
+        assertEquals(taylor.id, rotation.rotatedToUserId)
+        assertEquals(115.0, rotation.targetWeightLb, 0.01)
+        assertNull(rotation.nextStepTargetLb)
+        assertEquals(taylor.id, engine.getSessionState().activeUserId)
+        assertEquals(listOf(taylor.id to Triple(115.0, "chains", 25)), sent)
+        assertTrue(daemonWeights.isEmpty(), "sent as the partner's own weight only")
+        assertEquals(1, repsResetCount)
+    }
+
+    @Test
     fun `a lifter saved late doesn't overwrite a newer remote start's lifter`() = runBlocking {
         engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
         val (alex, taylor) = engine.getAppState(daemonConnected = true).users
