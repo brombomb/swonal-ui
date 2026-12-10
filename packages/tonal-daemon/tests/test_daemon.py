@@ -2633,51 +2633,42 @@ async def test_an_idle_reinit_during_which_fault_is_entered_stays_in_fault(monke
         await _stop_loop(bridge)
 
 
-async def test_a_reinit_from_fault_during_which_the_failsafe_retries_stays_in_fault(monkeypatch):
-    """A re-init that starts in FAULT (no new FAULT entry while it runs) during which a fail-safe
-    disengage write starts doesn't publish IDLE_WEIGHT_OFF on its own settle window: that write
-    may still be pending. FAULT stays, the weight possibly on; the next re-init confirms off."""
-    bridge, ctrl, log, events = await _failing_frames_bridge(monkeypatch)
+async def test_a_reinit_from_fault_completes_while_the_failsafe_would_retry(monkeypatch):
+    """A re-init from FAULT owns the disengage: while it runs, longer than the fail-safe's retry
+    interval and with ticks failing throughout, the fail-safe sends nothing, so no fail-safe
+    write is pending during its settle window and it can finish. Its own disengage is the only
+    one sent, and the board confirms it off: IDLE_WEIGHT_OFF."""
+    bridge, ctrl, log, events = await _failing_frames_bridge(monkeypatch)  # retry every 0.3 s
     entered = threading.Event()
     release = threading.Event()
     real_bring_up = ctrl.bring_up
-    real_build = bridge._build_frame_from_swolectl
-    frames_fail = {"on": False}
 
     def held_bring_up():
         real_bring_up()
         entered.set()
         release.wait(timeout=5.0)
 
-    def build():
-        if frames_fail["on"]:
-            raise TypeError("frame build failed")
-        return real_build()
-
-    monkeypatch.setattr(bridge, "_build_frame_from_swolectl", build)
     try:
         await bridge.enable_resistance()
         mark = len(log)
-        frames_fail["on"] = True
-        assert await _wait_for(lambda: ("ctrl", "disable_resistance") in log[mark:])
+        ctrl._new_sample(left_cable_position=None)  # frames fail from here to the end
+        assert await _wait_for(lambda: log[mark:].count(("ctrl", "disable_resistance")) >= 2)
         assert bridge.state == "FAULT" and bridge.weight_enabled is True
         ctrl.bring_up = held_bring_up
         init = asyncio.ensure_future(bridge.initialize())
         assert await _wait_for(entered.is_set)
         mark = len(log)
-        # The fail-safe's next retry goes past the re-init's lock while its handshake runs.
-        assert await _wait_for(lambda: ("ctrl", "disable_resistance") in log[mark:])
-        frames_fail["on"] = False  # no more retries; the board reads off from here on
+        await asyncio.sleep(1.0)  # more than three retry intervals: nothing must be sent
+        assert ("ctrl", "disable_resistance") not in log[mark:]
         release.set()
-        with pytest.raises(Exception, match="fault event during the bring-up"):
-            await init
-        assert bridge.state == "FAULT"
-        assert bridge.weight_enabled is True
-
-        ctrl.bring_up = real_bring_up
-        await bridge.initialize()  # frames build again: disengage, then the board's off reading
-        assert bridge.state == "IDLE_WEIGHT_OFF"
-        assert bridge.weight_enabled is False
+        await init  # no "fault event during the bring-up": it published IDLE_WEIGHT_OFF
+        assert log[mark:].count(("ctrl", "disable_resistance")) == 1  # the re-init's own
+        assert bridge.weight_enabled is False  # (the next failed tick may already be FAULT)
+        # Ticks still fail: FAULT again, and the board confirms the weight off, so nothing more.
+        assert await _wait_for(lambda: bridge.state == "FAULT")
+        mark = len(log)
+        await asyncio.sleep(0.8)
+        assert ("ctrl", "disable_resistance") not in log[mark:]
     finally:
         release.set()
         await _stop_loop(bridge)
