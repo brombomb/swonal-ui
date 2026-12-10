@@ -1235,9 +1235,9 @@ export function useSwonalState() {
             }
           } else if (msg.type === 'accessory_expectation') {
             // The daemon's reply to a declaration (any client's: the server relays it to all). NOT_OWNER: it
-            // refused a clear naming an owner other than the declaration's, so that clear (if this client's) is
-            // dropped, never sent again; nothing changed on the daemon.
-            if (msg.code === 'NOT_OWNER') accessoryDeclaration.clearRefused(msg.owner);
+            // refused a clear naming an owner other than the declaration's, so that clear (if it is this client's
+            // last clear, the one it names) is dropped, never sent again; nothing changed on the daemon.
+            if (msg.code === 'NOT_OWNER') accessoryDeclaration.clearRefused(msg.owner, msg.request);
             else accessoryDeclaration.replied(msg.expected_accessory, msg.persisted, msg.superseded);
           } else if (msg.type === 'tonal_sync_status') {
             tonalSyncWsSeqRef.current += 1;
@@ -1264,7 +1264,7 @@ export function useSwonalState() {
               // The server had no daemon link to forward this client's declaration on: sent again once it has.
               if (msg.code === 'LINK_LOST') accessoryDeclaration.notSent();
               // A clear of a declaration a web client replaced since: that newer one is its owner's to clear.
-              if (msg.code === 'NOT_OWNER') accessoryDeclaration.clearRefused();
+              if (msg.code === 'NOT_OWNER') accessoryDeclaration.clearRefused(undefined, msg.request);
               return;
             }
             const notice = refusalNotice(msg, lastLoadWasAppRef.current);

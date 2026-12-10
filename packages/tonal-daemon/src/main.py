@@ -29,6 +29,7 @@ from src.motor_bridge import (
     ButtonEngageRefused,
     DisengageNotConfirmedError,
     LinkLostDuringBringUpError,
+    MAX_DECLARATION_OWNER_LEN,
     MotorBridge,
     MotorLoadRefused,
 )
@@ -440,6 +441,11 @@ async def websocket_endpoint(websocket: WebSocket):
                     )
                 else:
                     reply = dict(state, type="accessory_expectation")
+                    request = data.get("request")
+                    if state.get("code") == "NOT_OWNER" and isinstance(request, str):
+                        # Names the clear this refusal answers, so its app drops only that one.
+                        if 0 < len(request) <= MAX_DECLARATION_OWNER_LEN:
+                            reply["request"] = request
                     if state.get("persisted") is False and "code" not in state:
                         # Holds now, but a daemon restart would not keep it: flag it, so the
                         # kiosk doesn't count on it surviving one (it re-declares on reconnect).

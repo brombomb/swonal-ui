@@ -430,7 +430,7 @@ describe("on server-app the web client declares a refused step's attachment to t
     );
     // A clear refused for naming another owner than the last web declaration's: nothing more is owed.
     expect(error.slice(own, error.indexOf('refusalNotice('))).toContain(
-      "if (msg.code === 'NOT_OWNER') accessoryDeclaration.clearRefused();"
+      "if (msg.code === 'NOT_OWNER') accessoryDeclaration.clearRefused(undefined, msg.request);"
     );
   });
 
@@ -465,7 +465,7 @@ describe("on server-app the web client declares a refused step's attachment to t
     const close = hook.indexOf('ws.onclose = () => {');
     expect(hook.slice(close, hook.indexOf('};', close))).toContain('accessoryDeclaration.linkDropped();');
     expect(branch('accessory_expectation')).toContain(
-      "if (msg.code === 'NOT_OWNER') accessoryDeclaration.clearRefused(msg.owner);"
+      "if (msg.code === 'NOT_OWNER') accessoryDeclaration.clearRefused(msg.owner, msg.request);"
     );
     expect(branch('accessory_expectation')).toContain(
       'else accessoryDeclaration.replied(msg.expected_accessory, msg.persisted, msg.superseded);'
