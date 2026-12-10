@@ -225,17 +225,35 @@ class CompanionWorkInNextStepTest {
     }
 
     @Test
-    fun `a Companion's experimental next step gives the partner their weight for the set if the owner opts out as it rotates`() {
+    fun `a Companion's experimental next step gives the partner their weight for the set if the owner opts out as it saves`() {
         repo.prefs.experimentalModesEnabled = true
         val sessionId = companionRoutineOnRow()
-        // Accepted as the log came in; the owner opts out before the switch loads it (the motor would refuse it)
-        repo.beforeRemoteRotationForTest = {
-            repo.beforeRemoteRotationForTest = null
+        // Accepted as the log came in; the owner opts out while it saves, before the rotation chooses the load
+        repo.afterRemoteLogResetForTest = {
+            repo.afterRemoteLogResetForTest = null
             repo.prefs.experimentalModesEnabled = false
         }
         val response = postSet(sessionId, ROW, """{"exerciseId":"$BENCH","mode":"perturbation","modifierPct":20,"targetWeightLb":60,"targetReps":8}""")
         // 85% of Sam's 100 lb row PR in the row's chains 25%, as with no next step, and reported as that
         assertEquals(85.0, rotationWeightIn(response))
+        awaitSamLoaded(85.0, "chains", 25)
+        val owed = repo.owedWeightForTest()
+        assertTrue(owed == null || owed == 85.0, "owed $owed")
+    }
+
+    @Test
+    fun `a Companion's experimental next step chosen before an opt-out still never sends the refused weight`() {
+        repo.prefs.experimentalModesEnabled = true
+        val sessionId = companionRoutineOnRow()
+        // The rotation has chosen the experimental step; the owner opts out before the switch loads it
+        repo.beforeRemoteRotationForTest = {
+            repo.beforeRemoteRotationForTest = null
+            repo.prefs.experimentalModesEnabled = false
+        }
+        val response = postSet(sessionId, ROW, """{"exerciseId":"$BENCH","mode":"perturbation","modifierPct":20,"targetWeightLb":60,"targetReps":8}""")
+        // The response states the weight the rotation chose (one read of the opt-in), as server-app's does
+        assertEquals(120.0, rotationWeightIn(response))
+        // The switch reads it again as it loads: the set's 85 lb chains 25%, never the perturbation the motor would refuse
         awaitSamLoaded(85.0, "chains", 25)
         // Any weight owed until a motor link takes it (this fixture's daemon has none) is that one, never the
         // experimental step's 120 lb, which the motor would refuse

@@ -9041,7 +9041,9 @@ class SwonalRepository(
         // routine of its own (the set shown is not a step it holds as logged): the Companion moves on to that step.
         // An experimental one only while the owner is opted in (the router checked it as the log came in, but the owner
         // can opt out since): setWeight would refuse it and owe it, and the previous lifter's weight would stay on. Read
-        // again as the switch applies it and as the response reports it; without it, the set's load goes out.
+        // once here, the rotation's choice, which the response reports; without it, the set's load goes out. The switch
+        // reads it again as it applies the load, so a refused command never goes out: after an opt-out from here on it
+        // loads the set's instead, while the response still states the weight the rotation chose (as server-app's does).
         val nextStepAllowed = { c: WeightCommand -> !Units.isExperimentalMode(c.mode) || prefs.experimentalModesEnabled }
         val nextStepLoad = rotation?.nextStepTargetLb?.takeIf { stepsAtLog.isEmpty() }?.let { lb ->
             partnerNextStep?.let { weightCommandFor(lb, it.mode, it.modifierPct) }
@@ -9081,9 +9083,7 @@ class SwonalRepository(
             }
         }
         // Answered with the weight loaded for the partner, as server-app answers it.
-        val applied = rotation?.takeIf { rotated }?.let { r ->
-            nextStepLoad?.takeIf(nextStepAllowed)?.let { r.copy(targetWeightLb = it.weightLb) } ?: r
-        }
+        val applied = rotation?.takeIf { rotated }?.let { r -> nextStepLoad?.let { r.copy(targetWeightLb = it.weightLb) } ?: r }
         // Work-In is on, but this log moved no one (the lifter it logged for isn't the active one,
         // say a second client's log of a set the first already rotated, or its rotation didn't
         // apply): the logging web client must not load its next step over the partner's turn.
