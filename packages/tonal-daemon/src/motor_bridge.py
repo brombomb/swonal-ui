@@ -1441,16 +1441,15 @@ class MotorBridge:
                 redisengage_error = exc
             except Exception as exc:
                 profile_error = exc
-        if announcement is None:
-            late = getattr(self._controller, "last_announcement", None)
-            if late is not None:
-                # The board started cold (reset) after its announcement was read above, e.g.
-                # while the profile was written: its announcement decides, not the record of an
-                # earlier cold start.
-                if getattr(late, "firmware_version", None) != expected_fw:
-                    self._link_takes_minimum_profile = False
-                self._refuse_announced_mismatch(late, expected_fw)
-                firmware_problem = await self._verify_link_firmware(late, expected_fw)
+        late = getattr(self._controller, "last_announcement", None)
+        if late is not None and late is not announcement:
+            # The board started cold (reset) after its announcement was read above, e.g. while
+            # the profile was written, also when that first announcement matched: the newer
+            # announcement decides, not the earlier one or the record of an earlier cold start.
+            if getattr(late, "firmware_version", None) != expected_fw:
+                self._link_takes_minimum_profile = False
+            self._refuse_announced_mismatch(late, expected_fw)
+            firmware_problem = await self._verify_link_firmware(late, expected_fw)
         failed = (
             firmware_problem is not None or profile_error is not None or redisengage_error is not None
         )
@@ -1880,8 +1879,9 @@ class MotorBridge:
 
     async def _write_bring_up_profile(self) -> bool:
         """Write a standard profile at the configured minimum weight, and report it as the target.
-        Returns whether it was written (False: mock, no controller, read-only, or a controller
-        that takes no profile).
+        Returns whether it was written (False: mock, no controller, read-only, a controller
+        that takes no profile, or a board that has announced other firmware by the time of the
+        write, e.g. after a reset during the re-sent disengage).
 
         The board keeps the last profile it was sent (by a daemon that crashed or was restarted,
         or by the Stock app) and a handle button it handles in firmware engages with it until the
@@ -1937,6 +1937,20 @@ class MotorBridge:
                     "Motor board latched on again during the bring-up and its latch still reads "
                     "on after the disengage: no profile written while it may be engaged"
                 )
+        expected_fw = self.config.get("serial", {}).get("expected_firmware", "5.2.18.0")
+        detected_fw = getattr(getattr(ctrl, "last_announcement", None), "firmware_version", None)
+        if isinstance(detected_fw, str) and detected_fw and detected_fw != expected_fw:
+            # The board announced other firmware after the caller's firmware check (it reset,
+            # e.g. during the re-sent disengage above): nothing is written to it. The bring-up
+            # then refuses that announcement (see _bring_up_finish()).
+            self._link_takes_minimum_profile = False
+            logger.warning(
+                "Motor board announced firmware %s (expected %s) before the minimum-weight "
+                "profile: none written",
+                detected_fw,
+                expected_fw,
+            )
+            return False
         # The minimum to one decimal, rounded up so it never falls below a configured minimum
         # with more decimals (swolectl and set_weight refuse a weight under it).
         weight_lb = math.ceil(float(self.min_weight) * 10 - 1e-9) / 10.0

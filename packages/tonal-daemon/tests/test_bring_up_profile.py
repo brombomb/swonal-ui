@@ -2147,3 +2147,109 @@ def test_health_and_calibration_report_how_the_firmware_was_verified(monkeypatch
             assert "power-cycle the Tonal to verify motor firmware" in report["firmware_problem"]
             assert report["state"] == "FAULT"
     assert "serial_number" not in json.dumps(health)
+
+
+async def test_other_firmware_announced_during_the_re_sent_disengage_gets_no_profile(
+    monkeypatch, record_path
+):
+    """The board's latch read on again before the profile write (a handle press), and while the
+    bring-up disengaged it again the board reset and announced other firmware: no profile is
+    written to that firmware, and the bring-up refuses it."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    board = ProfileBoard("board", log)
+    pressed: list = []
+
+    def press_once():
+        if not pressed:
+            pressed.append(True)
+            board.press_handle()
+
+    board.on_send_raw = press_once
+    real_disable = board.disable_resistance
+    disables: list = []
+
+    def disable_and_reset():
+        disables.append(True)
+        real_disable()
+        if len(disables) == 2:  # the re-sent disengage: the board resets meanwhile
+            board.last_announcement = SimpleNamespace(firmware_version="9.9.9.9")
+
+    board.disable_resistance = disable_and_reset
+    bridge = MotorBridge(_config(), controller=board)
+    try:
+        with pytest.raises(RuntimeError, match="Firmware mismatch"):
+            await bridge.initialize()
+        assert pressed
+        assert _writes(log, "board") == ["disable_resistance", "disable_resistance"]
+        assert bridge.state == "FAULT"
+        assert bridge._link_takes_minimum_profile is False
+        assert await _wait_for(lambda: not record_path.exists())
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_a_reset_to_other_firmware_after_a_matching_announcement_is_refused(
+    monkeypatch, record_path
+):
+    """The board announced the expected firmware at a cold start, then reset and announced other
+    firmware while the profile was written: the newer announcement decides before the link is
+    reported ready."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    bridge = MotorBridge(_config(), controller=ProfileBoard("board", log))
+    real_write = bridge._write_bring_up_profile
+
+    async def board_resets_meanwhile():
+        written = await real_write()
+        bridge._controller.last_announcement = SimpleNamespace(firmware_version="9.9.9.9")
+        return written
+
+    monkeypatch.setattr(bridge, "_write_bring_up_profile", board_resets_meanwhile)
+    try:
+        with pytest.raises(RuntimeError, match="Firmware mismatch"):
+            await bridge.initialize()
+        assert bridge.state == "FAULT"
+        assert "announced firmware 9.9.9.9" in bridge.firmware_status()["firmware_problem"]
+        assert bridge._link_takes_minimum_profile is False
+        assert await _wait_for(lambda: not record_path.exists())
+    finally:
+        await _stop_loop(bridge)
+
+
+def test_a_startup_refused_for_other_firmware_drains_the_record_deletion(
+    monkeypatch, record_path
+):
+    """A cold start announcing other firmware makes the daemon's startup fail. The record
+    deletion that refusal queued (here behind a stalled save) still reaches storage before the
+    startup error ends the process: a supervised restart on the still-warm board finds no
+    record."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    monkeypatch.delenv("MOCK_TONAL", raising=False)
+    board = ProfileBoard("board", [], announcement=SimpleNamespace(firmware_version="9.9.9.9"))
+
+    def make_bridge(config):
+        bridge = MotorBridge(_config(), controller=board)
+        bridge._start_saving_firmware_record(COLD)  # e.g. an earlier cold start's, still stalled
+        return bridge
+
+    monkeypatch.setattr(daemon_main, "MotorBridge", make_bridge)
+    monkeypatch.setattr(
+        daemon_main,
+        "BLEHandleManager",
+        lambda cfg, cb, mock_mode=False: BLEHandleManager(cfg, cb, mock_mode=True),
+    )
+    monkeypatch.setattr(
+        daemon_main,
+        "LibrespotBridge",
+        lambda mock_mode=False: MagicMock(start=AsyncMock(), stop=AsyncMock()),
+    )
+    release = threading.Event()
+    _stall(monkeypatch, "_write_json_atomically", release)
+    threading.Timer(2.0, release.set).start()  # after the startup fails, before the drain's bound
+    with pytest.raises(RuntimeError, match="Firmware mismatch"):
+        with TestClient(daemon_main.app):
+            pass
+    assert release.wait(5.0)
+    time.sleep(0.3)  # the stalled save has ended by now, whatever the startup waited for
+    assert not record_path.exists()
