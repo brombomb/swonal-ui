@@ -1409,10 +1409,15 @@ class LocalWorkoutEngineTest {
         assertEquals(115.0, alexLogs(next(bench.id, "standard", 0, 60.0)).nextStepTargetLb!!, 0.01)
         // The same exercise, mode and % next: nothing more, and the step's weight isn't asked for
         assertNull(alexLogs(next(bench.id, "chains", 25, 60.0)).nextStepTargetLb)
-        // Nor for a routine's last step or Free Lift, nor a phone's log
+        // Nor for a routine's last step or Free Lift
         assertNull(alexLogs(null).nextStepTargetLb)
-        assertNull(alexLogs(next(noPr.id, "standard", 0, 60.0), remote = true).nextStepTargetLb)
         assertTrue(asked.isEmpty())
+        // A phone's log that names its next step gets it worked out too (the repository decides whether it
+        // loads), and nothing is sent for a phone's log
+        val sentBeforePhoneLog = sent.size
+        assertEquals(60.0, alexLogs(next(noPr.id, "standard", 0, 60.0), remote = true).nextStepTargetLb!!, 0.01)
+        assertEquals(listOf(taylor.id), asked)
+        assertEquals(sentBeforePhoneLog, sent.size)
         assertTrue(sent.all { it == benchLoad }, "$sent")
         assertTrue(daemonWeights.isEmpty(), "sent as the partner's own weight only")
     }
