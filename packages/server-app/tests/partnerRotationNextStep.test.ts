@@ -1,0 +1,192 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import express from 'express';
+import type { AddressInfo } from 'net';
+import type { Server } from 'http';
+import { DEFAULT_USERS } from '../prisma/seed';
+import { prisma } from '../src/server/db';
+import { createApiRouter } from '../src/server/routes/apiRoutes';
+import { sessionCoordinator } from '../src/server/services/sessionState';
+import { workingMaxWeightLb } from '../src/server/services/historyEdits';
+import { rotationWeightHold } from '../src/server/services/rotationWeight';
+
+// A Work-In set logged through the server in a routine: the partner the log rotates to gets a load for the step
+// they lift next (85% of their best on its exercise, else its prescribed weight), in its mode and %, sized so the
+// mode's added load stays within 200 lb (the daemon refuses more, and the previous lifter's weight would stay on).
+describe('Partner Work-In rotation weight for the routine step lifted next', () => {
+  const sent: Array<Record<string, unknown>> = [];
+  const broadcasts: Array<Record<string, unknown>> = [];
+  const createdSessions: string[] = [];
+  let server: Server;
+  let baseUrl = '';
+  /** The logged step's exercise and two the partner has no record on, one of which gets a best below. */
+  let loggedExerciseId = '';
+  let nextExerciseId = '';
+  let freshExerciseId = '';
+
+  beforeAll(async () => {
+    const app = express();
+    app.use(express.json());
+    app.use(
+      '/api',
+      createApiRouter({
+        sendToDaemon: (msg) => {
+          sent.push(msg);
+          return true;
+        },
+        broadcastToClients: (msg) => {
+          broadcasts.push(msg as Record<string, unknown>);
+        },
+        isDaemonConnected: () => true,
+      })
+    );
+    server = await new Promise<Server>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+    const unrecorded: string[] = [];
+    for (const ex of await prisma.exercise.findMany({ orderBy: { name: 'asc' } })) {
+      if ((await workingMaxWeightLb(prisma, DEFAULT_USERS.USER_TWO_ID, ex.id)) == null) unrecorded.push(ex.id);
+      if (unrecorded.length === 3) break;
+    }
+    expect(unrecorded).toHaveLength(3);
+    [loggedExerciseId, nextExerciseId, freshExerciseId] = unrecorded;
+    // Lifter two's best on the next step's exercise: 100 lb (85% = 85 lb).
+    const own = await prisma.workoutSession.create({ data: { userId: DEFAULT_USERS.USER_TWO_ID } });
+    createdSessions.push(own.id);
+    await prisma.setLog.create({
+      data: {
+        sessionId: own.id,
+        userId: DEFAULT_USERS.USER_TWO_ID,
+        exerciseId: nextExerciseId,
+        setNumber: 1,
+        weightLb: 100,
+        repsCompleted: 5,
+        volumeLb: 500,
+      },
+    });
+  });
+
+  afterAll(async () => {
+    sessionCoordinator.setPartnerMode(false);
+    for (const id of createdSessions) {
+      await prisma.workoutSession.delete({ where: { id } }).catch(() => {});
+    }
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await prisma.$disconnect();
+  });
+
+  beforeEach(() => {
+    rotationWeightHold.unsentRotation();
+  });
+
+  /** Lifter one logs [body] into their session with Work-In on; returns the response status and body. */
+  async function logSet(body: Record<string, unknown>) {
+    const sessResp = await fetch(`${baseUrl}/api/sessions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId: DEFAULT_USERS.USER_ONE_ID }),
+    });
+    expect(sessResp.status).toBe(201);
+    const session = (await sessResp.json()) as { id: string };
+    createdSessions.push(session.id);
+    sessionCoordinator.setPartnerMode(true, [DEFAULT_USERS.USER_ONE_ID, DEFAULT_USERS.USER_TWO_ID]);
+    sessionCoordinator.setActiveUser(DEFAULT_USERS.USER_ONE_ID);
+    sent.length = 0;
+    broadcasts.length = 0;
+    const resp = await fetch(`${baseUrl}/api/sessions/${session.id}/sets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        userId: DEFAULT_USERS.USER_ONE_ID,
+        exerciseId: loggedExerciseId,
+        setNumber: 1,
+        weightLb: 60,
+        repsCompleted: 10,
+        restSeconds: 0,
+        ...body,
+      }),
+    });
+    const json = (await resp.json()) as Record<string, unknown>;
+    return { status: resp.status, body: json, sessionId: session.id };
+  }
+
+  const rotationWeights = () => sent.filter((m) => m.type === 'set_weight');
+  const rotatedBroadcast = () => broadcasts.find((m) => m.type === 'partner_rotated');
+
+  it("loads 85% of the partner's best on the next step's exercise, in that step's mode and %", async () => {
+    const { status, body } = await logSet({
+      mode: 'chains',
+      modifierPct: 25,
+      nextStep: { exerciseId: nextExerciseId, mode: 'standard', modifierPct: 0, targetWeightLb: 40, targetReps: 8 },
+    });
+    expect(status).toBe(201);
+    expect(rotationWeights()).toEqual([
+      { type: 'set_weight', weight_lb: 85, profile: 'standard', modifier_pct: 0, require_disengaged: true },
+    ]);
+    expect(body.partnerRotation).toEqual({ rotatedToUserId: DEFAULT_USERS.USER_TWO_ID, targetWeightLb: 85 });
+    expect(rotatedBroadcast()).toEqual({
+      type: 'partner_rotated',
+      userId: DEFAULT_USERS.USER_TWO_ID,
+      targetWeightLb: 85,
+      exerciseId: nextExerciseId,
+    });
+  });
+
+  it("loads the next step's prescribed weight when the partner has no best on its exercise", async () => {
+    await logSet({
+      nextStep: { exerciseId: freshExerciseId, mode: 'eccentric', modifierPct: 30, targetWeightLb: 47.5, targetReps: 8 },
+    });
+    expect(rotationWeights()).toEqual([
+      { type: 'set_weight', weight_lb: 47.5, profile: 'eccentric', modifier_pct: 30, require_disengaged: true },
+    ]);
+    expect(rotatedBroadcast()?.exerciseId).toBe(freshExerciseId);
+  });
+
+  it("sizes the next step's weight for its mode, so base plus added load stays within 200 lb", async () => {
+    await logSet({
+      nextStep: { exerciseId: freshExerciseId, mode: 'chains', modifierPct: 50, targetWeightLb: 180, targetReps: 5 },
+    });
+    // 180 x 1.5 = 270 lb: lowered to 133 lb (133 x 1.5 = 199.5).
+    expect(rotationWeights()).toEqual([
+      { type: 'set_weight', weight_lb: 133, profile: 'chains', modifier_pct: 50, require_disengaged: true },
+    ]);
+  });
+
+  it("sizes the logged step's weight for its mode too, and sends the % the mode uses", async () => {
+    // No next step (Free Lift, or the routine's last step): the logged set's weight, mode and % as before.
+    await logSet({ mode: 'eccentric', modifierPct: 80, weightLb: 190 });
+    // Eccentric uses at most 60%: 190 x 1.6 = 304 lb, lowered to 125 lb (125 x 1.6 = 200).
+    expect(rotationWeights()).toEqual([
+      { type: 'set_weight', weight_lb: 125, profile: 'eccentric', modifier_pct: 60, require_disengaged: true },
+    ]);
+    expect(rotatedBroadcast()?.exerciseId).toBe(loggedExerciseId);
+  });
+
+  it("keeps the logged step's weight when the next step is the same exercise in the same mode and effective %", async () => {
+    // Standard uses no %: 20% logged and 0% next are the same load.
+    await logSet({
+      mode: 'standard',
+      modifierPct: 20,
+      nextStep: { exerciseId: loggedExerciseId, mode: 'standard', modifierPct: 0, targetWeightLb: 120, targetReps: 8 },
+    });
+    expect(rotationWeights()).toEqual([
+      { type: 'set_weight', weight_lb: 60, profile: 'standard', modifier_pct: 0, require_disengaged: true },
+    ]);
+    expect(rotatedBroadcast()?.exerciseId).toBe(loggedExerciseId);
+  });
+
+  it("ignores a malformed next step (an older or broken client's): the set is saved and the logged step's load sized", async () => {
+    const { status, body } = await logSet({
+      mode: 'eccentric',
+      modifierPct: 80,
+      weightLb: 190,
+      nextStep: { exerciseId: 'not-a-uuid', mode: 'standard', modifierPct: 0, targetWeightLb: 40, targetReps: 8 },
+    });
+    expect(status).toBe(201);
+    expect((body.setLog as { exerciseId?: string }).exerciseId).toBe(loggedExerciseId);
+    expect(rotationWeights()).toEqual([
+      { type: 'set_weight', weight_lb: 125, profile: 'eccentric', modifier_pct: 60, require_disengaged: true },
+    ]);
+  });
+});

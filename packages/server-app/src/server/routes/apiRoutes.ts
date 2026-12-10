@@ -46,10 +46,12 @@ import { publishWorkout } from '../services/nostrFriendsService';
 import { LIVE_SESSION, LIVE_SET, recomputeSessionVolume, workingMaxWeightLb } from '../services/historyEdits';
 import { rotationWeightHold } from '../services/rotationWeight';
 import {
+  effectiveModifierPct,
   estimateOneRepMaxLb,
   formatWeight,
   MAX_WEIGHT_LB,
   MIN_WEIGHT_LB,
+  safeBaseWeightLb,
   WeightUnit,
 } from '../utils/units';
 import {
@@ -138,33 +140,74 @@ const CreateSessionSchema = z.object({
   templateId: z.string().uuid().optional().nullable(),
 });
 
+/** The modes a logged set (and the step it is followed by) can name. */
+const SET_MODES = [
+  'standard',
+  'eccentric',
+  'chains',
+  'spotter',
+  'burnout',
+  'smart_flex',
+  'bell_eccentric',
+  'reverse_chains_eccentric',
+  'chains_eccentric',
+  'quadratic_eccentric',
+  'perturbation',
+  'reverse_chains',
+  'eccentric_reduction',
+] as const;
+
+/**
+ * The routine step a logged set is followed by, sent by the web client so a Work-In rotation can give the partner a
+ * load for the step they lift next. `targetReps` and `autoWeight` describe an AUTO step for a kiosk (Auto-Adjust);
+ * server-app has none, so it loads an AUTO step's own weight, as for any lifter.
+ */
+const NextStepSchema = z.object({
+  exerciseId: z.string().uuid(),
+  mode: z.enum(SET_MODES),
+  modifierPct: z.number().int().min(0).max(100),
+  targetWeightLb: z.number(),
+  targetReps: z.number().int().min(1).max(500).optional(),
+  autoWeight: z.boolean().optional(),
+});
+
 const LogSetSchema = z.object({
   userId: z.string().uuid().optional(),
   exerciseId: z.string().uuid(),
   setNumber: z.number().int().min(1),
-  mode: z
-    .enum([
-      'standard',
-      'eccentric',
-      'chains',
-      'spotter',
-      'burnout',
-      'smart_flex',
-      'bell_eccentric',
-      'reverse_chains_eccentric',
-      'chains_eccentric',
-      'quadratic_eccentric',
-      'perturbation',
-      'reverse_chains',
-      'eccentric_reduction',
-    ])
-    .default('standard'),
+  mode: z.enum(SET_MODES).default('standard'),
   modifierPct: z.number().int().min(0).max(100).default(0),
   weightLb: z.number().min(MIN_WEIGHT_LB).max(MAX_WEIGHT_LB),
   repsCompleted: z.number().int().min(0).max(500),
   rpe: z.number().min(1).max(10).optional().nullable(),
   restSeconds: z.number().int().min(0).max(600).default(60),
+  // Optional, from newer web clients: one that is missing or malformed is left out, so the set is still saved and
+  // the rotation loads the partner for this set, as for an older client.
+  nextStep: NextStepSchema.nullish().catch(undefined),
 }).merge(SetPlanSchema);
+
+/**
+ * What a Work-In rotation after [set] loads the partner for: the step they lift next when the client named one that
+ * differs from the set (another exercise, or the same one in another mode or effective %), else the set itself.
+ * `fallbackLb` is their weight when they have no best on the exercise: the step's prescribed weight, or the set's.
+ */
+function partnerLoadStep(set: z.infer<typeof LogSetSchema>): {
+  exerciseId: string;
+  mode: (typeof SET_MODES)[number];
+  modifierPct: number;
+  fallbackLb: number;
+} {
+  const next = set.nextStep;
+  if (
+    next &&
+    (next.exerciseId !== set.exerciseId ||
+      next.mode !== set.mode ||
+      effectiveModifierPct(next.mode, next.modifierPct) !== effectiveModifierPct(set.mode, set.modifierPct))
+  ) {
+    return { exerciseId: next.exerciseId, mode: next.mode, modifierPct: next.modifierPct, fallbackLb: next.targetWeightLb };
+  }
+  return { exerciseId: set.exerciseId, mode: set.mode, modifierPct: set.modifierPct, fallbackLb: set.weightLb };
+}
 
 /** Whether any string (key or value) anywhere in a parsed JSON value contains `needle`. */
 function jsonMentions(value: unknown, needle: string): boolean {
@@ -1115,15 +1158,17 @@ const PUBLIC_USER_SELECT = {
         const otherSetWeightsAtRotation = rotationWeightHold.otherSetWeightRevision();
         // A daemon socket close during the lookup: the weight was made for a link that's gone.
         const daemonLinkAtRotation = rotationWeightHold.daemonLinkRevision();
+        // For the routine step the partner lifts next when it differs from this set, else for this set.
+        const partnerStep = partnerLoadStep(parsed);
         // From the partner's live sets, so an edited or deleted set (History, sync) can't raise it.
-        const partnerMaxLb = await workingMaxWeightLb(prisma, nextUserId, parsed.exerciseId);
+        const partnerMaxLb = await workingMaxWeightLb(prisma, nextUserId, partnerStep.exerciseId);
         const rawTarget = partnerMaxLb != null
           ? Math.round((partnerMaxLb * 0.85) / 5) * 5
-          : parsed.weightLb;
-        const partnerTargetLb = Math.min(
-          MAX_WEIGHT_LB,
-          Math.max(MIN_WEIGHT_LB, rawTarget)
-        );
+          : partnerStep.fallbackLb;
+        // Sent with the % the mode uses, and sized for it: a base whose added load would take the total over 200 lb
+        // is refused by the daemon, and the previous lifter's weight would stay on.
+        const partnerModifierPct = effectiveModifierPct(partnerStep.mode, partnerStep.modifierPct);
+        const partnerTargetLb = safeBaseWeightLb(rawTarget, partnerStep.mode, partnerModifierPct);
 
         // The server's own load: flagged, so the daemon refuses it while the weight is engaged (or its board
         // link is down) instead of changing the weight mid-lift. A refused rotation weight is held and resent
@@ -1131,8 +1176,8 @@ const PUBLIC_USER_SELECT = {
         const rotationWeight = {
           type: 'set_weight',
           weight_lb: partnerTargetLb,
-          profile: parsed.mode,
-          modifier_pct: parsed.modifierPct,
+          profile: partnerStep.mode,
+          modifier_pct: partnerModifierPct,
           require_disengaged: true,
         };
         const announceRotation = () =>
@@ -1140,7 +1185,8 @@ const PUBLIC_USER_SELECT = {
             type: 'partner_rotated',
             userId: nextUserId,
             targetWeightLb: partnerTargetLb,
-            exerciseId: parsed.exerciseId,
+            // The exercise the weight is for: the step the partner lifts next, when it was loaded for that.
+            exerciseId: partnerStep.exerciseId,
           });
         const stateNow = sessionCoordinator.getState();
         const stillThisRotation =
