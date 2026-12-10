@@ -5004,6 +5004,35 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a Companion's AUTO step load refused AUTO_UNKNOWN still takes over a waiting launch restore`() = withRepo {
+        startRepo()
+        // Alex last did Front Squat in Free Lift, at 70 lb: what the launch restore would reopen. Auto-Adjust ON with
+        // nothing remembered for the AUTO step, so its weight needs records.
+        val squat = repo.uiStateFlow.value.exercises.first { it.name == "Front Squat" }.id
+        val bench = repo.uiStateFlow.value.exercises.first { it.name == "Bench Press" }.id
+        repo.localEngine.saveExercisePref(ExercisePref(userId("Alex"), squat, 70.0))
+        repo.localEngine.setAutoAdjustWeights(userId("Alex"), true)
+        repo.refreshAppState()
+        val shownBefore = shownExerciseId()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            // The weight is on: the restore waits. The records shown aren't Alex's (as while a read of them is out),
+            // so the Companion's AUTO step load can't be worked out and is refused, loading nothing.
+            whileDaemonStreams(weightOn = true) {
+                setShownRecordsOwner(null)
+                clearCommands()
+                ws.send(autoStepLoad("a1", 45.0, bench, 8, userId("Alex")))
+                assertEquals(StepLoadStatus.REASON_AUTO_UNKNOWN, received.awaitStepLoad("a1", "refused").str("reason"))
+            }
+            // Weight off: the lifter took over with that request, so the restore loads nothing over their step.
+            whileDaemonStreams(weightOn = false) { delay(1_500) }
+            assertTrue(motorLog().none { it.startsWith("set_weight") }, "the restore loaded: ${motorLog()}")
+            assertEquals(shownBefore, shownExerciseId())
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
     fun `a Companion's owed step attachment is declared at once, and undeclared if it is dropped`() = withRepo {
         startRepo()
         startRoutine()

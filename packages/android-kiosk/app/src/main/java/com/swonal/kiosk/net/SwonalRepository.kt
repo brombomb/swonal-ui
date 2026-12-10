@@ -6245,6 +6245,10 @@ class SwonalRepository(
                 if (early.state == StepLoadStatus.REFUSED) refuseRemoteStepLoad(early, reply) else reply(early)
                 return
             }
+            // The lifter's own step from a Companion, as in applyRemoteStepLoad: a launch restore still waiting never
+            // loads over it, also when its AUTO weight isn't known yet and it is refused below. Not a weight change
+            // ([noteLifterWeightChange]): a refusal loads nothing, and the load handed on notes its own.
+            noteLifterTookOverLaunchRestore()
             val weightLb = remoteAutoStepWeightLocked(userId, auto, stepWeightLb, profileMode, modifierPct)
                 ?: return refuseRemoteStepLoad(status(StepLoadStatus.REFUSED, StepLoadStatus.REASON_AUTO_UNKNOWN), reply)
             applyRemoteStepLoad(id, accessory, _uiStateFlow.value.weightLimits.clamp(weightLb), profileMode, modifierPct, userId, reply)
