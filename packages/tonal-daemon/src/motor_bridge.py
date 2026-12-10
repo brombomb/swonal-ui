@@ -448,6 +448,10 @@ class MotorBridge:
         self._link_gen = 0
         # Start time (monotonic) of each disengage write in flight, by its _off_write_gen.
         self._off_write_started: dict = {}
+        # Worker-thread disengage writes whose caller was cancelled before they returned, by
+        # _off_write_gen, with the link generation they were sent on: still supervised (see
+        # _supervise_loop_stop()) until their thread returns.
+        self._orphaned_off_writes: dict = {}
         # Failed loop stops in a row on the current link, kept apart from the frame-error streak:
         # only a disengage write that returns resets it, and LINK_LOST_IO_ERRORS of them declare
         # the link lost (see _supervise_loop_stop()).
@@ -1464,6 +1468,9 @@ class MotorBridge:
             self._off_writes_in_flight -= 1
             if not in_thread:
                 self._off_write_started.pop(token, None)
+            elif token in self._off_write_started:
+                # The caller was cancelled while the thread runs on: keep supervising it.
+                self._orphaned_off_writes[token] = link_gen
             retired = link_gen != self._link_gen
             if retired:
                 # A retired link's write says nothing about the current one: count it as failed
@@ -1485,6 +1492,7 @@ class MotorBridge:
     def _off_write_thread_done(self, token: int, fut: Any) -> None:
         """A disengage write's worker thread has returned (see _write_disengage())."""
         self._off_write_started.pop(token, None)
+        self._orphaned_off_writes.pop(token, None)
         if not fut.cancelled():
             fut.exception()  # retrieved: a cancelled caller no longer awaits it
 
@@ -2630,19 +2638,29 @@ class MotorBridge:
         included), whatever the cutoffs see:
 
         - A loop stop pending for LOOP_STOP_STUCK_SEC (every _cmd_lock holder and swolectl write
-          is bounded, so this should not happen) is cancelled with a CRITICAL line. It never
-          counts as off: its write is recorded as failed, the bridge enters FAULT with
-          weight_enabled True, and it counts as a failed stop. If a disengage write (this stop's,
-          or the one it waited behind) has been in flight for DISENGAGE_WRITE_STUCK_SEC, the
-          write path itself is hung: the link is declared lost at once (a fresh write would
-          only block on the same hung path). The reconnect then takes _cmd_lock and closes the
-          old port. If the write is stuck inside swolectl (holding its write lock), that close,
-          which sends its own disable first, blocks behind it: the bridge stays in FAULT with
-          the weight counted as possibly on, nothing reports off, and only a daemon restart
-          releases the port (the close is deliberately not abandoned). Otherwise a
-          watchdog, bar-tilt or inactivity stop is sent afresh at once, without its cutoff event
-          (its trigger may have cleared); the guard and the fail-safe decide again on their own
+          is bounded, so this should not happen; the deadline counts from dispatch, the wait for
+          _cmd_lock included) is cancelled with a CRITICAL line. It never counts as off: its
+          write is recorded as failed, the bridge enters FAULT with weight_enabled True, and it
+          counts as a failed stop. If, at that deadline, a disengage write (this stop's, or the
+          one it waited behind) has been in flight for DISENGAGE_WRITE_STUCK_SEC (each write
+          by its own start), the write path itself is hung: the link is declared lost at once
+          (a fresh write would only block on the same hung path). Otherwise a watchdog,
+          bar-tilt or inactivity stop is sent afresh at once, without its cutoff event (its
+          trigger may have cleared); the guard and the fail-safe decide again on their own
           ticks, with their own checks.
+        - A disengage write whose caller was cancelled (e.g. the stop above, while its write was
+          still young) stays supervised until its worker thread returns: if it is still in
+          flight DISENGAGE_WRITE_STUCK_SEC after it started, the link is declared lost then,
+          even if no stop is pending any more.
+        - After a link loss the reconnect takes _cmd_lock and closes the old port. If a write is
+          stuck inside swolectl (holding its write lock), that close, which sends its own
+          disable first, blocks behind it, and only process exit releases the port (the close
+          is deliberately not abandoned). The reconnect, and with it the telemetry loop, then
+          stays blocked until the daemon is restarted (by hand: the supervisor restarts it only
+          once it exits): the bridge stays in FAULT with weight_enabled True, enables are
+          refused, and WEIGHT OFF waits for _cmd_lock. Before it blocks, the recovery step
+          sends one link-lost frame (link_lost true; like every link-lost frame it shows
+          weight_enabled false and 0 lb, which confirms nothing); then no frames are sent.
         - LINK_LOST_IO_ERRORS failed loop stops in a row on this link (counted apart from the
           frame-error streak; only a disengage write that returns resets them) declare the link
           lost: the reconnect closes it, reopens it and disengages first."""
@@ -2655,7 +2673,9 @@ class MotorBridge:
                 # write by its own start: one started just now is not hung.
                 write_hung = any(
                     now - started >= DISENGAGE_WRITE_STUCK_SEC
-                    for started in self._off_write_started.values()
+                    for token, started in self._off_write_started.items()
+                    # an orphaned write left on a retired link says nothing about this one
+                    if self._orphaned_off_writes.get(token, self._link_gen) == self._link_gen
                 )
                 logger.critical(
                     "%s disengage still pending after %.1f s; cancelling it. The weight is "
@@ -2683,6 +2703,27 @@ class MotorBridge:
                     and not self._link_lost
                 ):
                     self._dispatch_loop_stop(kind, now, report_off, None, escalates)
+        if self._orphaned_off_writes and not self._link_lost and not self.mock_mode:
+            for token, link_gen in list(self._orphaned_off_writes.items()):
+                started = self._off_write_started.get(token)
+                if (
+                    link_gen == self._link_gen
+                    and started is not None
+                    and now - started >= DISENGAGE_WRITE_STUCK_SEC
+                ):
+                    logger.critical(
+                        "A disengage write whose caller was cancelled is still in flight after "
+                        "%.1f s: the write path is hung. The weight is counted as possibly on "
+                        "(FAULT).",
+                        now - started,
+                    )
+                    self.state = "FAULT"
+                    self.weight_enabled = True
+                    await self._on_link_lost(
+                        "disengage write stuck for %.1f s after its caller was cancelled"
+                        % (now - started)
+                    )
+                    break
         if (
             self._loop_stop_failures >= LINK_LOST_IO_ERRORS
             and not self._link_lost
