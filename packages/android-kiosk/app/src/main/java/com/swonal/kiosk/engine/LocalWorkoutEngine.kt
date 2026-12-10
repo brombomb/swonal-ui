@@ -885,9 +885,9 @@ class LocalWorkoutEngine(
             startRestTimerSeconds(rest)
         }
 
-        // Partner "Work In" rotation matching server-app/apiRoutes.ts:514-553. The partner's weight is sent
-        // for this set's exercise, mode and %, as on server-app, so a step held after the log keeps a load
-        // that matches the step shown. When the kiosk's own routine log is followed by a step unlike this
+        // Partner "Work In" rotation, as server-app's set log makes it. The kiosk's own log sends the partner's
+        // weight for this set's exercise, mode and %, so a step held after the log keeps a load that matches
+        // the step shown. When the kiosk's own routine log is followed by a step unlike this
         // set, the partner's weight for that step is worked out too and returned with the rotation
         // ([PartnerRotation.nextStepTargetLb]), for the repository to send with the advance to it. A
         // remote log names its next step when the Companion runs the routine (its body's `nextStep`): the

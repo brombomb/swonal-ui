@@ -18,6 +18,7 @@ import com.swonal.kiosk.model.PersonalRecord
 import com.swonal.kiosk.model.RoutineSort
 import com.swonal.kiosk.model.SetPlan
 import com.swonal.kiosk.model.SwonalJson
+import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutSession
 import com.swonal.kiosk.model.WorkoutTemplate
@@ -761,17 +762,25 @@ class EmbeddedApiRouter(
 
     /**
      * A logged set's `nextStep` ({exerciseId, mode, modifierPct, targetWeightLb, targetReps?, autoWeight?}), or
-     * null if a field is missing or of the wrong type. Only JSON `true` makes it AUTO, which then needs a rep goal.
+     * null if one of its first four fields is missing, of the wrong type or out of range. Its mode is one a
+     * `set_weight` may name (an experimental one only when opted in), since the partner's weight goes out in it.
+     * Only JSON `true` makes it AUTO, and only with a rep goal a routine's plan takes and an exercise the kiosk has
+     * (as a `step_load`'s AUTO step); otherwise it loads the step's own weight, as server-app loads every step.
      */
     private fun companionNextStep(o: JsonObject): PartnerNextStep? {
         val exerciseId = (o["exerciseId"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() } ?: return null
-        val mode = (o["mode"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() } ?: return null
-        val modifierPct = (o["modifierPct"] as? JsonPrimitive)?.intOrNull ?: return null
-        val targetWeightLb = (o["targetWeightLb"] as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() } ?: return null
-        val autoWeight = (o["autoWeight"] as? JsonPrimitive)?.booleanOrNull == true
-        val targetReps = (o["targetReps"] as? JsonPrimitive)?.intOrNull?.takeIf { it >= 1 }
-        if (autoWeight && targetReps == null) return null
-        return repo.companionPartnerNextStep(exerciseId, mode, modifierPct, targetWeightLb, targetReps ?: 1, autoWeight)
+        val mode = (o["mode"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.uppercase(Locale.US)
+            ?.takeIf { it in EmbeddedSwonalServer.VALID_WEIGHT_PROFILES }?.lowercase(Locale.US) ?: return null
+        if (Units.isExperimentalMode(mode) && !repo.prefs.experimentalModesEnabled) return null
+        val modifierPct = (o["modifierPct"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull?.takeIf { it in 0..100 } ?: return null
+        val targetWeightLb = (o["targetWeightLb"] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull?.takeIf { it.isFinite() } ?: return null
+        val autoRepGoal = if ((o["autoWeight"] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull == true) {
+            (o["targetReps"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+                ?.takeIf { it in 1..SetPlan.MAX_TARGET_REPS && repo.uiStateFlow.value.exercises.any { ex -> ex.id == exerciseId } }
+        } else {
+            null
+        }
+        return repo.companionPartnerNextStep(exerciseId, mode, modifierPct, targetWeightLb, autoRepGoal)
     }
 
     private suspend fun handlePrs(m: Method, segs: List<String>): Response {

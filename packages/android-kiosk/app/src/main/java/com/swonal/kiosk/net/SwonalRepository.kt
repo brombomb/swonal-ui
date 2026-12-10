@@ -6366,21 +6366,21 @@ class SwonalRepository(
      * For a phone's set log in a routine the Companion runs (its body's `nextStep`): the step it is followed by,
      * for a Work-In partner's weight ([LocalWorkoutEngine.logSet]'s `partnerNextStep`). Its prescribed weight for
      * the partner is the one the kiosk's own Next loads for them ([routineStepWeightFor]): a fixed step's typed
-     * weight, an AUTO one ([autoWeight]) their own AUTO weight at [targetReps].
+     * weight, an AUTO one (an [autoRepGoal]) their own AUTO weight at that rep goal.
      */
     fun companionPartnerNextStep(
         exerciseId: String,
         mode: String,
         modifierPct: Int,
         targetWeightLb: Double,
-        targetReps: Int,
-        autoWeight: Boolean
+        autoRepGoal: Int?
     ): PartnerNextStep {
-        // Only the fields routineStepWeightFor reads matter; the rest place no step.
+        // Only the fields routineStepWeightFor reads matter (a fixed step's weight reads no rep goal); the rest
+        // place no step.
         val step = RoutineStep(
-            blockIndex = 0, blockType = "", itemIndex = 0, exerciseId = exerciseId, setNumber = 1,
-            totalSetsInItem = 1, targetReps = targetReps, targetWeightLb = targetWeightLb, mode = mode,
-            modifierPct = modifierPct, restSeconds = 0, autoWeight = autoWeight
+            blockIndex = 0, blockType = "STRAIGHT_SET", itemIndex = 0, exerciseId = exerciseId, setNumber = 1,
+            totalSetsInItem = 1, targetReps = autoRepGoal ?: 1, targetWeightLb = targetWeightLb, mode = mode,
+            modifierPct = modifierPct, restSeconds = 0, autoWeight = autoRepGoal != null
         )
         return PartnerNextStep(exerciseId, mode, modifierPct) { partnerId -> routineStepWeightFor(partnerId, step) }
     }

@@ -975,7 +975,8 @@ class EmbeddedSwonalServer(
         /** Error code of a /ws command refused because the kiosk is locked. */
         const val REFUSED_LOCKED = "LOCKED"
 
-        private val VALID_WEIGHT_PROFILES = setOf(
+        /** The weight profiles a client may name, in upper case (the daemon takes them in lower case). */
+        internal val VALID_WEIGHT_PROFILES = setOf(
             "STANDARD",
             "ECCENTRIC",
             "CHAINS",

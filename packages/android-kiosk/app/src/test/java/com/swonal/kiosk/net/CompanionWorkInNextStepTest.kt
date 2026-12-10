@@ -23,8 +23,11 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import java.nio.file.Files
 
 /**
@@ -114,8 +117,11 @@ class CompanionWorkInNextStepTest {
         return sessionId
     }
 
-    /** Alex's phone logs set 1 of [exerciseId] at 100 lb chains 25% with [nextStep]: the response body. */
-    private fun postSet(sessionId: String, exerciseId: String, nextStep: String?): JsonObject {
+    /**
+     * Alex's phone logs set 1 of [exerciseId] at 100 lb chains 25% with [nextStep] and [extraFields] (more body
+     * fields, each starting with a comma): the response body.
+     */
+    private fun postSet(sessionId: String, exerciseId: String, nextStep: String?, extraFields: String = ""): JsonObject {
         val mediaDir = Files.createTempDirectory("swonal-companion-workin-media-").toFile()
         val server = EmbeddedSwonalServer(
             repo = repo, port = 0, mediaDir = mediaDir, webAssetOpener = { null }, mediaAssetOpener = { null }
@@ -124,7 +130,7 @@ class CompanionWorkInNextStepTest {
         try {
             val next = nextStep?.let { ""","nextStep":$it""" } ?: ""
             val body = """{"userId":"u-alex","exerciseId":"$exerciseId","setNumber":1,"mode":"chains","modifierPct":25,""" +
-                """"weightLb":100,"repsCompleted":8$next}"""
+                """"weightLb":100,"repsCompleted":8$next$extraFields}"""
             val conn = java.net.URL("http://127.0.0.1:${server.listeningPort}/api/sessions/$sessionId/sets").openConnection()
                 as java.net.HttpURLConnection
             try {
@@ -186,6 +192,63 @@ class CompanionWorkInNextStepTest {
         // The next step is the same row in the same mode and %: the partner's weight for the logged set
         val response = postSet(sessionId, ROW, """{"exerciseId":"$ROW","mode":"chains","modifierPct":25,"targetWeightLb":100,"targetReps":8}""")
         // 85% of Sam's 100 lb row PR
+        assertEquals(85.0, rotationWeightIn(response))
+        awaitSamLoaded(85.0, "chains", 25)
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+        strings = [
+            // A mode the kiosk doesn't know, a % out of range, an experimental mode not opted into
+            """"mode":"warp","modifierPct":0""",
+            """"mode":"chains","modifierPct":150""",
+            """"mode":"perturbation","modifierPct":20"""
+        ]
+    )
+    fun `a Companion's next step the kiosk can't load is ignored, so the partner gets their weight for the set`(modeFields: String) {
+        assertFalse(repo.prefs.experimentalModesEnabled)
+        val sessionId = companionRoutineOnRow()
+        val response = postSet(sessionId, ROW, """{"exerciseId":"$BENCH",$modeFields,"targetWeightLb":60,"targetReps":8}""")
+        // 85% of Sam's 100 lb row PR in the row's chains 25%, as with no next step: never sent in that mode
+        assertEquals(85.0, rotationWeightIn(response))
+        awaitSamLoaded(85.0, "chains", 25)
+    }
+
+    @Test
+    fun `a Companion's experimental next step loads once the owner has opted in`() {
+        repo.prefs.experimentalModesEnabled = true
+        val sessionId = companionRoutineOnRow()
+        val response = postSet(sessionId, ROW, """{"exerciseId":"$BENCH","mode":"perturbation","modifierPct":20,"targetWeightLb":60,"targetReps":8}""")
+        assertEquals(120.0, rotationWeightIn(response))
+        awaitSamLoaded(120.0, "perturbation", 20)
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+        strings = [
+            // No rep goal, one out of range, an exercise the kiosk doesn't have: the step's own weight
+            """"exerciseId":"ex-press","autoWeight":true""",
+            """"exerciseId":"ex-press","autoWeight":true,"targetReps":0""",
+            """"exerciseId":"ex-unknown","autoWeight":true,"targetReps":10"""
+        ]
+    )
+    fun `a Companion's AUTO next step the kiosk can't work out loads the step's own weight, as server-app does`(fields: String) {
+        runBlocking { repo.localEngine.setAutoAdjustWeights("u-sam", true) }
+        remember(ExercisePref("u-sam", PRESS, 72.0, scope = ExercisePref.routineScope(10)))
+        val sessionId = companionRoutineOnRow()
+        val response = postSet(sessionId, ROW, """{$fields,"mode":"standard","modifierPct":0,"targetWeightLb":45}""")
+        // Sam has no PR on either: the step's stored 45, never their AUTO press weight
+        assertEquals(45.0, rotationWeightIn(response))
+        awaitSamLoaded(45.0, "standard", 0)
+    }
+
+    @Test
+    fun `a Companion's log of a routine's last step never gives the partner Free Lift memory either`() {
+        remember(ExercisePref("u-sam", ROW, 95.0))
+        val sessionId = companionRoutineOnRow()
+        // No next step, but the plan places the set in a routine
+        val response = postSet(sessionId, ROW, null, ""","targetReps":8,"targetWeightLb":100,"blockIndex":1,"stepIndex":3""")
+        // 85% of Sam's 100 lb row PR, not the remembered 95
         assertEquals(85.0, rotationWeightIn(response))
         awaitSamLoaded(85.0, "chains", 25)
     }

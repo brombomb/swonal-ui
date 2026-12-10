@@ -388,8 +388,9 @@ data class PartnerRotation(
      * Never in the payload: the partner's weight for the routine step they lift next when it differs
      * from the logged set (another exercise, mode or %), in that step's mode and %: for the kiosk's own
      * log, sent with the advance to it; for a Companion's log that names its next step, sent with the
-     * switch to the partner while the kiosk runs no routine of its own. [targetWeightLb] is still the
-     * one for the logged set's exercise (the kiosk's own log sends it at once). Null: no such step.
+     * switch to the partner while the kiosk runs no routine of its own. In the engine's result
+     * [targetWeightLb] is still the one for the logged set's exercise (the kiosk's own log sends it at
+     * once; the answer to a Companion's log carries the weight loaded). Null: no such step.
      */
     @Transient val nextStepTargetLb: Double? = null
 )
