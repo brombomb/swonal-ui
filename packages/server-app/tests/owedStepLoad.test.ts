@@ -129,6 +129,16 @@ describe('OwedStepLoad: a refused step load becomes owed', () => {
     expect(owed.current).toEqual({ accessory: 'BAR', load: null });
   });
 
+  it('a load seen on the motor since it was sent is applied, even if someone changed it after', () => {
+    const owed = new OwedStepLoad();
+    owed.sent(null, LOAD, STEP, 0);
+    owed.frame(off({ target_weight_lb: 60 }), STEP, true, 0, next());
+    // Someone else sets 70 and engages; a refusal relayed unmarked to this client is theirs, not this load's.
+    owed.frame(frame({ target_weight_lb: 70 }), STEP, true, 100, next());
+    expect(owed.refused('set_weight', 'ENGAGED', STEP, 200, next())).toBe('applied');
+    expect(owed.current).toBeNull();
+  });
+
   it('takes nothing as applied from the snapshot, a link_lost frame, or a frame before a link loss', () => {
     const owed = new OwedStepLoad();
     owed.frame(frame({ accessory: 'BAR', target_weight_lb: 60, snapshot: true }), STEP, true, 0, next());
@@ -405,6 +415,20 @@ describe('OwedStepLoad: superseded and cancelled', () => {
     expect(owed.lifterChanged()).toBe(false);
     expect(owed.current).toEqual({ accessory: 'BAR', load: null });
     expect(settle(owed, 1)).toEqual({ deliver: { accessory: 'BAR', load: null }, partial: true });
+  });
+
+  it('a partial delivery refused and owed again is still partial', () => {
+    const owed = owedBoth();
+    owed.lifterChanged();
+    expect(settle(owed, 1)).toEqual({ deliver: { accessory: 'BAR', load: null }, partial: true });
+    expect(owed.refused('set_accessory', 'ENGAGED', STEP, 1 + SETTLE, next())).toBe('owed');
+    expect(settle(owed, 10_000)).toEqual({ deliver: { accessory: 'BAR', load: null }, partial: true });
+    // A whole delivery refused and owed again stays whole.
+    const whole = owedBoth();
+    expect(settle(whole, 1)).toEqual(BOTH);
+    whole.refused('set_accessory', 'ENGAGED', STEP, 1 + SETTLE, next());
+    whole.refused('set_weight', 'ENGAGED', STEP, 1 + SETTLE, next());
+    expect(settle(whole, 10_000)).toEqual(BOTH);
   });
 
   it("the new lifter's weight, owed in turn, makes the delivery whole again", () => {
