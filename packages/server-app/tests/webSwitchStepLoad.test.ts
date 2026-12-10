@@ -8,6 +8,7 @@ import {
   stepLoadMessage,
   stepLoadsWithSwitchLoad,
   switchWeightStillDue,
+  nextActiveLifterReport,
 } from '../src/client/src/utils/motorCommands';
 import type { RoutineStep } from '../src/client/src/types';
 
@@ -114,29 +115,52 @@ describe('a lifter switch during a routine', () => {
   it('sends no weight once the server reports a lifter another client picked since, also one changed back', () => {
     // On server-app the weight is a set_weight with no lifter: nothing else would turn it away.
     expect(switchWeightStillDue('u-bea', atSwitch, { userId: 'u-sam', changes: 1 })).toBe(false);
-    expect(switchWeightStillDue('u-bea', atSwitch, { userId: undefined, changes: 1 })).toBe(false);
+    expect(switchWeightStillDue('u-bea', atSwitch, { userId: null, changes: 1 })).toBe(false);
     // Another client picked Sam and then Alex again during the records read: Alex's weight isn't this switch's.
     expect(switchWeightStillDue('u-bea', atSwitch, { userId: 'u-alex', changes: 2 })).toBe(false);
   });
 
+  it('counts each change of the lifter the server reports, keeping an id this client does not know yet', () => {
+    const start = { userId: null, changes: 0 };
+    const alex = nextActiveLifterReport(start, 'u-alex');
+    expect(alex).toEqual({ userId: 'u-alex', changes: 1 });
+    // The same lifter again (another field of the state changed): no change.
+    expect(nextActiveLifterReport(alex, 'u-alex')).toBe(alex);
+    // A lifter made on another client and not in this one's list yet: kept as reported, not the first lifter shown.
+    const unknown = nextActiveLifterReport(alex, 'u-new');
+    expect(unknown).toEqual({ userId: 'u-new', changes: 2 });
+    expect(switchWeightStillDue('u-alex', alex, unknown)).toBe(false);
+    expect(nextActiveLifterReport(unknown, undefined)).toEqual({ userId: null, changes: 3 });
+  });
+
   it('checks the lifter the server reports as the switch goes out and again before its weight, a skip saying nothing', () => {
     const body = callback('switchUser');
-    const captured = body.indexOf(
-      'const activeAtSwitch = { userId: activeUserIdRef.current, changes: activeUserChangesRef.current };'
-    );
+    const captured = body.indexOf('const activeAtSwitch = reportedLifterRef.current;');
     expect(captured).toBeGreaterThan(-1);
     expect(captured).toBeLessThan(body.indexOf("sendWs({ type: 'set_active_user', userId });"));
     // In the send's own condition, after the records read: a skipped weight never reaches LOAD_NOT_SENT.
     const sendIf = body.indexOf('if (\n          load &&');
     expect(sendIf).toBeGreaterThan(body.indexOf('await refreshUserHistory(userId);'));
     const condition = body.slice(sendIf, body.indexOf('const sameStepLoads', sendIf));
-    expect(condition).toMatch(
-      /switchWeightStillDue\(userId, activeAtSwitch, \{\s*userId: activeUserIdRef\.current,\s*changes: activeUserChangesRef\.current,\s*\}\)/
-    );
+    expect(condition).toContain('switchWeightStillDue(userId, activeAtSwitch, reportedLifterRef.current)');
     expect(body.indexOf('if (!asked) showMotorNotice(LOAD_NOT_SENT);')).toBeGreaterThan(
       body.indexOf('const asked = sendStepIntent(null, load, userId);')
     );
-    // Each change of the active lifter seen is counted, as it renders.
-    expect(hook).toContain('if (activeUserIdRef.current !== activeUser?.id) activeUserChangesRef.current += 1;');
+  });
+
+  it('notes the lifter the server reports as each report comes in, not as it renders', () => {
+    // A session_state is noted in its own handler, so a records read ending before the render still sees it.
+    const handler = hook.slice(
+      hook.indexOf("} else if (msg.type === 'session_state') {"),
+      hook.indexOf("} else if (msg.type === 'workout_queued') {")
+    );
+    expect(handler).toMatch(
+      /reportedLifterRef\.current = nextActiveLifterReport\(\s*reportedLifterRef\.current,\s*\(msg\.state as SharedSessionState \| undefined\)\?\.activeUserId\s*\);/
+    );
+    // So is /api/state's, and nothing else sets it (not the lifter shown, which falls back to the first).
+    expect(hook).toContain(
+      'reportedLifterRef.current = nextActiveLifterReport(reportedLifterRef.current, data.sessionState?.activeUserId);'
+    );
+    expect(hook.match(/reportedLifterRef\.current = /g)).toHaveLength(2);
   });
 });
