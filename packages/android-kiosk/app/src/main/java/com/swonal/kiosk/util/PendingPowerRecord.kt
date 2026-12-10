@@ -70,6 +70,21 @@ object PendingPowerRecord {
      * The bytes of a record file written atomically: [android.util.AtomicFile] in the app (whose
      * backup is `<base>.bak`, and `<base>.new` while a write is in progress on newer Android).
      */
+    /**
+     * Reads the record at [base] through [read] (`AtomicFile.readFully()` on the device). A
+     * [java.io.FileNotFoundException] means "no record" only when neither [base] nor its backup
+     * (`<base>.bak`, which `AtomicFile` restores before reading) exists: Android also throws it for a
+     * file that exists but can't be opened, and that record may be a command still running in this
+     * boot. Then this throws an [java.io.IOException], and [restore] holds the lock (fail closed).
+     */
+    fun readOrAbsent(base: java.io.File, read: () -> ByteArray): ByteArray? =
+        try {
+            read()
+        } catch (e: java.io.FileNotFoundException) {
+            val present = listOf(base, java.io.File(base.path + ".bak")).filter { it.exists() }
+            if (present.isEmpty()) null else throw java.io.IOException("The pending-power record exists but can't be opened: ${present.joinToString { it.name }}", e)
+        }
+
     interface RecordFile {
         val base: java.io.File
         /** The record, or null if there is none (a leftover backup is read, as AtomicFile does). */

@@ -31,6 +31,13 @@ object MotorAdmission {
     private val lock = Any()
 
     /** Admits a Restart / Shut Down attempt (sets [DevicePower.actionInProgress]), or says why not. */
+    /**
+     * Whether a Restart / Shut Down attempt is running (a first attempt or a retry), process-wide.
+     * While it is, nothing else writes the maintenance lock: the lock keeper doesn't start
+     * ([LockKeeper]), even from a recreated activity.
+     */
+    fun powerAttemptLive(): Boolean = DevicePower.primaryInFlight.get() || DevicePower.retryInFlight.get()
+
     fun tryAdmitPowerAction(): Refusal? = synchronized(lock) {
         when {
             // The startup restore runs off the main thread: until it's done, a pending Restart /
