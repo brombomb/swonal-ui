@@ -201,7 +201,7 @@ class UpdateDialog : BaseSwonalDialog() {
         // Always-reachable emergency WEIGHT OFF control shown while the dialog is non-cancelable
         // during installation (works unconditionally even when telemetry is stale or disconnected).
         val emergencyWeightOffBtn = makePillButton("WEIGHT OFF") {
-            repo.disableWeight()
+            repo.disableWeight(reportIfUnanswered = true)
             dismissForSafety()
         }.apply {
             textSize = 14f

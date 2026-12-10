@@ -29,6 +29,7 @@ from src.motor_bridge import (
     ButtonEngageRefused,
     DisengageNotConfirmedError,
     LinkLostDuringBringUpError,
+    MAX_DECLARATION_OWNER_LEN,
     MotorBridge,
     MotorLoadRefused,
 )
@@ -394,6 +395,17 @@ async def websocket_endpoint(websocket: WebSocket):
                     await websocket.send_text(
                         json.dumps({"type": "error", "message": str(exc)})
                     )
+                except RuntimeError as exc:
+                    # swolectl refused the profile before writing it (e.g. its SafetyPolicy): the
+                    # bridge put its weight state back and the board's load is unchanged, so
+                    # answer it like a refused value. A short write (part of the frame may have
+                    # reached the board) is re-raised and a serial error (OSError) isn't caught
+                    # here: both still end this connection in the handler below, as before.
+                    if not MotorBridge.is_refused_before_write(exc):
+                        raise
+                    await websocket.send_text(
+                        json.dumps({"type": "error", "message": str(exc)})
+                    )
             elif msg_type == "toggle_weight":
                 try:
                     await motor.toggle_resistance()
@@ -432,14 +444,26 @@ async def websocket_endpoint(websocket: WebSocket):
                 # differs from the active one, handle / bar button presses can't engage.
                 try:
                     raw = data["accessory"]
-                    state = await motor.set_expected_accessory(None if raw is None else str(raw))
+                    state = await motor.set_expected_accessory(
+                        None if raw is None else str(raw), data.get("owner")
+                    )
                 except (ValueError, KeyError) as exc:
                     await websocket.send_text(
                         json.dumps({"type": "error", "command": msg_type, "message": str(exc)})
                     )
                 else:
                     reply = dict(state, type="accessory_expectation")
-                    if state.get("persisted") is False:
+                    # Every reply names the request it answers (a clear's id; None when the message
+                    # named none or an invalid one), so an app settles a clear only on that clear's
+                    # own reply (a refusal, a success or a failed save), not on an earlier one's.
+                    # Always present, so an app can tell this daemon from one that names none.
+                    request = data.get("request")
+                    reply["request"] = (
+                        request
+                        if isinstance(request, str) and 0 < len(request) <= MAX_DECLARATION_OWNER_LEN
+                        else None
+                    )
+                    if state.get("persisted") is False and "code" not in state:
                         # Holds now, but a daemon restart would not keep it: flag it, so the
                         # kiosk doesn't count on it surviving one (it re-declares on reconnect).
                         reply["code"] = "NOT_PERSISTED"

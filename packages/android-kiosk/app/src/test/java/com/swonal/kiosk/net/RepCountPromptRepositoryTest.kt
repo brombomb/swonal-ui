@@ -85,6 +85,13 @@ class RepCountPromptRepositoryTest {
 
     /** Telemetry frames the mock daemon sends to each WebSocket it accepts. */
     @Volatile private var wsFrames: List<String> = emptyList()
+    /**
+     * Held while the mock daemon reads [wsFrames] and sends from it, and while [motorFrame] replaces
+     * and sends it: a ping answered with the frame before can't be sent after the new one. Tests
+     * that set [wsFrames] directly do so before the daemon's socket opens; one that replaces it
+     * mid-test goes through [motorFrame].
+     */
+    private val wsFramesLock = Any()
     /** Close each WebSocket right after [wsFrames], and refuse later ones (local daemon socket lost). */
     @Volatile private var dropWsAfterFrames = false
     private val wsOpens = AtomicInteger(0)
@@ -95,6 +102,8 @@ class RepCountPromptRepositoryTest {
     @Volatile private var disableDelayMs = 0L
     /** Set when the prompt was already open while the daemon was still handling the release. */
     private val promptOpenBeforeRelease = AtomicBoolean(false)
+    /** Runs once, on the mock daemon's thread, at the next `/api/motor/disable` before it answers ([offFrameOnRelease]). */
+    private val beforeDisableAnswered = AtomicReference<(() -> Unit)?>(null)
 
     @BeforeEach
     fun setUp() {
@@ -111,6 +120,7 @@ class RepCountPromptRepositoryTest {
                 if (session.uri == "/api/motor/disable" || session.uri == "/api/mock/ble-event") {
                     if (session.uri == "/api/motor/disable") disableCalls.incrementAndGet()
                     if (disableDelayMs > 0) Thread.sleep(disableDelayMs)
+                    if (session.uri == "/api/motor/disable") beforeDisableAnswered.getAndSet(null)?.invoke()
                     if (effects.any { it is KioskEffect.ConfirmReps }) promptOpenBeforeRelease.set(true)
                     return newFixedLengthResponse(disableStatus, "application/json", """{"ok":true}""")
                 }
@@ -121,7 +131,7 @@ class RepCountPromptRepositoryTest {
                 override fun onOpen() {
                     wsOpens.incrementAndGet()
                     daemonSockets += this
-                    wsFrames.forEach { send(it) }
+                    synchronized(wsFramesLock) { wsFrames.forEach { send(it) } }
                     if (dropWsAfterFrames) close(WebSocketFrame.CloseCode.GoingAway, "gone", false)
                 }
                 override fun onClose(code: WebSocketFrame.CloseCode?, reason: String?, initiatedByRemote: Boolean) = Unit
@@ -129,7 +139,7 @@ class RepCountPromptRepositoryTest {
                     // Answer the client's keepalive ping with the latest frame, as the daemon's
                     // telemetry stream would, so the socket is not dropped as stalled.
                     if (message?.textPayload?.contains("\"ping\"") == true && !dropWsAfterFrames) {
-                        wsFrames.lastOrNull()?.let { send(it) }
+                        synchronized(wsFramesLock) { wsFrames.lastOrNull()?.let { send(it) } }
                     }
                 }
                 override fun onPong(pong: WebSocketFrame?) = Unit
@@ -620,21 +630,39 @@ class RepCountPromptRepositoryTest {
     }
 
     /**
-     * One motor frame, live: the mock daemon's socket (up, so the prompt has live telemetry) now
-     * answers its keepalive pings with it, and the repository handles it at once.
+     * One motor frame, live: the mock daemon's socket (up, so the prompt has live telemetry) sends it
+     * and from then on answers its keepalive pings with it, and the repository handles it at once.
+     *
+     * Returns only once the kiosk's local link has the frame. A ping answered with the frame before
+     * is sent ahead of it on the same socket ([wsFramesLock]), so it has landed by then too and can't
+     * land after the frame to read the weight as it was before (e.g. still on after the release).
      */
     private fun motorFrame(on: Boolean, reps: Int = 0, lb: Double, mode: String = "standard", pct: Int = 0) {
-        wsFrames = listOf(
-            """{"type":"telemetry","weight_enabled":$on,"rep_count":$reps,"target_weight_lb":$lb,""" +
-                """"profile_mode":"$mode","modifier_pct":$pct}"""
-        )
-        if (!localDaemon.connected.value) {
-            localDaemon.start()
-            awaitTrue("daemon telemetry") { localDaemon.connected.value && localDaemon.lastLocalTelemetry.value != null }
+        val frame = """{"type":"telemetry","weight_enabled":$on,"rep_count":$reps,"target_weight_lb":$lb,""" +
+            """"profile_mode":"$mode","modifier_pct":$pct}"""
+        synchronized(wsFramesLock) {
+            wsFrames = listOf(frame)
+            daemonSockets.forEach { runCatching { it.send(frame) } }
+        }
+        if (!localDaemon.connected.value) localDaemon.start()
+        awaitTrue("the daemon's frame on the kiosk's local link") {
+            val last = localDaemon.lastLocalTelemetry.value
+            localDaemon.connected.value && last != null && last.weightEnabled == on && last.repCount == reps &&
+                last.targetWeightLb == lb && last.profileMode == mode && last.modifierPct == pct
         }
         repo.handleLocalTelemetryFrame(
             TelemetryFrame(weightEnabled = on, repCount = reps, targetWeightLb = lb, profileMode = mode, modifierPct = pct)
         )
+    }
+
+    /**
+     * The daemon reports the weight off before it answers the kiosk's next release: [sendOffFrame]
+     * (a [motorFrame] reading it off) runs on its thread first. The release only waits briefly for a
+     * frame reading the weight off once the daemon has answered, so a frame sent after the answer
+     * could miss it on a slow machine and leave the prompt refused.
+     */
+    private fun offFrameOnRelease(sendOffFrame: () -> Unit) {
+        beforeDisableAnswered.set(sendOffFrame)
     }
 
     private fun savedPref(exerciseId: String): com.swonal.kiosk.model.ExercisePref? =
@@ -646,10 +674,7 @@ class RepCountPromptRepositoryTest {
         motorFrame(on = false, reps = 0, lb = 50.0)
         motorFrame(on = true, reps = 0, lb = 60.0)
         // The release for the prompt (0 counted, so the release itself remembers nothing)
-        scope.launch {
-            awaitTrue("disable sent") { disableCalls.get() >= 1 }
-            motorFrame(on = false, reps = 0, lb = 60.0)
-        }
+        offFrameOnRelease { motorFrame(on = false, reps = 0, lb = 60.0) }
         repo.logCompletedSet()
         awaitTrue("ConfirmReps effect") { effects.any { it is KioskEffect.ConfirmReps } }
         repo.confirmRepCount(7)
@@ -665,10 +690,7 @@ class RepCountPromptRepositoryTest {
         val exerciseId = repo.uiStateFlow.value.activeExercise!!.id
         motorFrame(on = false, reps = 0, lb = 50.0)
         motorFrame(on = true, reps = 0, lb = 60.0, mode = "chains", pct = 20)
-        scope.launch {
-            awaitTrue("disable sent") { disableCalls.get() >= 1 }
-            motorFrame(on = false, reps = 0, lb = 60.0, mode = "chains", pct = 20)
-        }
+        offFrameOnRelease { motorFrame(on = false, reps = 0, lb = 60.0, mode = "chains", pct = 20) }
         repo.logCompletedSet()
         awaitTrue("ConfirmReps effect") { effects.any { it is KioskEffect.ConfirmReps } }
         // While the prompt is open, another load reaches the motor (e.g. a weight owed after the release)
@@ -692,10 +714,7 @@ class RepCountPromptRepositoryTest {
         val exerciseId = repo.uiStateFlow.value.activeExercise!!.id
         motorFrame(on = false, reps = 0, lb = 50.0)
         motorFrame(on = true, reps = 0, lb = 60.0)
-        scope.launch {
-            awaitTrue("disable sent") { disableCalls.get() >= 1 }
-            motorFrame(on = false, reps = 0, lb = 60.0)
-        }
+        offFrameOnRelease { motorFrame(on = false, reps = 0, lb = 60.0) }
         repo.logCompletedSet()
         awaitTrue("first ConfirmReps") { effects.count { it is KioskEffect.ConfirmReps } == 1 }
         // Cancel (the dialog just closes), then tap Complete Set again with the weight off

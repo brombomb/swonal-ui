@@ -5973,6 +5973,207 @@ async def test_failed_save_still_holds_and_is_reported(tmp_path, monkeypatch):
     ] is None  # no file configured
 
 
+def _owned_bridge(tmp_path):
+    config = make_test_config(mock_mode=True)
+    path = tmp_path / "expected-accessory.json"
+    config["daemon"]["expected_accessory_path"] = str(path)
+    return MotorBridge(config), path, config
+
+
+def _kept(path):
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
+@pytest.mark.asyncio
+async def test_owned_clear_never_removes_a_newer_kiosk_declaration(tmp_path):
+    """A web client's clear names the owner of the declaration it clears. The kiosk declares on its
+    own link with no owner: a later owned clear is refused, the slot, its file and the hold stay."""
+    bridge, path, _ = _owned_bridge(tmp_path)
+    await bridge.set_expected_accessory("BAR", "tab-a")
+    await bridge.set_expected_accessory("ROPE")  # the kiosk, after the web client
+    state = await bridge.set_expected_accessory(None, "tab-a")
+    assert state["code"] == "NOT_OWNER"
+    assert state["owner"] == "tab-a"
+    assert state["expected_accessory"] == "ROPE"
+    assert state["superseded"] is False
+    # The held declaration's own save result: the app keeps its clear owed only if that one wasn't saved.
+    assert state["persisted"] is True
+    # Memory and file agree: nothing was written.
+    assert bridge.expected_accessory == "ROPE"
+    assert bridge._expected_owner is None
+    assert _kept(path) == {"expected_accessory": "ROPE"}
+    with pytest.raises(ButtonEngageRefused):
+        await bridge.toggle_resistance(from_button=True)
+
+
+@pytest.mark.asyncio
+async def test_not_owner_reply_reports_whether_the_held_declaration_was_saved(tmp_path, monkeypatch):
+    """A refusal's persisted is the held declaration's save result: False when that save failed, so the
+    file may still name the declaration the refused clear removes (the app keeps that clear owed)."""
+    bridge, path, _ = _owned_bridge(tmp_path)
+    await bridge.set_expected_accessory("BAR", "tab-a")
+    monkeypatch.setattr(bridge, "_save_expected_accessory", lambda: False)
+    assert (await bridge.set_expected_accessory("ROPE", "tab-b"))["persisted"] is False
+    state = await bridge.set_expected_accessory(None, "tab-a")
+    assert state["code"] == "NOT_OWNER"
+    assert state["persisted"] is False
+    assert _kept(path) == {"expected_accessory": "BAR", "owner": "tab-a"}
+
+
+@pytest.mark.asyncio
+async def test_owned_clear_clears_its_own_declaration_only(tmp_path):
+    bridge, path, _ = _owned_bridge(tmp_path)
+    await bridge.set_expected_accessory("BAR", "tab-a")
+    await bridge.set_expected_accessory("ROPE", "tab-b")  # another web client, after it
+    assert (await bridge.set_expected_accessory(None, "tab-a"))["code"] == "NOT_OWNER"
+    assert _kept(path) == {"expected_accessory": "ROPE", "owner": "tab-b"}
+    state = await bridge.set_expected_accessory(None, "tab-b")
+    assert "code" not in state
+    assert state["expected_accessory"] is None
+    assert bridge._expected_owner is None
+    assert not path.exists()
+    # None held: an owned clear is accepted (a resend after an unsaved clear removes a stale file).
+    path.write_text(json.dumps({"expected_accessory": "BAR", "owner": "tab-b"}), encoding="utf-8")
+    state = await bridge.set_expected_accessory(None, "tab-c")
+    assert "code" not in state and state["persisted"] is True
+    assert not path.exists()
+
+
+@pytest.mark.asyncio
+async def test_clear_naming_no_owner_clears_any_declaration_as_before(tmp_path):
+    bridge, path, _ = _owned_bridge(tmp_path)
+    await bridge.set_expected_accessory("BAR", "tab-a")
+    state = await bridge.set_expected_accessory(None)  # the kiosk
+    assert "code" not in state
+    assert bridge.expected_accessory is None
+    assert not path.exists()
+
+
+@pytest.mark.asyncio
+async def test_declaration_owner_is_kept_across_a_restart(tmp_path):
+    bridge, path, config = _owned_bridge(tmp_path)
+    await bridge.set_expected_accessory("BAR", "tab-a")
+    after = MotorBridge(config)  # the daemon restarted
+    assert after.expected_accessory == "BAR"
+    assert after._expected_owner == "tab-a"
+    assert (await after.set_expected_accessory(None, "tab-b"))["code"] == "NOT_OWNER"
+    assert "code" not in await after.set_expected_accessory(None, "tab-a")
+    # A file kept before owners were (or naming an invalid one) names none: only a clear naming no
+    # owner, or a new declaration, removes it.
+    for kept, held in (
+        ({"expected_accessory": "BAR"}, "BAR"),
+        ({"expected_accessory": "BAR", "owner": 7}, "BAR"),
+        ({"expected_accessory": "SKATEBOARD", "owner": "tab-a"}, motor_bridge_mod.UNKNOWN_ACCESSORY),
+    ):
+        path.write_text(json.dumps(kept), encoding="utf-8")
+        old = MotorBridge(config)
+        assert old.expected_accessory == held and old._expected_owner is None
+        assert (await old.set_expected_accessory(None, "tab-a"))["code"] == "NOT_OWNER"
+        assert "code" not in await old.set_expected_accessory(None)
+
+
+@pytest.mark.asyncio
+async def test_set_expected_accessory_rejects_an_invalid_owner(tmp_path):
+    bridge, _, _ = _owned_bridge(tmp_path)
+    await bridge.set_expected_accessory("BAR", "tab-a")
+    for owner in ("", "x" * (motor_bridge_mod.MAX_DECLARATION_OWNER_LEN + 1), 7):
+        with pytest.raises(ValueError):
+            await bridge.set_expected_accessory(None, owner)
+        with pytest.raises(ValueError):
+            await bridge.set_expected_accessory("ROPE", owner)
+    assert bridge.expected_accessory == "BAR" and bridge._expected_owner == "tab-a"
+    await bridge.set_expected_accessory("ROPE", "x" * motor_bridge_mod.MAX_DECLARATION_OWNER_LEN)
+    assert bridge.expected_accessory == "ROPE"
+
+
+@pytest.mark.asyncio
+async def test_refused_clear_and_a_declaration_behind_a_command_keep_memory_and_file_agreeing(
+    tmp_path,
+):
+    """The owner check and the slot write take no await between them: a refused clear writes
+    nothing, and a declaration landing while it waits for the command lock is kept in both."""
+    bridge, path, _ = _owned_bridge(tmp_path)
+    await bridge.set_expected_accessory("ROPE")  # the kiosk's
+    await bridge._cmd_lock.acquire()  # a command in flight
+    try:
+        refused = asyncio.ensure_future(bridge.set_expected_accessory(None, "tab-a"))
+        await asyncio.sleep(0)
+        declared = asyncio.ensure_future(bridge.set_expected_accessory("BAR", "tab-a"))
+        await asyncio.sleep(0)
+        assert bridge.expected_accessory == "BAR"
+        assert _kept(path) == {"expected_accessory": "BAR", "owner": "tab-a"}
+    finally:
+        bridge._cmd_lock.release()
+    refused_state = await asyncio.wait_for(refused, timeout=3.0)
+    assert refused_state["code"] == "NOT_OWNER"
+    await asyncio.wait_for(declared, timeout=3.0)
+    assert bridge.expected_accessory == "BAR" and bridge._expected_owner == "tab-a"
+    assert _kept(path) == {"expected_accessory": "BAR", "owner": "tab-a"}
+
+
+def test_websocket_owned_clear_of_another_apps_declaration_is_answered_not_owner(monkeypatch):
+    monkeypatch.setenv("MOCK_TONAL", "true")
+    daemon_main._cli_mock_override = True
+
+    def next_of(ws, msg_type: str) -> dict:
+        for _ in range(30):
+            msg = ws.receive_json()
+            if msg.get("type") == msg_type:
+                return msg
+        raise AssertionError("no %s message" % msg_type)
+
+    with TestClient(daemon_main.app) as client:
+        # A failed save must not hide the refusal under NOT_PERSISTED.
+        monkeypatch.setattr(daemon_main.motor, "_save_expected_accessory", lambda: False)
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "expect_accessory", "accessory": "BAR", "owner": "tab-a"})
+            assert next_of(ws, "accessory_expectation")["expected_accessory"] == "BAR"
+            ws.send_json({"type": "expect_accessory", "accessory": "ROPE"})  # no owner: the kiosk
+            next_of(ws, "accessory_expectation")
+            ws.send_json(
+                {"type": "expect_accessory", "accessory": None, "owner": "tab-a", "request": "a.1"}
+            )
+            msg = next_of(ws, "accessory_expectation")
+            assert msg["code"] == "NOT_OWNER"
+            assert msg["owner"] == "tab-a"
+            assert msg["request"] == "a.1"  # names the clear it answers
+            assert msg["expected_accessory"] == "ROPE"
+            for bad in (7, "", "x" * 65):  # not a request id: not echoed
+                ws.send_json(
+                    {"type": "expect_accessory", "accessory": None, "owner": "tab-a", "request": bad}
+                )
+                msg = next_of(ws, "accessory_expectation")
+                assert msg["code"] == "NOT_OWNER" and msg["request"] is None
+            assert client.get("/health").json()["expected_accessory"] == "ROPE"
+            ws.send_json({"type": "expect_accessory", "accessory": None, "owner": 7})
+            err = next_of(ws, "error")
+            assert err["command"] == "expect_accessory" and "Invalid owner" in err["message"]
+            # Every reply names the request it answers, an accepted one's too: the app settles a
+            # clear only on that clear's own reply. One naming none is answered None.
+            ws.send_json({"type": "expect_accessory", "accessory": "BAR", "owner": "tab-a"})
+            msg = next_of(ws, "accessory_expectation")
+            assert msg["expected_accessory"] == "BAR" and msg["request"] is None
+            ws.send_json(
+                {"type": "expect_accessory", "accessory": None, "owner": "tab-a", "request": "a.3"}
+            )
+            msg = next_of(ws, "accessory_expectation")  # an accepted clear, failed to save
+            assert msg["expected_accessory"] is None and msg["request"] == "a.3"
+            assert msg["code"] == "NOT_PERSISTED" and msg["persisted"] is False
+            monkeypatch.setattr(daemon_main.motor, "_save_expected_accessory", lambda: True)
+            ws.send_json({"type": "expect_accessory", "accessory": "BAR", "owner": "tab-a"})
+            next_of(ws, "accessory_expectation")
+            ws.send_json(
+                {"type": "expect_accessory", "accessory": None, "owner": "tab-a", "request": "a.4"}
+            )
+            msg = next_of(ws, "accessory_expectation")  # an accepted clear, saved
+            assert msg["expected_accessory"] is None and msg["request"] == "a.4"
+            assert msg["persisted"] is True and "code" not in msg
+            ws.send_json({"type": "expect_accessory", "accessory": None})
+            msg = next_of(ws, "accessory_expectation")
+            assert msg["expected_accessory"] is None and msg["request"] is None
+        daemon_main.motor.expected_accessory = None
+
+
 def test_websocket_expect_accessory_flags_unsaved_declaration(monkeypatch):
     monkeypatch.setenv("MOCK_TONAL", "true")
     daemon_main._cli_mock_override = True
@@ -8441,3 +8642,254 @@ def test_daemon_experimental_modes_endpoint_requires_enabled_field(monkeypatch):
     with TestClient(daemon_main.app) as client:
         resp = client.post("/api/motor/experimental-modes", json={})
         assert resp.status_code == 422
+
+
+# --- A refused set_weight is answered, not a dropped link ---------------------------------------
+
+import queue
+
+from swolectl.controller import BringUpError, SafetyError, SafetyPolicy
+
+
+class _CapCheckingController:
+    """Sync swolectl-like controller whose configure_resistance applies the bounds part of
+    swolectl's Controller._check_profile (SafetyPolicy on the base and the peak; no firmware
+    check), or raises ``fail`` instead when one is set."""
+
+    def __init__(self, fail=None):
+        self.fail = fail
+        self.profiles: list = []
+        self.configured_profile = None
+        self.telemetry = SimpleNamespace(device_enabled=False)
+        self._policy = SafetyPolicy(allow_motor_commands=True)
+
+    def configure_resistance(self, profile):
+        if self.fail is not None:
+            raise self.fail
+        self._policy.validate_resistance(profile.base_tenths_lb / 10.0)
+        self._policy.validate_resistance(profile.peak_tenths_lb / 10.0)
+        self.profiles.append(profile)
+        self.configured_profile = profile
+
+
+def _receive_json_within(ws, timeout_sec: float = 5.0) -> dict:
+    """ws.receive_json(), but fail instead of hanging when nothing comes: this TestClient's
+    receive() waits forever after the server's handler returned without a close (the link was
+    dropped). The receive runs in a daemon thread, left blocked only when the test fails."""
+    results = queue.Queue()
+
+    def receive() -> None:
+        try:
+            results.put((True, ws.receive_json()))
+        except BaseException as exc:  # noqa: BLE001 - re-raised in the test thread
+            results.put((False, exc))
+
+    threading.Thread(target=receive, daemon=True).start()
+    try:
+        ok, value = results.get(timeout=timeout_sec)
+    except queue.Empty:
+        raise AssertionError(f"nothing received in {timeout_sec:.0f} s: the server dropped the link")
+    if not ok:
+        raise value
+    return value
+
+
+def _next_of(ws, msg_type: str, timeout_sec: float = 5.0) -> dict:
+    """The next message of ``msg_type``, skipping others (telemetry), within ``timeout_sec``."""
+    deadline = time.monotonic() + timeout_sec
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise AssertionError(f"no {msg_type} message in {timeout_sec:.0f} s")
+        msg = _receive_json_within(ws, remaining)
+        if msg.get("type") == msg_type:
+            return msg
+
+
+@pytest.mark.parametrize("weight_on", [False, True])
+def test_ws_set_weight_refused_by_swolectl_answers_error_and_keeps_link(monkeypatch, weight_on):
+    """swolectl refuses the profile before writing it (SafetyError): the client gets an error
+    reply, its socket stays open, the weight state is what it was, and nothing disengages."""
+    monkeypatch.setenv("MOCK_TONAL", "true")
+    monkeypatch.setattr(daemon_main, "_cli_mock_override", True)
+
+    with TestClient(daemon_main.app) as client:
+        bridge = daemon_main.motor
+        disables = AsyncMock()
+        monkeypatch.setattr(bridge, "disable_resistance", disables)
+        try:
+            with client.websocket_connect("/ws") as ws:
+                ws.send_json({"type": "ping"})
+                _next_of(ws, "pong")
+                # Live-hardware rules on a controller that refuses every profile
+                bridge.mock_mode = False
+                bridge._controller = _CapCheckingController(
+                    fail=SafetyError("motor-controller firmware is unknown")
+                )
+                bridge.weight_enabled = weight_on
+                before = (bridge.target_weight_lb, bridge.profile_mode, bridge.modifier_pct)
+
+                ws.send_json(
+                    {"type": "set_weight", "weight_lb": 60.0, "profile": "chains", "modifier_pct": 20}
+                )
+                err = _next_of(ws, "error")
+                assert err == {"type": "error", "message": "motor-controller firmware is unknown"}
+                assert (bridge.target_weight_lb, bridge.profile_mode, bridge.modifier_pct) == before
+
+                ws.send_json({"type": "ping"})  # the link is still up
+                assert _next_of(ws, "pong") == {"type": "pong"}
+                assert len(daemon_main.active_websockets) == 1
+                assert bridge.weight_enabled is weight_on
+                disables.assert_not_awaited()
+        finally:
+            bridge._controller = None
+            bridge.weight_enabled = False
+            bridge.mock_mode = True
+
+
+def test_ws_set_weight_over_the_cap_after_rounding_answers_error_and_keeps_link(monkeypatch):
+    """The Chains request whose 0.1 lb profile peaks at 200.1 lb gets the daemon's own error
+    reply over the socket, which stays open; no profile goes to the board."""
+    monkeypatch.setenv("MOCK_TONAL", "true")
+    monkeypatch.setattr(daemon_main, "_cli_mock_override", True)
+
+    with TestClient(daemon_main.app) as client:
+        bridge = daemon_main.motor
+        ctrl = _CapCheckingController()
+        try:
+            with client.websocket_connect("/ws") as ws:
+                ws.send_json({"type": "ping"})
+                _next_of(ws, "pong")
+                bridge.mock_mode = False
+                bridge._controller = ctrl
+                before = (bridge.target_weight_lb, bridge.profile_mode, bridge.modifier_pct)
+
+                ws.send_json(
+                    {"type": "set_weight", "weight_lb": 147.05, "profile": "chains", "modifier_pct": 36}
+                )
+                err = _next_of(ws, "error")
+                assert err == {
+                    "type": "error",
+                    "message": "Requested resistance 200.1lb (in the motor's 0.1 lb steps) "
+                    "exceeds safety bounds (5.0-200.0lb)",
+                }
+                assert ctrl.profiles == []
+                assert (bridge.target_weight_lb, bridge.profile_mode, bridge.modifier_pct) == before
+
+                ws.send_json({"type": "ping"})
+                assert _next_of(ws, "pong") == {"type": "pong"}
+        finally:
+            bridge._controller = None
+            bridge.mock_mode = True
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        OSError(5, "write failed: [Errno 5] I/O error"),
+        ControllerError("short write: 7/18"),  # part of the frame may have reached the board
+    ],
+    ids=["serial_error", "short_write"],
+)
+def test_ws_set_weight_link_error_still_drops_link_and_disengages(monkeypatch, failure):
+    """A serial error or a short write during set_weight is not a refusal: it still ends the
+    connection through the error cleanup, which disengages (last client, weight on), and the
+    bridge puts its weight state back. Unchanged by answering swolectl's refusals."""
+    monkeypatch.setenv("MOCK_TONAL", "true")
+    monkeypatch.setattr(daemon_main, "_cli_mock_override", True)
+
+    with TestClient(daemon_main.app) as client:
+        bridge = daemon_main.motor
+        disengaged = threading.Event()
+        disables = AsyncMock(side_effect=lambda: disengaged.set())
+        monkeypatch.setattr(bridge, "disable_resistance", disables)
+        try:
+            with client.websocket_connect("/ws") as ws:
+                ws.send_json({"type": "ping"})
+                _next_of(ws, "pong")
+                bridge.mock_mode = False
+                bridge._controller = _CapCheckingController(fail=failure)
+                bridge.weight_enabled = True
+                before = (bridge.target_weight_lb, bridge.profile_mode, bridge.modifier_pct)
+
+                ws.send_json({"type": "set_weight", "weight_lb": 60.0})
+                # The error cleanup drops the socket, then disengages. (This TestClient's
+                # receive() can't see a handler that returned without a close: don't wait on it.)
+                assert disengaged.wait(5.0)
+                assert daemon_main.active_websockets == []
+            assert (bridge.target_weight_lb, bridge.profile_mode, bridge.modifier_pct) == before
+            disables.assert_awaited_once()
+        finally:
+            bridge._controller = None
+            bridge.weight_enabled = False
+            bridge.mock_mode = True
+
+
+@pytest.mark.parametrize("mock_mode", [True, False])
+async def test_set_weight_whose_rounded_peak_exceeds_cap_is_refused_by_the_daemon(mock_mode):
+    """147.05 lb + 36% Chains is 199.99 lb unrounded, but swolectl sends 147.1 lb with a
+    floor(1471 * 0.36 + 0.5) = 530 tenths modifier: a 200.1 lb peak. The daemon refuses it with its
+    own ValueError, before any state change or write, instead of swolectl's SafetyError."""
+    ctrl = _CapCheckingController()
+    bridge = MotorBridge(make_test_config(mock_mode=mock_mode), controller=None if mock_mode else ctrl)
+    await bridge.set_target_weight(100.0, "standard", 0)
+    before = (bridge.target_weight_lb, bridge.profile_mode, bridge.modifier_pct)
+    sent = len(ctrl.profiles)
+
+    with pytest.raises(ValueError, match="200.1lb"):
+        await bridge.set_target_weight(147.05, "chains", 36)
+
+    assert (bridge.target_weight_lb, bridge.profile_mode, bridge.modifier_pct) == before
+    assert len(ctrl.profiles) == sent
+
+    # Just under: 147.0 lb + 36% rounds to a 199.9 lb peak, which still goes out.
+    await bridge.set_target_weight(147.0, "chains", 36)
+    assert bridge.target_weight_lb == 147.0
+    if not mock_mode:
+        assert ctrl.profiles[-1].peak_tenths_lb == 1999
+
+
+async def test_profile_peak_matches_the_profile_the_bridge_sends():
+    """_profile_peak_lb is the peak of the profile the bridge really builds (its own mode map and
+    modifier cap, swolectl's ResistanceProfile.for_mode) for every profile it accepts."""
+    sent: list = []
+
+    class Recorder:
+        configured_profile = None
+        telemetry = SimpleNamespace(device_enabled=False)
+
+        async def configure_resistance(self, profile):
+            sent.append(profile)
+
+    cfg = make_test_config(mock_mode=False)
+    cfg["safety"]["maximum_resistance_lb"] = 400.0  # no cap refusal: compare every profile built
+    bridge = MotorBridge(cfg, controller=Recorder())
+    bridge.experimental_modes_enabled = True
+    checked = 0
+    for profile in sorted(motor_bridge_mod.VALID_PROFILES):
+        for pct in (0, 1, 13, 25, 36, 47, 60, 77, 100):
+            for hundredths in range(500, 20001, 397):
+                weight = hundredths / 100.0
+                await bridge.set_target_weight(weight, profile, pct)
+                assert motor_bridge_mod._profile_peak_lb(weight, profile, bridge.modifier_pct) == (
+                    sent[-1].peak_tenths_lb / 10.0
+                ), (profile, pct, weight)
+                checked += 1
+    assert checked == len(sent)
+    assert any(p.peak_tenths_lb > p.base_tenths_lb for p in sent)  # modifiers were exercised
+
+
+@pytest.mark.parametrize(
+    "exc, refused",
+    [
+        (SafetyError("resistance 200.1 lb is outside [5.0, 200.0]"), True),
+        (ControllerError("controller is not open"), True),
+        (ControllerError("short write: 7/18"), False),  # part of the frame may be out
+        (BringUpError("bring-up did not reach motor telemetry"), False),  # frames went out
+        (type("ControllerError", (RuntimeError,), {})("another backend's"), False),
+        (OSError(5, "write failed: [Errno 5] I/O error"), False),
+        (RuntimeError("not swolectl's"), False),
+    ],
+)
+def test_is_refused_before_write_only_for_swolectl_refusals(exc, refused):
+    assert MotorBridge.is_refused_before_write(exc) is refused
