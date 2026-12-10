@@ -72,6 +72,80 @@ class PendingInstallTest {
         assertNull(PendingInstall.decode(null))
     }
 
+    /** SharedPreferences whose `commit()` reaches the "disk" ([disk]) only if [commitSucceeds]. */
+    private class DiskPrefs(var commitSucceeds: Boolean) : android.content.SharedPreferences {
+        val disk = mutableMapOf<String, Any?>()
+        override fun getAll(): MutableMap<String, *> = HashMap(disk)
+        override fun getString(key: String?, defValue: String?): String? = disk[key] as? String ?: defValue
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? = defValues
+        override fun getInt(key: String?, defValue: Int): Int = disk[key] as? Int ?: defValue
+        override fun getLong(key: String?, defValue: Long): Long = disk[key] as? Long ?: defValue
+        override fun getFloat(key: String?, defValue: Float): Float = disk[key] as? Float ?: defValue
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean = disk[key] as? Boolean ?: defValue
+        override fun contains(key: String?): Boolean = disk.containsKey(key)
+        override fun registerOnSharedPreferenceChangeListener(listener: android.content.SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+        override fun unregisterOnSharedPreferenceChangeListener(listener: android.content.SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+        override fun edit(): android.content.SharedPreferences.Editor = object : android.content.SharedPreferences.Editor {
+            private val pending = mutableMapOf<String, Any?>()
+            override fun putString(key: String?, value: String?) = apply { if (key != null) pending[key] = value }
+            override fun putStringSet(key: String?, values: MutableSet<String>?) = apply { }
+            override fun putInt(key: String?, value: Int) = apply { if (key != null) pending[key] = value }
+            override fun putLong(key: String?, value: Long) = apply { if (key != null) pending[key] = value }
+            override fun putFloat(key: String?, value: Float) = apply { if (key != null) pending[key] = value }
+            override fun putBoolean(key: String?, value: Boolean) = apply { if (key != null) pending[key] = value }
+            override fun remove(key: String?) = apply { if (key != null) pending[key] = null }
+            override fun clear() = apply { }
+            override fun commit(): Boolean {
+                if (!commitSucceeds) return false
+                disk.putAll(pending)
+                return true
+            }
+            override fun apply() { commit() }
+        }
+    }
+
+    @Test
+    fun `the reboot marker reports whether its write reached the disk`() {
+        val failing = DiskPrefs(commitSucceeds = false)
+        assertFalse(com.swonal.kiosk.util.DevicePower.writeMarker(failing, "boot-a", 9_000L))
+        assertTrue(failing.disk.isEmpty())
+
+        val working = DiskPrefs(commitSucceeds = true)
+        assertTrue(com.swonal.kiosk.util.DevicePower.writeMarker(working, "boot-a", 9_000L))
+        assertEquals(setOf("boot-a", 9_000L), working.disk.values.toSet())
+    }
+
+    @Test
+    fun `the pending record is cleared only once the reboot marker is on disk`() {
+        val store = MapStore()
+        assertTrue(PendingInstall.write(store, "10/1000", restartDaemon = true, bootId = "boot-a", elapsedMs = 5_000L))
+        val recorded = store.value
+
+        // The marker's commit failed: the record stays, and the next process still locks the motor.
+        val marker = DiskPrefs(commitSucceeds = false)
+        val mark = { com.swonal.kiosk.util.DevicePower.writeMarker(marker, "boot-a", 9_000L) }
+        assertFalse(PendingInstall.handOverToRebootLock(store, mark))
+        assertEquals(recorded, store.value)
+        assertTrue(marker.disk.isEmpty())
+        assertEquals(PendingInstall.Startup.LOCK_UNTIL_REBOOT, startup(store, "boot-a", 9_500L, "10/1000"))
+        // The same after a handoff that wasn't confirmed: the new APK runs, so the next process hands off again.
+        assertEquals(PendingInstall.Startup.HANDOFF, startup(store, "boot-a", 9_500L, "11/2000"))
+
+        // A marker write that throws counts as not on disk.
+        assertFalse(PendingInstall.handOverToRebootLock(store) { throw java.io.IOException("disk full") })
+        assertEquals(recorded, store.value)
+
+        // Once the marker is on disk, the record goes: the marker keeps the motor locked from then on.
+        marker.commitSucceeds = true
+        assertTrue(PendingInstall.handOverToRebootLock(store, mark))
+        assertNull(store.value)
+        assertTrue(marker.disk.isNotEmpty())
+
+        // Nothing recorded: only the marker is written.
+        assertTrue(PendingInstall.handOverToRebootLock(null) { true })
+        assertFalse(PendingInstall.handOverToRebootLock(null) { false })
+    }
+
     @Test
     fun `a record round-trips, also without a stamp`() {
         val record = PendingInstall.Record("1b6f-9c", 123L, null, restartDaemon = true)

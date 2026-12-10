@@ -105,6 +105,23 @@ internal object PendingInstall {
     }
 
     /**
+     * Hands a pending install over to the locked-until-reboot marker: [markLocked] persists that
+     * marker (`DevicePower.markLockedUntilReboot`), and only once it reports the marker on disk is
+     * [store]'s record cleared. Returns whether it was. If the marker didn't reach the disk (false,
+     * or it threw), the record stays, so a later kiosk process in this boot still finds one of the
+     * two and keeps the motor locked. Null [store]: nothing recorded, only the marker is written.
+     */
+    fun handOverToRebootLock(store: Store?, markLocked: () -> Boolean): Boolean {
+        val marked = try {
+            markLocked()
+        } catch (e: Exception) {
+            false
+        }
+        if (marked && store != null) runCatching { store.clear() }
+        return marked
+    }
+
+    /**
      * Requests the daemon restart the root relaunch would have made ([requestRestart], at most once
      * per install on the device) if [restartDaemon], then waits until the daemon runs from the
      * current tree ([daemonTree]) and has taken the maintenance lock ([daemonLocked]). True once

@@ -115,14 +115,21 @@ object DevicePower {
     /**
      * Remembers, across kiosk process restarts, that the motor lock must stay held until the next
      * reboot. Written synchronously, before the command runs, so a crash mid-command can't lose it.
+     * Returns whether it reached the disk. If it didn't, this process still holds the lock
+     * ([lockedUntilReboot] is set), but a later kiosk process won't restore it: a caller must keep
+     * any other record that keeps the motor locked.
      */
-    fun markLockedUntilReboot(context: Context) {
+    fun markLockedUntilReboot(context: Context): Boolean {
         lockedUntilReboot.set(true)
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(KEY_BOOT_ID, bootId() ?: "")
-            .putLong(KEY_ELAPSED, SystemClock.elapsedRealtime())
-            .commit()
+        return writeMarker(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE), bootId(), SystemClock.elapsedRealtime())
     }
+
+    /** Writes the marker [restoreLockedUntilReboot] reads; returns `commit()`'s result. */
+    internal fun writeMarker(prefs: android.content.SharedPreferences, bootId: String?, elapsedMs: Long): Boolean =
+        prefs.edit()
+            .putString(KEY_BOOT_ID, bootId ?: "")
+            .putLong(KEY_ELAPSED, elapsedMs)
+            .commit()
 
     private var lockKeeper: Job? = null
 

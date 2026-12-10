@@ -1423,8 +1423,10 @@ object AppUpdateManager {
                         // be tapped. That state also refuses further updates.
                         Log.e(TAG, "pm install's result was lost: ${outcome.detail}")
                         keepLockUntilRestart = true
-                        // The reboot lock is persisted before the pending-install record is cleared (finally).
-                        keepMotorLockedUntilReboot(context, localDaemonUrl)
+                        // The pending-install record is cleared only once the reboot lock is on disk:
+                        // if that write fails, a later kiosk process in this boot still finds the record.
+                        keepPendingInstall = true
+                        keepMotorLockedUntilReboot(context, localDaemonUrl, pendingStore.takeIf { pendingRecorded })
                         unsettledInstallMayCommit.set(true)
                         backgroundScope.launch {
                             keepRelaunchArmed(UNSETTLED_RELAUNCH_WINDOW_MS) { armRelaunchWithoutRoot(context, it) }
@@ -1531,11 +1533,14 @@ object AppUpdateManager {
      * same way a Restart that didn't take the device down does ([com.swonal.kiosk.util.DevicePower]):
      * a persisted marker that a recreated or restarted kiosk restores, the lock re-taken while it is
      * set, and kiosk engage requests refused. Restart can still be tapped in that state.
+     * [pending]'s record is cleared only once the marker is on disk ([PendingInstall.handOverToRebootLock]).
      */
-    private suspend fun keepMotorLockedUntilReboot(context: Context, daemonUrl: String) {
+    private suspend fun keepMotorLockedUntilReboot(context: Context, daemonUrl: String, pending: PendingInstall.Store?) {
         val power = com.swonal.kiosk.util.DevicePower
         power.actionInProgress.set(true)
-        power.markLockedUntilReboot(context)
+        if (!PendingInstall.handOverToRebootLock(pending) { power.markLockedUntilReboot(context) }) {
+            Log.e(TAG, "Couldn't save the locked-until-reboot marker; keeping the pending-install record")
+        }
         val repository = (context.applicationContext as? com.swonal.kiosk.SwonalApp)?.repository
         repository?.holdEngageBlockForPowerAction()
         withContext(NonCancellable + Dispatchers.Main) { power.keepLockedUntilReboot(daemonUrl, repository?.localDaemon?.connected) }
@@ -1549,8 +1554,10 @@ object AppUpdateManager {
      * - the new APK runs: [startDaemonHandoff], which keeps the lock until the daemon runs from the
      *   new tree;
      * - the old APK (or an unreadable one) runs, in the same boot: `pm install` may still be
-     *   running, so the motor is locked until reboot (restored right after by
-     *   `restoreLockedUntilReboot`).
+     *   running, so the motor is locked until reboot here, and the record is replaced by the
+     *   persisted marker that `restoreLockedUntilReboot` reads; if the marker can't be saved, the
+     *   record stays.
+     * Main thread only.
      */
     fun restorePendingInstall(context: Context, daemonUrl: String) {
         if (isUpdateInProgress.get() || daemonHandoffInProgress.get()) return
@@ -1563,8 +1570,16 @@ object AppUpdateManager {
             PendingInstall.Startup.CLEAR -> runCatching { store.clear() }
             PendingInstall.Startup.LOCK_UNTIL_REBOOT -> {
                 Log.e(TAG, "An earlier kiosk process didn't settle its update; keeping the motor locked until reboot")
-                com.swonal.kiosk.util.DevicePower.markLockedUntilReboot(context)
-                runCatching { store.clear() }
+                val power = com.swonal.kiosk.util.DevicePower
+                power.actionInProgress.set(true)
+                if (!PendingInstall.handOverToRebootLock(store) { power.markLockedUntilReboot(context) }) {
+                    Log.e(TAG, "Couldn't save the locked-until-reboot marker; keeping the pending-install record")
+                }
+                // Held in this process even if the marker didn't reach the disk (then
+                // restoreLockedUntilReboot finds nothing, and the record stays for the next process).
+                val repository = (context.applicationContext as? com.swonal.kiosk.SwonalApp)?.repository
+                repository?.holdEngageBlockForPowerAction()
+                power.keepLockedUntilReboot(daemonUrl, repository?.localDaemon?.connected)
             }
             PendingInstall.Startup.HANDOFF -> startDaemonHandoff(context, daemonUrl, record.restartDaemon)
         }
@@ -1606,12 +1621,17 @@ object AppUpdateManager {
                 daemonLocked = { setDaemonMaintenanceLock(daemonUrl, locked = true) }
             )
             val power = com.swonal.kiosk.util.DevicePower
+            val store = PendingInstall.store(appContext)
             if (!confirmed) {
                 Log.e(TAG, "The new tonal-daemon wasn't confirmed running; keeping the motor locked until reboot")
                 power.actionInProgress.set(true)
-                power.markLockedUntilReboot(appContext)
+                // The record stays unless the marker is on disk: a later process then retries the handoff.
+                if (!PendingInstall.handOverToRebootLock(store) { power.markLockedUntilReboot(appContext) }) {
+                    Log.e(TAG, "Couldn't save the locked-until-reboot marker; keeping the pending-install record")
+                }
+            } else {
+                runCatching { store.clear() }
             }
-            runCatching { PendingInstall.store(appContext).clear() }
             daemonHandoffInProgress.set(false)
             keeper.cancelAndJoin()
             if (!confirmed) {
