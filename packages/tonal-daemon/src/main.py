@@ -242,9 +242,11 @@ async def lifespan(_: FastAPI):
     try:
         await motor.initialize(startup=True)
     except DisengageNotConfirmedError as exc:
-        # Link is up but the board didn't confirm resistance off: keep the daemon running in FAULT
-        # (enables refused; /health, telemetry, the watchdog and WEIGHT OFF work) so it can be
-        # cleared the safe way with Switch to Custom Mode, instead of exiting with the weight unknown.
+        # Link is up but the board didn't confirm resistance off, or (subclasses) the bring-up
+        # couldn't write its minimum-weight profile or verify the motor firmware: keep the daemon
+        # running in FAULT (enables refused; /health, telemetry, the watchdog and WEIGHT OFF work)
+        # so it can be cleared the safe way with Switch to Custom Mode (a firmware refusal needs a
+        # power cycle first), instead of exiting with the weight unknown.
         logger.critical("Daemon starting with the motor in FAULT: %s", exc)
     except LinkLostDuringBringUpError as exc:
         # The link dropped during the first bring-up, or never came up (port open error, swolectl

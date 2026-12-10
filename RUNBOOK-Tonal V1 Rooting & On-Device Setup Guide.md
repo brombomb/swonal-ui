@@ -417,5 +417,5 @@ python3 \-m uvicorn src.main:app \--host 0.0.0.0 \--port 8765 \> /data/local/swo
 chmod 755 /data/adb/service.d/99-swonal.sh
 ````
 
-* **Verification:** Reboot the Tonal (`adb reboot`), wait 60 seconds, and visit `http://<TONAL_LAN_IP>:8765/health` from your laptop. Confirm it returns `"status": "ok"`, `"state": "IDLE_WEIGHT_OFF"`, `"firmware_verified_by": "announcement"` and `"firmware_version": "5.2.18.0"` (after a reboot the board announces its firmware; a daemon restart without a reboot reports `"last_cold_start"`) and that `"Tonal Gym"` appears in your Spotify Connect device list.
+* **Verification:** Reboot the Tonal (`adb reboot`), wait 60 seconds, and visit `http://<TONAL_LAN_IP>:8765/health` from your laptop. Confirm it returns `"status": "ok"`, `"state": "IDLE_WEIGHT_OFF"`, `"firmware_verified_by": "announcement"` and `"firmware_version": "5.2.18.0"` (the motor board announces its firmware when it starts cold; a daemon restart without a power cycle reports `"last_cold_start"`. If it reports `"firmware_verified_by": "none"` with a `firmware_problem` asking to power-cycle the Tonal, for example on the first start after updating the daemon, switch the Tonal off at its power switch and on again) and that `"Tonal Gym"` appears in your Spotify Connect device list.
 

@@ -60,17 +60,6 @@ def make_test_config(mock_mode: bool = True, watchdog_timeout_sec: float = 5.0) 
     }
 
 
-@pytest.fixture(autouse=True)
-def _firmware_record_in_tmp(tmp_path, monkeypatch):
-    """Keep the motor firmware record (MotorBridge._verify_link_firmware()) out of /data/local:
-    a hardware bridge with no daemon.firmware_record_path uses DEFAULT_FIRMWARE_RECORD_PATH."""
-    import src.motor_bridge as bridge_module
-
-    monkeypatch.setattr(
-        bridge_module, "DEFAULT_FIRMWARE_RECORD_PATH", str(tmp_path / "swonal-motor-firmware.json")
-    )
-
-
 class _SampleStream:
     """Stands in for the board's ~50 Hz telemetry on a simple fake controller: replaces
     ctrl.telemetry with a fresh copy every 20 ms (swolectl decodes a new object per frame), so the
@@ -2214,6 +2203,8 @@ async def test_single_io_error_is_not_link_loss_but_repeated_ones_are():
     ctrl.bring_up = AsyncMock()
     ctrl.close = AsyncMock()
     ctrl.read_telemetry_frame = read_telemetry_frame
+    # A cold board: its firmware is verified from its announcement (a MagicMock's isn't a version)
+    ctrl.last_announcement = SimpleNamespace(firmware_version="5.2.18.0")
     bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
     events: list = []
     bridge.register_telemetry_callback(lambda ev: events.append(ev))
