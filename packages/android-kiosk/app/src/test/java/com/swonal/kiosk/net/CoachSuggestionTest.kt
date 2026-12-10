@@ -250,15 +250,19 @@ class CoachSuggestionTest {
 
     @Test
     fun `a target tapped on a stale board-link-down frame keeps its button once the daemon is gone`() = withCoachRepo {
+        repo.motorLinkGraceMs = 300L
+        // Started, so the daemon's frames reach the kiosk's telemetry, and the last one stays shown.
+        repo.start()
         repo.askCoach("set weight to 50 pounds")
         awaitCoachReply()
         val action = repo.uiStateFlow.value.coachAction!!
         reportBoardLinkLost()
-        // The daemon goes away, and with it any motor the kiosk still expects.
-        repo.motorLinkGraceMs = 300L
+        withTimeoutUntil { repo.telemetryFlow.value.linkLost }
+        // The daemon goes away on that frame, and with it any motor the kiosk still expects.
         repo.localDaemon.stop()
         withTimeoutUntil { !repo.localDaemon.connected.value }
-        delay(600)
+        delay(700) // longer than the grace
+        assertTrue(repo.telemetryFlow.value.linkLost, "the last frame no longer reads link_lost: nothing to test")
         clear()
 
         repo.executeCoachAction(action)
