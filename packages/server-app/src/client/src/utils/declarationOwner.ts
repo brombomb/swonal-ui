@@ -66,7 +66,7 @@ export function storeDeclaration(
 
 /**
  * The declaration [storage] holds, once taken over ([takeOverIfLeftBehind]): the owner its clear names ('' when an
- * earlier version stored none), and, for a clear answered `NOT_PERSISTED`, the daemon link it failed on ('' unknown;
+ * earlier version stored none), and, for a clear owed as unsaved, the daemon link it failed on ('' unknown;
  * null when it wasn't). Unreadable storage reads as an ordinary declaration of no named owner.
  */
 export function leftBehindDeclaration(storage: DeclarationStorage): { owner: string; unsavedClearLink: string | null } {
