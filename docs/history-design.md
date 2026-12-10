@@ -181,14 +181,15 @@ live in `com.swonal.kiosk.strength` (`StrengthMoves`, `StrengthEngine`).
 
 ### Post-workout summary
 
-- One line below the heart-rate card (`ui/dialogs/StrengthSummaryLine.kt`): the workout owner's score
-  right after this workout and its change since their previous scored workout: "Strength Score 512 ▲8",
-  "Strength Score 512 ▼3", "Strength Score 512 (no change)", or "First Strength Score: 512" for their first.
-  The change is the difference of the two shown (rounded) overall scores.
-- Owner only: work-in partners see their score in History.
+- One line below the heart-rate card (when there is one), above the muscle-group breakdown
+  (`ui/dialogs/StrengthSummaryLine.kt`): the workout owner's score right after this workout and its change
+  since their previous scored workout: "Strength Score 512 ▲8", "Strength Score 512 ▼3", "Strength Score
+  512 (no change)", or "First Strength Score: 512" for their first. The change is the difference of the two
+  shown (rounded) overall scores.
+- Owner only: a work-in partner's score is not shown here.
 - The summary never waits for it. The score is read when the summary opens, with the awards card's time
-  limit (it queues behind the awards read for the database); the line stays hidden when the read fails or
-  runs out of time, or when the workout had no scored set.
+  limit; it shares the database with the awards read, so the limit includes any wait for it. The line
+  stays hidden when the read fails or runs out of time, or when the workout had no scored set.
 
 ## PR plan
 

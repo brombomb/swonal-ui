@@ -81,8 +81,8 @@ class StrengthSummaryTextTest {
 
     @Test
     fun `the load returns the line for the workout within the limit`() = runTest {
-        val got = loadStrengthSummary(AwardsSummaryCard.LOAD_TIMEOUT_MS, "s-2") {
-            delay(AwardsSummaryCard.LOAD_TIMEOUT_MS - 1)
+        val got = loadStrengthSummary(StrengthSummaryLine.LOAD_TIMEOUT_MS, "s-2", stillWanted = { true }) {
+            delay(StrengthSummaryLine.LOAD_TIMEOUT_MS - 1)
             report(history)
         }
         assertEquals("Strength Score 508 ▲8", got?.text)
@@ -91,26 +91,39 @@ class StrengthSummaryTextTest {
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun `a read past the limit gives nothing, at the limit`() = runTest {
-        val got = loadStrengthSummary(AwardsSummaryCard.LOAD_TIMEOUT_MS, "s-2") { awaitCancellation() }
+        val got = loadStrengthSummary(StrengthSummaryLine.LOAD_TIMEOUT_MS, "s-2", stillWanted = { true }) { awaitCancellation() }
         assertNull(got)
-        assertEquals(AwardsSummaryCard.LOAD_TIMEOUT_MS, currentTime)
+        assertEquals(StrengthSummaryLine.LOAD_TIMEOUT_MS, currentTime)
     }
 
     @Test
     fun `a failed read, or no report, gives nothing`() = runTest {
-        assertNull(loadStrengthSummary(AwardsSummaryCard.LOAD_TIMEOUT_MS, "s-2") { throw IllegalStateException("db closed") })
-        assertNull(loadStrengthSummary(AwardsSummaryCard.LOAD_TIMEOUT_MS, "s-2") { null })
+        assertNull(loadStrengthSummary(StrengthSummaryLine.LOAD_TIMEOUT_MS, "s-2", stillWanted = { true }) { throw IllegalStateException("db closed") })
+        assertNull(loadStrengthSummary(StrengthSummaryLine.LOAD_TIMEOUT_MS, "s-2", stillWanted = { true }) { null })
     }
 
     @Test
     fun `a report without this workout gives nothing`() = runTest {
-        assertNull(loadStrengthSummary(AwardsSummaryCard.LOAD_TIMEOUT_MS, "s-other") { report(history) })
+        assertNull(loadStrengthSummary(StrengthSummaryLine.LOAD_TIMEOUT_MS, "s-other", stillWanted = { true }) { report(history) })
+    }
+
+    @Test
+    fun `the view gone during the load shows nothing`() = runTest {
+        var wanted = true
+        val got = loadStrengthSummary(StrengthSummaryLine.LOAD_TIMEOUT_MS, "s-2", read = { wanted = false; report(history) },
+            stillWanted = { wanted })
+        assertNull(got)
+    }
+
+    @Test
+    fun `the line waits as long as the awards card`() {
+        assertEquals(AwardsSummaryCard.LOAD_TIMEOUT_MS, StrengthSummaryLine.LOAD_TIMEOUT_MS)
     }
 
     @Test
     fun `cancellation is not swallowed`() = runTest {
         val thrown = try {
-            loadStrengthSummary(AwardsSummaryCard.LOAD_TIMEOUT_MS, "s-2") { throw CancellationException("view destroyed") }
+            loadStrengthSummary(StrengthSummaryLine.LOAD_TIMEOUT_MS, "s-2", stillWanted = { true }) { throw CancellationException("view destroyed") }
             null
         } catch (e: CancellationException) {
             e

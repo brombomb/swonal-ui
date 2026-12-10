@@ -44,7 +44,7 @@ class StrengthSummaryLineSourceTest {
             "the load must be posted to Main in the view's scope, never inline in onCreateView")
         assertEquals(1, Regex("""lifecycleScope\.launch\b""").findAll(line).count(), "the line launches one load")
         assertFalse(line.contains("Main.immediate)"), "Main.immediate would run the load inline")
-        assertTrue(Regex("""loadStrengthSummary\(\s*AwardsSummaryCard\.LOAD_TIMEOUT_MS,\s*session\.id,""").containsMatchIn(line))
+        assertTrue(Regex("""loadStrengthSummary\(\s*LOAD_TIMEOUT_MS,\s*session\.id,""").containsMatchIn(line))
         assertTrue(Regex("""withContext\(Dispatchers\.IO\)\s*\{\s*db\.strengthReportFor\(session\.userId\)\s*\}""").containsMatchIn(line),
             "the owner's report must be read inside withContext(Dispatchers.IO)")
         assertEquals(1, Regex("""strengthReportFor\(""").findAll(line).count(), "only the owner's score is read")
@@ -54,10 +54,12 @@ class StrengthSummaryLineSourceTest {
 
     @Test
     fun `the line is shown once, only when there is a line and the view is still there`() {
+        assertTrue(Regex("""stillWanted = \{[^}]*fragment\.isAdded[^}]*fragment\.view != null""").containsMatchIn(line),
+            "the view must be re-checked once the read is done")
         val visible = Regex("""View\.VISIBLE""").findAll(line).map { it.range.first }.toList()
         assertEquals(1, visible.size, "the line is made visible in one place")
         assertTrue(indexOf(line, ") ?: return@launch") < visible.single())
-        assertTrue(indexOf(line, "if (!fragment.isAdded || fragment.view == null) return@launch") < visible.single())
+        assertTrue(line.contains("line.contentDescription = text.spoken"), "TalkBack reads the words, not the arrows")
     }
 
     @Test

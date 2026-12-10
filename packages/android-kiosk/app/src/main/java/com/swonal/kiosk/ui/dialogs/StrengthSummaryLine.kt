@@ -18,14 +18,24 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.Locale
+import kotlin.math.abs
 
 /**
  * The post-workout summary's Strength Score line ("Strength Score 512 ▲8"): the workout owner's score
  * right after the finished workout and its change since their previous scored workout. Report-only: it
- * reads the lifter's sets ([strengthReportFor]) when the summary shows, and stores nothing. Work-in
- * partners see theirs in History (owner only).
+ * reads the lifter's sets ([strengthReportFor]) when the summary shows, and stores nothing. Owner only:
+ * a work-in partner's score is not shown here.
  */
 internal object StrengthSummaryLine {
+
+    /**
+     * How long the summary waits for the score before leaving the line hidden: the awards card's limit,
+     * for the same reasons ([AwardsSummaryCard.LOAD_TIMEOUT_MS]). Both reads share the database, so the
+     * wait includes any time another read or write (the awards read among them) holds it. The limit ends
+     * the wait, not a read that already holds the database.
+     */
+    internal const val LOAD_TIMEOUT_MS = AwardsSummaryCard.LOAD_TIMEOUT_MS
 
     private const val LOG_TAG = "SwonalStrength"
 
@@ -38,7 +48,7 @@ internal object StrengthSummaryLine {
 
     /**
      * Adds the line to [content], hidden, and fills it in when the score of [session]'s owner arrives. It
-     * stays hidden when the read fails, takes longer than [AwardsSummaryCard.LOAD_TIMEOUT_MS], or this
+     * stays hidden when the read fails, takes longer than [LOAD_TIMEOUT_MS], or this
      * workout has no scored set. The dialog never waits for it: the load runs in the dialog's view scope,
      * so a result that arrives after the view is gone is dropped.
      *
@@ -53,12 +63,12 @@ internal object StrengthSummaryLine {
         fragment.viewLifecycleOwner.lifecycleScope.launch(Dispatchers.Main) {
             try {
                 val text = loadStrengthSummary(
-                    AwardsSummaryCard.LOAD_TIMEOUT_MS,
+                    LOAD_TIMEOUT_MS,
                     session.id,
+                    stillWanted = { fragment.isAdded && fragment.view != null },
                     // Owner only: never a work-in partner's score.
                     read = { withContext(Dispatchers.IO) { db.strengthReportFor(session.userId) } }
                 ) ?: return@launch
-                if (!fragment.isAdded || fragment.view == null) return@launch
                 fill(line, text, palette)
                 line.visibility = View.VISIBLE
             } catch (e: CancellationException) {
@@ -93,10 +103,16 @@ internal data class StrengthSummaryText(val text: String, val spoken: String)
 
 /**
  * [read] with a time limit, as [strengthSummaryText] for [sessionId]: null when the read took longer than
- * [timeoutMs], failed, returned no report, or the workout has no point (the line then stays hidden; it
- * never shows zeros). Any cancellation propagates.
+ * [timeoutMs], failed, returned no report, or the workout has no point, or when [stillWanted] says no once
+ * the read is done (e.g. the dialog's view is gone). The line then stays hidden; it never shows zeros. Any
+ * cancellation propagates.
  */
-internal suspend fun loadStrengthSummary(timeoutMs: Long, sessionId: String, read: suspend () -> StrengthReport?): StrengthSummaryText? {
+internal suspend fun loadStrengthSummary(
+    timeoutMs: Long,
+    sessionId: String,
+    stillWanted: () -> Boolean,
+    read: suspend () -> StrengthReport?
+): StrengthSummaryText? {
     val report = try {
         withTimeoutOrNull(timeoutMs) { read() }
     } catch (e: CancellationException) {
@@ -104,7 +120,8 @@ internal suspend fun loadStrengthSummary(timeoutMs: Long, sessionId: String, rea
     } catch (e: Exception) {
         null
     }
-    return report?.let { strengthSummaryText(it.history, sessionId) }
+    if (report == null || !stillWanted()) return null
+    return strengthSummaryText(report.history, sessionId)
 }
 
 /**
@@ -116,12 +133,17 @@ internal suspend fun loadStrengthSummary(timeoutMs: Long, sessionId: String, rea
 internal fun strengthSummaryText(history: List<StrengthPoint>, sessionId: String): StrengthSummaryText? {
     val index = history.indexOfFirst { it.sessionId == sessionId }
     if (index < 0) return null
-    val score = history[index].score.overall
+    val overall = history[index].score.overall
+    val score = number(overall)
     if (index == 0) return StrengthSummaryText("First Strength Score: $score", "First Strength Score: $score")
-    val change = score - history[index - 1].score.overall
+    val change = overall - history[index - 1].score.overall
+    val size = number(abs(change))
     return when {
-        change > 0 -> StrengthSummaryText("Strength Score $score ▲$change", "Strength Score $score, up $change")
-        change < 0 -> StrengthSummaryText("Strength Score $score ▼${-change}", "Strength Score $score, down ${-change}")
+        change > 0 -> StrengthSummaryText("Strength Score $score ▲$size", "Strength Score $score, up $size")
+        change < 0 -> StrengthSummaryText("Strength Score $score ▼$size", "Strength Score $score, down $size")
         else -> StrengthSummaryText("Strength Score $score (no change)", "Strength Score $score, no change")
     }
 }
+
+/** Whole number in ASCII digits, ungrouped, whatever the device locale. */
+private fun number(n: Int): String = String.format(Locale.US, "%d", n)
