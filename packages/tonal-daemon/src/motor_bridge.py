@@ -2182,8 +2182,18 @@ class MotorBridge:
         automatically reverts the active profile back to ``standard``. If weight is engaged
         or the revert write fails, marks ``_pending_experimental_revert`` so the next enable
         must successfully configure ``standard`` before engaging.
+
+        While the link's motor firmware isn't verified (firmware_problem set; see
+        _check_firmware_verified_for_load()) the revert writes nothing: it would send the
+        retained target, which after a Stock hand-off can be more than the profile the board
+        holds, to a link where no load is allowed. The setting still applies and the revert stays
+        owed; nothing can engage the board meanwhile (FAULT refuses enables), and the next
+        bring-up that passes writes the minimum standard profile, which settles it. The reply
+        says so in ``revert_deferred``, with HTTP 200, so the clients' sync of the setting (which
+        only looks at the status code) doesn't keep failing until a power cycle.
         """
         async with self._cmd_lock:
+            deferred: Optional[str] = None
             self.experimental_modes_enabled = bool(enabled)
             if self.experimental_modes_enabled:
                 if self.profile_mode in EXPERIMENTAL_PROFILES:
@@ -2195,14 +2205,24 @@ class MotorBridge:
                 )
                 if self.profile_mode in EXPERIMENTAL_PROFILES or configured_is_exp:
                     self._pending_experimental_revert = True
-                    if self._board_disengage_confirmed():
+                    deferred = self.firmware_status()["firmware_problem"]
+                    if deferred is not None:
+                        logger.warning(
+                            "Experimental modes disabled; the revert to standard is not written "
+                            "while the motor firmware isn't verified (%s)",
+                            deferred,
+                        )
+                    elif self._board_disengage_confirmed():
                         await self._set_target_weight_unlocked(self.target_weight_lb, "standard", 0)
                         self._pending_experimental_revert = False
-            return {
+            reply: Dict[str, Any] = {
                 "status": "ok",
                 "experimental_modes_enabled": self.experimental_modes_enabled,
                 "profile_mode": self.profile_mode,
             }
+            if deferred is not None:
+                reply["revert_deferred"] = deferred
+            return reply
 
     async def toggle_resistance(self, from_button: bool = False) -> bool:
         """Toggle weight ON/OFF and return resulting enabled state.

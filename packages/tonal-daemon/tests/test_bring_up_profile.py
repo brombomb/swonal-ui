@@ -1467,6 +1467,76 @@ async def test_a_failed_weight_off_during_the_bring_up_is_reported_before_a_firm
         await _stop_loop(bridge)
 
 
+def _experimental_config() -> dict:
+    config = _config()
+    config["safety"]["experimental_modes_enabled"] = True
+    return config
+
+
+async def test_disabling_experimental_modes_on_an_unverified_link_writes_nothing(
+    monkeypatch, record_path
+):
+    """After a Stock hand-off the board holds what Stock left, which can be below the daemon's
+    retained experimental target. Back on a warm board without a record whose minimum profile
+    wasn't taken (link live), turning experimental modes off must not write that target: the
+    setting applies, the revert stays owed, and nothing above the minimum reaches the board."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    first = ProfileBoard("first", log, held_lb=MIN_LB)
+    after_stock = ProfileBoard("after_stock", log, held_lb=20.0, announcement=None)
+    bridge = MotorBridge(
+        _experimental_config(), controller=first, controller_factory=lambda port: after_stock
+    )
+    await bridge.initialize()
+    try:
+        await bridge.set_target_weight(100.0, "bell_eccentric")
+        await bridge.release_port()
+        record_path.unlink()  # e.g. the first start after updating, or a record lost meanwhile
+        after_stock.profile_error = OSError(5, "write failed: [Errno 5] I/O error")
+        with pytest.raises(DisengageNotConfirmedError):
+            await bridge.initialize()
+        assert bridge._controller is after_stock and bridge.state == "FAULT"
+        assert bridge.profile_mode == "bell_eccentric" and bridge.target_weight_lb == 100.0
+        await bridge.disable_resistance()  # WEIGHT OFF, confirmed by a fresh sample
+        assert bridge._board_disengage_confirmed()
+        after_stock.profile_error = None  # a write would now go through
+        mark = len(_writes(log, "after_stock"))
+        reply = await bridge.set_experimental_modes_enabled(False)
+        assert _writes(log, "after_stock")[mark:] == []
+        assert after_stock.held.base_tenths_lb == 200  # what Stock left
+        assert reply["status"] == "ok" and reply["experimental_modes_enabled"] is False
+        assert "power-cycle the Tonal to verify motor firmware" in reply["revert_deferred"]
+        assert bridge._pending_experimental_revert is True
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_disabling_experimental_modes_on_a_contradicted_link_writes_nothing(
+    monkeypatch, record_path
+):
+    """A cold start announcing other firmware: the bring-up writes nothing to that board, and
+    neither does turning experimental modes off."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    board = ProfileBoard("board", log, held_lb=MIN_LB)
+    bridge = MotorBridge(_experimental_config(), controller=board)
+    await bridge.initialize()
+    try:
+        await bridge.set_target_weight(100.0, "bell_eccentric")
+        board.last_announcement = SimpleNamespace(firmware_version="5.3.0.0")
+        with pytest.raises(RuntimeError, match="Firmware mismatch"):
+            await bridge.initialize()
+        await bridge.disable_resistance()
+        assert bridge._board_disengage_confirmed()
+        mark = len(_writes(log, "board"))
+        reply = await bridge.set_experimental_modes_enabled(False)
+        assert _writes(log, "board")[mark:] == []
+        assert "5.3.0.0" in reply["revert_deferred"]
+        assert bridge._pending_experimental_revert is True
+    finally:
+        await _stop_loop(bridge)
+
+
 async def test_the_bring_up_profile_never_falls_below_a_configured_minimum(monkeypatch):
     """A minimum with more than one decimal is rounded up, never down below it (where set_weight
     and swolectl refuse it)."""
