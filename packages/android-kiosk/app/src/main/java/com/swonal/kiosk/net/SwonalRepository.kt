@@ -1833,6 +1833,7 @@ class SwonalRepository(
             // No more reads of a database closed below, nor an AUTO weight loaded or announced after it
             rememberedReadRetry?.cancel()
             autoWeightHeld = null
+            autoSetLiftedUnread = null
         }
         synchronized(managedJobs) {
             managedJobs.forEach { it.cancel() }
@@ -6149,7 +6150,7 @@ class SwonalRepository(
         val s = step?.takeIf { it.exerciseId == lift.exerciseId && it.targetReps == lift.routineTargetReps }
             ?: return lift
         return lift.copy(
-            autoStep = s.autoWeight && autoAdjustKnownFor(lift.lifterId) && autoBaseKnownLocked(lift.lifterId, s),
+            autoStep = s.autoWeight && autoAdjustKnownFor(lift.lifterId) && autoBaseKnownLocked(lift, s),
             stepMode = s.mode,
             stepModifierPct = s.modifierPct,
             unit = ui.activeUnit
@@ -6165,8 +6166,6 @@ class SwonalRepository(
      * lands ([autoWeightUnreadLocked]).
      */
     private fun routineStepWeightLocked(userId: String?, step: RoutineStep, prs: List<PersonalRecord>? = null): Double {
-        // Another step's weight: a set lifted at the lowest before it ([autoSetLiftedUnread]) was logged or left
-        autoSetLiftedUnread = null
         if (userId == null || !step.autoWeight) return step.targetWeightLb
         val on = autoAdjustKnownFor(userId)
         val remembered = rememberedCache.routineAuto(userId, step.exerciseId, step.targetReps)
@@ -6354,25 +6353,31 @@ class SwonalRepository(
     }
 
     /**
-     * Under [telemetryLock]: whether a lift on the AUTO [step] for [userId] may adjust their AUTO weight. Not while
-     * their saved weight at its rep goal is unknown (not read yet, nothing noted this run), nor for the set lifted at
-     * the lowest weight when its saved one couldn't load ([autoSetLiftedUnread]): adjusted from the lowest, it would
-     * replace their saved weight with one they never had. The lift is still remembered, as a routine lift is.
+     * Under [telemetryLock]: whether [lift], on the AUTO [step], may adjust its lifter's AUTO weight. Not while their
+     * saved weight at its rep goal is unknown (not read yet, nothing noted this run), nor for the set the saved one
+     * didn't load on once read ([autoSetLiftedUnread]): adjusted from the lowest weight, it would replace their saved
+     * weight with one they never had. The lift is still remembered, as a routine lift is.
      */
-    private fun autoBaseKnownLocked(userId: String, step: RoutineStep): Boolean {
+    private fun autoBaseKnownLocked(lift: RememberedLift, step: RoutineStep): Boolean {
         val unread = autoSetLiftedUnread
-        if (unread != null && unread.userId == userId && unread.exerciseId == step.exerciseId &&
+        if (unread != null && unread.userId == lift.lifterId && unread.exerciseId == step.exerciseId &&
             unread.targetReps == step.targetReps
         ) {
+            // That set ends with its log (its release lift doesn't): the next one at this rep goal adjusts again
+            if (lift.logged) autoSetLiftedUnread = null
             return false
         }
-        return rememberedCache.isRead() || rememberedCache.routineAuto(userId, step.exerciseId, step.targetReps) != null
+        return rememberedCache.isRead() ||
+            rememberedCache.routineAuto(lift.lifterId, step.exerciseId, step.targetReps) != null
     }
 
     /**
-     * The step whose set was lifted at the lowest weight because its saved AUTO weight couldn't load before reps
-     * were counted ([loadAutoWeightHeldLocked]): that set's lifts (its release and its log) adjust nothing
-     * ([autoBaseKnownLocked]). Cleared when the next step's weight is worked out. Under [telemetryLock].
+     * The AUTO step whose saved weight didn't load ([loadAutoWeightHeldLocked]: reps already counted, the weight
+     * on, no link, the kiosk locked; or no retry could read it), so its set may be lifted at the lowest weight:
+     * that set's lifts adjust nothing ([autoBaseKnownLocked]). Cleared by the set's log, a later held load of the
+     * saved weight, or [stop]; not when a step's weight is worked out, since a change refused under load (the set
+     * still to finish) does that too. A set left unlogged leaves the next one logged at that lifter's exercise and
+     * rep goal unadjusted. Under [telemetryLock].
      */
     private var autoSetLiftedUnread: AutoWeightHeld? = null
 
@@ -6433,9 +6438,13 @@ class SwonalRepository(
                 val held = autoWeightHeld
                 if (rememberedCache.isRead() || held == null) return@launch
                 autoWeightHeld = null
-                // Told only while that step is still shown: one left since loaded its own weight
-                if (heldStepShownLocked(held) && !_uiStateFlow.value.authRequired) {
-                    _effectsFlow.tryEmit(KioskEffect.ShowMessage(AUTO_WEIGHT_UNREADABLE))
+                // Only while that step is still shown (one left since loaded its own weight): its set may then be
+                // lifted at the lowest weight, and adjusts nothing even if a refresh reads the weights before its log
+                if (heldStepShownLocked(held)) {
+                    autoSetLiftedUnread = held
+                    if (!_uiStateFlow.value.authRequired) {
+                        _effectsFlow.tryEmit(KioskEffect.ShowMessage(AUTO_WEIGHT_UNREADABLE))
+                    }
                 }
             }
         }
@@ -6466,7 +6475,12 @@ class SwonalRepository(
                 allowWhileEngaged = false, owedIfLinkLost = false
             )
         )
-        if (sent == MotorSend.SENT) return
+        if (sent == MotorSend.SENT) {
+            autoSetLiftedUnread = null
+            return
+        }
+        // Not loaded: the set may be lifted at the lowest weight, which must adjust nothing
+        autoSetLiftedUnread = held
         if (sent == MotorSend.NO_LINK) {
             _telemetryFlow.update {
                 it.copy(

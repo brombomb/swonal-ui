@@ -471,6 +471,29 @@ class AutoAdjustRepositoryTest {
     }
 
     @Test
+    fun `a set at the lowest weight whose saved one was read with the weight on never replaces the saved one`() {
+        relaunchWithSavedAutoWeight()
+        val readsFail = AtomicBoolean(true)
+        repo.beforeRememberedReadForTest = { if (readsFail.get()) throw java.io.IOException("read failed") }
+        runBlocking { repo.refreshAppState() }
+        startsAtTheLowestWeight()
+        // The lifter engages at the lowest weight; the read lands meanwhile, so the saved weight can't load.
+        frame(on = true, lb = lowestLb())
+        readsFail.set(false)
+        awaitTrue("read", timeoutMs = 10_000) { repo.rememberedReadForTest() }
+        awaitTrue("told") { AUTO_WEIGHT_READ_NOT_LOADED in messages }
+        assertEquals(lowestLb(), telemetry().targetWeightLb)
+        // They lift that set at the lowest weight and log it: it adjusts nothing, and the next set gets the saved one.
+        frame(on = true, reps = 10, lb = lowestLb())
+        frame(on = false, lb = lowestLb())
+        repo.logCompletedSet(10)
+        awaitTrue("advanced") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        awaitTrue("saved weight") { telemetry().targetWeightLb == 30.0 }
+        drainSaves()
+        assertEquals(30.0, savedPref("u-alex", BENCH, ExercisePref.routineScope(10))?.weightLb)
+    }
+
+    @Test
     fun `a set lifted at the lowest weight while the saved weights are unread never replaces the saved one`() {
         relaunchWithSavedAutoWeight()
         val readsFail = AtomicBoolean(true)
