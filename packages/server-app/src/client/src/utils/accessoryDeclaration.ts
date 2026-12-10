@@ -60,8 +60,9 @@ export function expectAccessoryMessage(
 
 /**
  * What [AccessoryDeclaration] tells its storage: a declaration it made, null once nothing is owed, or
- * [UNSAVED_CLEAR] for a clear the daemon answered `NOT_PERSISTED` (kept, with the declaration it cleared, so a reload
- * still sends it again after the next daemon link drop).
+ * [UNSAVED_CLEAR] for a clear whose removal from the daemon's file isn't known (answered `NOT_PERSISTED`, or followed
+ * or refused by a declaration that wasn't saved: kept, with the declaration it cleared, so a reload still sends it
+ * again after the next daemon link drop).
  */
 export const UNSAVED_CLEAR = 'unsaved-clear';
 export type PersistedDeclaration = AccessoryType | typeof UNSAVED_CLEAR | null;
@@ -83,10 +84,11 @@ export class AccessoryDeclaration {
   /** Whether a declaration or clear went out that no relayed reply has confirmed yet (see [linkDropped]). */
   private unconfirmed = false;
   /**
-   * Whether this client's last clear was answered `persisted: false` (`NOT_PERSISTED`): the daemon holds nothing now,
-   * but its file may still name the declaration that clear removed, and a daemon restart would bring it back. Sent
-   * again after the server's daemon link drops ([linkDropped]), which is how a daemon restart shows here, until a reply
-   * shows a declaration saved after it ([replied]) or the daemon refuses it ([clearRefused]).
+   * Whether the daemon's file may still name the declaration this client's last clear removes, which a daemon restart
+   * would bring back: that clear was answered `persisted: false` (`NOT_PERSISTED`), or superseded or refused
+   * (`NOT_OWNER`) by a declaration that wasn't saved. Sent again after the server's daemon link drops
+   * ([linkDropped]), which is how a daemon restart shows here, until a reply shows a declaration saved after it
+   * ([replied]) or the daemon refuses it with the declaration it holds saved ([clearRefused]).
    */
   private unsavedClear = false;
   /** The owner id a clear names: this mount's, or an earlier mount's whose declaration it took over ([leftBehind]). */
@@ -96,7 +98,7 @@ export class AccessoryDeclaration {
   private clearSeq = 0;
 
   /**
-   * [persist] is told each declaration this client makes, [UNSAVED_CLEAR] for a clear the daemon couldn't save, and
+   * [persist] is told each declaration this client makes, [UNSAVED_CLEAR] for a clear owed as unsaved, and
    * null once a reply settles a clear ([replied]), so a page reloaded (or remounted) while holding one, or while its
    * clear isn't settled yet, still owes that clear the next time it mounts ([leftBehind]). [ownerId]: this mount's
    * owner id, named in every message it sends ([expectAccessoryMessage]).
@@ -186,7 +188,8 @@ export class AccessoryDeclaration {
    * another declaration (another app declared after this clear, so that one is theirs to clear). A null reply with
    * `persisted: false` (`NOT_PERSISTED`) means the daemon's file may still name what the clear removed: a reload or
    * a drop of this client's own socket can't change that, so it is sent again only after the server's daemon link
-   * drops ([linkDropped]), until a reply shows a declaration saved after it (replies arrive in the daemon's order;
+   * drops ([linkDropped]); so is one settled by a superseded reply showing a declaration that wasn't saved (whether the
+   * clear saved is unknown). Either is owed until a reply shows a declaration saved after it (replies arrive in the daemon's order;
    * `persisted` not false): the file then names that one. One that wasn't saved may have left the file naming what
    * the clear removed, so the resend stays owed (the daemon refuses it while that newer one is held). It is kept stored
    * ([persist] [UNSAVED_CLEAR]), so a reload still owes it ([leftBehind]). Replies name no
@@ -209,9 +212,13 @@ export class AccessoryDeclaration {
       // A declaration held after a clear the daemon couldn't save retires that unsaved clear only once it was saved
       // itself (or no file is kept): one that wasn't saved either may have left the file naming what the clear
       // removed, which a daemon restart would restore, so the retry stays (the daemon's owner check keeps it off
-      // that newer declaration).
+      // that newer declaration). So does a superseded reply to a clear of this client's in flight (with none in flight,
+      // one gets here only owing an unsaved clear) showing a later declaration that wasn't saved: a clear landed first
+      // (maybe another client's, when the reply settles this one too), but whether it saved is unknown, so it is owed
+      // as one that didn't; the clear's own reply, if it comes, decides again. A reply not superseded answers
+      // another app's declaration, made before this client's clear landed: that clear's own reply settles it.
       const unsavedClear = this.unsavedClear;
-      this.unsavedClear = unsavedClear && persisted === false;
+      this.unsavedClear = (unsavedClear || superseded === true) && persisted === false;
       if (superseded !== true) {
         // With none of this client's in flight, the stored unsaved clear goes too, so a reload doesn't send it again.
         if (unsavedClear && !this.unsavedClear && !this.unconfirmed) this.persist(null);
@@ -227,26 +234,32 @@ export class AccessoryDeclaration {
   /**
    * The daemon refused a clear (`NOT_OWNER`): another app declared after the declaration it clears (any app's, the
    * kiosk's included), so that newer one is its owner's to clear. Nothing is owed any more, the stored declaration
-   * included: the clear is dropped, never sent again. [owner]: the refused clear's owner, from the daemon's reply
+   * included: the clear is dropped, never sent again. Unless [persisted] is false: that newer declaration wasn't
+   * saved, so the daemon's file may still name the one this clear removes, which a daemon restart would restore; the
+   * clear is then owed as an unsaved one (sent again after a daemon link drop, and kept stored), until a declaration
+   * is seen saved or the daemon refuses it with the newer one saved. [owner]: the refused clear's owner, from the daemon's reply
    * (relayed to every client); another one's refusal is ignored. [request]: the refused clear's request id: one
    * naming an older clear (refused after this client declared and cleared again) is ignored, so the newer clear is
    * still owed. A refusal naming none is taken as this one's.
    */
-  clearRefused(owner?: unknown, request?: unknown): void {
+  clearRefused(owner?: unknown, request?: unknown, persisted?: unknown): void {
     if (owner !== undefined && owner !== this.clearOwner) return;
     if (request !== undefined && request !== this.clearRequest) return;
     if (this.declared !== null) return;
+    // Owed again only if it still was (in flight or unsaved): one a reply settled already stays settled.
+    const owed = this.unconfirmed || this.unsavedClear;
     this.unsent = false;
     this.unconfirmed = false;
-    this.unsavedClear = false;
-    this.persist(null);
+    this.unsavedClear = owed && persisted === false;
+    this.persist(this.unsavedClear ? UNSAVED_CLEAR : null);
   }
 
   /**
    * This client's socket closed, or ([daemonLink]) the server's daemon link went down: a declaration or clear that
    * went out and was never confirmed ([replied]) may have been lost on the way, so it goes out again on
    * [reconnected]. After a daemon link drop (the daemon may have restarted and reloaded its file), so does a clear the
-   * daemon couldn't save, until a later declaration is seen saved ([replied]) or the daemon refuses it ([clearRefused]).
+   * daemon couldn't save, until a later declaration is seen saved ([replied]) or the daemon refuses it with the
+   * declaration it holds saved ([clearRefused]).
    */
   linkDropped(daemonLink = false): void {
     if (this.unconfirmed || (daemonLink && this.unsavedClear)) this.unsent = true;

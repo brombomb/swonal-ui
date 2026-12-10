@@ -475,7 +475,7 @@ describe("on server-app the web client declares a refused step's attachment to t
     const close = hook.indexOf('ws.onclose = () => {');
     expect(hook.slice(close, hook.indexOf('};', close))).toContain('accessoryDeclaration.linkDropped();');
     expect(branch('accessory_expectation')).toContain(
-      "if (msg.code === 'NOT_OWNER') accessoryDeclaration.clearRefused(msg.owner, msg.request);"
+      "if (msg.code === 'NOT_OWNER') accessoryDeclaration.clearRefused(msg.owner, msg.request, msg.persisted);"
     );
     expect(branch('accessory_expectation')).toContain(
       'else accessoryDeclaration.replied(msg.expected_accessory, msg.persisted, msg.superseded);'

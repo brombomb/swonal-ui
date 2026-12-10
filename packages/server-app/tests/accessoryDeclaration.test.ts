@@ -444,6 +444,97 @@ describe('AccessoryDeclaration', () => {
     expect(d.reconnected()).toBeNull();
   });
 
+  it("keeps a first clear owed when its superseded reply shows a later declaration that wasn't saved", () => {
+    const kept: Array<string | null> = [];
+    const d = new AccessoryDeclaration((declared) => kept.push(declared), 'mount-1');
+    d.stepAttachmentSent('BAR');
+    d.stepAttachmentRefused();
+    d.workoutEnded();
+    // The clear landed, then another app declared the rope, whose save failed: the clear's own save is unknown, so
+    // the file may still name the bar, which a daemon restart would restore.
+    d.replied('ROPE', false, true);
+    expect(kept).toEqual(['BAR', UNSAVED_CLEAR]);
+    d.linkDropped();
+    expect(d.reconnected()).toBeNull();
+    d.linkDropped(true);
+    expect(d.reconnected()).toEqual({ ...declare(null), owner: 'mount-1' });
+    // With the rope saved (or no file kept), the file no longer names the bar: settled.
+    for (const persisted of [true, null]) {
+      const e = new AccessoryDeclaration((declared) => kept.push(declared), 'mount-2');
+      e.stepAttachmentSent('BAR');
+      e.stepAttachmentRefused();
+      e.workoutEnded();
+      e.replied('ROPE', persisted, true);
+      expect(kept.at(-1)).toBeNull();
+      e.linkDropped(true);
+      expect(e.reconnected()).toBeNull();
+    }
+  });
+
+  it("owes nothing for another app's unsaved declaration made before this client's clear landed", () => {
+    const kept: Array<string | null> = [];
+    const d = new AccessoryDeclaration((declared) => kept.push(declared), 'mount-1');
+    d.stepAttachmentSent('BAR');
+    d.stepAttachmentRefused();
+    d.workoutEnded();
+    // Not superseded: the rope was declared before this clear landed, so nothing is stored for it.
+    d.replied('ROPE', false);
+    expect(kept).toEqual(['BAR']);
+    // The clear's own saved reply settles it: nothing owed after a daemon link drop.
+    d.replied(null, true);
+    expect(kept).toEqual(['BAR', null]);
+    d.linkDropped(true);
+    expect(d.reconnected()).toBeNull();
+  });
+
+  it("keeps a refused clear owed while the declaration it was refused for wasn't saved", () => {
+    const kept: Array<string | null> = [];
+    const d = new AccessoryDeclaration((declared) => kept.push(declared), 'mount-1');
+    d.stepAttachmentSent('BAR');
+    d.stepAttachmentRefused();
+    d.workoutEnded();
+    // Refused for the rope, whose save failed: the file may still name the bar, so the clear is owed after a daemon
+    // link drop (a restart that brings the bar back), stored for a reload too.
+    d.clearRefused('mount-1', 'mount-1.1', false);
+    expect(kept).toEqual(['BAR', UNSAVED_CLEAR]);
+    d.linkDropped();
+    expect(d.reconnected()).toBeNull();
+    d.linkDropped(true);
+    expect(d.reconnected()).toEqual({ ...declare(null), owner: 'mount-1', request: 'mount-1.2' });
+    // Refused again with the rope saved now: dropped, its stored copy too.
+    d.clearRefused('mount-1', 'mount-1.2', true);
+    expect(kept.at(-1)).toBeNull();
+    d.linkDropped(true);
+    expect(d.reconnected()).toBeNull();
+    // No file kept (persisted null): nothing for a restart to restore, so dropped.
+    d.stepAttachmentSent('BAR');
+    d.stepAttachmentRefused();
+    d.workoutEnded();
+    d.clearRefused('mount-1', undefined, null);
+    expect(kept.at(-1)).toBeNull();
+    d.linkDropped(true);
+    expect(d.reconnected()).toBeNull();
+    // A clear another reply already settled stays settled, refused or not.
+    d.stepAttachmentSent('BAR');
+    d.stepAttachmentRefused();
+    d.workoutEnded();
+    d.replied(null, true);
+    const settled = kept.length;
+    d.clearRefused('mount-1', undefined, false);
+    expect(kept.slice(settled)).not.toContain(UNSAVED_CLEAR);
+    d.linkDropped(true);
+    expect(d.reconnected()).toBeNull();
+    // Or, kept owed, settled by a relayed reply showing a later declaration saved.
+    d.stepAttachmentSent('BAR');
+    d.stepAttachmentRefused();
+    d.workoutEnded();
+    d.clearRefused('mount-1', 'mount-1.5', false);
+    d.replied('ROPE', true);
+    expect(kept.at(-1)).toBeNull();
+    d.linkDropped(true);
+    expect(d.reconnected()).toBeNull();
+  });
+
   it('drops a refused clear (NOT_OWNER: another app declared since), and its stored copy', () => {
     const kept: Array<string | null> = [];
     const d = new AccessoryDeclaration((declared) => kept.push(declared), 'mount-1');

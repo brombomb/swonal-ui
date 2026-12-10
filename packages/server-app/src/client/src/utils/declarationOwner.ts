@@ -13,8 +13,9 @@ export const DECLARED_BY_KEY = 'swonal_declared_accessory_page';
 /** The owner that made it, which its clear names: kept when another owner takes it over. */
 export const DECLARATION_OWNER_KEY = 'swonal_declared_accessory_owner';
 /**
- * Set when its clear was answered `NOT_PERSISTED`: the id of the server's daemon link it failed on ('' unknown), so a
- * reload sends it again only once another link is seen.
+ * Set when its clear is owed as unsaved (answered `NOT_PERSISTED`, or followed or refused by a declaration that wasn't
+ * saved): the id of the server's daemon link it failed on ('' unknown), so a reload sends it again only once another
+ * link is seen.
  */
 export const UNSAVED_CLEAR_LINK_KEY = 'swonal_declared_accessory_unsaved_clear';
 
