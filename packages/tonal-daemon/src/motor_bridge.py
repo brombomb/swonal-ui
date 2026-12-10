@@ -556,6 +556,9 @@ class MotorBridge:
         # reported other firmware), until a matching cold announcement verifies the board again.
         self._firmware_record_distrusted: Optional[str] = None
         self._record_deletion: "Optional[asyncio.Future]" = None  # see _refuse_detected_firmware()
+        # The link's latest bring-up got past its firmware refusal (no other firmware announced),
+        # so it writes the minimum profile there itself: see set_experimental_modes_enabled().
+        self._link_takes_minimum_profile = False
         # Why the last reconnect kept its link in FAULT (see _try_reconnect()), for initialize().
         self._retained_link_fault: Optional[DisengageNotConfirmedError] = None
         self.cable_zero_offsets = {"left": 0.0, "right": 0.0}
@@ -1251,6 +1254,7 @@ class MotorBridge:
         # Nothing verified on this link yet (see firmware_status()): until _verify_link_firmware()
         # says otherwise, loads are refused (see _check_firmware_verified_for_load()).
         self._set_firmware_status(FIRMWARE_VERIFIED_BY_NONE, None, FIRMWARE_NOT_CHECKED_PROBLEM)
+        self._link_takes_minimum_profile = False
         expected_board = self.config.get("serial", {}).get(
             "expected_board", "501-0100_rev004"
         )
@@ -1345,6 +1349,7 @@ class MotorBridge:
                 )
 
         firmware_problem = await self._verify_link_firmware(announcement, expected_fw)
+        self._link_takes_minimum_profile = True  # no other firmware announced on this link
         profile_error: Optional[Exception] = None
         redisengage_error: Optional[DisengageNotConfirmedError] = None
         if write_profile:
@@ -1636,8 +1641,10 @@ class MotorBridge:
                 exc,
             )
 
-    async def _write_bring_up_profile(self) -> None:
+    async def _write_bring_up_profile(self) -> bool:
         """Write a standard profile at the configured minimum weight, and report it as the target.
+        Returns whether it was written (False: mock, no controller, read-only, or a controller
+        that takes no profile).
 
         The board keeps the last profile it was sent (by a daemon that crashed or was restarted,
         or by the Stock app) and a handle button it handles in firmware engages with it until the
@@ -1661,13 +1668,13 @@ class MotorBridge:
         """
         ctrl = self._controller
         if self.mock_mode or ctrl is None:
-            return
+            return False
         if not self._motor_commands_allowed():
             logger.warning(
                 "Read-only: no minimum-weight profile written at bring-up; the board keeps the "
                 "profile it holds"
             )
-            return
+            return False
         configure = getattr(ctrl, "configure_resistance", None)
         set_profile = getattr(ctrl, "set_profile", None)
         if not callable(configure) and not callable(set_profile):
@@ -1675,7 +1682,7 @@ class MotorBridge:
                 "Motor controller %s takes no resistance profile: none written at bring-up",
                 type(ctrl).__name__,
             )
-            return
+            return False
         if self._hardware_reports_engaged():
             logger.warning(
                 "Motor board latched on after the bring-up confirmed it off (e.g. a handle button "
@@ -1716,6 +1723,7 @@ class MotorBridge:
         self.modifier_pct = 0
         # The standard profile replaces any experimental one an earlier revert still owed.
         self._pending_experimental_revert = False
+        return True
 
     async def poll_arm_sensors(self) -> None:
         """Query router component 9 (0x1005 / 0x1026) and component 1 so static arm height/rotation/angle sensors report immediately."""
@@ -2184,14 +2192,18 @@ class MotorBridge:
         must successfully configure ``standard`` before engaging.
 
         While the link's motor firmware isn't verified (firmware_problem set; see
-        _check_firmware_verified_for_load()) the revert writes nothing: it would send the
-        retained target, which after a Stock hand-off can be more than the profile the board
-        holds, to a link where no load is allowed. The setting still applies and the revert stays
-        owed; no enable can engage the board meanwhile (FAULT refuses them; a press the firmware
-        handles is the uncommanded-engage guard's), and the next bring-up that passes with motor
-        commands allowed writes the minimum standard profile, which settles it. The reply
-        says so in ``revert_deferred``, with HTTP 200, so the clients' sync of the setting (which
-        only looks at the status code) doesn't keep failing until a power cycle.
+        _check_firmware_verified_for_load()) the revert never sends the retained target, which
+        after a Stock hand-off can be more than the profile the board holds, and nothing more
+        than the configured minimum. On a link the bring-up itself writes to (no other firmware
+        announced: a warm board without a usable record) it makes the bring-up's own
+        minimum-profile write (_write_bring_up_profile(), on the same terms: disengage confirmed,
+        motor commands allowed), so the board doesn't keep an experimental curve that a press the
+        firmware handles would engage. On a link refused for other firmware it writes nothing,
+        as the bring-up didn't. If nothing was written, the setting still applies and the revert
+        stays owed: enables stay refused in FAULT, and the next bring-up that passes with motor
+        commands allowed writes the minimum standard profile, which settles it. The reply says
+        so in ``revert_deferred``, with HTTP 200, so the clients' sync of the setting (which only
+        looks at the status code) doesn't keep failing until a power cycle.
         """
         async with self._cmd_lock:
             deferred: Optional[str] = None
@@ -2206,7 +2218,22 @@ class MotorBridge:
                 )
                 if self.profile_mode in EXPERIMENTAL_PROFILES or configured_is_exp:
                     self._pending_experimental_revert = True
-                    deferred = self.firmware_status()["firmware_problem"]
+                    problem = self.firmware_status()["firmware_problem"]
+                    if problem is not None:
+                        deferred = problem
+                        if (
+                            self._link_takes_minimum_profile
+                            and self._motor_commands_allowed()
+                            and self._board_disengage_confirmed()
+                        ):
+                            try:
+                                if await self._write_bring_up_profile():
+                                    deferred = None  # settled at the minimum (see the docstring)
+                            except Exception as exc:
+                                deferred = (
+                                    "the minimum-weight standard profile was not written (%s); %s"
+                                    % (exc, problem)
+                                )
                     if deferred is not None and FIRMWARE_POWER_CYCLE_HINT not in deferred:
                         deferred = "%s; %s" % (deferred, FIRMWARE_POWER_CYCLE_HINT)
                     if deferred is not None:
@@ -2214,6 +2241,13 @@ class MotorBridge:
                             "Experimental modes disabled; the revert to standard is not written "
                             "while the motor firmware isn't verified (%s)",
                             deferred,
+                        )
+                    elif problem is not None:
+                        logger.warning(
+                            "Experimental modes disabled; the motor firmware isn't verified, so "
+                            "the revert wrote the minimum-weight standard profile (%s lb), not the "
+                            "retained target",
+                            self.target_weight_lb,
                         )
                     elif self._board_disengage_confirmed():
                         await self._set_target_weight_unlocked(self.target_weight_lb, "standard", 0)

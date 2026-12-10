@@ -1473,41 +1473,70 @@ def _experimental_config() -> dict:
     return config
 
 
-async def test_disabling_experimental_modes_on_an_unverified_link_writes_nothing(
-    monkeypatch, record_path
-):
-    """After a Stock hand-off the board holds what Stock left, which can be below the daemon's
-    retained experimental target. Back on a warm board without a record whose minimum profile
-    wasn't taken (link live), turning experimental modes off must not write that target: the
-    setting applies, the revert stays owed, and nothing above the minimum reaches the board."""
+async def _experimental_board_back_from_stock(monkeypatch, record_path, log):
+    """Experimental mode at 100 lb, a hand-off to Stock (which left 20 lb on the board), then a
+    warm return without a record whose minimum profile wasn't taken (link live), and WEIGHT OFF
+    confirmed by a fresh sample."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
-    log: list = []
     first = ProfileBoard("first", log, held_lb=MIN_LB)
     after_stock = ProfileBoard("after_stock", log, held_lb=20.0, announcement=None)
     bridge = MotorBridge(
         _experimental_config(), controller=first, controller_factory=lambda port: after_stock
     )
     await bridge.initialize()
+    await bridge.set_target_weight(100.0, "bell_eccentric")
+    await bridge.release_port()
+    record_path.unlink()  # e.g. the first start after updating, or a record lost meanwhile
+    after_stock.profile_error = OSError(5, "write failed: [Errno 5] I/O error")
+    with pytest.raises(DisengageNotConfirmedError) as raised:
+        await bridge.initialize()
+    assert type(raised.value).__name__ == "MotorFirmwareNotVerifiedError"
+    assert bridge._controller is after_stock and bridge.state == "FAULT"
+    assert bridge.profile_mode == "bell_eccentric" and bridge.target_weight_lb == 100.0
+    await bridge.disable_resistance()  # WEIGHT OFF, confirmed by a fresh sample
+    assert bridge._board_disengage_confirmed()
+    return bridge, after_stock
+
+
+async def test_disabling_experimental_modes_on_an_unverified_link_writes_only_the_minimum(
+    monkeypatch, record_path
+):
+    """After a Stock hand-off the board holds what Stock left, which can be below the daemon's
+    retained experimental target. On a warm board without a record (a link the bring-up itself
+    writes to), turning experimental modes off writes the bring-up's minimum standard profile,
+    never the retained target."""
+    log: list = []
+    bridge, after_stock = await _experimental_board_back_from_stock(monkeypatch, record_path, log)
     try:
-        await bridge.set_target_weight(100.0, "bell_eccentric")
-        await bridge.release_port()
-        record_path.unlink()  # e.g. the first start after updating, or a record lost meanwhile
-        after_stock.profile_error = OSError(5, "write failed: [Errno 5] I/O error")
-        with pytest.raises(DisengageNotConfirmedError) as raised:
-            await bridge.initialize()
-        assert type(raised.value).__name__ == "MotorFirmwareNotVerifiedError"
-        assert bridge._controller is after_stock and bridge.state == "FAULT"
-        assert bridge.profile_mode == "bell_eccentric" and bridge.target_weight_lb == 100.0
-        await bridge.disable_resistance()  # WEIGHT OFF, confirmed by a fresh sample
-        assert bridge._board_disengage_confirmed()
-        after_stock.profile_error = None  # a write would now go through
+        after_stock.profile_error = None  # the board takes a write now
         mark = len(_writes(log, "after_stock"))
         reply = await bridge.set_experimental_modes_enabled(False)
-        assert _writes(log, "after_stock")[mark:] == []
+        assert _writes(log, "after_stock")[mark:] == [("configure_resistance", MIN_LB)]
+        assert _is_minimum_standard(after_stock.held)
+        assert reply["status"] == "ok" and reply["experimental_modes_enabled"] is False
+        assert "revert_deferred" not in reply
+        assert bridge.target_weight_lb == MIN_LB and bridge.profile_mode == "standard"
+        assert bridge._pending_experimental_revert is False
+        assert bridge.state == "FAULT"  # the firmware is still not verified
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_a_minimum_revert_that_fails_on_an_unverified_link_is_deferred(
+    monkeypatch, record_path
+):
+    log: list = []
+    bridge, after_stock = await _experimental_board_back_from_stock(monkeypatch, record_path, log)
+    try:
+        mark = len(_writes(log, "after_stock"))
+        reply = await bridge.set_experimental_modes_enabled(False)  # the write fails again
+        assert _writes(log, "after_stock")[mark:] == [("configure_resistance", MIN_LB)]
         assert after_stock.held.base_tenths_lb == 200  # what Stock left
         assert reply["status"] == "ok" and reply["experimental_modes_enabled"] is False
+        assert "I/O error" in reply["revert_deferred"]
         assert "power-cycle the Tonal to verify motor firmware" in reply["revert_deferred"]
         assert bridge._pending_experimental_revert is True
+        assert bridge.target_weight_lb == 100.0  # nothing was written
     finally:
         await _stop_loop(bridge)
 
