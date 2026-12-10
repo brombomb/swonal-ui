@@ -21,9 +21,10 @@ internal enum class DaemonTree {
 
 /**
  * The durable record of an APK install whose outcome isn't settled yet. Written before the update
- * swaps the daemon or runs `pm install`, and cleared only once the outcome is: a failure, a lost
- * result handed to the lock-until-reboot state, or, after a committed install, the daemon confirmed
- * running from the new tree ([confirmDaemonHandoff]). A kiosk process that starts while it is
+ * swaps the daemon or runs `pm install`, and cleared only once the outcome is: a failure, after a
+ * committed install the daemon confirmed running from the new tree ([confirmDaemonHandoff]), the new
+ * APK found running after a hand-over to the lock-until-reboot state ([handOverToRebootLock]), or a
+ * reboot. A kiosk process that starts while it is
  * there (the update's own process died, or the new APK replaced it) settles it first
  * ([decideAtStartup]) and doesn't release the motor maintenance lock until then.
  */
@@ -46,8 +47,16 @@ internal object PendingInstall {
      * @property elapsedMs uptime when it was written, for when there is no boot id
      * @property stampBefore the installed APK's stamp before `pm install`, or null if unreadable
      * @property restartDaemon whether the update swapped in a new daemon tree that must be started
+     * @property handedOver the motor is locked until reboot for it ([handOverToRebootLock]); the record
+     *   stays as the evidence that the install may still commit
      */
-    data class Record(val bootId: String, val elapsedMs: Long, val stampBefore: String?, val restartDaemon: Boolean)
+    data class Record(
+        val bootId: String,
+        val elapsedMs: Long,
+        val stampBefore: String?,
+        val restartDaemon: Boolean,
+        val handedOver: Boolean = false
+    )
 
     /** Where the record is kept (SharedPreferences on the device; a map in tests). */
     interface Store {
@@ -75,20 +84,24 @@ internal object PendingInstall {
     }
 
     fun encode(record: Record): String =
-        listOf(FORMAT, record.bootId, record.elapsedMs.toString(), if (record.restartDaemon) "1" else "0", record.stampBefore.orEmpty())
-            .joinToString("|")
+        listOf(
+            FORMAT, record.bootId, record.elapsedMs.toString(), if (record.restartDaemon) "1" else "0", record.stampBefore.orEmpty(),
+            if (record.handedOver) "1" else "0"
+        ).joinToString("|")
 
     /** Null if [value] isn't a record; an unreadable record is treated as one with nothing known. */
     fun decode(value: String?): Record? {
         if (value == null) return null
         val parts = value.split('|')
         // Elapsed 0 with no boot id reads as this boot, and no stamp as an unknown APK: kept locked.
-        if (parts.size != 5 || parts[0] != FORMAT) return Record("", 0L, null, restartDaemon = true)
+        // A 5-field record predates handedOver.
+        if (parts.size !in 5..6 || parts[0] != FORMAT) return Record("", 0L, null, restartDaemon = true)
         return Record(
             bootId = parts[1],
             elapsedMs = parts[2].toLongOrNull() ?: 0L,
             stampBefore = parts[4].ifEmpty { null },
-            restartDaemon = parts[3] != "0"
+            restartDaemon = parts[3] != "0",
+            handedOver = parts.getOrNull(5) == "1"
         )
     }
 
@@ -100,19 +113,35 @@ internal object PendingInstall {
             currentElapsedMs >= record.elapsedMs
         }
 
+    /**
+     * A handed-over record ([Record.handedOver]) with the new APK running is settled: the install
+     * committed, and the persisted marker keeps the motor locked until reboot, so there is no handoff.
+     * With the old or an unreadable APK, it stays locked until reboot, and the install may still commit.
+     */
     fun decideAtStartup(record: Record?, sameBoot: Boolean, installed: InstalledApk): Startup = when {
         record == null -> Startup.NONE
         !sameBoot -> Startup.CLEAR
-        installed == InstalledApk.NEW -> Startup.HANDOFF
+        installed == InstalledApk.NEW -> if (record.handedOver) Startup.CLEAR else Startup.HANDOFF
         else -> Startup.LOCK_UNTIL_REBOOT
     }
 
     /**
+     * Whether a freshly started kiosk may cancel an update's relaunch fallback alarm: only once its
+     * startup decision shows no install can still replace this process, and none in this process
+     * is running ([updateInProgress]) or unsettled ([installMayCommit]).
+     */
+    fun relaunchAlarmMayBeCancelled(decision: Startup, updateInProgress: Boolean, installMayCommit: Boolean): Boolean =
+        decision != Startup.LOCK_UNTIL_REBOOT && !updateInProgress && !installMayCommit
+
+    /**
      * Hands a pending install over to the locked-until-reboot marker: [markLocked] persists that
      * marker (`DevicePower.markLockedUntilReboot`), and only once it reports the marker on disk is
-     * [store]'s record cleared. Returns whether it was. If the marker didn't reach the disk (false,
-     * or it threw), the record stays, so a later kiosk process in this boot still finds one of the
-     * two and keeps the motor locked. Null [store]: nothing recorded, only the marker is written.
+     * [store]'s record marked [Record.handedOver]. Returns whether it was. The record isn't cleared:
+     * it is the evidence that the install may still commit and replace this process, so a later
+     * kiosk process in this boot keeps the relaunch fallback alarm armed ([decideAtStartup]). If the
+     * marker didn't reach the disk (false, or it threw), the record stays as it was, so a later kiosk
+     * process in this boot still finds one of the two and keeps the motor locked. Null [store]:
+     * nothing recorded, only the marker is written.
      */
     fun handOverToRebootLock(store: Store?, markLocked: () -> Boolean): Boolean {
         val marked = try {
@@ -120,7 +149,12 @@ internal object PendingInstall {
         } catch (e: Exception) {
             false
         }
-        if (marked && store != null) runCatching { store.clear() }
+        if (marked && store != null) {
+            runCatching {
+                val record = decode(store.read())
+                if (record != null && !record.handedOver) store.write(encode(record.copy(handedOver = true)))
+            }
+        }
         return marked
     }
 
@@ -284,12 +318,17 @@ internal object PendingInstall {
         else -> DaemonTree.UNKNOWN
     }
 
+    /**
+     * The record's store. Creating it does no I/O: the SharedPreferences are opened on first use,
+     * which callers do on [kotlinx.coroutines.Dispatchers.IO].
+     */
     fun store(context: Context): Store {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val appContext = context.applicationContext
+        val prefs = lazy { appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
         return object : Store {
-            override fun read(): String? = prefs.getString(KEY_RECORD, null)
-            override fun write(value: String): Boolean = prefs.edit().putString(KEY_RECORD, value).commit()
-            override fun clear(): Boolean = prefs.edit().clear().commit()
+            override fun read(): String? = prefs.value.getString(KEY_RECORD, null)
+            override fun write(value: String): Boolean = prefs.value.edit().putString(KEY_RECORD, value).commit()
+            override fun clear(): Boolean = prefs.value.edit().clear().commit()
         }
     }
 

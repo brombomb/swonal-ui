@@ -117,7 +117,7 @@ class PendingInstallTest {
     }
 
     @Test
-    fun `the pending record is cleared only once the reboot marker is on disk`() {
+    fun `the pending record is handed over only once the reboot marker is on disk`() {
         val store = MapStore()
         assertTrue(PendingInstall.write(store, "10/1000", restartDaemon = true, bootId = "boot-a", elapsedMs = 5_000L))
         val recorded = store.value
@@ -136,10 +136,11 @@ class PendingInstallTest {
         assertFalse(PendingInstall.handOverToRebootLock(store) { throw java.io.IOException("disk full") })
         assertEquals(recorded, store.value)
 
-        // Once the marker is on disk, the record goes: the marker keeps the motor locked from then on.
+        // Once the marker is on disk, the record is marked handed over and kept: the marker keeps the
+        // motor locked from then on, and the record says the install may still commit.
         marker.commitSucceeds = true
         assertTrue(PendingInstall.handOverToRebootLock(store, mark))
-        assertNull(store.value)
+        assertEquals(PendingInstall.decode(recorded)!!.copy(handedOver = true), PendingInstall.decode(store.value))
         assertTrue(marker.disk.isNotEmpty())
 
         // Nothing recorded: only the marker is written.
@@ -148,11 +149,52 @@ class PendingInstallTest {
     }
 
     @Test
+    fun `a kiosk restarted right after the reboot marker is written keeps the relaunch armed`() {
+        val store = MapStore()
+        assertTrue(PendingInstall.write(store, "10/1000", restartDaemon = true, bootId = "boot-a", elapsedMs = 5_000L))
+        // pm install's result was lost: the motor is locked until reboot, and the marker reached the disk.
+        val marker = DiskPrefs(commitSucceeds = true)
+        assertTrue(PendingInstall.handOverToRebootLock(store) { com.swonal.kiosk.util.DevicePower.writeMarker(marker, "boot-a", 9_000L) })
+
+        // The old APK restarts in this boot (its process died): the install may still commit and
+        // replace it, so it stays locked and a fresh start doesn't cancel the relaunch alarm.
+        val oldApk = startup(store, "boot-a", 9_500L, "10/1000")
+        assertEquals(PendingInstall.Startup.LOCK_UNTIL_REBOOT, oldApk)
+        assertFalse(PendingInstall.relaunchAlarmMayBeCancelled(oldApk, updateInProgress = false, installMayCommit = false))
+        assertEquals(PendingInstall.Startup.LOCK_UNTIL_REBOOT, startup(store, "boot-a", 9_500L, null), "unreadable APK")
+        // That process hands over again (its own lock): still there for the next one.
+        assertTrue(PendingInstall.handOverToRebootLock(store) { true })
+        assertEquals(PendingInstall.Startup.LOCK_UNTIL_REBOOT, startup(store, "boot-a", 9_800L, "10/1000"))
+
+        // The new APK replaced it: the install committed. No handoff (the marker keeps the motor locked
+        // until reboot), the record can go, and so can the alarm.
+        val newApk = startup(store, "boot-a", 9_900L, "11/2000")
+        assertEquals(PendingInstall.Startup.CLEAR, newApk)
+        assertTrue(PendingInstall.relaunchAlarmMayBeCancelled(newApk, updateInProgress = false, installMayCommit = false))
+        // After a reboot, nothing is pending.
+        assertEquals(PendingInstall.Startup.CLEAR, startup(store, "boot-b", 1_000L, "10/1000"))
+    }
+
+    @Test
+    fun `the relaunch alarm is cancelled only when no install may still replace the process`() {
+        for (decision in PendingInstall.Startup.values()) {
+            val expected = decision != PendingInstall.Startup.LOCK_UNTIL_REBOOT
+            assertEquals(expected, PendingInstall.relaunchAlarmMayBeCancelled(decision, updateInProgress = false, installMayCommit = false), "$decision")
+            assertFalse(PendingInstall.relaunchAlarmMayBeCancelled(decision, updateInProgress = true, installMayCommit = false), "$decision, update running")
+            assertFalse(PendingInstall.relaunchAlarmMayBeCancelled(decision, updateInProgress = false, installMayCommit = true), "$decision, install unsettled")
+        }
+    }
+
+    @Test
     fun `a record round-trips, also without a stamp`() {
         val record = PendingInstall.Record("1b6f-9c", 123L, null, restartDaemon = true)
         assertEquals(record, PendingInstall.decode(PendingInstall.encode(record)))
         val withStamp = record.copy(stampBefore = "10/1700000000000", restartDaemon = false)
         assertEquals(withStamp, PendingInstall.decode(PendingInstall.encode(withStamp)))
+        val handedOver = withStamp.copy(handedOver = true)
+        assertEquals(handedOver, PendingInstall.decode(PendingInstall.encode(handedOver)))
+        // A record written before handedOver existed (5 fields) reads as not handed over.
+        assertEquals(withStamp, PendingInstall.decode("v1|1b6f-9c|123|0|10/1700000000000"))
     }
 
     @Test
