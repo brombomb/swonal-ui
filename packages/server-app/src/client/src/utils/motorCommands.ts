@@ -105,7 +105,7 @@ export interface SentStepLoad {
  *
  * `untilStepChanges`: an AUTO step refused because the kiosk can't tell its weight yet (AUTO_UNKNOWN). Nothing was
  * loaded and nothing loads it later, while the motor is ready to engage on the previous step's load, so the lifter
- * is told until the step changes, as for a step load server-app refused (isStepLoadRefusal). A `'clear'` leaves
+ * is told until the step changes, as for a refused step load on server-app (isStepLoadRefusal). A `'clear'` leaves
  * that kept notice: a newer load for the same step (a lifter switch's weight) doesn't load what the refused one didn't.
  * For the same reason an AUTO_UNKNOWN refusal of an older load for the step shown ([stepLoads]: the step loads sent for
  * it) is shown too, even when that newer load was sent before the refusal came back; one for a step the lifter has
