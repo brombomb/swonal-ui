@@ -16,6 +16,7 @@ import {
   updateCustomWorkoutTemplate,
   WorkoutBlockSchema,
 } from '../mcp/mcpServer';
+import { RESISTANCE_MODES } from '../mcp/resistanceModes';
 import { endDeletedActiveSession, sessionCoordinator } from '../services/sessionState';
 import {
   lastCompletedByTemplate,
@@ -25,6 +26,7 @@ import {
   setTemplateArchived,
 } from '../services/routineList';
 import { aiCoachService } from '../services/aiCoach';
+import { loadMuscleReadiness } from '../services/muscleReadiness';
 import { computeOverloadSuggestion, OVERLOAD_RECENT_SET_COUNT } from '../services/overloadSuggestion';
 import {
   DEFAULT_MAX_HR_BPM,
@@ -346,6 +348,9 @@ const PUBLIC_USER_SELECT = {
         daemonConnected: bridge.isDaemonConnected(),
         tonalSyncConnected: bridge.isTonalSyncConnected?.() ?? false,
         experimentalModesEnabled: getExperimentalModesEnabled(),
+        // The modes a routine saved here may use (WorkoutItemSchema): the routine builder offers an experimental
+        // mode only if it is listed.
+        routineModes: RESISTANCE_MODES,
         users,
         exercises,
         templates: templates.map((t) => ({
@@ -1477,6 +1482,15 @@ const PUBLIC_USER_SELECT = {
         note: typeof req.body?.note === 'string' ? req.body.note : 'Manual Home Assistant test trigger',
       });
       res.json({ status: 'published', event: record, bus: homeAssistantBus.getStatus() });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/readiness/:userId', async (req, res, next) => {
+    try {
+      res.set('Cache-Control', 'no-store');
+      res.json(await loadMuscleReadiness(prisma, req.params.userId, Date.now()));
     } catch (err) {
       next(err);
     }

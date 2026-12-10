@@ -76,6 +76,13 @@ comparisons, and the exercise chart.
 - Muscle groups: Chest, Back, Shoulders, Arms, Core, Legs (squat), Legs (hinge), Other (any custom
   group). "Legs (squat)"/"Legs (hinge)" are display labels for the catalog's "Legs" and
   "Legs / Posterior".
+- **Body map** (above the muscle-group bars): front and back figures with each muscle shaded in 4
+  levels by its weighted sets in the period, relative to the period's most-worked muscle, with a
+  "Lighter → More" legend. It counts the same sets as the bars. A catalog exercise counts each
+  primary muscle of its muscle profile as 1 set and each secondary one as 0.5. An exercise without a
+  profile counts its own muscle tags (the first as primary); broad tags such as "Chest" aren't drawn.
+  The figures and muscle names are the web History page's muscle map. Display-only (the regions are
+  too small to tap); the bars keep the numbers.
 
 ## 7. Workout detail
 
@@ -92,10 +99,12 @@ comparisons, and the exercise chart.
   first, filterable by muscle group).
 - Header: PR, "Best in Eccentric: 105 lb · Best in Chains: 105 lb" for each non-Standard mode used
   (information only — not PRs), times done, first date.
-- Chart: best set's weight per workout (optional estimated one-rep max view); 3 months / 1 year /
-  All; PRs marked. Bodyweight exercises chart reps.
+- Chart: best set's weight per workout (optional estimated one-rep max and volume views); 3 months /
+  1 year / All; PRs marked. Bodyweight exercises chart reps only.
   The estimate is the workout's highest Epley estimate of any set; bodyweight charts the most reps in
-  one set. It opens on the shortest range that has a workout; tap the chart to read a workout's value.
+  one set. Volume is the sum of the stored volume of the workout's live sets of the exercise with at
+  least one rep, any mode; its caption reads "Nov 28, 2026 · 3,450 lb · 4 sets" in the lifter's unit.
+  It opens on the shortest range that has a workout; tap the chart to read a workout's value.
 - Workout list below, newest first, 20 at a time; tap to open the workout.
 - Deleted or merged exercises still show, under their current name.
 
@@ -142,6 +151,38 @@ No achievements are built in this project.
 - Uses the new PR rule; a "first" gets a small "First time!" note instead. Each PR in a workout
   celebrates; the post-workout summary lists them all.
 - Built with built-in Android animation (API 23 safe, light on Tonal V1 hardware).
+
+## 15. Strength Score
+
+A just-for-fun score in the style of Tonal's, computed on the kiosk from logged sets. It is a report
+only: it never changes a weight, an attachment or the motor, and nothing is stored or synced. The rules
+live in `com.swonal.kiosk.strength` (`StrengthMoves`, `StrengthEngine`).
+
+- **Move → group → region → overall.** A move's points are 500 × its estimated 1RM ÷ its movement
+  type's baseline (500 ≈ a typical intermediate lifter on Tonal; no cap). A muscle group is the
+  weighted average of its moves: each weighs its workouts (at most 10), doubled for compound moves.
+  A region (Upper body, Lower body, Core) is the plain average of its trained groups, and the overall
+  is the plain average of the trained regions. Untrained groups and regions are left out, not counted
+  as 0, so one core set gives a core score. Apart from the 1RM estimate's 0.1 lb rounding, only the
+  shown numbers are rounded (half up).
+- **Estimated 1RM.** Epley, as on the PRs tab, at the logged (dial) weight, so modes add nothing. Reps
+  above 12 count as 12. Alternating moves log both sides' reps, so their reps are halved (rounded up).
+  One-handle moves (dial number at face value) and single-leg hinges have about half the two-handle,
+  two-leg baseline.
+- **Can it go down?** A move uses its best estimate over its last 3 workouts with a counted set of it.
+  A new best counts at once; it drops only after 3 lighter workouts of that move in a row; time off
+  never lowers it.
+- **Region map.** By the move's main muscle group: Chest, Back, Shoulders, Arms → Upper body (82 library
+  moves); Legs and Legs / Posterior → Lower body (47); Core → Core (16). Each library move also has a
+  movement type (press, row, curl, squat, hinge, chop…) that sets its baseline and compound flag; a test
+  pins every catalog key to one. A custom exercise counts when its muscle group is one of the seven
+  standard ones (any case), with a generic type for that group; a library move edited into another
+  region's group scores as that group's generic type.
+- **What doesn't count:** bodyweight moves (Push-Up), off-Tonal moves, time-tracked moves, exercises
+  whose group is "Full Body" or other text, sets whose exercise row is missing (an exercise deleted from
+  the library keeps counting), and sets at 0 lb. Each move that doesn't count is still listed in the
+  report with its reason and never changes a number. A move with only 0 lb sets is listed as no weight
+  (`NO_WEIGHT`); a move with any heavier set scores normally and just skips its 0 lb sets.
 
 ## PR plan
 

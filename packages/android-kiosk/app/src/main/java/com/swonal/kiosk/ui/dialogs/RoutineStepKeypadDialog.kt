@@ -10,6 +10,7 @@ import android.widget.Toast
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.swonal.kiosk.model.RestTimerSettings
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.WeightLimits
 import com.swonal.kiosk.theme.SwonalFonts
@@ -17,15 +18,15 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 
 /**
- * Keypad for one routine-builder step's target weight, sets or target reps ([RoutineStepField]),
- * shown in [RoutineBuilderDialog]'s child fragment manager. Everything it edits comes in its
- * arguments ([newInstance]); the chosen value goes back to the builder as a fragment result
- * ([REQUEST_KEY], read with [readResult]), which the builder applies only if it was opened for the
- * builder's current drafts and the step still matches. Restored after recreation for drafts the
- * builder no longer has, it closes itself (and the builder and Library too if weight is engaged).
- * Closing it (X, or a tap outside) sends nothing.
+ * Keypad for one routine-builder step's target weight, sets or target reps, or for a block's rest
+ * ([RoutineStepField]), shown in [RoutineBuilderDialog]'s child fragment manager. Everything it edits
+ * comes in its arguments ([newInstance]); the chosen value goes back to the builder as a fragment
+ * result ([REQUEST_KEY], read with [readResult]), which the builder applies only if it was opened for
+ * the builder's current drafts and the step (or, for rest, the block) is still there. Restored after
+ * recreation for drafts the builder no longer has, it closes itself (and the builder and Library too
+ * if weight is engaged). Closing it (X, or a tap outside) sends nothing.
  *
- * It opens showing the step's value, and the first digit typed starts a new number. Weight is in the
+ * It opens showing the current value, and the first digit typed starts a new number. Weight is in the
  * builder's unit, goes to the nearest 0.5 kg or 0.5 lb, and is kept inside the daemon's range. When
  * the lifter's Auto-Adjust Weights is on, an AUTO choice sits above the quick weights.
  *
@@ -51,12 +52,13 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
         get() = requireArguments().getBoolean(KEY_OFFER_AUTO)
 
     override val headerTitle: String
-        get() = RoutineStepKeypad.title(stepField, requireArguments().getString(KEY_EXERCISE_NAME).orEmpty(), unit)
+        get() = RoutineStepKeypad.title(stepField, requireArguments().getString(KEY_NAME).orEmpty(), unit)
     override val unitLabel: String
         get() = when (stepField) {
             RoutineStepField.WEIGHT -> unit.uppercase(Locale.US)
             RoutineStepField.SETS -> "SETS"
             RoutineStepField.REPS -> "REPS"
+            RoutineStepField.REST -> "SEC"
         }
     override val rangeHint: String
         get() = RoutineStepKeypad.rangeHint(stepField, unit, limits)
@@ -65,13 +67,18 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
             RoutineStepField.WEIGHT -> "Set Weight"
             RoutineStepField.SETS -> "Set Number of Sets"
             RoutineStepField.REPS -> "Set Reps"
+            RoutineStepField.REST -> "Set Rest"
         }
     override val presets: List<Preset>
         get() = when (stepField) {
-            RoutineStepField.WEIGHT -> KeypadPresets.weights(unit)
-            RoutineStepField.SETS -> RoutineStepKeypad.SETS_PRESETS
-            RoutineStepField.REPS -> RoutineStepKeypad.REPS_PRESETS
-        }.map { Preset("$it", it.toDouble()) }
+            RoutineStepField.WEIGHT -> KeypadPresets.weights(unit).map { Preset("$it", it.toDouble()) }
+            RoutineStepField.SETS -> RoutineStepKeypad.SETS_PRESETS.map { Preset("$it", it.toDouble()) }
+            RoutineStepField.REPS -> RoutineStepKeypad.REPS_PRESETS.map { Preset("$it", it.toDouble()) }
+            RoutineStepField.REST -> RestTimerSettings.QUICK_CHOICES_SECONDS.map {
+                Preset(RoutineStepKeypad.restPresetLabel(it), it.toDouble())
+            }
+        }
+
     override val presetColumns: Int
         get() = if (stepField == RoutineStepField.WEIGHT) WEIGHT_PRESET_COLUMNS else COUNT_PRESET_COLUMNS
     override val allowDecimal: Boolean
@@ -81,7 +88,7 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
     override val presetHeightDp: Int = TOUCH_TARGET_DP
     override val clearHeightDp: Int = TOUCH_TARGET_DP
 
-    /** It opens on the step's value; typing starts a new number ("3 sets", then 5, is 5 sets). */
+    /** It opens on the current value; typing starts a new number ("3 sets", then 5, is 5 sets). */
     override val replaceDraftOnFirstKey: Boolean = true
 
     override fun prepare() {
@@ -89,17 +96,17 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
     }
 
     /**
-     * An AUTO step opens with nothing typed (AUTO highlighted when it is offered); any other step
+     * An AUTO step opens with nothing typed (AUTO highlighted when it is offered); anything else
      * opens on its value.
      */
     override fun initialDraft(): String = when (stepField) {
         RoutineStepField.WEIGHT -> if (currentAuto) "" else RoutineStepKeypad.formatDisplay(currentValue)
-        RoutineStepField.SETS, RoutineStepField.REPS -> currentValue.toInt().toString()
+        RoutineStepField.SETS, RoutineStepField.REPS, RoutineStepField.REST -> currentValue.toInt().toString()
     }
 
     override fun isPresetActive(preset: Preset): Boolean = when (stepField) {
         RoutineStepField.WEIGHT -> RoutineStepKeypad.isWeightPresetActive(preset.value, currentValue, currentAuto)
-        RoutineStepField.SETS, RoutineStepField.REPS -> preset.value.toInt() == currentValue.toInt()
+        RoutineStepField.SETS, RoutineStepField.REPS, RoutineStepField.REST -> preset.value.toInt() == currentValue.toInt()
     }
 
     /** Quick weights outside the daemon's range (either end) stay in the grid but can't be picked. */
@@ -162,7 +169,7 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
         val chosen = when (stepField) {
             RoutineStepField.WEIGHT ->
                 RoutineStepKeypad.chooseWeightDisplay(value, unit, repo.uiStateFlow.value.weightLimits) ?: return false
-            RoutineStepField.SETS, RoutineStepField.REPS ->
+            RoutineStepField.SETS, RoutineStepField.REPS, RoutineStepField.REST ->
                 RoutineStepKeypad.chooseCount(stepField, value)?.toDouble() ?: return false
         }
         sendResult(auto = false, value = chosen)
@@ -215,18 +222,20 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
         builder?.closeWithLibraryForWeight()
     }
 
-    /** A value chosen on the keypad, for the step it was opened for. */
+    /** A value chosen on the keypad, for the step (or block, for rest) it was opened for. */
     internal data class Result(
         /** The builder drafts it was opened for ([RoutineBuilderDialog.draftToken]). */
         val draftToken: String,
         val field: RoutineStepField,
         val blockIndex: Int,
+        /** [RoutineStepKeypad.NO_ITEM_INDEX] for rest. */
         val itemIndex: Int,
+        /** Empty for rest. */
         val exerciseId: String,
         val unit: String,
         /** WEIGHT only: AUTO was chosen ([value] is then the step's unchanged weight). */
         val auto: Boolean,
-        /** Weight in [unit], or the count. */
+        /** Weight in [unit], the count, or the rest in seconds. */
         val value: Double
     )
 
@@ -240,7 +249,7 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
         private const val KEY_BLOCK_INDEX = "block_index"
         private const val KEY_ITEM_INDEX = "item_index"
         private const val KEY_EXERCISE_ID = "exercise_id"
-        private const val KEY_EXERCISE_NAME = "exercise_name"
+        private const val KEY_NAME = "name"
         private const val KEY_UNIT = "unit"
         private const val KEY_VALUE = "value"
         private const val KEY_AUTO = "auto"
@@ -255,10 +264,12 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
         private const val AUTO_EXPLANATION_TEXT_SP = 11.5f
 
         /**
-         * A keypad for [field] of the step at [blockIndex] / [itemIndex] (exercise [exerciseId], shown
-         * as [exerciseName]) in the builder drafts [draftToken]. [value] is the step's weight in [unit] or its count; [auto] whether the
-         * step is AUTO weight; [offerAuto] whether to show the AUTO choice (the lifter's Auto-Adjust
-         * Weights is on).
+         * A keypad for [field] of the step at [blockIndex] / [itemIndex] (exercise [exerciseId]) in the
+         * builder drafts [draftToken], titled with [name] (the exercise's name). For rest, the block's:
+         * [itemIndex] is [RoutineStepKeypad.NO_ITEM_INDEX], [exerciseId] is empty and [name] is "Block N".
+         * [value] is the step's weight in [unit], its count, or the block's rest in seconds; [auto]
+         * whether the step is AUTO weight; [offerAuto] whether to show the AUTO choice (the lifter's
+         * Auto-Adjust Weights is on).
          */
         fun newInstance(
             draftToken: String,
@@ -266,7 +277,7 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
             blockIndex: Int,
             itemIndex: Int,
             exerciseId: String,
-            exerciseName: String,
+            name: String,
             unit: String,
             value: Double,
             auto: Boolean,
@@ -278,7 +289,7 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
                 putInt(KEY_BLOCK_INDEX, blockIndex)
                 putInt(KEY_ITEM_INDEX, itemIndex)
                 putString(KEY_EXERCISE_ID, exerciseId)
-                putString(KEY_EXERCISE_NAME, exerciseName)
+                putString(KEY_NAME, name)
                 putString(KEY_UNIT, unit)
                 putDouble(KEY_VALUE, value)
                 putBoolean(KEY_AUTO, auto)
@@ -294,7 +305,7 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
                 draftToken = result.getString(KEY_DRAFT_TOKEN) ?: return null,
                 field = field,
                 blockIndex = result.getInt(KEY_BLOCK_INDEX, -1),
-                itemIndex = result.getInt(KEY_ITEM_INDEX, -1),
+                itemIndex = result.getInt(KEY_ITEM_INDEX, -1), // missing: matches no step (refused)
                 exerciseId = result.getString(KEY_EXERCISE_ID) ?: return null,
                 unit = result.getString(KEY_UNIT) ?: return null,
                 auto = result.getBoolean(KEY_AUTO),

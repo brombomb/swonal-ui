@@ -51,6 +51,7 @@ import {
   setExperimentalModesEnabled,
 } from './services/runtimeSettings';
 import { sessionCoordinator } from './services/sessionState';
+import { ACCESSORIES, declarationOwnerOf, declarationRequestOf, expectedAccessoryOf } from './accessories';
 import { ROTATION_REFUSAL_MATCH_MS, rotationWeightHold } from './services/rotationWeight';
 import { homeAssistantBus } from './integrations/homeAssistantBus';
 
@@ -77,6 +78,13 @@ export interface SwonalServerHandle {
  * board-link reconnect) must still reach its sender unmarked, or the kiosk owes nothing for it.
  */
 export const CLIENT_REFUSAL_MATCH_MS = 10_000;
+
+/**
+ * safety_event reasons for a Smart Handle / Bar engage the daemon held instead of a cutout: ACCESSORY_PENDING (an
+ * app's declared attachment isn't active, `expect_accessory`) and STEP_LOAD_PENDING (a kiosk holds button engages
+ * while a step load waits). The weight stays off and nothing is cut.
+ */
+const HELD_BUTTON_ENGAGE_REASONS = new Set(['ACCESSORY_PENDING', 'STEP_LOAD_PENDING']);
 
 const DAEMON_FORWARD_TYPES = new Set([
   'set_weight',
@@ -214,6 +222,10 @@ export async function createSwonalServer(
 
   let daemonWs: WebSocket | null = null;
   let daemonConnected = false;
+  // A new id for each daemon link (null while down), sent with every daemon_status: a client that reconnects sees
+  // from it whether the daemon link dropped while it was away (such as a daemon restart it missed). A restart of this
+  // server starts a new link too, so it reads as one.
+  let daemonLinkId: string | null = null;
   // Whether the daemon's last frame on its current socket reported its motor-board link down (read from the
   // daemon's own frames, also while sync telemetry replaces them in latestTelemetry).
   let daemonBoardLinkLost = false;
@@ -536,7 +548,8 @@ export async function createSwonalServer(
 
       ws.on('open', () => {
         daemonConnected = true;
-        broadcastToClients({ type: 'daemon_status', connected: true });
+        daemonLinkId = crypto.randomUUID();
+        broadcastToClients({ type: 'daemon_status', connected: true, daemonLinkId });
         ws.send(JSON.stringify({ type: 'ping' }));
         syncPersistedExperimentalModesOnReconnect();
       });
@@ -593,12 +606,17 @@ export async function createSwonalServer(
               return;
             }
           } else if (msg.type === 'safety_event') {
-            publishHaState(String(msg.reason || 'SAFETY_CUTOUT'));
-            void homeAssistantBus.publishSessionEvent('safety_cutout', {
-              userId: sessionCoordinator.getState().activeUserId,
-              reason: msg.reason,
-              delta: msg.delta,
-            });
+            // A Smart Handle / Bar engage the daemon held (HELD_BUTTON_ENGAGE_REASONS) is no cutout: nothing engaged
+            // and nothing was cut, so no safety fault or cutout goes to Home Assistant (the kiosk reports none
+            // either). The clients still get it, to say why the press did nothing.
+            if (!HELD_BUTTON_ENGAGE_REASONS.has(String(msg.reason))) {
+              publishHaState(String(msg.reason || 'SAFETY_CUTOUT'));
+              void homeAssistantBus.publishSessionEvent('safety_cutout', {
+                userId: sessionCoordinator.getState().activeUserId,
+                reason: msg.reason,
+                delta: msg.delta,
+              });
+            }
           } else if (msg.type === 'handle_event' && msg.action === 'spotify_next') {
             const activeUserId = sessionCoordinator.getState().activeUserId;
             void prisma.user
@@ -622,11 +640,12 @@ export async function createSwonalServer(
 
       ws.on('close', () => {
         daemonConnected = false;
+        daemonLinkId = null;
         daemonBoardLinkLost = false;
         daemonWs = null;
         // A rotation weight held for this link never goes out on the next one (see daemonDisconnected).
         rotationWeightHold.daemonDisconnected();
-        broadcastToClients({ type: 'daemon_status', connected: false });
+        broadcastToClients({ type: 'daemon_status', connected: false, daemonLinkId: null });
         if (!closing) {
           reconnectTimer = setTimeout(connectToDaemon, 2500);
         }
@@ -663,7 +682,7 @@ export async function createSwonalServer(
     }
     browserClients.add(client);
     lastClientPingAt = Date.now();
-    client.send(JSON.stringify({ type: 'daemon_status', connected: daemonConnected }));
+    client.send(JSON.stringify({ type: 'daemon_status', connected: daemonConnected, daemonLinkId }));
     client.send(JSON.stringify({ type: 'tonal_sync_status', connected: tonalSyncClients.size > 0 }));
     client.send(
       JSON.stringify({ type: 'session_state', state: sessionCoordinator.getState() })
@@ -681,6 +700,61 @@ export async function createSwonalServer(
           lastClientPingAt = Date.now();
           sendToDaemon({ type: 'ping' });
           client.send(JSON.stringify({ type: 'pong' }));
+          return;
+        }
+
+        if (type === 'expect_accessory') {
+          // A client's declaration of the attachment its step owes (null clears it), relayed to the daemon, which
+          // holds Smart Handle / Bar engages while it differs from the active attachment (DECISIONS section 8). It
+          // changes no weight, mode or attachment, so it is never refused for an engaged weight or a lost board link.
+          // Checked in this order: the message (INVALID: no known attachment or null, or a clear naming no owner),
+          // then the daemon link (LINK_LOST: the client sends it again once there is one). Anything else goes out,
+          // normalized, with the owner it names (and a clear's request id). Whose declaration a clear may remove is
+          // the daemon's call alone (NOT_OWNER in its reply): it holds the declaration, also one restored from its
+          // file after a restart or made by the kiosk on its direct link, which this server can't see. The daemon's
+          // accessory_expectation reply is relayed to every client like its other messages, as it came: each names
+          // the request id of the clear it answers (a NOT_OWNER one the clear's owner too), so a client settles only
+          // its own clear.
+          const accessory = expectedAccessoryOf(msg);
+          const owner = declarationOwnerOf(msg);
+          const request = accessory === null ? declarationRequestOf(msg) : '';
+          if (accessory === undefined) {
+            client.send(
+              JSON.stringify({
+                type: 'error',
+                code: 'INVALID',
+                command: 'expect_accessory',
+                message: `Invalid accessory: expected one of ${ACCESSORIES.join(', ')} or null`,
+              })
+            );
+            return;
+          }
+          if (accessory === null && !owner) {
+            // Every web clear names the owner of the declaration it clears, which the daemon checks: one naming
+            // none would clear any declaration, the kiosk's included.
+            client.send(
+              JSON.stringify({
+                type: 'error',
+                code: 'INVALID',
+                command: 'expect_accessory',
+                message: 'Not cleared: a clear must name its owner',
+              })
+            );
+            return;
+          }
+          const forwarded: Record<string, unknown> = { type: 'expect_accessory', accessory };
+          if (owner) forwarded.owner = owner;
+          if (request) forwarded.request = request;
+          if (!sendToDaemon(forwarded)) {
+            client.send(
+              JSON.stringify({
+                type: 'error',
+                code: 'LINK_LOST',
+                command: 'expect_accessory',
+                message: 'Not declared: daemon not connected',
+              })
+            );
+          }
           return;
         }
 

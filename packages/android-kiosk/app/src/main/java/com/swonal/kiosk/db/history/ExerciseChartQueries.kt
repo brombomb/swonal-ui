@@ -18,7 +18,10 @@ import java.util.TimeZone
  */
 private const val CHART_STARTED_AT = "strftime('%Y-%m-%dT%H:%M:%fZ', ws.started_at)"
 
-/** One workout on the chart: the lifter's best set of the exercise in it. Weights are base weights in lb. */
+/**
+ * One workout on the chart: the lifter's best set of the exercise in it, and the exercise's volume.
+ * Weights and volume are base values in lb.
+ */
 data class ExerciseChartPoint(
     val sessionId: String,
     val startMs: Long,
@@ -32,6 +35,10 @@ data class ExerciseChartPoint(
     val estimated1RmMode: String,
     /** Most reps in one set: what a bodyweight exercise charts. */
     val maxReps: Int,
+    /** Sum of the stored `volume_lb` of the workout's live sets of the exercise with at least one rep. */
+    val volumeLb: Double,
+    /** How many sets [volumeLb] adds up: the workout's live sets of the exercise with at least one rep. */
+    val setCount: Int,
     /** True when the PR log has a PR (not a "first") from this workout. */
     val hadPr: Boolean
 )
@@ -40,14 +47,20 @@ data class ExerciseChartPoint(
 object ExerciseChartRules {
     enum class Range(val label: String) { THREE_MONTHS("3 months"), ONE_YEAR("1 year"), ALL("All") }
 
-    enum class Metric { BEST_WEIGHT, ESTIMATED_1RM, REPS }
+    enum class Metric { BEST_WEIGHT, ESTIMATED_1RM, REPS, VOLUME }
 
-    /** One live set with a rep, tagged with its workout. */
-    data class SetInWorkout(val sessionId: String, val startMs: Long, val set: ExerciseHistoryRules.SetRow)
+    /** One live set of the exercise, tagged with its workout, with its stored volume in lb ([points] skips sets with no rep). */
+    data class SetInWorkout(
+        val sessionId: String,
+        val startMs: Long,
+        val set: ExerciseHistoryRules.SetRow,
+        val volumeLb: Double
+    )
 
     /**
      * One point per workout, oldest first (ties by session id, so the order is stable). The best set
-     * follows [ExerciseHistoryRules.bestSet]: most reps first for a [bodyweight] exercise.
+     * follows [ExerciseHistoryRules.bestSet]: most reps first for a [bodyweight] exercise. Volume and
+     * set count cover every set with a rep, whatever its mode.
      */
     fun points(sets: List<SetInWorkout>, prSessions: Set<String>, bodyweight: Boolean): List<ExerciseChartPoint> =
         sets.filter { it.set.reps >= 1 }
@@ -68,6 +81,8 @@ object ExerciseChartRules {
                     estimated1RmSet = PrRule.Best(top.weightLb, top.reps),
                     estimated1RmMode = top.mode,
                     maxReps = rows.maxOf { it.set.reps },
+                    volumeLb = rows.sumOf { it.volumeLb },
+                    setCount = rows.size,
                     hadPr = sessionId in prSessions
                 )
             }
@@ -91,11 +106,12 @@ object ExerciseChartRules {
     fun defaultRange(points: List<ExerciseChartPoint>, nowMs: Long, tz: TimeZone): Range =
         Range.values().firstOrNull { inRange(points, it, nowMs, tz).isNotEmpty() } ?: Range.THREE_MONTHS
 
-    /** The charted value: lb for the weight metrics, reps for [Metric.REPS]. */
+    /** The charted value: lb for the weight metrics and [Metric.VOLUME], reps for [Metric.REPS]. */
     fun value(point: ExerciseChartPoint, metric: Metric): Double = when (metric) {
         Metric.BEST_WEIGHT -> point.best.weightLb
         Metric.ESTIMATED_1RM -> point.estimated1RmLb
         Metric.REPS -> point.maxReps.toDouble()
+        Metric.VOLUME -> point.volumeLb
     }
 }
 
@@ -109,7 +125,7 @@ suspend fun SwonalDatabase.exerciseChartPoints(userId: String, exerciseId: Strin
     // tie keeps the earlier set's mode.
     c.prepare(
         """
-        SELECT ws.id, $CHART_STARTED_AT, sl.weight_lb, sl.reps_completed, sl.mode
+        SELECT ws.id, $CHART_STARTED_AT, sl.weight_lb, sl.reps_completed, sl.mode, COALESCE(sl.volume_lb, 0.0)
         FROM set_logs sl
         JOIN workout_sessions ws ON ws.id = sl.session_id
         WHERE COALESCE(sl.user_id, ws.user_id) = ?
@@ -134,7 +150,8 @@ suspend fun SwonalDatabase.exerciseChartPoints(userId: String, exerciseId: Strin
             sets += ExerciseChartRules.SetInWorkout(
                 sessionId = s.getText(0),
                 startMs = lastStartMs,
-                set = ExerciseHistoryRules.SetRow(s.getDouble(2), s.getInt(3), s.getText(4))
+                set = ExerciseHistoryRules.SetRow(s.getDouble(2), s.getInt(3), s.getText(4)),
+                volumeLb = s.getDouble(5)
             )
         }
     }

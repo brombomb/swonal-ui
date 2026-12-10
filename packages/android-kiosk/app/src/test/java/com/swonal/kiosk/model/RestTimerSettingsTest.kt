@@ -51,15 +51,9 @@ class RestTimerSettingsTest {
     }
 
     @Test
-    fun `builder Rest button cycles through Off and wraps back to it`() {
+    fun `rest quick choices, keypad hint and builder Rest button labels`() {
         assertEquals(listOf(0, 30, 45, 60, 75, 90, 120, 180), RestTimerSettings.QUICK_CHOICES_SECONDS)
-        var sec = 0
-        val seen = mutableListOf<Int>()
-        repeat(9) { sec = RestTimerSettings.nextBuilderRest(sec); seen += sec }
-        assertEquals(listOf(30, 45, 60, 75, 90, 120, 180, 0, 30), seen)
-        // A value from elsewhere (Hermes, the Companion) moves on to the next choice up.
-        assertEquals(60, RestTimerSettings.nextBuilderRest(50))
-        assertEquals(0, RestTimerSettings.nextBuilderRest(300))
+        assertEquals("0 – 600 seconds  •  0 = no rest  •  more is saved as 600", RestTimerSettings.RANGE_HINT)
         assertEquals("Rest Off", RestTimerSettings.builderLabel(0))
         assertEquals("Rest 75s", RestTimerSettings.builderLabel(75))
     }
