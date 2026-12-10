@@ -1,5 +1,5 @@
 import { CoachSuggestedAction, DynamicMode, Exercise } from '../types';
-import { dynamicModeDefaultPct, formatDisplayWeight, KG_TO_LB, WeightUnit } from './units';
+import { dynamicModeDefaultPct, formatDisplayWeight, KG_TO_LB, safeBaseWeightLb, WeightUnit } from './units';
 import type { LogSetResult } from './setReps';
 
 const NUMBER_WORDS: Record<string, number> = {
@@ -73,8 +73,11 @@ const DISENGAGE_PHRASES = [
 ];
 /** [DISENGAGE_PHRASES] in lowercased command text, words split by whitespace. */
 const DISENGAGE_PATTERN = new RegExp(`\\b(?:${DISENGAGE_PHRASES.map((p) => p.split(' ').join('\\s+')).join('|')})\\b`);
-/** Latin letters, as a character-class body: Unicode property escapes aren't in the build target (ES2018). */
-const SPOKEN_LETTERS = 'A-Za-z\\u00C0-\\u024F';
+/**
+ * Latin letters (without × and ÷), as a character-class body: Unicode property escapes aren't in the build target
+ * (ES2018).
+ */
+const SPOKEN_LETTERS = 'A-Za-z\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u024F';
 /**
  * [DISENGAGE_PHRASES] in text to speak, as the kiosk's SPOKEN_DISENGAGE_REGEX: any case, words split by anything
  * but a letter or digit ("Weight-off", "rack. it"), and not inside a longer word. The letter before it is captured
@@ -127,6 +130,53 @@ export function voiceActionLabel(action: CoachSuggestedAction, unit: WeightUnit)
     return `Set Weight to ${labelWeight(Math.max(5, Math.min(200, action.targetLb)), unit, false)}`;
   }
   return action.label;
+}
+
+/**
+ * [action] as the Companion offers it: a weight lowered to what the dial sends in [profile] at [modifierPct]
+ * ([safeBaseWeightLb]: 5–200 lb, less in a mode that adds load), labeled with it ([voiceActionLabel]), so a tap
+ * sends the weight its button shows.
+ */
+export function offeredVoiceAction(
+  action: CoachSuggestedAction,
+  unit: WeightUnit,
+  profile: string,
+  modifierPct: number
+): CoachSuggestedAction {
+  const shown =
+    action.type === 'set_weight_target' && action.targetLb !== undefined
+      ? { ...action, targetLb: safeBaseWeightLb(action.targetLb, profile, modifierPct) }
+      : action;
+  return { ...shown, label: voiceActionLabel(shown, unit) };
+}
+
+/**
+ * Whether the dial still sends [action]'s load as its button showed it, from [currentLb] in [profile] at
+ * [modifierPct]: a weight, or the current one plus a step (at most 20 lb), on the dial's half pounds and not cut
+ * down by the range or the mode ([safeBaseWeightLb]). Anything but a load always is.
+ */
+export function voiceActionFitsDial(
+  action: CoachSuggestedAction,
+  currentLb: number,
+  profile: string,
+  modifierPct: number
+): boolean {
+  let loadLb: number;
+  if (action.type === 'set_weight_delta' && action.deltaLb !== undefined) {
+    loadLb = currentLb + Math.max(-20, Math.min(20, action.deltaLb));
+  } else if (action.type === 'set_weight_target' && action.targetLb !== undefined) {
+    loadLb = action.targetLb;
+  } else {
+    return true;
+  }
+  const onDial = Math.round(loadLb * 2) / 2;
+  return safeBaseWeightLb(onDial, profile, modifierPct) === onDial;
+}
+
+/** What a tap says when the dial can no longer send its load as shown ([voiceActionFitsDial]); nothing is sent. */
+export function voiceDialRangeReply(unit: WeightUnit, profile: string, modifierPct: number): string {
+  const top = safeBaseWeightLb(200, profile, modifierPct);
+  return `The dial allows ${formatDisplayWeight(5, unit)}–${formatDisplayWeight(top, unit)} ${unit === 'KG' ? 'kg' : 'lb'} now. Ask the Coach again.`;
 }
 
 /** The weight off a heard weight-off phrase runs. */

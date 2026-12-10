@@ -6,14 +6,17 @@ import {
   executeCoachSuggestedAction,
   isDisengageVoiceCommand,
   matchClientVoiceCommand,
+  offeredVoiceAction,
   spokenVoiceText,
   VOICE_ENGAGE_REPLY,
   VOICE_SUGGESTION_REPLY,
+  voiceActionFitsDial,
   voiceActionLabel,
   type VoiceActionHandlers,
   voiceActionNeedsEngageControl,
   voiceActionRunsAtOnce,
   voiceActionWaitsForWeightOff,
+  voiceDialRangeReply,
 } from '../src/client/src/utils/voiceCommands';
 
 const handlers = (): VoiceActionHandlers => ({
@@ -81,6 +84,31 @@ describe('Companion Voice: tap to apply', () => {
     expect(voiceActionLabel({ type: 'skip_rest', label: 'Skip Rest Timer' }, 'LB')).toBe('Skip Rest Timer');
   });
 
+  it('offers a weight as the dial sends it in the current mode', () => {
+    const target = matchClientVoiceCommand('set weight to 180', 'LB') as CoachSuggestedAction;
+    // Eccentric at +25%: 160 lb is the most the dial sends (200 lb with the added load).
+    expect(offeredVoiceAction(target, 'LB', 'eccentric', 25)).toMatchObject({ targetLb: 160, label: 'Set Weight to 160 lb' });
+    expect(offeredVoiceAction(target, 'LB', 'standard', 0)).toMatchObject({ targetLb: 180, label: 'Set Weight to 180 lb' });
+    expect(offeredVoiceAction(target, 'KG', 'eccentric', 25)).toMatchObject({ targetLb: 160, label: 'Set Weight to 72.5 kg' });
+  });
+
+  it('sends nothing for a load the dial no longer sends as shown', () => {
+    const heard = (prompt: string, unit: 'LB' | 'KG' = 'LB') => matchClientVoiceCommand(prompt, unit) as CoachSuggestedAction;
+    // Offered in Standard, tapped after a switch to Eccentric at +25%.
+    expect(voiceActionFitsDial(heard('set weight to 180'), 45, 'eccentric', 25)).toBe(false);
+    expect(voiceActionFitsDial(heard('set weight to 160'), 45, 'eccentric', 25)).toBe(true);
+    // A step past the top or bottom of the range.
+    expect(voiceActionFitsDial(heard('add 20 pounds'), 190, 'standard', 0)).toBe(false);
+    expect(voiceActionFitsDial(heard('drop 5 pounds'), 5, 'standard', 0)).toBe(false);
+    expect(voiceActionFitsDial(heard('add 5 pounds'), 190, 'standard', 0)).toBe(true);
+    // A kg step lands on the dial's half pounds as it is.
+    expect(voiceActionFitsDial(heard('add 1 kg', 'KG'), 50, 'standard', 0)).toBe(true);
+    expect(voiceActionFitsDial(heard('skip rest'), 190, 'eccentric', 25)).toBe(true);
+    expect(voiceDialRangeReply('LB', 'eccentric', 25)).toBe('The dial allows 5–160 lb now. Ask the Coach again.');
+    expect(voiceDialRangeReply('KG', 'standard', 0)).toBe('The dial allows 2.5–90.5 kg now. Ask the Coach again.');
+    expect(matchClientVoiceCommand(voiceDialRangeReply('LB', 'standard', 0), 'LB')).toBeNull();
+  });
+
   it('offers no engage: one tap must not engage the motor', () => {
     const heard = (prompt: string) => matchClientVoiceCommand(prompt, 'LB') as CoachSuggestedAction;
     expect(voiceActionNeedsEngageControl(heard('weight on'))).toBe(true);
@@ -116,6 +144,8 @@ describe('Companion Voice: tap to apply', () => {
     expect(spokenVoiceText('Rack it, rack it!')).toBe('motor off, motor off!');
     expect(spokenVoiceText('Déjà vu: rack it.')).toBe('Déjà vu: motor off.');
     expect(spokenVoiceText('Unrack it carefully.')).toBe('Unrack it carefully.');
+    // × and ÷ aren't letters: a phrase next to one is still a phrase.
+    expect(spokenVoiceText('2×rack it')).toBe('2×motor off');
   });
 
   it('builds its patterns only from regex features every supported browser has (ES2018 build target)', () => {
@@ -195,9 +225,7 @@ describe('Companion Voice: tap to apply', () => {
     const engage = take.indexOf('if (voiceActionNeedsEngageControl(action)) {');
     expect(engage).toBeGreaterThan(run);
     expect(take.slice(engage, take.indexOf('return;', engage))).toContain('setVoiceCoachReply(VOICE_ENGAGE_REPLY);');
-    const offer = take.indexOf(
-      'setPendingVoiceAction({ ...action, label: voiceActionLabel(action, voiceLatestRef.current.activeUnit) });'
-    );
+    const offer = take.indexOf('setPendingVoiceAction(offeredVoiceAction(action, unit, profileMode, modifierPct));');
     expect(offer).toBeGreaterThan(take.indexOf('return;', engage));
     // Offered, not spoken: the phone's own microphone would hear it.
     expect(take).not.toContain('speakCoachAudio');
@@ -213,6 +241,12 @@ describe('Companion Voice: tap to apply', () => {
     const applied = apply.indexOf('await runVoiceAction(action);');
     expect(applied).toBeGreaterThan(apply.indexOf('return;', engaged));
     expect(apply.indexOf('setPendingVoiceAction((current)')).toBeGreaterThan(apply.indexOf('return;', engaged));
+    // A load the dial no longer sends as shown sends nothing.
+    const fits = apply.indexOf(
+      'if (!voiceActionFitsDial(action, telemetry.target_weight_lb, telemetry.profile_mode, telemetry.modifier_pct)) {'
+    );
+    expect(fits).toBeGreaterThan(apply.indexOf('return;', engaged));
+    expect(applied).toBeGreaterThan(apply.indexOf('return;', fits));
     // The motor also refuses it under load, whatever this phone's telemetry says.
     expect(view).toContain('setTargetWeight: setCoachWeight,');
     expect(view).toContain('setCoachWeight(telemetry.target_weight_lb, mode,');

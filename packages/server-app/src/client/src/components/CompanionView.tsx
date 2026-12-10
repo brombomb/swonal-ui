@@ -71,11 +71,13 @@ import {
   spokenVoiceText,
   VOICE_ENGAGE_REPLY,
   VOICE_SUGGESTION_REPLY,
+  offeredVoiceAction,
   VOICE_WEIGHT_OFF_ACTION,
-  voiceActionLabel,
+  voiceActionFitsDial,
   voiceActionNeedsEngageControl,
   voiceActionRunsAtOnce,
   voiceActionWaitsForWeightOff,
+  voiceDialRangeReply,
 } from '../utils/voiceCommands';
 
 type SwonalHookReturn = ReturnType<typeof useSwonalState>;
@@ -543,10 +545,20 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
 
   const executeCompanionVoiceActionRef = useRef(executeCompanionVoiceAction);
   // What a coach answer that arrives later must read: the latest, not the render that asked.
-  const voiceLatestRef = useRef({ soundMuted, activeUnit });
+  const voiceLatestRef = useRef({
+    soundMuted,
+    activeUnit,
+    profileMode: telemetry.profile_mode as string,
+    modifierPct: telemetry.modifier_pct,
+  });
   useLayoutEffect(() => {
     executeCompanionVoiceActionRef.current = executeCompanionVoiceAction;
-    voiceLatestRef.current = { soundMuted, activeUnit };
+    voiceLatestRef.current = {
+      soundMuted,
+      activeUnit,
+      profileMode: telemetry.profile_mode,
+      modifierPct: telemetry.modifier_pct,
+    };
   });
 
   /** Runs [action] (the latest handler: state may have changed since it was heard) and says what it did. */
@@ -575,7 +587,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
       setVoiceCoachReply(VOICE_ENGAGE_REPLY);
       return;
     }
-    setPendingVoiceAction({ ...action, label: voiceActionLabel(action, voiceLatestRef.current.activeUnit) });
+    const { activeUnit: unit, profileMode, modifierPct } = voiceLatestRef.current;
+    setPendingVoiceAction(offeredVoiceAction(action, unit, profileMode, modifierPct));
     setVoiceCoachReply(VOICE_SUGGESTION_REPLY);
   };
 
@@ -586,6 +599,15 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
       // As on the kiosk: a coach load change waits for the weight off, and the offer stays.
       setVoiceCoachReply(COACH_LOAD_WHILE_ENGAGED_REPLY);
       showToast(COACH_LOAD_WHILE_ENGAGED_REPLY);
+      return;
+    }
+    // As on the kiosk: a load the dial no longer sends as shown (the mode changed since, or a step would pass
+    // the range) sends nothing, and the offer goes.
+    if (!voiceActionFitsDial(action, telemetry.target_weight_lb, telemetry.profile_mode, telemetry.modifier_pct)) {
+      const reply = voiceDialRangeReply(activeUnit, telemetry.profile_mode, telemetry.modifier_pct);
+      setPendingVoiceAction((current) => (current === action ? null : current));
+      setVoiceCoachReply(reply);
+      showToast(reply);
       return;
     }
     setPendingVoiceAction((current) => (current === action ? null : current));
