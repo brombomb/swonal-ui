@@ -552,6 +552,36 @@ class PendingInstallTest {
     }
 
     @Test
+    fun `a later handoff in the same process doesn't inherit an earlier one's hand-over`() = runVirtual {
+        // The process-wide gate, used by two handoffs in one process.
+        val gate = PendingInstall.ReleaseGate(AtomicBoolean(false))
+        var handoffInProgress = true
+        // The first handoff leaves the lock to a Restart that claimed it first.
+        assertEquals(
+            PendingInstall.Release.LEFT_TO_POWER_ACTION,
+            gate.release(prepare = { }, powerActionOwns = { true }, unlock = { true }, finished = { handoffInProgress = false }) { }
+        )
+        assertFalse(gate.leftToPowerAction, "the first handoff's delegation ended with it")
+        // A second handoff starts (the record survived, and a recreated activity ran recovery again).
+        // While it still confirms the new daemon, a Restart that aborts leaves the cleanup to it.
+        handoffInProgress = true
+        assertEquals(
+            PendingInstall.PowerCleanup.LEAVE_TO_HANDOFF,
+            PendingInstall.powerActionCleanup(false, false, handoffInProgress, gate.leftToPowerAction)
+        )
+        // Its own release, which nobody claimed, releases the lock itself; nothing is left delegated.
+        var unlocks = 0
+        assertEquals(
+            PendingInstall.Release.RELEASED,
+            gate.release(prepare = { }, powerActionOwns = { false }, unlock = { unlocks++; true }, finished = { handoffInProgress = false }) {
+                assertFalse(gate.leftToPowerAction)
+            }
+        )
+        assertEquals(1, unlocks)
+        assertFalse(gate.leftToPowerAction)
+    }
+
+    @Test
     fun `a Restart the handoff left the lock to finishes the cleanup even when it aborts`() = runVirtual {
         val gate = PendingInstall.ReleaseGate(AtomicBoolean(false))
         var handoffInProgress = true

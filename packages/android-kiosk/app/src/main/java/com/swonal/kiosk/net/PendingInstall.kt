@@ -268,10 +268,12 @@ internal object PendingInstall {
         private var running: Job? = null
 
         /**
-         * Set when the release left the lock to a power action that claimed it first
+         * Set when this release left the lock to a power action that claimed it first
          * ([Release.LEFT_TO_POWER_ACTION]): from then on that power action owns the lock and the
          * engage block, and must release them itself if it doesn't take the device down, also while
-         * the handoff is still finishing ([powerActionCleanup]).
+         * the handoff is still finishing ([powerActionCleanup]). Scoped to that one release: cleared
+         * when it ends, together with [finished] (no suspension between them), so a later handoff in
+         * this process starts with nothing delegated.
          */
         @Volatile
         var leftToPowerAction = false
@@ -313,6 +315,8 @@ internal object PendingInstall {
                 return outcome
             } finally {
                 finished()
+                // This release's delegation ends with it: a later handoff hasn't delegated anything.
+                leftToPowerAction = false
                 running = null
                 job.complete()
             }
