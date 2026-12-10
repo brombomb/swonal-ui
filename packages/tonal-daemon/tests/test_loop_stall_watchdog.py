@@ -9,6 +9,7 @@ the real thread catch it. os._exit is always patched (see the `exits` fixture an
 import asyncio
 import logging
 import os
+import queue
 import threading
 import time
 from types import SimpleNamespace
@@ -386,8 +387,10 @@ async def test_not_armed_during_the_startup_bring_up(manual_checks, exits):
         await _release(bridge)
 
 
-async def test_a_reinit_bring_up_pauses_it_up_to_its_limit(manual_checks, exits):
-    """A re-init (/api/mode/custom while in Custom mode) holds _cmd_lock in its handshake."""
+async def test_a_reinit_bring_up_never_pauses_it(manual_checks, exits):
+    """A re-init (/api/mode/custom while in Custom mode) holds _cmd_lock through its handshake,
+    but the loop never waits for it (its cutoffs' WEIGHT OFF runs beside it), so it is no pause:
+    a loop that stops ticking during one is a stall after the usual LOOP_STALL_TIMEOUT_SEC."""
     clock = _Clock()
     board = _Board([])
     bridge = await _live_bridge(board, clock)
@@ -396,15 +399,93 @@ async def test_a_reinit_bring_up_pauses_it_up_to_its_limit(manual_checks, exits)
     reinit = asyncio.ensure_future(bridge.initialize())
     try:
         assert await _wait_for(lambda: board.log.count(("board", "bring_up")) == 2)
-        paused_at = clock.now
-        clock.now += 30.0  # no tick for 30 s, but a bring-up is in progress
-        assert watchdog.check() is False
-        clock.now = paused_at + LOOP_STALL_PAUSE_MAX_SEC + 0.1  # a bring-up that never returns
+        assert watchdog._pauses == []
+        clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1  # no await from here on: the loop doesn't tick
         assert watchdog.check() is True
         assert exits.codes == [LOOP_STALL_EXIT_CODE]
     finally:
         board.hold_bring_up.set()
         await reinit
+        await _release(bridge)
+
+
+class _SteppedBoard(_Board):
+    """While `stepping`, each swolectl call a bring-up makes (the handshake, the disengage write,
+    each arm-sensor query) blocks in its worker thread until the test releases it."""
+
+    def __init__(self, log: list) -> None:
+        super().__init__(log)
+        self.stepping = False
+        self.steps: "queue.Queue" = queue.Queue()
+        self.held: list = []
+
+    def _step(self, name: str) -> None:
+        if not self.stepping:
+            return
+        done = threading.Event()
+        self.held.append(done)
+        self.steps.put((name, done))
+        assert done.wait(10.0), "test never released " + name
+
+    def bring_up(self) -> None:
+        super().bring_up()
+        self._step("bring_up")
+
+    def disable_resistance(self) -> None:
+        self._step("disable_resistance")
+        super().disable_resistance()
+
+    def send_raw(self, *_args, **_kwargs) -> None:
+        self._step("send_raw")
+
+
+async def test_a_reinit_whose_every_step_takes_its_longest_never_fires(manual_checks, exits):
+    """With no pause, a re-init must leave the loop ticking however long its steps take: each
+    swolectl call runs in a worker thread, at its worst-case bound here (swolectl's handshake
+    waits up to 4 x 3 s for frames; every write, up to 1 s; the disengage then up to
+    LINK_DISENGAGE_CONFIRM_SEC for the board to confirm). The watchdog's clock runs on in
+    half-second ticks through each one, far past LOOP_STALL_TIMEOUT_SEC in all, and never fires."""
+    longest = {
+        "bring_up": 4 * 3.0,
+        "disable_resistance": 1.0 + motor_bridge_mod.LINK_DISENGAGE_CONFIRM_SEC,
+        "send_raw": 1.0,
+    }
+    clock = _Clock()
+    board = _SteppedBoard([])
+    bridge = await _live_bridge(board, clock)
+    watchdog = bridge._loop_stall
+    bridge.weight_enabled = True  # possibly on: the re-init sends its own disengage first
+    board.stepping = True
+    reinit = asyncio.ensure_future(bridge.initialize())
+    steps = []
+    try:
+        while not reinit.done():
+            try:
+                name, done = board.steps.get_nowait()
+            except queue.Empty:
+                await asyncio.sleep(0.01)
+                continue
+            steps.append(name)
+            for _ in range(int(longest[name] / 0.5)):
+                clock.now += 0.5
+                now = clock.now
+                assert await _wait_for(lambda now=now: watchdog._last_real_tick == now)  # ticked
+                assert watchdog._pauses == []
+                assert watchdog.check() is False
+            done.set()
+        await reinit
+        assert steps[:2] == ["bring_up", "disable_resistance"]
+        assert steps[2:] and set(steps[2:]) == {"send_raw"}  # the arm-sensor queries
+        assert sum(longest[name] for name in steps) > 2 * LOOP_STALL_TIMEOUT_SEC
+        assert exits.codes == []
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+    finally:
+        board.stepping = False
+        for done in board.held:
+            done.set()
+        if not reinit.done():
+            reinit.cancel()
+        await asyncio.gather(reinit, return_exceptions=True)
         await _release(bridge)
 
 
