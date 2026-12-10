@@ -54,6 +54,7 @@ import { sessionCoordinator } from './services/sessionState';
 import { ACCESSORIES, expectedAccessoryOf } from './accessories';
 import { ROTATION_REFUSAL_MATCH_MS, rotationWeightHold } from './services/rotationWeight';
 import { homeAssistantBus } from './integrations/homeAssistantBus';
+import { DaemonDecisionRelay, tagDaemonFrame, tagKioskFrame, untaggedFrame } from './daemonDecision';
 
 export interface SwonalServerOptions {
   port?: number;
@@ -229,6 +230,8 @@ export async function createSwonalServer(
   // Whether the daemon's last frame on its current socket reported its motor-board link down (read from the
   // daemon's own frames, also while sync telemetry replaces them in latestTelemetry).
   let daemonBoardLinkLost = false;
+  // While a paired kiosk's frames are shown in place of the daemon's, the daemon's decision fields go out on their own.
+  const daemonDecisions = new DaemonDecisionRelay();
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   let closing = false;
@@ -563,9 +566,12 @@ export async function createSwonalServer(
             daemonBoardLinkLost = msg.link_lost === true;
             // Suppress direct/mock daemon telemetry while a paired tablet is streaming live sync telemetry
             if (tonalSyncClients.size > 0 && Date.now() - lastSyncTelemetryAt < 10_000) {
+              // What a browser decides an owed step load from must still be this daemon's (daemonDecision.ts).
+              const decision = daemonDecisions.next(msg, daemonLinkId, monoNowMs());
+              if (decision) broadcastToClients(decision);
               return;
             }
-            latestTelemetry = normalizeTelemetryFrame(msg, latestTelemetry);
+            latestTelemetry = normalizeTelemetryFrame(untaggedFrame(msg), latestTelemetry);
             publishHaState();
           } else if (msg.type === 'error') {
             // A refusal of the server's own Work-In rotation weight holds it for a resend (see RotationWeightHold).
@@ -632,7 +638,13 @@ export async function createSwonalServer(
               })
               .catch(() => {});
           }
-          broadcastToClients(msg);
+          // A frame says it is this daemon's, on this link (daemonDecision.ts).
+          if (msg.type === 'telemetry') {
+            daemonDecisions.frameRelayed();
+            broadcastToClients(tagDaemonFrame(msg, daemonLinkId));
+          } else {
+            broadcastToClients(msg);
+          }
         } catch {
           // Ignore malformed frame
         }
@@ -979,8 +991,9 @@ export async function createSwonalServer(
           client.send(JSON.stringify({ type: 'pong', serverTimeMs: Date.now() }));
         } else if (type === 'telemetry') {
           lastSyncTelemetryAt = Date.now();
-          latestTelemetry = normalizeTelemetryFrame(msg, latestTelemetry);
-          broadcastToClients(latestTelemetry);
+          latestTelemetry = normalizeTelemetryFrame(untaggedFrame(msg), latestTelemetry);
+          // The kiosk's frame, not the daemon's, though merged over its last one (daemonDecision.ts).
+          broadcastToClients(tagKioskFrame(latestTelemetry));
           publishHaState();
         } else if (type === 'session_event' && typeof msg.eventType === 'string') {
           void homeAssistantBus.publishSessionEvent(

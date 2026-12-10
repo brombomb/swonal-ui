@@ -31,6 +31,42 @@ export interface OwedLoadFrame {
   modifier_pct?: unknown;
 }
 
+/** A socket message that may be a live reading of the command daemon ([isCommandDaemonReading]). */
+export interface DaemonReadingMessage {
+  type?: unknown;
+  source?: unknown;
+  daemonLinkId?: unknown;
+}
+
+/**
+ * Whether [message] is a live reading of the daemon this client's commands go to, on the link this client last
+ * heard is up ([daemonLinkId], from `daemon_status`): a telemetry frame `server-app` relayed from it
+ * (`source: 'daemon'`), or the `daemon_decision` it sends in their place while a paired kiosk's frames are shown.
+ * Only such a reading counts for the owed step load ([OwedStepLoad.frame]): a kiosk's frame, an untagged one or one
+ * from an earlier link counts for nothing (it neither sends, settles, finds it set nor drops it), as its attachment
+ * and weight needn't be that daemon's.
+ */
+export function isCommandDaemonReading(message: DaemonReadingMessage, daemonLinkId: string | null): boolean {
+  if (daemonLinkId === null || message.daemonLinkId !== daemonLinkId) return false;
+  return message.type === 'daemon_decision' || (message.type === 'telemetry' && message.source === 'daemon');
+}
+
+/**
+ * The shared session the owed step load was last checked against. The hook tells it every session id it learns, from
+ * a session_state or a bootstrap reply, in whichever order they come: a change is checked once, when the first of
+ * them brings it ([sessionChangeDropsOwedLoad]), and the other then finds nothing changed.
+ */
+export class OwedLoadSession {
+  private last: string | null = null;
+
+  /** The shared session is [next]: whether that drops the owed load ([own]: this client's own session changes). */
+  seen(next: string | null, own: OwnSessionChanges): boolean {
+    const previous = this.last;
+    this.last = next;
+    return sessionChangeDropsOwedLoad(previous, next, own);
+  }
+}
+
 /**
  * What a frame did to the owed load: sent it ([partial]: a part of it was dropped since it was owed, by a lifter
  * change or a change someone else made, so not all of it loads), dropped it (and why), found all of it set to what
@@ -102,9 +138,7 @@ export function flaggedStepLoadMessages({ accessory, load }: StepLoadParts): Rec
 
 /** The session changes this client made itself ([sessionChangeDropsOwedLoad]). */
 export interface OwnSessionChanges {
-  /** This client's session requests still out (a Start, a Finish, a Free Lift set's new session). */
-  inFlight: number;
-  /** The sessions this client started (its Start's or Free Lift set's reply said so), newest last. */
+  /** The sessions this client started (its Start's reply said so), newest last. */
   started: readonly string[];
   /** The sessions this client finished (its Finish's reply said so), newest last. */
   finished: readonly string[];
@@ -121,18 +155,20 @@ export function noteOwnSession(own: OwnSessionChanges, how: 'started' | 'finishe
 /**
  * Whether the shared session going from [previous] to [next] drops the owed step load: when another client ended
  * the workout shown (finished it, or started another in its place), the load this client owes is for a workout
- * that is no longer the one on the motor. Not when this client did it itself ([own]: a request of its own is out,
- * it finished [previous], or it started [next]): its own Start's or Finish's step change takes care of what it owed
- * before, and the load it sends for the new step stays owed even when that session_state comes after the refusal.
- * Nor when a session appears where none was (a Free Lift set's, the same workout going on: isWorkoutEnded); a
- * workout started then loads its own step, which a frame shows as a change ([OwedStepLoad.frame]).
+ * that is no longer the one on the motor. Not when this client did it itself ([own]: it finished [previous], or
+ * started [next], as its own request's reply said): the load it sends for its new step stays owed even when that
+ * session_state comes after the refusal. One that comes before the reply is taken as another client's, which drops
+ * only what was owed for the step before (its Start or Finish moved the step on before its request went out, and
+ * sends its new load after the reply). Nor when a session appears where none was (a Free Lift set's, the same
+ * workout going on: isWorkoutEnded); a workout started then loads its own step, which a frame shows as a change
+ * ([OwedStepLoad.frame]).
  */
 export function sessionChangeDropsOwedLoad(
   previous: string | null,
   next: string | null,
   own: OwnSessionChanges
 ): boolean {
-  if (previous === null || previous === next || own.inFlight > 0) return false;
+  if (previous === null || previous === next) return false;
   return next === null ? !own.finished.includes(previous) : !own.started.includes(next);
 }
 
@@ -337,7 +373,8 @@ export class OwedStepLoad {
   }
 
   /**
-   * A telemetry frame arrived while step [stepSeq] is shown. [linkUp]: this client's socket is open and the server
+   * A live reading of the command daemon ([isCommandDaemonReading]: its relayed frame or a `daemon_decision`)
+   * arrived while step [stepSeq] is shown. [linkUp]: this client's socket is open and the server
    * says its daemon link is up. [messageSeq]: the count of messages received on the socket, this frame included.
    * Only a live frame (never the server's cached snapshot) counts. One showing the motor board link down drops
    * everything owed and forgets the load sent, as a LINK_LOST refusal does. What a live frame with the board link up

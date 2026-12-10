@@ -80,9 +80,11 @@ import {
 import {
   flaggedStepLoadMessages,
   noteOwnSession,
+  OwedLoadSession,
   OwedStepLoad,
-  sessionChangeDropsOwedLoad,
+  isCommandDaemonReading,
   type OwedEmptied,
+  type OwedLoadFrame,
   type OwnSessionChanges,
   type StepLoadParts,
 } from '../utils/owedStepLoad';
@@ -411,8 +413,12 @@ export function useSwonalState() {
   // a voice "complete set") or a step taken meanwhile must not move it on, or the start's reply would find the seq
   // moved and leave the old routine shown over the new workout's session.
   const startsInFlightRef = useRef(0);
-  /** The session changes this client made itself: another client's drop the owed step load (applySharedSessionId). */
-  const ownSessionChangesRef = useRef<OwnSessionChanges>({ inFlight: 0, started: [], finished: [] });
+  /** The sessions this client started or finished itself: another client's session change drops the owed load. */
+  const ownSessionChangesRef = useRef<OwnSessionChanges>({ started: [], finished: [] });
+  /** The shared session the owed step load was last checked against (sessionSeenForOwedLoad). */
+  const [owedLoadSession] = useState(() => new OwedLoadSession());
+  /** session_state messages received: a bootstrap reply older than one of them can't move owedLoadSessionRef. */
+  const sessionStateWsSeqRef = useRef(0);
   // What the lifter is told about a motor change the kiosk owes or the server refused, or a start or finish that
   // failed.
   const [motorNotice, setMotorNotice] = useState<string | null>(null);
@@ -472,6 +478,19 @@ export function useSwonalState() {
       else if (how === 'clean') clearOwedNotice();
     },
     [owedLoadDropped, clearOwedNotice]
+  );
+  /**
+   * The shared session is now [next] (a session_state, or a bootstrap reply no session_state came after, whichever
+   * comes first). When another client ended the one seen before (finished it, or started another in its place), a
+   * step load owed here was for that workout, so it is dropped (sessionChangeDropsOwedLoad).
+   */
+  const sessionSeenForOwedLoad = useCallback(
+    (next: string | null) => {
+      if (owedLoadSession.seen(next, ownSessionChangesRef.current)) {
+        owedLoadDropped(owedStepLoad.clear(), false);
+      }
+    },
+    [owedLoadSession, owedStepLoad, owedLoadDropped]
   );
   // Whether the server that served this page holds step loads (its daemon_status says stepLoads): a kiosk does.
   // server-app (and an older kiosk) doesn't: the app's loads then go to it as flagged set_accessory and set_weight,
@@ -935,6 +954,7 @@ export function useSwonalState() {
     const seq = ++bootstrapSeqRef.current;
     const wsSeqAtStart = heartRateWsSeqRef.current;
     const tonalSyncSeqAtStart = tonalSyncWsSeqRef.current;
+    const sessionStateSeqAtStart = sessionStateWsSeqRef.current;
     const expSeqBefore = experimentalModesSeqRef.current;
     bootstrapAbortRef.current?.abort();
     if (bootstrapSlowTimerRef.current) {
@@ -988,6 +1008,10 @@ export function useSwonalState() {
       setExercises(data.exercises);
       setExercisesLoaded(true);
       setTemplates(data.templates);
+      // A session_state since this was asked for may be newer (and has been checked already).
+      if (sessionStateWsSeqRef.current === sessionStateSeqAtStart) {
+        sessionSeenForOwedLoad(data.sessionState?.activeSessionId ?? null);
+      }
       applySharedSessionId(data.sessionState?.activeSessionId);
       setSessionState(data.sessionState);
       setDaemonConnected(data.daemonConnected);
@@ -1023,7 +1047,7 @@ export function useSwonalState() {
         }
       }
     }
-  }, [applySharedSessionId, applyHeartRate]);
+  }, [applySharedSessionId, applyHeartRate, sessionSeenForOwedLoad]);
 
   const refreshUserHistory = useCallback(async (userId: string) => {
     if (!userId) return;
@@ -1198,6 +1222,40 @@ export function useSwonalState() {
         }, 2000);
       };
 
+      /**
+       * A live reading of the command daemon (isCommandDaemonReading: its relayed frame, or a daemon_decision while a
+       * paired kiosk's frames are shown) at message [messageSeq]: what it does to the step load owed here.
+       */
+      const owedLoadReading = (reading: OwedLoadFrame, messageSeq: number) => {
+        // A step load owed since the weight was on goes out once live frames received after the refusal have
+        // read the weight off with the board link up for a moment, while this socket and the server's daemon
+        // link are up (OwedStepLoad). Flagged again: the daemon still refuses it if the weight came on since.
+        const owed = owedStepLoad.frame(
+          reading,
+          workoutStartSeqRef.current,
+          declarationLinkUpRef.current && ws.readyState === WebSocket.OPEN,
+          performance.now(),
+          messageSeq
+        );
+        if (owed && 'deliver' in owed) {
+          sendFlaggedStepLoad(ws, owed.deliver);
+          if (owed.partial) {
+            // Part of it was dropped since (a lifter change, or someone set it): not all of it loads.
+            owedLoadDropped(true, false);
+          } else {
+            // It went out: the notice that it loads once the weight is off no longer holds.
+            clearOwedNotice();
+          }
+        } else if (owed && 'satisfied' in owed) {
+          // Someone else set what it asks for: nothing is left to load, and nothing is wrong.
+          clearOwedNotice();
+        } else if (owed) {
+          // Dropped. Also on a tapped Start or Finish (it moves the step on before its request goes out): if
+          // that fails and the step stays, the lifter is told it won't load. A real step change clears it.
+          owedLoadDropped(true, owed.dropped === 'link');
+        }
+      };
+
       ws.onmessage = (event) => {
         const messageSeq = ++wsMessageSeqRef.current;
         try {
@@ -1216,33 +1274,8 @@ export function useSwonalState() {
               liveAccessoryRef.current = frame.accessory;
               const declaration = accessoryDeclaration.liveFrame(frame.accessory);
               if (declaration) ws.send(JSON.stringify(declaration));
-              // A step load owed since the weight was on goes out once live frames received after the refusal have
-              // read the weight off with the board link up for a moment, while this socket and the server's daemon
-              // link are up (OwedStepLoad). Flagged again: the daemon still refuses it if the weight came on since.
-              const owed = owedStepLoad.frame(
-                frame,
-                workoutStartSeqRef.current,
-                declarationLinkUpRef.current && ws.readyState === WebSocket.OPEN,
-                performance.now(),
-                messageSeq
-              );
-              if (owed && 'deliver' in owed) {
-                sendFlaggedStepLoad(ws, owed.deliver);
-                if (owed.partial) {
-                  // Part of it was dropped since (a lifter change, or someone set it): not all of it loads.
-                  owedLoadDropped(true, false);
-                } else {
-                  // It went out: the notice that it loads once the weight is off no longer holds.
-                  clearOwedNotice();
-                }
-              } else if (owed && 'satisfied' in owed) {
-                // Someone else set what it asks for: nothing is left to load, and nothing is wrong.
-                clearOwedNotice();
-              } else if (owed) {
-                // Dropped. Also on a tapped Start or Finish (it moves the step on before its request goes out): if
-                // that fails and the step stays, the lifter is told it won't load. A real step change clears it.
-                owedLoadDropped(true, owed.dropped === 'link');
-              }
+              // Only the command daemon's own frame counts for the owed step load (a paired kiosk's doesn't).
+              if (isCommandDaemonReading(frame, daemonLinkIdRef.current)) owedLoadReading(frame, messageSeq);
               if (frame.weight_enabled && !prevWeightEnabledRef.current) {
                 soundEngine.playWeightEngage();
               } else if (!frame.weight_enabled && prevWeightEnabledRef.current) {
@@ -1331,6 +1364,9 @@ export function useSwonalState() {
               lastTelemetryCommitMsRef.current = now;
               setTelemetry(frame);
             }
+          } else if (msg.type === 'daemon_decision') {
+            // The command daemon's own reading while a paired kiosk's frames are shown (server-app's daemonDecision).
+            if (isCommandDaemonReading(msg, daemonLinkIdRef.current)) owedLoadReading(msg, messageSeq);
           } else if (msg.type === 'daemon_status') {
             setDaemonConnected(Boolean(msg.connected));
             stepLoadsSupportedRef.current = msg.stepLoads === true;
@@ -1430,12 +1466,8 @@ export function useSwonalState() {
               owedLoadEmptied(owedStepLoad.lifterChanged());
             }
             const nextSessionId = (msg.state as SharedSessionState | undefined)?.activeSessionId ?? null;
-            // Another client ended the workout shown (finished it or started another): a step load owed here was for
-            // it. Only from this message, in order: a bootstrap reply can be older than a session_state already seen,
-            // and one after a reconnect finds nothing owed (a socket close drops it).
-            if (sessionChangeDropsOwedLoad(sharedSessionIdRef.current, nextSessionId, ownSessionChangesRef.current)) {
-              owedLoadDropped(owedStepLoad.clear(), false);
-            }
+            sessionStateWsSeqRef.current += 1;
+            sessionSeenForOwedLoad(nextSessionId);
             applySharedSessionId(nextSessionId);
             setSessionState(msg.state);
           } else if (msg.type === 'workout_queued') {
@@ -1734,7 +1766,6 @@ export function useSwonalState() {
       // here until it has said yes, and a refusal is shown as the server worded it.
       setBusy('start');
       startsInFlightRef.current += 1;
-      ownSessionChangesRef.current.inFlight += 1;
       let resp: Response | null = null;
       // Read before the buttons come back: nothing between here and the routine change below awaits.
       let body: unknown = null;
@@ -1749,7 +1780,6 @@ export function useSwonalState() {
         resp = null;
       } finally {
         startsInFlightRef.current -= 1;
-        ownSessionChangesRef.current.inFlight -= 1;
         setBusy(null);
       }
       if (!resp) {
@@ -1827,7 +1857,6 @@ export function useSwonalState() {
       if (sessionId) {
         setBusy('finish');
         finishesInFlightRef.current += 1;
-        ownSessionChangesRef.current.inFlight += 1;
         let resp: Response | null = null;
         // Read before the guards drop: a Next or a set log in between would move the routine on, and the finish
         // the server took would then leave this client on a finished workout with no summary.
@@ -1839,7 +1868,6 @@ export function useSwonalState() {
           resp = null;
         } finally {
           finishesInFlightRef.current -= 1;
-          ownSessionChangesRef.current.inFlight -= 1;
           setBusy(null);
         }
         if (!resp) {
@@ -1945,31 +1973,21 @@ export function useSwonalState() {
       let sessionId = sessionState.activeSessionId;
 
       if (!sessionId) {
-        let sess: WorkoutSession | null = null;
-        ownSessionChangesRef.current.inFlight += 1;
-        try {
-          const sResp = await fetch('/api/sessions', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ userId: activeUser.id }),
-          });
-          if (sResp.ok) {
-            sess = (await sResp.json()) as WorkoutSession;
-            noteOwnSession(ownSessionChangesRef.current, 'started', sess.id);
-          }
-        } finally {
-          ownSessionChangesRef.current.inFlight -= 1;
-        }
-        if (sess) {
+        const sResp = await fetch('/api/sessions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId: activeUser.id }),
+        });
+        if (sResp.ok) {
+          const sess = (await sResp.json()) as WorkoutSession;
           // The set ended while the session was created (another client logged it, a routine
           // started): log nothing, and don't put this Free Lift session over the newer workout's on
           // this client. The server's session_state broadcast stays the source of truth.
           if (!isSameSet()) {
             return 'set_changed';
           }
-          const createdId = sess.id;
-          sessionId = createdId;
-          setSessionState((prev) => ({ ...prev, activeSessionId: createdId }));
+          sessionId = sess.id;
+          setSessionState((prev) => ({ ...prev, activeSessionId: sess.id }));
         }
       }
       if (!sessionId) return 'not_logged';

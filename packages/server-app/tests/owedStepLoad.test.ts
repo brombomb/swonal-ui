@@ -3,7 +3,9 @@ import type { WeightLoad } from '../src/client/src/utils/motorCommands';
 import { AccessoryDeclaration, expectAccessoryMessage } from '../src/client/src/utils/accessoryDeclaration';
 import {
   flaggedStepLoadMessages,
+  isCommandDaemonReading,
   noteOwnSession,
+  OwedLoadSession,
   OWED_LOAD_MAX_FRAME_GAP_MS,
   OWED_LOAD_MAX_REFUSED_DELIVERIES,
   OWED_LOAD_REFUSAL_MATCH_MS,
@@ -646,7 +648,7 @@ describe('flaggedStepLoadMessages: what a step load or a delivery sends', () => 
 });
 
 describe('sessionChangeDropsOwedLoad: another client finishing or replacing the workout', () => {
-  const none = { inFlight: 0, started: [] as string[], finished: [] as string[] };
+  const none = { started: [] as string[], finished: [] as string[] };
   it('drops when another client finished the workout shown or started another in its place', () => {
     expect(sessionChangeDropsOwedLoad('a', 'b', none)).toBe(true);
     expect(sessionChangeDropsOwedLoad('a', null, none)).toBe(true);
@@ -654,6 +656,8 @@ describe('sessionChangeDropsOwedLoad: another client finishing or replacing the 
     expect(sessionChangeDropsOwedLoad('a', null, { ...none, started: ['a'] })).toBe(true);
     // This client finished 'a' itself, but another client's next session isn't its own.
     expect(sessionChangeDropsOwedLoad('a', 'b', { ...none, finished: ['a'] })).toBe(true);
+    // Another client's change while this client's own Start is out (its reply, with its own id, not back yet).
+    expect(sessionChangeDropsOwedLoad('a', 'c', { ...none, started: ['b'] })).toBe(true);
   });
 
   it('not on no change, a session appearing where none was, or a change this client made', () => {
@@ -661,15 +665,13 @@ describe('sessionChangeDropsOwedLoad: another client finishing or replacing the 
     expect(sessionChangeDropsOwedLoad(null, null, none)).toBe(false);
     // A Free Lift set's session on another client: the same workout going on (isWorkoutEnded).
     expect(sessionChangeDropsOwedLoad(null, 'b', none)).toBe(false);
-    // Its own Start's or Free Lift set's session, its own Finish, or any change while a request of its own is out.
+    // Its own Start's session, or its own Finish.
     expect(sessionChangeDropsOwedLoad('a', 'b', { ...none, started: ['b'] })).toBe(false);
     expect(sessionChangeDropsOwedLoad('a', null, { ...none, finished: ['a'] })).toBe(false);
-    expect(sessionChangeDropsOwedLoad('a', 'b', { ...none, inFlight: 1 })).toBe(false);
-    expect(sessionChangeDropsOwedLoad('a', null, { ...none, inFlight: 1 })).toBe(false);
   });
 
   it('keeps the newest of its own sessions, once each, per list', () => {
-    const own = { inFlight: 0, started: [] as readonly string[], finished: [] as readonly string[] };
+    const own = { started: [] as readonly string[], finished: [] as readonly string[] };
     for (let i = 0; i < 20; i += 1) noteOwnSession(own, 'started', `s${i}`);
     noteOwnSession(own, 'started', 's10');
     expect(own.started).toHaveLength(16);
@@ -680,5 +682,102 @@ describe('sessionChangeDropsOwedLoad: another client finishing or replacing the 
     expect(own.finished).toEqual([]);
     noteOwnSession(own, 'finished', 's10');
     expect(own.finished).toEqual(['s10']);
+  });
+});
+
+describe('OwedLoadSession: a session change is checked once, whichever message brings it first', () => {
+  const none = { started: [] as string[], finished: [] as string[] };
+  /** A client on 'a' (from its first bootstrap). */
+  function onA(): OwedLoadSession {
+    const session = new OwedLoadSession();
+    expect(session.seen('a', none)).toBe(false);
+    return session;
+  }
+
+  it("drops on another client's change brought by a bootstrap reply, then by its session_state", () => {
+    const session = onA();
+    expect(session.seen('b', none)).toBe(true);
+    expect(session.seen('b', none)).toBe(false);
+  });
+
+  it("drops on another client's change brought by its session_state, then by a bootstrap reply", () => {
+    const session = onA();
+    expect(session.seen('b', none)).toBe(true);
+    expect(session.seen('b', none)).toBe(false);
+    // And a finish after it, either way.
+    expect(session.seen(null, none)).toBe(true);
+    expect(session.seen(null, none)).toBe(false);
+  });
+
+  it("doesn't drop on this client's own Start or Finish, whichever brings it", () => {
+    const session = onA();
+    expect(session.seen('b', { ...none, started: ['b'] })).toBe(false);
+    expect(session.seen(null, { started: ['b'], finished: ['b'] })).toBe(false);
+  });
+});
+
+describe("isCommandDaemonReading: only the command daemon's own readings count", () => {
+  const LINK = 'link-1';
+  it("takes the daemon's relayed frame and its daemon_decision, on the link this client knows", () => {
+    expect(isCommandDaemonReading({ type: 'telemetry', source: 'daemon', daemonLinkId: LINK }, LINK)).toBe(true);
+    expect(isCommandDaemonReading({ type: 'daemon_decision', daemonLinkId: LINK }, LINK)).toBe(true);
+  });
+
+  it("not a kiosk's frame, an untagged one, one from another link, or any while no link is known", () => {
+    expect(isCommandDaemonReading({ type: 'telemetry', source: 'kiosk', daemonLinkId: LINK }, LINK)).toBe(false);
+    expect(isCommandDaemonReading({ type: 'telemetry', daemonLinkId: LINK }, LINK)).toBe(false);
+    expect(isCommandDaemonReading({ type: 'telemetry', source: 'daemon' }, LINK)).toBe(false);
+    expect(isCommandDaemonReading({ type: 'telemetry', source: 'daemon', daemonLinkId: 'old' }, LINK)).toBe(false);
+    expect(isCommandDaemonReading({ type: 'daemon_decision', daemonLinkId: 'old' }, LINK)).toBe(false);
+    expect(isCommandDaemonReading({ type: 'daemon_decision', daemonLinkId: null }, null)).toBe(false);
+    expect(isCommandDaemonReading({ type: 'error', source: 'daemon', daemonLinkId: LINK }, LINK)).toBe(false);
+  });
+
+  /** Routes [message] as the hook does: to the owed load only when it is the command daemon's reading. */
+  function route(owed: OwedStepLoad, message: OwedLoadFrame & Record<string, unknown>, atMs: number) {
+    return isCommandDaemonReading(message, LINK) ? owed.frame(message, STEP, true, atMs, next()) : null;
+  }
+  const decision = (overrides: Partial<OwedLoadFrame> = {}) => ({
+    type: 'daemon_decision',
+    daemonLinkId: LINK,
+    ...off(overrides),
+  });
+  const kiosk = (overrides: Partial<OwedLoadFrame> = {}) => ({ type: 'telemetry', source: 'kiosk', ...off(overrides) });
+
+  it("with a paired kiosk streaming, delivers on the daemon's readings, whatever the kiosk's frames show", () => {
+    const owed = owedBoth();
+    // The kiosk's frames read the weight on and another attachment: they neither hold it back nor drop a part.
+    expect(route(owed, kiosk({ weight_enabled: true, accessory: 'ROPE' }), 0)).toBeNull();
+    expect(route(owed, decision(), 100)).toBeNull();
+    expect(route(owed, kiosk({ weight_enabled: true, accessory: 'ROPE' }), 200)).toBeNull();
+    expect(route(owed, decision(), 350)).toBeNull();
+    expect(route(owed, kiosk({ accessory: 'ROPE', target_weight_lb: 60 }), 500)).toBeNull();
+    expect(route(owed, decision(), 600)).toEqual(BOTH);
+  });
+
+  it("never delivers, settles, finds it set or drops it on a kiosk's frames alone, or a stale link's", () => {
+    const owed = owedBoth();
+    for (let t = 0; t <= 5000; t += 500) expect(route(owed, kiosk(), t)).toBeNull();
+    expect(route(owed, kiosk({ accessory: 'BAR', target_weight_lb: 60 }), 5100)).toBeNull();
+    expect(route(owed, kiosk({ link_lost: true }), 5200)).toBeNull();
+    for (let t = 5300; t <= 8000; t += 250) {
+      expect(route(owed, { ...decision(), daemonLinkId: 'old' }, t)).toBeNull();
+    }
+    expect(owed.current).toEqual({ accessory: 'BAR', load: LOAD });
+    // Still owed, it goes out on the daemon's own readings.
+    expect(route(owed, decision(), 9000)).toBeNull();
+    expect(route(owed, decision(), 9000 + SETTLE)).toEqual(BOTH);
+  });
+
+  it("takes 'applied' from the daemon's readings only", () => {
+    // A kiosk frame showing the load on the motor doesn't make a refusal of it someone else's.
+    const owed = new OwedStepLoad();
+    owed.sent('BAR', LOAD, STEP, 0);
+    route(owed, kiosk({ accessory: 'BAR', target_weight_lb: 60 }), 10);
+    expect(owed.refused('set_accessory', 'ENGAGED', STEP, 20, next())).toBe('owed');
+    const seen = new OwedStepLoad();
+    seen.sent('BAR', LOAD, STEP, 0);
+    route(seen, decision({ accessory: 'BAR' }), 10);
+    expect(seen.refused('set_accessory', 'ENGAGED', STEP, 20, next())).toBe('applied');
   });
 });

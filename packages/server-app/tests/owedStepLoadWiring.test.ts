@@ -31,6 +31,13 @@ function between(type: string, next: string): string {
   return hook.slice(start, end);
 }
 
+/** The WebSocket effect's owedLoadReading: what a live reading of the command daemon does to the owed load. */
+function reading(): string {
+  const start = hook.indexOf('const owedLoadReading = (reading: OwedLoadFrame, messageSeq: number) => {');
+  expect(start, 'no owedLoadReading').toBeGreaterThanOrEqual(0);
+  return hook.slice(start, hook.indexOf('\n      };\n', start));
+}
+
 describe('the web client owes a step load refused while the weight is on (server-app)', () => {
   it('records each flagged step load for the step shown, and sends it through the shared flagged sender', () => {
     const send = callback('sendStepIntent');
@@ -63,8 +70,8 @@ describe('the web client owes a step load refused while the weight is on (server
     expect(sender).toContain('lastLoadWasAppRef.current.set_accessory = true;');
     expect(sender).toContain('lastLoadWasAppRef.current.set_weight = true;');
     // The delivery goes out through it and nothing else.
-    const telemetry = between('telemetry', 'daemon_status');
-    const delivered = telemetry.slice(telemetry.indexOf("if (owed && 'deliver' in owed) {"));
+    const owedReading = reading();
+    const delivered = owedReading.slice(owedReading.indexOf("if (owed && 'deliver' in owed) {"));
     const body = delivered.slice(0, delivered.indexOf('} else if (owed'));
     expect(body).toContain('sendFlaggedStepLoad(ws, owed.deliver);');
     expect(body).not.toMatch(/ws\.send\(|sendWs\(|enable_weight|toggle_weight/);
@@ -98,11 +105,23 @@ describe('the web client owes a step load refused while the weight is on (server
   });
 
   it('delivers only from a live frame, for the step shown, with this socket and the daemon link up', () => {
-    const telemetry = between('telemetry', 'daemon_status');
-    const live = telemetry.indexOf('if (!frame.snapshot) {');
-    const frame = telemetry.indexOf('owedStepLoad.frame(');
+    // Only the command daemon's own live frame, or its daemon_decision while a paired kiosk's frames are shown.
+    const branch = between('telemetry', 'daemon_decision');
+    const live = branch.indexOf('if (!frame.snapshot) {');
+    const gated = branch.indexOf(
+      'if (isCommandDaemonReading(frame, daemonLinkIdRef.current)) owedLoadReading(frame, messageSeq);'
+    );
     expect(live).toBeGreaterThanOrEqual(0);
-    expect(frame).toBeGreaterThan(live);
+    expect(gated).toBeGreaterThan(live);
+    expect(branch.match(/owedLoadReading\(|owedStepLoad\.frame\(/g)).toHaveLength(1);
+    const decision = between('daemon_decision', 'daemon_status');
+    expect(decision).toContain(
+      'if (isCommandDaemonReading(msg, daemonLinkIdRef.current)) owedLoadReading(msg, messageSeq);'
+    );
+    expect(hook.match(/owedStepLoad\.frame\(/g)).toHaveLength(1);
+    const telemetry = reading();
+    const frame = telemetry.indexOf('owedStepLoad.frame(');
+    expect(frame).toBeGreaterThanOrEqual(0);
     const call = telemetry.slice(frame, telemetry.indexOf(');', frame));
     expect(call).toContain('workoutStartSeqRef.current');
     expect(call).toContain('declarationLinkUpRef.current && ws.readyState === WebSocket.OPEN');
@@ -205,44 +224,46 @@ describe('the web client owes a step load refused while the weight is on (server
   });
 
   it('drops what is owed when another client finishes or replaces the workout, not on its own session changes', () => {
-    // From the live session_state, in order, before the new session is taken as the one shown; not from a bootstrap
-    // reply, which can be older.
+    // One check, against the session last seen for the owed load, from whichever brings a change first: the live
+    // session_state, or a bootstrap reply that no session_state came after (an older one can't undo a newer one).
+    const seen = callback('sessionSeenForOwedLoad');
+    expect(seen).toContain('if (owedLoadSession.seen(next, ownSessionChangesRef.current)) {');
+    expect(seen).toContain('owedLoadDropped(owedStepLoad.clear(), false);');
     const state = between('session_state', 'workout_queued');
-    const drop = state.indexOf(
-      'sessionChangeDropsOwedLoad(sharedSessionIdRef.current, nextSessionId, ownSessionChangesRef.current)'
+    const counted = state.indexOf('sessionStateWsSeqRef.current += 1;');
+    const checked = state.indexOf('sessionSeenForOwedLoad(nextSessionId);');
+    expect(counted).toBeGreaterThanOrEqual(0);
+    expect(checked).toBeGreaterThan(counted);
+    expect(state.indexOf('applySharedSessionId(nextSessionId);')).toBeGreaterThan(checked);
+    const bootstrap = callback('refreshBootstrap');
+    const asked = bootstrap.indexOf('const sessionStateSeqAtStart = sessionStateWsSeqRef.current;');
+    const guard = bootstrap.indexOf('if (sessionStateWsSeqRef.current === sessionStateSeqAtStart) {');
+    expect(asked).toBeGreaterThanOrEqual(0);
+    expect(asked).toBeLessThan(bootstrap.indexOf("await fetch('/api/state'"));
+    expect(guard).toBeGreaterThan(asked);
+    expect(bootstrap.slice(guard, bootstrap.indexOf('}', guard))).toContain(
+      'sessionSeenForOwedLoad(data.sessionState?.activeSessionId ?? null);'
     );
-    expect(drop).toBeGreaterThanOrEqual(0);
-    expect(state.indexOf('owedLoadDropped(owedStepLoad.clear(), false);', drop)).toBeGreaterThan(drop);
-    expect(state.indexOf('applySharedSessionId(nextSessionId);')).toBeGreaterThan(drop);
-    expect(callback('applySharedSessionId')).not.toContain('sessionChangeDropsOwedLoad');
-    // Its own Start, Finish and Free Lift set's session: counted while out, and noted from the reply before the
-    // counter drops (nothing is awaited between them for a Start or Finish, the note is inside the try for the set).
+    expect(callback('applySharedSessionId')).not.toContain('owedStepLoad');
+    // Its own Start and Finish, noted from their reply (nothing awaited before the Start's first load goes out); no
+    // blanket pass while a request is out: a change before the reply drops only the step it already left.
     const start = callback('startWorkoutTemplate');
-    expect(start).toContain('ownSessionChangesRef.current.inFlight += 1;');
-    expect(start).toContain('ownSessionChangesRef.current.inFlight -= 1;');
     const startNote = start.indexOf(
       "if (session?.id) noteOwnSession(ownSessionChangesRef.current, 'started', session.id);"
     );
     expect(startNote).toBeGreaterThan(start.indexOf('const session = body as WorkoutSession | null;'));
     expect(startNote).toBeLessThan(start.indexOf('sendStepIntent('));
+    expect(start.indexOf('++workoutStartSeqRef.current')).toBeLessThan(start.indexOf("await fetch('/api/sessions'"));
     const finish = callback('completeWorkout');
-    expect(finish).toContain('ownSessionChangesRef.current.inFlight += 1;');
-    expect(finish).toContain('ownSessionChangesRef.current.inFlight -= 1;');
     expect(finish.indexOf("noteOwnSession(ownSessionChangesRef.current, 'finished', sessionId);")).toBeGreaterThan(
       finish.indexOf('completed = body as WorkoutSession | null;')
     );
-    const log = callback('logCompletedSet');
-    const counted = log.indexOf('ownSessionChangesRef.current.inFlight += 1;');
-    const noted = log.indexOf("noteOwnSession(ownSessionChangesRef.current, 'started', sess.id);");
-    const uncounted = log.indexOf('ownSessionChangesRef.current.inFlight -= 1;');
-    expect(counted).toBeGreaterThanOrEqual(0);
-    expect(noted).toBeGreaterThan(counted);
-    expect(uncounted).toBeGreaterThan(noted);
-    expect(log.slice(counted, uncounted)).toContain('} finally {');
+    expect(finish.indexOf('++workoutStartSeqRef.current')).toBeLessThan(finish.indexOf('await fetch('));
+    expect(hook).not.toContain('inFlight');
   });
 
   it('clears the owed notice when someone else set all of what was owed', () => {
-    const frame = between('telemetry', 'session_state');
+    const frame = reading();
     const satisfied = frame.indexOf("} else if (owed && 'satisfied' in owed) {");
     expect(satisfied).toBeGreaterThanOrEqual(0);
     expect(frame.slice(satisfied, frame.indexOf('} else if (owed) {', satisfied))).toContain('clearOwedNotice();');
