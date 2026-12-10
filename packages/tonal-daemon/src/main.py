@@ -240,15 +240,16 @@ async def lifespan(_: FastAPI):
     motor.register_telemetry_callback(broadcast_telemetry)
     motor.register_ble_button_callback(on_mcb_ble_button)
     try:
-        await motor.initialize()
+        await motor.initialize(startup=True)
     except DisengageNotConfirmedError as exc:
         # Link is up but the board didn't confirm resistance off: keep the daemon running in FAULT
         # (enables refused; /health, telemetry, the watchdog and WEIGHT OFF work) so it can be
         # cleared the safe way with Switch to Custom Mode, instead of exiting with the weight unknown.
         logger.critical("Daemon starting with the motor in FAULT: %s", exc)
     except LinkLostDuringBringUpError as exc:
-        # The link dropped during the first bring-up: the telemetry loop is already reconnecting
-        # (disengage first), as after any link loss. Stay up in FAULT rather than exit.
+        # The link dropped during the first bring-up, or never came up (port open error, swolectl
+        # BringUpError, handshake timeout): the telemetry loop is already reconnecting (disengage
+        # first), as after any link loss. Stay up in FAULT rather than exit.
         logger.critical("Daemon starting with the motor link lost: %s", exc)
     await ble.start()
     librespot = LibrespotBridge(mock_mode=motor.mock_mode)
