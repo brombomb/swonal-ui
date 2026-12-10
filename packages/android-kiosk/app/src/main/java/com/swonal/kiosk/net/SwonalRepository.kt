@@ -1502,10 +1502,10 @@ class SwonalRepository(
     private var lastReleasedLift: RememberedLift? = null
 
     /**
-     * The set ([SetRepTracker.generation]) [lastReleasedLift] was released in: a kiosk log of that same
-     * set records the lift's load ([releasedLiftForLogLocked]). Guarded by [telemetryLock].
+     * The count ([SetRepTracker.countId]) [lastReleasedLift] was released with: a kiosk log of that same
+     * count records the lift's load ([releasedLiftForLogLocked]). Guarded by [telemetryLock].
      */
-    private var lastReleasedLiftGeneration = NO_SET_GENERATION
+    private var lastReleasedLiftCountId = NO_COUNT_ID
 
     /** Every lifter's remembered settings in memory ([RememberedSettingsCache]). Guarded by [telemetryLock]. */
     private val rememberedCache = RememberedSettingsCache()
@@ -2789,6 +2789,7 @@ class SwonalRepository(
     ) {
         var shouldAutoLogReps: Int? = null
         var shouldAutoLogClaim: SetClaim? = null
+        var shouldAutoLogCount: CountedLift? = null
         var shouldAutoLogTap: SetTap? = null
         var autoCompleteFire: AutoCompleteFire? = null
         var frameSourceSwitched = false
@@ -2852,6 +2853,9 @@ class SwonalRepository(
                         lastAutoLoggedStepKey = stepKey
                         shouldAutoLogReps = autoReps
                         shouldAutoLogClaim = SetClaim(setRepTracker.generation, ui.sessionState.activeSessionId)
+                        // The lift those reps were counted in, as released just above: the log is at its
+                        // load, also if another lift has been released by the time it runs (a busy wait)
+                        shouldAutoLogCount = countedLiftLocked()
                         // In this block, before the log is launched: no tap lands between the count it
                         // takes and the refusal (see adjustSetReps).
                         releaseLogClaim = shouldAutoLogClaim
@@ -2912,6 +2916,7 @@ class SwonalRepository(
 
         val repsToLog = shouldAutoLogReps
         val claimToLog = shouldAutoLogClaim
+        val countToLog = shouldAutoLogCount
         val tapToLog = shouldAutoLogTap
         val fired = autoCompleteFire
         if (repsToLog != null && claimToLog != null) {
@@ -2926,6 +2931,7 @@ class SwonalRepository(
                         claim = claimToLog,
                         setChangedMessage = setChanged,
                         quietIfLoggedSince = tapToLog,
+                        repsCount = countToLog,
                         // Another log is running (e.g. a phone's set for a partner, [logRemoteSet]): wait
                         // for it like a tap does, then log this release. Not twice if that log was this
                         // set: it used the set up (a new generation), so the claim no longer matches,
@@ -2939,7 +2945,8 @@ class SwonalRepository(
                                         waitIfBusy = true,
                                         claim = claimToLog,
                                         setChangedMessage = setChanged,
-                                        quietIfLoggedSince = tapToLog
+                                        quietIfLoggedSince = tapToLog,
+                                        repsCount = countToLog
                                     )
                                 } finally {
                                     endReleaseLog(claimToLog)
@@ -3489,8 +3496,11 @@ class SwonalRepository(
      */
     private data class SetClaim(val generation: Long, val sessionId: String?)
 
-    /** The current set's held count, and the claim a log queued for it now carries. */
-    private data class CurrentSet(val reps: Int, val claim: SetClaim)
+    /**
+     * The current set's held count, the claim a log queued for it now carries, and the count's id
+     * ([SetRepTracker.countId]), read together with it.
+     */
+    private data class CurrentSet(val reps: Int, val claim: SetClaim, val countId: Long)
 
     /**
      * Apply a change of user, routine step or exercise to the held count now instead of on the next
@@ -3500,7 +3510,7 @@ class SwonalRepository(
         synchronized(telemetryLock) {
             val reps = setRepTracker.onSetKey(setKeyOf(ui))
             publishSetRepsLocked()
-            CurrentSet(reps, SetClaim(setRepTracker.generation, ui.sessionState.activeSessionId))
+            CurrentSet(reps, SetClaim(setRepTracker.generation, ui.sessionState.activeSessionId), setRepTracker.countId)
         }
 
     /**
@@ -5927,10 +5937,8 @@ class SwonalRepository(
      * weight was still engaged (logged mid-lift), the last lift released with reps
      * ([lastReleasedLift]), the attachment the kiosk had on the motor for the exercise shown, and
      * the lifter and exercise shown then ([lifterId], [exerciseId]): the engaged lift is theirs, and
-     * a phone log for another lifter or exercise is not that lift. [releasedGeneration] is the set
-     * the released lift was released in ([lastReleasedLiftGeneration]); [heldFromEarlier], whether
-     * the count held is still an earlier engagement's ([SetRepTracker.heldFromEarlierEngagement]: a
-     * re-grip that has counted nothing yet).
+     * a phone log for another lifter or exercise is not that lift. [releasedCountId] is the count the
+     * released lift was released with ([lastReleasedLiftCountId]).
      */
     private class LiftAtLog(
         val liftId: Long,
@@ -5939,42 +5947,53 @@ class SwonalRepository(
         val accessory: String?,
         val lifterId: String?,
         val exerciseId: String?,
-        val releasedGeneration: Long,
-        val heldFromEarlier: Boolean
+        val releasedCountId: Long
     ) {
         /** This snapshot with no released lift: a kiosk log passes the lift it logged itself ([rememberLoggedLocked]). */
         fun withoutReleased(): LiftAtLog =
-            LiftAtLog(liftId, engaged, null, accessory, lifterId, exerciseId, NO_SET_GENERATION, heldFromEarlier)
+            LiftAtLog(liftId, engaged, null, accessory, lifterId, exerciseId, NO_COUNT_ID)
+
+        /** The count [countId] (read with the reps logged), and the released lift if it is that count's. */
+        fun countedLift(countId: Long): CountedLift =
+            CountedLift(countId, released?.takeIf { releasedCountId == countId })
 
         companion object {
-            val NONE = LiftAtLog(0L, false, null, null, null, null, NO_SET_GENERATION, false)
+            val NONE = LiftAtLog(0L, false, null, null, null, null, NO_COUNT_ID)
         }
     }
+
+    /**
+     * A held count ([SetRepTracker.countId]) and the lift released with it ([lastReleasedLift]), or
+     * null when no lift was released with it (none yet, or with nothing counted in that engagement).
+     */
+    private class CountedLift(val countId: Long, val lift: RememberedLift?)
+
+    /** Under [telemetryLock]: the count held now, and the lift released with it. */
+    private fun countedLiftLocked(): CountedLift =
+        CountedLift(setRepTracker.countId, lastReleasedLift?.takeIf { lastReleasedLiftCountId == setRepTracker.countId })
 
     /** Under [telemetryLock]: see [LiftAtLog]. [ui] is the snapshot's state. */
     private fun liftAtLogLocked(telemetry: TelemetryFrame, ui: KioskUiState, accessory: String?): LiftAtLog =
         LiftAtLog(
             liftSeq.get(), telemetry.weightEnabled, lastReleasedLift, accessory, ui.activeUser?.id, ui.activeExercise?.id,
-            lastReleasedLiftGeneration, setRepTracker.heldFromEarlierEngagement
+            lastReleasedLiftCountId
         )
 
     /**
      * Under [telemetryLock], for a kiosk set log ([logCompletedSetInternal]): the lift whose reps the set
      * holds, as captured at its release ([LiftAtLog.released]), so the set is logged (and remembered) at
      * the weight, mode and modifier it was lifted at, not at the dial at the tap, which can have moved
-     * since (the lifter setting up their next set). The last lift released with reps counted, if it was
-     * released in the set being logged ([setGeneration]: no log, reset, lifter, step or exercise change
-     * since), by [lifterId] on [exerciseId], and not logged yet ([lastLoggedLiftId]). A re-grip since
-     * that has counted nothing leaves it the lift held, as the held count does ([SetRepTracker]: the
-     * latest engagement that counts wins), also while that re-grip is still engaged at the log
-     * ([LiftAtLog.heldFromEarlier]). Otherwise null: the log records the snapshot's load (the lift in
-     * hand when logged with the weight on, the load shown when there is no lift of its own).
+     * since (the lifter setting up their next set). The lift released with the count the logged reps
+     * were taken from ([counted]: read with them, or at the release for the release auto-log), by
+     * [lifterId] on [exerciseId], and not logged yet ([lastLoggedLiftId]). That count ends with a log,
+     * a reset, a lifter, step or exercise change, and a later engagement's counted rep, which replaces
+     * it (also when a correction then takes that rep back). A re-grip since that has counted nothing
+     * leaves it the count held ([SetRepTracker]: the latest engagement that counts wins), also while
+     * that re-grip is still engaged at the log. Otherwise null: the log records the snapshot's load (the
+     * lift in hand when logged with the weight on, the load shown when there is no lift of its own).
      */
-    private fun releasedLiftForLogLocked(at: LiftAtLog, lifterId: String, exerciseId: String, setGeneration: Long): RememberedLift? =
-        at.released?.takeIf {
-            (!at.engaged || at.heldFromEarlier) && it.liftId > lastLoggedLiftId && at.releasedGeneration == setGeneration &&
-                it.lifterId == lifterId && it.exerciseId == exerciseId
-        }
+    private fun releasedLiftForLogLocked(counted: CountedLift, lifterId: String, exerciseId: String): RememberedLift? =
+        counted.lift?.takeIf { it.liftId > lastLoggedLiftId && it.lifterId == lifterId && it.exerciseId == exerciseId }
 
     /**
      * Under [telemetryLock], from the frame handler: a live frame showed the weight engage. A new lift
@@ -6086,7 +6105,7 @@ class SwonalRepository(
             logged = false
         )
         lastReleasedLift = rememberLocked(withAutoFieldsLocked(lift, ui.currentStep, ui))
-        lastReleasedLiftGeneration = setRepTracker.generation
+        lastReleasedLiftCountId = setRepTracker.countId
     }
 
     /**
@@ -8101,6 +8120,9 @@ class SwonalRepository(
      *   [PROMPT_SET_CHANGED].
      * @param prompted the confirmed "No reps counted" prompt's record of the lift that was in hand
      *   when it opened ([RepConfirmTarget.lift]): remembered with the entered count.
+     * @param repsCount the count [repsOverride] was taken from, and the lift released with it, when
+     *   that was read before this call (the release auto-log: at the release, so a lift released
+     *   since doesn't lend it its load); null: the count read here with the held reps.
      */
     private suspend fun logCompletedSetInternal(
         repsOverride: Int? = null,
@@ -8114,7 +8136,8 @@ class SwonalRepository(
         claim: SetClaim? = null,
         setChangedMessage: String? = PROMPT_SET_CHANGED,
         quietIfLoggedSince: SetTap? = null,
-        prompted: RememberedLift? = null
+        prompted: RememberedLift? = null,
+        repsCount: CountedLift? = null
     ) {
         // A claim that no longer matches: says so, unless the set was logged since (see the KDoc).
         fun tellSetChanged() {
@@ -8379,7 +8402,10 @@ class SwonalRepository(
             // release (or during a re-grip that has counted nothing), the lift as released. Otherwise
             // (logged mid-lift, or no lift of its own) the snapshot's load. A Work-In partner's load for this set goes out in the same mode and %.
             val lifted = prompted
-                ?: synchronized(telemetryLock) { releasedLiftForLogLocked(liftAtLog, user.id, exercise.id, genAtLog) }
+                ?: synchronized(telemetryLock) {
+                    val counted = repsCount ?: liftAtLog.countedLift(current.countId)
+                    releasedLiftForLogLocked(counted, user.id, exercise.id)
+                }
             val loggedWeightLb = lifted?.weightLb ?: telemetry.targetWeightLb
             val loggedMode = lifted?.mode ?: telemetry.profileMode
             val loggedModifierPct = lifted?.modifierPct ?: telemetry.modifierPct
@@ -10119,8 +10145,8 @@ class SwonalRepository(
     companion object {
         const val MAX_COACH_DELTA_LB = 20.0
 
-        /** No set ([SetRepTracker.generation], which starts at 0): no released lift is recorded for one. */
-        private const val NO_SET_GENERATION = -1L
+        /** No count ([SetRepTracker.countId], which starts at 0): no released lift is recorded for one. */
+        private const val NO_COUNT_ID = -1L
         /**
          * Home Assistant's workout_completed event describes the whole session (every lifter's sets and
          * volume), so its PR count is whole-session too; only the Nostr share is the owner's own.

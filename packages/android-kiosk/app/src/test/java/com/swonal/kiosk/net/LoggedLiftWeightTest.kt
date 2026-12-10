@@ -34,6 +34,7 @@ import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * A kiosk set log records the load the set was lifted at (as captured at its release), not the dial at the
@@ -239,6 +240,100 @@ class LoggedLiftWeightTest {
         // Memory has the lift that counted, not the 60 in hand
         assertEquals(50.0, savedBench()?.weightLb)
         assertEquals(6, savedBench()?.lastReps)
+    }
+
+    @Test
+    fun `a later lift whose rep replaced the count is not logged at the earlier lift, also once taken back and given again`() {
+        liftAndRelease(50.0, reps = 8)
+        turnDial(70.0)
+        // The next lift at 70 counts a rep, which replaces the 8; it is taken back, the weight goes off
+        // with 0 counted (nothing remembered at that release), and the rep is given back by hand
+        frame(on = true, lb = 70.0)
+        frame(on = true, reps = 1, lb = 70.0)
+        assertTrue(repo.adjustSetReps(-1))
+        frame(on = false, lb = 70.0)
+        assertTrue(repo.adjustSetReps(+1))
+        val set = logSet()
+        // The rep is the 70 lb lift's: logged at the load shown, as with no released lift of its own
+        assertEquals(1, set["repsCompleted"]!!.jsonPrimitive.int)
+        assertEquals(70.0, set.weightLb())
+        // Memory keeps the 50 lb lift as released, not with the later lift's rep
+        assertEquals(50.0, savedBench()?.weightLb)
+        assertEquals(8, savedBench()?.lastReps)
+    }
+
+    @Test
+    fun `a rep counted between the log's snapshot and its count read is not logged at the earlier lift`() {
+        liftAndRelease(50.0, reps = 8)
+        turnDial(70.0)
+        // Right after the log reads the lift (weight off then), the next lift at 70 counts its first rep,
+        // so the count the log reads next is that lift's
+        repo.afterLogSnapshotForTest = {
+            repo.afterLogSnapshotForTest = null
+            frame(on = true, lb = 70.0)
+            frame(on = true, reps = 1, lb = 70.0)
+        }
+        val set = logSet()
+        assertEquals(1, set["repsCompleted"]!!.jsonPrimitive.int)
+        assertEquals(70.0, set.weightLb())
+        assertEquals(8, savedBench()?.lastReps)
+    }
+
+    @Test
+    fun `a rep counted after a snapshot taken during a re-grip is logged at the lift in hand, not the earlier lift`() {
+        liftAndRelease(50.0, reps = 8)
+        turnDial(70.0)
+        // Gripped again at 70: the log reads the lift with the weight on and nothing counted yet, then the
+        // grip's first rep is counted before the log reads the count
+        frame(on = true, lb = 70.0)
+        repo.afterLogSnapshotForTest = {
+            repo.afterLogSnapshotForTest = null
+            frame(on = true, reps = 1, lb = 70.0)
+        }
+        val set = logSet()
+        assertEquals(1, set["repsCompleted"]!!.jsonPrimitive.int)
+        assertEquals(70.0, set.weightLb())
+        // Memory has the lift in hand with its rep, as history does
+        assertEquals(70.0, savedBench()?.weightLb)
+        assertEquals(1, savedBench()?.lastReps)
+    }
+
+    @Test
+    fun `a release auto-log that waits for another log is logged at its own lift, not one released meanwhile`() {
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(
+                id = "t-test", userId = "u-alex", name = "Test",
+                blocks = listOf(WorkoutBlock(items = listOf(WorkoutBlockItem(BENCH, sets = 2, targetReps = 8, targetWeightLb = 50.0))))
+            )
+        )
+        awaitTrue("routine started") { repo.uiStateFlow.value.routineSteps.isNotEmpty() }
+        // Another log (a partner's phone log, say) holds the set-log lock as the weight goes off at the goal
+        val logSetMutex = SwonalRepository::class.java.getDeclaredField("logSetMutex")
+            .apply { isAccessible = true }.get(repo) as kotlinx.coroutines.sync.Mutex
+        val busy = AtomicInteger(0)
+        val retried = CountDownLatch(1)
+        repo.onLogSetBusyForTest = { busy.incrementAndGet() }
+        repo.afterLogSetBusyRetryForTest = { retried.countDown() }
+        try {
+            assertTrue(logSetMutex.tryLock())
+            try {
+                liftAndRelease(50.0, reps = 8)
+                awaitTrue("the release's auto-log waits") { busy.get() >= 1 }
+                // Meanwhile a lift at 70 counts a rep and is released
+                turnDial(70.0)
+                liftAndRelease(70.0, reps = 1)
+            } finally {
+                logSetMutex.unlock()
+            }
+            assertTrue(retried.await(15, TimeUnit.SECONDS), "the auto-log ran")
+        } finally {
+            repo.onLogSetBusyForTest = null
+            repo.afterLogSetBusyRetryForTest = null
+        }
+        awaitTrue("set_logged broadcast") { loggedSets.isNotEmpty() }
+        val set = loggedSets.first()
+        assertEquals(8, set["repsCompleted"]!!.jsonPrimitive.int)
+        assertEquals(50.0, set.weightLb())
     }
 
     @Test

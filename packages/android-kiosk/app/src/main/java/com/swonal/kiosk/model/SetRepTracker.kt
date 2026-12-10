@@ -74,6 +74,16 @@ class SetRepTracker {
         private set
 
     /**
+     * Names the count held: changes when the set ends (as [generation] does) and when an engagement's
+     * board count starts, at its first counted rep (from 0, or from a reset's baseline; it replaces a
+     * count held from an earlier engagement). The lifter's
+     * corrections don't change it: they edit the count held. A lift's load recorded with this at its
+     * release belongs to the count only while it is unchanged (SwonalRepository logs a set at that load).
+     */
+    var countId: Long = 0L
+        private set
+
+    /**
      * Whether the set is held for the −1 / +1 buttons with the weight off: reps counted, a
      * correction, or a tap accepted for it (so a set counted only by hand and taken back to 0 can
      * still get its +1 back). False once the set ends.
@@ -127,6 +137,7 @@ class SetRepTracker {
                     tapped = false
                 }
                 heldAcrossRelease = false
+                countId++
             }
             countedReps = counted
             // The board restarted its count below a −1 correction: keep the sum at 0, not below it,
@@ -182,6 +193,7 @@ class SetRepTracker {
         tapped = false
         heldAcrossRelease = false
         generation++
+        countId++
     }
 
     companion object {

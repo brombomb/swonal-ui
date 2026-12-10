@@ -28,6 +28,34 @@ class SetRepTrackerTest {
     }
 
     @Test
+    fun `countId changes when an engagement's count starts or the set ends, not on a correction or a re-grip with no rep`() {
+        val tracker = SetRepTracker()
+        tracker.onFrame(0, KEY, weightOn = true)
+        val start = tracker.countId
+        tracker.onFrame(1, KEY, weightOn = true)
+        val first = tracker.countId
+        assertNotEquals(start, first, "the first counted rep starts this engagement's count")
+        tracker.onFrame(4, KEY, weightOn = true)
+        tracker.onFrame(0, KEY, weightOn = false)
+        assertEquals(first, tracker.countId, "more reps and the release keep the same count")
+        assertTrue(tracker.adjust(-1))
+        tracker.onFrame(0, KEY, weightOn = true)
+        tracker.onFrame(0, KEY, weightOn = false)
+        assertEquals(first, tracker.countId, "a correction and a re-grip that counts nothing keep it")
+        tracker.onFrame(0, KEY, weightOn = true)
+        tracker.onFrame(1, KEY, weightOn = true)
+        val replaced = tracker.countId
+        assertNotEquals(first, replaced, "a later engagement's rep replaces the count")
+        assertTrue(tracker.adjust(-1))
+        assertEquals(replaced, tracker.countId, "taking that rep back doesn't give the count back")
+        tracker.reset()
+        assertNotEquals(replaced, tracker.countId)
+        val afterReset = tracker.countId
+        tracker.onSetKey("other")
+        assertNotEquals(afterReset, tracker.countId, "a set change ends the count")
+    }
+
+    @Test
     fun `V1 frames - Complete and Log Set after weight off logs 4, no dialog`() {
         val tracker = SetRepTracker()
         assertEquals(4, tracker.replay(v1FourReps))
