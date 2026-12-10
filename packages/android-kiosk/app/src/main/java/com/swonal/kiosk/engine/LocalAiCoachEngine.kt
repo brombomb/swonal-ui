@@ -60,8 +60,8 @@ data class ExtendedCoachSuggestedAction(
     val enabled: Boolean? = null,
     val label: String = "",
     /**
-     * A spoken weight step larger than the most a voice step may change, or a spoken weight outside
-     * the range the motor allows, cut down to fit.
+     * A spoken weight step larger than the most a coach step may change, or a spoken weight outside
+     * the range the motor allows, brought inside it.
      */
     val capped: Boolean = false
 )
@@ -319,7 +319,7 @@ class LocalAiCoachEngine(
                 "set_weight_delta" -> {
                     val d = action.deltaLb ?: 0.0
                     val tap = "Tap the button for ${coachWeightText(abs(d), unit)} ${if (d > 0) "more" else "less"}."
-                    if (action.capped) "Voice changes are capped at ${coachWeightText(MAX_VOICE_DELTA_LB, unit)}. $tap" else tap
+                    if (action.capped) "Coach steps are capped at ${coachWeightText(MAX_VOICE_DELTA_LB, unit)}. $tap" else tap
                 }
                 "set_weight_target" -> action.targetLb?.let { lb ->
                     val tap = "Tap to set ${coachWeightText(lb, unit, exact = false)}."
@@ -339,7 +339,8 @@ class LocalAiCoachEngine(
                     ?: "Tap Routines & Exercises to pick it."
                 "complete_set" -> "Tap Complete to log the set."
                 "skip_rest" -> "Tap the button to end your rest."
-                else -> "Got it, ${user?.name ?: "athlete"} — ready to ${action.label.lowercase(Locale.US)}."
+                // Not the label: Voice hearing it back could read the command again.
+                else -> "Use the kiosk controls for that."
             }
             return DetailedAskResult("local", DEFAULT_LOCAL_MODEL, reply, fallbackReason, action)
         }
@@ -567,7 +568,8 @@ class LocalAiCoachEngine(
          * "stop weight release" from "Stop, rack it".
          */
         private const val SPOKEN_DISENGAGE_REPLACEMENT = "motor off"
-        private const val MAX_VOICE_DELTA_LB = 20.0
+        /** The most one coach weight step changes the load, either way (the kiosk's cap too). */
+        const val MAX_VOICE_DELTA_LB = 20.0
         private val SELECT_EX_REGEX = Regex(
             "^(?:switch\\s+(?:exercise\\s+|workout\\s+|movement\\s+)?to|change\\s+(?:exercise\\s+|workout\\s+|movement\\s+)?to|select\\s+exercise|load\\s+exercise|start\\s+exercise|do)\\s+(.+)$",
             RegexOption.IGNORE_CASE

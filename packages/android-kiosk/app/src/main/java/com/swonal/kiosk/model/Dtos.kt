@@ -632,6 +632,7 @@ data class CoachConfig(
 data class CoachSuggestedAction(
     val type: String,
     val deltaLb: Double? = null,
+    /** A weight target, canonical lb. The coach HTTP payloads (`/api/coach/ask`) name it `targetLb`. */
     val weightLb: Double? = null,
     val label: String = ""
 )

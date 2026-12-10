@@ -103,7 +103,7 @@ class CoachSuggestionTest {
     fun `a capped step says it was capped`() = withCoachRepo {
         repo.askCoach("add 50 pounds")
         val reply = awaitCoachReply()
-        assertEquals("Voice changes are capped at 20 LB. Tap the button for 20 LB more.", reply)
+        assertEquals("Coach steps are capped at 20 LB. Tap the button for 20 LB more.", reply)
         assertEquals(20.0, repo.uiStateFlow.value.coachAction?.deltaLb)
     }
 

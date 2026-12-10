@@ -9848,7 +9848,8 @@ class SwonalRepository(
                 }
                 // sanitizeCoachAction keeps a step only with its deltaLb and a target only with its weightLb.
                 val targetLb = safe.weightLb ?: (_telemetryFlow.value.targetWeightLb + (safe.deltaLb ?: 0.0))
-                // Refused anyway (the weight engaged, or the kiosk locked, since the check above): keep it.
+                // Refused anyway (the weight engaged or the kiosk locked since the check above, or an
+                // experimental mode is off, which shows its own message): keep it.
                 if (setWeight(targetLb, allowWhileEngaged = false, byLifter = true) == MotorSend.REFUSED) {
                     if (isWeightCurrentlyEngaged()) {
                         _effectsFlow.tryEmit(KioskEffect.ShowMessage("Disengage weight before applying Coach load change"))
@@ -9867,9 +9868,12 @@ class SwonalRepository(
      */
     suspend fun saveCoachConfig(provider: String, model: String, apiKey: String?, baseUrl: String?): CoachConfig {
         check(!_uiStateFlow.value.authRequired) { "Unlock the kiosk to change AI Coach settings" }
-        val cfg = localAiCoach.setConfig(provider = provider, model = model, apiKey = apiKey, baseUrl = baseUrl)
-        coachConfigSaved(cfg)
-        return cfg
+        // Not cancelled with the dialog that asked (it closes when the weight engages): a saved config
+        // always reaches the screen.
+        return withContext(NonCancellable) {
+            localAiCoach.setConfig(provider = provider, model = model, apiKey = apiKey, baseUrl = baseUrl)
+                .also { coachConfigSaved(it) }
+        }
     }
 
     /** Shows [cfg], just saved, on the kiosk (the coach row follows it) and queues it for sync. */
@@ -9987,7 +9991,7 @@ class SwonalRepository(
     }
 
     companion object {
-        const val MAX_COACH_DELTA_LB = 20.0
+        const val MAX_COACH_DELTA_LB = LocalAiCoachEngine.MAX_VOICE_DELTA_LB
         /**
          * The coach's reply when the lifter tells it to turn the weight off ([askCoach]). It says the
          * weight off was asked for, not that the motor let go: only telemetry from the motor shows that

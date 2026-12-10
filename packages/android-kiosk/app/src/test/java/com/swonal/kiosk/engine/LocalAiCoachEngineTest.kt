@@ -163,7 +163,7 @@ class LocalAiCoachEngineTest {
     fun `a capped voice step says so, and labels show what is sent in the lifter's unit`() = runBlocking {
         val coach = LocalAiCoachEngine(lifterDb("LB"), PlaintextTestCipher)
         val capped = coach.ask("u-1", "add 50 pounds", currentWeightLb = 45.0)
-        assertEquals("Voice changes are capped at 20 LB. Tap the button for 20 LB more.", capped.reply)
+        assertEquals("Coach steps are capped at 20 LB. Tap the button for 20 LB more.", capped.reply)
         assertEquals("Add +20 lb", capped.suggestedAction?.label)
         assertEquals(20.0, capped.suggestedAction?.deltaLb)
 
@@ -172,7 +172,7 @@ class LocalAiCoachEngineTest {
         val kgLifter = LocalAiCoachEngine.detectVoiceCommand("drop 10 pounds", defaultUnit = "KG")
         assertEquals("Drop -4.5 kg", kgLifter?.label)
         val kgCapped = LocalAiCoachEngine(lifterDb("KG"), PlaintextTestCipher).ask("u-1", "add 20")
-        assertEquals("Voice changes are capped at 9.1 KG. Tap the button for 9.1 KG more.", kgCapped.reply)
+        assertEquals("Coach steps are capped at 9.1 KG. Tap the button for 9.1 KG more.", kgCapped.reply)
     }
 
     @Test
