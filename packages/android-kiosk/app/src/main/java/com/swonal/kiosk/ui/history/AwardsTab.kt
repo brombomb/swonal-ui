@@ -32,8 +32,8 @@ import java.util.TimeZone
 
 /**
  * Awards tab: the lifter's score, current and longest weekly streak, what this week still needs, and
- * the awards closest to done ("Next up"). Everything is computed from History data by [awardsFor]; a
- * failed read shows an error row, never zeros.
+ * the awards closest to done ("Next up"), then every ladder and badge ([AwardsCollection]). Everything
+ * is computed from History data by [awardsFor]; a failed read shows an error row, never zeros.
  */
 class AwardsTab : HistoryPage {
     override val title: String = "Awards"
@@ -287,6 +287,7 @@ private class AwardsPanel(
         body.removeAllViews()
         renderHeader(AwardsTabModel.header(state, key.weekStart))
         renderNextUp(AwardsTabModel.nextUp(state.progress, key.unit))
+        AwardsCollection(host, ::sectionTitle).render(body, state, key)
         hasContent = true
         // After layout, so the content is tall enough to scroll back to where it was.
         scroller.post {

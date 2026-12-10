@@ -4,6 +4,7 @@ import androidx.sqlite.execSQL
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.history.HistoryCalendar
 import com.swonal.kiosk.history.HistoryCalendar.PeriodKind
+import com.swonal.kiosk.history.MuscleReadiness
 import com.swonal.kiosk.util.IsoTime
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
@@ -20,7 +21,11 @@ import java.util.concurrent.CountDownLatch
 
 class SummaryQueriesDbTest {
 
-    private val db = SwonalDatabase(":memory:")
+    private var profileLoads = 0
+    private val db = SwonalDatabase(":memory:", loadReadinessProfiles = {
+        profileLoads++
+        MuscleReadiness.parseProfiles(java.io.File("../../catalog/exercises.json").readText())
+    })
     private val ny = TimeZone.getTimeZone("America/New_York")
     private val min = 60_000L
 
@@ -84,6 +89,67 @@ class SummaryQueriesDbTest {
         set("a8", "w4", at("2026-12-04 09:20"), weight = 200, deleted = true)
         set("t1", "w4", at("2026-12-04 09:25"), weight = 150, lifter = taylor)
         rebuildPrLog()
+    }
+
+    @Test
+    fun `readiness uses set time and current ownership and deletion state`() = runBlocking {
+        session("readiness", now - 8 * 24 * 60 * min)
+        set("own", "readiness", now)
+        set("legacy", "readiness", now - 36 * 60 * min)
+        set("partner", "readiness", now, lifter = taylor)
+        set("backfilled", "readiness", now - 72 * 60 * min)
+        set("older", "readiness", now - 6 * 24 * 60 * min)
+        set("deleted", "readiness", now, deleted = true)
+        exec("UPDATE set_logs SET user_id = NULL WHERE id = 'legacy'")
+        exec("UPDATE set_logs SET user_id_inferred = 1 WHERE id = 'backfilled'")
+        exec("""UPDATE exercises SET muscle_groups = '["Chest","Triceps"]' WHERE id = '$press'""")
+
+        assertEquals(0, profileLoads)
+        val muscles = db.muscleReadiness(alex, now).muscles
+        assertEquals(4.0, muscles.first().weightedSets)
+        assertEquals(2.0, muscles.first().recentWeightedSets)
+        assertEquals(1.5, muscles.first().recentExposure)
+        assertEquals(2, muscles.first().inferredSets)
+        assertEquals(1.0, muscles.last().recentWeightedSets)
+        assertEquals(0.75, muscles.last().recentExposure)
+        assertEquals(1.0, db.muscleReadiness(taylor, now).muscles.first().weightedSets)
+
+        exec("UPDATE set_logs SET reps_completed = 0 WHERE id = 'own'")
+        assertEquals(0.5, db.muscleReadiness(alex, now).muscles.first().recentExposure)
+        exec("UPDATE set_logs SET deleted_at_ms = 1 WHERE id = 'legacy'")
+        assertEquals(0.0, db.muscleReadiness(alex, now).muscles.first().recentWeightedSets)
+        exec("UPDATE set_logs SET deleted_at_ms = NULL WHERE id = 'legacy'")
+        assertEquals(0.5, db.muscleReadiness(alex, now).muscles.first().recentExposure)
+        assertEquals(1, profileLoads)
+    }
+
+    @Test
+    fun `readiness applies exact UTC bounds to restored timestamps`() = runBlocking {
+        val snapshotTime = at("2026-12-04 19:15") // Dec 5 at 00:15 UTC.
+        session("restored-readiness", snapshotTime - MuscleReadiness.WEEK_MS)
+        set("inside", "restored-readiness", snapshotTime)
+        set("expired", "restored-readiness", snapshotTime)
+        set("latest", "restored-readiness", snapshotTime)
+        set("future", "restored-readiness", snapshotTime)
+        exec("UPDATE set_logs SET timestamp = '2026-11-27T19:15:00.001-05:00' WHERE id = 'inside'")
+        exec("UPDATE set_logs SET timestamp = '2026-11-28T05:15:00+05:00' WHERE id = 'expired'")
+        exec("UPDATE set_logs SET timestamp = '2026-12-05T14:15:00+14:00' WHERE id = 'latest'")
+        exec("UPDATE set_logs SET timestamp = '2026-12-04T19:15:00.001-05:00' WHERE id = 'future'")
+
+        val estimate = db.muscleReadiness(alex, snapshotTime)
+        assertEquals(2000.0, estimate.volumeLb)
+        assertEquals(2.0, estimate.muscles.single().weightedSets)
+        assertEquals(1.0, estimate.muscles.single().recentWeightedSets)
+        assertEquals(snapshotTime, estimate.muscles.single().lastTrainedMs)
+    }
+
+    @Test
+    fun `readiness maps a catalog press to pecs and its secondary muscles`() = runBlocking {
+        exec("UPDATE exercises SET catalog_key = 'bench-press' WHERE id = '$press'")
+        session("press-readiness", now)
+        set("press-set", "press-readiness", now)
+        val muscles = db.muscleReadiness(alex, now).muscles.associate { it.group to it.weightedSets }
+        assertEquals(mapOf("Pecs" to 1.0, "Triceps" to 0.5, "Front delts" to 0.5), muscles)
     }
 
     private val now get() = at("2026-12-04 10:00")

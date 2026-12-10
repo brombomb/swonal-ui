@@ -188,11 +188,9 @@ class EmbeddedSwonalServer(
             path == "/api/spotify/callback" ||
             path == "/api/tls/ca.crt"
 
-        val auth = runBlocking { checkRequestAuth(session) }
-        if (!publicApiPath && !auth.authenticated) {
-            return jsonError(Response.Status.UNAUTHORIZED, "Passcode authentication required")
+        return router.dispatch(session, path) {
+            checkRequestAuth(session).takeIf { publicApiPath || it.authenticated }
         }
-        return router.dispatch(session, path, auth)
     }
 
     private fun handleMediaRequest(rawPath: String): Response {
@@ -424,12 +422,10 @@ class EmbeddedSwonalServer(
                 authSessions.remove(sessionId)
             }
         }
-        val bearer = extractBearerToken(session)
-        val validToken = if (!bearer.isNullOrBlank()) repo.localEngine.verifyApiToken(bearer) else false
-        val hasCredentials = validCookie || validToken
-        val status = repo.localEngine.getAuthStatus(
+        val (status, hasCredentials) = repo.localEngine.authenticateRequest(
             isLoopbackClient = isLoop,
-            isSessionAuthenticated = hasCredentials
+            hasValidCookie = validCookie,
+            bearerToken = extractBearerToken(session)
         )
         return RequestAuthContext(
             isLoopback = isLoop,
