@@ -25,6 +25,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.swonal.kiosk.engine.LocalAiCoachEngine
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -305,7 +306,8 @@ class CoachPromptDialog : BaseSwonalDialog() {
             putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
         }
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, "swonal_coach")
+        // Speak no weight-off phrase: the kiosk's Voice may be listening and would turn it into a weight off.
+        tts?.speak(LocalAiCoachEngine.spokenCoachText(text), TextToSpeech.QUEUE_FLUSH, params, "swonal_coach")
     }
 
     override fun onDestroyView() {
