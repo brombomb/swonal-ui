@@ -32,6 +32,12 @@ class StepLoadStatus(
         /** The kiosk is locked, as a locked set_weight's error code. */
         const val REASON_LOCKED = "LOCKED"
 
+        /**
+         * An AUTO routine step's weight for its lifter isn't known on the kiosk yet (their Auto-Adjust setting or records
+         * still loading): nothing is sent, rather than the step's own weight.
+         */
+        const val REASON_AUTO_UNKNOWN = "AUTO_UNKNOWN"
+
         /** The longest id a Companion may give its step_load. */
         const val ID_MAX = 64
 
@@ -46,6 +52,7 @@ class StepLoadStatus(
             REASON_USER_CHANGED -> "The lifter changed, so the step load was dropped"
             REASON_LOCKED -> "Kiosk is locked: the step load was not sent"
             REASON_SET_UNLOGGED -> "Next weight loads once this set is logged"
+            REASON_AUTO_UNKNOWN -> "The kiosk was still loading this lifter's AUTO weight, so this step's attachment and weight were not loaded. Go to the step again in a moment, or set them yourself before lifting."
             else -> "Invalid step load"
         }
     }

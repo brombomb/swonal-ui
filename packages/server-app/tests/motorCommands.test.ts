@@ -181,17 +181,17 @@ describe('stepLoadAnswerEffect', () => {
   const sent = { id: 'web-2', state: 'sent' as const, message: 'Step load sent' };
 
   it("shows the newest step load's owed answer, and ignores an older one's", () => {
-    expect(stepLoadAnswerEffect(owed, 'web-2', null)).toEqual({ show: owed.message });
-    expect(stepLoadAnswerEffect(owed, 'web-3', null)).toBeNull();
+    expect(stepLoadAnswerEffect(owed, 'web-2', null, [])).toEqual({ show: owed.message });
+    expect(stepLoadAnswerEffect(owed, 'web-3', null, [])).toBeNull();
   });
 
   it("clears an older step load's owed notice once the newest one is sent", () => {
-    expect(stepLoadAnswerEffect(sent, 'web-2', 'web-1')).toBe('clear');
-    expect(stepLoadAnswerEffect(sent, 'web-2', 'web-2')).toBe('clear');
+    expect(stepLoadAnswerEffect(sent, 'web-2', 'web-1', [])).toBe('clear');
+    expect(stepLoadAnswerEffect(sent, 'web-2', 'web-2', [])).toBe('clear');
   });
 
   it('leaves a notice about something else, and changes nothing for an older answer', () => {
-    expect(stepLoadAnswerEffect(sent, 'web-2', null)).toBeNull();
-    expect(stepLoadAnswerEffect(sent, 'web-3', 'web-1')).toBeNull();
+    expect(stepLoadAnswerEffect(sent, 'web-2', null, [])).toBeNull();
+    expect(stepLoadAnswerEffect(sent, 'web-3', 'web-1', [])).toBeNull();
   });
 });
