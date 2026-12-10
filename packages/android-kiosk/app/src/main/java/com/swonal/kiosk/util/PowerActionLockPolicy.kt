@@ -278,8 +278,9 @@ object PowerActionLockPolicy {
      * requests count: [untilCommand] owns the lock channel meanwhile, so nobody else's request is
      * on the wire. [weightReportedOn] should latch any weight-on reading since the weight was
      * confirmed off, or on the no-answer path since the attempt began. [prepare] returns whether
-     * the pending-power record was saved to disk; on the no-answer path a restart goes ahead only if
-     * it was ([BeforeCommand.REFUSE_RECORD_NOT_SAVED]).
+     * the pending-power record was saved to disk; on either path the command goes ahead only if it
+     * was ([BeforeCommand.REFUSE_RECORD_NOT_SAVED]), so the dispatch record is never written after a
+     * failed preparation write.
      */
     suspend fun prepareCommand(
         listening: Boolean,
@@ -327,7 +328,8 @@ object PowerActionLockPolicy {
             // The marker gates only the no-answer path (see resolveLock).
             listening && ownershipUncertain() -> BeforeCommand.REFUSE_OWNERSHIP_UNCERTAIN
             weightReportedOn() -> BeforeCommand.REFUSE_WEIGHT_ON
-            listening && !recordSaved -> BeforeCommand.REFUSE_RECORD_NOT_SAVED
+            // Any record-write failure refuses the attempt, on both paths ([AttemptRecord]).
+            !recordSaved -> BeforeCommand.REFUSE_RECORD_NOT_SAVED
             ownError.get() -> BeforeCommand.REFUSE
             ownAck.get() -> BeforeCommand.CONFIRM_OFF_FIRST
             else -> BeforeCommand.GO
@@ -478,8 +480,10 @@ object PowerActionLockPolicy {
      * reboot. Otherwise a later kiosk process in this boot could discard an older record and release
      * the lock while the command may be running.
      *
-     * Once a record write fails (failing storage), nothing is rolled back: the attempt is refused
-     * ([BeforeCommand.REFUSE_RECORD_NOT_SAVED]) and the lock is held until reboot. So on failing
+     * Any record write that fails (failing storage), the preparation write or the dispatch write, on
+     * either path, refuses the attempt ([BeforeCommand.REFUSE_RECORD_NOT_SAVED]; a failed
+     * preparation write never reaches [recordDispatch], see [prepareCommand]). Nothing is rolled
+     * back then, and the lock is held until reboot. So on failing
      * storage the kiosk can't restart the device and the owner must power-cycle it: fail-closed by
      * design (AGENTS.md §2.2).
      */
