@@ -60,12 +60,27 @@ object MotorAdmission {
      * Why an app update can't take the motor maintenance lock now, or null. Called after the update
      * set its own flag (`AppUpdateManager.isUpdateInProgress`): a Restart / Shut Down sets its flag
      * before checking that one, so they can never both hold the lock.
+     *
+     * The startup gate is read first. The restore sets `actionInProgress` before the gate is lifted
+     * (MainActivity lifts it only once the restore has completed), so a lifted gate means a restored
+     * power action is already visible to the second read. The other order could miss both: the
+     * update reads `actionInProgress` unset, the restore sets it and the gate is lifted, then the
+     * update reads the gate lifted and goes ahead.
      */
-    fun updateRefusal(): String? = when {
-        DevicePower.actionInProgress.get() -> "Tonal is restarting or shutting down"
-        startupGate.get() -> UPDATE_BEFORE_RESTORE_MESSAGE
-        else -> null
+    fun updateRefusal(): String? {
+        val gated = startupGate.get()
+        betweenUpdateRefusalReadsForTest?.invoke()
+        val busy = DevicePower.actionInProgress.get()
+        return when {
+            busy -> "Tonal is restarting or shutting down"
+            gated -> UPDATE_BEFORE_RESTORE_MESSAGE
+            else -> null
+        }
     }
+
+    /** Tests only: runs between [updateRefusal]'s two reads, to force an interleaving there. */
+    @Volatile
+    internal var betweenUpdateRefusalReadsForTest: (() -> Unit)? = null
 
     fun tryAdmitPowerAction(): Refusal? = synchronized(lock) {
         when {
