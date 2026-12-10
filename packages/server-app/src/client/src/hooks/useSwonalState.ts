@@ -27,7 +27,12 @@ import {
   WorkoutTemplate,
 } from '../types';
 import { resolveAccessory } from '../utils/accessories';
-import { AccessoryDeclaration, heldButtonEngageNotice, missedDaemonLinkDrop } from '../utils/accessoryDeclaration';
+import {
+  AccessoryDeclaration,
+  heldButtonEngageNotice,
+  missedDaemonLinkDrop,
+  sessionEndClearsDeclaration,
+} from '../utils/accessoryDeclaration';
 import {
   answerOwnerProbes,
   DECLARATION_OWNER_CHANNEL,
@@ -600,19 +605,27 @@ export function useSwonalState() {
   }, [stepKey]);
   // The shared session as last reported by the server (bootstrap or `session_state`).
   const sharedSessionIdRef = useRef<string | null>(null);
+  // The session this client's own finish ends, noted before that finish goes out (and restored if it fails): its
+  // session update, which can come before or after the finish's reply, then clears no declaration
+  // ([sessionEndClearsDeclaration]). The finish clears it itself, unless the lifter moved on meanwhile, when what is
+  // declared is the attachment of what is shown.
+  const finishedHereRef = useRef<string | null>(null);
   /**
    * Apply a new shared session id. A workout completed or replaced, here or by another client, ends
    * the current set: its held reps and any open prompt belong to the old workout. A first Free Lift
    * session appearing keeps them (`isWorkoutEnded`). One ended with no workout after it (finished on the kiosk or in
    * another tab, say) also clears this client's declaration: no step here owes it any more. Not one replaced by
-   * another workout, which can be this client's own start, whose first refused step may be declared already.
+   * another workout, which can be this client's own start, whose first refused step may be declared already, nor
+   * one this client's own finish ended (`finishedHereRef`), whose reply may have come first.
    */
   const applySharedSessionId = useCallback(
     (nextSessionId: string | null | undefined) => {
       if (isWorkoutEnded(sharedSessionIdRef.current, nextSessionId)) {
         resetSetReps();
         setRepConfirm(null);
-        if (!nextSessionId) sendDeclaration(accessoryDeclaration.workoutEnded());
+        if (sessionEndClearsDeclaration(sharedSessionIdRef.current, nextSessionId, finishedHereRef.current)) {
+          sendDeclaration(accessoryDeclaration.workoutEnded());
+        }
       }
       sharedSessionIdRef.current = nextSessionId ?? null;
     },
@@ -1640,6 +1653,8 @@ export function useSwonalState() {
       if (sessionId) {
         setBusy('finish');
         finishesInFlightRef.current += 1;
+        const finishedBefore = finishedHereRef.current;
+        finishedHereRef.current = sessionId;
         let resp: Response | null = null;
         // Read before the guards drop: a Next or a set log in between would move the routine on, and the finish
         // the server took would then leave this client on a finished workout with no summary.
@@ -1652,6 +1667,10 @@ export function useSwonalState() {
         } finally {
           finishesInFlightRef.current -= 1;
           setBusy(null);
+        }
+        if ((!resp || !resp.ok) && finishedHereRef.current === sessionId) {
+          // Not taken (or not known to be): a session update ending it later is another client's finish.
+          finishedHereRef.current = finishedBefore;
         }
         if (!resp) {
           showMotorNotice(FINISH_UNREACHABLE);

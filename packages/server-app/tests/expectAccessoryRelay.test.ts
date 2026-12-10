@@ -217,6 +217,8 @@ describe('expect_accessory with a daemon link', () => {
       const errors = (got: Array<Record<string, unknown>>) => got.filter((m) => m.type === 'error');
       // A reloaded page's clear of tab-a's declaration, after tab-b declared: refused to its sender only.
       client.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: 'BAR', owner: 'tab-a' }));
+      // Separate sockets: tab-b's goes out only once tab-a's reached the daemon, so it is the later one.
+      await until("tab-a's declaration", () => declarations().length === 1);
       other.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: 'HANDLES', owner: 'tab-b' }));
       await until('both declarations', () => declarations().length === 2);
       client.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: null, owner: 'tab-a' }));

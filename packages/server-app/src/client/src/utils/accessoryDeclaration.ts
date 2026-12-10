@@ -25,6 +25,23 @@ export function missedDaemonLinkDrop(previous: string | null, next: unknown): bo
 }
 
 /**
+ * Whether a change of the shared session clears this client's declaration ([AccessoryDeclaration.workoutEnded]): the
+ * workout [previous] ended with none after it ([next]), finished on another device. Not one replaced by another
+ * workout (that can be this client's own start, whose first refused step may be declared already), and not one this
+ * client's own finish ended ([finishedHere], noted before that finish goes out): that finish clears the declaration
+ * itself, and may then ask for the exercise's own attachment, or the lifter moved on meanwhile (an exercise picked
+ * while it was out, whose refused attachment is declared). Either way what is declared then is owed by what is shown,
+ * however late that session update comes.
+ */
+export function sessionEndClearsDeclaration(
+  previous: string | null | undefined,
+  next: string | null | undefined,
+  finishedHere: string | null
+): boolean {
+  return Boolean(previous) && !next && previous !== finishedHere;
+}
+
+/**
  * The `expect_accessory` message declaring [accessory] (null clears the declaration), naming [owner]: the owner id of
  * the declaration it makes or clears ('' names none). `server-app` relays a clear only from the owner of the last
  * declaration a web client sent it, so a clear left over from an older one can't remove a newer one (section 7).
@@ -170,8 +187,13 @@ export class AccessoryDeclaration {
       if (expected === this.declared) this.unconfirmed = false;
       return;
     }
+    // No clear of this client's in flight and no unsaved clear owed (none sent, or only a plain clear an earlier
+    // mount left behind, not sent yet; or a mount whose check for one hasn't finished): a reply can't be answering it
+    // and settles nothing, so the stored declaration (maybe that earlier mount's, with the daemon link its clear
+    // failed on) stays as it is.
+    if (!this.unconfirmed && !this.unsavedClear) return;
     if (expected === null) {
-      this.unsavedClear = persisted === false && (this.unconfirmed || this.unsavedClear);
+      this.unsavedClear = persisted === false;
     } else if (isAccessoryType(expected)) {
       const unsavedClear = this.unsavedClear;
       this.unsavedClear = false;

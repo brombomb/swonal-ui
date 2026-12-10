@@ -5,6 +5,7 @@ import {
   expectAccessoryMessage,
   heldButtonEngageNotice,
   missedDaemonLinkDrop,
+  sessionEndClearsDeclaration,
   STEP_LOAD_PENDING_FALLBACK,
   UNSAVED_CLEAR,
 } from '../src/client/src/utils/accessoryDeclaration';
@@ -298,6 +299,71 @@ describe('AccessoryDeclaration', () => {
     // The daemon link dropped (a restart may have reloaded the declaration): the clear goes out.
     d.linkDropped(true);
     expect(d.reconnected()).toEqual({ ...declare(null), owner: 'mount-1' });
+  });
+
+  it("keeps a finish's fallback attachment declarable when the finish's reply beats its session update", () => {
+    // As the hook applies a session update: clear only when sessionEndClearsDeclaration says so.
+    const run = (finishedHere: string | null) => {
+      const d = new AccessoryDeclaration();
+      d.stepAttachmentSent('BAR');
+      expect(d.stepAttachmentRefused()).toEqual(declare('BAR'));
+      // The finish's reply first: the declaration is cleared, then the exercise's own attachment is asked for.
+      expect(d.workoutEnded()).toEqual(declare(null));
+      expect(d.stepAttachmentSent('HANDLES')).toBeNull();
+      // Its session update (session-1 -> none) comes after.
+      if (sessionEndClearsDeclaration('session-1', null, finishedHere)) d.workoutEnded();
+      // The fallback is refused (the weight on).
+      return d.stepAttachmentRefused();
+    };
+    // This client's own finish: the refused fallback is declared, as it is still owed.
+    expect(run('session-1')).toEqual(declare('HANDLES'));
+    // Taken for another device's finish, the update would forget it and declare nothing.
+    expect(run(null)).toBeNull();
+  });
+
+  it("keeps an exercise picked while this client's finish was out declared when its session update comes", () => {
+    const d = new AccessoryDeclaration();
+    d.stepAttachmentSent('HANDLES');
+    // Finish tapped (noted as this client's), then a free exercise picked meanwhile: its BAR is refused, declared.
+    expect(d.stepAttachmentSent('BAR')).toBeNull();
+    expect(d.stepAttachmentRefused()).toEqual(declare('BAR'));
+    // The finish's session update: this client's finish, so BAR stays declared (the finish itself moved on).
+    expect(sessionEndClearsDeclaration('session-1', null, 'session-1')).toBe(false);
+    expect(d.current).toBe('BAR');
+  });
+
+  it('clears on a session ending with none after it, unless replaced or finished by this client', () => {
+    expect(sessionEndClearsDeclaration('session-1', null, null)).toBe(true);
+    expect(sessionEndClearsDeclaration('session-1', undefined, 'session-0')).toBe(true);
+    expect(sessionEndClearsDeclaration('session-1', null, 'session-1')).toBe(false);
+    expect(sessionEndClearsDeclaration('session-1', 'session-2', null)).toBe(false);
+    expect(sessionEndClearsDeclaration(null, null, null)).toBe(false);
+    expect(sessionEndClearsDeclaration(undefined, null, null)).toBe(false);
+  });
+
+  it("leaves the stored declaration alone on a reply while nothing of this mount's is in flight", () => {
+    // Mount A cleared and reloaded before the reply. Mount B gets that reply while still checking whether A is open.
+    const kept: Array<string | null> = [];
+    const d = new AccessoryDeclaration((declared) => kept.push(declared), 'mount-b');
+    d.replied(null, false);
+    d.replied('BAR', true, true);
+    d.replied('BAR', true);
+    expect(kept).toEqual([]);
+    // The check then finds A gone: B owes A's unsaved clear, sent after a daemon link drop.
+    d.leftBehind('mount-a', true);
+    d.linkDropped(true);
+    expect(d.reconnected()).toEqual({ ...declare(null), owner: 'mount-a' });
+  });
+
+  it('keeps a left-behind clear stored until its own clear is answered, not on a reply before it is sent', () => {
+    const kept: Array<string | null> = [];
+    const d = new AccessoryDeclaration((declared) => kept.push(declared), 'mount-b');
+    d.leftBehind('mount-a');
+    d.replied(null, true); // another client's, before this one's clear went out
+    expect(kept).toEqual([]);
+    expect(d.reconnected()).toEqual({ ...declare(null), owner: 'mount-a' });
+    d.replied(null, true);
+    expect(kept).toEqual([null]);
   });
 
   it('names its own owner when clearing a left-behind declaration that kept none', () => {

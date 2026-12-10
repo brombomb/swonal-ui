@@ -567,8 +567,11 @@ describe("on server-app the web client declares a refused step's attachment to t
     const apply = callback('applySharedSessionId');
     const ended = apply.indexOf('if (isWorkoutEnded(sharedSessionIdRef.current, nextSessionId)) {');
     expect(ended).toBeGreaterThanOrEqual(0);
-    const cleared = apply.indexOf('if (!nextSessionId) sendDeclaration(accessoryDeclaration.workoutEnded());');
+    const cleared = apply.indexOf(
+      'if (sessionEndClearsDeclaration(sharedSessionIdRef.current, nextSessionId, finishedHereRef.current)) {'
+    );
     expect(cleared).toBeGreaterThan(ended);
+    expect(apply.slice(cleared)).toMatch(/^[^}]*sendDeclaration\(accessoryDeclaration\.workoutEnded\(\)\);/);
     expect(cleared).toBeLessThan(apply.indexOf('sharedSessionIdRef.current = nextSessionId ?? null;'));
     expect(apply).toContain('[resetSetReps, sendDeclaration, accessoryDeclaration]');
     // Defined before it, as its callback uses it.
@@ -582,6 +585,21 @@ describe("on server-app the web client declares a refused step's attachment to t
     const cleared = finish.indexOf('sendDeclaration(accessoryDeclaration.workoutEnded());');
     expect(cleared).toBeGreaterThan(finish.indexOf('if (seq !== workoutStartSeqRef.current) return true;'));
     expect(cleared).toBeLessThan(finish.indexOf('sendStepIntent(activeExercise.accessory, null, lifterId)'));
+  });
+
+  it("notes its own finish before it goes out, so that finish's session update clears nothing, and restores it on failure", () => {
+    const finish = callback('completeWorkout');
+    const noted = finish.indexOf('finishedHereRef.current = sessionId;');
+    expect(noted).toBeGreaterThanOrEqual(0);
+    // Before the request (a session update can come before its reply) and before the moved-on check.
+    expect(noted).toBeLessThan(finish.indexOf("resp = await fetch(`/api/sessions/"));
+    expect(finish.indexOf('const finishedBefore = finishedHereRef.current;')).toBeLessThan(noted);
+    const failed = finish.indexOf('if ((!resp || !resp.ok) && finishedHereRef.current === sessionId) {');
+    expect(failed).toBeGreaterThan(noted);
+    const restored = finish.indexOf('finishedHereRef.current = finishedBefore;');
+    expect(restored).toBeGreaterThan(failed);
+    expect(restored).toBeLessThan(finish.indexOf('if (!resp) {'));
+    expect(finish.indexOf('if (!resp) {')).toBeGreaterThan(failed);
   });
 
   it('shows a held button engage as a notice, not as a safety cutout', () => {
