@@ -89,6 +89,95 @@ class CoachSuggestionTest {
     }
 
     @Test
+    fun `a target reads as the weight the mode lets the dial send, and a tap sends that`() = withCoachRepo {
+        // Eccentric at +25%: 160 LB is the most the dial sends (200 LB with the modifier).
+        repo.setWeight(45.0, profileMode = "eccentric", modifierPct = 25)
+        awaitCommand("set_weight")
+        clear()
+
+        repo.askCoach("set weight to 180 pounds")
+        assertEquals("The dial allows 5–160 LB. Tap to set 160 LB.", awaitCoachReply())
+        val action = repo.uiStateFlow.value.coachAction!!
+        assertEquals(160.0, action.weightLb)
+        assertEquals("Set 160 LB", action.label)
+
+        repo.executeCoachAction(action)
+        val sent = SwonalJson.parseToJsonElement(awaitCommand("set_weight")).jsonObject
+        assertEquals(160.0, sent["weight_lb"]!!.jsonPrimitive.double)
+        assertNull(repo.uiStateFlow.value.coachAction)
+    }
+
+    @Test
+    fun `a target the mode no longer lets the dial send sends nothing, and says so`() = withCoachRepo {
+        repo.askCoach("set weight to 180 pounds")
+        assertEquals("Tap to set 180 LB.", awaitCoachReply())
+        val action = repo.uiStateFlow.value.coachAction!!
+        repo.setWeight(45.0, profileMode = "eccentric", modifierPct = 25)
+        awaitCommand("set_weight")
+        clear()
+
+        repo.executeCoachAction(action)
+        awaitMessage("The dial allows 5–160 LB now. Ask the Coach again.")
+        settle()
+        assertEquals(emptyList<String>(), motorCommands())
+        assertNull(repo.uiStateFlow.value.coachAction)
+    }
+
+    @Test
+    fun `a step past the top of the dial sends nothing, and says so`() = withCoachRepo {
+        repo.setWeight(190.0)
+        awaitCommand("set_weight")
+        repo.askCoach("add 20 pounds")
+        awaitCoachReply()
+        val action = repo.uiStateFlow.value.coachAction!!
+        clear()
+
+        repo.executeCoachAction(action)
+        awaitMessage("The dial allows 5–200 LB now. Ask the Coach again.")
+        settle()
+        assertEquals(emptyList<String>(), motorCommands())
+        assertEquals(190.0, repo.latestTelemetryFrame().targetWeightLb)
+    }
+
+    @Test
+    fun `another lifter taking over drops the previous lifter's suggestion`() = withCoachRepo {
+        repo.askCoach("set weight to 50 pounds")
+        awaitCoachReply()
+        val action = repo.uiStateFlow.value.coachAction!!
+
+        repo.switchUser("u-blake")
+        withTimeoutUntil { repo.uiStateFlow.value.activeUser?.id == "u-blake" }
+        assertNull(repo.uiStateFlow.value.coachAction)
+        assertNull(repo.uiStateFlow.value.coachReply)
+        clear()
+
+        // A tap on the button as it was shown still sends nothing for Blake.
+        repo.executeCoachAction(action)
+        awaitMessage(SwonalRepository.COACH_ACTION_OTHER_LIFTER)
+        settle()
+        assertEquals(emptyList<String>(), motorCommands())
+    }
+
+    @Test
+    fun `a load no link carried keeps its button and the load the motor has`() = withCoachRepo {
+        repo.setWeight(45.0)
+        awaitCommand("set_weight")
+        repo.askCoach("set weight to 50 pounds")
+        awaitCoachReply()
+        val action = repo.uiStateFlow.value.coachAction!!
+        // The daemon's link drops; the motor is still expected back.
+        repo.motorLinkGraceMs = 60_000L
+        repo.localDaemon.stop()
+        withTimeoutUntil { !repo.localDaemon.connected.value }
+        clear()
+
+        repo.executeCoachAction(action)
+        awaitMessage(MOTOR_UNREACHABLE_NOT_CHANGED)
+        assertSame(action, repo.uiStateFlow.value.coachAction)
+        assertEquals(45.0, repo.latestTelemetryFrame().targetWeightLb)
+    }
+
+    @Test
     fun `a kg lifter's suggestions are labeled in kg`() = withCoachRepo(unit = "KG") {
         repo.askCoach("add 2.5")
         assertEquals("Tap the button for 2.5 KG more.", awaitCoachReply())

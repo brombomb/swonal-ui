@@ -40,6 +40,8 @@ class CoachControlsSourceTest {
         val start = layout.indexOf("android:id=\"@+id/btnMuteChimes\"")
         assertTrue(start >= 0)
         val tag = layout.substring(start, layout.indexOf('>', start))
-        assertTrue("android:contentDescription=\"Sound Mute\"" in tag, tag)
+        assertTrue("android:contentDescription=\"@string/sound_mute\"" in tag, tag)
+        val strings = source("res/values/strings.xml")
+        assertTrue("<string name=\"sound_mute\">Sound Mute</string>" in strings, strings)
     }
 }

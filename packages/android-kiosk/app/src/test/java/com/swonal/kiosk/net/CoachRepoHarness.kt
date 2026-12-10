@@ -134,11 +134,12 @@ internal class CoachRepoHarness(
         const val SETTLE_MS = 500L
         val MOTOR_COMMANDS = setOf("disable_weight", "enable_weight", "toggle_weight", "set_weight", "emergency_stop")
 
-        /** One lifter, Alex, who lifts in [unit]. */
+        /** Two lifters: Alex, active at first, who lifts in [unit], and Blake. */
         fun seedJson(unit: String = "LB") = """
             {
               "users": [
-                { "id": "u-alex", "name": "Alex", "avatarColor": "#3B82F6", "weightUnit": "$unit" }
+                { "id": "u-alex", "name": "Alex", "avatarColor": "#3B82F6", "weightUnit": "$unit" },
+                { "id": "u-blake", "name": "Blake", "avatarColor": "#10B981", "weightUnit": "LB" }
               ],
               "exercises": [
                 { "id": "ex-bench", "name": "Bench Press", "muscleGroup": "Chest", "accessory": "HANDLES", "defaultWeight": 45, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" }

@@ -6596,8 +6596,12 @@ class SwonalRepository(
                     // An open "No reps counted" prompt asks about the previous lifter's set: it closes
                     // as the next lifter is shown (its count is no longer logged). Not for an unknown
                     // id, which leaves the current lifter, and their set, in place.
-                    if (user != null && userId != _uiStateFlow.value.activeUser?.id) dismissRepPromptLocked()
+                    val lifterChanged = user != null && userId != _uiStateFlow.value.activeUser?.id
+                    if (lifterChanged) dismissRepPromptLocked()
                     _uiStateFlow.update { it.copy(sessionState = nextState) }
+                    // The coach's answer was the previous lifter's: never theirs to tap. (coachReplyLock is
+                    // never held while taking telemetryLock.)
+                    if (lifterChanged) dropCoachAnswer()
                     // A Companion's step load for the previous lifter ends with the switch, not on the next frame:
                     // with none between, a switch back would otherwise find it theirs again and send it.
                     remoteStepLoad?.takeIf { it.userId != nextState.activeUserId.takeIf { id -> id.isNotBlank() }.orEmpty() }
@@ -9760,6 +9764,36 @@ class SwonalRepository(
      */
     private var coachRequestSeq = 0L
 
+    /**
+     * The lifter the last [askCoach] answer shown was for, under [coachReplyLock] (null: none shown
+     * yet): a suggestion only they can apply. Kept when another lifter takes over ([dropCoachAnswer]),
+     * so a tap on the previous lifter's button still finds it theirs.
+     */
+    private var coachAnswerUserId: String? = null
+
+    /**
+     * The weights a coach load may ask for: the daemon's range ([KioskUiState.weightLimits]), with its
+     * top lowered to what the current mode and modifier let the dial send ([Units.clampWeightForDynamicMode],
+     * as [setWeight] does), so a suggestion reads as the weight a tap sends.
+     */
+    fun coachWeightLimits(): WeightLimits {
+        val limits = _uiStateFlow.value.weightLimits
+        val frame = _telemetryFlow.value
+        val effMod = Units.effectiveModifierPct(frame.profileMode, frame.modifierPct)
+        return limits.copy(maxLb = Units.clampWeightForDynamicMode(limits.maxLb, frame.profileMode, effMod, limits))
+    }
+
+    /**
+     * Drops the coach's answer and any still on its way, when another lifter takes over: it was for
+     * the previous one.
+     */
+    private fun dropCoachAnswer() {
+        synchronized(coachReplyLock) {
+            coachRequestSeq++
+            _uiStateFlow.update { it.copy(coachLoading = false, coachReply = null, coachAction = null) }
+        }
+    }
+
     /** Unit tests only: runs once an [askCoach] answer from the coach has been applied or dropped. */
     @Volatile
     internal var afterCoachAnswerForTest: (() -> Unit)? = null
@@ -9795,6 +9829,7 @@ class SwonalRepository(
         val uid = ui.activeUser?.id ?: return
         val telemetry = _telemetryFlow.value
         val vbt = _vbtFlow.value
+        val limits = coachWeightLimits()
         val request = synchronized(coachReplyLock) {
             _uiStateFlow.update { it.copy(coachLoading = true) }
             ++coachRequestSeq
@@ -9809,21 +9844,29 @@ class SwonalRepository(
                     repCount = telemetry.repCount,
                     meanVelocity = vbt.currentVelocityCmSec,
                     velocityDropPct = vbt.velocityDropPct,
-                    weightLimits = ui.weightLimits
+                    weightLimits = limits
                 )
             }.onSuccess { resp ->
-                publishCoachAnswer(request, resp.reply, sanitizeCoachAction(resp.suggestedAction, ui.activeUnit, ui.weightLimits))
+                publishCoachAnswer(request, uid, resp.reply, sanitizeCoachAction(resp.suggestedAction, ui.activeUnit, limits))
             }.onFailure { err ->
-                publishCoachAnswer(request, "Coach unavailable: ${err.message}", null)
+                publishCoachAnswer(request, uid, "Coach unavailable: ${err.message}", null)
             }
             afterCoachAnswerForTest?.invoke()
         }
     }
 
-    /** Shows [request]'s answer, unless a newer [askCoach] has answered or started since. */
-    private fun publishCoachAnswer(request: Long, reply: String, action: CoachSuggestedAction?) {
+    /**
+     * Shows [request]'s answer to [userId], unless a newer [askCoach] has answered or started since, or
+     * another lifter has taken over (then it only stops loading).
+     */
+    private fun publishCoachAnswer(request: Long, userId: String, reply: String, action: CoachSuggestedAction?) {
         synchronized(coachReplyLock) {
             if (coachRequestSeq != request) return
+            if (_uiStateFlow.value.activeUser?.id != userId) {
+                _uiStateFlow.update { it.copy(coachLoading = false) }
+                return
+            }
+            coachAnswerUserId = userId
             _uiStateFlow.update { it.copy(coachLoading = false, coachReply = reply, coachAction = action) }
         }
     }
@@ -9835,10 +9878,20 @@ class SwonalRepository(
      * the screen, unless a different answer has already replaced it there (an equal one is cleared:
      * the screen may never have shown the newer instance). Callers pass the action their button
      * showed, not the state's current one, so a tap never applies an answer it didn't show.
+     *
+     * Applies nothing, and clears the suggestion, if it was another lifter's (one took over since), or
+     * if its load is no longer one the dial can send as shown ([coachWeightLimits]: the mode or
+     * modifier changed since). A load no link carried to an expected motor keeps it, and the load shown.
      */
     fun executeCoachAction(action: CoachSuggestedAction) {
         val ui = _uiStateFlow.value
         if (ui.authRequired) return
+        val answeredFor = synchronized(coachReplyLock) { coachAnswerUserId }
+        if (answeredFor != null && answeredFor != ui.activeUser?.id) {
+            clearCoachAction(action)
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage(COACH_ACTION_OTHER_LIFTER))
+            return
+        }
         val safe = sanitizeCoachAction(action, ui.activeUnit, ui.weightLimits)
         when (safe?.type) {
             "set_weight_delta", "set_weight_target" -> {
@@ -9848,17 +9901,46 @@ class SwonalRepository(
                 }
                 // sanitizeCoachAction keeps a step only with its deltaLb and a target only with its weightLb.
                 val targetLb = safe.weightLb ?: (_telemetryFlow.value.targetWeightLb + (safe.deltaLb ?: 0.0))
+                // On the dial's half-pound steps, as setWeight sends it: anything else is the range or the
+                // mode cutting it down, so the tap would send a load it didn't show.
+                val limits = coachWeightLimits()
+                if (!limits.contains(round(targetLb * 2.0) / 2.0)) {
+                    clearCoachAction(action)
+                    _effectsFlow.tryEmit(
+                        KioskEffect.ShowMessage("The dial allows ${limits.rangeLabel(ui.activeUnit)} now. Ask the Coach again.")
+                    )
+                    return
+                }
+                val before = _telemetryFlow.value
+                val send = setWeightTracked(targetLb, null, null, allowWhileEngaged = false, byLifter = true)
                 // Refused anyway (the weight engaged or the kiosk locked since the check above, or an
                 // experimental mode is off, which shows its own message): keep it.
-                if (setWeight(targetLb, allowWhileEngaged = false, byLifter = true) == MotorSend.REFUSED) {
+                if (send.result == MotorSend.REFUSED) {
                     if (isWeightCurrentlyEngaged()) {
                         _effectsFlow.tryEmit(KioskEffect.ShowMessage("Disengage weight before applying Coach load change"))
                     }
                     return
                 }
+                // No link took it, and none owes it (that one goes out once the board link is back): it
+                // never left the kiosk. Show the load the motor still has, and keep the button to retry.
+                if (send.result == MotorSend.NO_LINK && send.seq == null && motorLinkExpected()) {
+                    _telemetryFlow.update {
+                        it.copy(targetWeightLb = before.targetWeightLb, profileMode = before.profileMode, modifierPct = before.modifierPct)
+                    }
+                    _effectsFlow.tryEmit(KioskEffect.ShowMessage(MOTOR_UNREACHABLE_NOT_CHANGED))
+                    return
+                }
             }
             "skip_rest" -> skipRestTimer()
         }
+        clearCoachAction(action)
+    }
+
+    /**
+     * Clears [action] from the screen, unless a different answer has already replaced it there (an
+     * equal one is cleared: the screen may never have shown the newer instance).
+     */
+    private fun clearCoachAction(action: CoachSuggestedAction) {
         _uiStateFlow.update { if (it.coachAction == action) it.copy(coachAction = null) else it }
     }
 
@@ -10000,6 +10082,8 @@ class SwonalRepository(
          * another weight off.
          */
         const val COACH_WEIGHT_OFF_REPLY = "Weight release requested."
+        /** Shown for a tap on a coach suggestion made for the lifter before the one active now. */
+        const val COACH_ACTION_OTHER_LIFTER = "That Coach suggestion was for another lifter. Ask the Coach again."
         /**
          * Home Assistant's workout_completed event describes the whole session (every lifter's sets and
          * volume), so its PR count is whole-session too; only the Nostr share is the owner's own.

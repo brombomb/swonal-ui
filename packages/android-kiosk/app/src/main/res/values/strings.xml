@@ -2,4 +2,5 @@
 <resources>
     <string name="app_name">Swonal Kiosk</string>
     <string name="accessory_ankle_straps">Ankle straps</string>
+    <string name="sound_mute">Sound Mute</string>
 </resources>

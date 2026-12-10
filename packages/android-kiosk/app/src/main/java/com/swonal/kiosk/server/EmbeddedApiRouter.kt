@@ -997,7 +997,7 @@ class EmbeddedApiRouter(
                     repCount = b["repCount"]?.jsonPrimitive?.intOrNull ?: telemetry.repCount,
                     meanVelocity = b["meanVelocity"]?.jsonPrimitive?.doubleOrNull,
                     velocityDropPct = b["velocityDropPct"]?.jsonPrimitive?.doubleOrNull,
-                    weightLimits = repo.uiStateFlow.value.weightLimits
+                    weightLimits = repo.coachWeightLimits()
                 )
                 // Clamp / sanitize HTTP-returned Coach actions against sudden load spikes or remote motor engagement
                 val rawAct = res["suggestedAction"] as? JsonObject
