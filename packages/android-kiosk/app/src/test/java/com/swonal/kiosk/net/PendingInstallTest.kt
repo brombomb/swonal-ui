@@ -407,20 +407,30 @@ class PendingInstallTest {
         val stopFile = unix(File(tmpDir.toFile(), "stop"))
         // A stand-in daemon: a shell in [dir] whose arguments read like `python3 -m src.main`. It runs
         // until the stop file appears, with its output away from the test shell's output file.
+        // Bounds are generous upper limits (all waits poll): a /proc scan took over 2 min on a loaded Windows host.
         fun fakeDaemon(dir: File) =
-            "(cd '${unix(dir)}' && exec sh -c 'echo > \"\$1\"; n=0; while [ ! -f \"\$2\" ] && [ \$n -lt 300 ]; do sleep 0.1; n=\$((n + 1)); done' " +
+            "(cd '${unix(dir)}' && exec sh -c 'echo > \"\$1\"; n=0; while [ ! -f \"\$2\" ] && [ \$n -lt 3000 ]; do sleep 0.1; n=\$((n + 1)); done' " +
                 "python3 '${unix(started)}' '$stopFile' -m src.main) >/dev/null 2>&1 & " +
-                "n=0; while [ ! -f '${unix(started)}' ] && [ \$n -lt 100 ]; do sleep 0.1; n=\$((n + 1)); done; " +
+                "n=0; while [ ! -f '${unix(started)}' ] && [ \$n -lt 600 ]; do sleep 0.1; n=\$((n + 1)); done; " +
                 "rm -f '${unix(started)}'; "
         val stop = "; echo > '$stopFile'; wait; rm -f '$stopFile'"
 
-        val none = TestShell.run(tmpDir.toFile(), check, waitSec = 60)
+        try {
+            checkDaemonTree(tmpDir, check, current, other, ::fakeDaemon, stop)
+        } finally {
+            // Teardown: a stand-in still running (the test failed or timed out) sees this and exits.
+            File(stopFile).writeText("")
+        }
+    }
+
+    private fun checkDaemonTree(tmpDir: Path, check: String, current: File, other: File, fakeDaemon: (File) -> String, stop: String) {
+        val none = TestShell.run(tmpDir.toFile(), check, waitSec = 240)
         assertEquals("unknown", none.second.trim(), "no daemon running")
 
-        val onCurrent = TestShell.run(tmpDir.toFile(), fakeDaemon(current) + check + stop, waitSec = 60)
+        val onCurrent = TestShell.run(tmpDir.toFile(), fakeDaemon(current) + check + stop, waitSec = 240)
         assertEquals("current", onCurrent.second.trim(), onCurrent.second)
 
-        val onBoth = TestShell.run(tmpDir.toFile(), fakeDaemon(current) + fakeDaemon(other) + check + stop, waitSec = 60)
+        val onBoth = TestShell.run(tmpDir.toFile(), fakeDaemon(current) + fakeDaemon(other) + check + stop, waitSec = 240)
         assertEquals("other", onBoth.second.trim(), onBoth.second)
         assertEquals(DaemonTree.OTHER, PendingInstall.parseDaemonTree(onBoth.second))
         assertEquals(DaemonTree.CURRENT, PendingInstall.parseDaemonTree("current\n"))
