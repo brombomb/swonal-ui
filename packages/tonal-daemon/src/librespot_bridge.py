@@ -14,7 +14,7 @@ import time
 import urllib.request
 from typing import IO, Any, Callable, Optional
 
-from src.log_rotation import interval as log_rotation_interval, max_bytes as log_max_bytes, rotate_open_file
+from src.log_rotation import interval as log_rotation_interval, max_bytes as log_max_bytes, rename_and_reopen
 
 logger = logging.getLogger("tonal-daemon.librespot")
 
@@ -73,6 +73,10 @@ class LibrespotBridge:
         self.log_rotation_retry_after = log_rotation_interval()
         self._log_rotation_retry_at = 0.0
         self._log_rotation_failing = False
+        # Once the log can't be opened (after a rotation renamed it, or at the start), it is opened
+        # again on the first line after this time, not on every line.
+        self._log_reopen_at = 0.0
+        self._log_unwritable = False
         self._clock = time.monotonic
         self.device_name = device_name
         self.zeroconf_port = zeroconf_port
@@ -373,11 +377,9 @@ class LibrespotBridge:
         proc = self.process
         if not proc or not proc.stderr:
             return
+        # Opened by _write_log_line on the first line (and again later if it can't be).
         log_file = None
-        try:
-            log_file = open(self.log_path, "a", encoding="utf-8")
-        except Exception:
-            pass
+        self._log_reopen_at = 0.0
 
         try:
             while not self._stopping:
@@ -386,8 +388,7 @@ class LibrespotBridge:
                     break
                 line = raw_line.decode("utf-8", errors="replace").rstrip()
                 self.recent_logs.append(line)
-                if log_file:
-                    log_file = self._write_log_line(log_file, line)
+                log_file = self._write_log_line(log_file, line)
 
                 if "Authenticated as '" in line:
                     try:
@@ -424,32 +425,55 @@ class LibrespotBridge:
                 except Exception:
                     pass
 
-    def _write_log_line(self, log_file: IO[str], line: str) -> IO[str] | None:
+    def _write_log_line(self, log_file: IO[str] | None, line: str) -> IO[str] | None:
         """Append `line` to librespot's log, and rotate the log once it has reached log_max_bytes.
 
         This bridge is the log's only writer, so it rotates it itself, by rename (see log_rotation): no line is lost and
-        nothing outside this process takes part. Returns the file to write the next line to; None once none can be
-        opened. Never raises. If a rotation can't rename the log, it goes on in the same file and the next rotation is
-        tried on the first line written log_rotation_retry_after seconds later, not on every line. A failure streak is
-        warned about when it starts (the rename's error, then when it will be tried again), and logged when the log
-        rotates again.
+        nothing outside this process takes part. Returns the file to write the next line to; None while none can be
+        opened. Never raises.
+
+        With no file (`log_file` None: at the start, or after the log couldn't be opened), the log is opened first; if
+        that fails, the line is in recent_logs only and the next open is tried on the first line
+        log_rotation_retry_after seconds later, not on every line. If a rotation can't rename the log, it goes on in
+        the same file and the next rotation is tried the same way. Each failure streak (a log that can't be renamed,
+        one that can't be opened) is warned about once, when it starts, and logged when it ends.
         """
+        if log_file is None:
+            if self._clock() < self._log_reopen_at:
+                return None
+            try:
+                log_file = open(self.log_path, "a", encoding="utf-8")  # noqa: SIM115 - kept open across lines
+            except Exception as exc:
+                self._log_reopen_at = self._clock() + self.log_rotation_retry_after
+                if not self._log_unwritable:
+                    self._log_unwritable = True
+                    logger.warning("Could not open %s; trying again after %g s: %s",
+                                   self.log_path, self.log_rotation_retry_after, exc)
+                return None
+            if self._log_unwritable:
+                self._log_unwritable = False
+                logger.info("%s is written again", self.log_path)
         try:
             log_file.write(line + "\n")
             log_file.flush()
-            stat = os.fstat(log_file.fileno())
-            if stat.st_size >= self.log_max_bytes and self._clock() >= self._log_rotation_retry_at:
-                log_file = rotate_open_file(log_file, self.log_path, warn=not self._log_rotation_failing)
-                if log_file is not None and os.fstat(log_file.fileno()).st_ino == stat.st_ino:
-                    # The same file opened again: the rename failed.
+            if (
+                os.fstat(log_file.fileno()).st_size >= self.log_max_bytes
+                and self._clock() >= self._log_rotation_retry_at
+            ):
+                log_file, renamed = rename_and_reopen(log_file, self.log_path, warn=not self._log_rotation_failing)
+                if not renamed:
                     self._log_rotation_retry_at = self._clock() + self.log_rotation_retry_after
                     if not self._log_rotation_failing:
                         self._log_rotation_failing = True
                         logger.warning("%s could not be rotated; trying again after %g s",
                                        self.log_path, self.log_rotation_retry_after)
-                elif log_file is not None and self._log_rotation_failing:
+                elif self._log_rotation_failing:
                     self._log_rotation_failing = False
                     logger.info("%s rotated again", self.log_path)
+                if log_file is None:
+                    # No file could be opened after it (rename_and_reopen has said so): opened again later.
+                    self._log_unwritable = True
+                    self._log_reopen_at = self._clock() + self.log_rotation_retry_after
         except Exception:
             pass
         return log_file

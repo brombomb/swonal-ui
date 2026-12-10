@@ -11,13 +11,15 @@ nothing left behind when the daemon exits. Each log then takes at most about twi
 
 daemon.log is the daemon's stdout and stderr (file descriptors 1 and 2), which the daemon did not
 open itself. A thread (LogRotator) checks it every interval: only while fd 2 is still that file
-(same device and inode as the path), so a daemon run from a terminal, or a log replaced or rotated
-by something else, is left alone. The new file is put on fds 1 and 2 with dup2, so every writer in
+(same device and inode as the path), so a daemon run from a terminal, or a log replaced by
+something else, is left alone. The new file is put on fds 1 and 2 with dup2, so every writer in
 this process (logging, uvicorn, print, a traceback at exit) goes on into it. A child process that
-inherited those fds keeps writing to LOG.1 until it exits.
+inherited those fds keeps writing to LOG.1 until it exits. If a rotation renames the log but can
+neither open a new one nor rename it back, fds 1 and 2 are left on LOG.1: each check first puts a
+new log on them once one can be opened (reattach_stdio_log).
 
-Python 3.8 compatible. Nothing here raises into the daemon: a failure is logged once and the
-daemon goes on as before.
+Python 3.8 compatible. Nothing here raises into the daemon: a failure is logged once per streak
+and the daemon goes on as before.
 """
 
 from __future__ import annotations
@@ -93,30 +95,27 @@ def _same_file(a: os.stat_result, b: os.stat_result) -> bool:
     return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
 
 
-def rotate_stdio_log(
+def _move_stdio_to_new_file(
     path: str,
-    cap: int,
-    fds: Sequence[int] = (1, 2),
-    streams: Iterable[TextIO] | None = None,
+    on_path: str,
+    fds: Sequence[int],
+    streams: Iterable[TextIO] | None,
+    rename: bool,
 ) -> bool:
-    """Rotate `path` if the last of `fds` (stderr) writes to it and it has reached `cap` bytes.
+    """Put a newly opened `path` on those of `fds` that write to the file at `on_path`.
 
-    Returns True if it rotated. Every logging handler's lock is held from before the flush to after
-    the dup2, so no record is written while the descriptors move and none is split across the two
-    files. Of `fds`, only those that write to `path` are moved to the new file. Of `streams`
-    (default: sys.stdout and sys.stderr), those on a moved descriptor are flushed first, so what
-    they buffered goes to the old file; others are not touched (a stdout on a stalled pipe must not
-    hold every handler's lock).
-    Raises OSError if the rename or the new file fails; the old file is then put back if it can be.
+    Every logging handler's lock is held from before the flush to after the dup2, so no record is
+    written while the descriptors move and none is split across the two files. Under the locks the
+    last of `fds` (stderr) is checked again to be the file at `on_path`; if it no longer is, nothing
+    happens and False is returned. Of `streams` (default: sys.stdout and sys.stderr), those on a
+    moved descriptor are flushed first, so what they buffered goes to the old file; others are not
+    touched (a stdout on a stalled pipe must not hold every handler's lock). With `rename`, `path`
+    (then also `on_path`) is renamed to LOG.1 first, and renamed back if the new file can't be
+    opened. Raises OSError if the rename or the new file fails.
     """
     try:
-        current = os.fstat(fds[-1])
-        on_disk = os.stat(path)
+        on_disk = os.stat(on_path)
     except OSError:
-        return False
-    if not _same_file(current, on_disk):
-        return False
-    if current.st_size < cap:
         return False
     targets = []
     for fd in fds:
@@ -131,9 +130,9 @@ def rotate_stdio_log(
     for handler in handlers:
         handler.acquire()
     try:
-        # Again under the locks: the file may have been rotated or replaced since the check above.
+        # Again under the locks: the file may have been rotated or replaced since the caller's check.
         try:
-            if not _same_file(os.fstat(fds[-1]), os.stat(path)):
+            if not _same_file(os.fstat(fds[-1]), os.stat(on_path)):
                 return False
         except OSError:
             return False
@@ -143,18 +142,21 @@ def rotate_stdio_log(
                     stream.flush()
             except (OSError, ValueError, AttributeError):
                 pass
-        os.replace(path, rotated_path(path))
+        if rename:
+            os.replace(path, rotated_path(path))
         try:
             # Not inherited by child processes (PEP 446), and closed below once it is on the fds.
             new_fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, LOG_FILE_MODE)
         except OSError:
-            # Put the old file back, so the next check finds it again instead of a log that no
-            # longer matches fd 2 (which would then grow as LOG.1, never rotated).
-            try:
-                if not os.path.exists(path):
-                    os.replace(rotated_path(path), path)
-            except OSError:
-                pass
+            if rename:
+                # Put the old file back, so the next check finds it again instead of a log that no
+                # longer matches fd 2. If that fails too, the fds stay on LOG.1 until
+                # reattach_stdio_log can open the log again.
+                try:
+                    if not os.path.exists(path):
+                        os.replace(rotated_path(path), path)
+                except OSError:
+                    pass
             raise
         try:
             for fd in targets:
@@ -167,28 +169,84 @@ def rotate_stdio_log(
     return True
 
 
+def rotate_stdio_log(
+    path: str,
+    cap: int,
+    fds: Sequence[int] = (1, 2),
+    streams: Iterable[TextIO] | None = None,
+) -> bool:
+    """Rotate `path` if the last of `fds` (stderr) writes to it and it has reached `cap` bytes.
+
+    Returns True if it rotated: `path` renamed to LOG.1 and a new `path` put on those of `fds` that
+    wrote to it, under every logging handler's lock (see _move_stdio_to_new_file). Raises OSError if
+    the rename or the new file fails; the old file is then put back if it can be.
+    """
+    try:
+        current = os.fstat(fds[-1])
+        on_disk = os.stat(path)
+    except OSError:
+        return False
+    if not _same_file(current, on_disk):
+        return False
+    if current.st_size < cap:
+        return False
+    return _move_stdio_to_new_file(path, path, fds, streams, rename=True)
+
+
+def reattach_stdio_log(
+    path: str,
+    fds: Sequence[int] = (1, 2),
+    streams: Iterable[TextIO] | None = None,
+) -> bool:
+    """Move `fds` back to `path` if a rotation left them on LOG.1 (the last of `fds`, stderr, writes to it).
+
+    A rotation that renamed `path` but could neither open a new one nor rename it back leaves stdout
+    and stderr on LOG.1, which later checks then never rotate. This opens `path` again for append
+    (whether it is missing or the supervisor's log lines have created it since) and puts it on those
+    of `fds` that write to LOG.1, the same way a rotation does (_move_stdio_to_new_file, without the
+    rename). Returns True if it moved them. Raises OSError if `path` can't be opened or put on them.
+    """
+    backup = rotated_path(path)
+    try:
+        current = os.fstat(fds[-1])
+        stranded_on = os.stat(backup)
+    except OSError:
+        return False
+    if not _same_file(current, stranded_on):
+        return False
+    return _move_stdio_to_new_file(path, backup, fds, streams, rename=False)
+
+
+def rename_and_reopen(log_file: IO[str], path: str, warn: bool = True) -> tuple[IO[str] | None, bool]:
+    """rotate_open_file, also telling whether the rename worked: (file to write to, renamed)."""
+    try:
+        log_file.close()
+    except OSError:
+        pass
+    renamed = False
+    try:
+        os.replace(path, rotated_path(path))
+        renamed = True
+    except OSError as exc:
+        if warn:
+            logger.warning("Could not rotate %s: %s", path, exc)
+    try:
+        return open(path, "a", encoding="utf-8"), renamed
+    except OSError as exc:
+        logger.warning("Could not open %s after rotating it; it is not written until it can be opened again: %s",
+                       path, exc)
+        return None, renamed
+
+
 def rotate_open_file(log_file: IO[str], path: str, warn: bool = True) -> IO[str] | None:
     """Rotate a log this process opened itself for append: close it, rename it to LOG.1, open a new one.
 
     For a log with one writer (librespot's, written only by LibrespotBridge). Returns the file to
     write to from now on: the new one, the old path opened again if the rename failed, or None if no
-    file can be opened (the caller then stops writing the log). Never raises. A failed rename is
+    file can be opened (the caller then opens it again later). Never raises. A failed rename is
     logged only if `warn` (a caller retrying after a failure has already said so).
     """
-    try:
-        log_file.close()
-    except OSError:
-        pass
-    try:
-        os.replace(path, rotated_path(path))
-    except OSError as exc:
-        if warn:
-            logger.warning("Could not rotate %s: %s", path, exc)
-    try:
-        return open(path, "a", encoding="utf-8")
-    except OSError as exc:
-        logger.warning("Could not open %s after rotating it; it is no longer written: %s", path, exc)
-        return None
+    return rename_and_reopen(log_file, path, warn)[0]
 
 
 class LogRotator(threading.Thread):
@@ -201,9 +259,36 @@ class LogRotator(threading.Thread):
         self.every = every
         self._stop_event = threading.Event()
         self._failed = False
+        self._stranded = False
+
+    def reattach_once(self) -> bool:
+        """Put stdout and stderr back on the log if a failed rotation left them on LOG.1; True if it did.
+
+        Tried every check until it works; warned about once per streak, never raised.
+        """
+        try:
+            reattached = reattach_stdio_log(self.path)
+        except Exception as exc:  # noqa: BLE001 - must never end the daemon
+            if not self._stranded:
+                self._stranded = True
+                logger.warning("The daemon's output is left in %s by a failed rotation, and can't be put back on "
+                               "%s yet (trying again every %g s): %s", rotated_path(self.path), self.path, self.every,
+                               exc)
+            return False
+        if reattached:
+            self._stranded = False
+            # The rotation failure that stranded it is over: a later one is a new streak, warned about again.
+            self._failed = False
+            logger.info("Reattached the daemon's output to %s (a failed rotation had left it in %s)",
+                        self.path, rotated_path(self.path))
+        return reattached
 
     def check_once(self) -> bool:
-        """One check; True if it rotated. A failure is logged the first time only, never raised."""
+        """One check; True if it rotated. A failure is logged the first time only, never raised.
+
+        Output a failed rotation left on LOG.1 is first moved back (reattach_once).
+        """
+        self.reattach_once()
         try:
             rotated = rotate_stdio_log(self.path, self.cap)
         except Exception as exc:  # noqa: BLE001 - must never end the daemon
