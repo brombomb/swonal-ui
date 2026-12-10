@@ -4,7 +4,9 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import com.swonal.kiosk.util.MaintenanceLockKeeper
 import okhttp3.Call
 import okhttp3.EventListener
 import okhttp3.OkHttpClient
@@ -20,11 +22,13 @@ import org.junit.jupiter.api.Test
 import java.net.InetAddress
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * The daemon handoff's lock request ([AppUpdateManager.setDaemonMaintenanceLockWithin]) against a
  * real HTTP server: it ends within its budget, well before the daemon client's 10 s read timeout,
- * and at once when its caller is cancelled.
+ * and at once when its caller is cancelled. Also the handoff's lock keeper ([AppUpdateManager.keeperLock])
+ * when the handoff expires with a keeper request in flight.
  */
 class MaintenanceLockWithinTest {
     private lateinit var server: MockWebServer
@@ -96,5 +100,56 @@ class MaintenanceLockWithinTest {
         assertFalse(AppUpdateManager.setDaemonMaintenanceLockWithin(daemonUrl, locked = true, budgetMs = 0L))
         assertFalse(AppUpdateManager.setDaemonMaintenanceLockWithin(daemonUrl, locked = true, budgetMs = -5L))
         assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun `a keeper request in flight when the handoff expires doesn't hold up the reboot lock`() = runBlocking {
+        // The keeper's request is read, and nothing ever comes back.
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        val handoffInProgress = AtomicBoolean(true)
+        // The keeper as the handoff runs it, with the daemon client (10 s read timeout).
+        val keeper = launch(Dispatchers.IO) {
+            MaintenanceLockKeeper.keep(
+                active = { handoffInProgress.get() },
+                lock = { AppUpdateManager.keeperLock(daemonUrl) },
+                daemonConnected = null
+            )
+        }
+        // Wait until its request is on the wire.
+        server.takeRequest(5, TimeUnit.SECONDS)!!
+        val store = object : PendingInstall.Store {
+            @Volatile var value: String? = PendingInstall.encode(PendingInstall.Record("boot-a", 5_000L, "10/1000", restartDaemon = true))
+            override fun read() = value
+            override fun write(value: String): Boolean { this.value = value; return true }
+            override fun clear(): Boolean { value = null; return true }
+        }
+        val steps = mutableListOf<String>()
+        var keeperRunningAtMarker = false
+        val started = System.nanoTime()
+        val marked = PendingInstall.lockUntilRebootAfterHandoff(
+            holdLocked = { steps += "held" },
+            saveMarker = {
+                keeperRunningAtMarker = keeper.isActive
+                steps += "marker"
+                PendingInstall.handOverToRebootLock(store) { true }
+            },
+            stopKeeper = {
+                keeper.cancelAndJoin()
+                steps += "keeper stopped"
+            },
+            finished = {
+                handoffInProgress.set(false)
+                steps += "finished"
+            }
+        )
+        val tookMs = (System.nanoTime() - started) / 1_000_000L
+        assertTrue(marked)
+        assertEquals(listOf("held", "marker", "keeper stopped", "finished"), steps)
+        assertTrue(keeperRunningAtMarker, "the marker was saved while the keeper's request was still in flight")
+        assertTrue(PendingInstall.decode(store.value)!!.handedOver, "the pending install was handed over to the marker")
+        assertFalse(handoffInProgress.get())
+        // The daemon client's read timeout is 10 s: stopping the keeper must not wait for it (slack for a slow host).
+        assertTrue(tookMs < 5_000L, "the keeper stopped at once, not at the read timeout: $tookMs ms")
+        assertEquals(1, server.requestCount, "one keeper request, cancelled")
     }
 }

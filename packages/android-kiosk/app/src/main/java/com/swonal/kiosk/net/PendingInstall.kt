@@ -159,6 +159,30 @@ internal object PendingInstall {
     }
 
     /**
+     * The daemon handoff wasn't confirmed: keeps the motor locked until reboot. In this order:
+     * [holdLocked] sets the in-memory lock state (and starts the reboot lock keeper), [saveMarker]
+     * hands the pending install over to the durable marker ([handOverToRebootLock]), and only then
+     * [stopKeeper] stops the handoff's lock keeper and [finished] ends the handoff (also if the stop
+     * throws). The marker is saved before the keeper is stopped, so a keeper request still in flight
+     * can't hold it up. Returns whether the marker was saved.
+     */
+    suspend fun lockUntilRebootAfterHandoff(
+        holdLocked: () -> Unit,
+        saveMarker: suspend () -> Boolean,
+        stopKeeper: suspend () -> Unit,
+        finished: () -> Unit
+    ): Boolean {
+        holdLocked()
+        val marked = saveMarker()
+        try {
+            stopKeeper()
+        } finally {
+            finished()
+        }
+        return marked
+    }
+
+    /**
      * Requests the daemon restart the root relaunch would have made ([requestRestart], at most once
      * per install on the device) if [restartDaemon], then waits until the daemon runs from the
      * current tree ([daemonTree]) and has taken the maintenance lock ([daemonLocked]). True once
