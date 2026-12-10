@@ -506,7 +506,7 @@ class PowerActionLockPolicyTest {
     }
 
     @Test
-    fun `a pending-power record that wasn't saved refuses the no-answer restart`() = runTest {
+    fun `a pending-power record that wasn't saved refuses, on both paths`() = runTest {
         val (silent, _) = prepare(recordSaved = false)
         assertEquals(PowerActionLockPolicy.BeforeCommand.REFUSE_RECORD_NOT_SAVED, silent)
         // Even when the daemon answers meanwhile: nothing goes ahead on an unsaved record.
@@ -515,9 +515,10 @@ class PowerActionLockPolicyTest {
         // A weight-on reading still takes its own refusal first.
         val (weightOn, _) = prepare(recordSaved = false, weightReportedOn = { true })
         assertEquals(PowerActionLockPolicy.BeforeCommand.REFUSE_WEIGHT_ON, weightOn)
-        // The confirm-off path (the daemon acknowledged and the weight was confirmed off) is unchanged.
+        // The confirm-off path (the daemon acknowledged and the weight was confirmed off) refuses too:
+        // any record-write failure refuses the attempt.
         val (confirmed, _) = prepare(listening = false, recordSaved = false)
-        assertEquals(PowerActionLockPolicy.BeforeCommand.GO, confirmed)
+        assertEquals(PowerActionLockPolicy.BeforeCommand.REFUSE_RECORD_NOT_SAVED, confirmed)
     }
 
     @Test

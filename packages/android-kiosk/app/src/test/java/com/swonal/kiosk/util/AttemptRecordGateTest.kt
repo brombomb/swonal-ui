@@ -115,6 +115,32 @@ class AttemptRecordGateTest {
     }
 
     @Test
+    fun `a failed preparation sync on a confirm-off attempt refuses, even though the dispatch record would save`(@TempDir dir: java.io.File) = runTest {
+        val device = Device(dir)
+        val phasesWritten = ArrayList<Phase>()
+        val record = AttemptRecord(
+            retryWhileLocked = false,
+            write = { phase ->
+                phasesWritten += phase
+                // Only the preparation write's sync fails; the dispatch record's would succeed.
+                device.file.sync = if (phase == Phase.PREPARING) {
+                    { throw java.io.SyncFailedException("sync failed") }
+                } else {
+                    { it.sync() }
+                }
+                device.store.write(phase)
+            },
+            clear = { device.clears++; PendingPowerRecord.discard(device.store) }
+        )
+        assertRefused(BeforeCommand.REFUSE_RECORD_NOT_SAVED, run(device, record, startWithConfirmOff = true))
+        assertEquals(0, device.dispatched)
+        assertEquals(listOf(Phase.PREPARING), phasesWritten, "the dispatch record is never written after a failed preparation write")
+        assertTrue(record.writeFailed)
+        assertTrue(record.lockedUntilReboot, "the lock is held until reboot, as for any failed record write")
+        assertEquals(0, device.clears, "nothing is rolled back")
+    }
+
+    @Test
     fun `a failed dispatch-record sync on a confirm-off attempt doesn't dispatch either`(@TempDir dir: java.io.File) = runTest {
         val device = Device(dir)
         val record = device.attemptRecord(retryWhileLocked = false)
