@@ -2615,7 +2615,7 @@ async def test_an_idle_reinit_during_which_fault_is_entered_stays_in_fault(monke
         assert not init.done()
         frames_fail["on"] = False
         release.set()
-        with pytest.raises(Exception, match="FAULT entered during the bring-up"):
+        with pytest.raises(Exception, match="fault event during the bring-up"):
             await init
         assert bridge.state == "FAULT"
         assert bridge.weight_enabled is True
@@ -2626,6 +2626,56 @@ async def test_an_idle_reinit_during_which_fault_is_entered_stays_in_fault(monke
         mark = len(log)
         await bridge.initialize()  # from FAULT: disengage, then wait for the board's off reading
         assert ("ctrl", "disable_resistance") in log[mark:]
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+        assert bridge.weight_enabled is False
+    finally:
+        release.set()
+        await _stop_loop(bridge)
+
+
+async def test_a_reinit_from_fault_during_which_the_failsafe_retries_stays_in_fault(monkeypatch):
+    """A re-init that starts in FAULT (no new FAULT entry while it runs) during which a fail-safe
+    disengage write starts doesn't publish IDLE_WEIGHT_OFF on its own settle window: that write
+    may still be pending. FAULT stays, the weight possibly on; the next re-init confirms off."""
+    bridge, ctrl, log, events = await _failing_frames_bridge(monkeypatch)
+    entered = threading.Event()
+    release = threading.Event()
+    real_bring_up = ctrl.bring_up
+    real_build = bridge._build_frame_from_swolectl
+    frames_fail = {"on": False}
+
+    def held_bring_up():
+        real_bring_up()
+        entered.set()
+        release.wait(timeout=5.0)
+
+    def build():
+        if frames_fail["on"]:
+            raise TypeError("frame build failed")
+        return real_build()
+
+    monkeypatch.setattr(bridge, "_build_frame_from_swolectl", build)
+    try:
+        await bridge.enable_resistance()
+        mark = len(log)
+        frames_fail["on"] = True
+        assert await _wait_for(lambda: ("ctrl", "disable_resistance") in log[mark:])
+        assert bridge.state == "FAULT" and bridge.weight_enabled is True
+        ctrl.bring_up = held_bring_up
+        init = asyncio.ensure_future(bridge.initialize())
+        assert await _wait_for(entered.is_set)
+        mark = len(log)
+        # The fail-safe's next retry goes past the re-init's lock while its handshake runs.
+        assert await _wait_for(lambda: ("ctrl", "disable_resistance") in log[mark:])
+        frames_fail["on"] = False  # no more retries; the board reads off from here on
+        release.set()
+        with pytest.raises(Exception, match="fault event during the bring-up"):
+            await init
+        assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is True
+
+        ctrl.bring_up = real_bring_up
+        await bridge.initialize()  # frames build again: disengage, then the board's off reading
         assert bridge.state == "IDLE_WEIGHT_OFF"
         assert bridge.weight_enabled is False
     finally:
