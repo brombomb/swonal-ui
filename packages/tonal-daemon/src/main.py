@@ -265,9 +265,12 @@ async def lifespan(_: FastAPI):
         if ble is not None:
             await ble.disconnect_all()
         if motor is not None:
-            await motor.release_port()
-            # A firmware-record write still queued would be dropped when the loop ends.
-            await motor.finish_record_writes()
+            try:
+                await motor.release_port()
+            finally:
+                # A firmware-record write still queued would be dropped when the loop ends, also
+                # when the release failed (its error still propagates).
+                await motor.finish_record_writes()
 
 
 app = FastAPI(title="Swonal Tonal Hardware Daemon", lifespan=lifespan)

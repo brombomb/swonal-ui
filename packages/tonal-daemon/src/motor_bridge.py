@@ -170,6 +170,40 @@ async def _to_thread(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     return await loop.run_in_executor(None, functools.partial(fn, *args, **kwargs))
 
 
+async def _in_daemon_thread(fn: Callable[[], Any]) -> Any:
+    """Run the blocking ``fn`` in a daemon thread of its own and wait for its result. For the
+    firmware record's reads and writes: Python joins the default executor's workers when the
+    interpreter exits, so one that storage never answers would keep the daemon process alive
+    after its shutdown (and its supervisor from restarting it); a daemon thread is abandoned
+    instead. The record is replaced atomically (see _write_json_atomically()), so a process
+    that ends mid-write leaves the old file or the new one."""
+    loop = asyncio.get_running_loop()
+    future = loop.create_future()
+
+    def settle(result: Any, exc: Optional[BaseException]) -> None:
+        if future.done():  # the waiter was cancelled
+            return
+        if exc is not None:
+            future.set_exception(exc)
+        else:
+            future.set_result(result)
+
+    def run() -> None:
+        result: Any = None
+        error: Optional[BaseException] = None
+        try:
+            result = fn()
+        except Exception as exc:
+            error = exc
+        try:
+            loop.call_soon_threadsafe(settle, result, error)
+        except RuntimeError:
+            pass  # the event loop has closed (daemon shutdown): nobody is waiting
+
+    threading.Thread(target=run, name="swonal-firmware-record", daemon=True).start()
+    return await future
+
+
 async def _invoke_controller(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     """Invoke either an async mock method or a blocking synchronous swolectl method."""
     if inspect.iscoroutinefunction(fn):
@@ -350,10 +384,11 @@ DEFAULT_FIRMWARE_RECORD_PATH = "/data/local/swonal-motor-firmware.json"
 FIRMWARE_VERIFIED_BY_ANNOUNCEMENT = "announcement"
 FIRMWARE_VERIFIED_BY_LAST_COLD_START = "last_cold_start"
 FIRMWARE_VERIFIED_BY_NONE = "none"
-# How long a bring-up, which holds the command lock, waits for the firmware record to be read
-# from storage. During a reconnect WEIGHT OFF waits for that lock and a handle button the
-# firmware handles can still engage the board, so storage must not hold it up without a bound.
-# A read that takes longer counts as no usable record (fail closed: FAULT, power cycle).
+# How long a bring-up waits for the firmware record to be read from storage, before it takes the
+# command lock (see MotorBridge._load_firmware_record()): under the lock it never waits on
+# storage, since WEIGHT OFF can be waiting for that lock while a handle button the firmware
+# handles engages the board. A read that takes longer counts as no usable record for that
+# bring-up (fail closed: FAULT, power cycle); the next bring-up uses it once it has ended.
 FIRMWARE_RECORD_IO_TIMEOUT_SEC = 1.0
 # How long a daemon shutdown waits for firmware-record writes still queued (see
 # MotorBridge.finish_record_writes()); nothing is waiting on the motor by then.
@@ -484,6 +519,20 @@ class _LatchSampleTap:
 
 
 
+def _same_observation(a: Optional[Dict[str, Any]], b: Dict[str, Any]) -> bool:
+    """Whether two firmware records keep the same announcement (verified_at aside)."""
+    if a is None:
+        return False
+    return {k: v for k, v in a.items() if k != "verified_at"} == {
+        k: v for k, v in b.items() if k != "verified_at"
+    }
+
+
+class _RecordStorageError(ValueError):
+    """The firmware record couldn't be read because storage failed (permissions, I/O): no
+    answer about the record itself, so the next bring-up reads it again."""
+
+
 def _log_record_write_failure(future: "asyncio.Future") -> None:
     """Done callback of a queued firmware-record write: each write logs its own outcome, so
     this only reports what escaped it (e.g. the worker pool shut down)."""
@@ -584,12 +633,15 @@ class MotorBridge:
         # _chain_record_io()). A task nobody awaits must stay referenced.
         self._record_io: "Optional[asyncio.Future]" = None
         self._record_deletion: "Optional[asyncio.Future]" = None  # the last deletion queued
+        self._record_save: "Optional[asyncio.Future]" = None  # the last save queued
+        self._record_save_value: Optional[Dict[str, Any]] = None  # and what it writes
         # The daemon is the record's only writer, so it keeps a copy (see _firmware_record()):
-        # loaded by the first read in this process, then updated with every write it starts.
+        # loaded by the first read in this process that gets an answer (see
+        # _load_firmware_record()), then updated with every write it starts.
         self._record_known = False
         self._record_value: Optional[Dict[str, Any]] = None  # None: no usable record
         self._record_problem: Optional[str] = None  # why there is none, when known
-        self._record_read: "Optional[asyncio.Future]" = None  # a read still running
+        self._record_read: "Optional[asyncio.Future]" = None  # the latest read
         # The link's latest bring-up got past its firmware refusal (no other firmware announced),
         # so it writes the minimum profile there itself: see set_experimental_modes_enabled().
         self._link_takes_minimum_profile = False
@@ -941,6 +993,8 @@ class MotorBridge:
                 self._loop_task = asyncio.create_task(self._mock_telemetry_loop())
             return
 
+        # Before the lock: the bring-up's firmware check under it never waits on storage.
+        await self._load_firmware_record()
         if not self._link_lost:
             async with self._cmd_lock:
                 if not self._link_lost:
@@ -1371,18 +1425,15 @@ class MotorBridge:
         await self.poll_arm_sensors()
 
         announcement = getattr(self._controller, "last_announcement", None)
-        if announcement is not None:
-            detected_fw = getattr(announcement, "firmware_version", None)
-            if isinstance(detected_fw, str) and detected_fw and detected_fw != expected_fw:
-                self.state = "FAULT"
-                self._refuse_detected_firmware(
-                    "the board announced firmware %s, expected %s" % (detected_fw, expected_fw)
-                )
-                raise RuntimeError(
-                    f"Firmware mismatch: Detected {detected_fw} (expected {expected_fw})"
-                )
-
+        self._refuse_announced_mismatch(announcement, expected_fw)
         firmware_problem = await self._verify_link_firmware(announcement, expected_fw)
+        if announcement is None:
+            late = getattr(self._controller, "last_announcement", None)
+            if late is not None:
+                # The board started cold (reset) after the announcement was read above: its
+                # announcement decides, not the record of an earlier cold start.
+                self._refuse_announced_mismatch(late, expected_fw)
+                firmware_problem = await self._verify_link_firmware(late, expected_fw)
         # No other firmware version announced on this link (none, the expected one, or one
         # without a readable version): the bring-up writes the minimum here itself.
         self._link_takes_minimum_profile = True
@@ -1433,6 +1484,21 @@ class MotorBridge:
             ) from profile_error
         raise MotorFirmwareNotVerifiedError(firmware_problem)
 
+    def _refuse_announced_mismatch(self, announcement: Any, expected_fw: str) -> None:
+        """Raise RuntimeError, in FAULT and with the record distrusted, if ``announcement`` names
+        firmware other than ``expected_fw``: nothing is written to that firmware."""
+        if announcement is None:
+            return
+        detected_fw = getattr(announcement, "firmware_version", None)
+        if isinstance(detected_fw, str) and detected_fw and detected_fw != expected_fw:
+            self.state = "FAULT"
+            self._refuse_detected_firmware(
+                "the board announced firmware %s, expected %s" % (detected_fw, expected_fw)
+            )
+            raise RuntimeError(
+                f"Firmware mismatch: Detected {detected_fw} (expected {expected_fw})"
+            )
+
     async def _verify_link_firmware(self, announcement: Any, expected_fw: str) -> Optional[str]:
         """Check the motor firmware on this link. Returns None if verified, else the reason, which
         tells the lifter to power-cycle the Tonal (fail closed).
@@ -1471,7 +1537,7 @@ class MotorBridge:
                 raise ValueError(
                     "the firmware record isn't trusted: %s" % self._firmware_record_distrusted
                 )
-            record = await self._firmware_record()
+            record = self._firmware_record()
             recorded = record["firmware_version"]
             if recorded != expected_fw:
                 raise ValueError(
@@ -1511,7 +1577,7 @@ class MotorBridge:
         async def run() -> Any:
             if previous is not None and not previous.done():
                 await asyncio.wait([previous])  # its outcome is its own (logged there)
-            return await _to_thread(fn)
+            return await _in_daemon_thread(fn)
 
         future = asyncio.ensure_future(run())
         future.add_done_callback(_log_record_write_failure)
@@ -1521,8 +1587,9 @@ class MotorBridge:
     async def finish_record_writes(self, timeout: float = FIRMWARE_RECORD_SHUTDOWN_WAIT_SEC) -> bool:
         """Wait (at most ``timeout``) for the firmware-record writes still queued, for a daemon
         shutdown: a write still waiting its turn in the chain would otherwise be dropped when
-        the event loop ends (one already in its worker thread finishes anyway). Never called
-        under _cmd_lock. Returns whether they all finished; if not, logs it as critical."""
+        the event loop ends, and one in its thread abandoned when the process exits (see
+        _in_daemon_thread()). Never called under _cmd_lock. Returns whether they all finished;
+        if not, logs it as critical."""
         tail = self._record_io
         if tail is None or tail.done():
             return True
@@ -1542,24 +1609,42 @@ class MotorBridge:
         self._record_value = value
         self._record_problem = problem
 
-    async def _firmware_record(self) -> Dict[str, Any]:
-        """The firmware record, for a warm link: this process's copy once known, so only the
-        first read in a process touches storage. That read waits at most
-        FIRMWARE_RECORD_IO_TIMEOUT_SEC (the caller holds _cmd_lock): its worker isn't cancelled,
-        and a read that ends later still fills in the copy unless a write was started meanwhile.
-        Raises ValueError saying why there is no usable record, a read that took too long
-        included."""
+    async def _load_firmware_record(self) -> None:
+        """Read the firmware record into this process's copy, unless the copy is known. Every
+        bring-up calls this before it takes _cmd_lock (initialize(), _try_reconnect()), so the
+        firmware check under the lock (see _firmware_record()) never waits on storage: WEIGHT
+        OFF can be waiting for that lock during a reconnect. Waits at most
+        FIRMWARE_RECORD_IO_TIMEOUT_SEC; a read that takes longer goes on in its thread and
+        fills in the copy when it ends, unless a write was started meanwhile. A read that
+        storage failed (see _RecordStorageError) is tried again by the next call."""
+        if self._record_known:
+            return
+        read = self._record_read
+        if read is None or read.done():
+            read = self._start_record_read()
+        await asyncio.wait([read], timeout=FIRMWARE_RECORD_IO_TIMEOUT_SEC)
+
+    def _start_record_read(self) -> "asyncio.Future":
+        read = asyncio.ensure_future(_in_daemon_thread(self._read_firmware_record))
+        read.add_done_callback(self._note_record_read)
+        self._record_read = read
+        return read
+
+    def _firmware_record(self) -> Dict[str, Any]:
+        """The firmware record, for a warm link: this process's copy, so only the first read in
+        a process that gets an answer touches storage (see _load_firmware_record()). Never
+        waits: the caller holds _cmd_lock. Raises ValueError saying why there is no usable
+        record, a read that hasn't ended or that storage failed included (the next bring-up
+        reads again)."""
         if self._record_known:
             if self._record_value is None:
                 raise ValueError(self._record_problem or "there is no usable firmware record")
             return self._record_value
         read = self._record_read
-        if read is None or read.done():
-            read = asyncio.ensure_future(_to_thread(self._read_firmware_record))
-            read.add_done_callback(self._note_record_read)
-            self._record_read = read
-        done, _ = await asyncio.wait([read], timeout=FIRMWARE_RECORD_IO_TIMEOUT_SEC)
-        if read not in done:
+        if read is None:
+            self._start_record_read()  # for the next bring-up
+            raise ValueError("the firmware record has not been read yet")
+        if not read.done():
             raise ValueError(
                 "the firmware record could not be read within %.1f s (storage did not answer)"
                 % FIRMWARE_RECORD_IO_TIMEOUT_SEC
@@ -1568,23 +1653,24 @@ class MotorBridge:
             raise ValueError("the firmware record read was cancelled")
         exc = read.exception()
         if isinstance(exc, ValueError):
-            raise exc
+            raise ValueError(str(exc))
         if exc is not None:
-            raise ValueError("the firmware record can't be read (%s)" % exc) from exc
+            raise ValueError("the firmware record can't be read (%s)" % exc)
         return read.result()
 
     def _note_record_read(self, read: "asyncio.Future") -> None:
         """Fill in the record copy from a finished read, unless a write was started meanwhile
-        (that write set the copy already)."""
+        (that write set the copy already). A read that storage failed leaves no copy, so the
+        next bring-up reads again."""
         if read.cancelled():
             return
         exc = read.exception()  # retrieved even when unused, so it isn't logged as unhandled
         if self._record_known:
             return
-        if isinstance(exc, ValueError):
-            self._set_record_copy(None, str(exc))
-        elif exc is None:
+        if exc is None:
             self._set_record_copy(read.result(), None)
+        elif isinstance(exc, ValueError) and not isinstance(exc, _RecordStorageError):
+            self._set_record_copy(None, str(exc))
 
     def _refuse_detected_firmware(self, problem: str) -> "Optional[asyncio.Future]":
         """The board reported firmware (or a board) other than the one expected, or started cold
@@ -1713,10 +1799,18 @@ class MotorBridge:
         if path is None:
             raise ValueError(_NO_RECORD_PATH)
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
+            text = path.read_text(encoding="utf-8")
         except FileNotFoundError:
             raise ValueError("there is no record of an earlier cold start") from None
-        except Exception as exc:
+        except OSError as exc:
+            raise _RecordStorageError(
+                "the firmware record %s can't be read (%s)" % (path, exc)
+            ) from exc
+        except ValueError as exc:  # not UTF-8
+            raise ValueError("the firmware record %s can't be read (%s)" % (path, exc)) from exc
+        try:
+            raw = json.loads(text)
+        except ValueError as exc:
             raise ValueError("the firmware record %s can't be read (%s)" % (path, exc)) from exc
         if isinstance(raw, dict) and "invalid" in raw:
             # Overwritten as invalid when it couldn't be deleted (see _refuse_detected_firmware()).
@@ -1746,6 +1840,17 @@ class MotorBridge:
         if path is None:
             self._set_record_copy(None, _NO_RECORD_PATH)  # nothing is kept, so no copy either
             return
+        pending = self._record_save
+        if (
+            pending is not None
+            and pending is self._record_io
+            and not pending.done()
+            and _same_observation(self._record_save_value, record)
+        ):
+            # A re-init on the same controller sees the same announcement again: the save still
+            # queued (or running), with no write after it, already keeps it.
+            self._set_record_copy(self._record_save_value, None)
+            return
         self._set_record_copy(record, None)
 
         def save_record() -> None:
@@ -1759,7 +1864,8 @@ class MotorBridge:
                     exc,
                 )
 
-        self._chain_record_io(save_record)
+        self._record_save = self._chain_record_io(save_record)
+        self._record_save_value = record
 
     async def _write_bring_up_profile(self) -> bool:
         """Write a standard profile at the configured minimum weight, and report it as the target.
@@ -2978,6 +3084,9 @@ class MotorBridge:
 
     async def _try_reconnect(self) -> bool:
         """Close the dead controller, reopen the (re-enumerated) port, disengage first."""
+        # Before the lock, which WEIGHT OFF waits for while the link is lost: the bring-up's
+        # firmware check under it never waits on storage (see _load_firmware_record()).
+        await self._load_firmware_record()
         async with self._cmd_lock:
             if not self._link_lost:
                 return True  # another caller (initialize() or the loop) reconnected while we waited

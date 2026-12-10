@@ -12,8 +12,12 @@ announcement; the firmware is then checked against the record of an earlier cold
 import asyncio
 import json
 import os
+import subprocess
+import sys
+import textwrap
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -1609,9 +1613,9 @@ def _stall(monkeypatch, name, release, *, on_class=False):
 async def test_a_stalled_record_read_holds_the_bring_up_no_longer_than_the_deadline(
     monkeypatch, record_path
 ):
-    """A warm board: the record read that decides its firmware gets FIRMWARE_RECORD_IO_TIMEOUT_SEC
-    under the command lock, then counts as no usable record (FAULT, power cycle). The bring-up
-    still writes the minimum profile."""
+    """A warm board: the record read that decides its firmware gets FIRMWARE_RECORD_IO_TIMEOUT_SEC,
+    before the bring-up takes the command lock, then counts as no usable record for that
+    bring-up (FAULT, power cycle). The bring-up still writes the minimum profile."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     monkeypatch.setattr(motor_bridge_mod, "FIRMWARE_RECORD_IO_TIMEOUT_SEC", 0.2)
     _write_record(record_path, firmware_version=FIRMWARE, verified_at=1.0)
@@ -1736,11 +1740,12 @@ async def test_a_read_that_times_out_fills_the_copy_when_it_ends(monkeypatch, re
     release = threading.Event()
     _stall(monkeypatch, "_read_firmware_record", release, on_class=True)
     bridge = MotorBridge(_config(), controller=ProfileBoard("board", []))
+    await bridge._load_firmware_record()
     with pytest.raises(ValueError, match="could not be read within"):
-        await bridge._firmware_record()
+        bridge._firmware_record()
     release.set()
     assert await _wait_for(lambda: bridge._record_known)
-    assert (await bridge._firmware_record())["firmware_version"] == FIRMWARE
+    assert bridge._firmware_record()["firmware_version"] == FIRMWARE
 
 
 async def test_a_read_that_ends_after_a_write_does_not_replace_the_copy(monkeypatch, record_path):
@@ -1750,15 +1755,16 @@ async def test_a_read_that_ends_after_a_write_does_not_replace_the_copy(monkeypa
     release = threading.Event()
     _stall(monkeypatch, "_read_firmware_record", release, on_class=True)
     bridge = MotorBridge(_config(), controller=ProfileBoard("board", []))
+    await bridge._load_firmware_record()
     with pytest.raises(ValueError, match="could not be read within"):
-        await bridge._firmware_record()
+        bridge._firmware_record()
     bridge._refuse_detected_firmware("Motor firmware not verified: other firmware")
     read = bridge._record_read
     release.set()
     await asyncio.wait([read])
     await _record_writes_done(bridge)
     with pytest.raises(ValueError, match="deleted"):
-        await bridge._firmware_record()
+        bridge._firmware_record()
 
 
 async def test_a_failed_save_still_lets_this_process_accept_the_warm_board(
@@ -1823,6 +1829,153 @@ async def test_shutdown_does_not_wait_forever_on_stalled_storage(monkeypatch, re
         await _record_writes_done(bridge)
 
 
+async def test_a_stalled_record_read_does_not_hold_up_weight_off_during_a_reconnect(
+    monkeypatch, record_path
+):
+    """The record is read before a reconnect takes the command lock, which WEIGHT OFF waits for
+    while the link is lost: a read that storage doesn't answer never holds that lock. The
+    reconnect then fails closed for that read (FAULT, power cycle)."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 0.05)
+    monkeypatch.setattr(motor_bridge_mod, "FIRMWARE_RECORD_IO_TIMEOUT_SEC", 0.8)
+    log: list = []
+    first = ProfileBoard("first", log)
+    warm = ProfileBoard("warm", log, announcement=None)
+    bridge = MotorBridge(_config(), controller=first, controller_factory=lambda port: warm)
+    await bridge.initialize()
+    release = threading.Event()
+    try:
+        await _record_writes_done(bridge)
+        bridge._record_known = False  # as for a process whose startup bring-up never read it
+        _stall(monkeypatch, "_read_firmware_record", release, on_class=True)
+        first.break_link()
+        assert await _wait_for(
+            lambda: bridge._record_read is not None and not bridge._record_read.done()
+        )
+        started = time.monotonic()
+        with pytest.raises(Exception, match="link lost"):
+            await bridge.disable_resistance()
+        assert time.monotonic() - started < 0.3  # refused at once, not held by the read
+        assert await _wait_for(lambda: bridge._controller is warm and not bridge._link_lost)
+        assert "could not be read within 0.8 s" in bridge.firmware_status()["firmware_problem"]
+        assert bridge.state == "FAULT"
+    finally:
+        release.set()
+        await _stop_loop(bridge)
+
+
+async def test_a_record_read_that_storage_failed_is_tried_again(monkeypatch, record_path):
+    """A read error from storage (not an answer about the record) fails that bring-up closed,
+    but isn't kept: the next bring-up (Switch to Custom Mode) reads the record again."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    _write_record(record_path, firmware_version=FIRMWARE, verified_at=1.0)
+    real_read_text = type(record_path).read_text
+    failures: list = []
+
+    def flaky_read_text(self, *args, **kwargs):
+        if self == record_path and not failures:
+            failures.append(1)
+            raise PermissionError(13, "Permission denied")
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(record_path), "read_text", flaky_read_text)
+    log: list = []
+    bridge = _warm_bridge(log)
+    try:
+        with pytest.raises(DisengageNotConfirmedError, match="Permission denied"):
+            await bridge.initialize()
+        assert bridge.state == "FAULT" and not bridge._record_known
+        await bridge.initialize()
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+        assert bridge.firmware_status()["firmware_verified_by"] == "last_cold_start"
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_a_corrupt_record_is_kept_as_unusable(monkeypatch, record_path):
+    """Unlike a storage error, a record that can't be parsed is an answer: it isn't read again."""
+    record_path.write_text("{not json", encoding="utf-8")
+    bridge = MotorBridge(_config(), controller=ProfileBoard("board", []))
+    await bridge._load_firmware_record()
+    assert bridge._record_known and bridge._record_value is None
+    with pytest.raises(ValueError, match="can't be read"):
+        bridge._firmware_record()
+
+
+async def test_an_announcement_that_arrives_during_the_record_check_decides(
+    monkeypatch, record_path
+):
+    """The board resets (starts cold) after the bring-up read its announcement: the cold
+    announcement, not the record of an earlier cold start, decides the link's firmware."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    _write_record(record_path, firmware_version=FIRMWARE, verified_at=1.0)
+    log: list = []
+    bridge = _warm_bridge(log)
+    real_lookup = bridge._firmware_record
+
+    def board_resets_meanwhile():
+        bridge._controller.last_announcement = SimpleNamespace(firmware_version="9.9.9.9")
+        return real_lookup()
+
+    monkeypatch.setattr(bridge, "_firmware_record", board_resets_meanwhile)
+    try:
+        with pytest.raises(RuntimeError, match="Firmware mismatch"):
+            await bridge.initialize()
+        assert bridge.state == "FAULT"
+        assert "announced firmware 9.9.9.9" in bridge.firmware_status()["firmware_problem"]
+        assert ("configure_resistance", MIN_LB) not in _writes(log, "warm")
+        assert await _wait_for(lambda: not record_path.exists())
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_a_re_init_does_not_queue_a_second_save_of_the_same_announcement(
+    monkeypatch, record_path
+):
+    release = threading.Event()
+    _stall(monkeypatch, "_write_json_atomically", release)
+    bridge = MotorBridge(_config(), controller=ProfileBoard("board", []))
+    try:
+        await bridge._verify_link_firmware(COLD, FIRMWARE)
+        first_save = bridge._record_io
+        await bridge._verify_link_firmware(COLD, FIRMWARE)
+        assert bridge._record_io is first_save  # the same observation: still the one save
+        bridge._refuse_detected_firmware("Motor firmware not verified: other firmware")
+        await bridge._verify_link_firmware(COLD, FIRMWARE)
+        assert bridge._record_io is not first_save  # after a deletion: a fresh save
+    finally:
+        release.set()
+    await _record_writes_done(bridge)
+    assert json.loads(record_path.read_text(encoding="utf-8"))["firmware_version"] == FIRMWARE
+
+
+def test_a_record_thread_that_storage_never_answers_does_not_keep_the_process_alive():
+    """Python joins the default executor's workers at exit; the record's daemon threads aren't,
+    so a daemon shutdown isn't held up by storage that never answers."""
+    code = textwrap.dedent(
+        """
+        import asyncio, threading
+        from src.motor_bridge import _in_daemon_thread
+
+        async def main():
+            blocked = asyncio.ensure_future(_in_daemon_thread(threading.Event().wait))
+            await asyncio.wait([blocked], timeout=0.05)
+            assert not blocked.done()
+
+        asyncio.run(main())
+        print("exited")
+        """
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=str(Path(__file__).resolve().parents[1]),
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "exited" in proc.stdout
+
+
 async def test_the_bring_up_profile_never_falls_below_a_configured_minimum(monkeypatch):
     """A minimum with more than one decimal is rounded up, never down below it (where set_weight
     and swolectl refuse it)."""
@@ -1839,6 +1992,46 @@ async def test_the_bring_up_profile_never_falls_below_a_configured_minimum(monke
         assert bridge.state == "IDLE_WEIGHT_OFF"
     finally:
         await _stop_loop(bridge)
+
+
+def test_shutdown_drains_record_writes_even_when_the_port_release_fails(monkeypatch, record_path):
+    """The daemon's shutdown waits for the queued record writes also when releasing the motor
+    port raised; the release's error still propagates. Here a deletion is queued behind a
+    stalled save: dropped with the event loop, the save would leave the record behind."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    monkeypatch.delenv("MOCK_TONAL", raising=False)
+    board = ProfileBoard("board", [])
+
+    def make_bridge(config):
+        bridge = MotorBridge(_config(), controller=board)
+        real_release = bridge.release_port
+
+        async def release_fails():
+            bridge._refuse_detected_firmware("Motor firmware not verified: other firmware")
+            await real_release()
+            raise OSError(5, "Input/output error")
+
+        bridge.release_port = release_fails
+        return bridge
+
+    monkeypatch.setattr(daemon_main, "MotorBridge", make_bridge)
+    monkeypatch.setattr(
+        daemon_main,
+        "BLEHandleManager",
+        lambda cfg, cb, mock_mode=False: BLEHandleManager(cfg, cb, mock_mode=True),
+    )
+    monkeypatch.setattr(
+        daemon_main,
+        "LibrespotBridge",
+        lambda mock_mode=False: MagicMock(start=AsyncMock(), stop=AsyncMock()),
+    )
+    release = threading.Event()
+    _stall(monkeypatch, "_write_json_atomically", release)
+    with pytest.raises(OSError, match="Input/output error"):
+        with TestClient(daemon_main.app):
+            threading.Timer(0.3, release.set).start()  # the cold start's save is still stalled
+    time.sleep(0.6)  # the stalled save has ended by now, whatever the shutdown waited for
+    assert not record_path.exists()
 
 
 @pytest.mark.parametrize("start", ["cold", "warm_without_record"])
