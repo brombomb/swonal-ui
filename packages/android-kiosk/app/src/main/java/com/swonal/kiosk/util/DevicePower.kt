@@ -8,7 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 
 /**
@@ -130,16 +130,18 @@ object DevicePower {
      * While locked until reboot, keeps re-asserting the daemon maintenance lock (idempotent): the
      * daemon holds it in memory only, so it is lost if the daemon restarts, or not yet taken if the
      * daemon wasn't reachable when the kiosk restored this state. Retries every second until the
-     * daemon acknowledges, then every 5 s. Stops by itself once [lockedUntilReboot] is cleared.
-     * Main thread only.
+     * daemon acknowledges, then every 5 s, and at once whenever [daemonConnected] (the kiosk's link
+     * to the local daemon) changes ([MaintenanceLockKeeper]). Stops by itself once
+     * [lockedUntilReboot] is cleared. Main thread only.
      */
-    fun keepLockedUntilReboot(daemonUrl: String) {
+    fun keepLockedUntilReboot(daemonUrl: String, daemonConnected: Flow<Boolean>? = null) {
         if (lockKeeper?.isActive == true) return
         lockKeeper = scope.launch {
-            while (lockedUntilReboot.get()) {
-                val ok = com.swonal.kiosk.net.AppUpdateManager.setDaemonMaintenanceLock(daemonUrl, locked = true)
-                delay(if (ok) 5_000L else 1_000L)
-            }
+            MaintenanceLockKeeper.keep(
+                active = { lockedUntilReboot.get() },
+                lock = { com.swonal.kiosk.net.AppUpdateManager.setDaemonMaintenanceLock(daemonUrl, locked = true) },
+                daemonConnected = daemonConnected
+            )
         }
     }
 

@@ -148,7 +148,8 @@ internal sealed class StagedInstallOutcome {
 
     /**
      * Whether the new APK went in couldn't be told in time ([detail]): the install's result was
-     * lost and `pm install` may still be running. The new daemon was kept and the relaunch without
+     * lost (or `pm install` failed while PackageManager couldn't be read), and `pm install` may still
+     * be running or PackageManager still unreadable. The new daemon was kept and the relaunch without
      * root removed: this process is still running, and if Android replaces it later, the install
      * command's own relaunch runs if its root shell is still alive; otherwise the restart the update
      * asks for brings the kiosk back.
@@ -161,6 +162,9 @@ internal sealed class StagedInstallOutcome {
      */
     data class Failed(val result: RootShell.CommandResult, val daemonRestored: Boolean) : StagedInstallOutcome()
 }
+
+/** Which APK PackageManager shows installed, compared with the one before `pm install` ([AppUpdateManager.compareApkStamps]). */
+internal enum class InstalledApk { OLD, NEW, UNKNOWN }
 
 /**
  * Checks GitHub Releases for newer Swonal Kiosk APKs, parses human-readable changelog bullets,
@@ -175,7 +179,7 @@ object AppUpdateManager {
     private const val INSTALL_TIMEOUT_MS = 10 * 60_000L
 
     /** How long a lost install result is waited on (PackageManager and the running `pm`) before it counts as unsettled. */
-    private const val INSTALL_SETTLE_WINDOW_MS = 3 * 60_000L
+    internal const val INSTALL_SETTLE_WINDOW_MS = 3 * 60_000L
 
     /** How often a lost install result is checked during [INSTALL_SETTLE_WINDOW_MS]. */
     internal const val INSTALL_SETTLE_POLL_MS = 2_000L
@@ -212,6 +216,14 @@ object AppUpdateManager {
     /** When that relaunch fires once the root relaunch is known to have failed. */
     internal const val RELAUNCH_FALLBACK_SOON_MS = 5_000L
 
+    /**
+     * How long that relaunch keeps being moved forward after an install that couldn't be settled
+     * ([StagedInstallOutcome.Unsettled]): it can still commit and stop this process. As long as
+     * `pm install`'s own limit ([INSTALL_TIMEOUT_MS]); the last alarm then fires once (bringing the
+     * kiosk forward if it still runs), and a kiosk that started fresh removes it.
+     */
+    internal const val UNSETTLED_RELAUNCH_WINDOW_MS = 10 * 60_000L
+
     /** How late AlarmManager may deliver that relaunch. */
     private const val RELAUNCH_FALLBACK_WINDOW_MS = 10_000L
 
@@ -234,6 +246,22 @@ object AppUpdateManager {
 
     /** True while an update download/staging/install transaction owns the motor maintenance lock. */
     val isUpdateInProgress = AtomicBoolean(false)
+
+    /**
+     * True while this process finishes an install a new APK came back from ([startDaemonHandoff]):
+     * it holds the motor maintenance lock until the daemon runs from the new tree.
+     */
+    val daemonHandoffInProgress = AtomicBoolean(false)
+
+    /**
+     * Set once an install in this process couldn't be settled: it may still commit and stop this
+     * process, so the relaunch without root stays armed ([UNSETTLED_RELAUNCH_WINDOW_MS]) and a
+     * recreated MainActivity doesn't remove it. A new process starts with it cleared.
+     */
+    val unsettledInstallMayCommit = AtomicBoolean(false)
+
+    /** Runs work that must outlive the update's caller (the relaunch re-arming, the daemon handoff). */
+    private val backgroundScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Main.immediate)
 
     /**
      * Why updates are refused until the kiosk restarts, or null. Set when an update left the APK
@@ -499,6 +527,16 @@ object AppUpdateManager {
             ?.let { "${it.versionCode}/${it.lastUpdateTime}" }
 
     /**
+     * Which APK is installed, from its stamp before `pm install` ([before]) and now ([now]): unknown
+     * if either couldn't be read, so an unreadable stamp never reads as "still the old APK".
+     */
+    internal fun compareApkStamps(before: String?, now: String?): InstalledApk = when {
+        before == null || now == null -> InstalledApk.UNKNOWN
+        now != before -> InstalledApk.NEW
+        else -> InstalledApk.OLD
+    }
+
+    /**
      * Root command that installs the staged APK at [stagedPath] and then removes it. Its exit status
      * is `pm install`'s alone, so a cleanup failure after Android committed the APK doesn't read as a
      * failed install. Only after a successful install does it restart the daemon (if
@@ -613,23 +651,25 @@ object AppUpdateManager {
      * Runs [installCmd] ([buildInstallCommand]) as root and settles what it did:
      * - Success: [StagedInstallOutcome.Installed] (the command restarts the daemon and relaunches the app).
      * - `su` couldn't start it ([RootShell.EXEC_FAILED]): nothing ran, so the daemon swap is undone.
-     * - `pm install` failed: if [newApkInstalled] (PackageManager) says Android committed the new
-     *   APK anyway, the matching new daemon is kept and [relaunchCmd] is run; otherwise the daemon
-     *   swap is undone.
+     * - `pm install` failed: if [installedApk] (PackageManager) shows the new APK, Android committed
+     *   it anyway, so the matching new daemon is kept and [relaunchCmd] is run; if it shows the old
+     *   one, the daemon swap is undone; if it can't tell, the outcome is settled as below.
      * - Its result was lost ([RootShell.OUTCOME_UNKNOWN], an exception, or no answer within
      *   [INSTALL_TIMEOUT_MS]): for up to [settleWindowMs] (counted both in polls and in real time),
-     *   [newApkInstalled] and [installRunning] (a `pm install` of the staged APK, or `dex2oat`,
-     *   still running) are checked every [pollMs]. If the APK changes, it counts as committed. The
-     *   daemon swap is undone only once every check for [goneGraceMs] found `pm` gone and the APK
-     *   still the old one (Android may still be committing an install whose `pm` was killed); a
-     *   check that finds it running, or can't tell, starts that over. If neither is clear in time,
-     *   the new daemon is kept ([StagedInstallOutcome.Unsettled]).
+     *   [installedApk] and [installRunning] (a `pm install` of the staged APK, or `dex2oat`, still
+     *   running) are checked every [pollMs]. If the APK changes, it counts as committed. The daemon
+     *   swap is undone only once every check for [goneGraceMs] found `pm` gone and the APK still the
+     *   old one (Android may still be committing an install whose `pm` was killed); a check that
+     *   finds `pm` running, or can't tell either, starts that over. If neither is clear in time, the
+     *   new daemon is kept ([StagedInstallOutcome.Unsettled]).
      *
      * The relaunch without root ([armRelaunch], with a delay) is set before `pm install` starts
      * and kept [RELAUNCH_FALLBACK_LEAD_MS] ahead every [RELAUNCH_FALLBACK_REARM_MS] until the
      * outcome is settled: replacing the APK stops this process, so it can't be set afterwards. The
      * re-arming has stopped before the outcome is acted on. It is left armed for an installed APK
-     * (the relaunched app removes it) and removed otherwise ([disarmRelaunch]). A committed install
+     * (the relaunched app removes it) and for an unsettled install (which may still commit; the
+     * caller keeps it armed, [keepRelaunchArmed]), and removed only for a failed one
+     * ([disarmRelaunch]). A committed install
      * whose [relaunchCmd] ([runRelaunch]) can't be started sets it to [RELAUNCH_FALLBACK_SOON_MS] and
      * returns [StagedInstallOutcome.InstalledNotRelaunched]. The daemon swap is undone only if
      * [daemonSwapped]; if undoing it fails before `pm install`, further updates are refused
@@ -648,7 +688,7 @@ object AppUpdateManager {
         daemonSwapped: Boolean,
         runRoot: suspend (String) -> RootShell.CommandResult? = { RootShell.runWithTimeout(it, INSTALL_TIMEOUT_MS) },
         rollbackDaemon: suspend () -> Boolean = DaemonBundleInstaller::rollbackBackup,
-        newApkInstalled: () -> Boolean = { false },
+        installedApk: () -> InstalledApk = { InstalledApk.OLD },
         installRunning: suspend () -> Boolean? = { null },
         relaunchCmd: String? = null,
         runRelaunch: suspend (String) -> RootShell.CommandResult? = { RootShell.runWithTimeout(it, RELAUNCH_TIMEOUT_MS) },
@@ -675,7 +715,7 @@ object AppUpdateManager {
             }
             val outcome = try {
                 settleInstall(
-                    installCmd, daemonSwapped, runRoot, rollbackDaemon, newApkInstalled, installRunning, relaunchCmd,
+                    installCmd, daemonSwapped, runRoot, rollbackDaemon, installedApk, installRunning, relaunchCmd,
                     runRelaunch, settleWindowMs, pollMs, goneGraceMs
                 )
             } finally {
@@ -683,11 +723,27 @@ object AppUpdateManager {
                 keepArmed.cancelAndJoin()
             }
             when (outcome) {
-                is StagedInstallOutcome.Failed, is StagedInstallOutcome.Unsettled -> runCatching(disarmRelaunch)
+                is StagedInstallOutcome.Failed -> runCatching(disarmRelaunch)
+                // It may still commit and stop this process: armed a full lead ahead.
+                is StagedInstallOutcome.Unsettled -> runCatching { armRelaunch(RELAUNCH_FALLBACK_LEAD_MS) }
                 is StagedInstallOutcome.InstalledNotRelaunched -> runCatching { armRelaunch(RELAUNCH_FALLBACK_SOON_MS) }
                 is StagedInstallOutcome.Installed -> Unit
             }
             outcome
+        }
+    }
+
+    /**
+     * Moves the relaunch without root ([arm], with a delay) [RELAUNCH_FALLBACK_LEAD_MS] ahead every
+     * [RELAUNCH_FALLBACK_REARM_MS] for [windowMs], after an install that couldn't be settled.
+     */
+    internal suspend fun keepRelaunchArmed(windowMs: Long, arm: (delayMs: Long) -> Unit) {
+        var left = windowMs
+        while (left > 0) {
+            val step = minOf(RELAUNCH_FALLBACK_REARM_MS, left)
+            delay(step)
+            left -= step
+            runCatching { arm(RELAUNCH_FALLBACK_LEAD_MS) }
         }
     }
 
@@ -697,7 +753,7 @@ object AppUpdateManager {
         daemonSwapped: Boolean,
         runRoot: suspend (String) -> RootShell.CommandResult?,
         rollbackDaemon: suspend () -> Boolean,
-        newApkInstalled: () -> Boolean,
+        installedApk: () -> InstalledApk,
         installRunning: suspend () -> Boolean?,
         relaunchCmd: String?,
         runRelaunch: suspend (String) -> RootShell.CommandResult?,
@@ -705,7 +761,7 @@ object AppUpdateManager {
         pollMs: Long,
         goneGraceMs: Long
     ): StagedInstallOutcome {
-        val installed = { runCatching(newApkInstalled).getOrDefault(false) }
+        val apk = { runCatching(installedApk).getOrDefault(InstalledApk.UNKNOWN) }
 
         suspend fun committed(res: RootShell.CommandResult): StagedInstallOutcome {
             // The APK is the new one, so the new daemon matches it: keep both.
@@ -723,45 +779,55 @@ object AppUpdateManager {
         val res = runCatching { runRoot(installCmd) }.getOrElse {
             RootShell.CommandResult(RootShell.OUTCOME_UNKNOWN, "", it.message ?: "Unknown error")
         }
+        /** Waits for a result that can't be read off [unsure] (see [installStagedApk]). */
+        suspend fun settle(unsure: RootShell.CommandResult): StagedInstallOutcome {
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(settleWindowMs)
+            val poll = pollMs.coerceAtLeast(1)
+            val maxPolls = settleWindowMs / poll
+            val gracePolls = goneGraceMs / poll
+            var polls = 0L
+            // Polls in a row that found pm gone; -1 while it runs or root can't tell.
+            var gonePolls = -1L
+            var outcome: StagedInstallOutcome? = null
+            while (outcome == null) {
+                val gone = runCatching { installRunning() }.getOrNull() == false
+                // Read after the running check, so a pm seen gone has already updated PackageManager.
+                val installed = apk()
+                // An unreadable stamp is never counted toward a rollback.
+                gonePolls = if (!gone || installed == InstalledApk.UNKNOWN) -1L else if (gonePolls < 0) 0L else gonePolls
+                outcome = when {
+                    installed == InstalledApk.NEW -> committed(unsure)
+                    gonePolls >= gracePolls -> notInstalled(unsure)
+                    polls >= maxPolls || System.nanoTime() - deadline >= 0 -> {
+                        logWarning("pm install's outcome couldn't be confirmed in time; keeping the new daemon")
+                        StagedInstallOutcome.Unsettled(describeRootFailure(unsure))
+                    }
+                    else -> {
+                        delay(poll)
+                        polls++
+                        if (gonePolls >= 0) gonePolls++
+                        null
+                    }
+                }
+            }
+            return outcome
+        }
+
         return when {
             res != null && res.isSuccess -> StagedInstallOutcome.Installed
             res != null && res.exitCode == RootShell.EXEC_FAILED -> notInstalled(res)
-            res != null && res.exitCode != RootShell.OUTCOME_UNKNOWN -> if (installed()) committed(res) else notInstalled(res)
-            else -> {
-                val lost = res ?: RootShell.CommandResult(
+            res != null && res.exitCode != RootShell.OUTCOME_UNKNOWN -> when (apk()) {
+                InstalledApk.NEW -> committed(res)
+                InstalledApk.OLD -> notInstalled(res)
+                InstalledApk.UNKNOWN -> settle(res)
+            }
+            else -> settle(
+                res ?: RootShell.CommandResult(
                     RootShell.OUTCOME_UNKNOWN,
                     "",
                     "pm install did not answer within ${TimeUnit.MILLISECONDS.toMinutes(INSTALL_TIMEOUT_MS)} min"
                 )
-                val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(settleWindowMs)
-                val poll = pollMs.coerceAtLeast(1)
-                val maxPolls = settleWindowMs / poll
-                val gracePolls = goneGraceMs / poll
-                var polls = 0L
-                // Polls in a row that found pm gone; -1 while it runs or root can't tell.
-                var gonePolls = -1L
-                var outcome: StagedInstallOutcome? = null
-                while (outcome == null) {
-                    val gone = runCatching { installRunning() }.getOrNull() == false
-                    gonePolls = if (!gone) -1L else if (gonePolls < 0) 0L else gonePolls
-                    // Read after the running check, so a pm seen gone has already updated PackageManager.
-                    outcome = when {
-                        installed() -> committed(lost)
-                        gonePolls >= gracePolls -> notInstalled(lost)
-                        polls >= maxPolls || System.nanoTime() - deadline >= 0 -> {
-                            logWarning("pm install's result was lost and it hasn't settled; keeping the new daemon")
-                            StagedInstallOutcome.Unsettled(describeRootFailure(lost))
-                        }
-                        else -> {
-                            delay(poll)
-                            polls++
-                            if (gonePolls >= 0) gonePolls++
-                            null
-                        }
-                    }
-                }
-                outcome
-            }
+            )
         }
     }
 
@@ -1034,6 +1100,13 @@ object AppUpdateManager {
             isUpdateInProgress.set(false)
             return@withContext UpdateInstallResult.Failed("Restart the Tonal before updating again: $reason.", retryable = false)
         }
+        if (daemonHandoffInProgress.get()) {
+            isUpdateInProgress.set(false)
+            return@withContext UpdateInstallResult.Failed(
+                "The last update is still starting the new tonal-daemon; try again in a few minutes.",
+                retryable = false
+            )
+        }
 
         val patchFile = File(context.cacheDir, "swonal-update.bsdiff.tmp")
         val tmpFile = File(context.cacheDir, "swonal-update.apk.tmp")
@@ -1048,6 +1121,10 @@ object AppUpdateManager {
 
         var maintenanceLockAttempted = false
         var keepLockForRelaunch = false
+        val pendingStore = PendingInstall.store(context)
+        var pendingRecorded = false
+        // Leave the pending-install record for the kiosk that comes back from a committed APK.
+        var keepPendingInstall = false
         // Keep the maintenance lock, but not the update's ownership, until the Tonal restarts.
         var keepLockUntilRestart = false
         try {
@@ -1219,6 +1296,17 @@ object AppUpdateManager {
                 return@withContext UpdateInstallResult.Failed("Weight engaged — cancelled install for safety")
             }
 
+            // Durable before anything is swapped or installed, so a kiosk that starts after this one
+            // dies (or after the new APK replaces it) knows an install may be under way. Daemon
+            // restart is assumed until the deploy says otherwise.
+            val stampBefore = installedApkStamp(context)
+            pendingRecorded = PendingInstall.write(
+                pendingStore, stampBefore, restartDaemon = true, PendingInstall.currentBootId(), PendingInstall.currentElapsedMs()
+            )
+            if (!pendingRecorded) {
+                return@withContext UpdateInstallResult.Failed("Could not record the update before installing it; update aborted")
+            }
+
             onProgress(100, "Staging Swonal v${update.versionName}...")
             val stagedPath = "/data/local/tmp/swonal-update.apk"
             val srcPath = finalFile.absolutePath
@@ -1277,31 +1365,50 @@ object AppUpdateManager {
                     }
                 }
 
+                if (!shouldRestartDaemon) {
+                    // No new daemon tree: a kiosk that comes back has no daemon to restart. If this
+                    // write fails, the record still says restart, which only restarts the same daemon.
+                    PendingInstall.write(
+                        pendingStore, stampBefore, restartDaemon = false, PendingInstall.currentBootId(), PendingInstall.currentElapsedMs()
+                    )
+                }
+
                 onProgress(100, "Installing Swonal v${update.versionName}...")
                 // Step 2: Run pm install synchronously so failures (e.g. signature mismatch) are surfaced;
                 // only background the daemon restart + post-install relaunch after pm install succeeds.
                 val installCmd = buildInstallCommand(stagedPath, restartDaemon = shouldRestartDaemon)
-                val stampBefore = installedApkStamp(context)
                 val outcome = installStagedApk(
                     installCmd,
                     daemonSwapped = shouldRestartDaemon,
-                    newApkInstalled = { stampBefore != null && installedApkStamp(context).let { it != null && it != stampBefore } },
+                    installedApk = { compareApkStamps(stampBefore, installedApkStamp(context)) },
                     installRunning = { installStillRunning(stagedPath) },
                     relaunchCmd = buildRelaunchCommand(restartDaemon = shouldRestartDaemon),
                     armRelaunch = { armRelaunchWithoutRoot(context, it) },
                     disarmRelaunch = { cancelRelaunchWithoutRoot(context) }
                 )
-                val daemonNote = if (shouldRestartDaemon) " Restart the Tonal to start the new tonal-daemon." else ""
+                val daemonNote = if (shouldRestartDaemon) {
+                    " Weight stays locked until the new tonal-daemon is running."
+                } else {
+                    ""
+                }
                 when (outcome) {
                     is StagedInstallOutcome.Installed -> {
-                        // Keep maintenance lock until the newly launched MainActivity clears it in onCreate
+                        // Keep the maintenance lock and the pending-install record: the relaunched
+                        // kiosk confirms the new daemon runs before it releases the lock.
                         keepLockForRelaunch = true
+                        keepPendingInstall = true
                         return@withContext UpdateInstallResult.InstalledAndRelaunching
                     }
                     is StagedInstallOutcome.InstalledNotRelaunched -> {
                         Log.e(TAG, "Installed, but the root relaunch failed: ${outcome.detail}")
                         blockUpdatesUntilRestart("Swonal v${update.versionName} was installed, but the kiosk hasn't restarted yet")
                         runCatching { RootShell.run("rm -f \"$stagedPath\"") }
+                        // The new APK is in. Hand off to the new daemon here too (the relaunched kiosk
+                        // does the same, whichever comes first): restart it once, and keep the lock
+                        // until it runs from the new tree.
+                        keepLockUntilRestart = true
+                        keepPendingInstall = true
+                        startDaemonHandoff(context, localDaemonUrl, restartDaemon = shouldRestartDaemon)
                         return@withContext UpdateInstallResult.Failed(
                             "Swonal v${update.versionName} was installed, but the kiosk could not relaunch itself " +
                                 "(${outcome.detail}); it reopens in a few seconds.$daemonNote",
@@ -1316,7 +1423,12 @@ object AppUpdateManager {
                         // be tapped. That state also refuses further updates.
                         Log.e(TAG, "pm install's result was lost: ${outcome.detail}")
                         keepLockUntilRestart = true
+                        // The reboot lock is persisted before the pending-install record is cleared (finally).
                         keepMotorLockedUntilReboot(context, localDaemonUrl)
+                        unsettledInstallMayCommit.set(true)
+                        backgroundScope.launch {
+                            keepRelaunchArmed(UNSETTLED_RELAUNCH_WINDOW_MS) { armRelaunchWithoutRoot(context, it) }
+                        }
                         return@withContext UpdateInstallResult.Failed(
                             "Could not confirm whether Swonal v${update.versionName} was installed (${outcome.detail}). " +
                                 "${com.swonal.kiosk.util.DevicePower.LOCKED_UNTIL_REBOOT_MESSAGE} " +
@@ -1401,6 +1513,8 @@ object AppUpdateManager {
             runCatching { patchFile.delete() }
             runCatching { daemonTarFile.delete() }
             runCatching { daemonStageDir.deleteRecursively() }
+            // Settled (failed, refused before pm install, or handed to the reboot lock): nothing pending.
+            if (pendingRecorded && !keepPendingInstall) runCatching { pendingStore.clear() }
             if (!keepLockForRelaunch) {
                 if (maintenanceLockAttempted && !keepLockUntilRestart) {
                     withContext(NonCancellable) {
@@ -1422,8 +1536,91 @@ object AppUpdateManager {
         val power = com.swonal.kiosk.util.DevicePower
         power.actionInProgress.set(true)
         power.markLockedUntilReboot(context)
-        (context.applicationContext as? com.swonal.kiosk.SwonalApp)?.repository?.holdEngageBlockForPowerAction()
-        withContext(NonCancellable + Dispatchers.Main) { power.keepLockedUntilReboot(daemonUrl) }
+        val repository = (context.applicationContext as? com.swonal.kiosk.SwonalApp)?.repository
+        repository?.holdEngageBlockForPowerAction()
+        withContext(NonCancellable + Dispatchers.Main) { power.keepLockedUntilReboot(daemonUrl, repository?.localDaemon?.connected) }
+    }
+
+    /**
+     * Call at startup, before anything may release the motor maintenance lock and before
+     * [com.swonal.kiosk.util.DevicePower.restoreLockedUntilReboot], outside an update of this
+     * process. Settles an install a previous process left pending ([PendingInstall]):
+     * - from an earlier boot: forgotten;
+     * - the new APK runs: [startDaemonHandoff], which keeps the lock until the daemon runs from the
+     *   new tree;
+     * - the old APK (or an unreadable one) runs, in the same boot: `pm install` may still be
+     *   running, so the motor is locked until reboot (restored right after by
+     *   `restoreLockedUntilReboot`).
+     */
+    fun restorePendingInstall(context: Context, daemonUrl: String) {
+        if (isUpdateInProgress.get() || daemonHandoffInProgress.get()) return
+        val store = PendingInstall.store(context)
+        val record = PendingInstall.decode(runCatching { store.read() }.getOrNull()) ?: return
+        val sameBoot = PendingInstall.sameBoot(record, PendingInstall.currentBootId(), PendingInstall.currentElapsedMs())
+        val installed = compareApkStamps(record.stampBefore, installedApkStamp(context))
+        when (PendingInstall.decideAtStartup(record, sameBoot, installed)) {
+            PendingInstall.Startup.NONE -> Unit
+            PendingInstall.Startup.CLEAR -> runCatching { store.clear() }
+            PendingInstall.Startup.LOCK_UNTIL_REBOOT -> {
+                Log.e(TAG, "An earlier kiosk process didn't settle its update; keeping the motor locked until reboot")
+                com.swonal.kiosk.util.DevicePower.markLockedUntilReboot(context)
+                runCatching { store.clear() }
+            }
+            PendingInstall.Startup.HANDOFF -> startDaemonHandoff(context, daemonUrl, record.restartDaemon)
+        }
+    }
+
+    /**
+     * After a committed install: keeps the motor maintenance lock (taken again at once whenever
+     * the daemon reconnects) and kiosk engaging blocked, requests the daemon restart the root
+     * relaunch would have made (once per install), and waits for the daemon to run from the new
+     * tree ([PendingInstall.confirmDaemonHandoff]). Then it clears the pending-install record and
+     * releases the lock, unless a Restart / Shut Down or an update owns it by then. If the daemon
+     * isn't confirmed in time, the motor stays locked until reboot. Runs once per process.
+     */
+    fun startDaemonHandoff(context: Context, daemonUrl: String, restartDaemon: Boolean) {
+        if (!daemonHandoffInProgress.compareAndSet(false, true)) return
+        val appContext = context.applicationContext
+        val repository = (appContext as? com.swonal.kiosk.SwonalApp)?.repository
+        repository?.holdEngageBlockForPowerAction()
+        val connected = repository?.localDaemon?.connected
+        backgroundScope.launch {
+            val keeper = launch {
+                com.swonal.kiosk.util.MaintenanceLockKeeper.keep(
+                    active = { daemonHandoffInProgress.get() },
+                    lock = { setDaemonMaintenanceLock(daemonUrl, locked = true) },
+                    daemonConnected = connected
+                )
+            }
+            val confirmed = PendingInstall.confirmDaemonHandoff(
+                restartDaemon = restartDaemon,
+                requestRestart = {
+                    RootShell.runWithTimeout(PendingInstall.buildDaemonRestartOnceCommand(), PendingInstall.RESTART_REQUEST_TIMEOUT_MS)
+                },
+                daemonTree = {
+                    PendingInstall.parseDaemonTree(
+                        RootShell.runWithTimeout(PendingInstall.buildDaemonTreeCommand(), PendingInstall.RESTART_REQUEST_TIMEOUT_MS)
+                            ?.takeIf { it.isSuccess }?.stdout
+                    )
+                },
+                daemonLocked = { setDaemonMaintenanceLock(daemonUrl, locked = true) }
+            )
+            val power = com.swonal.kiosk.util.DevicePower
+            if (!confirmed) {
+                Log.e(TAG, "The new tonal-daemon wasn't confirmed running; keeping the motor locked until reboot")
+                power.actionInProgress.set(true)
+                power.markLockedUntilReboot(appContext)
+            }
+            runCatching { PendingInstall.store(appContext).clear() }
+            daemonHandoffInProgress.set(false)
+            keeper.cancelAndJoin()
+            if (!confirmed) {
+                power.keepLockedUntilReboot(daemonUrl, connected)
+            } else if (!power.actionInProgress.get() && !isUpdateInProgress.get()) {
+                setDaemonMaintenanceLock(daemonUrl, locked = false)
+                repository?.clearPowerActionEngageBlock()
+            }
+        }
     }
 
     private fun normalizeVersion(raw: String): String {

@@ -3672,6 +3672,8 @@ class SwonalRepository(
         if (isEngageBlockedForPowerAction()) {
             val message = if (com.swonal.kiosk.util.DevicePower.lockedUntilReboot.get()) {
                 com.swonal.kiosk.util.DevicePower.LOCKED_UNTIL_REBOOT_MESSAGE
+            } else if (AppUpdateManager.daemonHandoffInProgress.get()) {
+                "Finishing the update: weight stays off until the new tonal-daemon is running."
             } else {
                 "Tonal is restarting or shutting down"
             }

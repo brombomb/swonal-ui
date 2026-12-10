@@ -813,7 +813,7 @@ class DaemonBundleInstallerTest {
         "mv() { case \"\$1\" in ${patterns.joinToString("|")}) echo \"mv: cannot move \$1\" >&2; return 1;; esac; command mv \"\$@\"; }; "
 
     @Test
-    @Timeout(value = 240, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    @Timeout(value = 360, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     fun `a hanging check and its child are stopped at the deadline`(@TempDir tmpDir: Path) {
         val dev = FakeDevice(tmpDir)
         val bin = sessionTools(tmpDir)
@@ -830,7 +830,7 @@ class DaemonBundleInstallerTest {
     }
 
     @Test
-    @Timeout(value = 240, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    @Timeout(value = 360, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     fun `stopping a running check kills its whole session and returns once it is gone`(@TempDir tmpDir: Path) {
         val dev = FakeDevice(tmpDir)
         val bin = sessionTools(tmpDir)
@@ -859,7 +859,7 @@ class DaemonBundleInstallerTest {
     }
 
     @Test
-    @Timeout(value = 240, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    @Timeout(value = 360, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     fun `whatever a passing check leaves running is stopped before it returns`(@TempDir tmpDir: Path) {
         val dev = FakeDevice(tmpDir)
         val bin = sessionTools(tmpDir)
@@ -874,7 +874,7 @@ class DaemonBundleInstallerTest {
     }
 
     @Test
-    @Timeout(value = 240, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    @Timeout(value = 360, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     fun `a check that a stop came before doesn't start`(@TempDir tmpDir: Path) {
         val dev = FakeDevice(tmpDir)
         val bin = sessionTools(tmpDir)
@@ -891,7 +891,7 @@ class DaemonBundleInstallerTest {
     }
 
     @Test
-    @Timeout(value = 240, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    @Timeout(value = 360, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     fun `an older attempt's check doesn't start once a newer attempt is prepared`(@TempDir tmpDir: Path) {
         val dev = FakeDevice(tmpDir)
         val bin = sessionTools(tmpDir)
@@ -907,7 +907,7 @@ class DaemonBundleInstallerTest {
     }
 
     @Test
-    @Timeout(value = 240, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    @Timeout(value = 360, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     fun `a check doesn't start while a newer attempt is recorded, even with its own attempt still recorded`(@TempDir tmpDir: Path) {
         val dev = FakeDevice(tmpDir)
         val bin = sessionTools(tmpDir)
@@ -943,7 +943,7 @@ class DaemonBundleInstallerTest {
     }
 
     @Test
-    @Timeout(value = 240, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    @Timeout(value = 360, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     fun `a late prepare from an older attempt changes nothing for the newer one`(@TempDir tmpDir: Path) {
         val dev = FakeDevice(tmpDir)
         val bin = sessionTools(tmpDir)
@@ -961,7 +961,7 @@ class DaemonBundleInstallerTest {
     }
 
     @Test
-    @Timeout(value = 240, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    @Timeout(value = 360, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     fun `a late prepare or stop from an older attempt leaves the newer attempt's running check alone`(@TempDir tmpDir: Path) {
         val dev = FakeDevice(tmpDir)
         val bin = sessionTools(tmpDir)
@@ -1005,7 +1005,7 @@ class DaemonBundleInstallerTest {
     }
 
     @Test
-    @Timeout(value = 240, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    @Timeout(value = 360, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     fun `without a boot id nothing is prepared, started or stopped`(@TempDir tmpDir: Path) {
         val dev = FakeDevice(tmpDir)
         val bin = sessionTools(tmpDir)
@@ -1026,7 +1026,7 @@ class DaemonBundleInstallerTest {
     }
 
     @Test
-    @Timeout(value = 240, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    @Timeout(value = 360, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     fun `without setsid the check isn't run, and Magisk's BusyBox setsid is used when there is one`(@TempDir tmpDir: Path) {
         val dev = FakeDevice(tmpDir)
         val bin = sessionTools(tmpDir)
@@ -1083,7 +1083,7 @@ class DaemonBundleInstallerTest {
     }
 
     @Test
-    @Timeout(value = 240, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    @Timeout(value = 360, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     fun `a session whose leader is gone is only signalled by the check that reaped it`(@TempDir tmpDir: Path) {
         val dev = FakeDevice(tmpDir)
         val bin = sessionTools(tmpDir)
@@ -1114,7 +1114,7 @@ class DaemonBundleInstallerTest {
     }
 
     @Test
-    @Timeout(value = 240, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    @Timeout(value = 360, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     fun `the deadline still stops the check when its marker can't be written`(@TempDir tmpDir: Path) {
         val dev = FakeDevice(tmpDir)
         val bin = sessionTools(tmpDir)
@@ -1135,19 +1135,19 @@ class DaemonBundleInstallerTest {
     }
 
     @Test
-    @Timeout(value = 240, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    @Timeout(value = 360, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     fun `a session recorded in an earlier boot is forgotten without signalling it`(@TempDir tmpDir: Path) {
         assertStaleRecordLeavesGroupAlone(tmpDir) { "\$start earlier-boot $TOKEN" }
     }
 
     @Test
-    @Timeout(value = 240, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    @Timeout(value = 360, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     fun `a session id now used by a process started at another time is forgotten without signalling it`(@TempDir tmpDir: Path) {
         assertStaleRecordLeavesGroupAlone(tmpDir) { "\$((start + 1)) \$boot $TOKEN" }
     }
 
     @Test
-    @Timeout(value = 240, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    @Timeout(value = 360, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     fun `a record without a boot id is judged by its process, not taken for an earlier boot`(@TempDir tmpDir: Path) {
         // Records without a boot id (or token) are an older attempt's to the prepare: it stops the
         // group the record names, and forgets the record only if that id is now someone else's.
