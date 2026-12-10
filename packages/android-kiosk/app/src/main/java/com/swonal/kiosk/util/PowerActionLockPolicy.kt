@@ -523,15 +523,17 @@ object PowerActionLockPolicy {
      * Any record write that fails (failing storage), the preparation write or the dispatch write, on
      * either path, refuses the attempt ([BeforeCommand.REFUSE_RECORD_NOT_SAVED]; a failed
      * preparation write never reaches [recordDispatch], see [prepareCommand]). Nothing is rolled
-     * back then, and the lock is held until reboot by this kiosk process. That hold is
-     * process-local whenever only a [PendingPowerRecord.Phase.PREPARING] record is on disk: on a
-     * first attempt, and on a retry after an earlier attempt's rollback couldn't clear its
-     * PREPARING record (AttemptRecordGateTest). A later kiosk process in this boot discards it and
-     * releases the lock, which is safe because no command was sent. Only when an earlier command's
-     * [PendingPowerRecord.Phase.DISPATCH_POSSIBLE] record is on disk does the hold survive a kiosk
-     * restart. So on failing
-     * storage the kiosk can't restart the device and the owner must power-cycle it: fail-closed by
-     * design (AGENTS.md §2.2).
+     * back then, and this kiosk process holds the lock until reboot. Whether a later kiosk process
+     * in this boot keeps holding it depends only on the record on disk. A
+     * [PendingPowerRecord.Phase.PREPARING] record (a first attempt; or a retry that started from
+     * one, after an earlier attempt's rollback couldn't clear it, and whose own write failed:
+     * AttemptRecordGateTest) is discarded and the lock released, which is safe because no command
+     * was sent. A [PendingPowerRecord.Phase.DISPATCH_POSSIBLE] record keeps the lock until the
+     * device reboots, whether or not a command went out: a retry writes it before anything else
+     * ([prepare]), so a retry that saved it and was then refused, even one that started from
+     * PREPARING with no command ever sent, still holds across a kiosk restart (fail closed: the
+     * record can't tell). So on failing storage the kiosk can't restart the device and the owner
+     * must power-cycle it: fail-closed by design (AGENTS.md §2.2).
      */
     class AttemptRecord(
         /** A retry from the locked-until-reboot state: an earlier command may still be pending. */
@@ -554,9 +556,13 @@ object PowerActionLockPolicy {
             private set
 
         /**
-         * Before the command: [PendingPowerRecord.Phase.PREPARING] (a kiosk that dies before the
-         * command left nothing pending); a retry keeps an earlier command's record, so it writes
-         * [PendingPowerRecord.Phase.DISPATCH_POSSIBLE]. Returns whether it was saved.
+         * Before the command: [PendingPowerRecord.Phase.PREPARING] on a first attempt (a kiosk that
+         * dies before the command left nothing pending). A retry writes
+         * [PendingPowerRecord.Phase.DISPATCH_POSSIBLE] straight away, because an earlier command may
+         * still be pending. It may also start from a PREPARING record (an earlier attempt's rollback
+         * couldn't clear it, and no command went out); once its DISPATCH_POSSIBLE is saved, a later
+         * kiosk process in this boot holds the lock until reboot even if this retry is refused
+         * before its command. Returns whether it was saved.
          */
         suspend fun prepare(): Boolean {
             lockedUntilReboot = true
@@ -718,7 +724,8 @@ object PowerActionLockPolicy {
      */
     fun recordNotSavedMessage(action: DevicePower.Action): String =
         "Swonal couldn't save its power-action record to storage, so it didn't ${action.failureVerb} Tonal. " +
-            "Weight stays locked until Tonal or Swonal restarts. Check free storage and try again, or use " +
+            "Weight stays locked until Tonal restarts, or until Swonal restarts if no command could still be " +
+            "pending. Check free storage and try again, or use " +
             "the power switch on the back of the Tonal."
 
     const val RESTART_WEIGHT_ON_MESSAGE =
