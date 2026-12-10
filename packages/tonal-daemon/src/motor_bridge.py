@@ -2777,7 +2777,9 @@ class MotorBridge:
         self._last_reconnect_attempt = 0.0
         self.state = "FAULT"
         # The reconnect takes over (it disengages first, under _cmd_lock): a loop stop still in
-        # flight on the dead link is cancelled so it can't hold the lock, and counts as failed.
+        # flight on the dead link is cancelled, so it no longer waits for or holds the lock, and
+        # counts as failed. A disengage write already running in a worker thread is not stopped
+        # by that (see _supervise_loop_stop() for the waits it can still cause).
         if self._retire_link_stops("link lost"):
             self.weight_enabled = True  # possibly on until the reconnect confirms off
         logger.critical(
@@ -3176,16 +3178,20 @@ class MotorBridge:
           still young) stays supervised until its worker thread returns: if it is still in
           flight DISENGAGE_WRITE_STUCK_SEC after it started, the link is declared lost then,
           even if no stop is pending any more.
-        - After a link loss the reconnect takes _cmd_lock and closes the old port. If a write is
-          stuck inside swolectl (holding its write lock), that close, which sends its own
-          disable first, blocks behind it, and only process exit releases the port (the close
-          is deliberately not abandoned). The reconnect, and with it the telemetry loop, then
-          stays blocked until the daemon exits: the loop-stall watchdog ends a supervised daemon
-          once the reconnect's pause has run out (see LoopStallWatchdog), and an unsupervised one
-          must be restarted by hand. Meanwhile the bridge stays in FAULT with weight_enabled
-          True, enables are refused, and WEIGHT OFF waits for _cmd_lock. Before it blocks, the
-          recovery step sends one link-lost frame (link_lost true; like every link-lost frame it
-          shows weight_enabled false and 0 lb, which confirms nothing); then no frames are sent.
+        - After a link loss the reconnect takes _cmd_lock and closes the old port. Cancelling a
+          loop stop doesn't stop a disengage write already running in a worker thread, so a
+          stuck write can still hold the reconnect in either of two places: acquiring _cmd_lock
+          (e.g. a bring-up whose lock a loop stop preempted waits for that stop's shielded write
+          before it releases the lock), or closing the old port (a write stuck inside swolectl
+          holds its write lock, and the close sends its own disable first). Only process exit
+          releases a stuck port (neither wait is abandoned). The reconnect, and with it the
+          telemetry loop, then stays blocked until the daemon exits: the loop-stall watchdog
+          ends a supervised daemon once the reconnect's pause has run out (see
+          LoopStallWatchdog), and an unsupervised one must be restarted by hand. Meanwhile the
+          bridge stays in FAULT with weight_enabled True, enables are refused, and WEIGHT OFF
+          waits for _cmd_lock. Before it blocks, the recovery step sends one link-lost frame
+          (link_lost true; like every link-lost frame it shows weight_enabled false and 0 lb,
+          which confirms nothing); then no frames are sent.
         - LINK_LOST_IO_ERRORS failed loop stops in a row on this link (counted apart from the
           frame-error streak; only a disengage write that returns resets them) declare the link
           lost: the reconnect closes it, reopens it and disengages first."""
