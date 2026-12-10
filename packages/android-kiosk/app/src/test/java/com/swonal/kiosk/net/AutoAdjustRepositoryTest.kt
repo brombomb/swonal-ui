@@ -26,6 +26,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.double
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
@@ -298,6 +300,178 @@ class AutoAdjustRepositoryTest {
     }
 
     @Test
+    fun `a lifter's Auto-Adjust setting that only a retry reads is shown, and their AUTO weight loads`() {
+        autoAdjust(true)
+        runBlocking { repo.localEngine.setAutoAdjustWeights("u-sam", true) }
+        remember(ExercisePref("u-sam", BENCH, 33.0, scope = ExercisePref.routineScope(10)))
+        frame(on = false, lb = 50.0)
+        startBench(auto = true)
+        awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
+        lift(reps = 10, lb = 20.0)
+        // Sam's setting can't be read: the switch's refresh shows it OFF, and the next step is held
+        val readsFail = AtomicBoolean(true)
+        repo.beforeAutoAdjustReadForTest = { if (readsFail.get()) throw java.io.IOException("read failed") }
+        repo.beforeLogSetAdvanceForTest = {
+            repo.beforeLogSetAdvanceForTest = null
+            repo.switchUser("u-sam")
+            awaitTrue("Sam active") { repo.uiStateFlow.value.activeUser?.id == "u-sam" }
+        }
+        repo.logCompletedSet(10)
+        awaitTrue("advanced") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        awaitTrue("lowest weight") { telemetry().targetWeightLb == lowestLb() }
+        awaitTrue("Sam's records") { repo.uiStateFlow.value.prsUserId == "u-sam" }
+        assertFalse(repo.uiStateFlow.value.autoAdjustWeights)
+        // Only the kiosk's own retry reads it now: the setting row shows it, and the step loads Sam's AUTO weight
+        readsFail.set(false)
+        awaitTrue("Sam's AUTO weight", timeoutMs = 10_000) { telemetry().targetWeightLb == 33.0 }
+        awaitTrue("setting shown") { repo.uiStateFlow.value.autoAdjustWeights }
+    }
+
+    @Test
+    fun `a Work-In rotation works out no AUTO weight for the lifter who logged, and tells them nothing`() {
+        autoAdjust(true)
+        runBlocking {
+            val engine = repo.localEngine
+            val session = engine.createSession("u-sam")
+            engine.logSet(session.id, "u-sam", BENCH, setNumber = 1, weightLb = 100.0, repsCompleted = 5)
+            engine.completeSession(session.id)
+        }
+        frame(on = false, lb = 50.0)
+        // Two AUTO Bench items: Alex has nothing remembered at the second's rep goal
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(
+                id = "t-auto-two", userId = "u-alex", name = "Auto two goals",
+                blocks = listOf(
+                    WorkoutBlock(items = listOf(WorkoutBlockItem(BENCH, sets = 1, targetReps = 10, autoWeight = true))),
+                    WorkoutBlock(items = listOf(WorkoutBlockItem(BENCH, sets = 1, targetReps = 12, autoWeight = true)))
+                )
+            )
+        )
+        awaitTrue("routine started") { repo.uiStateFlow.value.routineSteps.isNotEmpty() }
+        awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
+        repo.setPartnerMode(true, "u-sam")
+        awaitTrue("Work In") { repo.uiStateFlow.value.sessionState.partnerModeEnabled }
+        lift(reps = 10, lb = 20.0)
+        // The records shown are Sam's by the advance (the rotation publishes them once Sam is shown): not Alex's
+        setShownRecordsOwner("u-sam")
+        repo.logCompletedSet(10)
+        awaitTrue("rotated") { rotationWeights.isNotEmpty() }
+        awaitTrue("advanced") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        Thread.sleep(300)
+        assertTrue(AUTO_WEIGHT_STILL_READING !in messages, "$messages")
+    }
+
+    /**
+     * Alex (Auto-Adjust ON, a 100 lb x 5 Bench best, nothing remembered at 12 reps) starts a routine: a fixed 40 lb
+     * Bench step at 10 reps, then [autoSets] AUTO Bench sets at 12. The records shown stop being Alex's (as while a
+     * read of them is out; the kiosk's own reads of them wait for [recordsMayLoad]) and Alex goes on to the AUTO step:
+     * it is held at the lowest weight. Returns the first-time weight Alex's records give it.
+     */
+    private fun autoStepWaitsForRecords(autoSets: Int, recordsMayLoad: CompletableDeferred<Unit>): Double {
+        autoAdjust(true)
+        val expected = runBlocking {
+            val engine = repo.localEngine
+            val session = engine.createSession("u-alex")
+            engine.logSet(session.id, "u-alex", BENCH, setNumber = 1, weightLb = 100.0, repsCompleted = 5)
+            engine.completeSession(session.id)
+            val pr = engine.getPrs("u-alex").first { it.exerciseId == BENCH }
+            AutoAdjust.firstTimeWeightLb(45.0, true, true, pr.maxWeightLb, pr.oneRepMaxEst, 12)
+        }
+        assertTrue(expected != AutoAdjust.AUTO_FIRST_TIME_WEIGHT_LB && expected != lowestLb(), "$expected")
+        frame(on = false, lb = 50.0)
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(
+                id = "t-fixed-auto", userId = "u-alex", name = "Fixed then AUTO",
+                blocks = listOf(
+                    WorkoutBlock(
+                        items = listOf(WorkoutBlockItem(BENCH, sets = 1, targetReps = 10, targetWeightLb = 40.0))
+                    ),
+                    WorkoutBlock(
+                        items = listOf(
+                            WorkoutBlockItem(
+                                BENCH, sets = autoSets, targetReps = 12, targetWeightLb = 45.0, autoWeight = true
+                            )
+                        )
+                    )
+                )
+            )
+        )
+        awaitTrue("fixed step") { telemetry().targetWeightLb == 40.0 }
+        repo.beforePrsReadForTest = { recordsMayLoad.await() }
+        setShownRecordsOwner(null)
+        repo.stepRoutine(1)
+        awaitTrue("AUTO step") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        awaitTrue("told") { AUTO_WEIGHT_STILL_READING in messages }
+        awaitTrue("lowest weight") { telemetry().targetWeightLb == lowestLb() }
+        return expected
+    }
+
+    /** Marks the records shown as [userId]'s (null: nobody's), as they are while a read of them is out. */
+    private fun setShownRecordsOwner(userId: String?) {
+        val field = SwonalRepository::class.java.getDeclaredField("_uiStateFlow").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        (field.get(repo) as MutableStateFlow<KioskUiState>).update { it.copy(prsUserId = userId) }
+    }
+
+    @Test
+    fun `an AUTO step with nothing remembered waits for the lifter's records, not a first-time weight from none`() {
+        val recordsMayLoad = CompletableDeferred<Unit>()
+        val expected = autoStepWaitsForRecords(autoSets = 1, recordsMayLoad = recordsMayLoad)
+        val shown = java.util.Collections.synchronizedList(mutableListOf<Double>())
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { repo.telemetryFlow.collect { shown += it.targetWeightLb } }
+        Thread.sleep(300)
+        assertEquals(lowestLb(), telemetry().targetWeightLb)
+        // Alex's records are read again by the kiosk and published: the step loads the first-time weight from them
+        repo.beforePrsReadForTest = null
+        recordsMayLoad.complete(Unit)
+        awaitTrue("first-time weight from the records") { telemetry().targetWeightLb == expected }
+        assertTrue(AutoAdjust.AUTO_FIRST_TIME_WEIGHT_LB !in shown, "a first-time weight from no records loaded: $shown")
+    }
+
+    @Test
+    fun `a set lifted while its step waits for the lifter's records adjusts nothing`() {
+        val recordsMayLoad = CompletableDeferred<Unit>()
+        val expected = autoStepWaitsForRecords(autoSets = 2, recordsMayLoad = recordsMayLoad)
+        // Alex lifts the held step at the lowest weight, 2 short, before the records are shown
+        lift(reps = 10, lb = lowestLb())
+        repo.beforePrsReadForTest = null
+        recordsMayLoad.complete(Unit)
+        awaitTrue("told") { AUTO_WEIGHT_READ_NOT_LOADED in messages }
+        assertEquals(lowestLb(), telemetry().targetWeightLb)
+        repo.logCompletedSet(10)
+        awaitTrue("advanced") { repo.uiStateFlow.value.currentStepIdx == 2 }
+        // That set adjusted nothing: the next set gets the first-time weight from the records
+        awaitTrue("first-time weight") { telemetry().targetWeightLb == expected }
+    }
+
+    @Test
+    fun `a lifter switched to with no records at all gets the first-time weight once their empty records publish`() {
+        autoAdjust(true)
+        runBlocking { repo.localEngine.setAutoAdjustWeights("u-sam", true) }
+        frame(on = false, lb = 50.0)
+        startBench(auto = true, weightLb = 45.0)
+        awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
+        lift(reps = 10, lb = 20.0)
+        val prsMayLoad = CompletableDeferred<Unit>()
+        repo.beforeLogSetAdvanceForTest = {
+            repo.beforeLogSetAdvanceForTest = null
+            repo.beforePrsReadForTest = { prsMayLoad.await() }
+            repo.switchUser("u-sam")
+            awaitTrue("Sam active") { repo.uiStateFlow.value.activeUser?.id == "u-sam" }
+        }
+        repo.logCompletedSet(10)
+        awaitTrue("advanced") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        awaitTrue("lowest weight") { telemetry().targetWeightLb == lowestLb() }
+        // Sam has no records: the read lands empty, and that is known, so the step resolves (no wait to the end)
+        repo.beforePrsReadForTest = null
+        prsMayLoad.complete(Unit)
+        awaitTrue("Sam's records") { repo.uiStateFlow.value.prsUserId == "u-sam" }
+        assertTrue(repo.uiStateFlow.value.prs.none { it.exerciseId == BENCH })
+        awaitTrue("first-time weight") { telemetry().targetWeightLb == AutoAdjust.AUTO_FIRST_TIME_WEIGHT_LB }
+        assertTrue(AUTO_WEIGHT_UNREADABLE !in messages, "$messages")
+    }
+
+    @Test
     fun `a lifter's Auto-Adjust setting read late with the weight on loads nothing, and the lifter is told`() {
         val samRead = CompletableDeferred<Unit>()
         val shown = switchToSamWhoseSettingIsReadLate(samOn = true, samRead = samRead)
@@ -554,14 +728,85 @@ class AutoAdjustRepositoryTest {
         lift(reps = 3, lb = lowestLb())
         readsFail.set(false)
         awaitTrue("read", timeoutMs = 10_000) { repo.rememberedReadForTest() }
+        awaitTrue("told") { AUTO_WEIGHT_READ_NOT_LOADED in messages }
         assertEquals(lowestLb(), telemetry().targetWeightLb)
-        assertTrue(AUTO_WEIGHT_READ_NOT_LOADED in messages, "$messages")
         // That set, logged now the weights are read, adjusts nothing: the next set loads the saved weight.
         repo.logCompletedSet(3)
         awaitTrue("advanced") { repo.uiStateFlow.value.currentStepIdx == 1 }
         awaitTrue("saved weight") { telemetry().targetWeightLb == 30.0 }
         drainSaves()
         assertEquals(30.0, savedPref("u-alex", BENCH, ExercisePref.routineScope(10))?.weightLb)
+    }
+
+    @Test
+    fun `the next set of a held step is held again, so a weight set by hand on the set before doesn't drop it`() {
+        relaunchWithSavedAutoWeight()
+        val readsFail = AtomicBoolean(true)
+        repo.beforeRememberedReadForTest = { if (readsFail.get()) throw java.io.IOException("read failed") }
+        runBlocking { repo.refreshAppState() }
+        startsAtTheLowestWeight()
+        // The lifter sets a weight by hand on set 1, then goes on to set 2 (same exercise and rep goal): held too
+        repo.stepWeight(5.0)
+        awaitTrue("lifter's weight") { telemetry().targetWeightLb == lowestLb() + 5.0 }
+        repo.stepRoutine(1)
+        awaitTrue("set 2") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        awaitTrue("lowest weight") { telemetry().targetWeightLb == lowestLb() }
+        // Set 2's own hold: the weight set by hand on set 1 doesn't stop its saved weight loading
+        readsFail.set(false)
+        awaitTrue("saved weight", timeoutMs = 10_000) { telemetry().targetWeightLb == 30.0 }
+    }
+
+    @Test
+    fun `a rep added by hand at the lowest weight keeps it when the saved weights are read, and the lifter is told`() {
+        relaunchWithSavedAutoWeight()
+        val readsFail = AtomicBoolean(true)
+        repo.beforeRememberedReadForTest = { if (readsFail.get()) throw java.io.IOException("read failed") }
+        runBlocking { repo.refreshAppState() }
+        startsAtTheLowestWeight()
+        // The board counted nothing; the lifter adds a rep by hand
+        assertTrue(repo.adjustSetReps(1))
+        readsFail.set(false)
+        awaitTrue("read", timeoutMs = 10_000) { repo.rememberedReadForTest() }
+        awaitTrue("told") { AUTO_WEIGHT_READ_NOT_LOADED in messages }
+        assertEquals(lowestLb(), telemetry().targetWeightLb)
+    }
+
+    @Test
+    fun `a set lifted at the lowest weight after a held step's saved weight went out never replaces the saved one`() {
+        relaunchWithSavedAutoWeight()
+        val readsFail = AtomicBoolean(true)
+        repo.beforeRememberedReadForTest = { if (readsFail.get()) throw java.io.IOException("read failed") }
+        runBlocking { repo.refreshAppState() }
+        startsAtTheLowestWeight()
+        readsFail.set(false)
+        awaitTrue("saved weight sent", timeoutMs = 10_000) { telemetry().targetWeightLb == 30.0 }
+        // The socket took it, but the motor never applied it (a daemon's refusal, or a link that dropped): the board
+        // reads the lowest weight, and the set is lifted there, 2 short. It adjusts nothing.
+        lift(reps = 8, lb = lowestLb())
+        repo.logCompletedSet(8)
+        awaitTrue("advanced") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        awaitTrue("saved weight") { telemetry().targetWeightLb == 30.0 }
+        drainSaves()
+        assertEquals(30.0, savedPref("u-alex", BENCH, ExercisePref.routineScope(10))?.weightLb)
+    }
+
+    @Test
+    fun `a set lifted at the saved weight a held step loaded adjusts as any`() {
+        relaunchWithSavedAutoWeight()
+        val readsFail = AtomicBoolean(true)
+        repo.beforeRememberedReadForTest = { if (readsFail.get()) throw java.io.IOException("read failed") }
+        runBlocking { repo.refreshAppState() }
+        startsAtTheLowestWeight()
+        readsFail.set(false)
+        awaitTrue("saved weight", timeoutMs = 10_000) { telemetry().targetWeightLb == 30.0 }
+        // Lifted at 30 lb, 2 short: -10%
+        lift(reps = 8, lb = 30.0)
+        repo.logCompletedSet(8)
+        awaitTrue("advanced") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        awaitTrue("adjusted weight loaded") { telemetry().targetWeightLb == 27.0 }
+        awaitTrue("adjusted weight saved") {
+            savedPref("u-alex", BENCH, ExercisePref.routineScope(10))?.weightLb == 27.0
+        }
     }
 
     @Test

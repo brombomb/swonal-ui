@@ -5766,8 +5766,10 @@ class StepChangeWeightOffTest {
         val failingReads: suspend () -> Unit = { if (readsFail.get()) throw java.io.IOException("read failed") }
         withRepo(beforeFirstRefresh = { it.beforeRememberedReadForTest = failingReads }) {
             kioskAutoStepStartsAtTheLowestWeight()
-            // No frame since the weight-off ones (stale): the kiosk can't see the weight on, so the saved weight
-            // goes out with require_disengaged; the daemon finds the weight engaged and refuses it.
+            // No frame since the weight-off ones: once they are stale the kiosk can't see the weight on, so the saved
+            // weight goes out with require_disengaged; the daemon finds the weight engaged and refuses it.
+            withTimeout(5_000) { while (!repo.motorFramesStaleForTest()) delay(20) }
+            assertTrue(repo.motorFramesStaleForTest())
             clearCommands()
             refuseLoads.set("ENGAGED")
             readsFail.set(false)
@@ -6093,6 +6095,38 @@ class StepChangeWeightOffTest {
                 assertEquals(StepLoadStatus.REASON_AUTO_UNKNOWN, received.awaitStepLoad("u3", "refused").str("reason"))
                 delay(200)
                 assertEquals(emptyList<JsonObject>(), commands("set_weight"), "${motorLog()}")
+                // No refresh comes: the kiosk reads her records again by itself, so a later load can use them
+                withTimeout(10_000) { while (repo.uiStateFlow.value.prsUserId != userId("Bea")) delay(20) }
+            }
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a Companion's AUTO step load refused for an unread Auto-Adjust setting has it read again`() = withRepo {
+        startRepo()
+        val bench = repo.uiStateFlow.value.exercises.first { it.name == "Bench Press" }
+        repo.localEngine.setAutoAdjustWeights(userId("Bea"), true)
+        // Bea's Auto-Adjust read fails: the switch's refresh leaves her setting unknown.
+        val readsFail = AtomicBoolean(true)
+        repo.beforeAutoAdjustReadForTest = { if (readsFail.get()) throw java.io.IOException("read failed") }
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            whileDaemonStreams(weightOn = false) {
+                repo.switchUser(userId("Bea"))
+                withTimeout(5_000) { while (repo.uiStateFlow.value.prsUserId != userId("Bea")) delay(20) }
+                assertNull(repo.autoAdjustKnownForTest(userId("Bea")))
+                clearCommands()
+                ws.send(autoStepLoad("r1", 45.0, bench.id, 8, userId("Bea")))
+                assertEquals(StepLoadStatus.REASON_AUTO_UNKNOWN, received.awaitStepLoad("r1", "refused").str("reason"))
+                delay(200)
+                assertEquals(emptyList<JsonObject>(), commands("set_weight"), "${motorLog()}")
+                // No refresh comes: the kiosk reads her setting again by itself, so a later load can use it.
+                readsFail.set(false)
+                withTimeout(10_000) { while (repo.autoAdjustKnownForTest(userId("Bea")) != true) delay(20) }
+                withTimeout(5_000) { while (!repo.uiStateFlow.value.autoAdjustWeights) delay(20) }
+                val loaded = stepLoadWeight(ws, received, "r2", autoStepLoad("r2", 45.0, bench.id, 8, userId("Bea")))
+                assertEquals(AutoAdjust.AUTO_FIRST_TIME_WEIGHT_LB, loaded["weight_lb"]!!.jsonPrimitive.double)
             }
             ws.close(1000, null)
         }
