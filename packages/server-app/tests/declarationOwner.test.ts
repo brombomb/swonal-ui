@@ -6,19 +6,25 @@ import {
   DECLARED_ACCESSORY_KEY,
   DECLARED_BY_KEY,
   type DeclarationStorage,
+  CLOSED_OWNER_KEY,
   leftBehindDeclaration,
+  noteOwnerClosed,
+  noteOwnerOpen,
+  ownerClosed,
   ownerStillOpen,
   storeDeclaration,
   storedDeclarationOwner,
   takeOverIfLeftBehind,
   takeOverLeftBehind,
   UNSAVED_CLEAR_LINK_KEY,
+  UNSAVED_CLEAR_OWNER_KEY,
 } from '../src/client/src/utils/declarationOwner';
 import { UNSAVED_CLEAR } from '../src/client/src/utils/accessoryDeclaration';
 
 // A reload, a remount (Lock Now) and a duplicated tab all start with the tab's sessionStorage: an owner (one mount of
-// the page's state hook) asks, over a BroadcastChannel, whether the owner that stored a declaration is still open
-// before clearing it as left behind.
+// the page's state hook) clears a declaration as left behind only once the owner that stored it noted itself closed
+// there. Otherwise it asks, over a BroadcastChannel, whether that owner is open: an answer leaves the declaration to
+// it; no answer is no proof it is gone, so nothing is cleared.
 
 const channels: BroadcastChannel[] = [];
 const open = (): BroadcastChannel => {
@@ -101,28 +107,55 @@ describe('storeDeclaration and leftBehindDeclaration', () => {
     });
     expect(takeOverLeftBehind(s, 'mount-1', false, 'mount-2')).toBe(true);
     expect(s.map.get(DECLARED_BY_KEY)).toBe('mount-2');
-    expect(leftBehindDeclaration(s)).toEqual({ owner: 'mount-1', unsavedClearLink: null });
+    expect(leftBehindDeclaration(s)).toEqual({
+      owner: 'mount-1',
+      held: true,
+      unsavedClearLink: null,
+      unsavedClearOwner: null,
+    });
   });
 
-  it("keeps a clear the daemon couldn't save, with the daemon link it failed on, until a new declaration", () => {
+  it("keeps a clear the daemon couldn't save, with its owner and the daemon link it failed on, apart from a newer declaration", () => {
     const s = storage();
     storeDeclaration(s, 'BAR', 'mount-1', 'link-a');
-    storeDeclaration(s, UNSAVED_CLEAR, 'mount-1', 'link-a');
-    expect(s.map.get(DECLARED_ACCESSORY_KEY)).toBe('BAR');
-    expect(leftBehindDeclaration(s)).toEqual({ owner: 'mount-1', unsavedClearLink: 'link-a' });
+    storeDeclaration(s, UNSAVED_CLEAR, 'mount-1', 'link-a', 'mount-1');
+    // Only the unsaved clear is owed: no declaration (nor a clear of one) left to send at once.
+    expect(s.map.get(DECLARED_BY_KEY)).toBe('mount-1');
+    expect(leftBehindDeclaration(s)).toEqual({
+      owner: '',
+      held: false,
+      unsavedClearLink: 'link-a',
+      unsavedClearOwner: 'mount-1',
+    });
     // Failed with no daemon link id known: '' (sent again only after a drop seen).
-    storeDeclaration(s, UNSAVED_CLEAR, 'mount-1', null);
+    storeDeclaration(s, UNSAVED_CLEAR, 'mount-1', null, 'mount-1');
     expect(leftBehindDeclaration(s).unsavedClearLink).toBe('');
-    storeDeclaration(s, 'HANDLES', 'mount-1', 'link-a');
-    expect(leftBehindDeclaration(s)).toEqual({ owner: 'mount-1', unsavedClearLink: null });
+    // A reload (mount-2) inherited it and declared the rope: that declaration is stored, and the unsaved clear stays
+    // apart, naming mount-1, with the link it failed on.
+    storeDeclaration(s, UNSAVED_CLEAR, 'mount-1', 'link-a', 'mount-1');
+    storeDeclaration(s, 'ROPE', 'mount-2', 'link-b', 'mount-1');
+    expect(leftBehindDeclaration(s)).toEqual({
+      owner: 'mount-2',
+      held: true,
+      unsavedClearLink: 'link-a',
+      unsavedClearOwner: 'mount-1',
+    });
+    // Retired (a declaration seen saved after it): only the declaration is left.
+    storeDeclaration(s, 'HANDLES', 'mount-2', 'link-b', null);
+    expect(leftBehindDeclaration(s)).toEqual({
+      owner: 'mount-2',
+      held: true,
+      unsavedClearLink: null,
+      unsavedClearOwner: null,
+    });
     // Settled: nothing is left.
-    storeDeclaration(s, UNSAVED_CLEAR, 'mount-1', 'link-a');
-    storeDeclaration(s, null, 'mount-1', 'link-a');
+    storeDeclaration(s, UNSAVED_CLEAR, 'mount-2', 'link-a', 'mount-2');
+    storeDeclaration(s, null, 'mount-2', 'link-a');
     expect(s.map.size).toBe(0);
   });
 
-  it('reads one stored by an earlier version, or unreadable storage, as naming no owner', () => {
-    const none = { owner: '', unsavedClearLink: null };
+  it('reads one stored by an earlier version, or unreadable storage, as a declaration naming no owner', () => {
+    const none = { owner: '', held: true, unsavedClearLink: null, unsavedClearOwner: null };
     expect(leftBehindDeclaration(storage({ [DECLARED_ACCESSORY_KEY]: 'BAR' }))).toEqual(none);
     expect(leftBehindDeclaration(storage({}, true))).toEqual(none);
   });
@@ -149,6 +182,7 @@ describe('takeOverLeftBehind', () => {
     const s = held('page-a');
     s.map.set(DECLARATION_OWNER_KEY, 'page-a');
     s.map.set(UNSAVED_CLEAR_LINK_KEY, 'link-a');
+    s.map.set(UNSAVED_CLEAR_OWNER_KEY, 'page-a');
     expect(takeOverLeftBehind(s, 'page-a', true, 'page-b')).toBe(false);
     expect(s.map.size).toBe(0);
   });
@@ -172,17 +206,64 @@ describe('takeOverLeftBehind', () => {
   });
 });
 
+describe('noteOwnerClosed, noteOwnerOpen and ownerClosed', () => {
+  it('notes the owner that went away, until it is open again (a repeated effect setup)', () => {
+    const s = storage({ [DECLARED_ACCESSORY_KEY]: 'BAR', [DECLARED_BY_KEY]: 'mount-1' });
+    expect(ownerClosed(s, 'mount-1')).toBe(false);
+    noteOwnerClosed(s, 'mount-1');
+    expect(ownerClosed(s, 'mount-1')).toBe(true);
+    expect(ownerClosed(s, 'mount-2')).toBe(false);
+    // Another owner opening leaves mount-1's note.
+    noteOwnerOpen(s, 'mount-2');
+    expect(ownerClosed(s, 'mount-1')).toBe(true);
+    noteOwnerOpen(s, 'mount-1');
+    expect(ownerClosed(s, 'mount-1')).toBe(false);
+    expect(s.map.has(CLOSED_OWNER_KEY)).toBe(false);
+  });
+
+  it("notes nothing for an owner that doesn't answer for the stored declaration, so an earlier owner's note stays", () => {
+    const s = storage({ [DECLARED_ACCESSORY_KEY]: 'BAR', [DECLARED_BY_KEY]: 'mount-1' });
+    noteOwnerClosed(s, 'mount-1');
+    noteOwnerClosed(s, 'mount-2');
+    expect(ownerClosed(s, 'mount-1')).toBe(true);
+    noteOwnerClosed(storage(), 'mount-2');
+    expect(storage().map.size).toBe(0);
+  });
+
+  it('proves nothing gone, and throws nothing, when the storage fails', () => {
+    const s = storage({}, true);
+    noteOwnerClosed(s, 'mount-1');
+    noteOwnerOpen(s, 'mount-1');
+    expect(ownerClosed(s, 'mount-1')).toBe(false);
+  });
+});
+
 describe('takeOverIfLeftBehind', () => {
   const held = (by: string) => storage({ [DECLARED_ACCESSORY_KEY]: 'BAR', [DECLARED_BY_KEY]: by });
 
-  it("takes over and clears what an earlier mount left after a remount (Lock Now): its channel closed", async () => {
+  it('takes over and clears what an earlier mount left once it noted itself closed (a reload, a remount)', async () => {
     const s = held('mount-1');
-    const earlier = open();
-    answerOwnerProbes(earlier, 'mount-1');
-    // Unmounted: its effect cleanup closed its channel.
-    earlier.close();
+    noteOwnerClosed(s, 'mount-1');
     await expect(takeOverIfLeftBehind(s, open(), 'mount-2', () => false, 100)).resolves.toBe(true);
     expect(s.map.get(DECLARED_BY_KEY)).toBe('mount-2');
+  });
+
+  it("never clears on silence: an open tab too slow to answer (a duplicated tab) keeps its declaration", async () => {
+    // The original tab answers only after the asker stopped waiting: BroadcastChannel sets no deadline.
+    const s = held('mount-1');
+    const original = open();
+    original.addEventListener('message', () => {
+      setTimeout(() => original.postMessage({ type: 'open', page: 'mount-1' }), 150);
+    });
+    await expect(takeOverIfLeftBehind(s, open(), 'mount-2', () => false, 50)).resolves.toBe(false);
+    // Nothing taken over: no clear goes out, and the copy is left as it was.
+    expect(Object.fromEntries(s.map)).toEqual({ [DECLARED_ACCESSORY_KEY]: 'BAR', [DECLARED_BY_KEY]: 'mount-1' });
+    // Likewise with nothing answering at all (a page that ended without noting it, or another owner's note).
+    const gone = held('mount-1');
+    noteOwnerClosed(gone, 'mount-0');
+    await expect(takeOverIfLeftBehind(gone, open(), 'mount-2', () => false, 50)).resolves.toBe(false);
+    expect(gone.map.get(DECLARED_BY_KEY)).toBe('mount-1');
+    await new Promise((r) => setTimeout(r, 200));
   });
 
   it("leaves an open tab's declaration to it (a duplicated tab), dropping the copy", async () => {
@@ -197,8 +278,15 @@ describe('takeOverIfLeftBehind', () => {
     await expect(takeOverIfLeftBehind(storage(), open(), 'mount-1', () => false, 100)).resolves.toBe(false);
   });
 
-  it('takes it as left behind without a BroadcastChannel, or when it names no owner', async () => {
-    await expect(takeOverIfLeftBehind(held('mount-1'), null, 'mount-2')).resolves.toBe(true);
+  it('without a BroadcastChannel, takes it as left behind only once its owner noted itself closed', async () => {
+    const s = held('mount-1');
+    await expect(takeOverIfLeftBehind(s, null, 'mount-2')).resolves.toBe(false);
+    expect(s.map.get(DECLARED_BY_KEY)).toBe('mount-1');
+    noteOwnerClosed(s, 'mount-1');
+    await expect(takeOverIfLeftBehind(s, null, 'mount-2')).resolves.toBe(true);
+  });
+
+  it('takes one stored with no owner (an earlier version) as left behind: its clear names the new owner', async () => {
     await expect(takeOverIfLeftBehind(storage({ [DECLARED_ACCESSORY_KEY]: 'BAR' }), open(), 'mount-2')).resolves.toBe(true);
   });
 
@@ -206,9 +294,11 @@ describe('takeOverIfLeftBehind', () => {
     const cases: Array<[ReturnType<typeof storage>, BroadcastChannel | null]> = [
       // Stored by an earlier version: no owner to ask.
       [storage({ [DECLARED_ACCESSORY_KEY]: 'BAR' }), open()],
-      // No BroadcastChannel.
+      // Noted closed, with no BroadcastChannel.
       [held('mount-0'), null],
     ];
+    noteOwnerClosed(cases[1][0], 'mount-0');
+    expect(ownerClosed(cases[1][0], 'mount-0')).toBe(true);
     for (const [s, channel] of cases) {
       let firstCancelled = false;
       const first = takeOverIfLeftBehind(s, channel, 'mount-1', () => firstCancelled);
@@ -219,6 +309,23 @@ describe('takeOverIfLeftBehind', () => {
       await expect(second).resolves.toBe(true);
       expect(s.map.get(DECLARED_BY_KEY)).toBe('mount-1');
     }
+  });
+
+  it("still takes over a reloaded owner's declaration through StrictMode's cleanup and setup writes in between", async () => {
+    // mount-1 reloaded while holding the bar: its pagehide noted it closed. mount-2's effect runs setup, cleanup,
+    // setup, each writing its own note as the hook does.
+    const s = held('mount-1');
+    noteOwnerClosed(s, 'mount-1');
+    let firstCancelled = false;
+    noteOwnerOpen(s, 'mount-2');
+    const first = takeOverIfLeftBehind(s, open(), 'mount-2', () => firstCancelled, 50);
+    firstCancelled = true;
+    noteOwnerClosed(s, 'mount-2');
+    noteOwnerOpen(s, 'mount-2');
+    const second = takeOverIfLeftBehind(s, open(), 'mount-2', () => false, 50);
+    await expect(first).resolves.toBe(false);
+    await expect(second).resolves.toBe(true);
+    expect(s.map.get(DECLARED_BY_KEY)).toBe('mount-2');
   });
 
   it('takes nothing over once the mount ended meanwhile', async () => {

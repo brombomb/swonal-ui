@@ -37,6 +37,8 @@ import {
   answerOwnerProbes,
   DECLARATION_OWNER_CHANNEL,
   leftBehindDeclaration,
+  noteOwnerClosed,
+  noteOwnerOpen,
   storeDeclaration,
   takeOverIfLeftBehind,
 } from '../utils/declarationOwner';
@@ -276,9 +278,9 @@ type DeclarationTracker = { declaration: AccessoryDeclaration; ownerId: string }
  */
 function createAccessoryDeclaration(daemonLinkId: () => string | null): DeclarationTracker {
   const ownerId = Math.random().toString(36).slice(2, 10);
-  const declaration = new AccessoryDeclaration((declared) => {
+  const declaration = new AccessoryDeclaration((declared, unsavedClearOwner) => {
     try {
-      storeDeclaration(window.sessionStorage, declared, ownerId, daemonLinkId());
+      storeDeclaration(window.sessionStorage, declared, ownerId, daemonLinkId(), unsavedClearOwner);
     } catch {
       // Storage unavailable (private mode, quota): only the clean-up after a reload is lost.
     }
@@ -752,19 +754,26 @@ export function useSwonalState() {
   }, []);
 
   // A declaration this tab's storage holds from an earlier mount: a reload's, or this page's before a remount (both
-  // gone, their channels closed), or, in a tab duplicated from an open one, a copy of that tab's own. Cleared only
-  // once nothing answers for its owner: the step that owed it isn't shown any more. An open tab's copy is dropped and
-  // left to that tab ([takeOverIfLeftBehind]).
+  // gone, each having noted itself closed here as it went), or, in a tab duplicated from an open one, a copy of that
+  // tab's own. Cleared only on that proof its owner is gone: the step that owed it isn't shown any more. An open
+  // tab's copy is dropped and left to that tab once it answers; with no answer it is left alone, never cleared
+  // ([takeOverIfLeftBehind]). This mount notes itself closed as it goes: on unmount, and when the page unloads for good
+  // (not when it is kept for going back, as it may come back).
   useEffect(() => {
     const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel(DECLARATION_OWNER_CHANNEL) : null;
     if (channel) answerOwnerProbes(channel, declarationOwnerId);
     let cancelled = false;
     const storage = tabSessionStorage();
+    const onPageHide = (event: PageTransitionEvent) => {
+      if (storage && !event.persisted) noteOwnerClosed(storage, declarationOwnerId);
+    };
+    window.addEventListener('pagehide', onPageHide);
     if (storage) {
+      noteOwnerOpen(storage, declarationOwnerId);
       void takeOverIfLeftBehind(storage, channel, declarationOwnerId, () => cancelled).then((leftBehind) => {
         if (!leftBehind || cancelled) return;
-        const { owner, unsavedClearLink } = leftBehindDeclaration(storage);
-        accessoryDeclaration.leftBehind(owner, unsavedClearLink !== null);
+        const { owner, held, unsavedClearLink, unsavedClearOwner } = leftBehindDeclaration(storage);
+        accessoryDeclaration.leftBehind(owner, unsavedClearOwner, held);
         // A clear the daemon couldn't save is sent again only once a daemon link other than the one it failed on is
         // seen: now, if one is up already, or else on the next daemon_status (see missedDaemonLinkDrop).
         if (unsavedClearLink) {
@@ -779,6 +788,8 @@ export function useSwonalState() {
     return () => {
       cancelled = true;
       channel?.close();
+      window.removeEventListener('pagehide', onPageHide);
+      if (storage) noteOwnerClosed(storage, declarationOwnerId);
     };
   }, [accessoryDeclaration, declarationOwnerId, sendDeclaration]);
 
@@ -1253,8 +1264,11 @@ export function useSwonalState() {
             // refused a clear naming an owner other than the declaration's, so that clear (if it is this client's
             // last clear, the one it names) is dropped, never sent again, unless the declaration it was refused for
             // wasn't saved (persisted false: then owed as an unsaved clear); nothing changed on the daemon.
-            if (msg.code === 'NOT_OWNER') accessoryDeclaration.clearRefused(msg.owner, msg.request, msg.persisted);
-            else accessoryDeclaration.replied(msg.expected_accessory, msg.persisted, msg.superseded);
+            // A refusal of a left-behind clear may leave an earlier owner's unsaved clear to send at once.
+            if (msg.code === 'NOT_OWNER') {
+              const retry = accessoryDeclaration.clearRefused(msg.owner, msg.request, msg.persisted);
+              if (retry) ws.send(JSON.stringify(retry));
+            } else accessoryDeclaration.replied(msg.expected_accessory, msg.persisted, msg.superseded, msg.request);
           } else if (msg.type === 'tonal_sync_status') {
             tonalSyncWsSeqRef.current += 1;
             setTonalSyncConnected(Boolean(msg.connected));

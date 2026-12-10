@@ -712,8 +712,9 @@ export async function createSwonalServer(
           // normalized, with the owner it names (and a clear's request id). Whose declaration a clear may remove is
           // the daemon's call alone (NOT_OWNER in its reply): it holds the declaration, also one restored from its
           // file after a restart or made by the kiosk on its direct link, which this server can't see. The daemon's
-          // accessory_expectation reply is relayed to every client like its other messages, a NOT_OWNER one
-          // included: it names the clear's owner and request id.
+          // accessory_expectation reply is relayed to every client like its other messages, as it came: each names
+          // the request id of the clear it answers (a NOT_OWNER one the clear's owner too), so a client settles only
+          // its own clear.
           const accessory = expectedAccessoryOf(msg);
           const owner = declarationOwnerOf(msg);
           const request = accessory === null ? declarationRequestOf(msg) : '';

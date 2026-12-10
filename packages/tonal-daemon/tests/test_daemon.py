@@ -3894,24 +3894,34 @@ def test_websocket_owned_clear_of_another_apps_declaration_is_answered_not_owner
                     {"type": "expect_accessory", "accessory": None, "owner": "tab-a", "request": bad}
                 )
                 msg = next_of(ws, "accessory_expectation")
-                assert msg["code"] == "NOT_OWNER" and "request" not in msg
+                assert msg["code"] == "NOT_OWNER" and msg["request"] is None
             assert client.get("/health").json()["expected_accessory"] == "ROPE"
             ws.send_json({"type": "expect_accessory", "accessory": None, "owner": 7})
             err = next_of(ws, "error")
             assert err["command"] == "expect_accessory" and "Invalid owner" in err["message"]
-            # Only a refusal names the request: an accepted declaration's reply doesn't.
-            ws.send_json(
-                {"type": "expect_accessory", "accessory": "BAR", "owner": "tab-a", "request": "a.2"}
-            )
+            # Every reply names the request it answers, an accepted one's too: the app settles a
+            # clear only on that clear's own reply. One naming none is answered None.
+            ws.send_json({"type": "expect_accessory", "accessory": "BAR", "owner": "tab-a"})
             msg = next_of(ws, "accessory_expectation")
-            assert msg["expected_accessory"] == "BAR" and "request" not in msg
+            assert msg["expected_accessory"] == "BAR" and msg["request"] is None
             ws.send_json(
                 {"type": "expect_accessory", "accessory": None, "owner": "tab-a", "request": "a.3"}
             )
-            msg = next_of(ws, "accessory_expectation")  # an accepted clear: no request either
-            assert msg["expected_accessory"] is None and "request" not in msg
+            msg = next_of(ws, "accessory_expectation")  # an accepted clear, failed to save
+            assert msg["expected_accessory"] is None and msg["request"] == "a.3"
+            assert msg["code"] == "NOT_PERSISTED" and msg["persisted"] is False
+            monkeypatch.setattr(daemon_main.motor, "_save_expected_accessory", lambda: True)
+            ws.send_json({"type": "expect_accessory", "accessory": "BAR", "owner": "tab-a"})
+            next_of(ws, "accessory_expectation")
+            ws.send_json(
+                {"type": "expect_accessory", "accessory": None, "owner": "tab-a", "request": "a.4"}
+            )
+            msg = next_of(ws, "accessory_expectation")  # an accepted clear, saved
+            assert msg["expected_accessory"] is None and msg["request"] == "a.4"
+            assert msg["persisted"] is True and "code" not in msg
             ws.send_json({"type": "expect_accessory", "accessory": None})
-            assert next_of(ws, "accessory_expectation")["expected_accessory"] is None
+            msg = next_of(ws, "accessory_expectation")
+            assert msg["expected_accessory"] is None and msg["request"] is None
         daemon_main.motor.expected_accessory = None
 
 

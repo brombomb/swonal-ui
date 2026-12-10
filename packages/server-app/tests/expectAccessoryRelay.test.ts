@@ -52,14 +52,21 @@ describe('expect_accessory with a daemon link', () => {
 
   const declarations = () => toDaemon.filter((m) => m.type === 'expect_accessory');
 
+  let barriers = 0;
   /**
-   * The server forwards a client's ping to the daemon after handling everything the client sent before it: once the
-   * daemon has that ping, whatever the server was going to forward before it has arrived.
+   * The server handles a client's messages in order: once a valid declaration the client sent after the input under
+   * test reaches the daemon (one with an owner no test uses, so nothing else matches it: not the server's own
+   * heartbeat pings), whatever the server was going to forward before it has arrived. That declaration is then taken
+   * out, so no assertion sees it.
    */
   async function daemonCaughtUp() {
-    const pings = toDaemon.filter((m) => m.type === 'ping').length;
-    client.ws.send(JSON.stringify({ type: 'ping' }));
-    await until('the ping at the daemon', () => toDaemon.filter((m) => m.type === 'ping').length > pings);
+    barriers += 1;
+    const barrier = { type: 'expect_accessory', accessory: 'HANDLES', owner: `test-barrier-${barriers}` };
+    client.ws.send(JSON.stringify(barrier));
+    const at = () => toDaemon.findIndex((m) => m.type === 'expect_accessory' && m.owner === barrier.owner);
+    await until('the barrier declaration at the daemon', () => at() >= 0);
+    expect(toDaemon[at()]).toEqual(barrier);
+    toDaemon.splice(at(), 1);
   }
 
   beforeAll(async () => {
@@ -186,6 +193,18 @@ describe('expect_accessory with a daemon link', () => {
     );
     expect(client.got.find((m) => m.type === 'accessory_expectation')).toEqual(reply);
     expect(client.got.find((m) => m.type === 'safety_event')).toEqual(held);
+    // A clear's reply, saved or not, names the clear it answers: relayed as it is, so only that clear is settled.
+    const cleared = {
+      ...reply,
+      expected_accessory: null,
+      button_engage_held: false,
+      persisted: false,
+      code: 'NOT_PERSISTED',
+      request: 'tab-a.2',
+    };
+    daemonSocket!.send(JSON.stringify(cleared));
+    await until('the relayed clear reply', () => client.got.some((m) => m.request === 'tab-a.2'));
+    expect(client.got.find((m) => m.request === 'tab-a.2')).toEqual(cleared);
   });
 
   describe('Home Assistant', () => {
