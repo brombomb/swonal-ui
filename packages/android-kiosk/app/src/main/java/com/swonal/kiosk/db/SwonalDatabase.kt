@@ -33,6 +33,7 @@ import com.swonal.kiosk.model.UnknownExerciseException
 import com.swonal.kiosk.model.User
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.heartrate.HeartRateSummary
+import com.swonal.kiosk.history.MuscleReadiness
 import com.swonal.kiosk.model.WorkoutSession
 import com.swonal.kiosk.model.WorkoutTemplate
 import com.swonal.kiosk.util.IsoTime
@@ -53,16 +54,37 @@ import java.io.Closeable
 import java.io.File
 import java.util.UUID
 
+internal const val LOCAL_AUTH_HASH_SETTING = "auth_passcode_hash"
+internal const val LOCAL_AUTH_TRUST_LOCALHOST_SETTING = "auth_trust_localhost"
+internal const val LOCAL_AUTH_API_TOKEN_SETTING = "local_api_token"
+
+private val LOCAL_AUTH_SETTINGS = setOf(
+    LOCAL_AUTH_HASH_SETTING, LOCAL_AUTH_TRUST_LOCALHOST_SETTING, LOCAL_AUTH_API_TOKEN_SETTING
+)
+
 /**
  * Thread-safe bundled SQLite (3.46+) persistence layer for Standalone-First Swonal Kiosk.
  * Works identically on Android 6.0 (API 23, arm64-v8a) and host JVM JUnit 5 tests.
  */
 class SwonalDatabase(
     private val dbPath: String,
-    internal val cipher: SecretCipher = PlaintextTestCipher
+    internal val cipher: SecretCipher = PlaintextTestCipher,
+    loadReadinessProfiles: () -> Map<String, MuscleReadiness.MuscleProfile> = { emptyMap() }
 ) : Closeable {
     private val driver = BundledSQLiteDriver()
     internal val dbMutex = Mutex()
+
+    private val readinessProfiles by lazy(loadReadinessProfiles)
+
+    // Published after open and after committed settings changes, under dbMutex.
+    // Request authentication can then read a consistent snapshot without entering the workout database queue.
+    @Volatile
+    private var localAuthSettings: Map<String, String?>? = null
+
+    internal suspend fun getLocalAuthSettings(): Map<String, String?> =
+        localAuthSettings ?: withDb { checkNotNull(localAuthSettings) }
+
+    internal suspend fun loadReadinessProfiles() = withContext(Dispatchers.IO) { readinessProfiles }
 
     /**
      * Whether this instance's first open has already resolved prepared sessions left from an
@@ -93,6 +115,10 @@ class SwonalDatabase(
     /** Test hook: runs in [close] on the closing thread, right before it waits for [dbMutex]. */
     @Volatile
     internal var beforeCloseLockForTest: (() -> Unit)? = null
+
+    /** Test hook: runs inside the readiness read, with the database lock held. */
+    @Volatile
+    internal var beforeReadinessQueryForTest: (() -> Unit)? = null
 
     /** Test hook: runs with each connection [ensureOpenUnlocked] opens, before it's set up. */
     @Volatile
@@ -165,6 +191,7 @@ class SwonalDatabase(
                 preparedSweepDone = true
                 runCatching { sweepPreparedSessionsUnlocked(opened) }
             }
+            localAuthSettings = LOCAL_AUTH_SETTINGS.associateWith { getSettingUnlocked(opened, it) }
         } catch (t: Throwable) {
             runCatching { opened.close() }
             throw t
@@ -740,14 +767,22 @@ class SwonalDatabase(
 
     // --- App Settings ---
 
-    suspend fun getSetting(key: String): String? = withDb { c ->
+    suspend fun getSetting(key: String): String? = withDb { c -> getSettingUnlocked(c, key) }
+
+    private fun getSettingUnlocked(c: SQLiteConnection, key: String): String? =
         c.prepare("SELECT value_json FROM app_settings WHERE key = ?").useStmt { s ->
             s.bindText(1, key)
             if (s.step()) s.getText(0) else null
         }
+
+    private fun publishLocalAuthSetting(key: String, value: String?) {
+        if (key in LOCAL_AUTH_SETTINGS) {
+            localAuthSettings = checkNotNull(localAuthSettings) + (key to value)
+        }
     }
 
-    suspend fun setSetting(key: String, value: String) = withTx { c -> setSettingUnlocked(c, key, value) }
+    suspend fun setSetting(key: String, value: String) =
+        withTx(afterCommit = { publishLocalAuthSetting(key, value) }) { c -> setSettingUnlocked(c, key, value) }
 
     /** [setSetting] inside a transaction the caller already holds. */
     internal fun setSettingUnlocked(c: SQLiteConnection, key: String, value: String) {
@@ -765,7 +800,7 @@ class SwonalDatabase(
         }
     }
 
-    suspend fun deleteSetting(key: String) = withTx { c ->
+    suspend fun deleteSetting(key: String) = withTx(afterCommit = { publishLocalAuthSetting(key, null) }) { c ->
         c.prepare("DELETE FROM app_settings WHERE key = ?").useStmt { s ->
             s.bindText(1, key)
             s.step()
@@ -2240,6 +2275,7 @@ class SwonalDatabase(
             beforeCloseLockForTest?.invoke()
             dbMutex.withLock {
                 closed = true
+                localAuthSettings = null
                 runCatching { conn?.close() }
                 conn = null
             }

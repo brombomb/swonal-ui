@@ -857,8 +857,14 @@ class MainActivity : AppCompatActivity() {
 
         // Load Dial Interactions
         binding.loadDialView.onToggleWeight = { repo.toggleWeight() }
+        // The dial shows no motor status (the motor software isn't answering): a tap is WEIGHT OFF.
+        binding.loadDialView.onWeightOff = { repo.disableWeight(reportIfUnanswered = true) }
         binding.loadDialView.onEditWeightClick = {
-            if (!repo.isWeightCurrentlyEngaged()) {
+            if (repo.isMotorSoftwareUnreachable()) {
+                // Frames stopped, but the dial doesn't show it yet (it's polled): WEIGHT OFF, not a
+                // keypad over a stale "off".
+                repo.disableWeight(reportIfUnanswered = true)
+            } else if (!repo.isWeightCurrentlyEngaged()) {
                 showDialogOnce("weight_keypad") { WeightKeypadDialog() }
             }
         }
@@ -1296,7 +1302,69 @@ class MainActivity : AppCompatActivity() {
                     StreakFlame.streaks(this@MainActivity, pills, repo.localDb, repo.uiStateFlow, repo.setsLoggedFlow, app.prefs)
                         .collect { shown -> StreakFlame.show(pills, shown, currentPalette) }
                 }
+
+                // 7. Motor software not answering (no live telemetry): the banner pointing at the
+                // power switch, and the dial's no-status look. Changes only (a StateFlow).
+                launch {
+                    repo.motorUnreachableFlow.collect { unreachable -> renderMotorUnreachable(unreachable) }
+                }
             }
+        }
+    }
+
+    /**
+     * Shows or hides the "motor software not responding" banner, switches the dial's no-status look
+     * ([LoadDialView.setMotorStatusUnknown]) and the hardware status pill's "NO TELEMETRY". The
+     * banner only adds itself above the load stage, which shrinks to fit: the WEIGHT OFF dial and
+     * rest timer stay uncovered and tappable.
+     */
+    private fun renderMotorUnreachable(unreachable: Boolean) {
+        binding.motorUnreachableBanner.visibility = if (unreachable) View.VISIBLE else View.GONE
+        binding.loadDialView.setMotorStatusUnknown(unreachable)
+        // The hardware status pill reads this state too (its key changes, so it redraws).
+        renderHardwareStatusPill(app.repository.uiStateFlow.value)
+    }
+
+    /** The hardware status pill and its pulsing dot; redraws only when what it shows changed. */
+    private fun renderHardwareStatusPill(ui: KioskUiState) {
+        val p = currentPalette
+        val d = resources.displayMetrics.density
+        // A socket kept open by the daemon's pong replies with no frames isn't a live 30 Hz link.
+        val noTelemetry = app.repository.motorUnreachableFlow.value
+        val hwKey = "${ui.syncMode}|${ui.syncConnected}|${ui.pendingSyncCount}|${ui.localFailSafeConnected}|${ui.wsConnected}|${ui.daemonConnected}|${ui.isMockMode}|$noTelemetry"
+        if (hwKey != lastHardwareStatusKey) {
+            lastHardwareStatusKey = hwKey
+            val dotDrawable = GradientDrawable().apply { shape = GradientDrawable.OVAL }
+            val connectedLive = ui.hardwareConnected && !noTelemetry
+            when {
+                connectedLive && ui.syncMode == com.swonal.kiosk.net.SyncMode.STANDALONE -> {
+                    binding.btnHardwareStatus.background = p.accentMutedDrawable(d, 12f, 1.5f)
+                    binding.tvHardwareStatus.text = if (ui.isMockMode) "MOCK 30Hz" else "STANDALONE 30Hz"
+                    binding.tvHardwareStatus.setTextColor(p.accentInk)
+                    dotDrawable.setColor(if (p.isDark) p.accentPrimary else p.accentInk)
+                }
+                connectedLive && ui.syncMode == com.swonal.kiosk.net.SyncMode.SERVER_SYNC -> {
+                    binding.btnHardwareStatus.background = p.accentMutedDrawable(d, 12f, 1.5f)
+                    val base = if (ui.isMockMode) "MOCK 30Hz" else "TONAL CDC 30Hz"
+                    binding.tvHardwareStatus.text = if (ui.syncConnected) {
+                        "$base • SYNC"
+                    } else if (ui.pendingSyncCount > 0) {
+                        "STANDALONE • Q${ui.pendingSyncCount}"
+                    } else {
+                        "$base • LOCAL"
+                    }
+                    binding.tvHardwareStatus.setTextColor(p.accentInk)
+                    dotDrawable.setColor(if (p.isDark) p.accentPrimary else p.accentInk)
+                }
+                else -> {
+                    binding.btnHardwareStatus.background = p.warningPillDrawable(d, 12f, interactive = true)
+                    binding.tvHardwareStatus.text = if (ui.hardwareConnected) "NO TELEMETRY" else "DAEMON WAIT"
+                    binding.tvHardwareStatus.setTextColor(p.warningText)
+                    dotDrawable.setColor(0xFFFBBF24.toInt())
+                }
+            }
+            binding.statusDot.background = dotDrawable
+            updateStatusDotPulse(connectedLive)
         }
     }
 
@@ -1593,41 +1661,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         // 5. Hardware Telemetry Status Pill + Pulsing Connected Dot
-        val hwKey = "${ui.syncMode}|${ui.syncConnected}|${ui.pendingSyncCount}|${ui.localFailSafeConnected}|${ui.wsConnected}|${ui.daemonConnected}|${ui.isMockMode}"
-        if (hwKey != lastHardwareStatusKey) {
-            lastHardwareStatusKey = hwKey
-            val dotDrawable = GradientDrawable().apply { shape = GradientDrawable.OVAL }
-            val connectedLive = ui.hardwareConnected
-            when {
-                connectedLive && ui.syncMode == com.swonal.kiosk.net.SyncMode.STANDALONE -> {
-                    binding.btnHardwareStatus.background = p.accentMutedDrawable(d, 12f, 1.5f)
-                    binding.tvHardwareStatus.text = if (ui.isMockMode) "MOCK 30Hz" else "STANDALONE 30Hz"
-                    binding.tvHardwareStatus.setTextColor(p.accentInk)
-                    dotDrawable.setColor(if (p.isDark) p.accentPrimary else p.accentInk)
-                }
-                connectedLive && ui.syncMode == com.swonal.kiosk.net.SyncMode.SERVER_SYNC -> {
-                    binding.btnHardwareStatus.background = p.accentMutedDrawable(d, 12f, 1.5f)
-                    val base = if (ui.isMockMode) "MOCK 30Hz" else "TONAL CDC 30Hz"
-                    binding.tvHardwareStatus.text = if (ui.syncConnected) {
-                        "$base • SYNC"
-                    } else if (ui.pendingSyncCount > 0) {
-                        "STANDALONE • Q${ui.pendingSyncCount}"
-                    } else {
-                        "$base • LOCAL"
-                    }
-                    binding.tvHardwareStatus.setTextColor(p.accentInk)
-                    dotDrawable.setColor(if (p.isDark) p.accentPrimary else p.accentInk)
-                }
-                else -> {
-                    binding.btnHardwareStatus.background = p.warningPillDrawable(d, 12f, interactive = true)
-                    binding.tvHardwareStatus.text = "DAEMON WAIT"
-                    binding.tvHardwareStatus.setTextColor(p.warningText)
-                    dotDrawable.setColor(0xFFFBBF24.toInt())
-                }
-            }
-            binding.statusDot.background = dotDrawable
-            updateStatusDotPulse(connectedLive)
-        }
+        renderHardwareStatusPill(ui)
 
         // 6. Queued Workout & Safety Cutout Banners
         val queued = ui.sessionState.queuedWorkout
@@ -2066,26 +2100,13 @@ class MainActivity : AppCompatActivity() {
         val showModifierRow = Units.modeSupportsModifier(norm)
         binding.modifierControlRow.visibility = if (showModifierRow) View.VISIBLE else View.GONE
         if (showModifierRow) {
-            val addedLb = Units.calculateDynamicAddedWeightLb(targetWeightLb, norm, effPct)
-            val addedDisp = Units.formatCompactWeight(addedLb, unit)
-            binding.tvModifierModeLabel.text = "${norm.replace('_', ' ').uppercase(Locale.US)} EXTRA LOAD"
-            binding.tvModifierValue.text = "+$effPct% (+$addedDisp $unit)"
+            // The load the modifier % adds (or, for Eccentric Reduction, takes off the lowering phase).
+            val modifierLb = Units.calculateDynamicAddedWeightLb(targetWeightLb, norm, effPct)
+            val modifierDisp = Units.formatCompactWeight(modifierLb, unit)
+            binding.tvModifierModeLabel.text = ModeWording.modifierLabel(norm)
+            binding.tvModifierValue.text = ModeWording.modifierValue(norm, effPct, modifierDisp, unit)
         }
-        binding.tvModeDescription.text = when (norm) {
-            "eccentric" -> "Eccentric — Adds +$effPct% extra load during the lowering phase"
-            "chains" -> "Chains — Progressively adds up to +$effPct% as you extend the cables"
-            "spotter" -> "Spotter — Automatically reduces weight if you slow down or stall mid-rep"
-            "burnout" -> "Burnout — Gradually drops weight as you fatigue so you can push further"
-            "smart_flex" -> "Smart Flex — Dynamically adds up to +$effPct% at your strongest point"
-            "bell_eccentric" -> "Experimental: Bell + Eccentric — Bell curve resistance with +$effPct% eccentric load"
-            "reverse_chains_eccentric" -> "Experimental: Rev Chains + Ecc — Heavier at start with +$effPct% eccentric load"
-            "chains_eccentric" -> "Experimental: Chains + Ecc — Progressive chains with +$effPct% eccentric load"
-            "quadratic_eccentric" -> "Experimental: Quad + Ecc — Quadratic ascending curve with +$effPct% eccentric load"
-            "perturbation" -> "Experimental: Perturbation — Oscillating stability load up to +$effPct%"
-            "reverse_chains" -> "Experimental: Reverse Chains — Heavier at the bottom (+$effPct%), lighter at full extension"
-            "eccentric_reduction" -> "Experimental: Eccentric Reduction — Reduces resistance during the lowering phase ($effPct%)"
-            else -> "Standard — Constant resistance through the full range of motion"
-        }
+        binding.tvModeDescription.text = ModeWording.description(norm, effPct)
     }
 
     private fun rebuildProfilePills(ui: KioskUiState) {
@@ -2243,6 +2264,11 @@ class MainActivity : AppCompatActivity() {
         binding.tvSafetyBody.setTextColor(p.criticalText)
         binding.btnAckSafety.background = p.criticalBannerDrawable(d, 10f, interactive = true)
         binding.btnAckSafety.setTextColor(p.textPrimary)
+
+        binding.motorUnreachableBanner.background = p.criticalBannerDrawable(d, 14f)
+        binding.ivMotorUnreachableIcon.setColorFilter(p.criticalBorder)
+        binding.tvMotorUnreachableTitle.setTextColor(p.criticalText)
+        binding.tvMotorUnreachableBody.setTextColor(p.criticalText)
 
         binding.bootMotorNoticeBanner.background = p.warningPillDrawable(d, 14f)
         binding.ivBootMotorNoticeIcon.setColorFilter(p.warningText)

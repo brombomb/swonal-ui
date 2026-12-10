@@ -65,8 +65,9 @@ internal fun historyTabs(): List<HistoryPage> = listOf(SummaryTab(), CalendarTab
  * New full-screen History (design §4): lifter pills that apply to every tab, the tab bar, and a
  * stack of sub-screens opened through [HistoryNavigator]. Tabs and sub-screens are [HistoryPage]s.
  *
- * Safety: the header always has a WEIGHT OFF button that calls `disableWeight()` unconditionally,
- * and the screen closes itself as soon as either telemetry stream reports weight engaged.
+ * Safety: the header always has a WEIGHT OFF button that calls
+ * `disableWeight(reportIfUnanswered = true)` unconditionally, and the screen closes itself as soon
+ * as either telemetry stream reports weight engaged.
  */
 class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
 
@@ -229,7 +230,7 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
         }
         // Always-reachable stop, whatever telemetry says (stale, missing or an engage still pending).
         right.addView(makePillButton("WEIGHT OFF") {
-            repo.disableWeight()
+            repo.disableWeight(reportIfUnanswered = true)
             dismissAllowingStateLoss()
         }.apply {
             textSize = 14f
