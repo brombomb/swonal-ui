@@ -1493,8 +1493,9 @@ async def test_disabling_experimental_modes_on_an_unverified_link_writes_nothing
         await bridge.release_port()
         record_path.unlink()  # e.g. the first start after updating, or a record lost meanwhile
         after_stock.profile_error = OSError(5, "write failed: [Errno 5] I/O error")
-        with pytest.raises(DisengageNotConfirmedError):
+        with pytest.raises(DisengageNotConfirmedError) as raised:
             await bridge.initialize()
+        assert type(raised.value).__name__ == "MotorFirmwareNotVerifiedError"
         assert bridge._controller is after_stock and bridge.state == "FAULT"
         assert bridge.profile_mode == "bell_eccentric" and bridge.target_weight_lb == 100.0
         await bridge.disable_resistance()  # WEIGHT OFF, confirmed by a fresh sample
@@ -1532,6 +1533,7 @@ async def test_disabling_experimental_modes_on_a_contradicted_link_writes_nothin
         reply = await bridge.set_experimental_modes_enabled(False)
         assert _writes(log, "board")[mark:] == []
         assert "5.3.0.0" in reply["revert_deferred"]
+        assert "power-cycle the Tonal to verify motor firmware" in reply["revert_deferred"]
         assert bridge._pending_experimental_revert is True
     finally:
         await _stop_loop(bridge)

@@ -2187,8 +2187,9 @@ class MotorBridge:
         _check_firmware_verified_for_load()) the revert writes nothing: it would send the
         retained target, which after a Stock hand-off can be more than the profile the board
         holds, to a link where no load is allowed. The setting still applies and the revert stays
-        owed; nothing can engage the board meanwhile (FAULT refuses enables), and the next
-        bring-up that passes writes the minimum standard profile, which settles it. The reply
+        owed; no enable can engage the board meanwhile (FAULT refuses them; a press the firmware
+        handles is the uncommanded-engage guard's), and the next bring-up that passes with motor
+        commands allowed writes the minimum standard profile, which settles it. The reply
         says so in ``revert_deferred``, with HTTP 200, so the clients' sync of the setting (which
         only looks at the status code) doesn't keep failing until a power cycle.
         """
@@ -2206,6 +2207,8 @@ class MotorBridge:
                 if self.profile_mode in EXPERIMENTAL_PROFILES or configured_is_exp:
                     self._pending_experimental_revert = True
                     deferred = self.firmware_status()["firmware_problem"]
+                    if deferred is not None and FIRMWARE_POWER_CYCLE_HINT not in deferred:
+                        deferred = "%s; %s" % (deferred, FIRMWARE_POWER_CYCLE_HINT)
                     if deferred is not None:
                         logger.warning(
                             "Experimental modes disabled; the revert to standard is not written "
