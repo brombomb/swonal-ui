@@ -191,7 +191,7 @@ live in `com.swonal.kiosk.strength` (`StrengthMoves`, `StrengthEngine`).
 - It reads `strengthReportFor` off the main thread and reloads while shown when a set is logged, edited or
   undone, when the lifter's weight unit changes, or when an exercise is edited (a changed group,
   accessory, place, sides or tracking can change what counts). Like the rest of History it stays viewable
-  while the kiosk is locked; it has no controls that change anything.
+  while the kiosk is locked; it has no controls that change data or weights.
 
 ## PR plan
 
