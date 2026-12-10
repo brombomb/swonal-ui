@@ -69,8 +69,8 @@ LINK_RECONNECT_INTERVAL_SEC = 1.0
 # Without that the outage continues and the link is retried.
 LINK_DISENGAGE_CONFIRM_SEC = 1.0
 # A telemetry-loop cutoff's disengage still pending after this long (waiting for _cmd_lock or a
-# write stuck past swolectl's timeouts) is cancelled by the next cutoff that wants one, which
-# starts a fresh one (see _loop_stop_busy()).
+# write stuck past swolectl's timeouts) is cancelled and sent afresh; the loop checks it on every
+# tick (see _supervise_loop_stop()).
 LOOP_STOP_STUCK_SEC = 10.0
 # The latch must read off in every new sample seen for this long (and in at least
 # LINK_DISENGAGE_SETTLE_SAMPLES of them). swolectl's reader does read(512) with a 0.1 s timeout,
@@ -883,18 +883,22 @@ class MotorBridge:
         # The telemetry loop's cutoffs (heartbeat watchdog, uncommanded-engage guard, bar tilt,
         # inactivity, the fail-safe) never await their disengage: one task at a time runs it
         # beside the loop, which keeps polling the reader and the heartbeat meanwhile (see
-        # _dispatch_loop_stop()). A failure of a cutoff whose failure used to raise out of the
-        # tick is handed back to the loop (_loop_stop_error) and raised by its next tick.
+        # _dispatch_loop_stop()). The loop supervises it on every tick (_supervise_loop_stop()).
         self._loop_stop_task: Optional[asyncio.Task] = None
         self._loop_stop_kind = ""
         self._loop_stop_started = 0.0  # when that task was started (monotonic)
-        self._loop_stop_error: Optional[BaseException] = None
-        # A handed-back loop-stop failure is pending or was raised, and no disengage write has
-        # returned since: good ticks then neither end the error streak nor reset the link-error
-        # count, so failures that alternate with the ticks that retry them still escalate (link
-        # loss after LINK_LOST_IO_ERRORS, the fail-safe after TELEMETRY_LOOP_FAULT_SEC) as when the
-        # tick awaited the stop.
-        self._loop_stop_failing = False
+        # How it was dispatched (report_off, on_written, escalates), to send it afresh.
+        self._loop_stop_args: tuple = (True, None, False)
+        # Bumped whenever the controller is retired (link loss, release_port()): a loop stop's
+        # result is counted only on the link it ran on.
+        self._link_gen = 0
+        # Failed loop stops in a row on the current link, kept apart from the frame-error streak:
+        # only a disengage write that returns resets it, and LINK_LOST_IO_ERRORS of them declare
+        # the link lost (see _supervise_loop_stop()).
+        self._loop_stop_failures = 0
+        # release_port() holds this while it runs: no new loop stop is started (see
+        # _loop_stop_busy()).
+        self._loop_stops_blocked = False
 
         safety_cfg = config.get("safety", {})
         self.max_weight = float(safety_cfg.get("maximum_resistance_lb", 200.0))
@@ -1948,7 +1952,7 @@ class MotorBridge:
             if returned:
                 self._off_write_failed = False
                 self._off_write_boundary = baseline
-                self._loop_stop_failing = False  # the write path works again
+                self._loop_stop_failures = 0  # the write path works again
             else:
                 self._off_write_failed = True
         return baseline
@@ -2711,9 +2715,10 @@ class MotorBridge:
         self._link_lost = True
         self._last_reconnect_attempt = 0.0
         self.state = "FAULT"
-        # The reconnect takes over (it disengages first): a pending loop-stop failure is moot.
-        self._loop_stop_error = None
-        self._loop_stop_failing = False
+        # The reconnect takes over (it disengages first, under _cmd_lock): a loop stop still in
+        # flight on the dead link is cancelled so it can't hold the lock, and counts as failed.
+        if self._retire_link_stops("link lost"):
+            self.weight_enabled = True  # possibly on until the reconnect confirms off
         logger.critical(
             "Motor board serial link LOST (%s). Board telemetry is no longer live; reconnecting. "
             "The board may keep its last resistance meanwhile; the reconnect sends a disengage "
@@ -3021,44 +3026,113 @@ class MotorBridge:
                 "timestamp": time.time(),
             }
         )
-        self._dispatch_loop_stop("Uncommanded-engage guard", now, raise_to_loop=False)
+        self._dispatch_loop_stop("Uncommanded-engage guard", now, escalates=False)
         return True
 
     def _loop_stop_busy(self, now: float) -> bool:
-        """A telemetry-loop cutoff's disengage is in flight: the caller does nothing now (one at a
-        time) and decides again on a later tick, once it has ended. One pending for
-        LOOP_STOP_STUCK_SEC (every _cmd_lock holder and swolectl write is bounded, so this should
-        not happen) is cancelled instead, with a CRITICAL line: its write is recorded as failed,
-        so it never counts as off; the bridge enters FAULT with weight_enabled True, the loop gets
-        a link error for it (repeated, they escalate to link loss), and the caller sends a fresh
-        one."""
+        """A telemetry-loop cutoff's disengage is in flight, or release_port() is running: the
+        caller does nothing now (one at a time) and decides again on a later tick. A stop stuck
+        past LOOP_STOP_STUCK_SEC is not this check's business: the loop cancels it and sends it
+        afresh on every tick, whatever the cutoffs see (_supervise_loop_stop())."""
+        if self._loop_stops_blocked:
+            return True
         task = self._loop_stop_task
+        return task is not None and not task.done()
+
+    def _abandon_loop_stop(self) -> bool:
+        """Cancel the loop stop in flight, if any. It never counts as off: its write is recorded
+        as failed even if it never started (it may have been waiting for _cmd_lock). The caller
+        sets the state. True if one was cancelled."""
+        task = self._loop_stop_task
+        self._loop_stop_task = None
         if task is None or task.done():
             return False
-        pending_for = now - self._loop_stop_started
-        if pending_for < LOOP_STOP_STUCK_SEC:
-            return True
+        if task is not asyncio.current_task():
+            task.cancel()
+        self._off_write_failed = True
+        return True
+
+    def _retire_link_stops(self, why: str) -> bool:
+        """The controller is being retired (link loss, release_port()): results of loop stops
+        sent on it no longer count, and one still in flight is cancelled. True if one was."""
+        self._link_gen += 1
+        self._loop_stop_failures = 0
+        cancelled = self._abandon_loop_stop()
+        if cancelled:
+            logger.warning("%s disengage cancelled: %s", self._loop_stop_kind, why)
+        return cancelled
+
+    def _note_loop_stop_failure(self, link_gen: int, kind: str, detail: str) -> None:
+        """A loop stop failed (or was cancelled as stuck). Counted only on the link it ran on."""
+        if link_gen != self._link_gen:
+            logger.info("%s disengage on a retired link failed (ignored): %s", kind, detail)
+            return
+        self._loop_stop_failures += 1
         logger.critical(
-            "%s disengage still pending after %.1f s; cancelling it and sending a fresh one. The "
-            "weight is counted as possibly on (FAULT).",
-            self._loop_stop_kind,
-            pending_for,
+            "%s disengage failed (%d in a row on this link): %s",
+            kind,
+            self._loop_stop_failures,
+            detail,
         )
-        task.cancel()
-        self._loop_stop_task = None
-        # Its write may still be running in a worker thread after the cancel releases _cmd_lock:
-        # the weight is possibly on, so FAULT (enables refused) with weight_enabled True. The loop
-        # gets a link error for it, so stops that keep sticking end in link loss and the
-        # reconnect (close, reopen, disengage first) after LINK_LOST_IO_ERRORS, instead of
-        # stacking more stuck writes on the executor.
-        self.state = "FAULT"
-        self.weight_enabled = True
-        if not self.mock_mode:
-            self._loop_stop_error = OSError(
-                5, "%s disengage stuck for %.1f s" % (self._loop_stop_kind, pending_for)
+
+    async def _supervise_loop_stop(self, now: float) -> None:
+        """Run on every telemetry-loop tick, before anything else (link loss and a dead reader
+        included), whatever the cutoffs see:
+
+        - A loop stop pending for LOOP_STOP_STUCK_SEC (every _cmd_lock holder and swolectl write
+          is bounded, so this should not happen) is cancelled with a CRITICAL line. It never
+          counts as off: its write is recorded as failed, the bridge enters FAULT with
+          weight_enabled True, and it counts as a failed stop. If a disengage write is still in
+          flight (this stop's, or the one it waited behind), the write path itself is hung: the
+          link is declared lost at once, and the reconnect closes the port, reopens it and
+          disengages first (a fresh write would only block on the same hung path). Otherwise a
+          watchdog, bar-tilt or inactivity stop is sent afresh at once, without its cutoff event
+          (its trigger may have cleared); the guard and the fail-safe decide again on their own
+          ticks, with their own checks.
+        - LINK_LOST_IO_ERRORS failed loop stops in a row on this link (counted apart from the
+          frame-error streak; only a disengage write that returns resets them) declare the link
+          lost: the reconnect closes it, reopens it and disengages first."""
+        task = self._loop_stop_task
+        if task is not None and not task.done():
+            pending_for = now - self._loop_stop_started
+            if pending_for >= LOOP_STOP_STUCK_SEC:
+                kind = self._loop_stop_kind
+                # Read before the cancel: the stop's own write, if it is in one, still counts.
+                write_hung = self._off_writes_in_flight > 0
+                logger.critical(
+                    "%s disengage still pending after %.1f s; cancelling it. The weight is "
+                    "counted as possibly on (FAULT).",
+                    kind,
+                    pending_for,
+                )
+                self._abandon_loop_stop()
+                # Its write may still be running in a worker thread after the cancel releases
+                # _cmd_lock: possibly on, so FAULT (enables refused) with weight_enabled True.
+                self.state = "FAULT"
+                self.weight_enabled = True
+                if not self.mock_mode:
+                    self._note_loop_stop_failure(
+                        self._link_gen, kind, "stuck for %.1f s" % pending_for
+                    )
+                report_off, _on_written, escalates = self._loop_stop_args
+                if write_hung and not self.mock_mode and not self._link_lost:
+                    await self._on_link_lost(
+                        "%s disengage write stuck for %.1f s" % (kind, pending_for)
+                    )
+                elif (
+                    escalates
+                    and self._loop_stop_failures < LINK_LOST_IO_ERRORS
+                    and not self._link_lost
+                ):
+                    self._dispatch_loop_stop(kind, now, report_off, None, escalates)
+        if (
+            self._loop_stop_failures >= LINK_LOST_IO_ERRORS
+            and not self._link_lost
+            and not self.mock_mode
+        ):
+            await self._on_link_lost(
+                "%d telemetry-loop disengages failed in a row" % self._loop_stop_failures
             )
-            self._loop_stop_failing = True
-        return False
 
     def _dispatch_loop_stop(
         self,
@@ -3066,23 +3140,28 @@ class MotorBridge:
         now: float,
         report_off: bool = True,
         on_written: Optional[Callable[[], None]] = None,
-        raise_to_loop: bool = True,
+        escalates: bool = True,
     ) -> None:
         """Start a telemetry-loop cutoff's disengage as the one loop-stop task (the caller checked
         _loop_stop_busy() first). It is not awaited: while it waits for _cmd_lock or the write,
         the loop keeps polling the reader and the heartbeat. The first write goes out at once
         (the task starts on the next event-loop pass). on_written runs once the write returned
-        (the cutoff's own event and timer reset, as before). A failure is logged, or, with
-        raise_to_loop (the cutoffs whose failure used to raise out of the tick: the watchdog,
-        bar tilt, inactivity), handed to the loop, which raises it on its next tick as before
-        (error streak, link-error accounting). Never left unretrieved on the task."""
+        (the cutoff's own event and timer reset, as before). A failure is logged and, for the
+        cutoffs whose failure used to raise out of the tick (`escalates`: the watchdog, bar tilt,
+        inactivity), counted as a failed stop on the link it ran on (see
+        _supervise_loop_stop()). Never left unretrieved on the task."""
+        if self._loop_stops_blocked:
+            return
         self._loop_stop_kind = kind
         self._loop_stop_started = now
+        self._loop_stop_args = (report_off, on_written, escalates)
         if self._loop_errors_since is not None:
             # The fail-safe's retry interval counts from the latest loop stop of any kind.
             self._loop_fault_disengage_at = now
         self._loop_stop_task = asyncio.ensure_future(
-            self._run_loop_stop(kind, report_off, on_written, raise_to_loop and not self.mock_mode)
+            self._run_loop_stop(
+                kind, report_off, on_written, escalates and not self.mock_mode, self._link_gen
+            )
         )
 
     async def _run_loop_stop(
@@ -3090,15 +3169,15 @@ class MotorBridge:
         kind: str,
         report_off: bool,
         on_written: Optional[Callable[[], None]],
-        raise_to_loop: bool,
+        escalates: bool,
+        link_gen: int,
     ) -> None:
         try:
             try:
                 await self.disable_resistance(report_off=report_off)
             except Exception as exc:
-                if raise_to_loop:
-                    self._loop_stop_error = exc  # the loop's next tick raises it
-                    self._loop_stop_failing = True
+                if escalates:
+                    self._note_loop_stop_failure(link_gen, kind, str(exc))
                 else:
                     logger.critical("%s disengage failed: %s", kind, exc)
                 return
@@ -3178,7 +3257,8 @@ class MotorBridge:
         Nothing is sent while a bring-up that sends its own disengage runs (it owns it). The
         disengage is the one loop-stop task shared with the other cutoffs (see
         _dispatch_loop_stop()): the loop keeps polling meanwhile, nothing is sent while another
-        loop stop is in flight, and one stuck for LOOP_STOP_STUCK_SEC is cancelled and sent again.
+        loop stop is in flight, and one stuck for LOOP_STOP_STUCK_SEC is cancelled and sent afresh
+        (_supervise_loop_stop()).
 
         The safety_event and the CRITICAL line go out once per FAULT. A good tick ends the error
         streak but not FAULT, so failures that resume afterwards are the same FAULT: they get a
@@ -3279,15 +3359,16 @@ class MotorBridge:
         # counts as off, and the next failed tick past the retry interval sends it again. FAULT is
         # not set again after it: if the bridge left FAULT while it waited for _cmd_lock, a re-init
         # confirmed the board off meanwhile, and only a failed tick after it enters FAULT again.
-        self._dispatch_loop_stop("Telemetry-loop fail-safe", now, report_off=False, raise_to_loop=False)
+        self._dispatch_loop_stop("Telemetry-loop fail-safe", now, report_off=False, escalates=False)
 
     async def _hardware_telemetry_loop(self) -> None:
         self._end_loop_error_streak(recovered=False)
-        self._loop_stop_error = None  # a stale loop-stop failure belongs to the old loop
-        self._loop_stop_failing = False
         while True:
             self._loop_stall.tick()
             try:
+                # First, on every tick: a stuck loop stop, or stops that keep failing, are dealt
+                # with whatever the cutoffs, the heartbeat or the link do (see the method).
+                await self._supervise_loop_stop(time.monotonic())
                 if self._link_lost:
                     self._end_loop_error_streak(recovered=False)
                     await self._link_recovery_step()
@@ -3296,11 +3377,6 @@ class MotorBridge:
                 if self._controller_link_dead():
                     await self._on_link_lost("serial reader stopped (device disconnected?)")
                     continue
-                stop_error, self._loop_stop_error = self._loop_stop_error, None
-                if stop_error is not None:
-                    # A cutoff's disengage failed in its task: raised here as it was when the tick
-                    # awaited it (logged, error streak, link-error accounting).
-                    raise stop_error
 
                 await self._check_watchdog()
 
@@ -3323,9 +3399,10 @@ class MotorBridge:
                     frame.right_cable.velocity,
                 )
                 self._emit_event(frame.model_dump())
-                if not self._loop_stop_failing:
-                    self._link_io_errors = 0
-                    self._end_loop_error_streak(recovered=True)
+                # A good frame ends the frame-error streak only; failed loop stops are counted
+                # apart (_loop_stop_failures).
+                self._link_io_errors = 0
+                self._end_loop_error_streak(recovered=True)
                 await asyncio.sleep(0.033)  # ~30Hz
             except asyncio.CancelledError:
                 raise
@@ -3428,6 +3505,7 @@ class MotorBridge:
         try:
             while True:
                 await asyncio.sleep(0.033)
+                await self._supervise_loop_stop(time.monotonic())
                 await self._check_watchdog()
 
                 (
@@ -3522,40 +3600,42 @@ class MotorBridge:
     async def release_port(self) -> None:
         """Disengage motor power, stop telemetry loop, and release serial port for Stock mode / shutdown."""
         async with self._cmd_lock:
-            stop = self._loop_stop_task
-            if stop is not None and not stop.done():
-                # A loop stop still waiting for the lock (none is writing: this holds it). The
-                # disengage below replaces it, and it must not run after the release (its cutoff
-                # event would come with no write behind it).
-                stop.cancel()
-            self._loop_stop_task = None
-            self._loop_stop_error = None
-            self._loop_stop_failing = False
+            # No loop stop is started while the release runs, and one waiting for the lock (none
+            # is writing: this holds it) is cancelled, also one queued during the release's own
+            # write, before the lock is released: the disengage below replaces it, and it must
+            # not run after the release (its cutoff event would come with no write behind it).
+            # The release's own disengage is not a loop stop: nothing here holds it up.
+            self._loop_stops_blocked = True
+            self._retire_link_stops("motor released to Stock mode")
             try:
-                await self._disable_resistance_unlocked()
-            except Exception as exc:
-                logger.error("Failed to disable resistance before port release: %s", exc)
-            if not self._loop_stall.disarm():  # before the loop stops: this end is no stall
-                # The watchdog has committed to exit: keep the port, and the weight as the
-                # disengage above left it (still possibly on if that failed).
-                raise RuntimeError(
-                    "The daemon is restarting after a telemetry-loop stall: the motor port is not "
-                    "released (WEIGHT OFF attempted)"
-                )
-            self.weight_enabled = False
-            if self._loop_task and not self._loop_task.done():
-                self._loop_task.cancel()
                 try:
-                    await self._loop_task
-                except asyncio.CancelledError:
-                    pass
-            self._loop_task = None
+                    await self._disable_resistance_unlocked()
+                except Exception as exc:
+                    logger.error("Failed to disable resistance before port release: %s", exc)
+                if not self._loop_stall.disarm():  # before the loop stops: this end is no stall
+                    # The watchdog has committed to exit: keep the port, and the weight as the
+                    # disengage above left it (still possibly on if that failed).
+                    raise RuntimeError(
+                        "The daemon is restarting after a telemetry-loop stall: the motor port is "
+                        "not released (WEIGHT OFF attempted)"
+                    )
+                self.weight_enabled = False
+                if self._loop_task and not self._loop_task.done():
+                    self._loop_task.cancel()
+                    try:
+                        await self._loop_task
+                    except asyncio.CancelledError:
+                        pass
+                self._loop_task = None
 
-            if self._controller:
-                await _invoke_controller(self._controller.close)
-                self._controller = None
-            # Link-loss state belonged to the controller just closed; the next initialize()
-            # (switch_to_custom) opens a fresh link and must not start in recovery.
-            self._link_lost = False
-            self._link_io_errors = 0
-            self.state = "STOCK_MODE"
+                if self._controller:
+                    await _invoke_controller(self._controller.close)
+                    self._controller = None
+                # Link-loss state belonged to the controller just closed; the next initialize()
+                # (switch_to_custom) opens a fresh link and must not start in recovery.
+                self._link_lost = False
+                self._link_io_errors = 0
+                self.state = "STOCK_MODE"
+            finally:
+                self._retire_link_stops("motor released to Stock mode")
+                self._loop_stops_blocked = False
