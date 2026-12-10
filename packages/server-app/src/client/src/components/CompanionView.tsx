@@ -63,10 +63,13 @@ import { sidesOf, sidesRepsSuffix, sidesTag } from '../utils/sidesLabel';
 import { acceptedPositions, armsMatchExercise, formatArmTarget } from '../utils/armPositions';
 import { formatDisplayWeight, getContrastTextColor, KG_TO_LB, stepDisplayWeight } from '../utils/units';
 import {
+  COACH_LOAD_WHILE_ENGAGED_REPLY,
   executeCoachSuggestedAction,
+  isDisengageVoiceCommand,
   matchClientVoiceCommand,
   speakCoachAudio,
   VOICE_SUGGESTION_REPLY,
+  VOICE_WEIGHT_OFF_ACTION,
   voiceActionRunsAtOnce,
 } from '../utils/voiceCommands';
 
@@ -477,6 +480,10 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
   const [pendingVoiceAction, setPendingVoiceAction] = useState<CoachSuggestedAction | null>(null);
   // Bumped by each heard utterance, so a slow coach answer doesn't replace a newer one's suggestion.
   const voiceAskSeqRef = useRef(0);
+  // An offer was heard for the lifter who was active then (and is labeled in their unit).
+  useEffect(() => {
+    setPendingVoiceAction(null);
+  }, [activeUser?.id]);
   const voiceMicActiveRef = useRef(false);
   const voicePauseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const voicePendingRef = useRef('');
@@ -560,16 +567,31 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
   const applyPendingVoiceAction = async () => {
     const action = pendingVoiceAction;
     if (!action) return;
+    if (
+      telemetry.weight_enabled &&
+      (action.type === 'set_weight_delta' || action.type === 'set_weight_target')
+    ) {
+      // As on the kiosk: a coach load change waits for the weight off, and the offer stays.
+      setVoiceCoachReply(COACH_LOAD_WHILE_ENGAGED_REPLY);
+      showToast(COACH_LOAD_WHILE_ENGAGED_REPLY);
+      return;
+    }
     setPendingVoiceAction((current) => (current === action ? null : current));
     await runVoiceAction(action);
   };
 
   const askCompanionCoach = async (promptText: string) => {
     const trimmed = promptText.trim();
-    if (!trimmed || !activeUser) return;
+    if (!trimmed) return;
     setLastVoiceHeard(trimmed);
     const ask = ++voiceAskSeqRef.current;
     setPendingVoiceAction(null);
+    // A weight-off phrase anywhere ("next set, rack it") runs at once, also with no lifter active.
+    if (isDisengageVoiceCommand(trimmed)) {
+      await runVoiceAction(VOICE_WEIGHT_OFF_ACTION);
+      return;
+    }
+    if (!activeUser) return;
 
     const fastAction = matchClientVoiceCommand(trimmed, activeUnit);
     const handledClientSide = fastAction !== null;
@@ -627,6 +649,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
 
   const stopCompanionVoice = () => {
     voiceMicActiveRef.current = false;
+    setPendingVoiceAction(null);
     if (voicePauseTimerRef.current) {
       clearTimeout(voicePauseTimerRef.current);
       voicePauseTimerRef.current = null;

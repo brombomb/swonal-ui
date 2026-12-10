@@ -57,6 +57,25 @@ function parseSpokenNumber(token: string): number | null {
 const NUMBER_TOKEN_PATTERN =
   '(?:\\d+(?:\\.\\d+)?|twenty[-\\s]five|thirty[-\\s]five|forty[-\\s]five|fifty[-\\s]five|sixty[-\\s]five|seventy[-\\s]five|eighty[-\\s]five|ninety[-\\s]five|one\\s+hundred|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)';
 
+/** Phrases asking for the weight off (the kiosk's LocalAiCoachEngine DISENGAGE_PHRASES). */
+const DISENGAGE_PATTERN =
+  /\b(?:weight\s+off|turn\s+weight\s+off|turn\s+off\s+weight|stop\s+weight|rack\s+weight|rack\s+it|kill\s+weight|drop\s+load|emergency\s+stop|disable\s+weight|load\s+off)\b/;
+
+/**
+ * Whether [prompt] asks for the weight off anywhere in it, also next to another command ("next set rack it"),
+ * for which matchClientVoiceCommand returns the other command.
+ */
+export function isDisengageVoiceCommand(prompt: string): boolean {
+  return DISENGAGE_PATTERN.test(prompt.trim().toLowerCase().replace(/[.!?]+$/g, ''));
+}
+
+/** The weight off a heard weight-off phrase runs. */
+export const VOICE_WEIGHT_OFF_ACTION: CoachSuggestedAction = {
+  type: 'set_weight_enabled',
+  enabled: false,
+  label: 'Turn Weight Off',
+};
+
 /**
  * Fast client-side voice command matcher for zero-latency execution from AirPods / Bluetooth mics.
  */
@@ -205,16 +224,8 @@ export function matchClientVoiceCommand(
   if (/\b(?:toggle\s+weight)\b/.test(q)) {
     return { type: 'toggle_weight', label: 'Toggle Weight' };
   }
-  if (
-    /\b(?:weight\s+off|turn\s+weight\s+off|turn\s+off\s+weight|stop\s+weight|rack\s+weight|rack\s+it|kill\s+weight|drop\s+load|emergency\s+stop|disable\s+weight|load\s+off)\b/.test(
-      q
-    )
-  ) {
-    return {
-      type: 'set_weight_enabled',
-      enabled: false,
-      label: 'Turn Weight Off',
-    };
+  if (DISENGAGE_PATTERN.test(q)) {
+    return VOICE_WEIGHT_OFF_ACTION;
   }
   if (
     /\b(?:weight\s+on|turn\s+weight\s+on|turn\s+on\s+weight|start\s+weight|engage\s+weight|enable\s+weight|load\s+on)\b/.test(
@@ -257,11 +268,14 @@ export function findMatchingExercise(exercises: Exercise[], query: string): Exer
 
 /**
  * Whether a heard command runs as soon as it is heard: only a weight off. Every other command waits for a tap
- * (a phone near the Tonal can hear the kiosk's own speech), as on the kiosk.
+ * (a phone near the Tonal can hear the kiosk's own speech).
  */
 export function voiceActionRunsAtOnce(action: CoachSuggestedAction): boolean {
   return action.type === 'set_weight_enabled' && action.enabled === false;
 }
+
+/** Shown when a tapped coach weight change meets the weight on (the kiosk's own message). */
+export const COACH_LOAD_WHILE_ENGAGED_REPLY = 'Disengage weight before applying Coach load change';
 
 /** Shown when a heard command is offered as a button to tap. */
 export const VOICE_SUGGESTION_REPLY = 'Tap the suggestion to apply it.';
@@ -308,7 +322,8 @@ export const COMPLETE_SET_UNCONFIRMED_REPLY =
   "Couldn't confirm the set was logged. Check your history before logging it again.";
 
 /**
- * Executes a CoachSuggestedAction immediately against UI state and returns a crisp spoken confirmation string.
+ * Executes a CoachSuggestedAction immediately against UI state and returns a crisp spoken confirmation string,
+ * worded so a microphone hearing it doesn't read it as a command again.
  */
 export function executeCoachSuggestedAction(
   action: CoachSuggestedAction,
@@ -333,21 +348,21 @@ export function executeCoachSuggestedAction(
       const clampedLb = Math.max(5, Math.min(200, targetLbCanonical));
       handlers.setTargetWeight(clampedLb);
       const dispTarget = formatDisplayWeight(clampedLb, handlers.activeUnit);
-      return `Setting weight to ${dispTarget} ${unitLabel}.`;
+      return `Target set to ${dispTarget} ${unitLabel}.`;
     }
     case 'set_mode': {
       const rawMode = (action.mode ?? 'STANDARD').toLowerCase() as DynamicMode;
       handlers.setWeightMode(rawMode, dynamicModeDefaultPct(rawMode));
       const modeName = rawMode.charAt(0).toUpperCase() + rawMode.slice(1);
-      return `Switched to ${modeName} mode.`;
+      return `Now in ${modeName}.`;
     }
     case 'next_exercise': {
       handlers.stepRoutine(1);
-      return 'Moving to next exercise.';
+      return 'Moving on.';
     }
     case 'prev_exercise': {
       handlers.stepRoutine(-1);
-      return 'Going back to previous exercise.';
+      return 'Going back one.';
     }
     case 'select_exercise': {
       const query = action.exerciseQuery ?? '';
