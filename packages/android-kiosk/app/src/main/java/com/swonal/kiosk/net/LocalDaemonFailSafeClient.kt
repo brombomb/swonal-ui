@@ -613,13 +613,27 @@ class LocalDaemonFailSafeClient(
         }
     }
 
-    suspend fun setExperimentalModesDirect(enabled: Boolean): Boolean = withContext(Dispatchers.IO) {
-        runCatching {
-            val body = SwonalJson.encodeToString(buildJsonObject { put("enabled", enabled) })
-            val (code, _) = postDirectJson("/api/motor/experimental-modes", body)
-            code in 200..299
-        }.getOrDefault(false)
+    enum class ExperimentalModesSyncResult {
+        SYNCED,
+        UNSUPPORTED_DAEMON,
+        FAILED
     }
+
+    suspend fun setExperimentalModesDirectWithResult(enabled: Boolean): ExperimentalModesSyncResult =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val body = SwonalJson.encodeToString(buildJsonObject { put("enabled", enabled) })
+                val (code, _) = postDirectJson("/api/motor/experimental-modes", body)
+                when {
+                    code in 200..299 -> ExperimentalModesSyncResult.SYNCED
+                    code == 404 || code == 405 -> ExperimentalModesSyncResult.UNSUPPORTED_DAEMON
+                    else -> ExperimentalModesSyncResult.FAILED
+                }
+            }.getOrDefault(ExperimentalModesSyncResult.FAILED)
+        }
+
+    suspend fun setExperimentalModesDirect(enabled: Boolean): Boolean =
+        setExperimentalModesDirectWithResult(enabled) == ExperimentalModesSyncResult.SYNCED
 
     /**
      * Tries a dedicated `/api/motor/disable` endpoint first (if supported by daemon),

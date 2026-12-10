@@ -422,6 +422,12 @@ jobs:
           mv release-artifacts/wear-release.apk "release-artifacts/swonal-wear-${RELEASE_TAG}.apk"
           mv release-artifacts/mobile-release.apk "release-artifacts/swonal-wear-mobile-${RELEASE_TAG}.apk"
 
+      - name: Package Tonal Daemon Bundle
+        run: |
+          tar --exclude='__pycache__' --exclude='*.pyc' -czf release-artifacts/swonal-tonal-daemon.tar.gz \
+            -C packages/tonal-daemon \
+            src swolectl pyproject.toml requirements-termux-py38.txt start-daemon.sh supervise-daemon.sh
+
       - name: Generate Incremental Delta Patch & Checksums
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -458,6 +464,12 @@ jobs:
               "fullSha256": full_sha256,
               "fullSizeBytes": full_size,
           }
+          daemon_bundle_name = "swonal-tonal-daemon.tar.gz"
+          daemon_bundle_path = os.path.join("release-artifacts", daemon_bundle_name)
+          if os.path.isfile(daemon_bundle_path):
+              manifest["daemonAssetName"] = daemon_bundle_name
+              manifest["daemonSha256"] = sha256_file(daemon_bundle_path)
+              manifest["daemonSizeBytes"] = os.path.getsize(daemon_bundle_path)
 
           MAX_DELTA_RELEASES = 5
           tmp_dir = tempfile.mkdtemp(prefix="swonal-delta-")
@@ -752,6 +764,7 @@ jobs:
             release-artifacts/swonal-kiosk-*.apk
             release-artifacts/swonal-wear-*.apk
             release-artifacts/swonal-server-bundle.tar.gz
+            release-artifacts/swonal-tonal-daemon.tar.gz
             release-artifacts/SHA256SUMS.txt
 
       - name: Extract Human-Readable Changelog
@@ -787,6 +800,7 @@ jobs:
             release-artifacts/swonal-wear-mobile-checksums.json
             release-artifacts/swonal-wear-mobile-delta-from-*.bsdiff
             release-artifacts/swonal-server-bundle.tar.gz
+            release-artifacts/swonal-tonal-daemon.tar.gz
             release-artifacts/SHA256SUMS.txt
 
       - name: Notify Discord (if configured)

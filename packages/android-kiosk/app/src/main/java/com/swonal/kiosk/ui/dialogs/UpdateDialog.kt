@@ -33,16 +33,40 @@ class UpdateDialog : BaseSwonalDialog() {
 
     override val maxDialogWidthDp: Int = 520
 
-    private var updateInfo: AppUpdateInfo? = null
     private var installing = false
     private var installJob: Job? = null
+
+    private fun resolveUpdateInfo(): AppUpdateInfo? {
+        val args = arguments
+        val versionName = args?.getString(ARG_VERSION_NAME)
+        val apkUrl = args?.getString(ARG_APK_URL)
+        if (!versionName.isNullOrBlank() && !apkUrl.isNullOrBlank()) {
+            return AppUpdateInfo(
+                versionName = versionName,
+                tagName = args.getString(ARG_TAG_NAME).orEmpty().ifBlank { "v$versionName" },
+                title = args.getString(ARG_TITLE).orEmpty().ifBlank { "Swonal v$versionName" },
+                changelogBullets = args.getStringArrayList(ARG_CHANGELOG)?.toList().orEmpty(),
+                apkDownloadUrl = apkUrl,
+                apkSizeBytes = args.getLong(ARG_APK_SIZE, 0L),
+                publishedAt = args.getString(ARG_PUBLISHED_AT).orEmpty(),
+                deltaDownloadUrl = args.getString(ARG_DELTA_URL),
+                deltaSizeBytes = args.getLong(ARG_DELTA_SIZE, 0L),
+                deltaFromVersion = args.getString(ARG_DELTA_FROM_VERSION),
+                deltaAssetName = args.getString(ARG_DELTA_ASSET_NAME),
+                checksumManifestUrl = args.getString(ARG_CHECKSUM_URL),
+                daemonDownloadUrl = args.getString(ARG_DAEMON_URL),
+                daemonSizeBytes = args.getLong(ARG_DAEMON_SIZE, 0L)
+            )
+        }
+        return AppUpdateManager.latestAvailableUpdate
+    }
 
     override fun onCreateView(
         inflater: LayoutInflater,
         container: ViewGroup?,
         savedInstanceState: Bundle?
     ): View {
-        val info = updateInfo ?: AppUpdateManager.latestAvailableUpdate
+        val info = resolveUpdateInfo()
         val p = palette
         val d = resources.displayMetrics.density
         val root = createCardRoot(20)
@@ -322,6 +346,13 @@ class UpdateDialog : BaseSwonalDialog() {
 
     private fun dismissIfWeightEngaged(force: Boolean = false): Boolean {
         if (!force && !repo.isWeightCurrentlyEngaged()) return false
+        if (isAdded) {
+            Toast.makeText(
+                requireContext(),
+                "Disengage weight before installing updates",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
         dismissForSafety()
         return true
     }
@@ -341,9 +372,42 @@ class UpdateDialog : BaseSwonalDialog() {
 
     companion object {
         const val RESULT_KEY_SAFETY_DISMISSED = "update_dialog_safety_dismissed"
+        private const val ARG_VERSION_NAME = "version_name"
+        private const val ARG_TAG_NAME = "tag_name"
+        private const val ARG_TITLE = "title"
+        private const val ARG_CHANGELOG = "changelog"
+        private const val ARG_APK_URL = "apk_url"
+        private const val ARG_APK_SIZE = "apk_size"
+        private const val ARG_PUBLISHED_AT = "published_at"
+        private const val ARG_DELTA_URL = "delta_url"
+        private const val ARG_DELTA_SIZE = "delta_size"
+        private const val ARG_DELTA_FROM_VERSION = "delta_from_version"
+        private const val ARG_DELTA_ASSET_NAME = "delta_asset_name"
+        private const val ARG_CHECKSUM_URL = "checksum_url"
+        private const val ARG_DAEMON_URL = "daemon_url"
+        private const val ARG_DAEMON_SIZE = "daemon_size"
 
         fun newInstance(info: AppUpdateInfo? = null): UpdateDialog {
-            return UpdateDialog().apply { updateInfo = info }
+            return UpdateDialog().apply {
+                if (info != null) {
+                    arguments = Bundle().apply {
+                        putString(ARG_VERSION_NAME, info.versionName)
+                        putString(ARG_TAG_NAME, info.tagName)
+                        putString(ARG_TITLE, info.title)
+                        putStringArrayList(ARG_CHANGELOG, ArrayList(info.changelogBullets))
+                        putString(ARG_APK_URL, info.apkDownloadUrl)
+                        putLong(ARG_APK_SIZE, info.apkSizeBytes)
+                        putString(ARG_PUBLISHED_AT, info.publishedAt)
+                        putString(ARG_DELTA_URL, info.deltaDownloadUrl)
+                        putLong(ARG_DELTA_SIZE, info.deltaSizeBytes)
+                        putString(ARG_DELTA_FROM_VERSION, info.deltaFromVersion)
+                        putString(ARG_DELTA_ASSET_NAME, info.deltaAssetName)
+                        putString(ARG_CHECKSUM_URL, info.checksumManifestUrl)
+                        putString(ARG_DAEMON_URL, info.daemonDownloadUrl)
+                        putLong(ARG_DAEMON_SIZE, info.daemonSizeBytes)
+                    }
+                }
+            }
         }
     }
 }
