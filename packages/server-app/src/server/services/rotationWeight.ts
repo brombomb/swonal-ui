@@ -1,3 +1,5 @@
+import { isExperimentalSetMode } from '../utils/units';
+import { getExperimentalModesEnabled } from './runtimeSettings';
 import { sessionCoordinator } from './sessionState';
 
 /** How long after the server sent its rotation weight a daemon refusal of a set_weight counts as its answer. */
@@ -45,6 +47,8 @@ interface SentRotation {
   scope: RotationScope;
   /** How many resends of this rotation weight went out before this one (0 for the rotation's own send). */
   resendStreak: number;
+  /** What a resend sends instead of an experimental [msg] once the owner has opted out (see [sentRotation]). */
+  fallback: Record<string, unknown> | undefined;
 }
 
 interface HeldRotation {
@@ -66,6 +70,8 @@ interface HeldRotation {
   resendStreak: number;
   /** Not resent before this (the server's clock): see [rotationResendBackoffMs]. */
   notBeforeMs: number;
+  /** The refused send's [SentRotation.fallback]. */
+  fallback: Record<string, unknown> | undefined;
 }
 
 /**
@@ -98,7 +104,9 @@ export class RotationWeightHold {
         sessionId: state.activeSessionId,
         partnerUserIds: state.partnerModeEnabled ? state.partnerUserIds : null,
       };
-    }
+    },
+    /** Whether the owner is opted in to experimental modes now (the daemon refuses them otherwise). */
+    private readonly experimentalModesEnabled: () => boolean = getExperimentalModesEnabled
   ) {}
 
   /**
@@ -124,11 +132,19 @@ export class RotationWeightHold {
 
   /**
    * The server just sent its rotation weight [msg] for [scope] (the lifter and session it rotated to, captured when
-   * it rotated, not read now) to the daemon: it replaces any held one.
+   * it rotated, not read now) to the daemon: it replaces any held one. [fallback] is what a resend sends instead if
+   * [msg]'s profile is experimental and the owner has opted out since (the logged set's load, for a next step's):
+   * the daemon would refuse [msg] then, and the previous lifter's weight would stay on. Without one (or with an
+   * experimental one), such a held weight is dropped.
    */
-  sentRotation(msg: Record<string, unknown>, nowMs: number, scope: RotationScope): void {
+  sentRotation(
+    msg: Record<string, unknown>,
+    nowMs: number,
+    scope: RotationScope,
+    fallback?: Record<string, unknown>
+  ): void {
     this.held = null;
-    this.lastSent = { msg, atMs: nowMs, scope: { ...scope }, resendStreak: 0 };
+    this.lastSent = { msg, atMs: nowMs, scope: { ...scope }, resendStreak: 0, fallback };
   }
 
   /**
@@ -195,6 +211,7 @@ export class RotationWeightHold {
       heldAtMs: nowMs,
       resendStreak: last.resendStreak,
       notBeforeMs: nowMs + rotationResendBackoffMs(last.resendStreak),
+      fallback: last.fallback,
     };
     return true;
   }
@@ -242,10 +259,20 @@ export class RotationWeightHold {
       return;
     }
     if (nowMs < held.notBeforeMs) return;
-    if (!send(held.msg)) return;
+    let msg = held.msg;
+    if (isExperimentalSetMode(msg.profile) && !this.experimentalModesEnabled()) {
+      // The owner opted out of experimental modes while it was held: the daemon would refuse it. The fallback goes
+      // out instead (with the same flags), or, with none that isn't experimental, the held weight is dropped.
+      if (!held.fallback || isExperimentalSetMode(held.fallback.profile)) {
+        this.held = null;
+        return;
+      }
+      msg = held.fallback;
+    }
+    if (!send(msg)) return;
     this.held = null;
     // A refusal of the resend holds it again, and the next resend waits longer.
-    this.lastSent = { msg: held.msg, atMs: nowMs, scope: held.scope, resendStreak: held.resendStreak + 1 };
+    this.lastSent = { msg, atMs: nowMs, scope: held.scope, resendStreak: held.resendStreak + 1, fallback: held.fallback };
   }
 
   /** Whether a refused rotation weight is waiting to be resent. */

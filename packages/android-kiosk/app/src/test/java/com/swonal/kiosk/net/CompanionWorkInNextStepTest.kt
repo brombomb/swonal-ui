@@ -24,6 +24,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
@@ -221,6 +222,25 @@ class CompanionWorkInNextStepTest {
         val response = postSet(sessionId, ROW, """{"exerciseId":"$BENCH","mode":"perturbation","modifierPct":20,"targetWeightLb":60,"targetReps":8}""")
         assertEquals(120.0, rotationWeightIn(response))
         awaitSamLoaded(120.0, "perturbation", 20)
+    }
+
+    @Test
+    fun `a Companion's experimental next step gives the partner their weight for the set if the owner opts out as it rotates`() {
+        repo.prefs.experimentalModesEnabled = true
+        val sessionId = companionRoutineOnRow()
+        // Accepted as the log came in; the owner opts out before the switch loads it (the motor would refuse it)
+        repo.beforeRemoteRotationForTest = {
+            repo.beforeRemoteRotationForTest = null
+            repo.prefs.experimentalModesEnabled = false
+        }
+        val response = postSet(sessionId, ROW, """{"exerciseId":"$BENCH","mode":"perturbation","modifierPct":20,"targetWeightLb":60,"targetReps":8}""")
+        // 85% of Sam's 100 lb row PR in the row's chains 25%, as with no next step, and reported as that
+        assertEquals(85.0, rotationWeightIn(response))
+        awaitSamLoaded(85.0, "chains", 25)
+        // Any weight owed until a motor link takes it (this fixture's daemon has none) is that one, never the
+        // experimental step's 120 lb, which the motor would refuse
+        val owed = repo.owedWeightForTest()
+        assertTrue(owed == null || owed == 85.0, "owed $owed")
     }
 
     @ParameterizedTest

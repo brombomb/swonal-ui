@@ -13,16 +13,15 @@ import { workingMaxWeightLb } from '../src/server/services/historyEdits';
 import { rotationWeightHold } from '../src/server/services/rotationWeight';
 import { invalidateRuntimeSettingsCache, setExperimentalModesEnabled } from '../src/server/services/runtimeSettings';
 
-// The partner's best is read with the real lookup; a test can run something once while the next one is under way
+// The partner's best is read with the real lookup; a test can queue something to run as each of the next ones returns
 // (another client's change during the rotation's await).
-const lookupHook: { once: (() => void) | null } = { once: null };
+const lookupHooks: Array<() => void> = [];
 vi.mock('../src/server/services/historyEdits', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/server/services/historyEdits')>();
   return {
     ...actual,
     workingMaxWeightLb: async (...args: Parameters<typeof actual.workingMaxWeightLb>) => {
-      const hook = lookupHook.once;
-      lookupHook.once = null;
+      const hook = lookupHooks.shift();
       const result = await actual.workingMaxWeightLb(...args);
       hook?.();
       return result;
@@ -259,15 +258,99 @@ describe('Partner Work-In rotation weight for the routine step lifted next', () 
     setExperimentalModesEnabled(true);
     try {
       // Opted in as the rotation picks the next step; opted out before its weight goes (the daemon would refuse it).
-      lookupHook.once = () => setExperimentalModesEnabled(false);
+      lookupHooks.push(() => setExperimentalModesEnabled(false));
       await logSet({ nextStep });
-      expect(lookupHook.once).toBeNull();
+      expect(lookupHooks).toEqual([]);
       expect(rotationWeights()).toEqual([
         { type: 'set_weight', weight_lb: 60, profile: 'standard', modifier_pct: 0, require_disengaged: true },
       ]);
       expect(rotatedBroadcast()?.exerciseId).toBe(loggedExerciseId);
     } finally {
-      lookupHook.once = null;
+      lookupHooks.length = 0;
+      setExperimentalModesEnabled(false);
+    }
+  });
+
+  it("loads the logged set's load if the owner opts in and then out again during the partner lookups", async () => {
+    const nextStep = { exerciseId: nextExerciseId, mode: 'perturbation', modifierPct: 20, targetWeightLb: 40, targetReps: 8 };
+    // Opted out as the rotation begins; opted in during the first lookup, so the next step is chosen again; opted
+    // out again during the next one, before its weight goes (the daemon would refuse perturbation).
+    lookupHooks.push(
+      () => setExperimentalModesEnabled(true),
+      () => setExperimentalModesEnabled(false)
+    );
+    try {
+      await logSet({ nextStep });
+      expect(lookupHooks).toEqual([]);
+      expect(rotationWeights()).toEqual([
+        { type: 'set_weight', weight_lb: 60, profile: 'standard', modifier_pct: 0, require_disengaged: true },
+      ]);
+      expect(rotatedBroadcast()?.exerciseId).toBe(loggedExerciseId);
+    } finally {
+      lookupHooks.length = 0;
+      setExperimentalModesEnabled(false);
+    }
+  });
+
+  /** The daemon refuses the rotation weight (the weight is on), then reads the weight off: what the hold resends. */
+  function resendAfterEngagedRefusal(beforeFrame: () => void = () => {}): Array<Record<string, unknown>> {
+    expect(
+      rotationWeightHold.onDaemonError(
+        { type: 'error', code: 'ENGAGED', command: 'set_weight', message: 'Refused: weight is engaged' },
+        Date.now()
+      )
+    ).toBe(true);
+    beforeFrame();
+    const resent: Array<Record<string, unknown>> = [];
+    rotationWeightHold.onDaemonTelemetry({ weight_enabled: false, link_lost: false }, Date.now(), (msg) => {
+      resent.push(msg);
+      return true;
+    });
+    return resent;
+  }
+
+  it("resends the logged set's load for a held experimental next step once the owner opts out", async () => {
+    const nextStep = { exerciseId: nextExerciseId, mode: 'perturbation', modifierPct: 20, targetWeightLb: 40, targetReps: 8 };
+    setExperimentalModesEnabled(true);
+    try {
+      await logSet({ nextStep });
+      expect(rotationWeights()).toEqual([
+        { type: 'set_weight', weight_lb: 85, profile: 'perturbation', modifier_pct: 20, require_disengaged: true },
+      ]);
+      // Held while the weight is on; the owner opts out before it reads off (the daemon would refuse perturbation).
+      expect(resendAfterEngagedRefusal(() => setExperimentalModesEnabled(false))).toEqual([
+        { type: 'set_weight', weight_lb: 60, profile: 'standard', modifier_pct: 0, require_disengaged: true },
+      ]);
+    } finally {
+      setExperimentalModesEnabled(false);
+    }
+  });
+
+  it('resends a held experimental next step as it is while the owner stays opted in', async () => {
+    const nextStep = { exerciseId: nextExerciseId, mode: 'perturbation', modifierPct: 20, targetWeightLb: 40, targetReps: 8 };
+    setExperimentalModesEnabled(true);
+    try {
+      await logSet({ nextStep });
+      expect(resendAfterEngagedRefusal()).toEqual([
+        { type: 'set_weight', weight_lb: 85, profile: 'perturbation', modifier_pct: 20, require_disengaged: true },
+      ]);
+    } finally {
+      setExperimentalModesEnabled(false);
+    }
+  });
+
+  it('drops a held experimental weight with no other load once the owner opts out (an experimental logged set)', async () => {
+    setExperimentalModesEnabled(true);
+    try {
+      // No next step: the logged set's own experimental load is the rotation's.
+      await logSet({ mode: 'perturbation', modifierPct: 20 });
+      expect(rotationWeights()).toEqual([
+        { type: 'set_weight', weight_lb: 60, profile: 'perturbation', modifier_pct: 20, require_disengaged: true },
+      ]);
+      // Nothing the daemon would take: nothing is resent, and the hold is gone.
+      expect(resendAfterEngagedRefusal(() => setExperimentalModesEnabled(false))).toEqual([]);
+      expect(rotationWeightHold.isHolding()).toBe(false);
+    } finally {
       setExperimentalModesEnabled(false);
     }
   });
