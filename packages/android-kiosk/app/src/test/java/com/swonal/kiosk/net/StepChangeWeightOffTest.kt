@@ -207,7 +207,11 @@ class StepChangeWeightOffTest {
         fun disableRequests(): Int = synchronized(daemonPaths) { daemonPaths.count { it == "/api/motor/disable" } }
     }
 
-    private fun withRepo(seed: String = seedJson, body: suspend Harness.() -> Unit) {
+    private fun withRepo(
+        seed: String = seedJson,
+        beforeFirstRefresh: (SwonalRepository) -> Unit = {},
+        body: suspend Harness.() -> Unit
+    ) {
         val tempDir = Files.createTempDirectory("swonal-step-weight-off-test-").toFile()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val prefsStore = MemoryPrefs()
@@ -293,6 +297,7 @@ class StepChangeWeightOffTest {
         }
         try {
             runBlocking {
+                beforeFirstRefresh(repo)
                 repo.localEngine.initialize(seed, includeDemoUsersAndRoutines = false)
                 repo.refreshAppState()
                 // Motor commands go to the daemon over its WebSocket.
@@ -5716,6 +5721,57 @@ class StepChangeWeightOffTest {
                 assertEquals(201, postSession(port, """{"userId":"${userId("Bea")}","templateId":"${tpl.id}"}""").first)
                 val sent = stepLoadWeight(ws, received, "p1", autoStepLoad("p1", 45.0, bench.id, 8, userId("Bea")))
                 assertEquals(expected, sent["weight_lb"]!!.jsonPrimitive.double, "${motorLog()}")
+            }
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a Companion's AUTO step load is refused while the saved AUTO weights are unread, then gets the saved one`() {
+        val readsFail = AtomicBoolean(true)
+        // The kiosk's reads of the saved weights fail from its first refresh on, until the test lets them land.
+        val failingReads: suspend () -> Unit = { if (readsFail.get()) throw java.io.IOException("read failed") }
+        withRepo(beforeFirstRefresh = { it.beforeRememberedReadForTest = failingReads }) {
+            companionAutoStepWaitsForSavedWeights(readsFail)
+        }
+    }
+
+    private suspend fun Harness.companionAutoStepWaitsForSavedWeights(readsFail: AtomicBoolean) {
+        startRepo()
+        val bench = repo.uiStateFlow.value.exercises.first { it.name == "Bench Press" }
+        // Bea, Auto-Adjust ON, has 30 lb saved for Bench at 8 reps and a 100 lb x 5 best: a first-time weight from
+        // that best would be heavier than the saved one. Alex is shown.
+        repo.localEngine.setAutoAdjustWeights(userId("Bea"), true)
+        val saved = ExercisePref(
+            userId("Bea"), bench.id, 30.0, lastReps = 8, lastTargetReps = 8, scope = ExercisePref.routineScope(8)
+        )
+        repo.localEngine.saveExercisePref(saved)
+        val beaSession = repo.localEngine.createSession(userId("Bea"), null)
+        repo.localEngine.logSet(
+            beaSession.id, userId("Bea"), bench.id, setNumber = 1, weightLb = 100.0, repsCompleted = 5
+        )
+        repo.localEngine.createSession(userId("Alex"), null)
+        val pr = repo.localEngine.getPrs(userId("Bea")).first { it.exerciseId == bench.id }
+        assertTrue(AutoAdjust.firstTimeWeightLb(45.0, true, true, pr.maxWeightLb, pr.oneRepMaxEst, 8) > 30.0)
+        val tpl = autoBenchRoutine("Bea", targetReps = 8)
+        repo.refreshAppState()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            whileDaemonStreams(weightOn = false) {
+                // The remote start reads Bea's setting and records, but no read of the saved weights has landed.
+                assertEquals(201, postSession(port, """{"userId":"${userId("Bea")}","templateId":"${tpl.id}"}""").first)
+                clearCommands()
+                ws.send(autoStepLoad("u1", 45.0, bench.id, 8, userId("Bea")))
+                assertEquals(StepLoadStatus.REASON_AUTO_UNKNOWN, received.awaitStepLoad("u1", "refused").str("reason"))
+                delay(200)
+                assertEquals(emptyList<JsonObject>(), commands("set_weight"), "${motorLog()}")
+                // The kiosk reads again by itself (the routine runs on the Companion, so nothing on the kiosk waits
+                // for it). Once a read lands, the Companion's load for the step, sent again, gets the saved weight.
+                readsFail.set(false)
+                withTimeout(10_000) { while (!repo.rememberedReadForTest()) delay(20) }
+                assertEquals(emptyList<JsonObject>(), commands("set_weight"), "${motorLog()}")
+                val sent = stepLoadWeight(ws, received, "u2", autoStepLoad("u2", 45.0, bench.id, 8, userId("Bea")))
+                assertEquals(30.0, sent["weight_lb"]!!.jsonPrimitive.double, "${motorLog()}")
             }
             ws.close(1000, null)
         }

@@ -2,7 +2,10 @@ package com.swonal.kiosk.net
 
 import com.swonal.kiosk.model.ExercisePref
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class RememberedSettingsCacheTest {
@@ -70,6 +73,31 @@ class RememberedSettingsCacheTest {
         assertEquals(85.0, c.freeLift("alex", "bench")?.weightLb)
         assertEquals("HANDLES", c.attachments()[key])
         assertNull(c.freeLift("alex", "row"))
+    }
+
+    @Test
+    fun `an AUTO note made before the first read is used but isn't a read, and the read keeps it`() {
+        val c = RememberedSettingsCache()
+        assertFalse(c.isRead())
+        // A set logged on an AUTO step (the kiosk's own, or a Companion's) before any read has landed
+        val logged = lift(weightLb = 30.0, liftId = 1L, logged = true, routineTargetReps = 10, reps = 10)
+        c.note(logged.copy(autoStep = true))
+        val noted = c.routineAuto("alex", "bench", 10)?.weightLb
+        assertNotNull(noted)
+        // Known for that rep goal only: the cache as a whole is still unread
+        assertFalse(c.isRead())
+        assertNull(c.routineAuto("alex", "bench", 8))
+        // The read began before the note (its save hadn't landed): the note wins over the older row it returns
+        c.reload(
+            listOf(
+                ExercisePref("alex", "bench", 25.0, scope = ExercisePref.routineScope(10)),
+                ExercisePref("alex", "bench", 40.0, scope = ExercisePref.routineScope(8))
+            ),
+            versionAtRead = 0L
+        )
+        assertTrue(c.isRead())
+        assertEquals(noted, c.routineAuto("alex", "bench", 10)?.weightLb)
+        assertEquals(40.0, c.routineAuto("alex", "bench", 8)?.weightLb)
     }
 
     @Test

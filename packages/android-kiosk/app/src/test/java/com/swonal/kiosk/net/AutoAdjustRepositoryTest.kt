@@ -2,6 +2,7 @@ package com.swonal.kiosk.net
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.swonal.kiosk.model.AutoAdjust
 import com.swonal.kiosk.model.ExercisePref
 import com.swonal.kiosk.model.SafetyEvent
 import com.swonal.kiosk.model.RoutineStep
@@ -17,23 +18,28 @@ import fi.iki.elonen.NanoHTTPD
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.double
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Auto-Adjust Weights as SwonalRepository runs it: an AUTO routine step loads the lifter's adjusted weight
@@ -53,6 +59,8 @@ class AutoAdjustRepositoryTest {
     private lateinit var mockDaemon: NanoHTTPD
     private lateinit var localDaemon: LocalDaemonFailSafeClient
     private lateinit var repo: SwonalRepository
+    private lateinit var prefs: SwonalPreferences
+    private var messagesJob: Job? = null
 
     @BeforeEach
     fun setUp() {
@@ -67,7 +75,7 @@ class AutoAdjustRepositoryTest {
             uiAliveCheck = { true }
         )
         val tempDir = Files.createTempDirectory("swonal-remembered-test-").toFile()
-        val prefs = SwonalPreferences(testContext(tempDir))
+        prefs = SwonalPreferences(testContext(tempDir))
         prefs.localDaemonUrl = "http://127.0.0.1:${mockDaemon.listeningPort}"
         repo = SwonalRepository(
             prefs = prefs,
@@ -81,7 +89,7 @@ class AutoAdjustRepositoryTest {
             repo.localEngine.initialize(SEED, includeDemoUsersAndRoutines = false)
             repo.refreshAppState()
         }
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+        messagesJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             repo.effectsFlow.collect { if (it is KioskEffect.ShowMessage) messages += it.message }
         }
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -317,8 +325,186 @@ class AutoAdjustRepositoryTest {
         awaitTrue("AUTO weight") { telemetry().targetWeightLb == 20.0 }
     }
 
-    private fun awaitTrue(what: String, condition: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + 5_000L
+    /**
+     * The kiosk launched again on a database that has, for Alex (Auto-Adjust ON), 30 lb saved for Bench at 10 reps
+     * and a 100 lb x 5 Bench best, so a first-time weight would be heavier (returned). Not refreshed yet: the test
+     * sets its hooks, then refreshes. Its messages replace the first kiosk's in [messages].
+     */
+    private fun relaunchWithSavedAutoWeight(): Double {
+        val db = java.io.File(Files.createTempDirectory("swonal-auto-unread-test-").toFile(), "swonal.db").path
+        fun kiosk() = SwonalRepository(
+            prefs = prefs,
+            scope = scope,
+            localDaemonOverride = localDaemon,
+            localDbPath = db,
+            seedCatalogJson = SEED,
+            secretCipherOverride = PlaintextTestCipher
+        )
+        val before = kiosk()
+        val firstTime = runBlocking {
+            val engine = before.localEngine
+            engine.initialize(SEED, includeDemoUsersAndRoutines = false)
+            before.refreshAppState()
+            engine.setAutoAdjustWeights("u-alex", true)
+            engine.saveExercisePref(ExercisePref("u-alex", BENCH, 30.0, scope = ExercisePref.routineScope(10)))
+            val session = engine.createSession("u-alex")
+            engine.logSet(session.id, "u-alex", BENCH, setNumber = 1, weightLb = 100.0, repsCompleted = 5)
+            engine.completeSession(session.id)
+            val pr = engine.getPrs("u-alex").first { it.exerciseId == BENCH }
+            AutoAdjust.firstTimeWeightLb(45.0, true, true, pr.maxWeightLb, pr.oneRepMaxEst, 10)
+        }
+        assertTrue(firstTime > 30.0, "first-time weight $firstTime")
+        before.stop()
+        repo = kiosk()
+        messagesJob?.cancel()
+        messages.clear()
+        messagesJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            repo.effectsFlow.collect { if (it is KioskEffect.ShowMessage) messages += it.message }
+        }
+        return firstTime
+    }
+
+    /** Every remembered-settings save queued so far has run. */
+    private fun drainSaves() = runBlocking { withTimeout(5_000) { repo.awaitRememberedSavesForTest() } }
+
+    private fun lowestLb() = repo.uiStateFlow.value.weightLimits.minLb
+
+    /** An AUTO Bench step starts before a read of the saved weights lands: the lowest weight, and the lifter told. */
+    private fun startsAtTheLowestWeight() {
+        frame(on = false, lb = 50.0)
+        startBench(auto = true)
+        awaitTrue("told") { AUTO_WEIGHT_STILL_READING in messages }
+        awaitTrue("lowest weight") { telemetry().targetWeightLb == lowestLb() }
+        assertFalse(repo.rememberedReadForTest())
+    }
+
+    @Test
+    fun `an AUTO step loads no first-time weight after a failed read, and the retry loads the saved one`() {
+        relaunchWithSavedAutoWeight()
+        val readsFail = AtomicBoolean(true)
+        repo.beforeRememberedReadForTest = { if (readsFail.get()) throw java.io.IOException("read failed") }
+        runBlocking { repo.refreshAppState() }
+        assertTrue(repo.uiStateFlow.value.autoAdjustWeights)
+        startsAtTheLowestWeight()
+        // The kiosk reads again by itself; once a read lands, the saved weight loads.
+        readsFail.set(false)
+        awaitTrue("saved weight", timeoutMs = 10_000) { telemetry().targetWeightLb == 30.0 }
+    }
+
+    @Test
+    fun `an AUTO step loads no first-time weight while the first read gave up waiting for queued saves`() {
+        relaunchWithSavedAutoWeight()
+        val savesStuck = AtomicBoolean(true)
+        repo.rememberedReloadWaitMsForTest = 100L
+        repo.whileRememberedSavesAwaitedForTest = { if (savesStuck.get()) delay(5_000) }
+        runBlocking { repo.refreshAppState() }
+        startsAtTheLowestWeight()
+        savesStuck.set(false)
+        awaitTrue("saved weight", timeoutMs = 10_000) { telemetry().targetWeightLb == 30.0 }
+    }
+
+    @Test
+    fun `an AUTO step started while the first read is still running waits for it, not for a first-time weight`() {
+        relaunchWithSavedAutoWeight()
+        val reading = CompletableDeferred<Unit>()
+        val readMayFinish = CompletableDeferred<Unit>()
+        repo.beforeRememberedReadForTest = {
+            reading.complete(Unit)
+            readMayFinish.await()
+        }
+        // The launch's refresh shows the lifters, then reads the saved weights; the start reads Alex's Auto-Adjust
+        // setting and records itself meanwhile.
+        val refresh = scope.launch { repo.refreshAppState() }
+        runBlocking { withTimeout(5_000) { reading.await() } }
+        startsAtTheLowestWeight()
+        readMayFinish.complete(Unit)
+        awaitTrue("saved weight") { telemetry().targetWeightLb == 30.0 }
+        runBlocking { withTimeout(5_000) { refresh.join() } }
+    }
+
+    @Test
+    fun `once the saved weights are read an AUTO step loads the saved one at once`() {
+        relaunchWithSavedAutoWeight()
+        runBlocking { repo.refreshAppState() }
+        assertTrue(repo.rememberedReadForTest())
+        frame(on = false, lb = 50.0)
+        startBench(auto = true)
+        awaitTrue("saved weight") { telemetry().targetWeightLb == 30.0 }
+        assertTrue(AUTO_WEIGHT_STILL_READING !in messages, "$messages")
+    }
+
+    @Test
+    fun `a weight the lifter set while the saved weights were read is kept`() {
+        relaunchWithSavedAutoWeight()
+        val readsFail = AtomicBoolean(true)
+        repo.beforeRememberedReadForTest = { if (readsFail.get()) throw java.io.IOException("read failed") }
+        runBlocking { repo.refreshAppState() }
+        startsAtTheLowestWeight()
+        repo.stepWeight(5.0)
+        val lifters = lowestLb() + 5.0
+        awaitTrue("lifter's weight") { telemetry().targetWeightLb == lifters }
+        readsFail.set(false)
+        // A read lands (the held weight is let go in the same step), and the lifter's weight stays.
+        awaitTrue("read", timeoutMs = 10_000) { repo.rememberedReadForTest() }
+        assertEquals(lifters, telemetry().targetWeightLb)
+        assertTrue(AUTO_WEIGHT_READ_NOT_LOADED !in messages, "$messages")
+    }
+
+    @Test
+    fun `reps counted at the lowest weight keep it when the saved weights are read, and the lifter is told`() {
+        relaunchWithSavedAutoWeight()
+        val readsFail = AtomicBoolean(true)
+        repo.beforeRememberedReadForTest = { if (readsFail.get()) throw java.io.IOException("read failed") }
+        runBlocking { repo.refreshAppState() }
+        startsAtTheLowestWeight()
+        lift(reps = 3, lb = lowestLb())
+        readsFail.set(false)
+        awaitTrue("read", timeoutMs = 10_000) { repo.rememberedReadForTest() }
+        assertEquals(lowestLb(), telemetry().targetWeightLb)
+        assertTrue(AUTO_WEIGHT_READ_NOT_LOADED in messages, "$messages")
+        // That set, logged now the weights are read, adjusts nothing: the next set loads the saved weight.
+        repo.logCompletedSet(3)
+        awaitTrue("advanced") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        awaitTrue("saved weight") { telemetry().targetWeightLb == 30.0 }
+        drainSaves()
+        assertEquals(30.0, savedPref("u-alex", BENCH, ExercisePref.routineScope(10))?.weightLb)
+    }
+
+    @Test
+    fun `a set lifted at the lowest weight while the saved weights are unread never replaces the saved one`() {
+        relaunchWithSavedAutoWeight()
+        val readsFail = AtomicBoolean(true)
+        repo.beforeRememberedReadForTest = { if (readsFail.get()) throw java.io.IOException("read failed") }
+        runBlocking { repo.refreshAppState() }
+        startsAtTheLowestWeight()
+        lift(reps = 10, lb = lowestLb())
+        repo.logCompletedSet(10)
+        awaitTrue("advanced") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        // The next set waits too; once a read lands it gets the saved weight, not one adjusted from the lowest.
+        readsFail.set(false)
+        awaitTrue("saved weight", timeoutMs = 10_000) { telemetry().targetWeightLb == 30.0 }
+        drainSaves()
+        assertEquals(30.0, savedPref("u-alex", BENCH, ExercisePref.routineScope(10))?.weightLb)
+    }
+
+    @Test
+    fun `when no retry can read the saved weights the AUTO step stays at the lowest weight and the lifter is told`() {
+        relaunchWithSavedAutoWeight()
+        repo.beforeRememberedReadForTest = { throw java.io.IOException("read failed") }
+        runBlocking { repo.refreshAppState() }
+        startsAtTheLowestWeight()
+        // The retries wait 0.5, 1, 2 and 4 s.
+        awaitTrue("told", timeoutMs = 15_000) { AUTO_WEIGHT_UNREADABLE in messages }
+        assertEquals(lowestLb(), telemetry().targetWeightLb)
+        // A refresh's read that lands later loads nothing under the lifter: the held weight was let go.
+        repo.beforeRememberedReadForTest = null
+        runBlocking { repo.refreshAppState() }
+        assertTrue(repo.rememberedReadForTest())
+        assertEquals(lowestLb(), telemetry().targetWeightLb)
+    }
+
+    private fun awaitTrue(what: String, timeoutMs: Long = 5_000L, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             if (condition()) return
             Thread.sleep(20)
