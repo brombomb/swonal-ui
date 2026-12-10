@@ -113,8 +113,11 @@ class CompanionAutoRememberTest {
         return sessionId
     }
 
-    /** Alex's phone logs set 1 of the row at 50 lb, [reps] reps, step 0 of a routine with [autoStep]: the status. */
-    private fun postSet(sessionId: String, reps: Int, autoStep: String?): Int {
+    /**
+     * Alex's phone logs set [setNumber] of the row at 50 lb, [reps] reps, step 0 of a routine planned at [planReps]
+     * reps, with [autoStep]: the status.
+     */
+    private fun postSet(sessionId: String, reps: Int, autoStep: String?, planReps: Int = 10, setNumber: Int = 1): Int {
         val mediaDir = Files.createTempDirectory("swonal-companion-auto-media-").toFile()
         val server = EmbeddedSwonalServer(
             repo = repo, port = 0, mediaDir = mediaDir, webAssetOpener = { null }, mediaAssetOpener = { null }
@@ -122,8 +125,8 @@ class CompanionAutoRememberTest {
         server.startServer()
         try {
             val auto = autoStep?.let { ""","autoStep":$it""" } ?: ""
-            val body = """{"userId":"u-alex","exerciseId":"$ROW","setNumber":1,"mode":"standard","modifierPct":0,""" +
-                """"weightLb":50,"repsCompleted":$reps,"targetReps":10,"targetWeightLb":null,"blockIndex":0,"stepIndex":0$auto}"""
+            val body = """{"userId":"u-alex","exerciseId":"$ROW","setNumber":$setNumber,"mode":"standard","modifierPct":0,""" +
+                """"weightLb":50,"repsCompleted":$reps,"targetReps":$planReps,"targetWeightLb":null,"blockIndex":0,"stepIndex":0$auto}"""
             val conn = java.net.URL("http://127.0.0.1:${server.listeningPort}/api/sessions/$sessionId/sets").openConnection()
                 as java.net.HttpURLConnection
             try {
@@ -142,13 +145,35 @@ class CompanionAutoRememberTest {
     }
 
     @Test
-    fun `a Companion's AUTO set is remembered at its rep goal, so the next AUTO set loads the adjusted weight`() {
+    fun `a Companion's AUTO set is remembered at its rep goal, adjusted as after the kiosk's own AUTO set`() {
         autoAdjust(true)
         val sessionId = companionRowLifted(reps = 8)
         assertEquals(201, postSet(sessionId, reps = 8, autoStep = """{"targetReps":10,"mode":"standard","modifierPct":0}"""))
         // 2 short of 10 at 50 lb: -10%, remembered at this rep goal, as after the kiosk's own AUTO set
         awaitTrue("AUTO weight saved") { savedPref("u-alex", ROW, ExercisePref.routineScope(10))?.weightLb == 45.0 }
         assertEquals(8, savedPref("u-alex", ROW, ExercisePref.routineScope(10))?.lastReps)
+    }
+
+    @Test
+    fun `a Companion's second log of the same lift doesn't adjust its AUTO weight again`() {
+        autoAdjust(true)
+        val sessionId = companionRowLifted(reps = 8)
+        val auto = """{"targetReps":10,"mode":"standard","modifierPct":0}"""
+        assertEquals(201, postSet(sessionId, reps = 8, autoStep = auto))
+        assertEquals(201, postSet(sessionId, reps = 8, autoStep = auto, setNumber = 2))
+        settleSaves()
+        // Adjusted once (50 -> 45), not again from that (-> 40.5): no newer lift was seen on the kiosk
+        assertEquals(45.0, savedPref("u-alex", ROW, ExercisePref.routineScope(10))?.weightLb)
+    }
+
+    @Test
+    fun `a Companion's AUTO step at another rep goal than the set's plan is ignored`() {
+        autoAdjust(true)
+        val sessionId = companionRowLifted(reps = 8)
+        assertEquals(201, postSet(sessionId, reps = 8, autoStep = """{"targetReps":10,"mode":"standard","modifierPct":0}""", planReps = 8))
+        settleSaves()
+        assertNull(savedPref("u-alex", ROW, ExercisePref.routineScope(10)))
+        assertNull(savedPref("u-alex", ROW, ExercisePref.routineScope(8)))
     }
 
     @Test
@@ -192,14 +217,8 @@ class CompanionAutoRememberTest {
         assertNull(savedPref("u-alex", ROW, ExercisePref.routineScope(10)))
     }
 
-    /**
-     * Lets the remembered-settings save queue run what the log queued: it saves in order, off the caller, and an
-     * AUTO row would be queued in the same locked block as the logged lift's own rows.
-     */
-    private fun settleSaves() {
-        awaitTrue("attachment saved") { savedPref("u-alex", ROW, ExercisePref.SCOPE_ATTACHMENT) != null }
-        Thread.sleep(500)
-    }
+    /** Every remembered-settings save the log queued has run (an AUTO row is queued with the logged lift's own). */
+    private fun settleSaves() = runBlocking { repo.awaitRememberedSavesForTest() }
 
     private fun awaitTrue(what: String, condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + 5_000L

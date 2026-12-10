@@ -729,8 +729,10 @@ class EmbeddedApiRouter(
         // Work-In partner's weight is for it. Missing or malformed = none, as from an older client.
         val partnerNextStep = (b["nextStep"] as? JsonObject)?.let(::companionNextStep)
         // The AUTO step this set was lifted on, when the Companion runs a routine: its lift is remembered there
-        // too, as the kiosk's own AUTO sets are. Missing or malformed = none, as from an older client.
+        // too, as the kiosk's own AUTO sets are. Missing, malformed or another rep goal than the set's plan = none,
+        // as from an older client (the set's history and the memory never disagree on the rep goal).
         val autoStep = (b["autoStep"] as? JsonObject)?.let { companionAutoStep(exerciseId, it) }
+            ?.takeIf { it.targetReps == plan.targetReps }
         // A set of a routine (it names its next step, or its plan places it) never gives the partner Free Lift memory.
         val inRoutine = partnerNextStep != null || plan.blockIndex != null || plan.stepIndex != null
         // Logged like the kiosk's own sets (one at a time, under logSetMutex), and scoped to what the
@@ -791,7 +793,7 @@ class EmbeddedApiRouter(
 
     /**
      * A logged set's `autoStep` ({targetReps, mode, modifierPct}: the AUTO routine step the set was lifted on), or
-     * null if one of them is missing, of the wrong type or out of range: a rep goal a routine's plan takes, a mode
+     * null if one of them is missing, of the wrong type or out of range: a rep goal of 1 to [SetPlan.MAX_TARGET_REPS], a mode
      * a `set_weight` may name (an experimental one only when opted in, as the step could only run then) and a % in
      * 0..100, on an exercise the kiosk has.
      */
