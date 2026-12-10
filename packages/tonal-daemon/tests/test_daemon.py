@@ -1581,6 +1581,8 @@ async def test_mode_switcher_mock_and_hardware_transitions():
     fake_ctrl.disable_power = AsyncMock()
     fake_ctrl.close = AsyncMock()
     fake_ctrl.read_telemetry_frame = AsyncMock(return_value={})
+    # A cold board: its firmware is verified from its announcement (a MagicMock's isn't a version)
+    fake_ctrl.last_announcement = SimpleNamespace(firmware_version="5.2.18.0")
 
     hw_bridge = MotorBridge(make_test_config(mock_mode=False), controller=fake_ctrl)
     stream = _SampleStream(fake_ctrl, device_enabled=False)
