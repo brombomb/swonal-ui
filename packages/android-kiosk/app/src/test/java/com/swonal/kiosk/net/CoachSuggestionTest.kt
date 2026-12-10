@@ -1,6 +1,7 @@
 package com.swonal.kiosk.net
 
 import com.swonal.kiosk.model.CoachSuggestedAction
+import com.swonal.kiosk.model.QueuedWorkoutPayload
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.WeightLimits
 import com.swonal.kiosk.model.WsInboundMessage
@@ -320,6 +321,34 @@ class CoachSuggestionTest {
         settle()
         assertEquals(listOf(50.0), loads())
         assertNull(repo.uiStateFlow.value.coachAction)
+    }
+
+    @Test
+    fun `the lifter a server shows keeps their coach load after a queued workout copies the state shown`() = withCoachRepo {
+        repo.handleServerMessageForTest(
+            WsInboundMessage.SessionStateUpdate(repo.uiStateFlow.value.sessionState.copy(activeUserId = "u-blake"))
+        )
+        repo.askCoach("set weight to 50 pounds")
+        awaitCoachReply()
+        val action = repo.uiStateFlow.value.coachAction!!
+        // Another client queues a workout: the state shown is a copy, still showing Blake.
+        repo.handleServerMessageForTest(
+            WsInboundMessage.WorkoutQueued(QueuedWorkoutPayload(userId = "u-blake", templateId = "t1", templateName = "Push"))
+        )
+        assertEquals("u-blake", repo.uiStateFlow.value.activeUser?.id)
+        assertNotNull(repo.uiStateFlow.value.sessionState.queuedWorkout)
+        clear()
+
+        repo.executeCoachAction(action)
+        val loads = {
+            commands()
+                .map { SwonalJson.parseToJsonElement(it).jsonObject }
+                .filter { it["type"]?.jsonPrimitive?.content == "set_weight" }
+                .map { it["weight_lb"]!!.jsonPrimitive.double }
+        }
+        withTimeoutUntil { loads().isNotEmpty() }
+        settle()
+        assertEquals(listOf(50.0), loads())
     }
 
     @Test
