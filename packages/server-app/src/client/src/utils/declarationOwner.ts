@@ -4,10 +4,19 @@
 // still open before taking it as left behind: only a gone owner's (a reload's, a remount's) is cleared, never an open
 // tab's.
 
+import { UNSAVED_CLEAR, type PersistedDeclaration } from './accessoryDeclaration';
+
 /** Where the declaration this tab holds is kept (sessionStorage), so a reload of the tab can clear it. */
 export const DECLARED_ACCESSORY_KEY = 'swonal_declared_accessory';
-/** The owner that made or took over that declaration. */
+/** The owner that made or took over that declaration (the one that answers for it). */
 export const DECLARED_BY_KEY = 'swonal_declared_accessory_page';
+/** The owner that made it, which its clear names: kept when another owner takes it over. */
+export const DECLARATION_OWNER_KEY = 'swonal_declared_accessory_owner';
+/**
+ * Set when its clear was answered `NOT_PERSISTED`: the id of the server's daemon link it failed on ('' unknown), so a
+ * reload sends it again only once another link is seen.
+ */
+export const UNSAVED_CLEAR_LINK_KEY = 'swonal_declared_accessory_unsaved_clear';
 
 /** The part of sessionStorage used here. */
 export type DeclarationStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
@@ -25,6 +34,51 @@ export function storedDeclarationOwner(storage: DeclarationStorage): string | nu
   }
 }
 
+function forgetDeclaration(storage: DeclarationStorage): void {
+  for (const key of [DECLARED_ACCESSORY_KEY, DECLARED_BY_KEY, DECLARATION_OWNER_KEY, UNSAVED_CLEAR_LINK_KEY]) {
+    storage.removeItem(key);
+  }
+}
+
+/**
+ * Stores what owner [ownerId]'s declaration tells it ([declared], see [PersistedDeclaration]): a declaration it made,
+ * an unsaved clear (with [daemonLinkId], the server's daemon link it failed on), or nothing owed. Throws when storage
+ * fails.
+ */
+export function storeDeclaration(
+  storage: DeclarationStorage,
+  declared: PersistedDeclaration,
+  ownerId: string,
+  daemonLinkId: string | null
+): void {
+  if (declared === UNSAVED_CLEAR) {
+    storage.setItem(UNSAVED_CLEAR_LINK_KEY, daemonLinkId ?? '');
+  } else if (declared) {
+    storage.setItem(DECLARED_ACCESSORY_KEY, declared);
+    storage.setItem(DECLARED_BY_KEY, ownerId);
+    storage.setItem(DECLARATION_OWNER_KEY, ownerId);
+    storage.removeItem(UNSAVED_CLEAR_LINK_KEY);
+  } else {
+    forgetDeclaration(storage);
+  }
+}
+
+/**
+ * The declaration [storage] holds, once taken over ([takeOverIfLeftBehind]): the owner its clear names ('' when an
+ * earlier version stored none), and, for a clear answered `NOT_PERSISTED`, the daemon link it failed on ('' unknown;
+ * null when it wasn't). Unreadable storage reads as an ordinary declaration of no named owner.
+ */
+export function leftBehindDeclaration(storage: DeclarationStorage): { owner: string; unsavedClearLink: string | null } {
+  try {
+    return {
+      owner: storage.getItem(DECLARATION_OWNER_KEY) ?? '',
+      unsavedClearLink: storage.getItem(UNSAVED_CLEAR_LINK_KEY),
+    };
+  } catch {
+    return { owner: '', unsavedClearLink: null };
+  }
+}
+
 /**
  * Once owner [ownerId] asked whether owner [owner] (from [storedDeclarationOwner]) is still open ([open]): whether to
  * clear the declaration [storage] holds as left behind. Not if [ownerId] declared since (its own id is stored then).
@@ -35,10 +89,7 @@ export function storedDeclarationOwner(storage: DeclarationStorage): string | nu
 export function takeOverLeftBehind(storage: DeclarationStorage, owner: string, open: boolean, ownerId: string): boolean {
   if (open) {
     try {
-      if (storage.getItem(DECLARED_BY_KEY) === owner) {
-        storage.removeItem(DECLARED_ACCESSORY_KEY);
-        storage.removeItem(DECLARED_BY_KEY);
-      }
+      if (storage.getItem(DECLARED_BY_KEY) === owner) forgetDeclaration(storage);
     } catch {
       // Left to the open tab all the same.
     }

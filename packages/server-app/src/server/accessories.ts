@@ -24,3 +24,11 @@ export function expectedAccessoryOf(msg: Record<string, unknown>): Accessory | n
   const parsed = AccessorySchema.safeParse(raw.trim().toUpperCase());
   return parsed.success ? parsed.data : undefined;
 }
+
+/**
+ * The owner id an `expect_accessory` message names (`owner`, the web client's id for the declaration it makes or
+ * clears), or '' when it names none or one that isn't a short string.
+ */
+export function declarationOwnerOf(msg: Record<string, unknown>): string {
+  return typeof msg.owner === 'string' && msg.owner.length <= 64 ? msg.owner : '';
+}

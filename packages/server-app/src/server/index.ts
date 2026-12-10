@@ -51,7 +51,7 @@ import {
   setExperimentalModesEnabled,
 } from './services/runtimeSettings';
 import { sessionCoordinator } from './services/sessionState';
-import { ACCESSORIES, expectedAccessoryOf } from './accessories';
+import { ACCESSORIES, declarationOwnerOf, expectedAccessoryOf } from './accessories';
 import { ROTATION_REFUSAL_MATCH_MS, rotationWeightHold } from './services/rotationWeight';
 import { homeAssistantBus } from './integrations/homeAssistantBus';
 
@@ -226,6 +226,11 @@ export async function createSwonalServer(
   // from it whether the daemon link dropped while it was away (such as a daemon restart it missed). A restart of this
   // server starts a new link too, so it reads as one.
   let daemonLinkId: string | null = null;
+  // The owner id named by the last declaration (not a clear) a web client had relayed to the daemon, or undefined
+  // when none was since this server started: a clear naming another owner is refused (NOT_OWNER), so a clear left
+  // over from an older declaration (a reloaded page's, say) can't remove a web client's newer one. Kept across daemon
+  // link drops, as the daemon's file keeps that declaration too.
+  let lastDeclarationOwner: string | undefined;
   // Whether the daemon's last frame on its current socket reported its motor-board link down (read from the
   // daemon's own frames, also while sync telemetry replaces them in latestTelemetry).
   let daemonBoardLinkLost = false;
@@ -710,6 +715,7 @@ export async function createSwonalServer(
           // Only a known attachment or null goes out, normalized; anything else is refused to this client. The
           // daemon's accessory_expectation reply is relayed to every client like its other messages.
           const accessory = expectedAccessoryOf(msg);
+          const owner = declarationOwnerOf(msg);
           if (accessory === undefined) {
             client.send(
               JSON.stringify({
@@ -721,7 +727,20 @@ export async function createSwonalServer(
             );
             return;
           }
-          if (!sendToDaemon({ type: 'expect_accessory', accessory })) {
+          if (accessory === null && lastDeclarationOwner !== undefined && owner !== lastDeclarationOwner) {
+            client.send(
+              JSON.stringify({
+                type: 'error',
+                code: 'NOT_OWNER',
+                command: 'expect_accessory',
+                message: 'Not cleared: a newer declaration was made since',
+              })
+            );
+            return;
+          }
+          if (sendToDaemon({ type: 'expect_accessory', accessory })) {
+            if (accessory !== null) lastDeclarationOwner = owner;
+          } else {
             client.send(
               JSON.stringify({
                 type: 'error',

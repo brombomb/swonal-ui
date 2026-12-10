@@ -413,11 +413,11 @@ describe("on server-app the web client declares a refused step's attachment to t
     return hook.slice(start, end);
   }
 
-  it("declares the step's attachment when its flagged set_accessory is refused, from the last live frame", () => {
+  it("declares the step's attachment when its flagged set_accessory is refused", () => {
     const error = branch('error');
     const refused = error.indexOf("if (notice && isStepLoadRefusal(notice) && msg.command === 'set_accessory') {");
     expect(refused).toBeGreaterThanOrEqual(0);
-    expect(error.slice(refused)).toContain('accessoryDeclaration.stepAttachmentRefused(liveAccessoryRef.current)');
+    expect(error.slice(refused)).toContain('accessoryDeclaration.stepAttachmentRefused()');
   });
 
   it('notes a declaration the server had no daemon link for, and shows no notice for it', () => {
@@ -428,25 +428,27 @@ describe("on server-app the web client declares a refused step's attachment to t
     expect(error.slice(own, error.indexOf('refusalNotice('))).toContain(
       "if (msg.code === 'LINK_LOST') accessoryDeclaration.notSent();"
     );
+    // A clear refused for naming another owner than the last web declaration's: nothing more is owed.
+    expect(error.slice(own, error.indexOf('refusalNotice('))).toContain(
+      "if (msg.code === 'NOT_OWNER') accessoryDeclaration.clearRefused();"
+    );
   });
 
   it("moves a held declaration with each step's attachment, before that attachment goes out", () => {
     const send = callback('sendStepIntent');
-    const moved = send.indexOf('accessoryDeclaration.stepAttachmentSent(accessory, liveAccessoryRef.current)');
+    const moved = send.indexOf('accessoryDeclaration.stepAttachmentSent(accessory)');
     expect(moved).toBeGreaterThanOrEqual(0);
     expect(moved).toBeLessThan(send.indexOf('setAccessoryMessage(accessory, true)'));
     // Only on the flagged path: a kiosk that holds step loads declares them itself.
     expect(moved).toBeGreaterThan(send.indexOf('if (stepLoadsSupportedRef.current) {'));
   });
 
-  it('clears it from live frames only, never from the server cached snapshot', () => {
-    const telemetry = branch('telemetry');
-    const live = telemetry.indexOf('if (!frame.snapshot) {');
-    expect(live).toBeGreaterThanOrEqual(0);
-    const update = telemetry.indexOf('liveAccessoryRef.current = frame.accessory;');
-    expect(update).toBeGreaterThan(live);
-    expect(telemetry.indexOf('accessoryDeclaration.liveFrame(frame.accessory)')).toBeGreaterThan(live);
-    expect(hook.split('liveAccessoryRef.current = frame.accessory;').length - 1).toBe(1);
+  it("never clears it from telemetry, live or cached: a frame matching the attachment may be a paired kiosk's", () => {
+    // With a kiosk streaming, server-app merges its frames over the cached daemon frame, so a frame showing the
+    // declared attachment doesn't show the daemon has it. The daemon checks its own attachment before holding a press.
+    expect(branch('telemetry')).not.toContain('accessoryDeclaration');
+    expect(hook).not.toContain('liveFrame');
+    expect(hook).not.toContain('liveAccessoryRef');
   });
 
   it('declares it again whenever the server reports its daemon link up, and notes a daemon link drop when down', () => {
@@ -456,7 +458,6 @@ describe("on server-app the web client declares a refused step's attachment to t
     expect(up).toBeGreaterThanOrEqual(0);
     expect(down).toBeGreaterThan(up);
     expect(status.slice(up, down)).toContain('accessoryDeclaration.reconnected()');
-    expect(status.slice(down)).toContain('liveAccessoryRef.current = null;');
     expect(status.slice(down)).toContain('accessoryDeclaration.linkDropped(true);');
   });
 
@@ -467,17 +468,22 @@ describe("on server-app the web client declares a refused step's attachment to t
   });
 
   it('keeps its declaration per tab, with the id of the mount that stored it', () => {
-    const create = hook.indexOf('function createAccessoryDeclaration(): DeclarationTracker {');
+    const create = hook.indexOf(
+      'function createAccessoryDeclaration(daemonLinkId: () => string | null): DeclarationTracker {'
+    );
     expect(create).toBeGreaterThanOrEqual(0);
     const body = hook.slice(create, hook.indexOf('\n}\n', create));
-    expect(body).toContain('window.sessionStorage.setItem(DECLARED_ACCESSORY_KEY, declared);');
     // Its own id, made with it: a remount of the hook (Lock Now) is a new owner, so it takes over what the earlier
-    // mount left instead of taking that for its own.
+    // mount left instead of taking that for its own. Named in every message it sends, and stored with what it
+    // declares, with the daemon link a clear it couldn't save failed on (see storeDeclaration).
     expect(body).toContain('const ownerId = Math.random().toString(36).slice(2, 10);');
-    expect(body).toContain('window.sessionStorage.setItem(DECLARED_BY_KEY, ownerId);');
+    expect(body).toContain('storeDeclaration(window.sessionStorage, declared, ownerId, daemonLinkId());');
+    expect(body).toContain('}, ownerId);');
+    expect(hook).toContain('createAccessoryDeclaration(() => daemonLinkIdRef.current)');
+    expect(hook.indexOf('const daemonLinkIdRef = useRef<string | null>(null);')).toBeLessThan(
+      hook.indexOf('createAccessoryDeclaration(() => daemonLinkIdRef.current)')
+    );
     expect(hook).not.toContain('PAGE_ID');
-    expect(body).toContain('window.sessionStorage.removeItem(DECLARED_ACCESSORY_KEY);');
-    expect(body).toContain('window.sessionStorage.removeItem(DECLARED_BY_KEY);');
     // Not taken as left behind when made: that waits for the owner check below.
     expect(body).not.toContain('leftBehind');
   });
@@ -496,8 +502,22 @@ describe("on server-app the web client declares a refused step's attachment to t
     expect(decide).toBeGreaterThanOrEqual(0);
     const after = effect.slice(decide);
     expect(after).toContain('if (!leftBehind || cancelled) return;');
-    expect(after).toContain('accessoryDeclaration.leftBehind();');
-    expect(after).toContain('if (declarationLinkUpRef.current) sendDeclaration(accessoryDeclaration.reconnected());');
+    // Cleared naming the owner that declared it; a clear the daemon couldn't save only once another daemon link than
+    // the one it failed on is seen (now, or by the next daemon_status: the id it is compared with is seeded).
+    const read = after.indexOf('const { owner, unsavedClearLink } = leftBehindDeclaration(storage);');
+    expect(read).toBeGreaterThanOrEqual(0);
+    const left = after.indexOf('accessoryDeclaration.leftBehind(owner, unsavedClearLink !== null);');
+    expect(left).toBeGreaterThan(read);
+    const seed = after.indexOf('if (daemonLinkIdRef.current === null) daemonLinkIdRef.current = unsavedClearLink;');
+    expect(seed).toBeGreaterThan(left);
+    const missed = after.indexOf('else if (missedDaemonLinkDrop(unsavedClearLink, daemonLinkIdRef.current)) {');
+    expect(missed).toBeGreaterThan(seed);
+    const dropped = after.indexOf('accessoryDeclaration.linkDropped(true);', missed);
+    const send = after.indexOf(
+      'if (declarationLinkUpRef.current) sendDeclaration(accessoryDeclaration.reconnected());'
+    );
+    expect(dropped).toBeGreaterThan(missed);
+    expect(send).toBeGreaterThan(dropped);
     expect(effect).toContain('cancelled = true;');
     expect(effect).toContain('channel?.close();');
   });
@@ -530,8 +550,26 @@ describe("on server-app the web client declares a refused step's attachment to t
     expect(hook.slice(close, hook.indexOf('};', close))).toContain('declarationLinkUpRef.current = false;');
   });
 
-  it("clears it once the lifter's own pick is on the motor", () => {
-    expect(callback('setAccessory')).toContain('accessoryDeclaration.lifterPicked(accessory);');
+  it("moves it to the lifter's own pick at once, before the pick goes out", () => {
+    const pick = callback('setAccessory');
+    const moved = pick.indexOf('sendDeclaration(accessoryDeclaration.lifterPicked(accessory));');
+    expect(moved).toBeGreaterThanOrEqual(0);
+    expect(moved).toBeLessThan(pick.indexOf('sendWs(setAccessoryMessage(accessory, true));'));
+    expect(pick).toContain('[sendWs, sendDeclaration, accessoryDeclaration]');
+  });
+
+  it('clears it when the shared workout ends with none after it (on another device), not when replaced', () => {
+    const apply = callback('applySharedSessionId');
+    const ended = apply.indexOf('if (isWorkoutEnded(sharedSessionIdRef.current, nextSessionId)) {');
+    expect(ended).toBeGreaterThanOrEqual(0);
+    const cleared = apply.indexOf('if (!nextSessionId) sendDeclaration(accessoryDeclaration.workoutEnded());');
+    expect(cleared).toBeGreaterThan(ended);
+    expect(cleared).toBeLessThan(apply.indexOf('sharedSessionIdRef.current = nextSessionId ?? null;'));
+    expect(apply).toContain('[resetSetReps, sendDeclaration, accessoryDeclaration]');
+    // Defined before it, as its callback uses it.
+    expect(hook.indexOf('const sendDeclaration = useCallback(')).toBeLessThan(
+      hook.indexOf('const applySharedSessionId = useCallback(')
+    );
   });
 
   it('clears it when a finish leaves the workout, before the exercise attachment is asked for', () => {
