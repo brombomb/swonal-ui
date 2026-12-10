@@ -719,13 +719,14 @@ object PowerActionLockPolicy {
         "Restart cancelled: it wasn't tapped again within $WINDOW_S s."
 
     /**
-     * [BeforeCommand.REFUSE_RECORD_NOT_SAVED] for [action]: nothing was sent. The lock is held by
-     * this kiosk process (see [AttemptRecord]); a kiosk restart releases it, since nothing is pending.
+     * [BeforeCommand.REFUSE_RECORD_NOT_SAVED] for [action]: nothing was sent by this attempt. This
+     * kiosk process holds the lock until reboot. Whether a kiosk restart releases it depends on the
+     * record on disk ([AttemptRecord]): a retry may have saved DISPATCH_POSSIBLE with no command
+     * sent, and that holds until the device reboots. So the message promises nothing sooner.
      */
     fun recordNotSavedMessage(action: DevicePower.Action): String =
         "Swonal couldn't save its power-action record to storage, so it didn't ${action.failureVerb} Tonal. " +
-            "Weight stays locked until Tonal restarts, or until Swonal restarts if no command could still be " +
-            "pending. Check free storage and try again, or use " +
+            "Weight may stay locked until Tonal restarts. Check free storage and try again, or use " +
             "the power switch on the back of the Tonal."
 
     const val RESTART_WEIGHT_ON_MESSAGE =
