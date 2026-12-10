@@ -16,8 +16,8 @@ import com.swonal.kiosk.theme.SwonalPalette
 
 /**
  * An award's panel, opened from its row or tile on the Awards tab ([AwardsCollection]): its name, points,
- * rule and progress, then every ladder tier (and the endless repeats) or every time a badge was earned
- * ([AwardDetailModel]). An earned line opens its workout: the panel closes, then History's navigator (the
+ * rule and progress, then every ladder tier (and the endless repeats) or a badge's newest earnings (up to
+ * [AwardDetailModel.MAX_LISTED_EARNINGS], older ones counted on one line) ([AwardDetailModel]). An earned line opens its workout: the panel closes, then History's navigator (the
  * [HistoryScreen] it is shown over) opens the workout.
  *
  * Everything it shows comes from its arguments ([create]), so it reads nothing and a recreated panel shows
@@ -85,8 +85,9 @@ class AwardDetailDialog : HistoryModalDialog() {
     }
 
     /**
-     * One tier or earning: its label, points and status. An earned line is an accent card that opens its
-     * workout; the next tier's status is in the accent ink, a locked one's greyed.
+     * One tier or earning, or a badge's "and N earlier" line: its label, points and status. An earned line
+     * is an accent card that opens its workout; the next tier's status is in the accent ink; a locked line
+     * and the earlier line are greyed and not tappable.
      */
     private fun line(line: AwardDetailModel.Line, p: SwonalPalette): View = LinearLayout(requireContext()).apply {
         orientation = LinearLayout.HORIZONTAL
@@ -95,8 +96,11 @@ class AwardDetailDialog : HistoryModalDialog() {
         setPadding(dp(14), dp(8), dp(14), dp(8))
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             .apply { bottomMargin = dp(LINE_GAP_DP) }
-        val locked = line.state == AwardDetailModel.LineState.LOCKED
-        val color = if (locked) p.textMuted else p.textPrimary
+        val muted = when (line.state) {
+            AwardDetailModel.LineState.LOCKED, AwardDetailModel.LineState.EARLIER -> true
+            AwardDetailModel.LineState.EARNED, AwardDetailModel.LineState.NEXT -> false
+        }
+        val color = if (muted) p.textMuted else p.textPrimary
         addView(text(line.label, color, bold = true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         if (line.pointsText.isNotEmpty()) addView(text(line.pointsText, color, bold = false).apply { setPadding(dp(12), 0, 0, 0) })
         if (line.status.isNotEmpty()) {
@@ -141,6 +145,9 @@ class AwardDetailDialog : HistoryModalDialog() {
         private const val ARG_SESSIONS = "sessions"
         private const val ARG_STARTS = "starts"
 
+        /** How many of a badge's older earnings aren't listed ([AwardDetailModel.Args.earlier]). */
+        private const val ARG_EARLIER = "earlier"
+
         /** The progress entry as [current, target]; absent when the award has none. */
         private const val ARG_PROGRESS = "progress"
         private const val PROGRESS_SIZE = 2
@@ -172,6 +179,7 @@ class AwardDetailDialog : HistoryModalDialog() {
                 putIntArray(ARG_TIERS, args.tiers.toIntArray())
                 putStringArrayList(ARG_SESSIONS, ArrayList(args.sessionIds))
                 putLongArray(ARG_STARTS, args.startsMs.toLongArray())
+                putInt(ARG_EARLIER, args.earlier)
                 if (args.progressCurrent != null && args.progressTarget != null) {
                     putDoubleArray(ARG_PROGRESS, doubleArrayOf(args.progressCurrent, args.progressTarget))
                 }
@@ -183,6 +191,7 @@ class AwardDetailDialog : HistoryModalDialog() {
             val b = bundle ?: return null
             val progress = b.getDoubleArray(ARG_PROGRESS)
             if (progress != null && progress.size != PROGRESS_SIZE) return null
+            if (!b.containsKey(ARG_EARLIER)) return null
             return AwardDetailModel.Args(
                 id = b.getString(ARG_ID) ?: return null,
                 unit = b.getString(ARG_UNIT) ?: return null,
@@ -190,6 +199,7 @@ class AwardDetailDialog : HistoryModalDialog() {
                 tiers = b.getIntArray(ARG_TIERS)?.toList() ?: return null,
                 sessionIds = b.getStringArrayList(ARG_SESSIONS)?.toList() ?: return null,
                 startsMs = b.getLongArray(ARG_STARTS)?.toList() ?: return null,
+                earlier = b.getInt(ARG_EARLIER),
                 progressCurrent = progress?.get(0),
                 progressTarget = progress?.get(1)
             )

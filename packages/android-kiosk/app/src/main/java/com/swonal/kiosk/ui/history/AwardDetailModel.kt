@@ -7,6 +7,7 @@ import com.swonal.kiosk.achievements.AwardText
 import com.swonal.kiosk.achievements.EarnedAward
 import java.text.SimpleDateFormat
 import java.util.Date
+import java.util.Locale
 import java.util.TimeZone
 
 /**
@@ -20,19 +21,25 @@ import java.util.TimeZone
  */
 internal object AwardDetailModel {
 
-    /** Where a line stands: earned (it opens its workout), the next tier to earn, or not reachable yet. */
-    enum class LineState { EARNED, NEXT, LOCKED }
+    /**
+     * Where a line stands: earned (it opens its workout), the next tier to earn, not reachable yet, or
+     * the count of a badge's earnings older than the ones listed ([MAX_LISTED_EARNINGS]).
+     */
+    enum class LineState { EARNED, NEXT, LOCKED, EARLIER }
 
-    /** One line of the panel: a ladder tier, the ladder's endless repeats, or one earning of a badge. */
+    /**
+     * One line of the panel: a ladder tier, the ladder's endless repeats, one earning of a badge, or the
+     * badge's "and N earlier" line.
+     */
     data class Line(
-        /** "100,000 lb" (a tier), "Every 1,000,000 lb after" (the endless repeats), "Mar 3, 2026" (a badge's earning). */
+        /** "100,000 lb" (a tier), "Every 1,000,000 lb after" (the endless repeats), "Mar 3, 2026" (a badge's earning), "and 12 earlier". */
         val label: String,
         /** "+25 pts". */
         val pointsText: String,
         /** "Mar 3, 2026", "×3 · Feb 13, 2026", [NEXT], [LOCKED], or a badge earning's "×N" ("" the first time). */
         val status: String,
         val state: LineState,
-        /** The workout that earned it (the latest repeat's, on the endless line); null while not earned. */
+        /** The workout that earned it (the latest repeat's, on the endless line); null while not earned, and on the "earlier" line. */
         val sessionId: String?,
         /** What TalkBack reads for the line. */
         val description: String
@@ -54,7 +61,8 @@ internal object AwardDetailModel {
         val linesTitle: String,
         /**
          * Ladders: every listed tier, then the endless line on a ladder that repeats past its top tier; badges:
-         * every earning, newest first ([NOT_EARNED] alone when none).
+         * the newest [MAX_LISTED_EARNINGS] earnings, newest first, then an [LineState.EARLIER] line counting the
+         * older ones when there are any ([NOT_EARNED] alone when none).
          */
         val lines: List<Line>,
         /** What TalkBack reads for the panel's top: name, points (badges), rule, then progress or the done status. */
@@ -63,9 +71,10 @@ internal object AwardDetailModel {
 
     /**
      * The panel's input, as its arguments hold it: the award's [id] (an [AwardId] name), the lifter's
-     * weight [unit] and time zone ([tzId]), each earning's tier, workout and start (in workout order,
-     * oldest first), and its progress entry ([progressCurrent] and [progressTarget], both null when it has
-     * none). Thresholds and points aren't kept: they are the catalog's for the tier.
+     * weight [unit] and time zone ([tzId]), each listed earning's tier, workout and start (in workout order,
+     * oldest first), how many older earnings aren't listed ([earlier], a badge's only), and its progress
+     * entry ([progressCurrent] and [progressTarget], both null when it has none). Thresholds and points
+     * aren't kept: they are the catalog's for the tier.
      */
     data class Args(
         val id: String,
@@ -74,6 +83,7 @@ internal object AwardDetailModel {
         val tiers: List<Int>,
         val sessionIds: List<String>,
         val startsMs: List<Long>,
+        val earlier: Int,
         val progressCurrent: Double?,
         val progressTarget: Double?
     )
@@ -94,23 +104,35 @@ internal object AwardDetailModel {
     const val NOT_EARNED = "Not earned yet"
 
     /**
+     * The most earnings a badge's panel lists, newest first; older ones are counted on one line. It keeps
+     * the panel's arguments small (about 10 KB at ~96 bytes an earning), since a dialog's arguments share
+     * the activity's saved-state budget, and the list quick to build and scroll; the calendar reaches older
+     * workouts.
+     */
+    const val MAX_LISTED_EARNINGS = 100
+
+    /**
      * [id]'s panel input from the tab's [earned] and [progress] (every award's), read with [unit] and [tzId].
-     * A ladder's endless repeats are shown as one line, so only its latest repeat is kept, which keeps the
-     * arguments small; a badge keeps every earning, since each is shown.
+     * Only what the panel lists is kept, which keeps the arguments small: a ladder's endless repeats are
+     * one line, so only its latest repeat; a badge's newest [MAX_LISTED_EARNINGS] earnings, with the rest
+     * counted in [Args.earlier]. So the panel lists the same lines before and after it is recreated.
      */
     fun args(id: AwardId, earned: List<EarnedAward>, progress: List<AwardProgress>, unit: String, tzId: String): Args {
         val all = earned.filter { it.id == id }
         val ladder = AwardCatalog.LADDERS.firstOrNull { it.id == id }
         val latestRepeat = ladder?.let { l -> all.lastOrNull { it.tier > l.tierCount } }
-        val mine = if (ladder == null) all else all.filter { it.tier <= ladder.tierCount || it === latestRepeat }
+        val mine = if (ladder == null) all.takeLast(MAX_LISTED_EARNINGS) else all.filter { it.tier <= ladder.tierCount || it === latestRepeat }
         val entry = progress.firstOrNull { it.id == id }
+        val earlier = if (ladder == null) all.size - mine.size else 0
         return Args(id.name, unit, tzId, mine.map { it.tier }, mine.map { it.sessionId }, mine.map { it.sessionStartMs },
-            entry?.current, entry?.target)
+            earlier, entry?.current, entry?.target)
     }
 
     /**
      * The panel for [args]; null when they don't describe an award: an unknown id, lists of different
-     * lengths, half a progress entry, or a tier the award doesn't have.
+     * lengths, half a progress entry, a tier the award doesn't have, a badge listing more than
+     * [MAX_LISTED_EARNINGS] earnings, or an [Args.earlier] count that [args] wouldn't give (negative, on a
+     * ladder, or with fewer than [MAX_LISTED_EARNINGS] listed).
      */
     fun panel(args: Args): Panel? {
         val id = AwardId.entries.firstOrNull { it.name == args.id } ?: return null
@@ -123,6 +145,8 @@ internal object AwardDetailModel {
             null
         }
         val ladder = AwardCatalog.LADDERS.firstOrNull { it.id == id }
+        if (args.earlier < 0 || args.earlier > 0 && (ladder != null || n != MAX_LISTED_EARNINGS)) return null
+        if (ladder == null && n > MAX_LISTED_EARNINGS) return null
         val earned = (0 until n).map { i ->
             val tier = args.tiers[i]
             if (tier < 1) return null
@@ -131,7 +155,7 @@ internal object AwardDetailModel {
             EarnedAward(id, tier, threshold, points, args.sessionIds[i], args.startsMs[i], weekKey = null)
         }
         val tz = TimeZone.getTimeZone(args.tzId)
-        return if (ladder != null) ladderPanel(ladder, earned, entry, args.unit, tz) else badgePanel(id, earned, entry, args.unit, tz)
+        return if (ladder != null) ladderPanel(ladder, earned, entry, args.unit, tz) else badgePanel(id, earned, args.earlier, entry, args.unit, tz)
     }
 
     private fun ladderPanel(ladder: AwardCatalog.Ladder, earned: List<EarnedAward>, entry: AwardProgress?, unit: String, tz: TimeZone): Panel {
@@ -197,7 +221,8 @@ internal object AwardDetailModel {
         }
     }
 
-    private fun badgePanel(id: AwardId, earned: List<EarnedAward>, entry: AwardProgress?, unit: String, tz: TimeZone): Panel {
+    /** [earned] is the listed earnings, oldest first; [earlier] counts the older ones that aren't listed. */
+    private fun badgePanel(id: AwardId, earned: List<EarnedAward>, earlier: Int, entry: AwardProgress?, unit: String, tz: TimeZone): Panel {
         val dates = AwardsCollectionModel.dateFormat(tz)
         val points = AwardCatalog.badgePoints(id)
         val rule = AwardText.rule(id, unit)
@@ -205,12 +230,20 @@ internal object AwardDetailModel {
         val progress = (status as? AwardsCollectionModel.BadgeStatus.Progress)?.bar
         val done = if (status == AwardsCollectionModel.BadgeStatus.DoneThisWeek) AwardsCollectionModel.DONE_THIS_WEEK else null
         val name = AwardText.name(id)
+        val total = earlier + earned.size
         // Spoken without "×N", which TalkBack would read as a symbol: "Strong week, earning 3 of 3, on Jan 21, 2026".
-        val lines = earned.asReversed().map { award ->
+        val listed = earned.asReversed().map { award ->
             val date = dates.format(Date(award.sessionStartMs))
             Line(date, AwardText.pointsText(points), AwardText.tierLabel(award, unit), LineState.EARNED, award.sessionId,
-                "$name, earning ${award.tier} of ${earned.size}, on $date")
-        }.ifEmpty {
+                "$name, earning ${award.tier} of $total, on $date")
+        }
+        val older = if (earlier > 0) {
+            val label = earlierText(earlier)
+            listOf(Line(label, "", "", LineState.EARLIER, null, "$name, ${earlierSpoken(earlier)}"))
+        } else {
+            emptyList()
+        }
+        val lines = (listed + older).ifEmpty {
             listOf(Line(NOT_EARNED, "", "", LineState.LOCKED, null, NOT_EARNED))
         }
         return Panel(name, AwardText.pointsText(points), rule, progress, done, EARNED, lines,
@@ -227,6 +260,16 @@ internal object AwardDetailModel {
         )
         return parts.joinToString(". ", postfix = ".")
     }
+
+    /** "and 1,234 earlier", grouped as thresholds and points are (US-style, ASCII digits). */
+    fun earlierText(count: Int): String = "$EARLIER_PREFIX${String.format(Locale.US, "%,d", count)}$EARLIER_SUFFIX"
+
+    /** What TalkBack reads for [earlierText]: "and 1 earlier earning", "and 1,234 earlier earnings". */
+    fun earlierSpoken(count: Int): String = earlierText(count) + if (count == 1) " earning" else " earnings"
+
+    /** Around the count of a badge's unlisted earnings ("and 12 earlier"). */
+    private const val EARLIER_PREFIX = "and "
+    private const val EARLIER_SUFFIX = " earlier"
 
     /** Around the endless step ("Every 1,000,000 lb after"). */
     private const val EVERY_PREFIX = "Every "

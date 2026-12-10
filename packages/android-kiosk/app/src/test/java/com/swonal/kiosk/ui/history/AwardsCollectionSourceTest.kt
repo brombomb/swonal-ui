@@ -112,6 +112,18 @@ class AwardsCollectionSourceTest {
     }
 
     @Test
+    fun `a badge's earlier line is a muted, described line that isn't a tappable row`() {
+        val line = body(dialog, "private fun line(")
+        // Only a line with a workout becomes a tappable card; the earlier line has none (the model test checks).
+        assertEquals(1, Regex("""tappableCard\(""").findAll(line).count())
+        assertTrue(line.contains("if (sessionId != null) {\n            tappableCard("))
+        assertTrue(line.contains("} else {\n            background = p.elevatedPillDrawable(density, LINE_RADIUS_DP, interactive = false)\n        }"))
+        assertFalse(Regex("""isClickable|isFocusable|setOnClickListener""").containsMatchIn(line), "no row of the panel is made clickable by hand")
+        assertTrue(line.contains("AwardDetailModel.LineState.LOCKED, AwardDetailModel.LineState.EARLIER -> true"), "drawn muted")
+        assertTrue(line.contains("        }\n        readAsOneStop(this, line.description)"), "read as one stop either way, after the if/else")
+    }
+
+    @Test
     fun `touch targets are at least 48 dp`() {
         for ((src, name) in listOf(views to "CARD_MIN_HEIGHT_DP", views to "BADGE_MIN_HEIGHT_DP", dialog to "TOUCH_TARGET_DP")) {
             val value = Regex("""const val $name = (\d+)""").find(src)?.groupValues?.get(1)?.toInt()
@@ -138,7 +150,7 @@ class AwardsCollectionSourceTest {
     @Test
     fun `every panel argument written is read back, and the close button is a focusable card`() {
         val keys = Regex("""private const val (ARG_[A-Z_]+) = """).findAll(dialog).map { it.groupValues[1] }.toList()
-        assertEquals(listOf("ARG_ID", "ARG_UNIT", "ARG_TZ", "ARG_TIERS", "ARG_SESSIONS", "ARG_STARTS", "ARG_PROGRESS"), keys)
+        assertEquals(listOf("ARG_ID", "ARG_UNIT", "ARG_TZ", "ARG_TIERS", "ARG_SESSIONS", "ARG_STARTS", "ARG_EARLIER", "ARG_PROGRESS"), keys)
         val create = body(dialog, "internal fun create(", indent = "        ")
         val read = body(dialog, "private fun readArgs(", indent = "        ")
         for (key in keys) {

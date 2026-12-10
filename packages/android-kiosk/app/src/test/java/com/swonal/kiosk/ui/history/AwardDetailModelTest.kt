@@ -231,6 +231,77 @@ class AwardDetailModelTest {
         assertEquals(listOf("Mar 14, 2026"), p.lines.map { it.label })
     }
 
+    /** [count] Big days, one a day from Jan 1, 2020 (Big day can be earned in every workout). */
+    private fun bigDays(count: Int): List<EarnedAward> {
+        val start = iso("2020-01-01T12:00:00Z")
+        return (1..count).map { badge(AwardId.BIG_DAY, it, "s$it", start + (it - 1) * DAY_MS) }
+    }
+
+    @Test
+    fun `a badge earned up to the cap lists every earning and no earlier line`() {
+        val max = AwardDetailModel.MAX_LISTED_EARNINGS
+        assertEquals(100, max)
+        for (count in listOf(max - 1, max)) {
+            val args = AwardDetailModel.args(AwardId.BIG_DAY, bigDays(count), emptyList(), "LB", ny.id)
+            assertEquals(count, args.tiers.size)
+            assertEquals(0, args.earlier)
+            val p = checkNotNull(AwardDetailModel.panel(args))
+            assertEquals(count, p.lines.size)
+            assertTrue(p.lines.all { it.state == LineState.EARNED && it.sessionId != null })
+            assertEquals("×$count", p.lines.first().status)
+            assertEquals("", p.lines.last().status, "the first earning")
+        }
+    }
+
+    @Test
+    fun `a badge earned past the cap lists the newest 100, then one line counting the rest, and its count stays exact`() {
+        val p = panel(AwardId.BIG_DAY, bigDays(101), emptyList())
+        assertEquals(101, p.lines.size)
+        val listed = p.lines.dropLast(1)
+        assertEquals((101 downTo 2).map { "s$it" }, listed.map { it.sessionId }, "newest first, the oldest one left out")
+        assertEquals("×101", listed.first().status)
+        assertEquals("×2", listed.last().status)
+        assertTrue(listed.first().description.startsWith("Big day, earning 101 of 101, on "))
+        assertTrue(listed.last().description.startsWith("Big day, earning 2 of 101, on "))
+        val earlier = p.lines.last()
+        assertEquals("and 1 earlier", earlier.label)
+        assertEquals(LineState.EARLIER, earlier.state)
+        assertNull(earlier.sessionId, "it opens no workout")
+        assertEquals("", earlier.pointsText)
+        assertEquals("", earlier.status)
+        assertEquals("Big day, and 1 earlier earning", earlier.description)
+    }
+
+    @Test
+    fun `a long history keeps the arguments to the cap and counts the rest exactly`() {
+        val earned = bigDays(1_234)
+        val args = AwardDetailModel.args(AwardId.BIG_DAY, earned, emptyList(), "LB", ny.id)
+        assertEquals(AwardDetailModel.MAX_LISTED_EARNINGS, args.tiers.size)
+        assertEquals(AwardDetailModel.MAX_LISTED_EARNINGS, args.sessionIds.size)
+        assertEquals(AwardDetailModel.MAX_LISTED_EARNINGS, args.startsMs.size)
+        assertEquals(1_134, args.earlier)
+        assertEquals((1_135..1_234).toList(), args.tiers, "the newest, oldest first, with their real numbers")
+        val p = checkNotNull(AwardDetailModel.panel(args))
+        assertEquals("×1234", p.lines.first().status)
+        assertTrue(p.lines.first().description.startsWith("Big day, earning 1234 of 1234, on "))
+        assertEquals("and 1,134 earlier", p.lines.last().label)
+        assertEquals("Big day, and 1,134 earlier earnings", p.lines.last().description)
+        // The tab's tile still counts every earning.
+        val tile = AwardsCollectionModel.badges(earned, emptyList(), "LB", ny).single { it.id == AwardId.BIG_DAY }
+        assertTrue(tile.earned!!.startsWith("×1234 · "), tile.earned)
+    }
+
+    @Test
+    fun `the earlier count is grouped with ASCII digits whatever the device locale`() {
+        val saved = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.forLanguageTag("ar-EG"))
+            assertEquals("and 12,345 earlier", AwardDetailModel.earlierText(12_345))
+        } finally {
+            Locale.setDefault(saved)
+        }
+    }
+
     // --- Arguments ---
 
     @Test
@@ -242,7 +313,7 @@ class AwardDetailModelTest {
         )
         val progress = listOf(AwardProgress(AwardId.PRS_SET, 14.0, 50.0), AwardProgress(AwardId.WORK_IN, 1.0, 10.0))
         val args = AwardDetailModel.args(AwardId.PRS_SET, earned, progress, "LB", ny.id)
-        assertEquals(AwardDetailModel.Args("PRS_SET", "LB", ny.id, listOf(1), listOf("p1"), listOf(iso("2026-01-10T09:00:00-05:00")), 14.0, 50.0), args)
+        assertEquals(AwardDetailModel.Args("PRS_SET", "LB", ny.id, listOf(1), listOf("p1"), listOf(iso("2026-01-10T09:00:00-05:00")), 0, 14.0, 50.0), args)
         val badgeArgs = AwardDetailModel.args(AwardId.STRONG_WEEK, earned, progress, "KG", "UTC")
         assertEquals(listOf("x"), badgeArgs.sessionIds)
         assertNull(badgeArgs.progressCurrent)
@@ -264,7 +335,7 @@ class AwardDetailModelTest {
 
     @Test
     fun `arguments that don't describe an award give no panel`() {
-        val good = AwardDetailModel.Args("WORKOUTS", "LB", ny.id, listOf(1, 2), listOf("a", "b"), listOf(1L, 2L), 12.0, 50.0)
+        val good = AwardDetailModel.Args("WORKOUTS", "LB", ny.id, listOf(1, 2), listOf("a", "b"), listOf(1L, 2L), 0, 12.0, 50.0)
         assertNotNull(AwardDetailModel.panel(good))
         assertNull(AwardDetailModel.panel(good.copy(id = "NOT_AN_AWARD")))
         assertNull(AwardDetailModel.panel(good.copy(sessionIds = listOf("a"))))
@@ -275,11 +346,24 @@ class AwardDetailModelTest {
         // Heavy hitter has 3 tiers and no endless repeats; a badge's instance starts at 1.
         assertNull(AwardDetailModel.panel(good.copy(id = "HEAVY_HITTER", tiers = listOf(1, 4))))
         assertNull(AwardDetailModel.panel(good.copy(id = "PR_HAUL", tiers = listOf(0, 1), progressCurrent = null, progressTarget = null)))
+        // An "earlier" count only follows a badge's full list of MAX_LISTED_EARNINGS; a badge never lists more.
+        val fullLadder = good.copy(tiers = List(AwardDetailModel.MAX_LISTED_EARNINGS) { 1 },
+            sessionIds = List(AwardDetailModel.MAX_LISTED_EARNINGS) { "a" }, startsMs = List(AwardDetailModel.MAX_LISTED_EARNINGS) { 1L })
+        assertNotNull(AwardDetailModel.panel(fullLadder))
+        assertNull(AwardDetailModel.panel(fullLadder.copy(earlier = 1)), "a ladder has no earlier line, even with the cap's count listed")
+        val full = AwardDetailModel.args(AwardId.BIG_DAY, bigDays(AwardDetailModel.MAX_LISTED_EARNINGS + 1), emptyList(), "LB", ny.id)
+        assertNotNull(AwardDetailModel.panel(full))
+        assertNull(AwardDetailModel.panel(full.copy(earlier = -1)))
+        assertNull(AwardDetailModel.panel(full.copy(tiers = full.tiers.drop(1), sessionIds = full.sessionIds.drop(1), startsMs = full.startsMs.drop(1))),
+            "fewer than the cap listed, so nothing is earlier")
+        assertNull(AwardDetailModel.panel(full.copy(tiers = listOf(1) + full.tiers, sessionIds = listOf("x") + full.sessionIds, startsMs = listOf(0L) + full.startsMs, earlier = 0)),
+            "more than the cap listed")
         // No progress at all is a finished ladder, not bad arguments.
         assertEquals(AwardsCollectionModel.COMPLETE, AwardDetailModel.panel(good.copy(progressCurrent = null, progressTarget = null))?.done)
     }
 
     private companion object {
         const val WEEK_MS = 7L * 24 * 60 * 60 * 1000
+        const val DAY_MS = 24L * 60 * 60 * 1000
     }
 }
