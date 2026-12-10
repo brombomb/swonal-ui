@@ -13,16 +13,15 @@ import { workingMaxWeightLb } from '../src/server/services/historyEdits';
 import { rotationWeightHold } from '../src/server/services/rotationWeight';
 import { invalidateRuntimeSettingsCache, setExperimentalModesEnabled } from '../src/server/services/runtimeSettings';
 
-// The partner's best is read with the real lookup; a test can run something once while the next one is under way
+// The partner's best is read with the real lookup; a test can queue something to run as each of the next ones returns
 // (another client's change during the rotation's await).
-const lookupHook: { once: (() => void) | null } = { once: null };
+const lookupHooks: Array<() => void> = [];
 vi.mock('../src/server/services/historyEdits', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/server/services/historyEdits')>();
   return {
     ...actual,
     workingMaxWeightLb: async (...args: Parameters<typeof actual.workingMaxWeightLb>) => {
-      const hook = lookupHook.once;
-      lookupHook.once = null;
+      const hook = lookupHooks.shift();
       const result = await actual.workingMaxWeightLb(...args);
       hook?.();
       return result;
@@ -245,15 +244,36 @@ describe('Partner Work-In rotation weight for the routine step lifted next', () 
     setExperimentalModesEnabled(true);
     try {
       // Opted in as the rotation picks the next step; opted out before its weight goes (the daemon would refuse it).
-      lookupHook.once = () => setExperimentalModesEnabled(false);
+      lookupHooks.push(() => setExperimentalModesEnabled(false));
       await logSet({ nextStep });
-      expect(lookupHook.once).toBeNull();
+      expect(lookupHooks).toEqual([]);
       expect(rotationWeights()).toEqual([
         { type: 'set_weight', weight_lb: 60, profile: 'standard', modifier_pct: 0, require_disengaged: true },
       ]);
       expect(rotatedBroadcast()?.exerciseId).toBe(loggedExerciseId);
     } finally {
-      lookupHook.once = null;
+      lookupHooks.length = 0;
+      setExperimentalModesEnabled(false);
+    }
+  });
+
+  it("loads the logged set's load if the owner opts in and then out again during the partner lookups", async () => {
+    const nextStep = { exerciseId: nextExerciseId, mode: 'perturbation', modifierPct: 20, targetWeightLb: 40, targetReps: 8 };
+    // Opted out as the rotation begins; opted in during the first lookup, so the next step is chosen again; opted
+    // out again during the next one, before its weight goes (the daemon would refuse perturbation).
+    lookupHooks.push(
+      () => setExperimentalModesEnabled(true),
+      () => setExperimentalModesEnabled(false)
+    );
+    try {
+      await logSet({ nextStep });
+      expect(lookupHooks).toEqual([]);
+      expect(rotationWeights()).toEqual([
+        { type: 'set_weight', weight_lb: 60, profile: 'standard', modifier_pct: 0, require_disengaged: true },
+      ]);
+      expect(rotatedBroadcast()?.exerciseId).toBe(loggedExerciseId);
+    } finally {
+      lookupHooks.length = 0;
       setExperimentalModesEnabled(false);
     }
   });

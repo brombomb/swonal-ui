@@ -1196,16 +1196,19 @@ const PUBLIC_USER_SELECT = {
         };
         // For the routine step the partner lifts next when it differs from this set, else for this set.
         const loggedStep = loggedLoadStep(parsed);
-        const pickedStep = partnerLoadStep(parsed);
-        await lookUpPartnerMax(pickedStep.exerciseId);
-        // An experimental step's weight goes out only while the owner is opted in: the logged set's load is looked up
-        // too, before the opt-in is read again below, as what goes out without it.
-        if (isExperimentalSetMode(pickedStep.mode)) await lookUpPartnerMax(loggedStep.exerciseId);
-        // The owner can turn experimental modes off during the lookup: the daemon would then refuse the next step's
-        // experimental mode and the previous lifter's weight would stay on. Chosen again, it is the logged set's load,
-        // already looked up.
+        await lookUpPartnerMax(partnerLoadStep(parsed).exerciseId);
+        // An experimental next step goes out only while the owner is opted in, which they can turn on or off during
+        // any lookup (the daemon would refuse an experimental mode they've opted out of, and the previous lifter's
+        // weight would stay on). So both it and the logged set are looked up, and the step is chosen only once they
+        // are in, with nothing awaited between that choice and the send below.
+        const next = parsed.nextStep;
+        if (next && isExperimentalSetMode(next.mode)) {
+          await lookUpPartnerMax(next.exerciseId);
+          await lookUpPartnerMax(loggedStep.exerciseId);
+        }
+        // Looked up above: a next step that isn't experimental is chosen (or not) whatever the opt-in.
         const partnerStep = partnerLoadStep(parsed);
-        const partnerMaxLb = await lookUpPartnerMax(partnerStep.exerciseId);
+        const partnerMaxLb = partnerMaxLbs.get(partnerStep.exerciseId) ?? null;
         // A refused rotation weight is held and resent once the daemon's telemetry reads the weight off (see
         // RotationWeightHold).
         const rotationWeight = rotationLoad(partnerStep, partnerMaxLb);
