@@ -543,8 +543,7 @@ class LoopStallWatchdog:
         not started by supervise-daemon.sh, or that supervisor is gone (this process's parent is
         someone else, e.g. init once the supervisor was killed). Read at each stall, not once: the
         parent can change. No disk I/O: a stall can be a blocked filesystem. The supervisor's own
-        no-restart cases (its stop file, its restart limit, Stock Tonal owning the motor) are not
-        checked here."""
+        no-restart cases (its stop file, Stock Tonal owning the motor) are not checked here."""
         env = os.environ
         if env.get(LOOP_STALL_SUPERVISED_ENV) != "1":
             return "%s=1 is not set (not started by supervise-daemon.sh)" % (
