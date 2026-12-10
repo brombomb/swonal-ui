@@ -514,6 +514,50 @@ async def test_a_reconnect_pauses_it_without_a_false_fire(manual_checks, exits, 
         await _release(bridge)
 
 
+class _StuckCloseBoard(_Board):
+    """close() blocks until released, as swolectl's does when its own disable waits behind a
+    write stuck in its write lock."""
+
+    def __init__(self, log: list, name: str = "board") -> None:
+        super().__init__(log, name)
+        self.release_close = threading.Event()
+
+    def close(self) -> None:
+        self.log.append((self.name, "close_blocked"))
+        assert self.release_close.wait(10.0), "test never released the stuck close"
+        super().close()
+
+
+async def test_a_reconnect_stuck_closing_the_old_port_ends_in_an_exit(
+    manual_checks, exits, monkeypatch
+):
+    """A reconnect whose close of the dead port never returns (see #240's _supervise_loop_stop())
+    keeps the loop from ticking; once its pause has run LOOP_STALL_PAUSE_MAX_SEC the daemon exits,
+    so the supervisor restarts it. No last-resort WEIGHT OFF: the reconnect has let go of the
+    controller (and on the real board it would wait behind the stuck write anyway)."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 0.05)
+    clock = _Clock()
+    log: list = []
+    first = _StuckCloseBoard(log, "first")
+    bridge = await _live_bridge(first, clock, factory=lambda port: _Board(log, "second"))
+    watchdog = bridge._loop_stall
+    try:
+        first.break_link()
+        assert await _wait_for(lambda: ("first", "close_blocked") in log)
+        assert bridge._controller is None
+        mark = len(log)
+        # No await from here on: the loop is stuck in the reconnect's close.
+        clock.now += LOOP_STALL_PAUSE_MAX_SEC  # paused that long: still covered
+        assert watchdog.check() is False
+        clock.now += 0.1
+        assert watchdog.check() is True
+        assert exits.codes == [LOOP_STALL_EXIT_CODE]
+        assert log[mark:] == []  # no controller: no last-resort WEIGHT OFF
+    finally:
+        first.release_close.set()
+        await _release(bridge)
+
+
 async def test_leaving_a_pause_restarts_the_timeout(manual_checks, exits):
     clock = _Clock()
     watchdog = LoopStallWatchdog(MotorBridge(_config()), clock=clock)
