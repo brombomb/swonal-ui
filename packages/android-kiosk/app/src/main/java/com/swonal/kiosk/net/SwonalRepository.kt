@@ -9933,7 +9933,8 @@ class SwonalRepository(
      * if its load is no longer one the dial can send as shown ([coachWeightLimits]: the daemon's
      * range, the mode or the modifier changed since). A load no link carried to an expected motor
      * keeps it, and the load shown; so does a target while the motor reports its board link down (a
-     * step is held for the link instead, as before).
+     * step is held for the link instead, as before, for this lifter only: another lifter taking over
+     * drops it).
      */
     fun executeCoachAction(action: CoachSuggestedAction) {
         val ui = _uiStateFlow.value
@@ -9973,15 +9974,32 @@ class SwonalRepository(
                 val before = _telemetryFlow.value
                 // Checked again against the command itself (it carries its own mode and modifier), so
                 // a mode change since the check above can't cut it down either. A target isn't held
-                // while the motor reports its board link down: it was approved for this lifter, and a
-                // held load can outlast them (a step is held, as before).
-                val send = setWeightTracked(
-                    targetLb, null, null,
-                    allowWhileEngaged = false,
-                    owedIfLinkLost = safe.type == "set_weight_delta",
-                    byLifter = true,
-                    refuseIfCutDown = true
-                )
+                // while the motor reports its board link down (a step is held, as before). Whatever
+                // the send leaves owed is the lifter's alone, as a Work-In partner's weight is
+                // ([sendLifterWeight]): the check, the send and the registration are one step under
+                // [telemetryLock], which [switchUser] holds while it ends the old lifter's intent, so a
+                // step held for the link, or a load the daemon refuses, never goes out for the next lifter.
+                val send = synchronized(telemetryLock) {
+                    val lifter = activeLifterKey()
+                    if (lifter.isNotBlank() && answeredFor != null && answeredFor != lifter) return@synchronized null
+                    setWeightTracked(
+                        targetLb, null, null,
+                        allowWhileEngaged = false,
+                        owedIfLinkLost = safe.type == "set_weight_delta",
+                        byLifter = true,
+                        refuseIfCutDown = true
+                    ).also { s ->
+                        val seq = s.seq
+                        if (lifter.isNotBlank() && s.result != MotorSend.REFUSED && seq != null) {
+                            registerLifterWeightIntent(lifter, seq, null)
+                        }
+                    }
+                }
+                if (send == null) {
+                    clearCoachAction(action)
+                    _effectsFlow.tryEmit(KioskEffect.ShowMessage(COACH_ACTION_OTHER_LIFTER))
+                    return
+                }
                 if (send.cutDown) {
                     refuseCutDown()
                     return

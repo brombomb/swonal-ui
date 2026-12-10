@@ -273,6 +273,29 @@ class CoachSuggestionTest {
     }
 
     @Test
+    fun `a step held for the board link is the lifter's own, and another lifter taking over drops it`() = withCoachRepo {
+        repo.switchUser("u-alex")
+        withTimeoutUntil { repo.uiStateFlow.value.activeUser?.id == "u-alex" }
+        repo.askCoach("add 5 pounds")
+        awaitCoachReply()
+        val action = repo.uiStateFlow.value.coachAction!!
+        reportBoardLinkLost()
+        clear()
+
+        repo.executeCoachAction(action)
+        // Held for Alex, as before, until the link is back.
+        withTimeoutUntil { repo.owedWeightForTest() != null }
+        val held = repo.owedWeightForTest()
+        assertEquals(emptyList<String>(), motorCommands())
+
+        repo.switchUser("u-blake")
+        withTimeoutUntil { repo.uiStateFlow.value.activeUser?.id == "u-blake" }
+        settle()
+        assertNull(repo.owedWeightForTest(), "Alex's held step ($held) would still go out for Blake")
+        assertEquals(emptyList<String>(), motorCommands())
+    }
+
+    @Test
     fun `a load no link carried keeps its button and the load the motor has`() = withCoachRepo {
         repo.setWeight(45.0)
         awaitCommand("set_weight")
