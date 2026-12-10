@@ -4276,7 +4276,10 @@ class SwonalRepository(
             // sends then) is refused whole, attachment too, as an invalid profile is: taken, the weight would be owed
             // and never go out (setWeight refuses it every time), and the Companion told it loads once the weight is
             // off. Only after the lifter check, under the lock a lifter switch commits under, so a load for a lifter no
-            // longer shown is still only dropped and never supersedes the step load of the lifter shown.
+            // longer shown is still only dropped and never supersedes the step load of the lifter shown. Also when it is
+            // the load the motor still has (a mode the daemon kept, turned off while the weight was on): the daemon puts
+            // the motor back on standard before its next Weight On, so the step's set would never run in it, and taking
+            // the step as loaded would say otherwise. The Companion is told why and what to change instead.
             if (weightLb != null && Units.isExperimentalMode(profileMode ?: _telemetryFlow.value.profileMode) &&
                 !prefs.experimentalModesEnabled
             ) return refuse(StepLoadStatus.REASON_INVALID, StepLoadStatus.MESSAGE_EXPERIMENTAL_MODES_OFF)

@@ -11,9 +11,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
@@ -36,6 +38,7 @@ import java.io.File
 import java.nio.file.Files
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * A Companion's weight or step load the kiosk refuses is answered with the real reason: an
@@ -90,7 +93,9 @@ class CompanionRefusalReasonTest {
         /** The embedded server's port. */
         val port: Int,
         /** Every Companion socket opened, closed when the test ends. */
-        val companions: MutableList<WebSocket>
+        val companions: MutableList<WebSocket>,
+        /** The (fake) daemon's side of its WebSocket. */
+        private val daemonSocket: AtomicReference<WebSocket?>
     ) {
         /** The attachment and weight commands the daemon received. */
         fun motorChanges(): List<JsonObject> = synchronized(wsCommands) {
@@ -137,6 +142,11 @@ class CompanionRefusalReasonTest {
         fun daemonReports(mode: String, modifierPct: Int = 25, weightOn: Boolean = false) =
             repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = weightOn, profileMode = mode, modifierPct = modifierPct))
 
+        /** Sends [json] from the (fake) daemon over its WebSocket, as its own frames come. */
+        fun daemonSends(json: String) {
+            assertTrue(daemonSocket.get()?.send(json) == true, "no daemon socket to send on")
+        }
+
         /** The weights the daemon received, in pounds. */
         fun weightsSent(): List<Double> = motorChanges().filter { it.str("type") == "set_weight" }
             .map { it["weight_lb"]!!.jsonPrimitive.content.toDouble() }
@@ -155,10 +165,12 @@ class CompanionRefusalReasonTest {
         }
         val wsCommands = mutableListOf<JsonObject>()
         val openSockets = AtomicInteger(0)
+        val daemonSocket = AtomicReference<WebSocket?>(null)
         val daemon = MockWebServer()
         val socketListener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 openSockets.incrementAndGet()
+                daemonSocket.set(webSocket)
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -211,7 +223,7 @@ class CompanionRefusalReasonTest {
                 // Generous: a loaded CI runner has taken over 5 s to open the mock daemon's socket.
                 withTimeout(15_000) { while (!repo.localDaemon.connected.value) delay(20) }
                 server.startServer()
-                Harness(repo, wsCommands, server.listeningPort, companions).body()
+                Harness(repo, wsCommands, server.listeningPort, companions, daemonSocket).body()
             }
         } finally {
             repo.beforeSetWeightForTest = null
@@ -312,6 +324,51 @@ class CompanionRefusalReasonTest {
                 status.str("state") in setOf(StepLoadStatus.SENT, StepLoadStatus.OWED),
                 "an attachment alone has no mode to refuse: $status"
             )
+        }
+
+    @Test
+    fun `a step load matching an experimental mode the motor kept as they were turned off is still refused whole`() =
+        withKiosk {
+            repo.prefs.experimentalModesEnabled = false
+            // The weight is on, at Perturbation 80 lb +25%, kept since experimental modes were turned off under it.
+            coroutineScope {
+                val stream = launch {
+                    while (true) {
+                        daemonSends(
+                            """{"type":"telemetry","weight_enabled":true,"accessory":"HANDLES","target_weight_lb":80.0,""" +
+                                """"profile_mode":"perturbation","modifier_pct":25}"""
+                        )
+                        delay(30)
+                    }
+                }
+                try {
+                    withTimeout(15_000) {
+                        while (!repo.localDaemon.hasReconciledCurrentConnection() ||
+                            repo.localDaemon.lastLocalTelemetry.value?.profileMode != "perturbation"
+                        ) delay(20)
+                    }
+                    // The repository isn't started here, so the frame shown is set as daemonReports sets it.
+                    repo.handleLocalTelemetryFrame(
+                        TelemetryFrame(weightEnabled = true, targetWeightLb = 80.0, profileMode = "perturbation", modifierPct = 25)
+                    )
+                    val (ws, received) = companion()
+                    // The Companion sends the step's own load on navigation, here the one the motor has.
+                    val status = stepLoad(
+                        ws, received,
+                        """{"type":"step_load","id":"s1","accessory":"ROPE","weight_lb":80,"profile":"PERTURBATION","modifier_pct":25}"""
+                    )
+                    // Refused, attachment too: the daemon puts the motor back on standard before its next Weight On,
+                    // so the step's set would never run in that mode, and taking it as loaded would say it would.
+                    assertEquals(StepLoadStatus.REFUSED, status.str("state"), "$status")
+                    assertEquals(StepLoadStatus.REASON_INVALID, status.str("reason"), "$status")
+                    assertEquals(StepLoadStatus.MESSAGE_EXPERIMENTAL_MODES_OFF, status.str("message"))
+                    assertNull(repo.owedWeightForTest(), "nothing is owed for it")
+                    delay(200)
+                    assertEquals(emptyList<JsonObject>(), motorChanges())
+                } finally {
+                    stream.cancel()
+                }
+            }
         }
 
     @Test
