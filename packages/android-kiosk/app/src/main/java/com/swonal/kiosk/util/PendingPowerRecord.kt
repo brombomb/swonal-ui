@@ -94,8 +94,24 @@ object PendingPowerRecord {
             return Stored(lines.getOrNull(0).orEmpty(), elapsed, lines.getOrNull(2)?.takeIf { it.isNotEmpty() })
         }
 
-        override fun write(phase: Phase): Boolean =
-            file.write("${bootId().orEmpty()}\n${elapsedMs()}\n${phase.name}".toByteArray(Charsets.UTF_8))
+        /**
+         * True only once the record is verifiably on disk: on Android 6, `AtomicFile.finishWrite()`
+         * ignores failures to sync and to delete the backup, so a stale backup (say, an earlier
+         * [Phase.PREPARING] record, which a later process would discard) could survive a "successful"
+         * write. So after writing, the base file must read back exactly what was written, and no
+         * backup may be left. Otherwise this fails, and the caller fails closed.
+         */
+        override fun write(phase: Phase): Boolean {
+            val bytes = "${bootId().orEmpty()}\n${elapsedMs()}\n${phase.name}".toByteArray(Charsets.UTF_8)
+            if (!file.write(bytes)) return false
+            val readBack = try {
+                file.base.readBytes()
+            } catch (_: java.io.IOException) {
+                return false
+            }
+            // leftovers() minus the base itself: no backup and no half-done write may be left.
+            return readBack.contentEquals(bytes) && leftovers(file.base).drop(1).none { it.exists() }
+        }
 
         override fun clear(): Boolean {
             file.delete()

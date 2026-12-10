@@ -96,8 +96,14 @@ class PendingPowerRecordTest {
             else -> null
         }
 
+        /** finishWrite() "succeeds" but leaves the earlier record's backup behind. */
+        var backupSurvivesWrite = false
+        /** finishWrite() "succeeds" but the base file doesn't hold what was written. */
+        var writeLandsDifferently = false
+
         override fun write(bytes: ByteArray): Boolean {
-            base.writeBytes(bytes)
+            if (backupSurvivesWrite && base.exists()) base.copyTo(backup, overwrite = true)
+            base.writeBytes(if (writeLandsDifferently) bytes.copyOf(bytes.size - 1) else bytes)
             return true
         }
 
@@ -151,5 +157,38 @@ class PendingPowerRecordTest {
         val legacy = PendingPowerRecord.Stored("boot-1", 1_000L, null)
         assertTrue(PendingPowerRecord.restore(fileStore(TempRecordFile(dir), legacy), "boot-1", 2_000L))
         assertFalse(PendingPowerRecord.restore(fileStore(TempRecordFile(dir), legacy.copy(bootId = "boot-0")), "boot-1", 2_000L))
+    }
+
+    @Test
+    fun `a write that leaves a backup behind isn't saved, so the restart is refused`(@org.junit.jupiter.api.io.TempDir dir: java.io.File) {
+        val file = TempRecordFile(dir)
+        val store = fileStore(file)
+        assertTrue(store.write(Phase.PREPARING))
+        file.backupSurvivesWrite = true
+        // The DISPATCH_POSSIBLE write "succeeded", but the PREPARING backup survived it.
+        assertFalse(store.write(Phase.DISPATCH_POSSIBLE))
+        // A later process would read that backup (PREPARING) and discard it: so this must not go ahead.
+        assertEquals("PREPARING", store.read()?.phase)
+        assertEquals(
+            PowerActionLockPolicy.BeforeCommand.REFUSE_RECORD_NOT_SAVED,
+            kotlinx.coroutines.runBlocking {
+                PowerActionLockPolicy.recordDispatchAndRecheck(
+                    listening = true,
+                    recordDispatch = { store.write(Phase.DISPATCH_POSSIBLE) },
+                    weightReportedOn = { false },
+                    ownershipUncertain = { false }
+                )
+            }
+        )
+    }
+
+    @Test
+    fun `a write that doesn't read back what was written isn't saved`(@org.junit.jupiter.api.io.TempDir dir: java.io.File) {
+        val file = TempRecordFile(dir)
+        val store = fileStore(file)
+        file.writeLandsDifferently = true
+        assertFalse(store.write(Phase.DISPATCH_POSSIBLE))
+        file.writeLandsDifferently = false
+        assertTrue(store.write(Phase.DISPATCH_POSSIBLE))
     }
 }
