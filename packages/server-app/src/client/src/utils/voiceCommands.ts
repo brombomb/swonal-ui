@@ -74,6 +74,8 @@ export function matchClientVoiceCommand(
     return activeUnit === 'KG' ? 'KG' : 'LB';
   };
   const roundHalfLb = (lb: number) => Math.round(lb * 2) / 2;
+  // Labels show what a tap sends (a step is capped at 20 lb), in the lifter's unit; kg to the tenth.
+  const labelWeight = (lb: number) => `${formatDisplayWeight(lb, activeUnit, true)} ${activeUnit === 'KG' ? 'kg' : 'lb'}`;
 
   // 1. Weight adjustments (delta up / down with digits or number words)
   const addRegex = new RegExp(
@@ -89,7 +91,7 @@ export function matchClientVoiceCommand(
       return {
         type: 'set_weight_delta',
         deltaLb,
-        label: `Add +${rawNum} ${unit.toLowerCase()}`,
+        label: `Add +${labelWeight(deltaLb)}`,
       };
     }
   }
@@ -107,7 +109,7 @@ export function matchClientVoiceCommand(
       return {
         type: 'set_weight_delta',
         deltaLb,
-        label: `Drop -${rawNum} ${unit.toLowerCase()}`,
+        label: `Drop -${labelWeight(-deltaLb)}`,
       };
     }
   }
@@ -126,7 +128,7 @@ export function matchClientVoiceCommand(
       return {
         type: 'set_weight_target',
         targetLb,
-        label: `Set Weight to ${rawNum} ${unit.toLowerCase()}`,
+        label: `Set Weight to ${labelWeight(targetLb)}`,
       };
     }
   }
@@ -253,6 +255,17 @@ export function findMatchingExercise(exercises: Exercise[], query: string): Exer
   return null;
 }
 
+/**
+ * Whether a heard command runs as soon as it is heard: only a weight off. Every other command waits for a tap
+ * (a phone near the Tonal can hear the kiosk's own speech), as on the kiosk.
+ */
+export function voiceActionRunsAtOnce(action: CoachSuggestedAction): boolean {
+  return action.type === 'set_weight_enabled' && action.enabled === false;
+}
+
+/** Shown when a heard command is offered as a button to tap. */
+export const VOICE_SUGGESTION_REPLY = 'Tap the suggestion to apply it.';
+
 export interface VoiceActionHandlers {
   currentWeightLb: number;
   activeUnit: WeightUnit;
@@ -365,7 +378,7 @@ export function executeCoachSuggestedAction(
       handlers.setWeightEnabled(enable);
       return enable
         ? "Weight engaged. Let's work!"
-        : 'Weight off. Rack it and recover.';
+        : 'Weight release requested.';
     }
     case 'toggle_weight': {
       handlers.toggleWeight();

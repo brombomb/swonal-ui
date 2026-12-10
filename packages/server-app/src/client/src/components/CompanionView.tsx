@@ -66,6 +66,8 @@ import {
   executeCoachSuggestedAction,
   matchClientVoiceCommand,
   speakCoachAudio,
+  VOICE_SUGGESTION_REPLY,
+  voiceActionRunsAtOnce,
 } from '../utils/voiceCommands';
 
 type SwonalHookReturn = ReturnType<typeof useSwonalState>;
@@ -471,6 +473,10 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     'Tap the mic icon to toggle hands-free voice control.'
   );
   const [lastVoiceHeard, setLastVoiceHeard] = useState<string | null>(null);
+  // A heard command waiting for the lifter's tap (voiceActionRunsAtOnce: all but a weight off).
+  const [pendingVoiceAction, setPendingVoiceAction] = useState<CoachSuggestedAction | null>(null);
+  // Bumped by each heard utterance, so a slow coach answer doesn't replace a newer one's suggestion.
+  const voiceAskSeqRef = useRef(0);
   const voiceMicActiveRef = useRef(false);
   const voicePauseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const voicePendingRef = useRef('');
@@ -526,19 +532,49 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     executeCompanionVoiceActionRef.current = executeCompanionVoiceAction;
   });
 
+  /** Runs [action] (the latest handler: state may have changed since it was heard) and says what it did. */
+  const runVoiceAction = async (action: CoachSuggestedAction) => {
+    // A "complete set" reply waits for the log and says what it did.
+    const confirmText = await executeCompanionVoiceActionRef.current(action);
+    setVoiceCoachReply(confirmText);
+    showToast(`${action.label}: ${confirmText}`);
+    speakCoachAudio(confirmText, soundMuted);
+  };
+
+  /**
+   * A heard command: a weight off runs at once; anything else is offered as a button and changes nothing until
+   * tapped, unless a newer utterance ([ask] is stale) came since. The offer is shown, not spoken: the microphone
+   * would hear it, and a new utterance replaces the offer.
+   */
+  const takeHeardVoiceAction = async (action: CoachSuggestedAction, ask: number, reply: string) => {
+    if (voiceActionRunsAtOnce(action)) {
+      setPendingVoiceAction(null);
+      await runVoiceAction(action);
+      return;
+    }
+    if (ask !== voiceAskSeqRef.current) return;
+    setPendingVoiceAction(action);
+    setVoiceCoachReply(reply);
+  };
+
+  const applyPendingVoiceAction = async () => {
+    const action = pendingVoiceAction;
+    if (!action) return;
+    setPendingVoiceAction((current) => (current === action ? null : current));
+    await runVoiceAction(action);
+  };
+
   const askCompanionCoach = async (promptText: string) => {
     const trimmed = promptText.trim();
     if (!trimmed || !activeUser) return;
     setLastVoiceHeard(trimmed);
+    const ask = ++voiceAskSeqRef.current;
+    setPendingVoiceAction(null);
 
     const fastAction = matchClientVoiceCommand(trimmed, activeUnit);
-    let executedClientSide = false;
+    const handledClientSide = fastAction !== null;
     if (fastAction) {
-      executedClientSide = true;
-      const confirmText = await executeCompanionVoiceAction(fastAction);
-      setVoiceCoachReply(confirmText);
-      showToast(`${fastAction.label}: ${confirmText}`);
-      speakCoachAudio(confirmText, soundMuted);
+      await takeHeardVoiceAction(fastAction, ask, VOICE_SUGGESTION_REPLY);
     }
 
     try {
@@ -569,15 +605,9 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
               ? { ...rawServerAction, deltaLb: Math.max(-20, Math.min(20, rawServerAction.deltaLb)) }
               : rawServerAction
             : null;
-        if (safeServerAction && !executedClientSide) {
-          // The latest handler, not this render's: state may have changed during the request. A
-          // "complete set" reply waits for the log and says what it did.
-          const confirmText = await executeCompanionVoiceActionRef.current(safeServerAction);
-          const finalReply = confirmText || data.reply;
-          setVoiceCoachReply(finalReply);
-          showToast(`${safeServerAction.label}: ${finalReply}`);
-          speakCoachAudio(finalReply, soundMuted);
-        } else if (!executedClientSide) {
+        if (safeServerAction && !handledClientSide) {
+          await takeHeardVoiceAction(safeServerAction, ask, data.reply || VOICE_SUGGESTION_REPLY);
+        } else if (!handledClientSide && ask === voiceAskSeqRef.current) {
           setVoiceCoachReply(data.reply);
           speakCoachAudio(data.reply, soundMuted);
         }
@@ -1996,6 +2026,16 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                   </p>
                 </div>
               </div>
+              {pendingVoiceAction && (
+                <button
+                  type="button"
+                  onClick={() => void applyPendingVoiceAction()}
+                  className="mt-3 w-full min-h-12 px-4 rounded-2xl text-sm font-black"
+                  style={{ backgroundColor: 'var(--accent-primary)', color: accentTextColor }}
+                >
+                  Apply: {pendingVoiceAction.label}
+                </button>
+              )}
             </section>
 
 
