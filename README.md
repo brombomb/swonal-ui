@@ -135,6 +135,7 @@ When running the optional `server-app` sync server, the built-in MCP server expo
   - `create_workout_template`: Build personalized multi-block workout routines.
   - `queue_workout_for_session`: Queue an AI-programmed routine directly onto the Tonal screen (even offline, synced via `/ws/sync` & `/api/sync/pull`).
   - `list_workout_templates`, `archive_workout`, `unarchive_workout`: List saved routines (archived ones hidden unless asked; sort newest, recently done or A-Z) and archive one-off routines once done. Archived routines keep their history, can still be started or queued, and can be restored; the kiosk and web lists have the same Archive/Unarchive buttons and sort choices (REST: `GET /api/templates?archived=exclude|only|include&sort=newest|recent|name`, `POST /api/templates/:id/archive` and `/unarchive`).
+  - Routine weights: `list_workout_templates` (with `includeBlocks`), `queue_workout_for_session` and `swonal://users/{userId}/workouts` return every routine block's `targetWeightLb` in pounds, marked `"unit": "LB"`. `get_user_strength_history`'s `unit` is the unit of its `display*` fields only; its `*Lb` fields are pounds. The workout tools read weights in their `unit` argument, and a left-out `unit` means the lifter's own setting (KG for a KG lifter), so send `"unit": "LB"` with blocks you read back.
   - `update_weight`: Set precise target digital weight and training mode.
   - `log_set`: Automatically record completed sets with RPE and volume tracking.
 
@@ -155,6 +156,7 @@ When running the optional `server-app` sync server, the built-in MCP server expo
 - **Disabled by default** across `tonal-daemon`, Android Kiosk, and the Web Companion / Server App.
 - Opting in from **Settings → Admin & System → Experimental Resistance Modes** (on Kiosk) or **`/admin`** (in the Web UI) requires acknowledging an explicit experimental warning before unlocking 7 additional Tonal V1 motor-controller ROM curves (`0x0013` flags `1–3`, `5–8`): **Bell + Eccentric**, **Reverse Chains + Eccentric**, **Chains + Eccentric**, **Quadratic + Eccentric**, **Perturbation**, **Reverse Chains**, and **Eccentric Reduction**.
 - All experimental modes are conservatively capped at **0–60% modifier** (default 25%) and remain strictly bounded by the configured maximum resistance limit; disabling the opt-in while disengaged automatically reverts the active mode to `standard`.
+- Routines can hold experimental steps when built in the Web Companion a Kiosk serves (opted in). The optional server-app's routine create/update (web and MCP) accepts the six standard modes only, so its Companion routine builder doesn't offer experimental ones. A routine synced from a Kiosk keeps its experimental steps there, but server-app refuses to save it again until those steps use a standard mode. Each server lists the modes its routine create/update accepts in `GET /api/state` (`routineModes`).
 
 ---
 

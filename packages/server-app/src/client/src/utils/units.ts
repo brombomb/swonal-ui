@@ -46,16 +46,100 @@ export function dynamicModeDefaultPct(mode: string): number {
   return LOAD_ADDING_MODES.includes(mode) ? 25 : 0;
 }
 
+/** The lowest modifier % the routine builder sets for a mode with a modifier (kiosk Units.clampModifierPctForMode). */
+export const MIN_MODIFIER_PCT = 5;
+/** The highest modifier % for Eccentric, Smart Flex and the experimental curve modes (kiosk Units.effectiveModifierPct). */
+export const MAX_MODIFIER_PCT = 60;
+/** The highest modifier % for Chains (kiosk Units.effectiveModifierPct). */
+export const MAX_CHAINS_MODIFIER_PCT = 100;
+/** The routine builder's modifier % step up to MAX_MODIFIER_PCT. */
+const ROUTINE_MODIFIER_PCT_STEP = 5;
+/** The routine builder's modifier % step above MAX_MODIFIER_PCT (Chains only). */
+const CHAINS_HIGH_MODIFIER_PCT_STEP = 10;
+
+/**
+ * The highest modifier % a mode uses: 100 for Chains, 60 for Eccentric, Smart Flex and the
+ * experimental curve modes, 0 for the rest (the caps of the kiosk's Units.effectiveModifierPct).
+ */
+export function maxModifierPctForMode(mode: string): number {
+  if (mode === 'chains') return MAX_CHAINS_MODIFIER_PCT;
+  return LOAD_ADDING_MODES.includes(mode) ? MAX_MODIFIER_PCT : 0;
+}
+
+/** A stored modifier % as a whole number; anything not a finite number counts as 0. */
+function wholePct(modifierPct: number): number {
+  return Number.isFinite(modifierPct) ? Math.round(modifierPct) : 0;
+}
+
+/** A routine step's stored modifier % as the builder shows it: a whole number, 0 or more. */
+export function routineModifierPctShown(modifierPct: number): number {
+  return Math.max(0, wholePct(modifierPct));
+}
+
 /**
  * The modifier % a mode actually uses: 0-60 for Eccentric, Smart Flex, and experimental curve modes,
  * 0-100 for Chains, 0 for the rest. The motor board applies no more than that, and the kiosk sends
  * no more (Units.effectiveModifierPct), so the companion sends this value and sizes the base with it.
  */
 export function effectiveModifierPct(mode: string, modifierPct: number): number {
-  const pct = Number.isFinite(modifierPct) ? Math.round(modifierPct) : 0;
-  if (mode === 'chains') return Math.min(100, Math.max(0, pct));
-  if (LOAD_ADDING_MODES.includes(mode)) return Math.min(60, Math.max(0, pct));
-  return 0;
+  return Math.min(maxModifierPctForMode(mode), Math.max(0, wholePct(modifierPct)));
+}
+
+/**
+ * Every modifier % the routine builder offers, lowest first: 5 to 60 in steps of 5, then 70 to 100
+ * in steps of 10 (only Chains goes past 60), all within the kiosk's per-mode range
+ * (Units.clampModifierPctForMode).
+ */
+const ROUTINE_MODIFIER_PCT_STEPS: number[] = [
+  ...Array.from(
+    { length: (MAX_MODIFIER_PCT - MIN_MODIFIER_PCT) / ROUTINE_MODIFIER_PCT_STEP + 1 },
+    (_, i) => MIN_MODIFIER_PCT + i * ROUTINE_MODIFIER_PCT_STEP
+  ),
+  ...Array.from(
+    { length: (MAX_CHAINS_MODIFIER_PCT - MAX_MODIFIER_PCT) / CHAINS_HIGH_MODIFIER_PCT_STEP },
+    (_, i) => MAX_MODIFIER_PCT + (i + 1) * CHAINS_HIGH_MODIFIER_PCT_STEP
+  ),
+];
+
+/** The modifier % choices for `mode` in the routine builder: empty for modes without a modifier. */
+export function routineModifierPctSteps(mode: string): number[] {
+  const maxPct = maxModifierPctForMode(mode);
+  return ROUTINE_MODIFIER_PCT_STEPS.filter((pct) => pct <= maxPct);
+}
+
+/**
+ * The routine builder's next modifier % above `currentPct` for `mode` (a value between two choices goes
+ * to the one above it), or null when there is none: at the mode's highest choice or above it, or for a
+ * mode without a modifier.
+ */
+export function raiseRoutineModifierPct(mode: string, currentPct: number): number | null {
+  const current = wholePct(currentPct);
+  return routineModifierPctSteps(mode).find((pct) => pct > current) ?? null;
+}
+
+/**
+ * The routine builder's next modifier % below `currentPct` for `mode` (a value between two choices, or
+ * above the mode's highest, goes to the one below it), or null when there is none: at the lowest
+ * choice or below it, or for a mode without a modifier.
+ */
+export function lowerRoutineModifierPct(mode: string, currentPct: number): number | null {
+  const current = wholePct(currentPct);
+  const below = routineModifierPctSteps(mode).filter((pct) => pct < current);
+  return below.length > 0 ? below[below.length - 1] : null;
+}
+
+/**
+ * The modifier % a routine step gets when the builder switches it to `nextMode`: 0 for modes without a
+ * modifier; the mode's default (dynamicModeDefaultPct) when the step had none; else its own, within the
+ * new mode's range (5 to maxModifierPctForMode, the kiosk's Units.clampModifierPctForMode): a Chains
+ * step at 80% becomes 60% in Eccentric, what the motor command would apply anyway.
+ */
+export function routineModifierPctForModeChange(nextMode: string, currentPct: number): number {
+  const maxPct = maxModifierPctForMode(nextMode);
+  if (maxPct <= 0) return 0;
+  const current = wholePct(currentPct);
+  if (current <= 0) return dynamicModeDefaultPct(nextMode);
+  return Math.min(maxPct, Math.max(MIN_MODIFIER_PCT, current));
 }
 
 /**

@@ -52,12 +52,18 @@ internal object AwardsTabModel {
         val tzId: String
     )
 
-    /** The header's texts. */
+    /** The texts of the tab's top: the score headline and the Weekly streak section. */
     data class Header(
+        /** The score headline's value, grouped: "1,250 pts". */
         val score: String,
+        /** What TalkBack reads for the score headline: "Score: 1,250 points". */
+        val scoreDescription: String,
         val currentStreak: String,
         val longestStreak: String,
+        /** The Weekly streak section's status line ([thisWeekLine]). */
         val thisWeek: String,
+        /** [thisWeek] as TalkBack reads it: the same words without the emoji. */
+        val thisWeekSpoken: String,
         /** The current week already has a workout. */
         val thisWeekDone: Boolean
     )
@@ -77,23 +83,29 @@ internal object AwardsTabModel {
         val description: String
     )
 
-    fun header(state: AwardState, weekStart: Int): Header = Header(
-        score = grouped(state.score.toLong()),
-        currentStreak = weeks(state.streak.current),
-        longestStreak = weeks(state.streak.longest),
-        thisWeek = thisWeekLine(state.thisWeekHasWorkout, state.streak.current, weekStart),
-        thisWeekDone = state.thisWeekHasWorkout
-    )
+    fun header(state: AwardState, weekStart: Int): Header {
+        val score = grouped(state.score.toLong())
+        return Header(
+            score = "$score pts",
+            scoreDescription = "Score: $score points",
+            currentStreak = weeks(state.streak.current),
+            longestStreak = weeks(state.streak.longest),
+            thisWeek = thisWeekLine(state.thisWeekHasWorkout, state.streak.current, weekStart),
+            thisWeekSpoken = thisWeekLine(state.thisWeekHasWorkout, state.streak.current, weekStart, spoken = true),
+            thisWeekDone = state.thisWeekHasWorkout
+        )
+    }
 
     /**
-     * "This week: done" once this week has a workout; otherwise what keeps the streak alive. History's
+     * The Weekly streak section's status line: praise once this week has a workout; otherwise the day
+     * the lifter's week ends ([weekStart]) while a streak is alive, or a nudge to start one. History's
      * streak doesn't break until the current week is over, so a current streak is still the run that
-     * ended last week.
+     * ended last week. [spoken] leaves out the emoji, for TalkBack.
      */
-    fun thisWeekLine(thisWeekHasWorkout: Boolean, currentStreak: Int, weekStart: Int): String = when {
-        thisWeekHasWorkout -> "This week: done"
-        currentStreak <= 0 -> "Lift this week to start a streak"
-        else -> "Not yet: lift by ${dayName(lastDayOfWeek(weekStart))} to keep your ${grouped(currentStreak.toLong())}-week streak"
+    fun thisWeekLine(thisWeekHasWorkout: Boolean, currentStreak: Int, weekStart: Int, spoken: Boolean = false): String = when {
+        thisWeekHasWorkout -> if (spoken) DONE_LINE else "$DONE_LINE $DONE_EMOJI"
+        currentStreak <= 0 -> "Lift this week to start a streak!"
+        else -> "Lift by ${dayName(lastDayOfWeek(weekStart))} to keep your weekly streak going!"
     }
 
     /** The [Calendar] day constant of the last day of a week that starts on [weekStart]. */
@@ -238,6 +250,12 @@ internal object AwardsTabModel {
     private val UNCLAMPED = WeightLimits(minLb = 0.0, maxLb = Double.MAX_VALUE)
 
     private const val TENTHS = 10.0
+
+    /** The status line once this week has a workout, as TalkBack reads it… */
+    private const val DONE_LINE = "You've lifted this week. Great work!"
+
+    /** …and the flexed biceps (U+1F4AA) shown after it. */
+    private const val DONE_EMOJI = "💪"
 
     /** Between the current value and the target on screen ("7 / 10")… */
     private const val SEPARATOR = " / "

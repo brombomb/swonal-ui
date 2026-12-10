@@ -1195,7 +1195,7 @@ export interface IMusicProvider {
   * `list_exercises` (filter by `muscleGroup`, `accessory`, or `unilateral`)  
   * `get_user_strength_history` (`userId`, `exerciseId`, `limit`)  
   * `create_custom_workout` (`userId`, `name`, `description`, `blocks`: validated Zod schema of Warmup/Straight/Superset/Circuit blocks with exercise IDs, sets, target reps, dynamic mode `standard|eccentric|chains|spotter|burnout`, modifier percentage, and rest seconds)  
-* **Unit System Conversion Rule for MCP:** The `create_custom_workout` and `get_user_strength_history` tools accept an optional `unit: 'LB' | 'KG'` parameter (defaulting to the user's `weightUnit` preference) and automatically convert `KG` inputs into canonical `weightLb` values before saving to SQLite.  
+* **Unit System Conversion Rule for MCP:** The `create_custom_workout` and `get_user_strength_history` tools accept an optional `unit: 'LB' | 'KG'` parameter (defaulting to the user's `weightUnit` preference) and automatically convert `KG` inputs into canonical `weightLb` values before saving to SQLite. Routine blocks the MCP server returns (`list_workout_templates` with `includeBlocks`, `queue_workout_for_session`, `swonal://users/{userId}/workouts`) are always in pounds and marked `unit: 'LB'`, so an agent sends `unit: 'LB'` with blocks it read back.  
   * `update_workout_template` (`templateId`, `blocks`)  
   * `queue_workout_for_session` (`userId`, `templateId` — pre-loads the workout onto the Tonal portrait screen so the user can walk up and tap Start)  
 * **MCP Tool Registration Implementation:**

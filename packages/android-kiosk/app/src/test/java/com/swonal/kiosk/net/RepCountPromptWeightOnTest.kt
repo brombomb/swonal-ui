@@ -2,8 +2,11 @@ package com.swonal.kiosk.net
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.swonal.kiosk.model.HandleEvent
+import com.swonal.kiosk.model.SafetyEvent
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.TelemetryFrame
+import com.swonal.kiosk.model.WsInboundMessage
 import com.swonal.kiosk.ui.dialogs.guardRepPrompt
 import com.swonal.kiosk.util.IdleActivityTracker
 import com.swonal.kiosk.util.PlaintextTestCipher
@@ -22,6 +25,9 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Request
+import okhttp3.WebSocket
+import okio.ByteString
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -433,6 +439,91 @@ class RepCountPromptWeightOnTest {
         // Refused at once (the prompt is closed): its message marks the end of the attempt.
         awaitTrue("message saying nothing was logged") { nothingLoggedMessages() > nothingLoggedBefore }
         assertTrue(loggedReps.isEmpty(), "a count entered as the weight came on was logged: $loggedReps")
+    }
+
+    @Test
+    fun `a Smart Handle press the daemon held leaves the prompt open`() {
+        openPromptOverFreshOffFrames()
+
+        // The daemon held the press (a Companion's step load waits for the set to be logged): it says so, then
+        // broadcasts the press as for any other. Nothing was engaged, so the count can still be entered.
+        sendFrame("""{"type":"safety_event","reason":"STEP_LOAD_PENDING","source":"button","message":"Refused","timestamp":1.0}""")
+        sendFrame("""{"type":"handle_event","action":"toggle_weight","source":"ble"}""")
+        sendFrame(telemetry(weightEnabled = false))
+        // No reps counted (that is what the prompt asks about): the kiosk says the next step's load is on its way.
+        awaitTrue("the held press's message") {
+            effects.any { it is KioskEffect.ShowMessage && it.message == STEP_LOAD_SENDING_MESSAGE }
+        }
+        Thread.sleep(300L) // room for the handle event's collector to (wrongly) close the prompt
+        assertTrue(effects.none { it is KioskEffect.DismissRepPrompt }, "a held press closed the prompt: $effects")
+        assertTrue(repo.repPromptMayStayOpen(), "a held press counted as an engage request")
+
+        // A press the daemon didn't hold still closes it.
+        sendFrame("""{"type":"handle_event","action":"toggle_weight","source":"ble"}""")
+        awaitTrue("DismissRepPrompt effect") { effects.any { it is KioskEffect.DismissRepPrompt } }
+    }
+
+    @Test
+    fun `a Smart Handle press the daemon held, relayed by the server, leaves the prompt open`() {
+        openPromptOverFreshOffFrames()
+
+        // The same pair as the daemon sends it, through the server link (handled in order, on its thread).
+        repo.handleServerMessageForTest(WsInboundMessage.Safety(SafetyEvent(reason = SwonalRepository.STEP_LOAD_PENDING)))
+        repo.handleServerMessageForTest(WsInboundMessage.Handle(HandleEvent(action = "toggle_weight")))
+        assertTrue(effects.none { it is KioskEffect.DismissRepPrompt }, "a held press closed the prompt: $effects")
+        assertTrue(repo.repPromptMayStayOpen(), "a held press counted as an engage request")
+
+        // A press the daemon didn't hold still closes it.
+        repo.handleServerMessageForTest(WsInboundMessage.Handle(HandleEvent(action = "toggle_weight")))
+        awaitTrue("DismissRepPrompt effect") { effects.any { it is KioskEffect.DismissRepPrompt } }
+    }
+
+    @Test
+    fun `a held press on a server socket that closed never keeps its replacement's press from closing the prompt`() {
+        openPromptOverFreshOffFrames()
+        val closed = idleServerSocket()
+        val replacement = idleServerSocket()
+        try {
+            // The old socket brings a held press's safety_event, then closes before its handle_event.
+            repo.setServerSocketForTest(closed)
+            repo.handleServerMessageForTest(WsInboundMessage.Safety(SafetyEvent(reason = SwonalRepository.STEP_LOAD_PENDING)), closed)
+            // Its replacement is current within a second and brings a real press.
+            repo.setServerSocketForTest(replacement)
+            repo.handleServerMessageForTest(WsInboundMessage.Handle(HandleEvent(action = "toggle_weight")), replacement)
+            awaitTrue("DismissRepPrompt effect") { effects.any { it is KioskEffect.DismissRepPrompt } }
+            assertFalse(repo.repPromptMayStayOpen(), "the replacement socket's press was taken for the held one")
+        } finally {
+            repo.setServerSocketForTest(null)
+        }
+    }
+
+    @Test
+    fun `a Smart Handle press the daemon held on the current server socket leaves the prompt open`() {
+        openPromptOverFreshOffFrames()
+        val socket = idleServerSocket()
+        try {
+            repo.setServerSocketForTest(socket)
+            repo.handleServerMessageForTest(WsInboundMessage.Safety(SafetyEvent(reason = SwonalRepository.STEP_LOAD_PENDING)), socket)
+            repo.handleServerMessageForTest(WsInboundMessage.Handle(HandleEvent(action = "toggle_weight")), socket)
+            assertTrue(effects.none { it is KioskEffect.DismissRepPrompt }, "a held press closed the prompt: $effects")
+            assertTrue(repo.repPromptMayStayOpen(), "a held press counted as an engage request")
+
+            // The socket's next press, not held, still closes it.
+            repo.handleServerMessageForTest(WsInboundMessage.Handle(HandleEvent(action = "toggle_weight")), socket)
+            awaitTrue("DismissRepPrompt effect") { effects.any { it is KioskEffect.DismissRepPrompt } }
+        } finally {
+            repo.setServerSocketForTest(null)
+        }
+    }
+
+    /** A server socket that never connects: only its identity matters. */
+    private fun idleServerSocket(): WebSocket = object : WebSocket {
+        override fun request(): Request = Request.Builder().url("http://127.0.0.1:9/ws").build()
+        override fun queueSize(): Long = 0L
+        override fun send(text: String): Boolean = false
+        override fun send(bytes: ByteString): Boolean = false
+        override fun close(code: Int, reason: String?): Boolean = true
+        override fun cancel() = Unit
     }
 
     @Test
