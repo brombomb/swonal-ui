@@ -341,6 +341,9 @@ async def get_health():
         "minimum_resistance_lb": motor.min_weight,
         "maximum_resistance_lb": motor.max_weight,
         "experimental_modes_enabled": motor.experimental_modes_enabled,
+        # How the motor firmware on the current link was verified (announcement, last_cold_start
+        # or none), its version, and why it couldn't be (the bridge is then in FAULT).
+        **motor.firmware_status(),
     }
 
 

@@ -180,6 +180,26 @@ async def _invoke_controller(fn: Callable[..., Any], *args: Any, **kwargs: Any) 
     return result
 
 
+def _write_json_atomically(path: Path, data: dict) -> None:
+    """Write ``data`` as JSON to ``path`` through a temporary file in the same directory and
+    os.replace(), so a crash or a full disk leaves the old file or the new one, never a torn one.
+    Blocking: run it in a worker thread."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        with open(str(tmp), "w", encoding="utf-8") as f:
+            json.dump(data, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(str(tmp), str(path))
+    except BaseException:
+        try:
+            os.unlink(str(tmp))
+        except OSError:
+            pass
+        raise
+
+
 async def _finish_even_if_cancelled(awaitable: Any) -> Any:
     """Await `awaitable` to the end, even if the caller is cancelled meanwhile, then re-raise
     the cancellation. For controller calls running in a worker thread, which cancelling can't
@@ -271,6 +291,16 @@ class TelemetryFrame(BaseModel):
 # attachment, so button engages stay held until an app declares (or clears) one again.
 UNKNOWN_ACCESSORY = "UNKNOWN"
 
+# Where the motor firmware verified from the board's cold-start version announcement (0x1000) is
+# kept, so a warm link (the board already streaming, which never announces) can be checked against
+# it. Next to the arm-position and expected-accessory files. See _verify_link_firmware().
+DEFAULT_FIRMWARE_RECORD_PATH = "/data/local/swonal-motor-firmware.json"
+# How the firmware on the current motor link was verified (/health "firmware_verified_by").
+FIRMWARE_VERIFIED_BY_ANNOUNCEMENT = "announcement"
+FIRMWARE_VERIFIED_BY_LAST_COLD_START = "last_cold_start"
+FIRMWARE_VERIFIED_BY_NONE = "none"
+FIRMWARE_POWER_CYCLE_HINT = "power-cycle the Tonal to verify motor firmware"
+
 
 class ButtonEngageRefused(RuntimeError):
     """A Smart Handle / Bar button press asked to engage while the app still owes an attachment.
@@ -317,6 +347,18 @@ class BringUpProfileNotWrittenError(DisengageNotConfirmedError):
 
     Handled like DisengageNotConfirmedError (its base): the bridge is left in FAULT with
     weight_enabled True, enables are refused, and a later initialize() tries again.
+    """
+
+
+class MotorFirmwareNotVerifiedError(DisengageNotConfirmedError):
+    """The board confirmed resistance off (or its latch read off), but the motor firmware on this
+    link could not be verified (see MotorBridge._verify_link_firmware()): the board was already
+    running, so it sent no version announcement, and no matching record from an earlier cold start
+    was found. The message says why and to power-cycle the Tonal.
+
+    Handled like DisengageNotConfirmedError (its base): the bridge is left in FAULT with
+    weight_enabled True (no profile is written to unverified firmware, so the board may hold a
+    stale one), enables are refused, and a later initialize() checks again.
     """
 
 
@@ -438,6 +480,17 @@ class MotorBridge:
         else:
             self._expected_persisted = self.expected_accessory != UNKNOWN_ACCESSORY
         self._expected_seq = 0
+        # The firmware record (see _verify_link_firmware()): like the expected-accessory file, on
+        # hardware by default and in --mock only when configured.
+        firmware_path = daemon_cfg.get("firmware_record_path")
+        if firmware_path is None and not self.mock_mode:
+            firmware_path = DEFAULT_FIRMWARE_RECORD_PATH
+        self._firmware_record_path: Optional[Path] = Path(firmware_path) if firmware_path else None
+        # Set by every hardware bring-up: how the current link's firmware was verified, the
+        # version, and why it couldn't be (None when verified). See firmware_status().
+        self._firmware_verified_by = FIRMWARE_VERIFIED_BY_NONE
+        self._firmware_version: Optional[str] = None
+        self._firmware_problem: Optional[str] = None
         self.cable_zero_offsets = {"left": 0.0, "right": 0.0}
         self.last_calibrated_at: Optional[float] = None
 
@@ -1067,6 +1120,9 @@ class MotorBridge:
         if "compatible_firmware_versions" in sig_params:
             safety_kwargs["compatible_firmware_versions"] = frozenset({expected_fw})
         if "allow_unverified_firmware" in sig_params:
+            # The daemon checks the firmware itself (see _verify_link_firmware()): swolectl's own
+            # check would refuse every motor command on a warm link (the board doesn't announce
+            # its version again), WEIGHT OFF aside, with no way to verify it there.
             safety_kwargs["allow_unverified_firmware"] = True
         safety = SafetyPolicy(**safety_kwargs)
         return Controller(port=port, safety=safety)
@@ -1140,19 +1196,30 @@ class MotorBridge:
             detected_fw = getattr(announcement, "firmware_version", None)
             if isinstance(detected_fw, str) and detected_fw and detected_fw != expected_fw:
                 self.state = "FAULT"
+                self._set_firmware_status(
+                    FIRMWARE_VERIFIED_BY_NONE,
+                    None,
+                    "the board announced firmware %s, expected %s" % (detected_fw, expected_fw),
+                )
                 raise RuntimeError(
                     f"Firmware mismatch: Detected {detected_fw} (expected {expected_fw})"
                 )
 
+        firmware_problem = await self._verify_link_firmware(announcement, expected_fw)
         profile_error: Optional[Exception] = None
-        if write_profile:
+        if write_profile and firmware_problem is None:
             try:
                 await self._write_bring_up_profile()
             except Exception as exc:
                 profile_error = exc
-        if publish_idle and profile_error is None:
+        if publish_idle and firmware_problem is None and profile_error is None:
             self.state = "IDLE_WEIGHT_OFF"
         self._ensure_hardware_loop()
+        if firmware_problem is not None:
+            self.state = "FAULT"
+            # No profile was written to unverified firmware: the board may hold a stale one.
+            self.weight_enabled = True
+            raise MotorFirmwareNotVerifiedError(firmware_problem)
         if profile_error is not None:
             self.state = "FAULT"
             self.weight_enabled = True  # the board may hold a stale profile: counts as possibly on
@@ -1165,6 +1232,122 @@ class MotorBridge:
                 "Motor board did not take the bring-up's minimum-weight profile: %s" % profile_error
             ) from profile_error
 
+    async def _verify_link_firmware(self, announcement: Any, expected_fw: str) -> Optional[str]:
+        """Check the motor firmware on this link. Returns None if verified, else the reason, which
+        tells the lifter to power-cycle the Tonal (fail closed).
+
+        A board that starts cold announces its firmware (0x1000) when the port opens; a matching
+        announcement (a mismatch was refused before this) verifies the link, and is kept in the
+        firmware record (see _save_firmware_record()). A board that was already running (a daemon
+        restart, Stock -> Custom, a link reconnect without a board reset) streams telemetry
+        without announcing, and swolectl offers no version query. Such a warm link is accepted
+        only when the record exists, can be read and names expected_firmware. The record is kept
+        across a hand-off to Stock: if the Stock app reflashed the board meanwhile, that isn't
+        caught until the next cold start (power cycle).
+        """
+        detected = getattr(announcement, "firmware_version", None)
+        if isinstance(detected, str) and detected:
+            self._set_firmware_status(FIRMWARE_VERIFIED_BY_ANNOUNCEMENT, detected, None)
+            logger.info("Motor firmware %s verified from the board's version announcement", detected)
+            await self._save_firmware_record(announcement)
+            return None
+        try:
+            record = await _finish_even_if_cancelled(_to_thread(self._read_firmware_record))
+            recorded = record["firmware_version"]
+            if recorded != expected_fw:
+                raise ValueError(
+                    "the firmware record names %s, expected %s" % (recorded, expected_fw)
+                )
+        except ValueError as exc:
+            problem = (
+                "Motor firmware not verified: the board was already running, so it sent no "
+                "version announcement, and %s; %s" % (exc, FIRMWARE_POWER_CYCLE_HINT)
+            )
+            self._set_firmware_status(FIRMWARE_VERIFIED_BY_NONE, None, problem)
+            logger.critical("%s. Staying in FAULT; enables are refused.", problem)
+            return problem
+        self._set_firmware_status(FIRMWARE_VERIFIED_BY_LAST_COLD_START, recorded, None)
+        logger.warning(
+            "Motor firmware not announced on this link (the board was already running); "
+            "accepting %s from the record of an earlier cold start (verified at %s)",
+            recorded,
+            record.get("verified_at"),
+        )
+        return None
+
+    def _set_firmware_status(
+        self, verified_by: str, version: Optional[str], problem: Optional[str]
+    ) -> None:
+        self._firmware_verified_by = verified_by
+        self._firmware_version = version
+        self._firmware_problem = problem
+
+    def firmware_status(self) -> dict:
+        """How the firmware on the current motor link was verified, for /health and calibration
+        status: "announcement" (this link's cold-start announcement), "last_cold_start" (a warm
+        link checked against the record of an earlier cold start) or "none". With no live hardware
+        link (mock, Stock mode, link lost) it is "none"."""
+        live = (
+            not self.mock_mode
+            and self._controller is not None
+            and not self._link_lost
+            and self.state != "STOCK_MODE"
+        )
+        if not live:
+            return {
+                "firmware_verified_by": FIRMWARE_VERIFIED_BY_NONE,
+                "firmware_version": None,
+                "firmware_problem": None,
+            }
+        return {
+            "firmware_verified_by": self._firmware_verified_by,
+            "firmware_version": self._firmware_version,
+            "firmware_problem": self._firmware_problem,
+        }
+
+    def _read_firmware_record(self) -> dict:
+        """The kept firmware record (blocking: run it in a worker thread). Raises ValueError
+        saying why there is none that can be used."""
+        path = self._firmware_record_path
+        if path is None:
+            raise ValueError("no firmware record is kept (daemon.firmware_record_path is not set)")
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            raise ValueError("there is no record of an earlier cold start") from None
+        except Exception as exc:
+            raise ValueError("the firmware record %s can't be read (%s)" % (path, exc)) from exc
+        version = raw.get("firmware_version") if isinstance(raw, dict) else None
+        if not isinstance(version, str) or not version:
+            raise ValueError("the firmware record %s is malformed" % path)
+        return raw
+
+    async def _save_firmware_record(self, announcement: Any) -> None:
+        """Keep a verified cold-start announcement for later warm links: its firmware version and
+        whatever else it identifies (part number, serial number, build date, revision). Only
+        called for an announcement that matched expected_firmware. A failed save is logged, not
+        raised: this link is verified; a later warm link would then ask for a power cycle."""
+        path = self._firmware_record_path
+        if path is None:
+            return
+        record: Dict[str, Any] = {
+            "firmware_version": announcement.firmware_version,
+            "verified_at": time.time(),
+        }
+        for field in ("part_number", "serial_number", "build_date", "revision"):
+            value = getattr(announcement, field, None)
+            if isinstance(value, str) and value:
+                record[field] = value
+        try:
+            await _finish_even_if_cancelled(_to_thread(_write_json_atomically, path, record))
+        except Exception as exc:
+            logger.warning(
+                "Could not save the motor firmware record to %s (%s): a warm restart will ask "
+                "for a power cycle",
+                path,
+                exc,
+            )
+
     async def _write_bring_up_profile(self) -> None:
         """Write a standard profile at the configured minimum weight, and report it as the target.
 
@@ -1176,9 +1359,11 @@ class MotorBridge:
         minimum, the weight the daemon reports at startup, once the weight is off.
 
         Caller holds _cmd_lock; the board confirmed the weight off, or its latch read off and no
-        disengage was needed. Raises if the board's latch reads on now: no load change reaches an
-        engaged motor. On a read-only link (allow_motor_commands False) swolectl refuses the write,
-        as it refuses the daemon's enables there, so it is skipped and logged.
+        disengage was needed. No load change reaches an engaged motor: if the latch reads on again
+        (e.g. a handle press during the bring-up's arm-sensor queries), the disengage is sent
+        again and confirmed first, and if the latch still reads on this raises. On a read-only
+        link (allow_motor_commands False) swolectl refuses the write, as it refuses the daemon's
+        enables there, so it is skipped and logged.
         """
         ctrl = self._controller
         if self.mock_mode or ctrl is None:
@@ -1189,26 +1374,32 @@ class MotorBridge:
                 "profile it holds"
             )
             return
+        configure = getattr(ctrl, "configure_resistance", None)
+        set_profile = getattr(ctrl, "set_profile", None)
+        if not callable(configure) and not callable(set_profile):
+            return  # a controller that takes no profile: keep the daemon's record as it is
         if self._hardware_reports_engaged():
-            raise RuntimeError(
-                "the board's latch reads on, so no profile is written while it may be engaged"
+            logger.warning(
+                "Motor board latched on after the bring-up confirmed it off (e.g. a handle button "
+                "the firmware handles): disengaging again before the minimum-weight profile"
             )
+            await self._send_disengage_after_reconnect()  # raises unless the board confirms off
+            if self._hardware_reports_engaged():
+                raise RuntimeError(
+                    "the board's latch reads on, so no profile is written while it may be engaged"
+                )
         weight_lb = round(float(self.min_weight), 1)
         # Not _set_target_weight_unlocked(): a reconnect runs this before it clears _link_lost,
         # which that refuses. The profile is the one set_weight sends for "standard".
-        if hasattr(ctrl, "configure_resistance") and callable(ctrl.configure_resistance):
+        if callable(configure):
             from swolectl.messages import ResistanceMode, ResistanceProfile
 
             profile = ResistanceProfile.for_mode(weight_lb, ResistanceMode.BASIC)
-            await _finish_even_if_cancelled(_invoke_controller(ctrl.configure_resistance, profile))
-        elif hasattr(ctrl, "set_profile") and callable(ctrl.set_profile):
-            await _finish_even_if_cancelled(
-                _invoke_controller(
-                    ctrl.set_profile, weight_lb=weight_lb, mode="standard", modifier_pct=0
-                )
-            )
+            await _finish_even_if_cancelled(_invoke_controller(configure, profile))
         else:
-            return  # nothing to write to: keep the daemon's record as it is
+            await _finish_even_if_cancelled(
+                _invoke_controller(set_profile, weight_lb=weight_lb, mode="standard", modifier_pct=0)
+            )
         self.target_weight_lb = weight_lb
         self.profile_mode = "standard"
         self.modifier_pct = 0
@@ -1869,6 +2060,7 @@ class MotorBridge:
             "port": self.port,
             "expected_board": self.config.get("serial", {}).get("expected_board", "501-0100_rev004"),
             "expected_firmware": self.config.get("serial", {}).get("expected_firmware", "5.2.18.0"),
+            **self.firmware_status(),
             "zero_offsets": dict(self.cable_zero_offsets),
             "last_calibrated_at": self.last_calibrated_at,
             "bar_tilt_threshold_delta": self.bar_tilt_threshold,

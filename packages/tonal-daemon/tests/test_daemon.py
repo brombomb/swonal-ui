@@ -60,6 +60,17 @@ def make_test_config(mock_mode: bool = True, watchdog_timeout_sec: float = 5.0) 
     }
 
 
+@pytest.fixture(autouse=True)
+def _firmware_record_in_tmp(tmp_path, monkeypatch):
+    """Keep the motor firmware record (MotorBridge._verify_link_firmware()) out of /data/local:
+    a hardware bridge with no daemon.firmware_record_path uses DEFAULT_FIRMWARE_RECORD_PATH."""
+    import src.motor_bridge as bridge_module
+
+    monkeypatch.setattr(
+        bridge_module, "DEFAULT_FIRMWARE_RECORD_PATH", str(tmp_path / "swonal-motor-firmware.json")
+    )
+
+
 class _SampleStream:
     """Stands in for the board's ~50 Hz telemetry on a simple fake controller: replaces
     ctrl.telemetry with a fresh copy every 20 ms (swolectl decodes a new object per frame), so the
@@ -2429,7 +2440,6 @@ async def test_link_lost_during_enable_keeps_fault_and_skips_later_writes(monkey
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     log: list = []
     ctrl = LinkFakeController("ctrl", log)
-    ctrl.configured_profile = None  # enable_resistance() has to send the profile first
 
     def lose_reader_and_wait():
         # The reader thread exits but the transport still accepts writes; the bridge's
@@ -2451,13 +2461,15 @@ async def test_link_lost_during_enable_keeps_fault_and_skips_later_writes(monkey
         if lost_during == "enable":
             lose_reader_and_wait()
 
-    ctrl.configure_resistance = configure_resistance
-    ctrl.enable_resistance = enable_resistance
-
     bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
     events: list = []
     bridge.register_telemetry_callback(lambda ev: events.append(ev))
     await bridge.initialize()
+    # Installed after the bring-up, which writes its own minimum-weight profile: the write under
+    # test is the one enable_resistance() sends first.
+    ctrl.configured_profile = None  # enable_resistance() has to send the profile first
+    ctrl.configure_resistance = configure_resistance
+    ctrl.enable_resistance = enable_resistance
     try:
         with pytest.raises(RuntimeError, match="link lost"):
             await bridge.enable_resistance()
