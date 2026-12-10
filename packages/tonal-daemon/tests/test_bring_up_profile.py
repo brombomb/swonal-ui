@@ -1484,17 +1484,21 @@ async def _experimental_board_back_from_stock(monkeypatch, record_path, log):
         _experimental_config(), controller=first, controller_factory=lambda port: after_stock
     )
     await bridge.initialize()
-    await bridge.set_target_weight(100.0, "bell_eccentric")
-    await bridge.release_port()
-    record_path.unlink()  # e.g. the first start after updating, or a record lost meanwhile
-    after_stock.profile_error = OSError(5, "write failed: [Errno 5] I/O error")
-    with pytest.raises(DisengageNotConfirmedError) as raised:
-        await bridge.initialize()
-    assert type(raised.value).__name__ == "MotorFirmwareNotVerifiedError"
-    assert bridge._controller is after_stock and bridge.state == "FAULT"
-    assert bridge.profile_mode == "bell_eccentric" and bridge.target_weight_lb == 100.0
-    await bridge.disable_resistance()  # WEIGHT OFF, confirmed by a fresh sample
-    assert bridge._board_disengage_confirmed()
+    try:
+        await bridge.set_target_weight(100.0, "bell_eccentric")
+        await bridge.release_port()
+        record_path.unlink()  # e.g. the first start after updating, or a record lost meanwhile
+        after_stock.profile_error = OSError(5, "write failed: [Errno 5] I/O error")
+        with pytest.raises(DisengageNotConfirmedError) as raised:
+            await bridge.initialize()
+        assert type(raised.value).__name__ == "MotorFirmwareNotVerifiedError"
+        assert bridge._controller is after_stock and bridge.state == "FAULT"
+        assert bridge.profile_mode == "bell_eccentric" and bridge.target_weight_lb == 100.0
+        await bridge.disable_resistance()  # WEIGHT OFF, confirmed by a fresh sample
+        assert await _wait_for(bridge._board_disengage_confirmed)  # a sample after the write
+    except BaseException:
+        await _stop_loop(bridge)
+        raise
     return bridge, after_stock
 
 
@@ -1557,7 +1561,7 @@ async def test_disabling_experimental_modes_on_a_contradicted_link_writes_nothin
         with pytest.raises(RuntimeError, match="Firmware mismatch"):
             await bridge.initialize()
         await bridge.disable_resistance()
-        assert bridge._board_disengage_confirmed()
+        assert await _wait_for(bridge._board_disengage_confirmed)  # a sample after the write
         mark = len(_writes(log, "board"))
         reply = await bridge.set_experimental_modes_enabled(False)
         assert _writes(log, "board")[mark:] == []

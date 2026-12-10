@@ -1349,7 +1349,9 @@ class MotorBridge:
                 )
 
         firmware_problem = await self._verify_link_firmware(announcement, expected_fw)
-        self._link_takes_minimum_profile = True  # no other firmware announced on this link
+        # No other firmware version announced on this link (none, the expected one, or one
+        # without a readable version): the bring-up writes the minimum here itself.
+        self._link_takes_minimum_profile = True
         profile_error: Optional[Exception] = None
         redisengage_error: Optional[DisengageNotConfirmedError] = None
         if write_profile:
@@ -2229,6 +2231,14 @@ class MotorBridge:
                             try:
                                 if await self._write_bring_up_profile():
                                     deferred = None  # settled at the minimum (see the docstring)
+                            except DisengageNotConfirmedError as exc:
+                                # The latch read on again and its disengage wasn't confirmed:
+                                # count the weight as possibly on, as the bring-up does.
+                                self.weight_enabled = True
+                                deferred = (
+                                    "the minimum-weight standard profile was not written (%s); %s"
+                                    % (exc, problem)
+                                )
                             except Exception as exc:
                                 deferred = (
                                     "the minimum-weight standard profile was not written (%s); %s"
@@ -2238,8 +2248,8 @@ class MotorBridge:
                         deferred = "%s; %s" % (deferred, FIRMWARE_POWER_CYCLE_HINT)
                     if deferred is not None:
                         logger.warning(
-                            "Experimental modes disabled; the revert to standard is not written "
-                            "while the motor firmware isn't verified (%s)",
+                            "Experimental modes disabled; the revert to standard was not written "
+                            "and stays owed (%s)",
                             deferred,
                         )
                     elif problem is not None:
