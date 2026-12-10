@@ -463,8 +463,9 @@ class ModeSwitcher:
                 # No bring-up, so none of its disengage either. A controller still open (Switch
                 # to Custom while already in Custom, or after a bring-up that failed) keeps its
                 # link and state: send it a WEIGHT OFF instead, or say that the weight may be on
-                # if that fails. With no controller open (after Stock) this only clears the
-                # record. A read-only link gets none, as with the automatic cutoffs: it would
+                # if that fails. With no controller open (after Stock) nothing is written and
+                # nothing is cleared: a weight counted as possibly on is said to be. A read-only
+                # link gets none, as with the automatic cutoffs: it would
                 # only be refused, and put the bridge in FAULT.
                 read_only = getattr(self.motor_bridge, "_read_only_link", None)
                 if callable(read_only) and read_only():
@@ -486,6 +487,11 @@ class ModeSwitcher:
                         sent = _weight_off_sent(self.motor_bridge)
                         if sent:  # a motor link is still open
                             port_problem += "; " + sent
+                        elif _weight_possibly_on(self.motor_bridge):
+                            port_problem += (
+                                "; no motor link is open, so no WEIGHT OFF could be sent and the "
+                                "weight may be on"
+                            )
                 held = MotorPortStillHeld(
                     "%s: the motor was not (re)initialized; switch to Custom Mode again "
                     "(reboot the Tonal if this persists)" % port_problem
