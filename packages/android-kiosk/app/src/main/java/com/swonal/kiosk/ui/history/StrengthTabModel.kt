@@ -26,6 +26,7 @@ internal object StrengthTabModel {
     const val NOT_COUNTED = "Not counted yet"
     const val LOADING = "Loading…"
     const val ERROR = "Couldn't load your Strength Score."
+    const val TRY_AGAIN = "Try again"
     const val NO_PROFILE = "No profile selected."
 
     /**

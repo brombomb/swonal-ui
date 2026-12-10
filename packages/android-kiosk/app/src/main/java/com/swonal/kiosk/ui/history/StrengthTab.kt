@@ -30,9 +30,10 @@ import kotlinx.coroutines.withContext
 import java.util.TimeZone
 
 /**
- * Strength tab (docs/history-design.md §15): the lifter's Strength Score, then Upper body, Lower body and
- * Core with their muscle groups. Everything comes from [strengthReportFor]; the score is report-only and
- * never changes a weight. A failed read shows an error row, never zeros.
+ * Strength tab (docs/history-design.md §15), starting with the lifter's Strength Score and their Upper
+ * body, Lower body and Core cards (each with its muscle groups); more sections are added as one call each
+ * in the body builder ([StrengthPanel]'s `render`). Everything comes from [strengthReportFor]; the score is
+ * report-only and never changes a weight. A failed read shows an error row, never zeros.
  */
 class StrengthTab : HistoryPage {
     override val title: String = "Strength"
@@ -62,7 +63,8 @@ private data class StrengthShown(val report: StrengthReport, val unit: String, v
  * [StrengthTabModel.LoadKey] changes: a set logged, edited or undone (`setsLoggedFlow`), the lifter's
  * weight unit, or the exercise list (an edited group, accessory, place, sides or tracking reclassifies a
  * move). The score doesn't depend on the clock, so there is no timed reload: the "since" date is worded
- * with the kiosk's time zone and year when the panel renders, and a zone change while it stays on screen
+ * with the kiosk's time zone and year when the panel renders, and any date window a section uses (a
+ * 3-month range, say) is likewise taken when the body renders; a zone change while it stays on screen
  * shows on its next build or reload. A reload keeps the content and scroll on screen until its result
  * arrives, and a result equal to the one shown leaves the views untouched.
  */
@@ -351,7 +353,7 @@ private class StrengthPanel(
         })
         if (retry) {
             body.addView(TextView(ctx).apply {
-                text = "Try again"
+                text = StrengthTabModel.TRY_AGAIN
                 textSize = BODY_TEXT_SP
                 gravity = Gravity.CENTER
                 includeFontPadding = false
