@@ -167,12 +167,13 @@ def rotate_stdio_log(
     return True
 
 
-def rotate_open_file(log_file: IO[str], path: str) -> IO[str] | None:
+def rotate_open_file(log_file: IO[str], path: str, warn: bool = True) -> IO[str] | None:
     """Rotate a log this process opened itself for append: close it, rename it to LOG.1, open a new one.
 
     For a log with one writer (librespot's, written only by LibrespotBridge). Returns the file to
     write to from now on: the new one, the old path opened again if the rename failed, or None if no
-    file can be opened (the caller then stops writing the log). Never raises.
+    file can be opened (the caller then stops writing the log). Never raises. A failed rename is
+    logged only if `warn` (a caller retrying after a failure has already said so).
     """
     try:
         log_file.close()
@@ -181,7 +182,8 @@ def rotate_open_file(log_file: IO[str], path: str) -> IO[str] | None:
     try:
         os.replace(path, rotated_path(path))
     except OSError as exc:
-        logger.warning("Could not rotate %s: %s", path, exc)
+        if warn:
+            logger.warning("Could not rotate %s: %s", path, exc)
     try:
         return open(path, "a", encoding="utf-8")
     except OSError as exc:

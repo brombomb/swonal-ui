@@ -14,7 +14,7 @@ import time
 import urllib.request
 from typing import IO, Any, Callable, Optional
 
-from src.log_rotation import max_bytes as log_max_bytes, rotate_open_file
+from src.log_rotation import interval as log_rotation_interval, max_bytes as log_max_bytes, rotate_open_file
 
 logger = logging.getLogger("tonal-daemon.librespot")
 
@@ -68,7 +68,12 @@ class LibrespotBridge:
         self.log_path = log_path
         # librespot's log is rotated by rename once it reaches this size (see _write_log_line).
         self.log_max_bytes = log_max_bytes()
-        self._log_rotation_failed = False
+        # After a rename that failed (a transient filesystem error), the next try waits this long, as daemon.log's
+        # checks do; a failure streak is warned about once.
+        self.log_rotation_retry_after = log_rotation_interval()
+        self._log_rotation_retry_at = 0.0
+        self._log_rotation_failing = False
+        self._clock = time.monotonic
         self.device_name = device_name
         self.zeroconf_port = zeroconf_port
         self.pcm_port = pcm_port
@@ -424,18 +429,27 @@ class LibrespotBridge:
 
         This bridge is the log's only writer, so it rotates it itself, by rename (see log_rotation): no line is lost and
         nothing outside this process takes part. Returns the file to write the next line to; None once none can be
-        opened. Never raises. If a rotation can't rename the log, it is no longer rotated (logged once), instead of
-        retrying, and warning, on every line.
+        opened. Never raises. If a rotation can't rename the log, it goes on in the same file and the next rotation is
+        tried on the first line written log_rotation_retry_after seconds later, not on every line. A failure streak is
+        warned about when it starts (the rename's error, then when it will be tried again), and logged when the log
+        rotates again.
         """
         try:
             log_file.write(line + "\n")
             log_file.flush()
-            if not self._log_rotation_failed and os.fstat(log_file.fileno()).st_size >= self.log_max_bytes:
-                log_file = rotate_open_file(log_file, self.log_path)
-                if log_file is not None and os.fstat(log_file.fileno()).st_size >= self.log_max_bytes:
-                    self._log_rotation_failed = True
-                    logger.warning("%s could not be rotated; not tried again while the daemon runs",
-                                   self.log_path)
+            stat = os.fstat(log_file.fileno())
+            if stat.st_size >= self.log_max_bytes and self._clock() >= self._log_rotation_retry_at:
+                log_file = rotate_open_file(log_file, self.log_path, warn=not self._log_rotation_failing)
+                if log_file is not None and os.fstat(log_file.fileno()).st_ino == stat.st_ino:
+                    # The same file opened again: the rename failed.
+                    self._log_rotation_retry_at = self._clock() + self.log_rotation_retry_after
+                    if not self._log_rotation_failing:
+                        self._log_rotation_failing = True
+                        logger.warning("%s could not be rotated; trying again after %g s",
+                                       self.log_path, self.log_rotation_retry_after)
+                elif log_file is not None and self._log_rotation_failing:
+                    self._log_rotation_failing = False
+                    logger.info("%s rotated again", self.log_path)
         except Exception:
             pass
         return log_file

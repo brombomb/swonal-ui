@@ -387,26 +387,112 @@ def test_librespots_log_is_rotated_where_it_is_written(tmp_path):
     assert len(kept) > 5
 
 
-def test_librespots_log_that_cannot_be_renamed_warns_once_and_is_written_on(tmp_path, monkeypatch, caplog):
+class _Clock:
+    """A monotonic clock the test moves by hand."""
+
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+def _bridge_with_failing_renames(tmp_path, monkeypatch, fail_times):
+    """A bridge with a 100-byte cap and a hand-moved clock, whose first `fail_times` renames fail (then real ones)."""
     path = tmp_path / "swonal-librespot.log"
     bridge = LibrespotBridge(log_path=str(path), mock_mode=True)
     bridge.log_max_bytes = 100
+    bridge.log_rotation_retry_after = 30.0
+    bridge._clock = _Clock()
     renames = []
+    real_replace = os.replace
 
-    def failing_replace(src, dst):
+    def flaky_replace(src, dst):
         renames.append(src)
-        raise PermissionError(13, "denied", src)
+        if len(renames) <= fail_times:
+            raise PermissionError(13, "denied", src)
+        return real_replace(src, dst)
 
-    monkeypatch.setattr(log_rotation.os, "replace", failing_replace)
+    monkeypatch.setattr(log_rotation.os, "replace", flaky_replace)
+    return path, bridge, renames
+
+
+def _write(bridge, f, lines):
+    for line in lines:
+        f = bridge._write_log_line(f, line)
+    return f
+
+
+def test_librespots_log_that_cannot_be_renamed_is_retried_after_a_cooldown_and_warned_once(
+    tmp_path, monkeypatch, caplog
+):
+    path, bridge, renames = _bridge_with_failing_renames(tmp_path, monkeypatch, fail_times=10**6)
     f = open(path, "a")  # noqa: SIM115 - the bridge replaces it as it rotates
+    lines = [f"librespot line {i:03d}" for i in range(60)]
     with caplog.at_level(logging.WARNING):
-        for i in range(30):
-            f = bridge._write_log_line(f, f"librespot line {i:03d}")
+        f = _write(bridge, f, lines[:20])
+        assert len(renames) == 1, "not retried on every line"
+        bridge._clock.now += 29.9
+        f = _write(bridge, f, lines[20:40])
+        assert len(renames) == 1, "not retried before the cooldown"
+        bridge._clock.now += 0.1
+        f = _write(bridge, f, lines[40:60])
     f.close()
 
-    assert len(renames) == 1, "not retried on every line"
-    assert sum(r.levelno == logging.WARNING for r in caplog.records) == 2  # the failed rename, then "not tried again"
-    assert path.read_text().splitlines() == [f"librespot line {i:03d}" for i in range(30)]
+    assert len(renames) == 2, "retried once the cooldown is over"
+    # One failure streak, warned about when it starts: the failed rename, then "trying again after 30 s".
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 2, warnings
+    assert warnings[1] == f"{path} could not be rotated; trying again after 30 s"
+    assert path.read_text().splitlines() == lines
+
+
+def test_librespots_rotation_resumes_once_a_failed_rename_works_again(tmp_path, monkeypatch, caplog):
+    # A transient failure: the next try, after the cooldown, rotates, and the log stays bounded from then on.
+    path, bridge, renames = _bridge_with_failing_renames(tmp_path, monkeypatch, fail_times=1)
+    f = open(path, "a")  # noqa: SIM115 - the bridge replaces it as it rotates
+    lines = [f"librespot line {i:03d}" for i in range(40)]
+    with caplog.at_level(logging.INFO):
+        f = _write(bridge, f, lines[:10])
+        assert len(renames) == 1
+        bridge._clock.now += 30.0
+        f = _write(bridge, f, lines[10:40])
+    f.close()
+
+    assert len(renames) >= 2
+    assert path.stat().st_size < 100
+    assert Path(rotated_path(str(path))).stat().st_size >= 100
+    kept = (Path(rotated_path(str(path))).read_text() + path.read_text()).splitlines()
+    assert kept == lines[-len(kept):]
+    assert f"{path} rotated again" in [r.getMessage() for r in caplog.records]
+    # The streak is over.
+    assert not bridge._log_rotation_failing
+
+
+def test_a_failed_rename_of_a_log_cut_meanwhile_is_not_taken_for_a_rotation(tmp_path, monkeypatch, caplog):
+    # Whether a rename worked is judged by the file, not by its size: a retry whose rename fails while something else
+    # has cut the log below the cap is still a failure, not "rotated again".
+    path, bridge, renames = _bridge_with_failing_renames(tmp_path, monkeypatch, fail_times=10**6)
+    failing_replace = log_rotation.os.replace
+
+    def cut_then_fail(src, dst):
+        if len(renames) == 1:
+            with open(src, "w"):
+                pass
+        return failing_replace(src, dst)
+
+    monkeypatch.setattr(log_rotation.os, "replace", cut_then_fail)
+    f = open(path, "a")  # noqa: SIM115 - the bridge replaces it as it rotates
+    with caplog.at_level(logging.INFO):
+        f = _write(bridge, f, [f"librespot line {i:03d}" for i in range(10)])
+        bridge._clock.now += 30.0
+        f = _write(bridge, f, [f"librespot line {i:03d}" for i in range(10, 20)])
+    f.close()
+
+    assert len(renames) == 2
+    assert not Path(rotated_path(str(path))).exists()
+    assert bridge._log_rotation_failing
+    assert f"{path} rotated again" not in [r.getMessage() for r in caplog.records]
 
 
 def test_librespots_cap_comes_from_the_environment(monkeypatch):
