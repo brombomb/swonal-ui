@@ -2,8 +2,8 @@ import type { AccessoryType, DynamicMode, RoutineStep, StepLoadStatus } from '..
 import { setWeightCommand } from './units';
 
 // The motor messages this client sends and what it tells the lifter about the answers. The client only asks: a
-// kiosk owes a step's load until the weight is off, server-app refuses one while the weight is on, and nothing here
-// turns the weight off to make a change.
+// kiosk owes a step's load until the weight is off, server-app refuses one while the weight is on (the client then
+// owes it itself, OwedStepLoad), and nothing here turns the weight off to make a change.
 
 /** A weight with its mode and modifier, as a routine step or a suggestion gives it. */
 export interface WeightLoad {
@@ -105,7 +105,7 @@ export interface SentStepLoad {
  *
  * `untilStepChanges`: an AUTO step refused because the kiosk can't tell its weight yet (AUTO_UNKNOWN). Nothing was
  * loaded and nothing loads it later, while the motor is ready to engage on the previous step's load, so the lifter
- * is told until the step changes, as for a refused step load on server-app (isStepLoadRefusal). A `'clear'` leaves
+ * is told until the step changes, as for a step load server-app refused (isStepLoadRefusal). A `'clear'` leaves
  * that kept notice: a newer load for the same step (a lifter switch's weight) doesn't load what the refused one didn't.
  * For the same reason an AUTO_UNKNOWN refusal of an older load for the step shown ([stepLoads]: the step loads sent for
  * it) is shown too, even when that newer load was sent before the refusal came back; one for a step the lifter has
@@ -144,9 +144,10 @@ export const LOAD_REFUSED_LINK_LOST = "The motor is reconnecting, so that change
 export const STEP_LOAD_REFUSED_WEIGHT_ON =
   "The weight was on, so this step's attachment, weight or both were not loaded. Turn the weight off and set them yourself before lifting.";
 /**
- * An app-made load refused because the weight is on, now owed on server-app (see OwedStepLoad): it goes out once a
- * live frame reads the weight off. Shown until it goes out, the step changes, or it is dropped (then
- * STEP_LOAD_REFUSED_WEIGHT_ON, or STEP_LOAD_REFUSED_LINK_LOST after a link loss, takes its place).
+ * An app-made load refused because the weight is on, now owed on server-app (see OwedStepLoad): it goes out once
+ * live frames have read the weight off for a moment. Shown until it goes out, the lifter sets it, the step changes,
+ * or it is dropped (then STEP_LOAD_REFUSED_WEIGHT_ON, or STEP_LOAD_REFUSED_LINK_LOST after a link loss, takes its
+ * place).
  */
 export const STEP_LOAD_OWED_WEIGHT_ON =
   "The weight is on, so this step's attachment, weight or both load once you turn the weight off.";

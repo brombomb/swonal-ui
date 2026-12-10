@@ -1,13 +1,26 @@
 import { describe, expect, it } from 'vitest';
 import type { WeightLoad } from '../src/client/src/utils/motorCommands';
 import { AccessoryDeclaration, expectAccessoryMessage } from '../src/client/src/utils/accessoryDeclaration';
-import { OwedStepLoad, owedLoadBackoffMs, type OwedLoadFrame } from '../src/client/src/utils/owedStepLoad';
+import {
+  flaggedStepLoadMessages,
+  OWED_LOAD_MAX_REFUSED_DELIVERIES,
+  OWED_LOAD_REFUSAL_MATCH_MS,
+  OWED_LOAD_SETTLE_MS,
+  OwedStepLoad,
+  owedLoadBackoffMs,
+  type OwedFrameResult,
+  type OwedLoadFrame,
+} from '../src/client/src/utils/owedStepLoad';
 
 const STEP = 7;
+const SETTLE = OWED_LOAD_SETTLE_MS;
 const LOAD: WeightLoad = { weightLb: 60, mode: 'standard', modifierPct: 0 };
 const OTHER_LOAD: WeightLoad = { weightLb: 30, mode: 'standard', modifierPct: 0 };
+/** The hook's count of messages received on its socket: each refusal and frame is the next one. */
+let messages = 0;
+const next = () => ++messages;
 
-/** A live frame (not the server's snapshot) with the board link up, the weight on and the motor on HANDLES. */
+/** A live frame (not the server's snapshot) with the board link up, the weight on and the motor on HANDLES at 45 lb. */
 function frame(overrides: Partial<OwedLoadFrame> = {}): OwedLoadFrame {
   return {
     mode: 'CUSTOM',
@@ -22,162 +35,333 @@ function frame(overrides: Partial<OwedLoadFrame> = {}): OwedLoadFrame {
 }
 const off = (overrides: Partial<OwedLoadFrame> = {}) => frame({ weight_enabled: false, ...overrides });
 
-/** A step load for BAR + 60 lb sent for [STEP], both parts refused because the weight is on. */
+/** Weight-off frames at [startMs] and again [SETTLE] later; returns what the second did. */
+function settle(owed: OwedStepLoad, startMs = 0, overrides: Partial<OwedLoadFrame> = {}): OwedFrameResult {
+  expect(owed.frame(off(overrides), STEP, true, startMs, next())).toBeNull();
+  return owed.frame(off(overrides), STEP, true, startMs + SETTLE, next());
+}
+
+/** A step load for BAR + 60 lb sent for [STEP] at 0, both parts refused because the weight is on. */
 function owedBoth(): OwedStepLoad {
   const owed = new OwedStepLoad();
-  owed.sent('BAR', LOAD, STEP);
-  expect(owed.refused('set_accessory', 'ENGAGED', STEP, 0)).toBe(true);
-  expect(owed.refused('set_weight', 'ENGAGED', STEP, 0)).toBe(true);
+  owed.sent('BAR', LOAD, STEP, 0);
+  expect(owed.refused('set_accessory', 'ENGAGED', STEP, 0, next())).toBe('owed');
+  expect(owed.refused('set_weight', 'ENGAGED', STEP, 0, next())).toBe('owed');
   return owed;
 }
+
+const BOTH = { deliver: { accessory: 'BAR', load: LOAD }, partial: false };
+const WEIGHT_ONLY = { deliver: { accessory: null, load: LOAD }, partial: false };
 
 describe('OwedStepLoad: a refused step load becomes owed', () => {
   it('owes each part refused because the weight is on', () => {
     const owed = new OwedStepLoad();
-    owed.sent('BAR', LOAD, STEP);
+    owed.sent('BAR', LOAD, STEP, 0);
     expect(owed.current).toBeNull();
-    expect(owed.refused('set_accessory', 'ENGAGED', STEP, 0)).toBe(true);
+    expect(owed.refused('set_accessory', 'ENGAGED', STEP, 0, next())).toBe('owed');
     expect(owed.current).toEqual({ accessory: 'BAR', load: null });
-    expect(owed.refused('set_weight', 'ENGAGED', STEP, 0)).toBe(true);
+    expect(owed.refused('set_weight', 'ENGAGED', STEP, 0, next())).toBe('owed');
     expect(owed.current).toEqual({ accessory: 'BAR', load: LOAD });
   });
 
-  it('owes nothing for a part that was not sent, a second refusal of the same part, or another code', () => {
+  it('owes nothing for a part not sent, a second refusal of the same part, or another code', () => {
     const owed = new OwedStepLoad();
-    owed.sent(null, LOAD, STEP);
-    expect(owed.refused('set_accessory', 'ENGAGED', STEP, 0)).toBe(false);
-    expect(owed.refused('set_weight', 'LOCKED', STEP, 0)).toBe(false);
-    expect(owed.refused('set_weight', 'ENGAGED', STEP, 0)).toBe(true);
-    owed.frame(off(), STEP, true, 0);
-    expect(owed.current).toBeNull();
-    // The one refusal the delivery can take was taken; another refusal of the weight names nothing of this client's.
-    expect(owed.refused('set_weight', 'ENGAGED', STEP, 0)).toBe(true);
-    expect(owed.refused('set_weight', 'ENGAGED', STEP, 0)).toBe(false);
+    owed.sent(null, LOAD, STEP, 0);
+    expect(owed.refused('set_accessory', 'ENGAGED', STEP, 0, next())).toBe(false);
+    expect(owed.refused('set_weight', 'LOCKED', STEP, 0, next())).toBe(false);
+    expect(owed.refused('set_weight', 'ENGAGED', STEP, 0, next())).toBe('owed');
+    expect(owed.refused('set_weight', 'ENGAGED', STEP, 0, next())).toBe(false);
+    expect(owed.current).toEqual({ accessory: null, load: LOAD });
+    expect(settle(owed, 1)).toEqual(WEIGHT_ONLY);
+    // The one refusal the delivery can take, then nothing more.
+    expect(owed.refused('set_weight', 'ENGAGED', STEP, 1 + SETTLE, next())).toBe('owed');
+    expect(owed.refused('set_weight', 'ENGAGED', STEP, 1 + SETTLE, next())).toBe(false);
   });
 
   it('owes nothing before any step load went out', () => {
-    expect(new OwedStepLoad().refused('set_weight', 'ENGAGED', STEP, 0)).toBe(false);
+    expect(new OwedStepLoad().refused('set_weight', 'ENGAGED', STEP, 0, next())).toBe(false);
   });
 
   it('never owes a load refused because the link is down, and drops what was owed', () => {
     const owed = owedBoth();
-    expect(owed.refused('set_weight', 'LINK_LOST', STEP, 0)).toBe(false);
+    expect(owed.refused('set_weight', 'LINK_LOST', STEP, 0, next())).toBe(false);
     expect(owed.current).toBeNull();
     // The link loss also forgets the load sent: a refusal coming back later is no reason to owe it.
-    expect(owed.refused('set_accessory', 'ENGAGED', STEP, 0)).toBe(false);
+    expect(owed.refused('set_accessory', 'ENGAGED', STEP, 0, next())).toBe(false);
   });
 
   it('owes nothing when the step changed between the send and the refusal', () => {
     const owed = new OwedStepLoad();
-    owed.sent('BAR', LOAD, STEP);
-    expect(owed.refused('set_weight', 'ENGAGED', STEP + 1, 0)).toBe(false);
+    owed.sent('BAR', LOAD, STEP, 0);
+    expect(owed.refused('set_weight', 'ENGAGED', STEP + 1, 0, next())).toBe(false);
     expect(owed.current).toBeNull();
+  });
+
+  it(`owes nothing for a refusal more than ${OWED_LOAD_REFUSAL_MATCH_MS} ms after the load (someone else's)`, () => {
+    const owed = new OwedStepLoad();
+    owed.sent('BAR', LOAD, STEP, 1000);
+    expect(owed.refused('set_weight', 'ENGAGED', STEP, 1000 + OWED_LOAD_REFUSAL_MATCH_MS + 1, next())).toBe(false);
+    expect(owed.refused('set_accessory', 'ENGAGED', STEP, 1000 + OWED_LOAD_REFUSAL_MATCH_MS, next())).toBe('owed');
+  });
+
+  it('owes nothing for a part a live frame already showed on the motor, and says it was applied, once', () => {
+    const owed = new OwedStepLoad();
+    owed.sent('BAR', LOAD, STEP, 0);
+    owed.frame(off({ accessory: 'BAR', target_weight_lb: 60 }), STEP, true, 0, next());
+    expect(owed.refused('set_accessory', 'ENGAGED', STEP, 0, next())).toBe('applied');
+    expect(owed.refused('set_weight', 'ENGAGED', STEP, 0, next())).toBe('applied');
+    expect(owed.refused('set_weight', 'ENGAGED', STEP, 0, next())).toBe(false);
+    expect(owed.current).toBeNull();
+    // Only a part sent: one the lifter picked since isn't the step load's.
+    const picked = new OwedStepLoad();
+    picked.sent('BAR', null, STEP, 0);
+    picked.lifterPicked('set_accessory');
+    expect(picked.refused('set_accessory', 'ENGAGED', STEP, 0, next())).toBe(false);
+  });
+
+  it('a step that keeps the weight: the attachment is owed, the unchanged weight is applied', () => {
+    const owed = new OwedStepLoad();
+    owed.frame(frame({ target_weight_lb: 60 }), STEP, true, 0, next());
+    owed.sent('BAR', LOAD, STEP, 0);
+    owed.frame(frame({ target_weight_lb: 60 }), STEP, true, 10, next());
+    expect(owed.refused('set_accessory', 'ENGAGED', STEP, 20, next())).toBe('owed');
+    expect(owed.refused('set_weight', 'ENGAGED', STEP, 20, next())).toBe('applied');
+    expect(owed.current).toEqual({ accessory: 'BAR', load: null });
+  });
+
+  it('forgets a load sent longer ago than a refusal can answer', () => {
+    const owed = new OwedStepLoad();
+    owed.sent('BAR', null, STEP, 0);
+    owed.frame(off({ accessory: 'BAR' }), STEP, true, OWED_LOAD_REFUSAL_MATCH_MS + 1, next());
+    expect(owed.refused('set_accessory', 'ENGAGED', STEP, OWED_LOAD_REFUSAL_MATCH_MS + 1, next())).toBe(false);
+  });
+
+  it("still owes a part the frames don't show: not the snapshot, not another mode", () => {
+    const owed = new OwedStepLoad();
+    owed.sent('BAR', LOAD, STEP, 0);
+    owed.frame(off({ accessory: 'BAR', snapshot: true }), STEP, true, 0, next());
+    owed.frame(off({ target_weight_lb: 60, profile_mode: 'eccentric' }), STEP, true, 0, next());
+    expect(owed.refused('set_accessory', 'ENGAGED', STEP, 0, next())).toBe('owed');
+    expect(owed.refused('set_weight', 'ENGAGED', STEP, 0, next())).toBe('owed');
   });
 });
 
-describe('OwedStepLoad: delivered only on a fresh, confirmed weight-off frame', () => {
-  it('sends the owed load on the first live frame reading the weight off, with the link up', () => {
+describe('OwedStepLoad: delivered only on fresh, confirmed weight-off frames', () => {
+  it('sends the owed load once live frames have read the weight off for the settle time, with the link up', () => {
     const owed = owedBoth();
-    expect(owed.frame(frame(), STEP, true, 0)).toBeNull();
-    expect(owed.frame(off(), STEP, true, 0)).toEqual({ deliver: { accessory: 'BAR', load: LOAD } });
+    expect(owed.frame(frame(), STEP, true, 0, next())).toBeNull();
+    expect(owed.frame(off(), STEP, true, 1000, next())).toBeNull();
+    expect(owed.frame(off(), STEP, true, 1000 + SETTLE - 1, next())).toBeNull();
+    expect(owed.frame(off(), STEP, true, 1000 + SETTLE, next())).toEqual(BOTH);
     expect(owed.current).toBeNull();
   });
 
-  it("never sends on the server's cached snapshot, even one reading the weight off", () => {
+  it('starts the settle time again after any frame that is not a confirmed weight-off one', () => {
     const owed = owedBoth();
-    expect(owed.frame(off({ snapshot: true }), STEP, true, 0)).toBeNull();
+    let t = 0;
+    for (const interruption of [frame(), off({ mode: 'STOCK' }), frame({ weight_enabled: undefined })]) {
+      expect(owed.frame(interruption, STEP, true, t, next())).toBeNull();
+      expect(owed.frame(off(), STEP, true, t + 1, next())).toBeNull();
+      expect(owed.frame(interruption, STEP, true, t + SETTLE / 2, next())).toBeNull();
+      expect(owed.frame(off(), STEP, true, t + SETTLE, next())).toBeNull();
+      expect(owed.frame(off(), STEP, true, t + SETTLE + SETTLE / 2, next())).toBeNull();
+      t += SETTLE * 4;
+    }
+    // And after a frame handled while the daemon link or this socket was down.
+    expect(owed.frame(frame(), STEP, true, t, next())).toBeNull();
+    expect(owed.frame(off(), STEP, true, t + 1, next())).toBeNull();
+    expect(owed.frame(off(), STEP, false, t + SETTLE / 2, next())).toBeNull();
+    expect(owed.frame(off(), STEP, true, t + SETTLE, next())).toBeNull();
+    expect(owed.frame(off(), STEP, true, t + SETTLE * 2, next())).toEqual(BOTH);
+  });
+
+  it("never sends on the server's cached snapshot, even ones reading the weight off", () => {
+    const owed = owedBoth();
+    expect(owed.frame(off({ snapshot: true }), STEP, true, 0, next())).toBeNull();
+    expect(owed.frame(off({ snapshot: true }), STEP, true, SETTLE * 10, next())).toBeNull();
     expect(owed.current).not.toBeNull();
   });
 
   it('never sends while the weight is on, or when the frame does not say it is off', () => {
     const owed = owedBoth();
     for (const weight_enabled of [true, undefined, null, 'false', 0]) {
-      expect(owed.frame(frame({ weight_enabled }), STEP, true, 0)).toBeNull();
+      for (const at of [0, SETTLE, SETTLE * 2]) {
+        expect(owed.frame(frame({ weight_enabled }), STEP, true, at, next())).toBeNull();
+      }
     }
     expect(owed.current).toEqual({ accessory: 'BAR', load: LOAD });
   });
 
   it('never sends while the server has no daemon link or this socket is closed', () => {
     const owed = owedBoth();
-    expect(owed.frame(off(), STEP, false, 0)).toBeNull();
+    expect(owed.frame(off(), STEP, false, 0, next())).toBeNull();
+    expect(owed.frame(off(), STEP, false, SETTLE * 2, next())).toBeNull();
     expect(owed.current).not.toBeNull();
-    expect(owed.frame(off(), STEP, true, 0)).toEqual({ deliver: { accessory: 'BAR', load: LOAD } });
+    expect(settle(owed, SETTLE * 3)).toEqual(BOTH);
   });
 
   it('never sends in Stock mode', () => {
     const owed = owedBoth();
-    expect(owed.frame(off({ mode: 'STOCK' }), STEP, true, 0)).toBeNull();
+    expect(owed.frame(off({ mode: 'STOCK' }), STEP, true, 0, next())).toBeNull();
+    expect(owed.frame(off({ mode: 'STOCK' }), STEP, true, SETTLE * 2, next())).toBeNull();
     expect(owed.current).not.toBeNull();
   });
 
   it("drops it on a frame sent while the board link is down (the daemon's weight-off there is no reading)", () => {
     const owed = owedBoth();
-    expect(owed.frame(off({ link_lost: true }), STEP, true, 0)).toEqual({ dropped: 'link' });
+    expect(owed.frame(off({ link_lost: true }), STEP, true, 0, next())).toEqual({ dropped: 'link' });
     expect(owed.current).toBeNull();
-    expect(owed.frame(off(), STEP, true, 0)).toBeNull();
+    expect(settle(owed, SETTLE)).toBeNull();
   });
 
-  it('after a link loss, a load owed again needs a live frame after that refusal', () => {
+  it('forgets the load sent on a link_lost frame, even with nothing owed yet', () => {
+    const owed = new OwedStepLoad();
+    owed.sent('BAR', LOAD, STEP, 0);
+    expect(owed.frame(off({ link_lost: true }), STEP, true, 0, next())).toBeNull();
+    expect(owed.refused('set_accessory', 'ENGAGED', STEP, 0, next())).toBe(false);
+    expect(owed.refused('set_weight', 'ENGAGED', STEP, 0, next())).toBe(false);
+  });
+
+  it('drops it on a link_lost frame received before the refusal, too', () => {
+    const owed = new OwedStepLoad();
+    owed.sent(null, LOAD, STEP, 0);
+    const buffered = next();
+    owed.refused('set_weight', 'ENGAGED', STEP, 0, next());
+    expect(owed.frame(off({ link_lost: true }), STEP, true, 0, buffered)).toEqual({ dropped: 'link' });
+    expect(owed.current).toBeNull();
+  });
+
+  it('after a link loss, a load owed again needs live frames after that refusal', () => {
     const owed = owedBoth();
     expect(owed.clear()).toBe(true);
-    expect(owed.frame(off(), STEP, true, 0)).toBeNull();
-    owed.sent('BAR', LOAD, STEP);
-    owed.refused('set_weight', 'ENGAGED', STEP, 0);
-    expect(owed.frame(off({ snapshot: true }), STEP, true, 0)).toBeNull();
-    expect(owed.frame(off(), STEP, true, 0)).toEqual({ deliver: { accessory: null, load: LOAD } });
+    expect(settle(owed)).toBeNull();
+    owed.sent('BAR', LOAD, STEP, 0);
+    owed.refused('set_weight', 'ENGAGED', STEP, 0, next());
+    expect(owed.frame(off({ snapshot: true }), STEP, true, 0, next())).toBeNull();
+    expect(settle(owed, 1)).toEqual(WEIGHT_ONLY);
   });
 
   it('sends each owed load exactly once, however many weight-off frames follow', () => {
     const owed = owedBoth();
-    const results = Array.from({ length: 30 }, () => owed.frame(off(), STEP, true, 0));
-    expect(results.filter((r) => r !== null && 'deliver' in r)).toHaveLength(1);
-    expect(results[0]).toEqual({ deliver: { accessory: 'BAR', load: LOAD } });
+    const results = Array.from({ length: 60 }, (_, i) => owed.frame(off(), STEP, true, i * 33, next()));
+    expect(results.filter((r) => r !== null && 'deliver' in r)).toEqual([BOTH]);
   });
 });
 
-describe('OwedStepLoad: a refused delivery is owed again, backing off', () => {
+describe('OwedStepLoad: only a frame received after the refusal counts', () => {
+  it('ignores a frame received before the refusal, even one processed after it, and delivers on newer ones', () => {
+    const owed = new OwedStepLoad();
+    owed.sent('BAR', LOAD, STEP, 0);
+    const buffered = next();
+    const refusal = next();
+    expect(owed.refused('set_weight', 'ENGAGED', STEP, 0, refusal)).toBe('owed');
+    // Weight-off frames that came in before the refusal: no delivery, no settle time, no baseline taken from them.
+    expect(owed.frame(off({ target_weight_lb: 10 }), STEP, true, 0, buffered)).toBeNull();
+    expect(owed.frame(off(), STEP, true, SETTLE, refusal)).toBeNull();
+    expect(owed.current).toEqual({ accessory: null, load: LOAD });
+    expect(owed.frame(off(), STEP, true, SETTLE * 2, next())).toBeNull();
+    expect(owed.frame(off(), STEP, true, SETTLE * 3, next())).toEqual(WEIGHT_ONLY);
+  });
+
+  it('waits for frames after the newest refusal when the other part is refused later', () => {
+    const owed = new OwedStepLoad();
+    owed.sent('BAR', LOAD, STEP, 0);
+    owed.refused('set_accessory', 'ENGAGED', STEP, 0, next());
+    const between = next();
+    owed.refused('set_weight', 'ENGAGED', STEP, 0, next());
+    expect(owed.frame(off(), STEP, true, 0, between)).toBeNull();
+    expect(owed.frame(off(), STEP, true, SETTLE * 2, between)).toBeNull();
+    expect(settle(owed, SETTLE * 3)).toEqual(BOTH);
+  });
+
+  it('starts the settle time again when the other part is refused during it', () => {
+    const owed = new OwedStepLoad();
+    owed.sent('BAR', LOAD, STEP, 0);
+    owed.refused('set_accessory', 'ENGAGED', STEP, 0, next());
+    expect(owed.frame(off(), STEP, true, 0, next())).toBeNull();
+    owed.refused('set_weight', 'ENGAGED', STEP, SETTLE / 2, next());
+    expect(owed.frame(off(), STEP, true, SETTLE, next())).toBeNull();
+    expect(owed.frame(off(), STEP, true, SETTLE * 2, next())).toEqual(BOTH);
+  });
+});
+
+describe('OwedStepLoad: a refused delivery is owed again, backing off, and given up', () => {
   it('waits 1 s, then 2 s, ... up to 30 s between deliveries refused in a row', () => {
     expect([0, 1, 2, 3, 5, 6, 10].map(owedLoadBackoffMs)).toEqual([0, 1000, 2000, 4000, 16_000, 30_000, 30_000]);
     const owed = owedBoth();
-    expect(owed.frame(off(), STEP, true, 0)).not.toBeNull();
-    expect(owed.refused('set_weight', 'ENGAGED', STEP, 100)).toBe(true);
-    expect(owed.frame(off(), STEP, true, 1099)).toBeNull();
-    expect(owed.frame(off(), STEP, true, 1100)).toEqual({ deliver: { accessory: null, load: LOAD } });
-    expect(owed.refused('set_weight', 'ENGAGED', STEP, 2000)).toBe(true);
-    expect(owed.frame(off(), STEP, true, 3999)).toBeNull();
-    expect(owed.frame(off(), STEP, true, 4000)).not.toBeNull();
+    expect(settle(owed, 0)).toEqual(BOTH);
+    expect(owed.refused('set_weight', 'ENGAGED', STEP, 600, next())).toBe('owed');
+    expect(owed.frame(off(), STEP, true, 600, next())).toBeNull();
+    expect(owed.frame(off(), STEP, true, 1599, next())).toBeNull();
+    expect(owed.frame(off(), STEP, true, 1600, next())).toEqual(WEIGHT_ONLY);
+    expect(owed.refused('set_weight', 'ENGAGED', STEP, 2000, next())).toBe('owed');
+    expect(owed.frame(off(), STEP, true, 2000, next())).toBeNull();
+    expect(owed.frame(off(), STEP, true, 3999, next())).toBeNull();
+    expect(owed.frame(off(), STEP, true, 4000, next())).toEqual(WEIGHT_ONLY);
   });
 
-  it('starts the backoff again for a new step load', () => {
+  it(`gives up after ${OWED_LOAD_MAX_REFUSED_DELIVERIES} refused deliveries in a row and owes nothing more`, () => {
     const owed = owedBoth();
-    owed.frame(off(), STEP, true, 0);
-    owed.refused('set_weight', 'ENGAGED', STEP, 0);
-    owed.sent(null, OTHER_LOAD, STEP);
-    owed.refused('set_weight', 'ENGAGED', STEP, 0);
-    expect(owed.frame(off(), STEP, true, 0)).toEqual({ deliver: { accessory: null, load: OTHER_LOAD } });
+    let now = 0;
+    let deliveries = 0;
+    for (let round = 1; round <= OWED_LOAD_MAX_REFUSED_DELIVERIES; round += 1) {
+      now += 60_000;
+      expect(settle(owed, now)).toEqual(BOTH);
+      now += SETTLE;
+      deliveries += 1;
+      const last = round === OWED_LOAD_MAX_REFUSED_DELIVERIES;
+      expect(owed.refused('set_accessory', 'ENGAGED', STEP, now, next()), `round ${round}`).toBe(last ? false : 'owed');
+      expect(owed.refused('set_weight', 'ENGAGED', STEP, now, next()), `round ${round}`).toBe(last ? false : 'owed');
+    }
+    expect(deliveries).toBe(OWED_LOAD_MAX_REFUSED_DELIVERIES);
+    expect(owed.current).toBeNull();
+    expect(settle(owed, now + 600_000)).toBeNull();
+  });
+
+  it('counts again from a new step load', () => {
+    const owed = new OwedStepLoad();
+    owed.sent(null, LOAD, STEP, 0);
+    owed.refused('set_weight', 'ENGAGED', STEP, 0, next());
+    let now = 0;
+    for (let round = 1; round < OWED_LOAD_MAX_REFUSED_DELIVERIES; round += 1) {
+      now += 60_000;
+      expect(settle(owed, now)).toEqual(WEIGHT_ONLY);
+      expect(owed.refused('set_weight', 'ENGAGED', STEP, now + SETTLE, next())).toBe('owed');
+    }
+    now += 60_000;
+    owed.sent(null, OTHER_LOAD, STEP, now);
+    owed.refused('set_weight', 'ENGAGED', STEP, now, next());
+    expect(settle(owed, now)).toEqual({ deliver: { accessory: null, load: OTHER_LOAD }, partial: false });
+    expect(owed.refused('set_weight', 'ENGAGED', STEP, now + SETTLE, next())).toBe('owed');
   });
 });
 
 describe('OwedStepLoad: superseded and cancelled', () => {
   it('a newer step drops everything the previous one owed, even parts the new one does not send', () => {
     const owed = owedBoth();
-    owed.sent(null, null, STEP + 1);
+    expect(owed.sent(null, null, STEP + 1, 0)).toBe(true);
+    expect(new OwedStepLoad().sent('BAR', null, STEP, 0)).toBe(false);
     expect(owed.current).toBeNull();
-    expect(owed.frame(off(), STEP + 1, true, 0)).toBeNull();
+    expect(owed.frame(off(), STEP + 1, true, 0, next())).toBeNull();
   });
 
-  it('a step change with no load of its own (a partner rotation) drops it on the next frame', () => {
+  it('a step change with no load of its own (a partner rotation, a tapped Start or Finish) drops it', () => {
     const owed = owedBoth();
-    expect(owed.frame(off(), STEP + 1, true, 0)).toEqual({ dropped: 'step' });
+    expect(owed.frame(off(), STEP + 1, true, 0, next())).toEqual({ dropped: 'step' });
     expect(owed.current).toBeNull();
   });
 
   it("a newer load for the same step (a lifter switch's weight) replaces only the part it carries", () => {
     const owed = owedBoth();
-    owed.sent(null, OTHER_LOAD, STEP);
+    expect(owed.sent(null, OTHER_LOAD, STEP, 0)).toBe(false);
     expect(owed.current).toEqual({ accessory: 'BAR', load: null });
-    owed.refused('set_weight', 'ENGAGED', STEP, 0);
-    expect(owed.frame(off(), STEP, true, 0)).toEqual({ deliver: { accessory: 'BAR', load: OTHER_LOAD } });
+    // Replacing the last part owed leaves nothing owed (its notice goes).
+    const weightOnly = new OwedStepLoad();
+    weightOnly.sent(null, LOAD, STEP, 0);
+    weightOnly.refused('set_weight', 'ENGAGED', STEP, 0, next());
+    expect(weightOnly.sent(null, OTHER_LOAD, STEP, 0)).toBe(true);
+    owed.refused('set_weight', 'ENGAGED', STEP, 0, next());
+    expect(settle(owed, 1)).toEqual({ deliver: { accessory: 'BAR', load: OTHER_LOAD }, partial: false });
   });
 
   it("the lifter's own pick cancels that part, and their refused pick is not taken as the step's", () => {
@@ -187,54 +371,72 @@ describe('OwedStepLoad: superseded and cancelled', () => {
     expect(owed.lifterPicked('set_accessory')).toBe(true);
     expect(owed.current).toBeNull();
     const fresh = new OwedStepLoad();
-    fresh.sent('BAR', LOAD, STEP);
+    fresh.sent('BAR', LOAD, STEP, 0);
     fresh.lifterPicked('set_weight');
-    expect(fresh.refused('set_weight', 'ENGAGED', STEP, 0)).toBe(false);
+    expect(fresh.refused('set_weight', 'ENGAGED', STEP, 0, next())).toBe(false);
+    expect(fresh.refused('set_accessory', 'ENGAGED', STEP, 0, next())).toBe('owed');
+    // A pick isn't a part lost to someone else: what's left goes out as a whole.
+    expect(settle(fresh, 1)).toEqual({ deliver: { accessory: 'BAR', load: null }, partial: false });
   });
 
-  it("another lifter becoming active drops the owed weight (it was the previous lifter's), not the attachment", () => {
+  it("another lifter drops the owed weight (the previous lifter's), not the attachment, and says it's partial", () => {
     const owed = owedBoth();
     expect(owed.lifterChanged()).toBe(false);
     expect(owed.current).toEqual({ accessory: 'BAR', load: null });
-    expect(owed.lifterChanged()).toBe(false);
+    expect(settle(owed, 1)).toEqual({ deliver: { accessory: 'BAR', load: null }, partial: true });
+  });
+
+  it('another lifter drops an owed weight alone, and a later refusal of that weight is not owed', () => {
+    const owed = new OwedStepLoad();
+    owed.sent(null, LOAD, STEP, 0);
+    owed.refused('set_weight', 'ENGAGED', STEP, 0, next());
+    expect(owed.lifterChanged()).toBe(true);
+    expect(owed.current).toBeNull();
+    const fresh = new OwedStepLoad();
+    fresh.sent('BAR', LOAD, STEP, 0);
+    expect(fresh.lifterChanged()).toBe(false);
+    expect(fresh.refused('set_weight', 'ENGAGED', STEP, 0, next())).toBe(false);
   });
 
   it('a weight someone else set since it was owed (the kiosk dial) cancels the owed weight', () => {
     const owed = owedBoth();
-    owed.frame(frame(), STEP, true, 0);
-    expect(owed.frame(frame({ target_weight_lb: 50 }), STEP, true, 0)).toBeNull();
+    owed.frame(frame(), STEP, true, 0, next());
+    expect(owed.frame(frame({ target_weight_lb: 50 }), STEP, true, 0, next())).toBeNull();
     expect(owed.current).toEqual({ accessory: 'BAR', load: null });
-    expect(owed.frame(off({ target_weight_lb: 50 }), STEP, true, 0)).toEqual({
+    expect(settle(owed, 1, { target_weight_lb: 50 })).toEqual({
       deliver: { accessory: 'BAR', load: null },
+      partial: true,
     });
   });
 
-  it('an attachment someone else set since it was owed cancels the owed attachment, and empty means dropped', () => {
+  it('an attachment someone set as the weight came off (a kiosk pick) cancels it during the settle time', () => {
     const owed = new OwedStepLoad();
-    owed.sent('BAR', null, STEP);
-    owed.refused('set_accessory', 'ENGAGED', STEP, 0);
-    owed.frame(frame(), STEP, true, 0);
-    expect(owed.frame(off({ accessory: 'ROPE' }), STEP, true, 0)).toEqual({ dropped: 'changed' });
+    owed.sent('BAR', null, STEP, 0);
+    owed.refused('set_accessory', 'ENGAGED', STEP, 0, next());
+    owed.frame(frame(), STEP, true, 0, next());
+    expect(owed.frame(off(), STEP, true, 100, next())).toBeNull();
+    expect(owed.frame(off({ accessory: 'ROPE' }), STEP, true, 200, next())).toEqual({ dropped: 'changed' });
     expect(owed.current).toBeNull();
+    expect(owed.frame(off({ accessory: 'ROPE' }), STEP, true, 200 + SETTLE, next())).toBeNull();
   });
 
   it('takes the baseline from a live frame, not the snapshot', () => {
     const owed = owedBoth();
-    owed.frame(frame({ snapshot: true, target_weight_lb: 10 }), STEP, true, 0);
-    expect(owed.frame(off(), STEP, true, 0)).toEqual({ deliver: { accessory: 'BAR', load: LOAD } });
+    owed.frame(frame({ snapshot: true, target_weight_lb: 10 }), STEP, true, 0, next());
+    expect(settle(owed, 1)).toEqual(BOTH);
   });
 });
 
 describe('OwedStepLoad: cleared on finish and link loss', () => {
   it('clears what is owed and forgets the load sent', () => {
     const owed = new OwedStepLoad();
-    owed.sent('BAR', LOAD, STEP);
-    owed.refused('set_accessory', 'ENGAGED', STEP, 0);
+    owed.sent('BAR', LOAD, STEP, 0);
+    owed.refused('set_accessory', 'ENGAGED', STEP, 0, next());
     expect(owed.clear()).toBe(true);
     expect(owed.current).toBeNull();
     expect(owed.clear()).toBe(false);
-    expect(owed.refused('set_weight', 'ENGAGED', STEP, 0)).toBe(false);
-    expect(owed.frame(off(), STEP, true, 0)).toBeNull();
+    expect(owed.refused('set_weight', 'ENGAGED', STEP, 0, next())).toBe(false);
+    expect(settle(owed, 1)).toBeNull();
   });
 });
 
@@ -244,18 +446,43 @@ describe("OwedStepLoad with S1's attachment declaration", () => {
     const declaration = new AccessoryDeclaration();
     // The step's BAR goes out flagged while the motor has HANDLES and the weight is on: refused, declared and owed.
     expect(declaration.stepAttachmentSent('BAR', 'HANDLES')).toBeNull();
-    owed.sent('BAR', LOAD, STEP);
-    expect(owed.refused('set_accessory', 'ENGAGED', STEP, 0)).toBe(true);
+    owed.sent('BAR', LOAD, STEP, 0);
+    expect(owed.refused('set_accessory', 'ENGAGED', STEP, 0, next())).toBe('owed');
     expect(declaration.stepAttachmentRefused('HANDLES')).toEqual(expectAccessoryMessage('BAR'));
     expect(declaration.liveFrame('HANDLES')).toBeNull();
-    expect(owed.frame(frame(), STEP, true, 0)).toBeNull();
+    expect(owed.frame(frame(), STEP, true, 0, next())).toBeNull();
     // Weight off: the owed BAR goes out; the declaration stays until the motor shows it.
-    const result = owed.frame(off(), STEP, true, 0);
-    expect(result).toEqual({ deliver: { accessory: 'BAR', load: null } });
+    expect(settle(owed, 1)).toEqual({ deliver: { accessory: 'BAR', load: null }, partial: false });
     expect(declaration.stepAttachmentSent('BAR', 'HANDLES')).toBeNull();
     expect(declaration.current).toBe('BAR');
     expect(declaration.liveFrame('HANDLES')).toBeNull();
     expect(declaration.liveFrame('BAR')).toEqual(expectAccessoryMessage(null));
     expect(declaration.current).toBeNull();
+  });
+});
+
+describe('flaggedStepLoadMessages: what a step load or a delivery sends', () => {
+  it('sends only the attachment and the weight, both flagged require_disengaged, attachment first', () => {
+    const sent = flaggedStepLoadMessages({ accessory: 'BAR', load: LOAD });
+    expect(sent.map((m) => m.type)).toEqual(['set_accessory', 'set_weight']);
+    for (const message of sent) expect(message.require_disengaged).toBe(true);
+    expect(sent[0]).toEqual({ type: 'set_accessory', accessory: 'BAR', require_disengaged: true });
+    expect(sent[1]).toMatchObject({ type: 'set_weight', weight_lb: 60, profile: 'standard' });
+  });
+
+  it('sends nothing for a part not owed, and never an enable, toggle or disable', () => {
+    expect(flaggedStepLoadMessages({ accessory: null, load: null })).toEqual([]);
+    expect(flaggedStepLoadMessages({ accessory: null, load: LOAD }).map((m) => m.type)).toEqual(['set_weight']);
+    expect(flaggedStepLoadMessages({ accessory: 'ROPE', load: null }).map((m) => m.type)).toEqual(['set_accessory']);
+    const all = JSON.stringify(flaggedStepLoadMessages({ accessory: 'BAR', load: LOAD }));
+    expect(all).not.toMatch(/enable_weight|toggle_weight|disable_weight/);
+  });
+
+  it('is what a delivery of an owed load sends', () => {
+    const result = settle(owedBoth(), 1);
+    expect(result && 'deliver' in result ? flaggedStepLoadMessages(result.deliver).map((m) => m.type) : null).toEqual([
+      'set_accessory',
+      'set_weight',
+    ]);
   });
 });

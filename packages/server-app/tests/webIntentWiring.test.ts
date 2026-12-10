@@ -64,9 +64,9 @@ describe('the web client asks for step loads and never turns the weight off to m
     expect(body.indexOf('stepLoadMessage(', supported)).toBeGreaterThan(supported);
     // The flagged pair goes out through sendFlaggedStepLoad (an owed step load's delivery uses it too).
     expect(body.indexOf('sendFlaggedStepLoad(ws, { accessory, load });')).toBeGreaterThan(supported);
+    // Both flagged (flaggedStepLoadMessages, tests/owedStepLoad.test.ts).
     const flagged = callback('sendFlaggedStepLoad');
-    expect(flagged).toContain('setAccessoryMessage(accessory, true)');
-    expect(flagged).toContain('setWeightMessage(load.weightLb, load.mode, load.modifierPct, true)');
+    expect(flagged).toContain('flaggedStepLoadMessages({ accessory, load })');
     expect(hook).toContain('stepLoadsSupportedRef.current = msg.stepLoads === true;');
     // A refusal of the flagged loads says the step's load was not loaded; the lifter's own pick resets that.
     // Per command: the lifter's own tap of one kind doesn't take the refusal of the step's other load.
@@ -141,9 +141,13 @@ describe('the web client asks for step loads and never turns the weight off to m
       body.indexOf('setMotorNotice(null);')
     );
     // Each flagged app load is counted before it goes out, so its refusal is tagged with it.
-    const send = callback('sendFlaggedStepLoad');
-    expect(send.indexOf('appLoadSeqRef.current += 1;')).toBeGreaterThanOrEqual(0);
-    expect(send.indexOf('appLoadSeqRef.current += 1;')).toBeLessThan(send.indexOf('setAccessoryMessage(accessory, true)'));
+    // A delivery of an owed load (tests/owedStepLoadWiring.test.ts) is not counted: its refusal is the step's again.
+    const send = callback('sendStepIntent');
+    const flagged = send.indexOf('sendFlaggedStepLoad(ws, { accessory, load });');
+    expect(flagged).toBeGreaterThanOrEqual(0);
+    const bump = send.lastIndexOf('appLoadSeqRef.current += 1;', flagged);
+    expect(bump).toBeGreaterThan(send.indexOf('// server-app or an older kiosk'));
+    expect(callback('sendFlaggedStepLoad')).not.toContain('appLoadSeqRef');
   });
 
   it('never resends a step load on reconnect', () => {
@@ -439,10 +443,12 @@ describe("on server-app the web client declares a refused step's attachment to t
     const send = callback('sendFlaggedStepLoad');
     const moved = send.indexOf('accessoryDeclaration.stepAttachmentSent(accessory, liveAccessoryRef.current)');
     expect(moved).toBeGreaterThanOrEqual(0);
-    expect(moved).toBeLessThan(send.indexOf('setAccessoryMessage(accessory, true)'));
+    expect(moved).toBeLessThan(send.indexOf('flaggedStepLoadMessages('));
     // Only on the flagged path: a kiosk that holds step loads declares them itself.
     const intent = callback('sendStepIntent');
-    expect(intent.indexOf('sendFlaggedStepLoad(')).toBeGreaterThan(intent.indexOf('if (stepLoadsSupportedRef.current) {'));
+    expect(intent.indexOf('sendFlaggedStepLoad(')).toBeGreaterThan(
+      intent.indexOf('if (stepLoadsSupportedRef.current) {')
+    );
   });
 
   it('clears it from live frames only, never from the server cached snapshot', () => {

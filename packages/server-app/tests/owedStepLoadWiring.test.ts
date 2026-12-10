@@ -37,33 +37,50 @@ describe('the web client owes a step load refused while the weight is on (server
     const flagged = send.indexOf('// server-app or an older kiosk');
     expect(flagged).toBeGreaterThanOrEqual(0);
     const body = send.slice(flagged);
-    const recorded = body.indexOf('owedStepLoad.sent(accessory, load, workoutStartSeqRef.current);');
+    const recorded = body.indexOf(
+      'if (owedStepLoad.sent(accessory, load, workoutStartSeqRef.current, performance.now())) clearOwedNotice();'
+    );
     expect(recorded).toBeGreaterThanOrEqual(0);
     expect(body.indexOf('sendFlaggedStepLoad(ws, { accessory, load });')).toBeGreaterThan(recorded);
     // A kiosk's step_load never reaches the owed slot: the kiosk owes it itself.
     expect(send.slice(0, flagged)).not.toContain('owedStepLoad');
   });
 
-  it('sends a delivery flagged require_disengaged, attachment (with its declaration) before weight', () => {
+  it('sends a delivery as the flagged attachment and weight only, never an enable', () => {
     const sender = callback('sendFlaggedStepLoad');
     const declared = sender.indexOf('accessoryDeclaration.stepAttachmentSent(accessory, liveAccessoryRef.current)');
-    const attachment = sender.indexOf('setAccessoryMessage(accessory, true)');
-    const weight = sender.indexOf('setWeightMessage(load.weightLb, load.mode, load.modifierPct, true)');
+    const loads = sender.indexOf(
+      'for (const message of flaggedStepLoadMessages({ accessory, load })) ws.send(JSON.stringify(message));'
+    );
     expect(declared).toBeGreaterThanOrEqual(0);
-    expect(attachment).toBeGreaterThan(declared);
-    expect(weight).toBeGreaterThan(attachment);
+    expect(loads).toBeGreaterThan(declared);
+    // Its only other sends are the declaration (expect_accessory): no weight on/off of any kind.
+    expect(sender.split('ws.send(').length - 1).toBe(2);
+    expect(sender).toContain('if (declaration) ws.send(JSON.stringify(declaration));');
+    for (const command of ['enable_weight', 'toggle_weight', 'disable_weight', 'sendWs(']) {
+      expect(sender).not.toContain(command);
+    }
     expect(sender).toContain('lastLoadWasAppRef.current.set_accessory = true;');
     expect(sender).toContain('lastLoadWasAppRef.current.set_weight = true;');
+    // The delivery goes out through it and nothing else.
+    const telemetry = between('telemetry', 'daemon_status');
+    const delivered = telemetry.slice(telemetry.indexOf("if (owed && 'deliver' in owed) {"));
+    const body = delivered.slice(0, delivered.indexOf('} else if (owed'));
+    expect(body).toContain('sendFlaggedStepLoad(ws, owed.deliver);');
+    expect(body).not.toMatch(/ws\.send\(|sendWs\(|enable_weight|toggle_weight/);
   });
 
   it('owes only a weight-on refusal, for the step shown, and says it loads once the weight is off', () => {
     const error = between('error', 'session_state');
-    const owe = error.indexOf('notice === STEP_LOAD_REFUSED_WEIGHT_ON &&');
+    const owe = error.indexOf('if (notice === STEP_LOAD_REFUSED_WEIGHT_ON) {');
     expect(owe).toBeGreaterThanOrEqual(0);
-    expect(error.slice(owe)).toContain(
-      'owedStepLoad.refused(msg.command, msg.code, workoutStartSeqRef.current, performance.now())'
+    const call = error.slice(owe, error.indexOf(');', owe)).replace(/\s+/g, ' ');
+    expect(call).toContain(
+      'owedStepLoad.refused( msg.command, msg.code, workoutStartSeqRef.current, performance.now(), messageSeq'
     );
-    expect(error.slice(owe)).toContain('notice = STEP_LOAD_OWED_WEIGHT_ON;');
+    expect(error.slice(owe)).toContain("if (owed === 'owed') notice = STEP_LOAD_OWED_WEIGHT_ON;");
+    // Already on the motor (a step that keeps the weight, refused anyway): nothing to load, nothing to tell.
+    expect(error.slice(owe)).toContain("else if (owed === 'applied') notice = null;");
     // Kept until the step changes or it goes out, and the refused attachment is still declared meanwhile.
     expect(isStepLoadRefusal(STEP_LOAD_OWED_WEIGHT_ON)).toBe(true);
     expect(error.indexOf('showMotorNotice(notice, null, isStepLoadRefusal(notice));')).toBeGreaterThan(owe);
@@ -89,12 +106,23 @@ describe('the web client owes a step load refused while the weight is on (server
     const call = telemetry.slice(frame, telemetry.indexOf(');', frame));
     expect(call).toContain('workoutStartSeqRef.current');
     expect(call).toContain('declarationLinkUpRef.current && ws.readyState === WebSocket.OPEN');
+    // Counted per message received, so a frame only delivers what was refused before it came.
+    expect(call).toContain('messageSeq');
+    const onMessage = hook.indexOf('ws.onmessage = (event) => {');
+    expect(hook.slice(onMessage, hook.indexOf('try {', onMessage))).toContain(
+      'const messageSeq = ++wsMessageSeqRef.current;'
+    );
     const delivered = telemetry.indexOf("if (owed && 'deliver' in owed) {");
     expect(delivered).toBeGreaterThan(frame);
     expect(telemetry.slice(delivered)).toContain('sendFlaggedStepLoad(ws, owed.deliver);');
     // It went out: the "loads once the weight is off" notice is cleared; a drop says it won't load.
-    expect(telemetry.slice(delivered)).toContain('if (motorNoticeStickyRef.current === STEP_LOAD_OWED_WEIGHT_ON) {');
+    expect(telemetry.slice(delivered)).toContain('clearOwedNotice();');
     expect(telemetry.slice(delivered)).toContain("owedLoadDropped(true, owed.dropped === 'link');");
+    // Part of it was dropped since (a lifter change, someone set it): the lifter is told not all of it loads.
+    const partial = telemetry.indexOf('if (owed.partial) {', delivered);
+    expect(partial).toBeGreaterThan(delivered);
+    const partialBody = telemetry.slice(partial, telemetry.indexOf('} else {', partial));
+    expect(partialBody).toContain('owedLoadDropped(true, false);');
   });
 
   it("drops it when the server's daemon link is down or dropped unseen, and when this socket closes", () => {
@@ -105,17 +133,23 @@ describe('the web client owes a step load refused while the weight is on (server
     expect(status.slice(missed, down)).toContain('owedLoadDropped(owedStepLoad.clear(), true);');
     expect(status.slice(down)).toContain('owedLoadDropped(owedStepLoad.clear(), true);');
     const close = hook.indexOf('ws.onclose = () => {');
-    expect(hook.slice(close, hook.indexOf('};', close))).toContain('owedLoadDropped(owedStepLoad.clear(), true);');
+    expect(hook.slice(close, hook.indexOf('};', close))).toContain('owedLoadDropped(owedStepLoad.clear(), false);');
   });
 
-  it("cancels the part the lifter picks themselves, before their pick goes out", () => {
+  it("clears the owed notice once nothing is owed and nothing went wrong, keeping a passing notice's timer", () => {
+    const clear = callback('clearOwedNotice');
+    expect(clear).toContain('if (motorNoticeStickyRef.current !== STEP_LOAD_OWED_WEIGHT_ON) return;');
+    expect(clear).toContain('motorNoticeStickyRef.current = null;');
+    expect(clear).toContain('if (!motorNoticeTimerRef.current) setMotorNotice(null);');
+  });
+
+  it('cancels the part the lifter picks themselves before it goes out, and its notice once nothing is owed', () => {
     const weight = callback('setWeight');
-    expect(weight.indexOf("owedLoadDropped(owedStepLoad.lifterPicked('set_weight'), false);")).toBeLessThan(
-      weight.indexOf('sendWs(setWeightMessage(')
-    );
-    expect(weight.indexOf("owedStepLoad.lifterPicked('set_weight')")).toBeGreaterThanOrEqual(0);
+    const pickedWeight = weight.indexOf("if (owedStepLoad.lifterPicked('set_weight')) clearOwedNotice();");
+    expect(pickedWeight).toBeGreaterThanOrEqual(0);
+    expect(pickedWeight).toBeLessThan(weight.indexOf('sendWs(setWeightMessage('));
     const accessory = callback('setAccessory');
-    const picked = accessory.indexOf("owedLoadDropped(owedStepLoad.lifterPicked('set_accessory'), false);");
+    const picked = accessory.indexOf("if (owedStepLoad.lifterPicked('set_accessory')) clearOwedNotice();");
     expect(picked).toBeGreaterThanOrEqual(0);
     expect(picked).toBeLessThan(accessory.indexOf('sendWs(setAccessoryMessage(accessory, true));'));
   });
@@ -127,9 +161,23 @@ describe('the web client owes a step load refused while the weight is on (server
     expect(cleared).toBeLessThan(finish.indexOf('sendStepIntent(activeExercise.accessory, null, lifterId)'));
   });
 
-  it("drops the owed weight when another lifter becomes active", () => {
-    expect(hook).toContain('owedLoadDropped(owedStepLoad.lifterChanged(), false);');
-    expect(hook).toContain('}, [activeUserIdForOwed, owedStepLoad, owedLoadDropped]);');
+  it('drops the owed weight when the server names another lifter, as the message comes in', () => {
+    // Compared with the lifter the server last named, not the one shown (that falls back to the first lifter).
+    const session = between('session_state', 'workout_queued');
+    const changed = session.indexOf("if (typeof nextLifter === 'string' && nextLifter !== sessionLifterRef.current) {");
+    expect(changed).toBeGreaterThanOrEqual(0);
+    const body = session.slice(changed, session.indexOf('}', changed));
+    expect(body).toContain('sessionLifterRef.current = nextLifter;');
+    expect(body).toContain('owedLoadDropped(owedStepLoad.lifterChanged(), false);');
+    expect(session).not.toContain('activeUserIdRef');
+    // Any other change of the named lifter (a bootstrap, say), once.
+    const effect = hook.indexOf('if (sessionLifterRef.current === sessionLifter) return;');
+    expect(effect).toBeGreaterThanOrEqual(0);
+    const effectBody = hook.slice(effect, hook.indexOf('}, [', effect));
+    expect(effectBody).toContain('sessionLifterRef.current = sessionLifter;');
+    expect(effectBody).toContain('owedLoadDropped(owedStepLoad.lifterChanged(), false);');
+    expect(hook).toContain('}, [sessionLifter, owedStepLoad, owedLoadDropped]);');
+    expect(hook).toContain('const sessionLifter = sessionState.activeUserId;');
   });
 
   it('bumps workoutStartSeqRef before every step change sends its load, and not on a lifter switch', () => {
