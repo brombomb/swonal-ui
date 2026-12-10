@@ -97,18 +97,18 @@ TELEMETRY_LOOP_ERROR_LOG_INTERVAL_SEC = 10.0
 
 # Event-loop stall watchdog (LoopStallWatchdog). The heartbeat watchdog, the bar-tilt, inactivity
 # and uncommanded-engage checks and the link recovery all run in the hardware telemetry loop. If it
-# stops ticking (the asyncio event loop is blocked, or the loop task hangs on an await), the
-# process stays up with none of them running, and the supervisor only restarts a daemon that
-# exits. No tick for this long, in hardware mode while the daemon holds the motor port and no motor
-# link reconnect is running, ends the process. It is a backstop behind the loop's own cutoffs, so
-# it is longer than the heartbeat watchdog's default watchdog_timeout_sec (5 s).
+# stops ticking (the asyncio event loop is blocked, or the loop task hangs on an await), the process
+# stays up with none of them running, and the supervisor only restarts a daemon that exits. No tick
+# for this long, in hardware mode once the loop has ticked and while no motor link reconnect or port
+# release is running, ends the process. It is a backstop behind the loop's own cutoffs, so it is
+# longer than the heartbeat watchdog's default watchdog_timeout_sec (5 s).
 LOOP_STALL_TIMEOUT_SEC = 10.0
 LOOP_STALL_CHECK_INTERVAL_SEC = 1.0
-# A motor link reconnect pauses the watchdog (see _pauses_loop_stall_watchdog()): swolectl's
-# handshake alone can wait 4 x 3 s for frames, plus up to 1 s per write and
-# LINK_DISENGAGE_CONFIRM_SEC. Pauses stop covering a loop that hasn't ticked once the oldest one in
-# progress has lasted this long, and no tick at all for this plus LOOP_STALL_TIMEOUT_SEC is a stall
-# whatever pauses there are (see LoopStallWatchdog.check()).
+# A motor link reconnect pauses the watchdog (see _pauses_loop_stall_watchdog()), and so does
+# release_port()'s loop stop and port close: swolectl's handshake alone can wait 4 x 3 s for frames,
+# plus up to 1 s per write and LINK_DISENGAGE_CONFIRM_SEC. Pauses stop covering a loop that hasn't
+# ticked once the oldest one in progress has lasted this long, and no tick at all for this plus
+# LOOP_STALL_TIMEOUT_SEC is a stall whatever pauses there are (see LoopStallWatchdog.check()).
 LOOP_STALL_PAUSE_MAX_SEC = 60.0
 # How long the watchdog waits for its last-resort WEIGHT OFF and its CRITICAL log line before it
 # exits anyway (swolectl's serial write timeout is 1 s).
@@ -457,15 +457,17 @@ class LoopStallWatchdog:
 
     A daemon thread, not an asyncio task: it has to run while the event loop doesn't. The loop
     calls tick() at the top of every iteration (good, failed and link-lost ones alike). The first
-    tick of a loop task arms the watchdog and starts the thread. release_port() disarms it before
-    it cancels the loop for Stock mode or shutdown, so the next loop task's first tick arms it
-    again from a fresh timestamp. A loop task that ends any other way stays armed: its cutoffs no
-    longer run, so that ends in a restart too. Never armed in mock mode.
+    tick of a loop task arms the watchdog and starts the thread. release_port() (Stock mode or
+    shutdown) keeps it armed while it cancels the loop and closes the port (begin_release()), and
+    disarms it once the port is closed, so the next loop task's first tick arms it again from a
+    fresh timestamp. A loop task that ends any other way stays armed: its cutoffs no longer run,
+    so that ends in a restart too. Never armed in mock mode.
 
-    pause() covers work during which the loop legitimately doesn't tick: a motor link reconnect.
-    The loop's own runs on the loop's task, waits for _cmd_lock (behind a bring-up, say) and holds
-    it through swolectl's handshake for seconds; initialize()'s during an outage holds the lock
-    while the loop's waits behind it. Nothing else legitimately stops the ticks: the loop's cutoffs
+    pause() covers work during which the loop legitimately doesn't tick: a motor link reconnect,
+    and release_port()'s loop stop and port close. The loop's own reconnect runs on the loop's
+    task, waits for _cmd_lock (behind a bring-up, say) and holds it through swolectl's handshake
+    for seconds; initialize()'s during an outage holds the lock while the loop's waits behind it.
+    Nothing else legitimately stops the ticks: the loop's cutoffs
     run their WEIGHT OFF beside it (see MotorBridge._dispatch_loop_stop()), so a bring-up it
     doesn't run itself (a re-init) doesn't pause it, as a pause would only delay catching a loop
     that stalls meanwhile. While a pause is in progress the loop not ticking is no stall, until
@@ -480,9 +482,10 @@ class LoopStallWatchdog:
     daemon runs on as it would without the watchdog, which keeps watching and logs CRITICAL (see
     _alarm()) about every LOOP_STALL_TIMEOUT_SEC while the loop stays stalled.
 
-    Committing to an exit and disarming are exclusive (both under _lock): once check() has
-    committed, disarm() refuses, so release_port() keeps the port and a Stock handoff stops
-    there, before the Stock app is enabled. From the commit on, the controller writes WEIGHT OFF
+    Committing to an exit and starting or ending a release are exclusive (all under _lock): once
+    check() has committed, begin_release() and disarm() refuse, so release_port() keeps the port
+    (or, if the commit came while it was closing, still fails) and a Stock handoff stops there,
+    before the Stock app is enabled. From the commit on, the controller writes WEIGHT OFF
     frames only (see _stall_gated()).
 
     On a supervised stall it sends a last-resort WEIGHT OFF (if an open controller with a
@@ -577,9 +580,24 @@ class LoopStallWatchdog:
                 start_error,
             )
 
+    def begin_release(self) -> bool:
+        """release_port() is about to stop the telemetry loop on purpose and close the port. False,
+        and nothing changed, once check() has committed to the exit: the caller must not release
+        the port. Otherwise the watchdog stays armed, but stopping the loop task is no longer
+        reported as unexpected: the release runs its loop stop and port close in a pause(), so a
+        close stuck behind a hung write (swolectl's close sends its own disable under its write
+        lock) still ends in the stall exit once that pause has run out. disarm() once the port is
+        closed."""
+        with self._lock:
+            if self._fired:
+                return False
+            self._task = None
+            return True
+
     def disarm(self) -> bool:
-        """The telemetry loop is about to stop on purpose (release_port()). False, and nothing
-        changed, once check() has committed to the exit: the caller must not release the port."""
+        """The telemetry loop has stopped on purpose and the port is closed (release_port()).
+        False, and nothing changed, once check() has committed to the exit: the caller must not
+        report the port released."""
         with self._lock:
             if self._fired:
                 return False
@@ -664,11 +682,9 @@ class LoopStallWatchdog:
             elif self._pauses:
                 paused_for = now - min(self._pauses)
                 if paused_for <= LOOP_STALL_PAUSE_MAX_SEC:
-                    return False  # the loop may be in its reconnect
-                reason = "no tick for %.1f s, during a reconnect running for %.1f s" % (
-                    stalled_for,
-                    paused_for,
-                )
+                    return False  # the loop may be in its reconnect, or released
+                reason = "no tick for %.1f s, during a reconnect or port release" % stalled_for
+                reason += " running for %.1f s" % paused_for
             else:
                 reason = "no tick for %.1f s" % stalled_for
             blocker = self.restart_blocker()
@@ -3742,7 +3758,7 @@ class MotorBridge:
                     await self._disable_resistance_unlocked()
                 except Exception as exc:
                     logger.error("Failed to disable resistance before port release: %s", exc)
-                if not self._loop_stall.disarm():  # before the loop stops: this end is no stall
+                if not self._loop_stall.begin_release():  # before the loop stops: no stall
                     # The watchdog has committed to exit: keep the port, and the weight as the
                     # disengage above left it (still possibly on if that failed).
                     raise RuntimeError(
@@ -3750,17 +3766,28 @@ class MotorBridge:
                         "not released (WEIGHT OFF attempted)"
                     )
                 self.weight_enabled = False
-                if self._loop_task and not self._loop_task.done():
-                    self._loop_task.cancel()
-                    try:
-                        await self._loop_task
-                    except asyncio.CancelledError:
-                        pass
-                self._loop_task = None
+                # Stopping the loop ends its ticks, but the watchdog stays armed until the port is
+                # closed, paused like a reconnect: a close stuck behind a hung disengage write
+                # still ends in the stall exit (see LoopStallWatchdog.begin_release()).
+                with self._loop_stall.pause():
+                    if self._loop_task and not self._loop_task.done():
+                        self._loop_task.cancel()
+                        try:
+                            await self._loop_task
+                        except asyncio.CancelledError:
+                            pass
+                    self._loop_task = None
 
-                if self._controller:
-                    await _invoke_controller(self._controller.close)
-                    self._controller = None
+                    if self._controller:
+                        await _invoke_controller(self._controller.close)
+                        self._controller = None
+                if not self._loop_stall.disarm():
+                    # The watchdog committed to exit while the port was closing: the process exits
+                    # next, so the release must not count as done (no Stock launch).
+                    raise RuntimeError(
+                        "The daemon is restarting after a telemetry-loop stall during the motor "
+                        "release (WEIGHT OFF attempted)"
+                    )
                 # Link-loss state belonged to the controller just closed; the next initialize()
                 # (switch_to_custom) opens a fresh link and must not start in recovery.
                 self._link_lost = False

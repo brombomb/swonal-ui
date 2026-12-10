@@ -1195,6 +1195,43 @@ async def test_a_watchdog_disarmed_first_never_commits(manual_checks, exits):
     assert exits.codes == []
 
 
+async def test_a_release_stuck_closing_the_port_ends_in_an_exit(manual_checks, exits, caplog):
+    """release_port()'s close can block behind a hung stop's disengage write (swolectl's close
+    sends its own disable under the write lock the stuck worker holds). The loop is stopped by
+    then, so the watchdog must stay armed through the close: paused like a reconnect, then the
+    stall exit (and no Stock launch: the release fails)."""
+    clock = _Clock()
+    log: list = []
+    board = _StuckCloseBoard(log)
+    bridge = await _live_bridge(board, clock)
+    watchdog = bridge._loop_stall
+    release = asyncio.ensure_future(bridge.release_port())
+    try:
+        assert await _wait_for(lambda: ("board", "close_blocked") in log)
+        assert bridge._loop_task is None  # the loop is stopped: no more ticks
+        assert watchdog.armed
+        assert "ended without release_port()" not in caplog.text
+        mark = len(log)
+        clock.now += LOOP_STALL_PAUSE_MAX_SEC  # paused that long: still covered
+        assert watchdog.check() is False
+        clock.now += 0.1
+        assert watchdog.check() is True
+        assert exits.codes == [LOOP_STALL_EXIT_CODE]
+        # The close hasn't returned, so the controller is still there: the last resort is tried
+        # (on the real board it waits behind the stuck write too).
+        assert await _wait_for(lambda: ("board", "disable_resistance") in log[mark:])
+        board.release_close.set()
+        with pytest.raises(RuntimeError, match="telemetry-loop stall during the motor release"):
+            await release
+        assert bridge.state != "STOCK_MODE"
+    finally:
+        board.release_close.set()
+        if not release.done():
+            await asyncio.wait([release], timeout=5.0)
+        _forget(watchdog)
+        await _release(bridge)
+
+
 class _Stalls(logging.Handler):
     """Collects the watchdog's STALLED lines; with `blocked` set, emit() waits for it to clear."""
 
