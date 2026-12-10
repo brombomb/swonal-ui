@@ -379,10 +379,10 @@ class MotorBridge:
 
     @state.setter
     def state(self, value: str) -> None:
-        # Every entry into FAULT, from any path, is counted: a bring-up during which FAULT was
-        # entered doesn't clear it (see _bring_up_link_unlocked()).
+        # Every entry into FAULT, from any path, is a fault event: a bring-up during which one
+        # happened doesn't clear FAULT (see _bring_up_link_unlocked()).
         if value == "FAULT" and getattr(self, "_state", None) != "FAULT":
-            self._fault_entries += 1
+            self._fault_events += 1
         self._state = value
 
     def __init__(
@@ -426,8 +426,10 @@ class MotorBridge:
         self._last_cable_activity_ts: float = time.monotonic()
         self._last_activity_cable_pos: Optional[tuple[float, float]] = None
 
-        # Entries into FAULT so far (see the state setter): a bring-up compares it at its end.
-        self._fault_entries = 0
+        # Fault events so far: entries into FAULT (see the state setter) and fail-safe disengage
+        # writes that started (see _disable_resistance_unlocked()). A bring-up compares it at its
+        # end.
+        self._fault_events = 0
         self.state = "DISCONNECTED"
         self.weight_enabled = False
         self.maintenance_locked = False
@@ -880,11 +882,12 @@ class MotorBridge:
         # Whether the weight counted as on when this bring-up started: if it fails before it
         # has confirmed the weight off, it is counted on again (see the failure branch below).
         counted_on = self.weight_enabled
-        # FAULT entered while this runs (the telemetry-loop fail-safe, the uncommanded-engage
-        # guard, a failed WEIGHT OFF...) is not cleared by it: see the end of this method. That
-        # is for a bring-up that started idle; one that may find the weight on holds FAULT from
-        # above and publishes IDLE_WEIGHT_OFF only on its own confirmed disengage.
-        fault_entries = self._fault_entries
+        # A fault event while this runs is not cleared by it (see the end of this method): FAULT
+        # entered by any path (the telemetry-loop fail-safe, the uncommanded-engage guard, a
+        # failed WEIGHT OFF...), or a fail-safe disengage write that started, which also covers
+        # a bring-up that started in FAULT (no new entry) and could settle while that write is
+        # still pending.
+        fault_events = self._fault_events
         self._bring_up_offs = []
         self._bring_up_active = True  # from here WEIGHT OFF doesn't wait for _cmd_lock
         # Only an engagement the daemon commanded is left to this bring-up's own disengage. A
@@ -961,15 +964,16 @@ class MotorBridge:
             if possibly_on:
                 self.weight_enabled = True
             raise
-        if disengage_error is None and self._fault_entries != fault_entries:
-            # FAULT was entered while this bring-up ran (e.g. an idle re-init during which
-            # telemetry frames kept failing): it stays. The next re-init starts in FAULT, so it
-            # disengages and waits for the board to confirm off.
+        if disengage_error is None and self._fault_events != fault_events:
+            # FAULT was entered, or the fail-safe sent a disengage, while this bring-up ran (e.g.
+            # a re-init during which telemetry frames kept failing): FAULT stays. The next re-init
+            # starts in FAULT, so it disengages and waits for the board to confirm off.
             logger.critical(
-                "Motor bring-up from %s: FAULT was entered while it ran; staying in FAULT.",
+                "Motor bring-up from %s: FAULT was entered or the telemetry-loop fail-safe sent a "
+                "disengage while it ran; staying in FAULT.",
                 was_state,
             )
-            disengage_error = RuntimeError("FAULT entered during the bring-up")
+            disengage_error = RuntimeError("fault event during the bring-up")
         if off_error is not None and disengage_error is None:
             # A WEIGHT OFF sent during the bring-up failed. It may have been asked for because the
             # board latched on after any confirmation above, so don't report the weight off.
@@ -1303,7 +1307,8 @@ class MotorBridge:
         return True
 
     def _confirm_disengage_from_samples_after_now(self) -> None:
-        """After a disengage write returned, only a sample received from now on confirms it.
+        """After a disengage write returned, only a sample received from now on confirms it (and
+        only while weight_enabled is False: see _board_disengage_confirmed()).
 
         _disable_resistance_unlocked() takes its baseline before it awaits the write, so an off
         sample decoded while the write was pending would count, even if no frame follows it (and
@@ -1448,10 +1453,14 @@ class MotorBridge:
         if self._controller and not self.mock_mode:
             self._last_disable_telemetry_obj = getattr(self._controller, "telemetry", None)
             self._disengage_needs_confirmation = True
-            if not report_off and self._loop_errors_since is not None:
-                # The fail-safe's retry interval counts from here, not from when it was queued
-                # for _cmd_lock (see _telemetry_loop_failsafe()).
-                self._loop_fault_disengage_at = time.monotonic()
+            if not report_off:
+                # A fault event: a bring-up running now must not clear FAULT on its own settle
+                # window while this write may still be pending.
+                self._fault_events += 1
+                if self._loop_errors_since is not None:
+                    # The fail-safe's retry interval counts from here, not from when it was
+                    # queued for _cmd_lock (see _telemetry_loop_failsafe()).
+                    self._loop_fault_disengage_at = time.monotonic()
             try:
                 if hasattr(self._controller, "disable_resistance") and callable(
                     self._controller.disable_resistance
