@@ -175,8 +175,10 @@ async def _in_daemon_thread(fn: Callable[[], Any]) -> Any:
     firmware record's reads and writes: Python joins the default executor's workers when the
     interpreter exits, so one that storage never answers would keep the daemon process alive
     after its shutdown (and its supervisor from restarting it); a daemon thread is abandoned
-    instead. The record is replaced atomically (see _write_json_atomically()), so a process
-    that ends mid-write leaves the old file or the new one."""
+    instead. A save replaces the record atomically (see _write_json_atomically()), so a
+    process that ends mid-save leaves the old file or the new one; an in-place invalidation
+    cut short (see _invalidate_file_in_place()) leaves a file that doesn't parse, which counts
+    as no usable record (fail closed)."""
     loop = asyncio.get_running_loop()
     future = loop.create_future()
 
@@ -197,7 +199,7 @@ async def _in_daemon_thread(fn: Callable[[], Any]) -> Any:
             error = exc
         try:
             loop.call_soon_threadsafe(settle, result, error)
-        except RuntimeError:
+        except Exception:
             pass  # the event loop has closed (daemon shutdown): nobody is waiting
 
     threading.Thread(target=run, name="swonal-firmware-record", daemon=True).start()
@@ -535,11 +537,11 @@ class _RecordStorageError(ValueError):
 
 def _log_record_write_failure(future: "asyncio.Future") -> None:
     """Done callback of a queued firmware-record write: each write logs its own outcome, so
-    this only reports what escaped it (e.g. the worker pool shut down)."""
+    this only reports what escaped it (e.g. the event loop ended before the write did)."""
     if future.cancelled():
         logger.critical(
-            "A motor firmware record write was dropped before it ran (daemon shutdown?): the "
-            "record may not reflect the last cold start"
+            "A motor firmware record write did not finish before the daemon stopped (dropped, "
+            "or cut short in its thread): the record may not reflect the last cold start"
         )
         return
     exc = future.exception()
@@ -635,6 +637,7 @@ class MotorBridge:
         self._record_deletion: "Optional[asyncio.Future]" = None  # the last deletion queued
         self._record_save: "Optional[asyncio.Future]" = None  # the last save queued
         self._record_save_value: Optional[Dict[str, Any]] = None  # and what it writes
+        self._record_save_started = threading.Event()  # set once that save's thread runs it
         # The daemon is the record's only writer, so it keeps a copy (see _firmware_record()):
         # loaded by the first read in this process that gets an answer (see
         # _load_firmware_record()), then updated with every write it starts.
@@ -1427,13 +1430,6 @@ class MotorBridge:
         announcement = getattr(self._controller, "last_announcement", None)
         self._refuse_announced_mismatch(announcement, expected_fw)
         firmware_problem = await self._verify_link_firmware(announcement, expected_fw)
-        if announcement is None:
-            late = getattr(self._controller, "last_announcement", None)
-            if late is not None:
-                # The board started cold (reset) after the announcement was read above: its
-                # announcement decides, not the record of an earlier cold start.
-                self._refuse_announced_mismatch(late, expected_fw)
-                firmware_problem = await self._verify_link_firmware(late, expected_fw)
         # No other firmware version announced on this link (none, the expected one, or one
         # without a readable version): the bring-up writes the minimum here itself.
         self._link_takes_minimum_profile = True
@@ -1449,6 +1445,16 @@ class MotorBridge:
                 redisengage_error = exc
             except Exception as exc:
                 profile_error = exc
+        if announcement is None:
+            late = getattr(self._controller, "last_announcement", None)
+            if late is not None:
+                # The board started cold (reset) after its announcement was read above, e.g.
+                # while the profile was written: its announcement decides, not the record of an
+                # earlier cold start.
+                if getattr(late, "firmware_version", None) != expected_fw:
+                    self._link_takes_minimum_profile = False
+                self._refuse_announced_mismatch(late, expected_fw)
+                firmware_problem = await self._verify_link_firmware(late, expected_fw)
         failed = (
             firmware_problem is not None or profile_error is not None or redisengage_error is not None
         )
@@ -1844,16 +1850,19 @@ class MotorBridge:
         if (
             pending is not None
             and pending is self._record_io
-            and not pending.done()
+            and not self._record_save_started.is_set()
             and _same_observation(self._record_save_value, record)
         ):
             # A re-init on the same controller sees the same announcement again: the save still
-            # queued (or running), with no write after it, already keeps it.
+            # queued, with no write after it, keeps it. (One that has started may yet fail: a
+            # fresh save is queued after it.)
             self._set_record_copy(self._record_save_value, None)
             return
         self._set_record_copy(record, None)
+        started = threading.Event()
 
         def save_record() -> None:
+            started.set()
             try:
                 _write_json_atomically(path, record)
             except Exception as exc:
@@ -1866,6 +1875,7 @@ class MotorBridge:
 
         self._record_save = self._chain_record_io(save_record)
         self._record_save_value = record
+        self._record_save_started = started
 
     async def _write_bring_up_profile(self) -> bool:
         """Write a standard profile at the configured minimum weight, and report it as the target.

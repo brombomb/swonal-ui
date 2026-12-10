@@ -1904,25 +1904,27 @@ async def test_a_corrupt_record_is_kept_as_unusable(monkeypatch, record_path):
 async def test_an_announcement_that_arrives_during_the_record_check_decides(
     monkeypatch, record_path
 ):
-    """The board resets (starts cold) after the bring-up read its announcement: the cold
-    announcement, not the record of an earlier cold start, decides the link's firmware."""
+    """The board resets (starts cold) after the bring-up read its announcement, here while the
+    minimum profile is written: the cold announcement, not the record of an earlier cold start,
+    decides the link's firmware before the link is reported ready."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     _write_record(record_path, firmware_version=FIRMWARE, verified_at=1.0)
     log: list = []
     bridge = _warm_bridge(log)
-    real_lookup = bridge._firmware_record
+    real_write = bridge._write_bring_up_profile
 
-    def board_resets_meanwhile():
+    async def board_resets_meanwhile():
+        written = await real_write()
         bridge._controller.last_announcement = SimpleNamespace(firmware_version="9.9.9.9")
-        return real_lookup()
+        return written
 
-    monkeypatch.setattr(bridge, "_firmware_record", board_resets_meanwhile)
+    monkeypatch.setattr(bridge, "_write_bring_up_profile", board_resets_meanwhile)
     try:
         with pytest.raises(RuntimeError, match="Firmware mismatch"):
             await bridge.initialize()
         assert bridge.state == "FAULT"
         assert "announced firmware 9.9.9.9" in bridge.firmware_status()["firmware_problem"]
-        assert ("configure_resistance", MIN_LB) not in _writes(log, "warm")
+        assert bridge._link_takes_minimum_profile is False
         assert await _wait_for(lambda: not record_path.exists())
     finally:
         await _stop_loop(bridge)
@@ -1931,10 +1933,14 @@ async def test_an_announcement_that_arrives_during_the_record_check_decides(
 async def test_a_re_init_does_not_queue_a_second_save_of_the_same_announcement(
     monkeypatch, record_path
 ):
+    """A save still queued (behind a stalled deletion) keeps a re-init's identical
+    announcement; after a later deletion, a fresh save is queued."""
+    _write_record(record_path, firmware_version=FIRMWARE, verified_at=1.0)
     release = threading.Event()
-    _stall(monkeypatch, "_write_json_atomically", release)
+    _stall(monkeypatch, "_remove_file_if_present", release)
     bridge = MotorBridge(_config(), controller=ProfileBoard("board", []))
     try:
+        bridge._refuse_detected_firmware("Motor firmware not verified: other firmware")
         await bridge._verify_link_firmware(COLD, FIRMWARE)
         first_save = bridge._record_io
         await bridge._verify_link_firmware(COLD, FIRMWARE)
@@ -1942,6 +1948,24 @@ async def test_a_re_init_does_not_queue_a_second_save_of_the_same_announcement(
         bridge._refuse_detected_firmware("Motor firmware not verified: other firmware")
         await bridge._verify_link_firmware(COLD, FIRMWARE)
         assert bridge._record_io is not first_save  # after a deletion: a fresh save
+    finally:
+        release.set()
+    await _record_writes_done(bridge)
+    assert json.loads(record_path.read_text(encoding="utf-8"))["firmware_version"] == FIRMWARE
+
+
+async def test_a_re_init_queues_a_fresh_save_after_one_that_has_started(monkeypatch, record_path):
+    """A save already running may still fail: the same announcement seen again is saved again
+    after it, so a failure isn't left without a retry."""
+    release = threading.Event()
+    _stall(monkeypatch, "_write_json_atomically", release)
+    bridge = MotorBridge(_config(), controller=ProfileBoard("board", []))
+    try:
+        await bridge._verify_link_firmware(COLD, FIRMWARE)
+        first_save = bridge._record_io
+        assert await _wait_for(lambda: bridge._record_save_started.is_set())
+        await bridge._verify_link_firmware(COLD, FIRMWARE)
+        assert bridge._record_io is not first_save
     finally:
         release.set()
     await _record_writes_done(bridge)
