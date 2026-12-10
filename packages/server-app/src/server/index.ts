@@ -226,12 +226,6 @@ export async function createSwonalServer(
   // from it whether the daemon link dropped while it was away (such as a daemon restart it missed). A restart of this
   // server starts a new link too, so it reads as one.
   let daemonLinkId: string | null = null;
-  // The owner id named by the last declaration (not a clear) a web client had relayed to the daemon, or undefined
-  // when none was since this server started: a clear naming another owner is refused (NOT_OWNER), so a clear left
-  // over from an older declaration (a reloaded page's, say) can't remove a web client's newer one. Kept across daemon
-  // link drops, as the daemon's file keeps that declaration too. The daemon checks the owner itself as well (it also
-  // sees the kiosk's declarations, which this server doesn't); this check still covers a daemon older than that.
-  let lastDeclarationOwner: string | undefined;
   // Whether the daemon's last frame on its current socket reported its motor-board link down (read from the
   // daemon's own frames, also while sync telemetry replaces them in latestTelemetry).
   let daemonBoardLinkLost = false;
@@ -713,10 +707,13 @@ export async function createSwonalServer(
           // A client's declaration of the attachment its step owes (null clears it), relayed to the daemon, which
           // holds Smart Handle / Bar engages while it differs from the active attachment (DECISIONS section 8). It
           // changes no weight, mode or attachment, so it is never refused for an engaged weight or a lost board link.
-          // Only a known attachment or null goes out, normalized, with the owner it names (and a clear's request id);
-          // anything else is refused
-          // to this client. The daemon's accessory_expectation reply is relayed to every client like its other
-          // messages, a NOT_OWNER one (a clear the daemon refused) included: it names the clear's owner and request id.
+          // Checked in this order: the message (INVALID: no known attachment or null, or a clear naming no owner),
+          // then the daemon link (LINK_LOST: the client sends it again once there is one). Anything else goes out,
+          // normalized, with the owner it names (and a clear's request id). Whose declaration a clear may remove is
+          // the daemon's call alone (NOT_OWNER in its reply): it holds the declaration, also one restored from its
+          // file after a restart or made by the kiosk on its direct link, which this server can't see. The daemon's
+          // accessory_expectation reply is relayed to every client like its other messages, a NOT_OWNER one
+          // included: it names the clear's owner and request id.
           const accessory = expectedAccessoryOf(msg);
           const owner = declarationOwnerOf(msg);
           const request = accessory === null ? declarationRequestOf(msg) : '';
@@ -744,25 +741,10 @@ export async function createSwonalServer(
             );
             return;
           }
-          if (accessory === null && lastDeclarationOwner !== undefined && owner !== lastDeclarationOwner) {
-            client.send(
-              JSON.stringify({
-                type: 'error',
-                code: 'NOT_OWNER',
-                command: 'expect_accessory',
-                message: 'Not cleared: a newer declaration was made since',
-                // The clear this answers, so the client drops only that one.
-                ...(request ? { request } : {}),
-              })
-            );
-            return;
-          }
           const forwarded: Record<string, unknown> = { type: 'expect_accessory', accessory };
           if (owner) forwarded.owner = owner;
           if (request) forwarded.request = request;
-          if (sendToDaemon(forwarded)) {
-            if (accessory !== null) lastDeclarationOwner = owner;
-          } else {
+          if (!sendToDaemon(forwarded)) {
             client.send(
               JSON.stringify({
                 type: 'error',

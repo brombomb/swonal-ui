@@ -249,8 +249,8 @@ describe('AccessoryDeclaration', () => {
     d.linkDropped(true);
     expect(d.reconnected()).toEqual({ ...declare('BAR'), owner: 'mount-1' });
     expect(d.workoutEnded()).toEqual({ ...declare(null), owner: 'mount-1' });
-    // A reload: the new mount clears what mount-1 declared, naming mount-1 (the server relays a clear only from the
-    // owner of the last web declaration).
+    // A reload: the new mount clears what mount-1 declared, naming mount-1 (the daemon clears only a declaration made
+    // under the owner a clear names).
     const reloaded = new AccessoryDeclaration(() => {}, 'mount-2');
     reloaded.leftBehind('mount-1');
     expect(reloaded.reconnected()).toEqual({ ...declare(null), owner: 'mount-1' });
@@ -397,7 +397,7 @@ describe('AccessoryDeclaration', () => {
     expect(d.reconnected()).toBeNull();
   });
 
-  it('takes a NOT_OWNER naming no request (an older server-app or daemon) as its own clear', () => {
+  it('takes a NOT_OWNER naming no request as its own clear', () => {
     const kept: Array<string | null> = [];
     const d = new AccessoryDeclaration((declared) => kept.push(declared), 'mount-1');
     d.stepAttachmentSent('BAR');
@@ -444,7 +444,7 @@ describe('AccessoryDeclaration', () => {
     expect(d.reconnected()).toBeNull();
   });
 
-  it('drops a clear the server refused (NOT_OWNER: a web client declared since), and its stored copy', () => {
+  it('drops a refused clear (NOT_OWNER: another app declared since), and its stored copy', () => {
     const kept: Array<string | null> = [];
     const d = new AccessoryDeclaration((declared) => kept.push(declared), 'mount-1');
     d.stepAttachmentSent('BAR');
@@ -476,8 +476,9 @@ describe('AccessoryDeclaration', () => {
     expect(d.reconnected()).toBeNull();
   });
 
-  it("drops that retry also for a later declaration the daemon couldn't save, but not for a malformed reply", () => {
-    const d = new AccessoryDeclaration();
+  it('drops that retry for a later declaration only once that one was saved, and not for a malformed reply', () => {
+    const kept: Array<string | null> = [];
+    const d = new AccessoryDeclaration((declared) => kept.push(declared), 'mount-1');
     d.stepAttachmentSent('BAR');
     d.stepAttachmentRefused();
     d.workoutEnded();
@@ -485,12 +486,49 @@ describe('AccessoryDeclaration', () => {
     // No attachment named: not a declaration, so the retry stays.
     d.replied(undefined, true);
     d.linkDropped(true);
-    expect(d.reconnected()).toEqual(declare(null));
+    expect(d.reconnected()).toEqual({ ...declare(null), owner: 'mount-1' });
     d.replied(null, false);
-    // Its file may still name the bar, but a resend would now remove the rope, which its owner declares again.
+    // A later declaration that wasn't saved either: the file may still name the bar, which a daemon restart would
+    // restore, so the retry stays, stored (the daemon's owner check keeps it off the rope).
+    const before = kept.length;
     d.replied('ROPE', false);
+    expect(kept.slice(before)).not.toContain(null);
+    d.linkDropped(true);
+    expect(d.reconnected()).toEqual({ ...declare(null), owner: 'mount-1' });
+    d.replied(null, false);
+    // One that was saved replaced the bar in the file: the retry is retired, its stored copy too.
+    d.replied('ROPE', true);
+    expect(kept.at(-1)).toBeNull();
     d.linkDropped(true);
     expect(d.reconnected()).toBeNull();
+    // As when no file is kept (persisted null), or a reply names no persisted at all.
+    for (const persisted of [null, undefined]) {
+      d.stepAttachmentSent('BAR');
+      d.stepAttachmentRefused();
+      d.workoutEnded();
+      d.replied(null, false);
+      d.replied('ROPE', persisted);
+      d.linkDropped(true);
+      expect(d.reconnected()).toBeNull();
+    }
+  });
+
+  it("keeps an unsaved clear past a superseded reply showing a later declaration that wasn't saved", () => {
+    const kept: Array<string | null> = [];
+    const d = new AccessoryDeclaration((declared) => kept.push(declared), 'mount-1');
+    d.stepAttachmentSent('BAR');
+    d.stepAttachmentRefused();
+    d.workoutEnded();
+    d.replied(null, false);
+    d.linkDropped(true);
+    d.reconnected();
+    // The resend's reply: another app declared after it, and that wasn't saved.
+    d.replied('ROPE', false, true);
+    expect(kept.at(-1)).toBe(UNSAVED_CLEAR);
+    d.linkDropped(true);
+    expect(d.reconnected()).toEqual({ ...declare(null), owner: 'mount-1' });
+    d.replied('ROPE', true, true);
+    expect(kept.at(-1)).toBeNull();
   });
 
   it("owes no clear for another client's unsaved clear", () => {

@@ -269,7 +269,7 @@ type DeclarationTracker = { declaration: AccessoryDeclaration; ownerId: string }
 
 /**
  * This mount's [AccessoryDeclaration], kept in sessionStorage (this tab's own, which a reload keeps) with its own id as
- * it changes, and removed only once a reply settles its clear or the server refuses that clear (a clear the daemon
+ * it changes, and removed only once a reply settles its clear or the daemon refuses that clear (a clear the daemon
  * couldn't save stays, as owed after a daemon link drop). What an earlier mount left there (a reload's, or this page's
  * before a remount such as Lock Now) is checked on mount: see the effect using [takeOverIfLeftBehind]. Storage that
  * can't be read or written only loses that clean-up.
@@ -318,6 +318,11 @@ export function useSwonalState() {
   const [daemonConnected, setDaemonConnected] = useState(false);
   const [tonalSyncConnected, setTonalSyncConnected] = useState(false);
   const tonalSyncWsSeqRef = useRef(0);
+  /**
+   * session_state messages received: a bootstrap reply older than one of them doesn't apply its session (an older
+   * snapshot's session would undo the newer one, and its end could clear a live declaration).
+   */
+  const sessionStateWsSeqRef = useRef(0);
   const serverModeRef = useRef<'kiosk' | 'sync-hub'>('kiosk');
   const [heartRate, setHeartRate] = useState<HeartRateLive | null>(null);
   const heartRateStaleTimerRef = useRef<number | null>(null);
@@ -610,6 +615,9 @@ export function useSwonalState() {
   // ([sessionEndClearsDeclaration]). The finish clears it itself, unless the lifter moved on meanwhile, when what is
   // declared is the attachment of what is shown.
   const finishedHereRef = useRef<string | null>(null);
+  // A session end skipped above while this client's own finish of that session was still out: if the finish then
+  // fails (its reply lost, say), the server had still ended that session, so its declaration is cleared then.
+  const skippedEndRef = useRef<string | null>(null);
   /**
    * Apply a new shared session id. A workout completed or replaced, here or by another client, ends
    * the current set: its held reps and any open prompt belong to the old workout. A first Free Lift
@@ -625,6 +633,8 @@ export function useSwonalState() {
         setRepConfirm(null);
         if (sessionEndClearsDeclaration(sharedSessionIdRef.current, nextSessionId, finishedHereRef.current)) {
           sendDeclaration(accessoryDeclaration.workoutEnded());
+        } else if (!nextSessionId && finishesInFlightRef.current > 0) {
+          skippedEndRef.current = sharedSessionIdRef.current;
         }
       }
       sharedSessionIdRef.current = nextSessionId ?? null;
@@ -846,6 +856,7 @@ export function useSwonalState() {
     const seq = ++bootstrapSeqRef.current;
     const wsSeqAtStart = heartRateWsSeqRef.current;
     const tonalSyncSeqAtStart = tonalSyncWsSeqRef.current;
+    const sessionStateSeqAtStart = sessionStateWsSeqRef.current;
     const expSeqBefore = experimentalModesSeqRef.current;
     bootstrapAbortRef.current?.abort();
     if (bootstrapSlowTimerRef.current) {
@@ -899,8 +910,12 @@ export function useSwonalState() {
       setExercises(data.exercises);
       setExercisesLoaded(true);
       setTemplates(data.templates);
-      applySharedSessionId(data.sessionState?.activeSessionId);
-      setSessionState(data.sessionState);
+      // A session_state since this was asked for may be newer, and was applied as it came: this snapshot's session
+      // would undo it, and an older snapshot's end (none yet) would clear a declaration made since for that session.
+      if (sessionStateWsSeqRef.current === sessionStateSeqAtStart) {
+        applySharedSessionId(data.sessionState?.activeSessionId);
+        setSessionState(data.sessionState);
+      }
       setDaemonConnected(data.daemonConnected);
       if (typeof data.tonalSyncConnected === 'boolean' && tonalSyncWsSeqRef.current === tonalSyncSeqAtStart) {
         setTonalSyncConnected(data.tonalSyncConnected);
@@ -1261,10 +1276,9 @@ export function useSwonalState() {
             }
           } else if (msg.type === 'error') {
             if (msg.command === 'expect_accessory') {
-              // The server had no daemon link to forward this client's declaration on: sent again once it has.
+              // The server had no daemon link to forward this client's declaration on: sent again once it has. (Whose
+              // declaration a clear may remove is the daemon's call: its NOT_OWNER comes as an accessory_expectation.)
               if (msg.code === 'LINK_LOST') accessoryDeclaration.notSent();
-              // A clear of a declaration a web client replaced since: that newer one is its owner's to clear.
-              if (msg.code === 'NOT_OWNER') accessoryDeclaration.clearRefused(undefined, msg.request);
               return;
             }
             const notice = refusalNotice(msg, lastLoadWasAppRef.current);
@@ -1278,6 +1292,7 @@ export function useSwonalState() {
               if (declaration) ws.send(JSON.stringify(declaration));
             }
           } else if (msg.type === 'session_state') {
+            sessionStateWsSeqRef.current += 1;
             applySharedSessionId((msg.state as SharedSessionState | undefined)?.activeSessionId);
             setSessionState(msg.state);
           } else if (msg.type === 'workout_queued') {
@@ -1671,7 +1686,13 @@ export function useSwonalState() {
         if ((!resp || !resp.ok) && finishedHereRef.current === sessionId) {
           // Not taken (or not known to be): a session update ending it later is another client's finish.
           finishedHereRef.current = finishedBefore;
+          // One that came while it was out already ended it: cleared as that update would have, unless this client
+          // moved on meanwhile (another workout or exercise, whose own declaration stands).
+          if (skippedEndRef.current === sessionId && seq === workoutStartSeqRef.current) {
+            sendDeclaration(accessoryDeclaration.workoutEnded());
+          }
         }
+        if (skippedEndRef.current === sessionId) skippedEndRef.current = null;
         if (!resp) {
           showMotorNotice(FINISH_UNREACHABLE);
           return false;
