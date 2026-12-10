@@ -4642,7 +4642,8 @@ class SwonalRepository(
         }
 
     /** What [setWeightTracked] did, and the [weightIntentSeq] it took (sent, or owed), or null if none. */
-    private class WeightSendResult(val result: MotorSend, val seq: Long?)
+    /** [cutDown]: refused because the range or the mode would have sent less or more than asked. */
+    private class WeightSendResult(val result: MotorSend, val seq: Long?, val cutDown: Boolean = false)
 
     /** Unit tests only: runs once [sendLifterWeight]'s send is done, before its weight is scoped to the lifter. */
     @Volatile
@@ -4876,6 +4877,8 @@ class SwonalRepository(
      * [setWeight], also returning the [weightIntentSeq] this send took itself (under
      * [weightSendLock], as a socket took it, or as it was owed while the board link is down), or
      * null if it took none ([sendLifterWeight]).
+     * @param refuseIfCutDown refuse, sending and showing nothing, a weight the daemon's range or the
+     *   mode would change ([weightCommandFor], on the dial's half pounds): a coach load the lifter tapped.
      */
     private fun setWeightTracked(
         weightLb: Double,
@@ -4883,7 +4886,8 @@ class SwonalRepository(
         modifierPct: Int?,
         allowWhileEngaged: Boolean,
         owedIfLinkLost: Boolean = true,
-        byLifter: Boolean = allowWhileEngaged
+        byLifter: Boolean = allowWhileEngaged,
+        refuseIfCutDown: Boolean = false
     ): WeightSendResult {
         beforeSetWeightForTest?.invoke()
         if (_uiStateFlow.value.authRequired) return WeightSendResult(MotorSend.REFUSED, null)
@@ -4901,6 +4905,10 @@ class SwonalRepository(
                 KioskEffect.ShowMessage("Experimental resistance modes are disabled. Opt in under Admin & System settings.")
             )
             return WeightSendResult(MotorSend.REFUSED, null)
+        }
+        // A load the lifter approved as shown: refused, not sent lower, if the range or the mode cuts it down.
+        if (refuseIfCutDown && command.weightLb != round(weightLb * 2.0) / 2.0) {
+            return WeightSendResult(MotorSend.REFUSED, null, cutDown = true)
         }
         // It becomes the newest weight once a socket takes it, or it is owed (weightIntentSeq): one
         // an earlier refusal left owed no longer applies then. Until then that one still does.
@@ -9888,7 +9896,8 @@ class SwonalRepository(
                 return
             }
             coachAnswerUserId = userId
-            _uiStateFlow.update { it.copy(coachLoading = false, coachReply = reply, coachAction = action) }
+            val owned = action?.copy(answeredForUserId = userId)
+            _uiStateFlow.update { it.copy(coachLoading = false, coachReply = reply, coachAction = owned) }
         }
     }
 
@@ -9902,12 +9911,16 @@ class SwonalRepository(
      *
      * Applies nothing, and clears the suggestion, if it was another lifter's (one took over since), or
      * if its load is no longer one the dial can send as shown ([coachWeightLimits]: the daemon's
-     * range, the mode or the modifier changed since). A load no link carried to an expected motor keeps it, and the load shown.
+     * range, the mode or the modifier changed since). A load no link carried to an expected motor
+     * keeps it, and the load shown; so does a target while the motor reports its board link down (a
+     * step is held for the link instead, as before).
      */
     fun executeCoachAction(action: CoachSuggestedAction) {
         val ui = _uiStateFlow.value
         if (ui.authRequired) return
-        val answeredFor = synchronized(coachReplyLock) { coachAnswerUserId }
+        // The lifter the tapped suggestion itself answered (a button can still show the previous
+        // lifter's after a newer answer for the next one); an action built elsewhere has none.
+        val answeredFor = action.answeredForUserId ?: synchronized(coachReplyLock) { coachAnswerUserId }
         if (answeredFor != null && answeredFor != ui.activeUser?.id) {
             clearCoachAction(action)
             _effectsFlow.tryEmit(KioskEffect.ShowMessage(COACH_ACTION_OTHER_LIFTER))
@@ -9927,16 +9940,32 @@ class SwonalRepository(
                 else _telemetryFlow.value.targetWeightLb + (safe.deltaLb ?: 0.0)
                 // On the dial's half-pound steps, as setWeight sends it: anything else is the range or the
                 // mode cutting it down, so the tap would send a load it didn't show.
-                val limits = coachWeightLimits()
-                if (!limits.contains(round(targetLb * 2.0) / 2.0)) {
+                val refuseCutDown = {
                     clearCoachAction(action)
                     _effectsFlow.tryEmit(
-                        KioskEffect.ShowMessage("The dial allows ${limits.rangeLabel(ui.activeUnit)} now. Ask the Coach again.")
+                        KioskEffect.ShowMessage("The dial allows ${coachWeightLimits().rangeLabel(ui.activeUnit)} now. Ask the Coach again.")
                     )
+                }
+                if (!coachWeightLimits().contains(round(targetLb * 2.0) / 2.0)) {
+                    refuseCutDown()
                     return
                 }
                 val before = _telemetryFlow.value
-                val send = setWeightTracked(targetLb, null, null, allowWhileEngaged = false, byLifter = true)
+                // Checked again against the command itself (it carries its own mode and modifier), so
+                // a mode change since the check above can't cut it down either. A target isn't held
+                // while the motor reports its board link down: it was approved for this lifter, and a
+                // held load can outlast them (a step is held, as before).
+                val send = setWeightTracked(
+                    targetLb, null, null,
+                    allowWhileEngaged = false,
+                    owedIfLinkLost = safe.type == "set_weight_delta",
+                    byLifter = true,
+                    refuseIfCutDown = true
+                )
+                if (send.cutDown) {
+                    refuseCutDown()
+                    return
+                }
                 // Refused anyway (the weight engaged or the kiosk locked since the check above, or an
                 // experimental mode is off, which shows its own message): keep it.
                 if (send.result == MotorSend.REFUSED) {

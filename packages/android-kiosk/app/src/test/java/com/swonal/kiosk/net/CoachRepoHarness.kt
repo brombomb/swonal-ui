@@ -125,6 +125,18 @@ internal class CoachRepoHarness(
         assertTrue(repo.isWeightCurrentlyEngaged(), "the kiosk never read the weight on")
     }
 
+    /** Has the daemon report its motor board link down, with the weight off, and waits until the kiosk reads it. */
+    suspend fun reportBoardLinkLost() {
+        synchronized(daemonSockets) {
+            daemonSockets.forEach {
+                it.send("""{"type":"telemetry","weight_enabled":false,"link_lost":true,"target_weight_lb":45.0}""")
+            }
+        }
+        val readsLost = { repo.latestTelemetryFrame().linkLost || repo.localDaemon.lastLocalTelemetry.value?.linkLost == true }
+        withTimeoutOrNull(AWAIT_MS) { while (!readsLost()) delay(10) }
+        assertTrue(readsLost(), "the kiosk never read the board link down")
+    }
+
     /** Locks the kiosk: passcode on, localhost not trusted. */
     suspend fun lock() {
         repo.localEngine.configureAuth(enabled = true, passcode = "2468", trustLocalhost = false)

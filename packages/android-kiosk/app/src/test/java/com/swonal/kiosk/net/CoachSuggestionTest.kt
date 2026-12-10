@@ -191,6 +191,64 @@ class CoachSuggestionTest {
         }
 
     @Test
+    fun `a tap on the previous lifter's button sends nothing, even after the next lifter's own answer`() = withCoachRepo {
+        repo.askCoach("set weight to 50 pounds")
+        awaitCoachReply()
+        val alexs = repo.uiStateFlow.value.coachAction!!
+        repo.switchUser("u-blake")
+        withTimeoutUntil { repo.uiStateFlow.value.activeUser?.id == "u-blake" }
+        // Blake's own answer is published before the screen redraws Alex's button.
+        repo.askCoach("set weight to 60 pounds")
+        withTimeoutUntil { repo.uiStateFlow.value.coachAction?.weightLb == 60.0 }
+        clear()
+
+        repo.executeCoachAction(alexs)
+        awaitMessage(SwonalRepository.COACH_ACTION_OTHER_LIFTER)
+        settle()
+        assertEquals(emptyList<String>(), motorCommands())
+        assertEquals(60.0, repo.uiStateFlow.value.coachAction?.weightLb)
+    }
+
+    @Test
+    fun `a mode change just before the send can't cut a tapped target down`() = withCoachRepo {
+        repo.askCoach("set weight to 180 pounds")
+        assertEquals("Tap to set 180 LB.", awaitCoachReply())
+        val action = repo.uiStateFlow.value.coachAction!!
+        clear()
+        // After executeCoachAction's own range check, before its send: Eccentric at +25% (160 LB top).
+        repo.beforeSetWeightForTest = {
+            repo.beforeSetWeightForTest = null
+            repo.setWeight(45.0, profileMode = "eccentric", modifierPct = 25)
+        }
+
+        repo.executeCoachAction(action)
+        awaitMessage("The dial allows 5–160 LB now. Ask the Coach again.")
+        settle()
+        val loads = commands()
+            .map { SwonalJson.parseToJsonElement(it).jsonObject }
+            .filter { it["type"]?.jsonPrimitive?.content == "set_weight" }
+            .map { it["weight_lb"]!!.jsonPrimitive.double }
+        assertEquals(listOf(45.0), loads)
+        assertNull(repo.uiStateFlow.value.coachAction)
+    }
+
+    @Test
+    fun `a target tapped while the motor reports its board link down isn't held, and its button stays`() = withCoachRepo {
+        repo.askCoach("set weight to 50 pounds")
+        awaitCoachReply()
+        val action = repo.uiStateFlow.value.coachAction!!
+        reportBoardLinkLost()
+        clear()
+
+        repo.executeCoachAction(action)
+        awaitMessage(MOTOR_UNREACHABLE_NOT_CHANGED)
+        settle()
+        assertEquals(emptyList<String>(), motorCommands())
+        assertNull(repo.owedWeightForTest())
+        assertSame(action, repo.uiStateFlow.value.coachAction)
+    }
+
+    @Test
     fun `a load no link carried keeps its button and the load the motor has`() = withCoachRepo {
         repo.setWeight(45.0)
         awaitCommand("set_weight")

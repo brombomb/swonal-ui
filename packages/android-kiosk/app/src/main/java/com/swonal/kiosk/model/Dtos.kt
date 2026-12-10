@@ -7,6 +7,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.SerialDescriptor
@@ -634,7 +635,12 @@ data class CoachSuggestedAction(
     val deltaLb: Double? = null,
     /** A weight target, canonical lb. The coach HTTP payloads (`/api/coach/ask`) name it `targetLb`. */
     val weightLb: Double? = null,
-    val label: String = ""
+    val label: String = "",
+    /**
+     * The lifter whose question this suggestion answers, set as the kiosk shows it: only they can
+     * apply it. Kiosk-side only, never in a payload.
+     */
+    @Transient val answeredForUserId: String? = null
 )
 
 @Serializable
