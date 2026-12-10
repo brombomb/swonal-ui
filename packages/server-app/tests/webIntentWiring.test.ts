@@ -476,7 +476,12 @@ describe("on server-app the web client declares a refused step's attachment to t
   it("notes a drop of its own socket, and the daemon's replies, so an unconfirmed clear goes out again", () => {
     const close = hook.indexOf('ws.onclose = () => {');
     expect(hook.slice(close, hook.indexOf('};', close))).toContain('accessoryDeclaration.linkDropped();');
-    expect(branch('accessory_expectation')).toContain('accessoryDeclaration.replied(msg.expected_accessory, msg.persisted, msg.superseded);');
+    expect(branch('accessory_expectation')).toContain(
+      "if (msg.code === 'NOT_OWNER') accessoryDeclaration.clearRefused(msg.owner);"
+    );
+    expect(branch('accessory_expectation')).toContain(
+      'else accessoryDeclaration.replied(msg.expected_accessory, msg.persisted, msg.superseded);'
+    );
   });
 
   it('keeps its declaration per tab, with the id of the mount that stored it', () => {

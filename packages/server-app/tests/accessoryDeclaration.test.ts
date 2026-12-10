@@ -300,6 +300,33 @@ describe('AccessoryDeclaration', () => {
     expect(d.reconnected()).toEqual({ ...declare(null), owner: 'mount-1' });
   });
 
+  it('names its own owner when clearing a left-behind declaration that kept none', () => {
+    const d = new AccessoryDeclaration(() => {}, 'mount-2');
+    d.leftBehind('');
+    expect(d.reconnected()).toEqual({ ...declare(null), owner: 'mount-2' });
+    d.clearRefused('mount-2');
+    d.linkDropped(true);
+    expect(d.reconnected()).toBeNull();
+  });
+
+  it("drops a refused clear (NOT_OWNER) only when the daemon's reply names its owner", () => {
+    const kept: Array<string | null> = [];
+    const d = new AccessoryDeclaration((declared) => kept.push(declared), 'mount-1');
+    d.stepAttachmentSent('BAR');
+    d.stepAttachmentRefused();
+    d.workoutEnded();
+    // Another client's refused clear (the daemon's reply goes to every client): this one's clear is still owed.
+    d.clearRefused('mount-9');
+    expect(kept).toEqual(['BAR']);
+    d.linkDropped();
+    expect(d.reconnected()).toEqual({ ...declare(null), owner: 'mount-1' });
+    // Its own: dropped, never sent again.
+    d.clearRefused('mount-1');
+    expect(kept).toEqual(['BAR', null]);
+    d.linkDropped(true);
+    expect(d.reconnected()).toBeNull();
+  });
+
   it('drops a clear the server refused (NOT_OWNER: a web client declared since), and its stored copy', () => {
     const kept: Array<string | null> = [];
     const d = new AccessoryDeclaration((declared) => kept.push(declared), 'mount-1');

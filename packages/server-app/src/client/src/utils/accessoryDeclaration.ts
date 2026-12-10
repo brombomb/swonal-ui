@@ -45,8 +45,9 @@ export type PersistedDeclaration = AccessoryType | typeof UNSAVED_CLEAR | null;
  * What this client has declared, and when it clears it. Each method returns the `expect_accessory` message to send,
  * or null when nothing changes. The client only ever clears a declaration it made itself (or one an earlier mount of
  * this tab left behind); the daemon keeps one declaration for every app (the kiosk's direct link included), so the
- * last one sent wins. `server-app` refuses a clear of a declaration another web client replaced since (NOT_OWNER,
- * [clearRefused]), but a clear from this client still clears a declaration the kiosk made since.
+ * last one sent wins. A clear names this client's owner id, and is refused (NOT_OWNER, [clearRefused]) when another app
+ * declared since: by `server-app` for another web client's declaration, and by the daemon for any app's, the
+ * kiosk's included (a daemon older than that still clears the kiosk's).
  */
 export class AccessoryDeclaration {
   /** This client's declaration, or null when it holds none. */
@@ -90,10 +91,13 @@ export class AccessoryDeclaration {
    * or had cleared it with no reply settling that yet. The step that owed it isn't shown any more, so it is cleared,
    * naming [owner], once the server's daemon link reads connected ([reconnected]). [unsavedClear]: that mount's clear
    * was answered `NOT_PERSISTED`, so it is sent again only after a daemon link drop ([linkDropped]), as before.
+   * With no [owner] kept (a page from before owner ids, whose declaration named none), the clear names this mount's
+   * own, as `server-app` forwards no clear naming none: the daemon then refuses it (`NOT_OWNER`) and that
+   * declaration stays held until an app declares again, which fails safe.
    */
   leftBehind(owner = '', unsavedClear = false): void {
     if (this.declared !== null) return;
-    this.clearOwner = owner;
+    this.clearOwner = owner || this.ownerId;
     if (unsavedClear) this.unsavedClear = true;
     else this.unsent = true;
   }
@@ -156,7 +160,8 @@ export class AccessoryDeclaration {
    * `persisted: false` (`NOT_PERSISTED`) means the daemon's file may still name what the clear removed: a reload or
    * a drop of this client's own socket can't change that, so it is sent again only after the server's daemon link
    * drops ([linkDropped]), until a reply shows any declaration held after it (replies arrive in the daemon's order):
-   * a resend would now remove that newer one, which its owner declares again on its own reconnect. It is kept stored
+   * a resend could remove that newer one (one made under this client's owner, or any on a daemon too old to check
+   * owners), which its owner declares again on its own reconnect. It is kept stored
    * ([persist] [UNSAVED_CLEAR]), so a reload still owes it ([leftBehind]). Replies name no
    * sender, so another client's reply showing the same state counts too, and a clear of this client's lost in flight
    * then isn't sent again.
@@ -185,10 +190,14 @@ export class AccessoryDeclaration {
   }
 
   /**
-   * The server refused this client's clear (`NOT_OWNER`): a web client declared after the declaration it clears, so
-   * that newer one is its owner's to clear. Nothing is owed any more, the stored declaration included.
+   * A clear was refused (`NOT_OWNER`): another app declared after the declaration it clears (`server-app` saw a web
+   * client's; the daemon, any app's, the kiosk's included), so that newer one is its owner's to clear. Nothing is
+   * owed any more, the stored declaration included: the clear is dropped, never sent again. [owner]: the refused
+   * clear's owner, from the daemon's reply (relayed to every client); another one's refusal is ignored. Omitted for
+   * `server-app`'s own refusal, which goes to the sender only.
    */
-  clearRefused(): void {
+  clearRefused(owner?: unknown): void {
+    if (owner !== undefined && owner !== this.clearOwner) return;
     if (this.declared !== null) return;
     this.unsent = false;
     this.unconfirmed = false;

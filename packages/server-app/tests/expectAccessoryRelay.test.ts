@@ -100,10 +100,19 @@ describe('expect_accessory with a daemon link', () => {
     expect(client.got.filter((m) => m.type === 'error')).toHaveLength(0);
   });
 
-  it('forwards a clear (null)', async () => {
-    client.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: null }));
-    await until('the forward', () => declarations().length === 1);
-    expect(declarations()).toEqual([{ type: 'expect_accessory', accessory: null }]);
+  it('forwards a clear (null) naming its owner, and refuses one naming none', async () => {
+    client.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: null, owner: '' }));
+    client.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: 'BAR', owner: 'tab-z' }));
+    client.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: null, owner: 'tab-z' }));
+    await until('the forwards', () => declarations().length === 2);
+    // With the owner it names, which the daemon checks. One naming none is refused to its sender, not forwarded.
+    expect(declarations()).toEqual([
+      { type: 'expect_accessory', accessory: 'BAR', owner: 'tab-z' },
+      { type: 'expect_accessory', accessory: null, owner: 'tab-z' },
+    ]);
+    expect(client.got.filter((m) => m.type === 'error')).toEqual([
+      expect.objectContaining({ code: 'INVALID', command: 'expect_accessory' }),
+    ]);
   });
 
   it('forwards it while the weight is on and while the board link is down: it changes nothing on the motor', async () => {
@@ -202,7 +211,7 @@ describe('expect_accessory with a daemon link', () => {
 
   });
 
-  it("relays a clear only from the owner of the last web declaration, and strips the owner it names", async () => {
+  it('relays a clear only from the owner of the last web declaration, naming it to the daemon', async () => {
     const other = await openClient(srv);
     try {
       const errors = (got: Array<Record<string, unknown>>) => got.filter((m) => m.type === 'error');
@@ -213,21 +222,22 @@ describe('expect_accessory with a daemon link', () => {
       client.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: null, owner: 'tab-a' }));
       await until('the refusal', () => errors(client.got).length === 1);
       expect(errors(client.got)[0]).toMatchObject({ code: 'NOT_OWNER', command: 'expect_accessory' });
-      // So is one naming no owner.
+      // One naming no owner is refused too (INVALID).
       client.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: null }));
       await until('the second refusal', () => errors(client.got).length === 2);
+      expect(errors(client.got)[1]).toMatchObject({ code: 'INVALID', command: 'expect_accessory' });
       await daemonCaughtUp();
       expect(declarations()).toEqual([
-        { type: 'expect_accessory', accessory: 'BAR' },
-        { type: 'expect_accessory', accessory: 'HANDLES' },
+        { type: 'expect_accessory', accessory: 'BAR', owner: 'tab-a' },
+        { type: 'expect_accessory', accessory: 'HANDLES', owner: 'tab-b' },
       ]);
       // The owner's clear goes out, and again (a resend, as after NOT_PERSISTED).
       other.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: null, owner: 'tab-b' }));
       other.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: null, owner: 'tab-b' }));
       await until('the clears', () => declarations().length === 4);
       expect(declarations().slice(2)).toEqual([
-        { type: 'expect_accessory', accessory: null },
-        { type: 'expect_accessory', accessory: null },
+        { type: 'expect_accessory', accessory: null, owner: 'tab-b' },
+        { type: 'expect_accessory', accessory: null, owner: 'tab-b' },
       ]);
       await settled(other);
       expect(errors(other.got)).toHaveLength(0);
