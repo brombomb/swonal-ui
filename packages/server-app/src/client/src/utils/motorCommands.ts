@@ -129,14 +129,16 @@ export function nextActiveLifterReport(prev: ActiveLifterReport, userId: string 
 
 /**
  * Whether a lifter switch's weight for [userId] is still theirs to send, from the active lifter the server reported
- * when the switch was sent ([atSwitch]) and has reported since ([now]). Yes while it reports the lifter picked, or
- * still the one before with no change reported since (the switch not reported yet). No once it reported another
- * lifter, also one this client doesn't know yet or one changed back to the lifter before: another client picked them
- * since, and that pick owns the weight. On server-app the weight is a `set_weight` with no lifter, so nothing else
- * turns it away (a kiosk's step load names the lifter, and the kiosk drops it for another).
+ * when the switch was sent ([atSwitch]) and has reported since ([now]). Yes while nothing changed since (the switch
+ * not reported yet, or its lifter already active), or the one change since is to the lifter picked (the switch's
+ * own). No once any other change was reported: another lifter, also one this client doesn't know yet, one changed
+ * back to the lifter before, or the lifter picked again after another (B, C, then B): another client picked since,
+ * and that pick owns the weight. On server-app the weight is a `set_weight` with no lifter, so nothing else turns it
+ * away (a kiosk's step load names the lifter, and the kiosk drops it for another).
  */
 export function switchWeightStillDue(userId: string, atSwitch: ActiveLifterReport, now: ActiveLifterReport): boolean {
-  return now.userId === userId || (now.userId === atSwitch.userId && now.changes === atSwitch.changes);
+  if (now.changes === atSwitch.changes) return now.userId === atSwitch.userId;
+  return now.changes === atSwitch.changes + 1 && now.userId === userId;
 }
 
 /**

@@ -120,6 +120,33 @@ describe('a lifter switch during a routine', () => {
     expect(switchWeightStillDue('u-bea', atSwitch, { userId: 'u-alex', changes: 2 })).toBe(false);
   });
 
+  it('sends no weight once the lifter picked is reported again after another lifter (B, C, then B)', () => {
+    // Bea (the switch's own report), Sam (another client), then Bea again: only the first is the switch's.
+    expect(switchWeightStillDue('u-bea', atSwitch, { userId: 'u-bea', changes: 3 })).toBe(false);
+    // Sam reported first, then Bea: the switch may have been taken over and given back; the weight stays unsent.
+    expect(switchWeightStillDue('u-bea', atSwitch, { userId: 'u-bea', changes: 2 })).toBe(false);
+    // Bea already active as the switch went out, then Sam and Bea again.
+    expect(switchWeightStillDue('u-bea', { userId: 'u-bea', changes: 3 }, { userId: 'u-bea', changes: 5 })).toBe(false);
+  });
+
+  it("gives way to the lifter's own weight sent while the switch reads the records", () => {
+    const body = callback('switchUser');
+    const captured = body.indexOf('const manualWeightSeq = manualWeightSeqRef.current;');
+    expect(captured).toBeGreaterThan(-1);
+    expect(captured).toBeLessThan(body.indexOf('await refreshUserHistory(userId);'));
+    const sendIf = body.indexOf('if (\n          load &&');
+    const condition = body.slice(sendIf, body.indexOf('const sameStepLoads', sendIf));
+    expect(condition).toContain('manualWeightSeq === manualWeightSeqRef.current &&');
+    // Counted where the lifter's own weight goes out: setWeight sends it through sendWs, and nothing else sends a
+    // set_weight there (the app's own loads go out through sendStepIntent).
+    const sendWsAt = hook.indexOf('const sendWs = useCallback(');
+    const sendWs = hook.slice(sendWsAt, hook.indexOf('}, []);', sendWsAt));
+    expect(sendWs).toContain("if (payload.type === 'set_weight') manualWeightSeqRef.current += 1;");
+    expect(callback('setWeight')).toContain('sendWs(setWeightMessage(weightLb, profile, modifierPct));');
+    expect(hook.match(/sendWs\(setWeightMessage\(/g)).toHaveLength(1);
+    expect(callback('sendStepIntent')).not.toContain('sendWs(');
+  });
+
   it('counts each change of the lifter the server reports, keeping an id this client does not know yet', () => {
     const start = { userId: null, changes: 0 };
     const alex = nextActiveLifterReport(start, 'u-alex');
@@ -157,9 +184,14 @@ describe('a lifter switch during a routine', () => {
     expect(handler).toMatch(
       /reportedLifterRef\.current = nextActiveLifterReport\(\s*reportedLifterRef\.current,\s*\(msg\.state as SharedSessionState \| undefined\)\?\.activeUserId\s*\);/
     );
-    // So is /api/state's, and nothing else sets it (not the lifter shown, which falls back to the first).
-    expect(hook).toContain(
-      'reportedLifterRef.current = nextActiveLifterReport(reportedLifterRef.current, data.sessionState?.activeUserId);'
+    // So is /api/state's, unless a session_state reported a change while it loaded (that one is newer), and nothing
+    // else sets it (not the lifter shown, which falls back to the first).
+    const bootstrap = callback('refreshBootstrap');
+    expect(bootstrap.indexOf('const reportedLifterAtStart = reportedLifterRef.current;')).toBeLessThan(
+      bootstrap.indexOf("await fetch('/api/state'")
+    );
+    expect(bootstrap).toMatch(
+      /if \(reportedLifterRef\.current === reportedLifterAtStart\) \{\s*reportedLifterRef\.current = nextActiveLifterReport\(reportedLifterRef\.current, data\.sessionState\?\.activeUserId\);\s*\}/
     );
     expect(hook.match(/reportedLifterRef\.current = /g)).toHaveLength(2);
   });

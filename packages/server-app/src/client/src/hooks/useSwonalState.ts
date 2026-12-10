@@ -671,6 +671,8 @@ export function useSwonalState() {
   const sendWs = useCallback((payload: Record<string, unknown>) => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify(payload));
+      // The lifter's own weight (setWeight, the only set_weight sent here): a lifter switch's pending load gives way.
+      if (payload.type === 'set_weight') manualWeightSeqRef.current += 1;
     }
   }, []);
 
@@ -749,6 +751,8 @@ export function useSwonalState() {
 
   const refreshBootstrap = useCallback(async () => {
     const seq = ++bootstrapSeqRef.current;
+    // A lifter a session_state reports while this loads is newer than the snapshot's.
+    const reportedLifterAtStart = reportedLifterRef.current;
     const wsSeqAtStart = heartRateWsSeqRef.current;
     const tonalSyncSeqAtStart = tonalSyncWsSeqRef.current;
     const expSeqBefore = experimentalModesSeqRef.current;
@@ -806,7 +810,9 @@ export function useSwonalState() {
       setTemplates(data.templates);
       applySharedSessionId(data.sessionState?.activeSessionId);
       setSessionState(data.sessionState);
-      reportedLifterRef.current = nextActiveLifterReport(reportedLifterRef.current, data.sessionState?.activeUserId);
+      if (reportedLifterRef.current === reportedLifterAtStart) {
+        reportedLifterRef.current = nextActiveLifterReport(reportedLifterRef.current, data.sessionState?.activeUserId);
+      }
       setDaemonConnected(data.daemonConnected);
       if (typeof data.tonalSyncConnected === 'boolean' && tonalSyncWsSeqRef.current === tonalSyncSeqAtStart) {
         setTonalSyncConnected(data.tonalSyncConnected);
@@ -983,6 +989,8 @@ export function useSwonalState() {
   // The active lifter the server last reported, noted as each report comes in (before it renders), and how many
   // times it changed, so switchWeightStillDue can tell another client's pick, even one changed back.
   const reportedLifterRef = useRef<ActiveLifterReport>({ userId: null, changes: 0 });
+  // The lifter's own weights sent (sendWs): one sent while a switch reads the records is newer than its load.
+  const manualWeightSeqRef = useRef(0);
   const activeProviderIdRef = useRef<string>(activeProviderId);
   const refreshBootstrapRef = useRef(refreshBootstrap);
   const refreshMusicRef = useRef(refreshMusic);
@@ -1310,6 +1318,7 @@ export function useSwonalState() {
       // exercise no longer shown, and as a step load it would replace that change's newer one.
       const seq = workoutStartSeqRef.current;
       const switchSeq = ++switchUserSeqRef.current;
+      const manualWeightSeq = manualWeightSeqRef.current;
       await refreshUserHistory(userId);
       const target = users.find((u) => u.id === userId);
       if (target && activeExercise) {
@@ -1331,6 +1340,7 @@ export function useSwonalState() {
           load &&
           seq === workoutStartSeqRef.current &&
           switchSeq === switchUserSeqRef.current &&
+          manualWeightSeq === manualWeightSeqRef.current &&
           switchWeightStillDue(userId, activeAtSwitch, reportedLifterRef.current)
         ) {
           const sameStepLoads = stepLoadsForStepRef.current;
