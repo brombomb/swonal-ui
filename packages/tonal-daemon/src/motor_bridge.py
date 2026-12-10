@@ -1356,7 +1356,11 @@ class MotorBridge:
     async def _refuse_detected_firmware(self, problem: str) -> None:
         """The board reported firmware (or a board) other than the one expected. Report it, and
         delete the firmware record: the board now runs other firmware, so after a restart its warm
-        link must not be accepted from the record of an earlier cold start."""
+        link must not be accepted from the record of an earlier cold start.
+
+        On hardware only the cold-start announcement (see _bring_up_finish()) gets here: the
+        board-info check in _bring_up_handshake() needs a controller get_board_info(), which
+        swolectl's Controller doesn't have."""
         self._set_firmware_status(FIRMWARE_VERIFIED_BY_NONE, None, problem)
         path = self._firmware_record_path
         if path is None:
