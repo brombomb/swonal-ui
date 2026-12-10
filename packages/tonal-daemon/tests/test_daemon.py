@@ -2727,11 +2727,15 @@ async def test_failsafe_retries_after_a_failed_write_despite_an_off_sample_durin
         await _stop_loop(bridge)
 
 
-@pytest.mark.parametrize("meanwhile", ["reinit_confirms_off", "nothing"])
+@pytest.mark.parametrize(
+    "meanwhile", ["reinit_confirms_off", "reinit_then_a_failed_weight_off", "nothing"]
+)
 async def test_a_failsafe_disengage_that_waited_for_the_lock_is_rechecked(monkeypatch, meanwhile):
     """The fail-safe decides to disengage, then waits for _cmd_lock. If a re-init holds it and
     confirms the board off meanwhile, the stop is no longer needed and isn't sent (it could only
-    fail into a FAULT without a failed tick after that confirmation). Without one, it is sent."""
+    fail into a FAULT without a failed tick after that confirmation). If a WEIGHT OFF whose
+    write failed ran after that re-init, the board is no longer confirmed off: it is sent. With
+    no re-init, it is sent."""
     bridge, ctrl, log, events = await _failing_frames_bridge(monkeypatch)
     real_build = bridge._build_frame_from_swolectl
     frames_fail = {"on": False}
@@ -2758,10 +2762,22 @@ async def test_a_failsafe_disengage_that_waited_for_the_lock_is_rechecked(monkey
             await asyncio.sleep(0.05)
             frames_fail["on"] = False  # (the loop is blocked on the stop anyway)
             mark = len(log)
-            if meanwhile == "reinit_confirms_off":
+            if meanwhile != "nothing":
                 await bridge._bring_up_link_unlocked()
                 assert log[mark:].count(("ctrl", "disable_resistance")) == 1  # its own
                 assert bridge.weight_enabled is False
+            if meanwhile == "reinit_then_a_failed_weight_off":
+                real_ctrl_disable = ctrl.disable_resistance
+
+                def write_fails():
+                    raise ControllerError("write timed out")
+
+                ctrl.disable_resistance = write_fails
+                with pytest.raises(ControllerError):  # a WEIGHT OFF queued behind the re-init
+                    await bridge._disable_resistance_unlocked()
+                ctrl.disable_resistance = real_ctrl_disable
+                assert bridge.state == "FAULT"
+                assert not bridge._board_disengage_confirmed()
             mark = len(log)
         assert await _wait_for(lambda: bridge._loop_errors_since is None)  # the stop has run
         if meanwhile == "reinit_confirms_off":

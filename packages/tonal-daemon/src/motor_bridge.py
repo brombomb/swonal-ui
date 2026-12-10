@@ -1527,11 +1527,16 @@ class MotorBridge:
         # still down once we hold the lock, _disable_resistance_unlocked() raises.
         confirmed_offs = self._confirmed_offs
         async with self._cmd_lock:
-            if not report_off and self._confirmed_offs != confirmed_offs:
+            if (
+                not report_off
+                and self._confirmed_offs != confirmed_offs
+                and self._board_disengage_confirmed()
+            ):
                 # The telemetry-loop fail-safe's decision is stale: a bring-up or reconnect held
-                # the lock meanwhile and confirmed the board off. Main never sent this write, and
-                # if it failed it would set FAULT again without a failed tick after that
-                # confirmation. A failed tick from here on decides again.
+                # the lock meanwhile and confirmed the board off, and nothing since (e.g. a
+                # WEIGHT OFF whose write failed) has undone that confirmation. Main never sent
+                # this write, and if it failed it would set FAULT again without a failed tick
+                # after that confirmation. A failed tick from here on decides again.
                 logger.info(
                     "Telemetry-loop fail-safe disengage not sent: the board was confirmed off "
                     "while it waited for the command lock."
