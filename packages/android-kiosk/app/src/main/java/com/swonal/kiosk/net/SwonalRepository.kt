@@ -6179,19 +6179,27 @@ class SwonalRepository(
      */
     private fun routineStepWeightLocked(userId: String?, step: RoutineStep, prs: List<PersonalRecord>? = null): Double {
         if (userId == null || !step.autoWeight) return step.targetWeightLb
+        // The setting and the records read once, for the check and the weight alike: a toggle doesn't take
+        // telemetryLock, so a second read could find ON where the check found OFF. Only [userId]'s own records: right
+        // after a lifter switch the shown records can still be the previous lifter's.
+        val setting = autoAdjustKnownOrNull(userId)
+        val records = prs ?: shownRecordsOf(userId)
         // Their Auto-Adjust setting, or (ON, nothing remembered here) the saved weights or their records, not read yet:
         // the step's own weight, a first-time one, or one from no records can each be heavier than their saved one
-        if (autoWeightUnknownLocked(userId, step.exerciseId, step.targetReps, prs)) {
+        if (setting == null || autoWeightUnknownLocked(userId, step.exerciseId, step.targetReps, setting, records)) {
             return autoWeightUnreadLocked(userId, step)
         }
-        val on = autoAdjustKnownFor(userId)
         val remembered = rememberedCache.routineAuto(userId, step.exerciseId, step.targetReps)
-        val ui = _uiStateFlow.value
-        // Only [userId]'s own records: right after a lifter switch the shown records can still be the previous lifter's
-        val pr = (prs ?: ui.prs.takeIf { ui.prsUserId == userId })?.firstOrNull { it.exerciseId == step.exerciseId }
+        val pr = records?.firstOrNull { it.exerciseId == step.exerciseId }
         return ExerciseSettingsPolicy.routineStepWeightLb(
-            step, remembered, on, pr?.maxWeightLb?.takeIf { it > 0.0 }, pr?.oneRepMaxEst?.takeIf { it > 0.0 }
+            step, remembered, setting, pr?.maxWeightLb?.takeIf { it > 0.0 }, pr?.oneRepMaxEst?.takeIf { it > 0.0 }
         )
+    }
+
+    /** [userId]'s records if the records shown are theirs, else null. */
+    private fun shownRecordsOf(userId: String): List<PersonalRecord>? {
+        val ui = _uiStateFlow.value
+        return ui.prs.takeIf { ui.prsUserId == userId }
     }
 
     /** A Companion's AUTO routine step ([applyRemoteAutoStepLoad]): its exercise and rep goal. */
@@ -6478,21 +6486,22 @@ class SwonalRepository(
 
     /**
      * Under [telemetryLock]: whether [routineStepWeightLocked] can't work out [userId]'s weight on the AUTO step for
-     * [exerciseId] at [targetReps] yet: their Auto-Adjust setting unknown; or ON with nothing remembered there in
-     * memory and the saved weights unread, or (read) their records not read for a first-time weight ([prs] given, or
-     * the records shown being theirs).
+     * [exerciseId] at [targetReps] yet: their Auto-Adjust setting ([setting]) unknown; or ON with nothing remembered
+     * there in memory and the saved weights unread, or (read) their [records] not read for a first-time weight. The
+     * caller that goes on to work out the weight passes the [setting] and [records] it uses, read once.
      */
     private fun autoWeightUnknownLocked(
         userId: String,
         exerciseId: String,
         targetReps: Int,
-        prs: List<PersonalRecord>? = null
+        setting: Boolean? = autoAdjustKnownOrNull(userId),
+        records: List<PersonalRecord>? = shownRecordsOf(userId)
     ): Boolean {
-        val on = autoAdjustKnownOrNull(userId) ?: return true
+        val on = setting ?: return true
         if (!on || rememberedCache.routineAuto(userId, exerciseId, targetReps) != null) return false
         if (!rememberedCache.isRead()) return true
         // A first-time weight: from their records, never from none while theirs aren't read
-        return prs == null && _uiStateFlow.value.prsUserId != userId
+        return records == null
     }
 
     /**
@@ -6565,6 +6574,13 @@ class SwonalRepository(
                 // A read that lands loads the held step itself
                 reads.second.forEach { publishAutoAdjustFor(it) }
                 reads.third?.let { uid -> runCatchingCancellable { readPrs(uid) }.onSuccess { publishPrs(uid, it) } }
+                synchronized(telemetryLock) {
+                    // The setting or the saved weights landed: what a hold still waits on next (its lifter's records)
+                    // is read by a run, also after the last attempt (the run then starts another)
+                    val landed = (reads.first && rememberedCache.isRead()) ||
+                        reads.second.any { autoAdjustKnownOrNull(it) != null }
+                    if (landed) autoWaitSeq++
+                }
             }
             synchronized(telemetryLock) {
                 if (rememberedReadRetry === self) rememberedReadRetry = null

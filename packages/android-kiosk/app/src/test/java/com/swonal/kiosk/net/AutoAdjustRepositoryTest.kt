@@ -739,6 +739,44 @@ class AutoAdjustRepositoryTest {
     }
 
     @Test
+    fun `a setting read on the retry's last attempt still has the lifter's records read, and their weight loads`() {
+        autoAdjust(true)
+        runBlocking { repo.localEngine.setAutoAdjustWeights("u-sam", true) }
+        frame(on = false, lb = 50.0)
+        startBench(auto = true)
+        awaitTrue("first-time weight") { telemetry().targetWeightLb == AutoAdjust.AUTO_FIRST_TIME_WEIGHT_LB }
+        lift(reps = 10, lb = AutoAdjust.AUTO_FIRST_TIME_WEIGHT_LB)
+        // Sam's setting reads all fail but the retry's last, and their records (none) can't be read until it lands:
+        // nothing is remembered for Sam, so the step waits on both
+        val retryField =
+            SwonalRepository::class.java.getDeclaredField("rememberedReadRetry").apply { isAccessible = true }
+        val retryReads = java.util.concurrent.atomic.AtomicInteger(0)
+        val recordsFail = AtomicBoolean(true)
+        repo.beforeAutoAdjustReadForTest = {
+            val inRetry = kotlin.coroutines.coroutineContext[Job] === retryField.get(repo)
+            if (!inRetry || retryReads.incrementAndGet() < RememberedSettingsCache.READ_RETRIES) {
+                throw java.io.IOException("read failed")
+            }
+            recordsFail.set(false)
+        }
+        repo.beforePrsReadForTest = { if (recordsFail.get()) throw java.io.IOException("read failed") }
+        repo.beforeLogSetAdvanceForTest = {
+            repo.beforeLogSetAdvanceForTest = null
+            repo.switchUser("u-sam")
+            awaitTrue("Sam active") { repo.uiStateFlow.value.activeUser?.id == "u-sam" }
+        }
+        repo.logCompletedSet(10)
+        awaitTrue("advanced") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        awaitTrue("lowest weight") { telemetry().targetWeightLb == lowestLb() }
+        // The last attempt reads the setting (ON): a run then reads Sam's records, and their first-time weight loads
+        awaitTrue("Sam's first-time weight", timeoutMs = 15_000) {
+            telemetry().targetWeightLb == AutoAdjust.AUTO_FIRST_TIME_WEIGHT_LB
+        }
+        assertEquals(RememberedSettingsCache.READ_RETRIES, retryReads.get())
+        assertTrue(AUTO_WEIGHT_UNREADABLE !in messages, "$messages")
+    }
+
+    @Test
     fun `the next set of a held step is held again, so a weight set by hand on the set before doesn't drop it`() {
         relaunchWithSavedAutoWeight()
         val readsFail = AtomicBoolean(true)
