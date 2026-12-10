@@ -21,8 +21,14 @@ import java.util.concurrent.atomic.AtomicBoolean
  *   [Owner.release], and only the owner's own requests go out meanwhile. The owner decides on
  *   fresh answers only.
  * - **Abandoned requests are recorded, not retired**: a request that timed out or was cancelled
- *   after it may have reached the daemon can still be applied there later (until the daemon's
- *   generation token, follow-up D1, can retire it). [acquisitionAbandonedSince] reports it.
+ *   after it may have reached the daemon can still be applied there later, after newer ones
+ *   (until the daemon's generation token, follow-up D1, can retire it). Several can be out there.
+ *   [acquisitionAbandonedSince] and [abandonedAcquisitionUnreleased] report them.
+ * - **Reconciliation**: after any request was abandoned, the next time the daemon answers a lock
+ *   request, the newest state asked for is sent once more (to the daemon that answered). A stale
+ *   acquisition or release that landed after a newer one is corrected then; one landing even later
+ *   than that is the window D1 closes. A late acquisition only leaves the motor locked (weight
+ *   off), the safe direction.
  *
  * [send] returns the answer and whether the request was abandoned (sent, then neither answered nor
  * refused). It must close its connection when cancelled.
@@ -41,6 +47,12 @@ class LockChannel(private val send: suspend (url: String, locked: Boolean) -> Se
 
     /** The generation of the newest acquisition that was abandoned, or 0. */
     private var lastAbandonedAcquisition = 0L
+
+    /** The generation of the newest release the daemon acknowledged, or 0. */
+    private var lastAcknowledgedRelease = 0L
+
+    /** A request was abandoned since the last reconciliation. */
+    private var reconcilePending = false
 
     private val owned = MutableStateFlow(false)
 
@@ -108,16 +120,57 @@ class LockChannel(private val send: suspend (url: String, locked: Boolean) -> Se
      */
     fun acquisitionAbandonedSince(mark: Long): Boolean = synchronized(state) { lastAbandonedAcquisition > mark }
 
+    /**
+     * Whether an abandoned acquisition is newer than the last release the daemon acknowledged: the
+     * lock may still land (or have landed) after the kiosk let go of it.
+     */
+    fun abandonedAcquisitionUnreleased(): Boolean = synchronized(state) { lastAbandonedAcquisition > lastAcknowledgedRelease }
+
+    /** Tests only: forgets everything (the app's channel is process-wide). */
+    internal fun resetForTest() = synchronized(state) {
+        newestLocked = null
+        lastAbandonedAcquisition = 0L
+        lastAcknowledgedRelease = 0L
+        reconcilePending = false
+    }
+
     private fun next(locked: Boolean): Long = synchronized(state) {
         newestLocked = locked
         ++generation
     }
 
+    /** Sends one request (holding the wire), then reconciles once if it is due (see the class comment). */
     private suspend fun sendNow(mine: Long, url: String, locked: Boolean): LockAnswer {
         val sent = send(url, locked)
-        synchronized(state) {
-            if (sent.abandoned && locked) lastAbandonedAcquisition = maxOf(lastAbandonedAcquisition, mine)
+        val reconcile = synchronized(state) {
+            note(mine, locked, sent)
+            if (!sent.abandoned && sent.answer != LockAnswer.NO_ANSWER && reconcilePending) {
+                reconcilePending = false
+                newestLocked?.let { it to ++generation }
+            } else {
+                null
+            }
+        }
+        if (reconcile != null) {
+            val (newest, generationOfResend) = reconcile
+            try {
+                val again = send(url, newest)
+                synchronized(state) { note(generationOfResend, newest, again) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                synchronized(state) { reconcilePending = true }
+                throw e
+            }
         }
         return sent.answer
+    }
+
+    /** Records what request [of] (asking for [locked]) did. Holds [state]. */
+    private fun note(of: Long, locked: Boolean, sent: Sent) {
+        if (sent.abandoned) {
+            reconcilePending = true
+            if (locked) lastAbandonedAcquisition = maxOf(lastAbandonedAcquisition, of)
+        } else if (!locked && sent.answer == LockAnswer.ACKNOWLEDGED) {
+            lastAcknowledgedRelease = maxOf(lastAcknowledgedRelease, of)
+        }
     }
 }

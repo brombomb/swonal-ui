@@ -2851,20 +2851,26 @@ class MainActivity : AppCompatActivity() {
                     return@launch
                 }
                 // Aborted before the command, or the command failed quickly: engaging is allowed again.
-                if (lockAttempted) {
-                    val released = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                val channel = com.swonal.kiosk.net.AppUpdateManager.maintenanceLockChannel
+                val released = if (lockAttempted) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                         releaseDaemonLockAfterPowerAction(daemonUrl)
                     }
-                    // Warn after any attempt: the daemon may have applied the lock even if its
-                    // response was lost, or may still apply an acquisition this attempt abandoned,
-                    // even after the release (it can't retire a stale one until the D1 follow-up).
-                    if (!released || com.swonal.kiosk.net.AppUpdateManager.maintenanceLockChannel.acquisitionAbandonedSince(lockChannelMark)) {
-                        Toast.makeText(
-                            ctx,
-                            "Couldn't confirm the motor lock was released, so weight may not engage until Tonal restarts.",
-                            Toast.LENGTH_LONG
-                        ).show()
-                    }
+                } else {
+                    true
+                }
+                // Warn after any attempt: the daemon may have applied the lock even if its response
+                // was lost, or may still apply an acquisition this attempt abandoned, even after the
+                // release (it can't retire a stale one until the D1 follow-up). Also warn, release
+                // attempted or not, while any abandoned acquisition is newer than the last release
+                // the daemon acknowledged: it can still land now that the lifter may lift again.
+                val abandonedHere = lockAttempted && channel.acquisitionAbandonedSince(lockChannelMark)
+                if (!released || abandonedHere || channel.abandonedAcquisitionUnreleased()) {
+                    Toast.makeText(
+                        ctx,
+                        "Couldn't confirm the motor lock was released, so weight may not engage until Tonal restarts.",
+                        Toast.LENGTH_LONG
+                    ).show()
                 }
                 repo.clearPowerActionEngageBlock()
                 power.actionInProgress.set(false)

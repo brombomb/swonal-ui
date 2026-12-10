@@ -30,6 +30,7 @@ class DaemonMaintenanceLockAnswerTest {
     fun setUp() {
         // Each request's read timeout (10 s in the app), shortened.
         AppUpdateManager.maintenanceLockReadTimeoutMs = 1_000L
+        AppUpdateManager.maintenanceLockChannel.resetForTest()
         server = MockWebServer()
         server.start()
     }
@@ -152,7 +153,9 @@ class DaemonMaintenanceLockAnswerTest {
             silent.awaitRequests(1)
             assertTrue(silent.closedByKiosk(0))
             assertTrue(AppUpdateManager.maintenanceLockChannel.acquisitionAbandonedSince(mark))
-            // The next request (the current daemon, for Shut Down or an update) isn't stranded.
+            // The next request (the current daemon, for Shut Down or an update) isn't stranded. The
+            // daemon answering then reconciles once (the abandoned request may land late).
+            server.enqueue(MockResponse().setBody("""{"maintenance_locked":true}"""))
             server.enqueue(MockResponse().setBody("""{"maintenance_locked":true}"""))
             assertEquals(LockAnswer.ACKNOWLEDGED, AppUpdateManager.requestDaemonMaintenanceLock(daemonUrl(), locked = true))
         }
@@ -161,6 +164,7 @@ class DaemonMaintenanceLockAnswerTest {
     @Test
     fun `a request waiting behind a silent one goes out once that one times out`() = runBlocking {
         HungDaemon().use { silent ->
+            server.enqueue(MockResponse().setBody("""{"maintenance_locked":true}"""))
             server.enqueue(MockResponse().setBody("""{"maintenance_locked":true}"""))
             val stuck = async(kotlinx.coroutines.Dispatchers.IO) { AppUpdateManager.requestDaemonMaintenanceLock(silent.url, locked = true) }
             silent.awaitRequests(1)
@@ -184,7 +188,9 @@ class DaemonMaintenanceLockAnswerTest {
                 assertEquals(LockAnswer.NO_ANSWER, stale.await())
                 // Too late: the kiosk no longer reads it.
                 runCatching { daemon.answer(0, ok) }
-                // The owner's own, fresh request goes out on a new connection.
+                // The owner's own, fresh request goes out on a new connection (then the
+                // reconciliation, as the closed one was abandoned).
+                server.enqueue(MockResponse().setBody("""{"maintenance_locked":true}"""))
                 server.enqueue(MockResponse().setBody("""{"maintenance_locked":true}"""))
                 assertEquals(LockAnswer.ACKNOWLEDGED, owner.request(daemonUrl(), locked = true))
             } finally {
