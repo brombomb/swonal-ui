@@ -595,6 +595,7 @@ async def _lose_record(bridge: MotorBridge, path) -> None:
     if path.exists():
         path.unlink()
     bridge._record_known = False
+    bridge._record_read = None
 
 
 def _warm_bridge(log: list) -> MotorBridge:
@@ -1610,14 +1611,14 @@ def _stall(monkeypatch, name, release, *, on_class=False):
     monkeypatch.setattr(owner, name, stalled)
 
 
-async def test_a_stalled_record_read_holds_the_bring_up_no_longer_than_the_deadline(
+async def test_a_pending_record_read_faults_the_bring_up_with_the_board_disengaged(
     monkeypatch, record_path
 ):
-    """A warm board: the record read that decides its firmware gets FIRMWARE_RECORD_IO_TIMEOUT_SEC,
-    before the bring-up takes the command lock, then counts as no usable record for that
-    bring-up (FAULT, power cycle). The bring-up still writes the minimum profile."""
+    """A warm board whose record read storage hasn't answered by the firmware check: that
+    bring-up doesn't wait for it. It counts as no usable record (FAULT, power cycle, the weight
+    counted as possibly on), after the board confirmed the weight off; the minimum profile is
+    still written."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
-    monkeypatch.setattr(motor_bridge_mod, "FIRMWARE_RECORD_IO_TIMEOUT_SEC", 0.2)
     _write_record(record_path, firmware_version=FIRMWARE, verified_at=1.0)
     release = threading.Event()
     _stall(monkeypatch, "_read_firmware_record", release, on_class=True)
@@ -1627,12 +1628,45 @@ async def test_a_stalled_record_read_holds_the_bring_up_no_longer_than_the_deadl
     try:
         with pytest.raises(DisengageNotConfirmedError) as raised:
             await bridge.initialize()
-        assert time.monotonic() - started < 1.5
+        assert time.monotonic() - started < 1.0  # no wait on the read
+        assert not bridge._record_read.done()
         assert type(raised.value).__name__ == "MotorFirmwareNotVerifiedError"
-        assert "could not be read within 0.2 s" in str(raised.value)
+        assert "was not read in time" in str(raised.value)
         assert "power-cycle the Tonal to verify motor firmware" in str(raised.value)
-        assert ("configure_resistance", MIN_LB) in _writes(log, "warm")
-        assert bridge.state == "FAULT"
+        assert _writes(log, "warm") == ["disable_resistance", ("configure_resistance", MIN_LB)]
+        assert not bridge._hardware_reports_engaged()  # the board's latch reads off
+        assert bridge.state == "FAULT" and bridge.weight_enabled is True
+    finally:
+        release.set()
+        await _stop_loop(bridge)
+
+
+async def test_a_read_that_ends_after_a_faulted_bring_up_is_used_by_the_next_one(
+    monkeypatch, record_path
+):
+    """The FAULT from a read that hadn't ended isn't kept until a restart: once the read ends,
+    the next bring-up (here Switch to Custom Mode) is checked against what it read, without
+    reading again."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    _write_record(record_path, firmware_version=FIRMWARE, verified_at=1.0)
+    release = threading.Event()
+    _stall(monkeypatch, "_read_firmware_record", release, on_class=True)
+    reads: list = []
+    stalled_read = MotorBridge._read_firmware_record
+    monkeypatch.setattr(
+        MotorBridge, "_read_firmware_record", lambda self: reads.append(1) or stalled_read(self)
+    )
+    log: list = []
+    bridge = _warm_bridge(log)
+    try:
+        with pytest.raises(DisengageNotConfirmedError, match="was not read in time"):
+            await bridge.initialize()
+        release.set()
+        assert await _wait_for(lambda: bridge._record_known)
+        await bridge.initialize()
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+        assert bridge.firmware_status()["firmware_verified_by"] == "last_cold_start"
+        assert reads == [1]
     finally:
         release.set()
         await _stop_loop(bridge)
@@ -1735,13 +1769,12 @@ async def test_the_record_copy_follows_saves_and_deletions(monkeypatch, record_p
 async def test_a_read_that_times_out_fills_the_copy_when_it_ends(monkeypatch, record_path):
     """A read that missed the deadline isn't wasted: when it ends, a later warm link is checked
     against what it read, without a power cycle or another read."""
-    monkeypatch.setattr(motor_bridge_mod, "FIRMWARE_RECORD_IO_TIMEOUT_SEC", 0.1)
     _write_record(record_path, firmware_version=FIRMWARE, verified_at=1.0)
     release = threading.Event()
     _stall(monkeypatch, "_read_firmware_record", release, on_class=True)
     bridge = MotorBridge(_config(), controller=ProfileBoard("board", []))
-    await bridge._load_firmware_record()
-    with pytest.raises(ValueError, match="could not be read within"):
+    bridge._start_loading_firmware_record()
+    with pytest.raises(ValueError, match="was not read in time"):
         bridge._firmware_record()
     release.set()
     assert await _wait_for(lambda: bridge._record_known)
@@ -1750,13 +1783,12 @@ async def test_a_read_that_times_out_fills_the_copy_when_it_ends(monkeypatch, re
 
 async def test_a_read_that_ends_after_a_write_does_not_replace_the_copy(monkeypatch, record_path):
     """The record on disk is older than a write started meanwhile: the write's copy stands."""
-    monkeypatch.setattr(motor_bridge_mod, "FIRMWARE_RECORD_IO_TIMEOUT_SEC", 0.1)
     _write_record(record_path, firmware_version=FIRMWARE, verified_at=1.0)
     release = threading.Event()
     _stall(monkeypatch, "_read_firmware_record", release, on_class=True)
     bridge = MotorBridge(_config(), controller=ProfileBoard("board", []))
-    await bridge._load_firmware_record()
-    with pytest.raises(ValueError, match="could not be read within"):
+    bridge._start_loading_firmware_record()
+    with pytest.raises(ValueError, match="was not read in time"):
         bridge._firmware_record()
     bridge._refuse_detected_firmware("Motor firmware not verified: other firmware")
     read = bridge._record_read
@@ -1829,14 +1861,14 @@ async def test_shutdown_does_not_wait_forever_on_stalled_storage(monkeypatch, re
         await _record_writes_done(bridge)
 
 
-async def test_a_stalled_record_read_does_not_hold_up_weight_off_during_a_reconnect(
+async def test_a_slow_record_read_does_not_delay_the_reconnect_disengage_or_weight_off(
     monkeypatch, record_path
 ):
-    """The record is read before a reconnect takes the command lock, which WEIGHT OFF waits for
-    while the link is lost: a read that storage doesn't answer never holds that lock. The
-    reconnect then fails closed for that read (FAULT, power cycle)."""
+    """A reconnect starts the record read but doesn't wait for it: its disengage, the first
+    write on the new link, goes out while storage still hasn't answered (gated past 1 s), and a
+    WEIGHT OFF waiting for the reconnect's lock isn't held by it either. The reconnect then
+    fails closed for that read (FAULT, power cycle) with the board disengaged."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 0.05)
-    monkeypatch.setattr(motor_bridge_mod, "FIRMWARE_RECORD_IO_TIMEOUT_SEC", 0.8)
     log: list = []
     first = ProfileBoard("first", log)
     warm = ProfileBoard("warm", log, announcement=None)
@@ -1845,19 +1877,24 @@ async def test_a_stalled_record_read_does_not_hold_up_weight_off_during_a_reconn
     release = threading.Event()
     try:
         await _record_writes_done(bridge)
-        bridge._record_known = False  # as for a process whose startup bring-up never read it
+        # As for a process whose startup bring-up never read it
+        bridge._record_known = False
+        bridge._record_read = None
         _stall(monkeypatch, "_read_firmware_record", release, on_class=True)
+        threading.Timer(1.5, release.set).start()
+        lost = time.monotonic()
         first.break_link()
-        assert await _wait_for(
-            lambda: bridge._record_read is not None and not bridge._record_read.done()
-        )
-        started = time.monotonic()
-        with pytest.raises(Exception, match="link lost"):
-            await bridge.disable_resistance()
-        assert time.monotonic() - started < 0.3  # refused at once, not held by the read
-        assert await _wait_for(lambda: bridge._controller is warm and not bridge._link_lost)
-        assert "could not be read within 0.8 s" in bridge.firmware_status()["firmware_problem"]
+        assert await _wait_for(lambda: bridge._controller is warm)
+        assert await _wait_for(lambda: "disable_resistance" in _writes(log, "warm"))
+        assert time.monotonic() - lost < 1.0
+        assert not bridge._record_read.done()  # the disengage went out before the read ended
+        await bridge.disable_resistance()  # WEIGHT OFF: waits for the reconnect, not the read
+        assert time.monotonic() - lost < 1.0
+        assert not bridge._record_read.done()
+        assert not bridge._link_lost
+        assert "was not read in time" in bridge.firmware_status()["firmware_problem"]
         assert bridge.state == "FAULT"
+        assert not bridge._hardware_reports_engaged()
     finally:
         release.set()
         await _stop_loop(bridge)
@@ -1895,8 +1932,9 @@ async def test_a_corrupt_record_is_kept_as_unusable(monkeypatch, record_path):
     """Unlike a storage error, a record that can't be parsed is an answer: it isn't read again."""
     record_path.write_text("{not json", encoding="utf-8")
     bridge = MotorBridge(_config(), controller=ProfileBoard("board", []))
-    await bridge._load_firmware_record()
-    assert bridge._record_known and bridge._record_value is None
+    bridge._start_loading_firmware_record()
+    assert await _wait_for(lambda: bridge._record_known)
+    assert bridge._record_value is None
     with pytest.raises(ValueError, match="can't be read"):
         bridge._firmware_record()
 

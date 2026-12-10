@@ -386,12 +386,6 @@ DEFAULT_FIRMWARE_RECORD_PATH = "/data/local/swonal-motor-firmware.json"
 FIRMWARE_VERIFIED_BY_ANNOUNCEMENT = "announcement"
 FIRMWARE_VERIFIED_BY_LAST_COLD_START = "last_cold_start"
 FIRMWARE_VERIFIED_BY_NONE = "none"
-# How long a bring-up waits for the firmware record to be read from storage, before it takes the
-# command lock (see MotorBridge._load_firmware_record()): under the lock it never waits on
-# storage, since WEIGHT OFF can be waiting for that lock while a handle button the firmware
-# handles engages the board. A read that takes longer counts as no usable record for that
-# bring-up (fail closed: FAULT, power cycle); the next bring-up uses it once it has ended.
-FIRMWARE_RECORD_IO_TIMEOUT_SEC = 1.0
 # How long a daemon shutdown waits for firmware-record writes still queued (see
 # MotorBridge.finish_record_writes()); nothing is waiting on the motor by then.
 FIRMWARE_RECORD_SHUTDOWN_WAIT_SEC = 5.0
@@ -640,7 +634,7 @@ class MotorBridge:
         self._record_save_started = threading.Event()  # set once that save's thread runs it
         # The daemon is the record's only writer, so it keeps a copy (see _firmware_record()):
         # loaded by the first read in this process that gets an answer (see
-        # _load_firmware_record()), then updated with every write it starts.
+        # _start_loading_firmware_record()), then updated with every write it starts.
         self._record_known = False
         self._record_value: Optional[Dict[str, Any]] = None  # None: no usable record
         self._record_problem: Optional[str] = None  # why there is none, when known
@@ -996,8 +990,8 @@ class MotorBridge:
                 self._loop_task = asyncio.create_task(self._mock_telemetry_loop())
             return
 
-        # Before the lock: the bring-up's firmware check under it never waits on storage.
-        await self._load_firmware_record()
+        # Started, not awaited: the bring-up's disengage and firmware check never wait on storage.
+        self._start_loading_firmware_record()
         if not self._link_lost:
             async with self._cmd_lock:
                 if not self._link_lost:
@@ -1615,20 +1609,25 @@ class MotorBridge:
         self._record_value = value
         self._record_problem = problem
 
-    async def _load_firmware_record(self) -> None:
-        """Read the firmware record into this process's copy, unless the copy is known. Every
-        bring-up calls this before it takes _cmd_lock (initialize(), _try_reconnect()), so the
-        firmware check under the lock (see _firmware_record()) never waits on storage: WEIGHT
-        OFF can be waiting for that lock during a reconnect. Waits at most
-        FIRMWARE_RECORD_IO_TIMEOUT_SEC; a read that takes longer goes on in its thread and
-        fills in the copy when it ends, unless a write was started meanwhile. A read that
-        storage failed (see _RecordStorageError) is tried again by the next call."""
+    def _start_loading_firmware_record(self) -> None:
+        """Start reading the firmware record into this process's copy, unless the copy is known
+        or a read is already running; never waits for it. Every bring-up calls this before it
+        takes _cmd_lock (initialize(), _try_reconnect()), so the read runs alongside the
+        handshake and the disengage, which never wait on storage (on a warm restart with the
+        weight on, that disengage is the bring-up's first write). Its firmware check then only
+        looks at the copy (see _firmware_record()): a read that hasn't ended by then fails that
+        bring-up closed, and once it ends it fills in the copy (unless a write was started
+        meanwhile) for the next bring-up. A read that storage failed (see _RecordStorageError)
+        is started again here."""
         if self._record_known:
             return
         read = self._record_read
+        if read is not None and read.done():
+            self._note_record_read(read)  # in case its done callback hasn't run yet
+            if self._record_known:
+                return
         if read is None or read.done():
-            read = self._start_record_read()
-        await asyncio.wait([read], timeout=FIRMWARE_RECORD_IO_TIMEOUT_SEC)
+            self._start_record_read()
 
     def _start_record_read(self) -> "asyncio.Future":
         read = asyncio.ensure_future(_in_daemon_thread(self._read_firmware_record))
@@ -1638,10 +1637,10 @@ class MotorBridge:
 
     def _firmware_record(self) -> Dict[str, Any]:
         """The firmware record, for a warm link: this process's copy, so only the first read in
-        a process that gets an answer touches storage (see _load_firmware_record()). Never
-        waits: the caller holds _cmd_lock. Raises ValueError saying why there is no usable
+        a process that gets an answer touches storage (see _start_loading_firmware_record()).
+        Never waits: the caller holds _cmd_lock. Raises ValueError saying why there is no usable
         record, a read that hasn't ended or that storage failed included (the next bring-up
-        reads again)."""
+        uses the read once it has ended, or reads again)."""
         if self._record_known:
             if self._record_value is None:
                 raise ValueError(self._record_problem or "there is no usable firmware record")
@@ -1652,8 +1651,8 @@ class MotorBridge:
             raise ValueError("the firmware record has not been read yet")
         if not read.done():
             raise ValueError(
-                "the firmware record could not be read within %.1f s (storage did not answer)"
-                % FIRMWARE_RECORD_IO_TIMEOUT_SEC
+                "the firmware record was not read in time (storage had not answered by the "
+                "firmware check)"
             )
         if read.cancelled():
             raise ValueError("the firmware record read was cancelled")
@@ -3094,9 +3093,9 @@ class MotorBridge:
 
     async def _try_reconnect(self) -> bool:
         """Close the dead controller, reopen the (re-enumerated) port, disengage first."""
-        # Before the lock, which WEIGHT OFF waits for while the link is lost: the bring-up's
-        # firmware check under it never waits on storage (see _load_firmware_record()).
-        await self._load_firmware_record()
+        # Started, not awaited: the reconnect's disengage and firmware check never wait on storage
+        # (see _start_loading_firmware_record()).
+        self._start_loading_firmware_record()
         async with self._cmd_lock:
             if not self._link_lost:
                 return True  # another caller (initialize() or the loop) reconnected while we waited
