@@ -14,6 +14,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -237,7 +238,8 @@ class Rig:
         assert line.search(self.starts.read_text()).group(1) == mode
 
     def trimmer(self, sup_pid, daemon):
-        """The (trimmer, its sleep) pids of supervisor `sup_pid`, once it has exactly one of each.
+        """The (trimmer, its child) pids of supervisor `sup_pid`, once it has exactly one of each: the child is its sleep,
+        or the tail or cat of a trim that blocks.
 
         The trimmer is the supervisor's only live child besides the daemon (a daemon that hangs keeps the
         supervisor in `wait`, so no short-lived child of its own is running). An earlier trimmer that has
@@ -430,6 +432,24 @@ def test_a_quick_exit_grows_the_delay_only_on_positive_evidence(rig):
     rig.wait_log("restarting in 2 s")
     # Only the lines since the second cut: its exit's delay, then the third's, a quick exit on the evidence.
     assert rig.delays() == [1, 2]
+
+
+def test_a_quick_exit_whose_log_read_fails_keeps_the_base_delay(rig):
+    # A read of the run's lines that fails partway, after this run's start line, is no evidence: the base delay. (A
+    # pipeline into grep would find the start line and lose tail's failure.)
+    if not _runs_from_path(rig, "tail"):
+        pytest.skip("this shell runs its own tail, not the one on PATH")
+    fake_tail = _fake_bin(rig) / "tail"
+    fake_tail.write_text(
+        "#!/bin/sh\n"
+        f'case "$2" in +*) {shutil.which("tail")} "$@"; exit 1 ;; esac\n'
+        f'exec {shutil.which("tail")} "$@"\n'
+    )
+    fake_tail.chmod(0o755)
+    rig.start(PATH=_path_with(fake_tail.parent), SWONAL_RESTART_DELAY=1)
+    # A doubled delay would only reach the 4th start after 1 + 2 + 4 s.
+    rig.wait_starts(4, timeout=6.5)
+    assert rig.delays()[:3] == [1, 1, 1]
 
 
 @pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs a non-root user: root reads any file")
@@ -869,8 +889,19 @@ def _runs_from_path(rig, name):
     return marker.exists()
 
 
+def _wait_loop(release_file):
+    """Shell lines that wait for `release_file` (at most 45 s), standing in for stalled I/O."""
+    return (
+        "        n=0\n"
+        f'        while [ ! -e "{release_file}" ] && [ "$n" -lt 900 ]; do\n'
+        f"            {shutil.which('sleep')} 0.05\n"
+        "            n=$((n + 1))\n"
+        "        done\n"
+    )
+
+
 class _BlockingTail:
-    """A `tail` on PATH that blocks on one log, standing in for stalled I/O, until `release()`."""
+    """A `tail` on PATH that blocks on one log until `release()`: a trim stuck before it has emptied the log."""
 
     def __init__(self, rig, target):
         if not _runs_from_path(rig, "tail"):
@@ -884,12 +915,8 @@ class _BlockingTail:
             'case "$*" in\n'
             f'    *"{target}"*)\n'
             f'        echo "$$" >> "{self.calls}"\n'
-            "        n=0\n"
-            f'        while [ ! -e "{self.release_file}" ] && [ "$n" -lt 600 ]; do\n'
-            f"            {shutil.which('sleep')} 0.05\n"
-            "            n=$((n + 1))\n"
-            "        done\n"
-            "        ;;\n"
+            + _wait_loop(self.release_file)
+            + "        ;;\n"
             "esac\n"
             f'exec {shutil.which("tail")} "$@"\n'
         )
@@ -902,24 +929,69 @@ class _BlockingTail:
         self.release_file.touch()
 
 
+class _BlockingCopyBack:
+    """A `cat` on PATH that blocks one log's copy back until `release()`: a trim stuck after it has emptied the log.
+
+    `tail_calls()` counts the trims of that log that started, `copy_backs()` those whose copy back completed (counted
+    outside the log, where a trim can't cut them)."""
+
+    def __init__(self, rig, target):
+        if not _runs_from_path(rig, "tail") or not _runs_from_path(rig, "cat"):
+            pytest.skip("this shell runs its own tail or cat, not the ones on PATH")
+        self.calls = rig.dir / "tail_calls"
+        self.in_copy_back = rig.dir / "in_copy_back"
+        self.copied_back = rig.dir / "copied_back"
+        self.release_file = rig.dir / "cat_release"
+        self.bin = _fake_bin(rig)
+        (self.bin / "tail").write_text(
+            "#!/bin/sh\n"
+            f'case "$*" in *"{target}"*) echo "$$" >> "{self.calls}" ;; esac\n'
+            f'exec {shutil.which("tail")} "$@"\n'
+        )
+        (self.bin / "cat").write_text(
+            "#!/bin/sh\n"
+            'case "$1" in\n'
+            f'    "{target}.tmp."*)\n'
+            f'        touch "{self.in_copy_back}"\n'
+            + _wait_loop(self.release_file)
+            + f'        {shutil.which("cat")} "$@" || exit\n'
+            f'        echo done >> "{self.copied_back}"\n'
+            "        exit 0\n"
+            "        ;;\n"
+            "esac\n"
+            f'exec {shutil.which("cat")} "$@"\n'
+        )
+        for name in ("tail", "cat"):
+            (self.bin / name).chmod(0o755)
+
+    def tail_calls(self):
+        return len(self.calls.read_text().split()) if self.calls.exists() else 0
+
+    def copy_backs(self):
+        return len(self.copied_back.read_text().split()) if self.copied_back.exists() else 0
+
+    def release(self):
+        self.release_file.touch()
+
+
 PADDING = "".join(f"padding line {i}\n" for i in range(3000))
 
 
 @needs_proc
 @pytest.mark.parametrize("which", ["librespot", "daemon"])
 def test_a_trim_that_blocks_does_not_hold_up_the_restart(rig, which):
-    # Log I/O must never come before a restart: the board holds its last resistance until the daemon is back. The
-    # restart must not wait for the trimmer stuck in a trim; the next run's trimmer (and, for daemon.log, the pre-start
-    # trim) must not trim next to it; once released, the stopped trimmer must leave the log alone (it was still in
-    # tail when told to stop), so the next trimmer trims it. For daemon.log, a run started while that trim may still
-    # move its lines counts as having come up: its quick exit gets the base delay, not a doubled one.
+    # Log I/O must never come before a restart: the board holds its last resistance until the daemon is back. A trim
+    # stuck in its copy back (the log already emptied) is told to stop but finishes first. The restart must not wait for
+    # it; the next run's trimmer (and, for daemon.log, the pre-start trim) must not trim next to it; once released, it
+    # copies its lines back and ends, and the next trimmer trims the log again. For daemon.log, a run started while that
+    # trim may still move its lines counts as having come up: its quick exit gets the base delay, not a doubled one.
     target = rig.librespot_log if which == "librespot" else rig.log
-    tail = _BlockingTail(rig, target)
+    block = _BlockingCopyBack(rig, target)
     rig.set_mode("hang")
     sup = rig.start(
-        PATH=_path_with(tail.bin),
+        PATH=_path_with(block.bin),
         SWONAL_LOG_MAX_BYTES=1000,
-        # A trimmed log is then under the limit, so the next trimmer trims it once.
+        # A trimmed log is then under the limit, until more lines come.
         SWONAL_LOG_KEEP_LINES=5,
         SWONAL_LOG_TRIM_INTERVAL=1,
         SWONAL_RESTART_WINDOW=2,
@@ -934,12 +1006,13 @@ def test_a_trim_that_blocks_does_not_hold_up_the_restart(rig, which):
         # Once the run has reached the window, so the stopped trimmer may be trimming daemon.log ("pid:log").
         time.sleep(2.2)
         rig.librespot_log.write_text(PADDING)
-    _wait_for(lambda: tail.count() >= 1, timeout=8, what="the trim to block")
+    _wait_for(block.in_copy_back.exists, timeout=8, what="the trim to block in its copy back")
     blocked, _ = rig.trimmer(sup.pid, first)
-    size = target.stat().st_size
+    # More lines come: the log is over the limit again, and neither the pre-start trim nor the next run's trimmer may
+    # trim it (nor, for librespot's log, daemon.log) while the stopped trimmer runs.
+    with open(target, "a") as f:
+        f.write(PADDING)
     if which == "librespot":
-        # daemon.log over the limit too: neither the pre-start trim nor the next run's trimmer may trim it while the
-        # stopped trimmer runs.
         with open(rig.log, "a") as f:
             f.write(PADDING)
 
@@ -952,33 +1025,57 @@ def test_a_trim_that_blocks_does_not_hold_up_the_restart(rig, which):
         assert "; restarting in 2 s" not in rig.log_text()
         assert rig.log_text().count("; restarting in 1 s") == 2
     time.sleep(3.5)
-    assert tail.count() == 1, "nothing trims next to the blocked trim"
-    assert _alive(blocked)
+    assert block.tail_calls() == 1, "nothing trims next to the blocked trim"
+    assert _alive(blocked), "a trimmer told to stop after emptying the log finishes its copy back first"
     if which == "librespot":
         assert f"trimmed {rig.log} to its last" not in rig.log_text()
-    assert target.stat().st_size >= size
+
+    block.release()
+    _wait_for(lambda: not _alive(blocked), timeout=5, what="the blocked trimmer to end")
+    _wait_for(lambda: block.copy_backs() == 2, timeout=8, what="the stopped trim's copy back, then the next trim's")
+    assert block.tail_calls() == 2
+    _wait_for(lambda: _no_trim_leftovers(target), timeout=3, what="no copy or lock left")
+    assert sup.poll() is None
+
+
+@needs_proc
+def test_a_stopped_trimmer_that_has_not_emptied_its_log_ends_at_once(rig):
+    # Told to stop while its tail is still copying (stalled I/O), a trimmer ends at once and leaves the log as it is.
+    tail = _BlockingTail(rig, rig.librespot_log)
+    rig.librespot_log.write_text(PADDING)
+    rig.set_mode("hang")
+    sup = rig.start(PATH=_path_with(tail.bin), SWONAL_LOG_MAX_BYTES=1000, SWONAL_LOG_KEEP_LINES=5,
+                    SWONAL_LOG_TRIM_INTERVAL=1)
+    rig.wait_starts(1)
+    first = rig.daemon_pids()[0]
+    _wait_for(lambda: tail.count() >= 1, timeout=8, what="the trim to block in tail")
+    blocked, _ = rig.trimmer(sup.pid, first)
+
+    os.kill(first, signal.SIGKILL)
+    _wait_for(lambda: not _alive(blocked), timeout=3, what="the stopped trimmer to end at once")
+    assert rig.librespot_log.read_text() == PADDING
+    assert not Path(f"{rig.librespot_log}.tmp.{blocked}").exists()
+    lock = Path(str(rig.librespot_log) + ".trimlock")
+    assert not lock.exists() or lock.read_text().split()[0] != str(blocked)
 
     tail.release()
-    _wait_for(lambda: not _alive(blocked), timeout=5, what="the blocked trimmer to end")
-    _wait_for(lambda: f"trimmed {target} to its last" in rig.log_text(), timeout=5, what="the next trimmer's trim")
-    assert tail.count() == 2, "the stopped trimmer left the log alone, and the next one trimmed it"
-    assert rig.log_text().count(f"trimmed {target} to its last") == 1
-    assert _no_trim_leftovers(target)
+    rig.wait_log(f"trimmed {rig.librespot_log} to its last", timeout=8)
+    _wait_for(lambda: _no_trim_leftovers(rig.librespot_log), timeout=3, what="no copy or lock left")
     assert sup.poll() is None
 
 
 @needs_proc
 @pytest.mark.parametrize("how", ["signal", "stop_file"])
 def test_an_exit_waits_for_a_trim_in_progress(rig, how):
-    # No restart follows a stop or a stop file, so the supervisor waits for its trimmers before it exits: else one could
-    # be left trimming next to the next supervisor's pre-start trim.
-    tail = _BlockingTail(rig, rig.librespot_log)
+    # No restart follows a stop or a stop file, so the supervisor waits for its trimmers before it exits: a trimmer that
+    # has emptied its log finishes its copy back first, and none is left to trim next to a later supervisor's.
+    block = _BlockingCopyBack(rig, rig.librespot_log)
     rig.librespot_log.write_text(PADDING)
     rig.set_mode("hang")
-    sup = rig.start(PATH=_path_with(tail.bin), SWONAL_LOG_MAX_BYTES=1000, SWONAL_LOG_TRIM_INTERVAL=1)
+    sup = rig.start(PATH=_path_with(block.bin), SWONAL_LOG_MAX_BYTES=1000, SWONAL_LOG_TRIM_INTERVAL=1)
     rig.wait_starts(1)
     daemon = rig.daemon_pids()[0]
-    _wait_for(lambda: tail.count() >= 1, timeout=8, what="the trim to block")
+    _wait_for(block.in_copy_back.exists, timeout=8, what="the trim to block in its copy back")
     blocked, _ = rig.trimmer(sup.pid, daemon)
 
     if how == "signal":
@@ -991,13 +1088,57 @@ def test_an_exit_waits_for_a_trim_in_progress(rig, how):
     assert sup.poll() is None, "the supervisor waits for the blocked trimmer"
     assert _alive(blocked)
 
-    tail.release()
+    block.release()
     assert sup.wait(timeout=5) == 0
     assert not _alive(blocked)
+    assert block.copy_backs() == 1
+    assert not Path(str(rig.pidfile) + ".trimmers").exists()
     if how == "signal":
         assert f"supervisor pid {sup.pid} stopped" in rig.log_text()
     else:
         assert "present, not restarting" in rig.log_text()
+
+
+@needs_proc
+def test_a_new_supervisor_signals_only_the_trimmers_its_file_still_names(rig):
+    # The trimmers file names "PID STARTTIME BOOTID". Only a process of this boot whose start time matches and whose
+    # command line is supervise-daemon's gets SIGTERM; a reused pid (another start time, or none recorded), another
+    # boot's entry, or another command is never signalled.
+    def stand_in(name):
+        # A process whose command line names `name`, which SIGTERM ends at once. (Not `sh -c`: mksh, as the sh on
+        # PATH, holds a SIGTERM until its foreground child has exited.)
+        return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", name])
+
+    named = stand_in("supervise-daemon")
+    reused = stand_in("supervise-daemon")
+    other_boot = stand_in("supervise-daemon")
+    other_command = stand_in("something-else")
+    procs = (named, reused, other_boot, other_command)
+    try:
+        boot = _boot_id()
+        trimmers = Path(str(rig.pidfile) + ".trimmers")
+        trimmers.write_text(
+            f"{named.pid} {_proc_start_time(named.pid)} {boot}\n"
+            f"{reused.pid} 1 {boot}\n"
+            f"{reused.pid}\n"
+            f"{other_boot.pid} {_proc_start_time(other_boot.pid)} not-{boot}\n"
+            f"{other_command.pid} {_proc_start_time(other_command.pid)} {boot}\n"
+        )
+        rig.set_mode("hang")
+        rig.start()
+        assert named.wait(timeout=5) == -signal.SIGTERM
+        rig.wait_starts(1, timeout=5)
+        for proc in (reused, other_boot, other_command):
+            assert proc.poll() is None
+        assert "left by an earlier supervisor" not in rig.log_text()
+        if trimmers.exists():
+            assert not {line.split()[0] for line in trimmers.read_text().splitlines()} & {
+                str(p.pid) for p in procs
+            }
+    finally:
+        for proc in procs:
+            proc.kill()
+            proc.wait()
 
 
 def test_kept_lines_that_cannot_be_appended_back_are_kept_and_logged(rig):
@@ -1058,6 +1199,8 @@ def test_a_trim_left_behind_by_a_killed_supervisor_keeps_the_next_one_off_its_lo
     target = rig.librespot_log if which == "librespot" else rig.log
     calls = rig.dir / "tail_calls"
     in_copy_back = rig.dir / "in_copy_back"
+    # Completed copy backs, counted outside the log: a trim of daemon.log can cut the other trim's "trimmed" line.
+    copied_back = rig.dir / "copied_back"
     release = rig.dir / "cat_release"
     fake_bin = _fake_bin(rig)
     (fake_bin / "tail").write_text(
@@ -1075,12 +1218,18 @@ def test_a_trim_left_behind_by_a_killed_supervisor_keeps_the_next_one_off_its_lo
         f"            {shutil.which('sleep')} 0.05\n"
         "            n=$((n + 1))\n"
         "        done\n"
+        f'        {shutil.which("cat")} "$@" || exit\n'
+        f'        echo done >> "{copied_back}"\n'
+        "        exit 0\n"
         "        ;;\n"
         "esac\n"
         f'exec {shutil.which("cat")} "$@"\n'
     )
     for f in ("tail", "cat"):
         (fake_bin / f).chmod(0o755)
+
+    def copy_backs():
+        return len(copied_back.read_text().split()) if copied_back.exists() else 0
 
     def tail_calls():
         return len(calls.read_text().split()) if calls.exists() else 0
@@ -1130,11 +1279,13 @@ def test_a_trim_left_behind_by_a_killed_supervisor_keeps_the_next_one_off_its_lo
     time.sleep(3)
     assert tail_calls() == 1, "the next supervisor leaves the log alone while the left-behind trim holds it"
     assert _alive(worker)
+    # It waited STOP_TIMEOUT s for the trimmer it was left, then carried it: every start while it runs says so.
+    starts = len(rig.daemon_pids()) - 1
+    assert rig.log_text().count(f"trimmer(s) {worker} left by an earlier supervisor still running") == starts
 
     release.touch()
     _wait_for(lambda: not _alive(worker), timeout=5, what="the left-behind trim to end")
-    _wait_for(lambda: rig.log_text().count(f"trimmed {target} to its last") == 2, timeout=5,
-              what="the next supervisor's trim")
+    _wait_for(lambda: copy_backs() == 2, timeout=8, what="the next supervisor's trim")
     assert tail_calls() == 2
     _wait_for(lambda: _no_trim_leftovers(target), timeout=3, what="no copy or lock left")
     assert second.poll() is None
@@ -1180,6 +1331,26 @@ def _start_and_expect_takeover(rig, gone_copy):
         assert kept.read_text() == "kept line\n"
         assert f"did not finish; its copy of the kept lines may be the only one; they are in {kept}" in rig.log_text()
     assert sup.poll() is None
+
+
+@needs_proc
+@pytest.mark.parametrize("size", ["under_the_limit", "over_the_limit"])
+def test_a_run_started_while_a_live_trim_holds_daemon_logs_lock_keeps_the_base_delay(rig, size):
+    # A live trim holding daemon.log's lock may still move a run's lines, whether or not daemon.log needs a trim at that
+    # start (over the limit, the pre-start trim can't take the lock): its quick exits are no evidence, so the base
+    # delay.
+    holder = subprocess.Popen(["sleep", "30"])
+    try:
+        Path(str(rig.log) + ".trimlock").write_text(f"{holder.pid} {_proc_start_time(holder.pid)} {_boot_id()}\n")
+        if size == "over_the_limit":
+            rig.log.write_text(PADDING)
+        rig.start(SWONAL_RESTART_DELAY=1, SWONAL_LOG_MAX_BYTES=1000)
+        # A doubled delay would only reach the 4th start after 1 + 2 + 4 s.
+        rig.wait_starts(4, timeout=6.5)
+        assert rig.delays()[:3] == [1, 1, 1]
+    finally:
+        holder.kill()
+        holder.wait()
 
 
 @needs_proc

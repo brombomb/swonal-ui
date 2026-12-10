@@ -54,7 +54,8 @@
 # librespot's log (written by the daemon) from the start of a run, the daemon log once the run has
 # lasted RESTART_WINDOW seconds (see trim_while_running). daemon.log is also cut before each start,
 # as before, unless an earlier run's trimmer may still be trimming it or another trim holds its
-# trim lock.
+# trim lock. Nothing is trimmed while a trimmer an earlier supervisor left is still running (see
+# stop_old_trimmers); every start logs a WARNING meanwhile.
 #
 # The SWONAL_* variables exist for the tests; on the Tonal the defaults are used.
 
@@ -89,6 +90,9 @@ DAEMON_DIR="${SWONAL_DAEMON_DIR:-/data/swonal/packages/tonal-daemon}"
 LOG="${SWONAL_DAEMON_LOG:-/data/swonal/daemon.log}"
 PIDFILE="${SWONAL_SUPERVISOR_PIDFILE:-/data/swonal/supervisor.pid}"
 STOPFILE="${SWONAL_SUPERVISOR_STOPFILE:-/data/swonal/supervisor.stop}"
+# The supervisor's trimmers that may still be running, "PID STARTTIME BOOTID" a line (see
+# save_trimmers).
+TRIMMERS_FILE="$PIDFILE.trimmers"
 DAEMON_CMD="${SWONAL_DAEMON_CMD:-python3 -m src.main}"
 RESTART_DELAY=$(whole_seconds "${SWONAL_RESTART_DELAY:-}" 2)
 RESTART_DELAY_MAX=$(whole_seconds "${SWONAL_RESTART_DELAY_MAX:-}" 60)
@@ -179,8 +183,8 @@ clear_pidfile() {
 # the truncation is lost. The file is emptied and the kept lines appended (not copied over it), so
 # a line written during the copy is kept, before the kept lines or between two of cat's writes.
 # `true`, not `:`, empties it: a failed redirection on a special builtin like `:` ends a POSIX
-# shell. In the trimmer, a stop that came before or while tail copied leaves the log as it is
-# (trim_stop).
+# shell. A stop (the trimmer's trim_stop), or a supervisor that is gone, before the truncation
+# leaves the log as it is, at once (trim_may_go_on); once the log is emptied, the trim finishes.
 # One trim at a time per log, whichever supervisor or trimmer runs it: the trim lock (see
 # take_trim_lock) is held from before tail to after the copy back. A trim that can't take it (held
 # by a live trim, or its owner line can't be written) leaves the log alone and returns 3; the next
@@ -195,17 +199,33 @@ trim_log() {
         '' | *[!0-9]*) return 0 ;;
     esac
     [ "$size" -gt "$LOG_MAX_BYTES" ] || return 0
-    if [ "${trim_stop:-0}" -eq 1 ]; then
-        return 0
-    fi
+    trim_may_go_on || return 0
     take_trim_lock "$1"
     if [ $? -eq 1 ]; then
         return 3
     fi
+    if ! trim_may_go_on; then
+        release_trim_lock "$1"
+        return 0
+    fi
     tmp="$1.tmp.$trim_pid"
-    if ! tail -n "$LOG_KEEP_LINES" "$1" > "$tmp" 2>/dev/null \
-        || [ "${trim_stop:-0}" -eq 1 ] \
-        || ! { true > "$1"; } 2>/dev/null; then
+    # tail runs in the background, so a stop (the trimmer's TERM trap SIGKILLs it) ends the wait
+    # for it at once, and the log is left as it is. A tail in uninterruptible I/O (D state) dies only
+    # once that I/O ends: it is waited for, never left behind. From the truncation on, the trim
+    # always finishes: copy back, then release.
+    tail -n "$LOG_KEEP_LINES" "$1" > "$tmp" 2>/dev/null &
+    trim_tail=$!
+    if [ "${trim_stop:-0}" -eq 1 ]; then
+        kill -KILL "$trim_tail" 2>/dev/null
+    fi
+    wait "$trim_tail"
+    tail_status=$?
+    if [ "$tail_status" -gt 128 ]; then
+        # The wait may have been cut short by the trap, which has SIGKILLed tail: reap it.
+        wait "$trim_tail" 2>/dev/null
+    fi
+    trim_tail=""
+    if [ "$tail_status" -ne 0 ] || ! trim_may_go_on || ! { true > "$1"; } 2>/dev/null; then
         rm -f "$tmp"
         release_trim_lock "$1"
         return 0
@@ -250,11 +270,12 @@ keep_copy() {
 # their next check) until then, never waiting. A lock whose holder is gone (see trim_lock_stale)
 # is taken over, and that is logged; the gone trim's copy, if any, is kept as for a failed append
 # (it may hold the only copy of the kept lines). The stale lock is removed only if it still holds
-# what was judged stale, and a lock is released only by its holder. Takeovers don't race anyway:
-# each supervisor runs its trims one at a time, and a trimmer left behind starts no trim once it
-# is no longer its supervisor's child or the pidfile names another (see trim_while_running). Not
-# covered: a trim whose shell was killed but whose tail or cat goes on; nothing kills a trimmer
-# that way.
+# what was judged stale, and a lock is released only by its holder. A supervisor trims nothing
+# while a trimmer an earlier one recorded may still run (stop_old_trimmers), and runs its own trims
+# one at a time, so takeovers don't race. Only a trim no trimmers file names (the pre-start trim, or
+# a trimmer whose supervisor was killed before recording it) could, and it checks that its
+# supervisor is still its parent right before the takeover's rm and ln. Nothing kills a trimmer's
+# shell while its tail or cat goes on.
 # Where no lock can be made ($1.trimlock is not a regular file, or ln fails with none there: no
 # hard links), the log is trimmed without one, as before there was a lock, and a WARNING says so
 # (once per log in a trimmer, at each start for the pre-start trim).
@@ -273,7 +294,12 @@ take_trim_lock() {
         return 1
     fi
     if ! ln "$mine" "$1.trimlock" 2>/dev/null; then
-        if [ ! -e "$1.trimlock" ] && ! ln "$mine" "$1.trimlock" 2>/dev/null && [ ! -e "$1.trimlock" ]; then
+        if [ ! -f "$mine" ]; then
+            # Its owner line is gone (removed by another process): try again at the next check.
+            return 1
+        fi
+        if [ ! -e "$1.trimlock" ] && ! ln "$mine" "$1.trimlock" 2>/dev/null && [ ! -e "$1.trimlock" ] \
+            && [ -f "$mine" ]; then
             rm -f "$mine"
             trim_lock_unavailable "$1" "ln can't make $1.trimlock"
             return 2
@@ -286,10 +312,17 @@ take_trim_lock() {
             if [ -n "$stale_pid" ] && [ -f "$1.tmp.$stale_pid" ]; then
                 keep_copy "$1" "$stale_pid" "a trim of $1 by pid $stale_pid did not finish; its copy of the kept lines may be the only one"
             fi
+            # Checked again right before the takeover's rm and ln: a trim whose supervisor is gone
+            # (one that no trimmers file names: see stop_old_trimmers) must not remove a lock its
+            # successor has taken meanwhile.
+            if ! trim_may_go_on; then
+                rm -f "$mine"
+                return 1
+            fi
             if [ "$(cat "$1.trimlock" 2>/dev/null)" = "$owner" ]; then
                 rm -f "$1.trimlock"
             fi
-            if ! ln "$mine" "$1.trimlock" 2>/dev/null; then
+            if ! trim_may_go_on || ! ln "$mine" "$1.trimlock" 2>/dev/null; then
                 rm -f "$mine"
                 return 1
             fi
@@ -463,8 +496,8 @@ trimmer=""
 # Trimmers already told to stop that may still be finishing a trim, reaped once they have ended:
 # "pid", or "pid:log" for one whose run had reached RESTART_WINDOW, so it may be trimming daemon.log.
 trimmers_left=""
-# 1 for a run started while a "pid:log" trimmer was still running, or while daemon.log's trim lock
-# could not be taken (see came_up).
+# 1 for a run started while a "pid:log" trimmer or a trimmer an earlier supervisor left was still
+# running, or while a live trim held daemon.log's trim lock (see came_up).
 log_unsure=0
 
 # SIGTERM / SIGINT: stop the daemon (SIGTERM so it disengages, SIGKILL after STOP_TIMEOUT s), then
@@ -537,10 +570,19 @@ came_up() {
     # An earlier trim may have moved this run's lines either way (see trim_while_running): count it
     # as having come up, so the error can only give the base delay, never a grown one.
     [ "$log_unsure" -eq 1 ] && return 0
-    # An unreadable log fails both greps: unknown, so came up.
-    tail -n "+$(($2 + 1))" "$LOG" 2>/dev/null | grep -q -F "$STARTED_LINE" && return 0
-    tail -n "+$(($2 + 1))" "$LOG" 2>/dev/null \
-        | grep -q -F "] tonal-daemon.supervisor: daemon started (pid $3)" && return 1
+    # The run's lines (a quick exit's are few) are read once, and tail's own status counts: a read
+    # that fails, even after it has passed this run's start line, is unknown, so came up. (In a
+    # pipeline, grep could find that line in what tail wrote before it failed, and the failure would
+    # be lost.)
+    run_lines=$(tail -n "+$(($2 + 1))" "$LOG" 2>/dev/null) || return 0
+    case "$run_lines" in
+        *"$STARTED_LINE"*)
+            return 0
+            ;;
+        *"] tonal-daemon.supervisor: daemon started (pid $3)"*)
+            return 1
+            ;;
+    esac
     return 0
 }
 
@@ -621,7 +663,8 @@ backoff() {
 trim_while_running() {
     trim_stop=0
     trim_sleep=""
-    trap 'trim_stop=1; if [ -n "$trim_sleep" ]; then kill -KILL "$trim_sleep" 2>/dev/null; fi' TERM
+    trim_tail=""
+    trap 'trim_stop=1; if [ -n "$trim_sleep" ]; then kill -KILL "$trim_sleep" 2>/dev/null; fi; if [ -n "$trim_tail" ]; then kill -KILL "$trim_tail" 2>/dev/null; fi' TERM
     if ! kill -0 "$child" 2>/dev/null; then
         exit 0
     fi
@@ -638,7 +681,7 @@ trim_while_running() {
         if [ "$trim_stop" -eq 1 ] || ! supervisor_alive; then
             exit 0
         fi
-        if [ "$(read_pidfile)" != "$$" ] || ! earlier_trimmers_done; then
+        if [ "$(read_pidfile)" != "$$" ] || ! old_trimmers_gone || ! earlier_trimmers_done; then
             continue
         fi
         # The age first, then trim_stop: see above.
@@ -651,6 +694,123 @@ trim_while_running() {
             trim_log "$LIBRESPOT_LOG"
         fi
     done
+}
+
+# Field 22 of /proc/$1/stat, the process's start time; nothing without it.
+proc_start() {
+    if { read -r stat < "/proc/$1/stat"; } 2>/dev/null; then
+        # shellcheck disable=SC2086
+        set -- ${stat##*") "}
+        echo "${20:-}"
+    fi
+}
+
+# True if pid $1 is still the process that started at $2 and has not exited. With /proc, only a
+# matching start time counts (none recorded: never), so a reused pid is never taken for it;
+# without /proc, kill -0 decides.
+same_process() {
+    sp_start=$2
+    if { read -r stat < "/proc/$1/stat"; } 2>/dev/null; then
+        # shellcheck disable=SC2086
+        set -- ${stat##*") "}
+        case "$1" in
+            Z | X | x) return 1 ;;
+        esac
+        [ -n "$sp_start" ] && [ "${20:-}" = "$sp_start" ]
+        return
+    fi
+    kill -0 "$1" 2>/dev/null
+}
+
+# This boot's id, or nothing without it.
+boot_id() {
+    if { read -r bi < /proc/sys/kernel/random/boot_id; } 2>/dev/null; then
+        echo "$bi"
+    fi
+}
+
+# Record the trimmers that may still be running, "PID STARTTIME BOOTID" a line, for the next
+# supervisor: this one's (current and stopped) and those carried from an earlier one (see
+# stop_old_trimmers). Written when a trimmer starts (after the daemon: never ahead of a restart),
+# so it may still name trimmers that have ended, and removed on an exit that has waited for all of
+# them.
+save_trimmers() {
+    st_boot=$(boot_id)
+    {
+        for t in $trimmer $trimmers_left; do
+            echo "${t%%:*} $(proc_start "${t%%:*}") $st_boot"
+        done
+        for t in $old_trimmers; do
+            echo "${t%%:*} ${t#*:} $st_boot"
+        done
+    } > "$TRIMMERS_FILE.tmp" 2>/dev/null && mv -f "$TRIMMERS_FILE.tmp" "$TRIMMERS_FILE" 2>/dev/null
+}
+
+# Before its first trim or start, a supervisor ends the trimmers an earlier one left: a supervisor
+# killed by a stop that timed out leaves them. Each process the file names gets SIGTERM if it is
+# still that trimmer: same boot, same start time (so a reused pid is never signalled; without /proc,
+# kill -0 decides), and a supervise-daemon command line. A trimmer that has not emptied its log
+# then ends at once, one that has ends once its copy back is done. Then at most 1 s for them to
+# exit, not more: the first start must not wait on log I/O. One still running then (stalled I/O) is
+# not killed, which would leave its tail or cat writing on: it is carried in $old_trimmers (and this
+# supervisor's trimmers file), and while it runs, nothing is trimmed and every start logs a WARNING
+# and counts as having come up (see run). The logs may then grow until it has ended, as they did
+# before there was a trimmer. So a stale trim lock is only taken over, and leftover owner lines
+# only removed, when no trimmer an earlier supervisor recorded can be running.
+old_trimmers=""
+old_trimmers_read=0
+stop_old_trimmers() {
+    old_trimmers=""
+    if [ -f "$TRIMMERS_FILE" ]; then
+        so_boot=$(boot_id)
+        while read -r ot_pid ot_start ot_boot; do
+            case "$ot_pid" in
+                '' | *[!0-9]*) continue ;;
+            esac
+            if [ "${ot_boot:-}" != "$so_boot" ] || ! same_process "$ot_pid" "$ot_start"; then
+                continue
+            fi
+            if [ -r "/proc/$ot_pid/cmdline" ] && ! grep -q "supervise-daemon" "/proc/$ot_pid/cmdline" 2>/dev/null; then
+                continue
+            fi
+            kill -TERM "$ot_pid" 2>/dev/null
+            old_trimmers="$old_trimmers $ot_pid:$ot_start"
+        done < "$TRIMMERS_FILE"
+    fi
+    old_trimmers_read=1
+    if ! old_trimmers_gone; then
+        sleep 1
+    fi
+    if old_trimmers_gone; then
+        rm -f "$TRIMMERS_FILE"
+        clear_owner_lines
+    else
+        save_trimmers
+    fi
+}
+
+# True once none of $old_trimmers is still running; drops those that have ended.
+old_trimmers_gone() {
+    still=""
+    for t in $old_trimmers; do
+        if same_process "${t%%:*}" "${t#*:}"; then
+            still="$still $t"
+        fi
+    done
+    old_trimmers=$still
+    [ -z "$still" ]
+}
+
+# Owner lines of trim locks that a kill or a power cut left unlinked (take_trim_lock). Called once
+# no trimmer an earlier supervisor recorded can be running; one of this supervisor's own may be, and
+# a removed owner line of its own only makes it try again at its next check (take_trim_lock).
+clear_owner_lines() {
+    rm -f "$LOG".trimlock.* "$LIBRESPOT_LOG".trimlock.*
+}
+
+# In a trim: true unless it was told to stop (the trimmer's trim_stop) or its supervisor is gone.
+trim_may_go_on() {
+    [ "${trim_stop:-0}" -eq 0 ] && supervisor_alive
 }
 
 # In a trimmer: true while its supervisor ($$) is still its parent. A child is reparented as soon
@@ -703,6 +863,7 @@ child_running() {
 start_trimmer() {
     trim_while_running &
     trimmer=$!
+    save_trimmers
 }
 
 # Tell the run's trimmer to stop, without waiting for it: it goes to $trimmers_left, and is reaped
@@ -744,14 +905,20 @@ wait_trimmers() {
         wait "${t%%:*}" 2>/dev/null
     done
     trimmers_left=""
+    if [ "$old_trimmers_read" -eq 0 ]; then
+        # A stop before stop_old_trimmers has read the file: leave it for the next supervisor.
+        :
+    elif old_trimmers_gone; then
+        rm -f "$TRIMMERS_FILE"
+    else
+        save_trimmers
+    fi
 }
 
 run() {
     stop_supervisor
     echo "$$" > "$PIDFILE"
     rm -f "$STOPFILE"
-    # Owner lines of trim locks a kill or a power cut left before they were linked (take_trim_lock).
-    rm -f "$LOG".trimlock.* "$LIBRESPOT_LOG".trimlock.*
     # HUP is left alone: start-daemon.sh starts us with nohup, so the end of an adb session doesn't stop us.
     trap on_signal TERM INT
     if ! cd "$DAEMON_DIR"; then
@@ -761,10 +928,12 @@ run() {
     fi
     log INFO "supervisor pid $$ started (restart after ${RESTART_DELAY} s, doubled after each further exit before the daemon came up, up to ${RESTART_DELAY_MAX} s)"
     protect_from_oom_killer
+    stop_old_trimmers
     restarts=0
     quick_exits=0
     while :; do
-        # Not while an earlier trimmer may still be trimming daemon.log ("pid:log"), or while another
+        # Not while a trimmer an earlier supervisor left is still running (see stop_old_trimmers),
+        # or an earlier trimmer of this one may still be trimming daemon.log ("pid:log"), or another
         # trim holds its trim lock: that trim is left to finish, the next check trims it if needed,
         # and the run counts as having come up.
         # In a foreground subshell: the shell runs on_signal for a stop only once the subshell has
@@ -772,22 +941,36 @@ run() {
         # kept lines only in its copy. The subshell ignores SIGTERM and SIGINT itself, for a signal
         # sent to the whole process group.
         reap_trimmers
-        case "$trimmers_left" in
-            *:log*)
+        log_unsure=0
+        if [ -n "$old_trimmers" ]; then
+            if old_trimmers_gone; then
+                clear_owner_lines
+            else
+                log WARNING "trimmer(s)$(for t in $old_trimmers; do printf ' %s' "${t%%:*}"; done) left by an earlier supervisor still running (stalled log I/O?); no log is trimmed until they have ended, so the logs may grow meanwhile"
                 log_unsure=1
-                ;;
-            *)
-                log_unsure=0
-                if ! (
-                    trap '' TERM INT
-                    trim_log "$LOG"
-                ); then
-                    # The trim lock could not be taken: another trim (one a supervisor killed by a
-                    # timed-out stop left behind) may hold it, and still move this run's lines.
+            fi
+        fi
+        if [ "$log_unsure" -eq 0 ]; then
+            case "$trimmers_left" in
+                *:log*)
                     log_unsure=1
-                fi
-                ;;
-        esac
+                    ;;
+                *)
+                    if ! (
+                        trap '' TERM INT
+                        trim_log "$LOG"
+                    ); then
+                        # The trim lock could not be taken: another trim may hold it, and still
+                        # move this run's lines.
+                        log_unsure=1
+                    elif [ -f "$LOG.trimlock" ] && { trim_self; ! trim_lock_stale "$LOG"; }; then
+                        # A live trim holds daemon.log's lock, whether or not it needed a trim
+                        # here: it may still move this run's lines.
+                        log_unsure=1
+                    fi
+                    ;;
+            esac
+        fi
         lines_before=$(log_lines)
         started=$(now)
         start_daemon
