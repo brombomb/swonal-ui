@@ -6,6 +6,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Which tree the running tonal-daemon was started from ([PendingInstall.buildDaemonTreeCommand]). */
 internal enum class DaemonTree {
@@ -32,6 +33,17 @@ internal object PendingInstall {
     private const val PREFS = "swonal_pending_install"
     private const val KEY_RECORD = "record"
     private const val FORMAT = "v1"
+
+    /** Serializes the record's writes and conditional clears in this process ([clearIfUnchanged]). */
+    private val storeLock = Any()
+
+    /**
+     * Set once this process keeps the motor locked until reboot for an install (an unsettled one, an
+     * unconfirmed handoff, or an unlock the daemon never acknowledged). A Restart / Shut Down that
+     * didn't take the device down then leaves that lock alone ([powerActionCleanup]). A new process
+     * starts with it cleared, and restores the lock from the persisted marker.
+     */
+    val installRebootLock = AtomicBoolean(false)
 
     /** How long a relaunched kiosk waits for the daemon to run from the new tree before it keeps the motor locked until reboot. */
     const val HANDOFF_TIMEOUT_MS = 2 * 60_000L
@@ -150,9 +162,11 @@ internal object PendingInstall {
             false
         }
         if (marked && store != null) {
-            runCatching {
-                val record = decode(store.read())
-                if (record != null && !record.handedOver) store.write(encode(record.copy(handedOver = true)))
+            synchronized(storeLock) {
+                runCatching {
+                    val record = decode(store.read())
+                    if (record != null && !record.handedOver) store.write(encode(record.copy(handedOver = true)))
+                }
             }
         }
         return marked
@@ -164,14 +178,16 @@ internal object PendingInstall {
      * hands the pending install over to the durable marker ([handOverToRebootLock]), and only then
      * [stopKeeper] stops the handoff's lock keeper and [finished] ends the handoff (also if the stop
      * throws). The marker is saved before the keeper is stopped, so a keeper request still in flight
-     * can't hold it up. Returns whether the marker was saved.
+     * can't hold it up. [installRebootLock] is set first. Returns whether the marker was saved.
      */
     suspend fun lockUntilRebootAfterHandoff(
         holdLocked: () -> Unit,
         saveMarker: suspend () -> Boolean,
         stopKeeper: suspend () -> Unit,
-        finished: () -> Unit
+        finished: () -> Unit,
+        installRebootLock: AtomicBoolean = PendingInstall.installRebootLock
     ): Boolean {
+        installRebootLock.set(true)
         holdLocked()
         val marked = saveMarker()
         try {
@@ -247,9 +263,19 @@ internal object PendingInstall {
      * The handoff's release of the motor maintenance lock, which a Restart / Shut Down waits for
      * ([await]) before it takes the lock. All on the main thread.
      */
-    class ReleaseGate {
+    class ReleaseGate(private val installRebootLock: AtomicBoolean = PendingInstall.installRebootLock) {
         @Volatile
         private var running: Job? = null
+
+        /**
+         * Set when the release left the lock to a power action that claimed it first
+         * ([Release.LEFT_TO_POWER_ACTION]): from then on that power action owns the lock and the
+         * engage block, and must release them itself if it doesn't take the device down, also while
+         * the handoff is still finishing ([powerActionCleanup]).
+         */
+        @Volatile
+        var leftToPowerAction = false
+            private set
 
         /** Returns once no release is running. */
         suspend fun await() {
@@ -259,8 +285,10 @@ internal object PendingInstall {
         /**
          * Publishes the release first, so a power action that claims the lock from then on waits for
          * it, then runs [prepare] (stopping the handoff's own re-locking) and checks [powerActionOwns]:
-         * a power action that claimed the lock before that is left the lock. Otherwise [unlock] is
-         * tried up to [attempts] times, [retryMs] apart. [settle] then acts on the outcome, and
+         * a power action that claimed the lock before that is left the lock ([leftToPowerAction], set
+         * before anything suspends). Otherwise [unlock] is tried up to [attempts] times, [retryMs]
+         * apart; if none is acknowledged, [installRebootLock] is set before [settle] keeps the motor
+         * locked until reboot. [settle] then acts on the outcome, and
          * [finished] runs, both before a waiting power action goes on.
          */
         suspend fun release(
@@ -277,9 +305,9 @@ internal object PendingInstall {
             try {
                 prepare()
                 val outcome = when {
-                    powerActionOwns() -> Release.LEFT_TO_POWER_ACTION
+                    powerActionOwns() -> Release.LEFT_TO_POWER_ACTION.also { leftToPowerAction = true }
                     unlockWithRetries(unlock, attempts, retryMs) -> Release.RELEASED
-                    else -> Release.NOT_ACKNOWLEDGED
+                    else -> Release.NOT_ACKNOWLEDGED.also { installRebootLock.set(true) }
                 }
                 settle(outcome)
                 return outcome
@@ -304,6 +332,69 @@ internal object PendingInstall {
             }
             return false
         }
+    }
+
+    /** What a Restart / Shut Down that didn't take the device down does with the lock and the engage block. */
+    enum class PowerCleanup {
+        /** The motor stays locked until reboot: the lock, the engage block and `actionInProgress` are kept. */
+        HOLD_UNTIL_REBOOT,
+
+        /** A daemon handoff that wasn't left to it releases them: only `actionInProgress` is cleared. */
+        LEAVE_TO_HANDOFF,
+
+        /** It releases the daemon lock and the engage block itself. */
+        RELEASE
+    }
+
+    /**
+     * Decides [PowerCleanup] when a Restart / Shut Down ends without taking the device down.
+     * [ownRebootLock]: its command may still take the device down. [installRebootLock]: an install
+     * locked the motor until reboot in this process, also if that happened while the power action
+     * waited or ran. A running handoff keeps the cleanup unless it left the lock to the power action
+     * ([leftToPowerAction]): then the power action finishes it, also when it aborts.
+     */
+    fun powerActionCleanup(
+        ownRebootLock: Boolean,
+        installRebootLock: Boolean,
+        handoffInProgress: Boolean,
+        leftToPowerAction: Boolean
+    ): PowerCleanup = when {
+        ownRebootLock || installRebootLock -> PowerCleanup.HOLD_UNTIL_REBOOT
+        handoffInProgress && !leftToPowerAction -> PowerCleanup.LEAVE_TO_HANDOFF
+        else -> PowerCleanup.RELEASE
+    }
+
+    /**
+     * Whether a Restart / Shut Down whose command failed quickly may clear the reboot lock it set:
+     * not on a retry (an earlier command may still be pending), and not while an install keeps the
+     * motor locked until reboot ([installRebootLock]), which shares the same marker and keeper.
+     */
+    fun powerActionMayClearRebootLock(retry: Boolean, installRebootLock: Boolean): Boolean = !retry && !installRebootLock
+
+    /**
+     * Starts a job only if none is running: a second start while it runs gets the running one. For
+     * the startup recovery ([AppUpdateManager.recoverPendingInstall]), which every activity creation
+     * starts, so a recreated activity can't leave an earlier recovery running beside a new one.
+     */
+    class SingleFlight {
+        @Volatile
+        var current: Job? = null
+            private set
+
+        @Synchronized
+        fun start(launch: () -> Job): Job {
+            current?.let { if (it.isActive) return it }
+            return launch().also { current = it }
+        }
+    }
+
+    /**
+     * Clears the record only if it is still [inspected] (the raw record the caller read), so a stale
+     * cleanup can't erase a newer install's record. Serialized with [write] in this process. True if
+     * it was cleared.
+     */
+    fun clearIfUnchanged(store: Store, inspected: String?): Boolean = synchronized(storeLock) {
+        runCatching { store.read() == inspected && store.clear() }.getOrDefault(false)
     }
 
     /** How many times the handoff asks the daemon to release the maintenance lock. */
@@ -358,7 +449,9 @@ internal object PendingInstall {
 
     /** Writes the record synchronously; false if it couldn't be stored. */
     fun write(store: Store, stampBefore: String?, restartDaemon: Boolean, bootId: String?, elapsedMs: Long): Boolean =
-        runCatching { store.write(encode(Record(bootId.orEmpty(), elapsedMs, stampBefore, restartDaemon))) }.getOrDefault(false)
+        synchronized(storeLock) {
+            runCatching { store.write(encode(Record(bootId.orEmpty(), elapsedMs, stampBefore, restartDaemon))) }.getOrDefault(false)
+        }
 
     fun currentBootId(): String? =
         runCatching { java.io.File("/proc/sys/kernel/random/boot_id").readText().trim() }

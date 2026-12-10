@@ -274,16 +274,21 @@ object AppUpdateManager {
         handoffRelease.await()
     }
 
-    /** The startup recovery of a pending install while it runs ([recoverPendingInstall]). */
-    @Volatile
-    private var pendingInstallRecovery: Job? = null
+    /**
+     * True once the handoff left the lock to a Restart / Shut Down that claimed it first: that power
+     * action then releases the lock and kiosk engaging itself if it doesn't take the device down.
+     */
+    fun handoffLeftCleanupToPowerAction(): Boolean = handoffRelease.leftToPowerAction
+
+    /** The startup recovery of a pending install, one per process at a time ([recoverPendingInstall]). */
+    private val pendingInstallRecovery = PendingInstall.SingleFlight()
 
     /** True until [recoverPendingInstall] has settled an earlier process's install. Main thread. */
-    fun pendingInstallRecoveryRunning(): Boolean = pendingInstallRecovery?.isActive == true
+    fun pendingInstallRecoveryRunning(): Boolean = pendingInstallRecovery.current?.isActive == true
 
     /** Waits for [recoverPendingInstall]; an update waits for it before it starts. */
     suspend fun awaitPendingInstallRecovery() {
-        pendingInstallRecovery?.join()
+        pendingInstallRecovery.current?.join()
     }
 
     /**
@@ -1630,6 +1635,7 @@ object AppUpdateManager {
      */
     private suspend fun keepMotorLockedUntilReboot(context: Context, daemonUrl: String, pending: PendingInstall.Store?) {
         val power = com.swonal.kiosk.util.DevicePower
+        PendingInstall.installRebootLock.set(true)
         power.actionInProgress.set(true)
         if (!PendingInstall.handOverToRebootLock(pending) { power.markLockedUntilReboot(context) }) {
             Log.e(TAG, "Couldn't save the locked-until-reboot marker; keeping the pending-install record")
@@ -1655,24 +1661,28 @@ object AppUpdateManager {
      * On a [freshStart] (no saved activity state), the relaunch alarm is cancelled once this shows no
      * install can still replace the process, and no update in this process may. Returns the job;
      * the startup release joins it, an update waits for it ([awaitPendingInstallRecovery]), and a
-     * Restart / Shut Down is refused while it runs ([pendingInstallRecoveryRunning]).
+     * Restart / Shut Down is refused while it runs ([pendingInstallRecoveryRunning]). A recreated
+     * activity that calls it while it runs gets the running job, not a second one.
      */
     fun recoverPendingInstall(context: Context, daemonUrl: String, freshStart: Boolean): Job {
         val appContext = context.applicationContext
-        return backgroundScope.launch { restorePendingInstall(appContext, daemonUrl, freshStart) }
-            .also { pendingInstallRecovery = it }
+        return pendingInstallRecovery.start {
+            backgroundScope.launch { restorePendingInstall(appContext, daemonUrl, freshStart) }
+        }
     }
 
     private suspend fun restorePendingInstall(context: Context, daemonUrl: String, freshStart: Boolean) {
         if (isUpdateInProgress.get() || daemonHandoffInProgress.get()) return
-        val (store, record, decision) = withContext(Dispatchers.IO) {
+        val (store, raw, decision) = withContext(Dispatchers.IO) {
             val store = PendingInstall.store(context)
-            val record = PendingInstall.decode(runCatching { store.read() }.getOrNull())
+            val raw = runCatching { store.read() }.getOrNull()
+            val record = PendingInstall.decode(raw)
             val sameBoot = record != null &&
                 PendingInstall.sameBoot(record, PendingInstall.currentBootId(), PendingInstall.currentElapsedMs())
             val installed = record?.let { compareApkStamps(it.stampBefore, installedApkStamp(context)) } ?: InstalledApk.UNKNOWN
-            Triple(store, record, PendingInstall.decideAtStartup(record, sameBoot, installed))
+            Triple(store, raw, PendingInstall.decideAtStartup(record, sameBoot, installed))
         }
+        val record = PendingInstall.decode(raw)
         if (freshStart &&
             PendingInstall.relaunchAlarmMayBeCancelled(decision, isUpdateInProgress.get(), unsettledInstallMayCommit.get())
         ) {
@@ -1681,14 +1691,18 @@ object AppUpdateManager {
         }
         when (decision) {
             PendingInstall.Startup.NONE -> Unit
-            PendingInstall.Startup.CLEAR -> withContext(Dispatchers.IO) { runCatching { store.clear() } }
+            // Only the record inspected above: never a newer install's.
+            PendingInstall.Startup.CLEAR -> withContext(Dispatchers.IO) { PendingInstall.clearIfUnchanged(store, raw) }
             PendingInstall.Startup.LOCK_UNTIL_REBOOT -> {
                 Log.e(TAG, "An earlier kiosk process didn't settle its update; keeping the motor locked until reboot")
                 val power = com.swonal.kiosk.util.DevicePower
+                PendingInstall.installRebootLock.set(true)
                 power.actionInProgress.set(true)
                 // That install may still commit and replace this process: keep the relaunch armed
-                // (once per process, also if a recreated activity finds the record again).
+                // (once per process, also if a recreated activity finds the record again). Armed at
+                // once: the alarm that opened this kiosk may be the one-shot fallback, already spent.
                 if (unsettledInstallMayCommit.compareAndSet(false, true)) {
+                    runCatching { armRelaunchWithoutRoot(context, RELAUNCH_FALLBACK_LEAD_MS) }
                     backgroundScope.launch {
                         keepRelaunchArmed(UNSETTLED_RELAUNCH_WINDOW_MS) { armRelaunchWithoutRoot(context, it) }
                     }
