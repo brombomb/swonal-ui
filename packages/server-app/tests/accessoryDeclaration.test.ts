@@ -5,15 +5,20 @@ import {
   expectAccessoryMessage,
   heldButtonEngageNotice,
   missedDaemonLinkDrop,
+  sessionEndClearsDeclaration,
   STEP_LOAD_PENDING_FALLBACK,
   UNSAVED_CLEAR,
 } from '../src/client/src/utils/accessoryDeclaration';
-import { declarationOwnerOf, expectedAccessoryOf } from '../src/server/accessories';
+import { declarationOwnerOf, declarationRequestOf, expectedAccessoryOf } from '../src/server/accessories';
 
 // On server-app a step's refused attachment is loaded by nothing later, so the web client declares it to the daemon
 // (expect_accessory): a Smart Handle / Bar press then can't engage on the old attachment until it is on the motor.
 
-const declare = (accessory: string | null) => ({ type: 'expect_accessory', accessory });
+// A clear also names its own request id (checked where it matters: the NOT_OWNER tests).
+const declare = (accessory: string | null) =>
+  accessory === null
+    ? { type: 'expect_accessory', accessory, request: expect.any(String) }
+    : { type: 'expect_accessory', accessory };
 
 describe('AccessoryDeclaration', () => {
   it("declares a step's attachment refused under load, and holds it until the workout ends", () => {
@@ -41,6 +46,7 @@ describe('AccessoryDeclaration', () => {
     expect(Object.getOwnPropertyNames(AccessoryDeclaration.prototype).sort()).toEqual(
       [
         'clear',
+        'clearMessage',
         'clearRefused',
         'constructor',
         'current',
@@ -300,6 +306,117 @@ describe('AccessoryDeclaration', () => {
     expect(d.reconnected()).toEqual({ ...declare(null), owner: 'mount-1' });
   });
 
+  it("keeps a finish's fallback attachment declarable when the finish's reply beats its session update", () => {
+    // As the hook applies a session update: clear only when sessionEndClearsDeclaration says so.
+    const run = (finishedHere: string | null) => {
+      const d = new AccessoryDeclaration();
+      d.stepAttachmentSent('BAR');
+      expect(d.stepAttachmentRefused()).toEqual(declare('BAR'));
+      // The finish's reply first: the declaration is cleared, then the exercise's own attachment is asked for.
+      expect(d.workoutEnded()).toEqual(declare(null));
+      expect(d.stepAttachmentSent('HANDLES')).toBeNull();
+      // Its session update (session-1 -> none) comes after.
+      if (sessionEndClearsDeclaration('session-1', null, finishedHere)) d.workoutEnded();
+      // The fallback is refused (the weight on).
+      return d.stepAttachmentRefused();
+    };
+    // This client's own finish: the refused fallback is declared, as it is still owed.
+    expect(run('session-1')).toEqual(declare('HANDLES'));
+    // Taken for another device's finish, the update would forget it and declare nothing.
+    expect(run(null)).toBeNull();
+  });
+
+  it("keeps an exercise picked while this client's finish was out declared when its session update comes", () => {
+    const d = new AccessoryDeclaration();
+    d.stepAttachmentSent('HANDLES');
+    // Finish tapped (noted as this client's), then a free exercise picked meanwhile: its BAR is refused, declared.
+    expect(d.stepAttachmentSent('BAR')).toBeNull();
+    expect(d.stepAttachmentRefused()).toEqual(declare('BAR'));
+    // The finish's session update: this client's finish, so BAR stays declared (the finish itself moved on).
+    expect(sessionEndClearsDeclaration('session-1', null, 'session-1')).toBe(false);
+    expect(d.current).toBe('BAR');
+  });
+
+  it('clears on a session ending with none after it, unless replaced or finished by this client', () => {
+    expect(sessionEndClearsDeclaration('session-1', null, null)).toBe(true);
+    expect(sessionEndClearsDeclaration('session-1', undefined, 'session-0')).toBe(true);
+    expect(sessionEndClearsDeclaration('session-1', null, 'session-1')).toBe(false);
+    expect(sessionEndClearsDeclaration('session-1', 'session-2', null)).toBe(false);
+    expect(sessionEndClearsDeclaration(null, null, null)).toBe(false);
+    expect(sessionEndClearsDeclaration(undefined, null, null)).toBe(false);
+  });
+
+  it("leaves the stored declaration alone on a reply while nothing of this mount's is in flight", () => {
+    // Mount A cleared and reloaded before the reply. Mount B gets that reply while still checking whether A is open.
+    const kept: Array<string | null> = [];
+    const d = new AccessoryDeclaration((declared) => kept.push(declared), 'mount-b');
+    d.replied(null, false);
+    d.replied('BAR', true, true);
+    d.replied('BAR', true);
+    expect(kept).toEqual([]);
+    // The check then finds A gone: B owes A's unsaved clear, sent after a daemon link drop.
+    d.leftBehind('mount-a', true);
+    d.linkDropped(true);
+    expect(d.reconnected()).toEqual({ ...declare(null), owner: 'mount-a' });
+  });
+
+  it('keeps a left-behind clear stored until its own clear is answered, not on a reply before it is sent', () => {
+    const kept: Array<string | null> = [];
+    const d = new AccessoryDeclaration((declared) => kept.push(declared), 'mount-b');
+    d.leftBehind('mount-a');
+    d.replied(null, true); // another client's, before this one's clear went out
+    expect(kept).toEqual([]);
+    expect(d.reconnected()).toEqual({ ...declare(null), owner: 'mount-a' });
+    d.replied(null, true);
+    expect(kept).toEqual([null]);
+  });
+
+  it("drops only the clear a NOT_OWNER refusal names, not a newer one an older clear's refusal arrives after", () => {
+    const kept: Array<string | null> = [];
+    const d = new AccessoryDeclaration((declared) => kept.push(declared), 'mount-1');
+    d.stepAttachmentSent('BAR');
+    d.stepAttachmentRefused();
+    const first = d.workoutEnded();
+    expect(first).toEqual({ ...declare(null), owner: 'mount-1', request: 'mount-1.1' });
+    // Before that clear's refusal comes back, this client declares and clears another attachment.
+    d.stepAttachmentSent('ROPE');
+    d.stepAttachmentRefused();
+    const second = d.workoutEnded();
+    expect(second).toEqual({ ...declare(null), owner: 'mount-1', request: 'mount-1.2' });
+    // The first clear's refusal (the daemon's, or server-app's) settles nothing: the newer clear is still owed.
+    d.clearRefused('mount-1', 'mount-1.1');
+    d.clearRefused(undefined, 'mount-1.1');
+    expect(kept).toEqual(['BAR', 'ROPE']);
+    d.linkDropped();
+    // Lost on the way: sent again, with a request id of its own.
+    expect(d.reconnected()).toEqual({ ...declare(null), owner: 'mount-1', request: 'mount-1.3' });
+    // The refusal of the last clear sent drops it.
+    d.clearRefused('mount-1', 'mount-1.3');
+    expect(kept).toEqual(['BAR', 'ROPE', null]);
+    d.linkDropped();
+    expect(d.reconnected()).toBeNull();
+  });
+
+  it('takes a NOT_OWNER naming no request (an older server-app or daemon) as its own clear', () => {
+    const kept: Array<string | null> = [];
+    const d = new AccessoryDeclaration((declared) => kept.push(declared), 'mount-1');
+    d.stepAttachmentSent('BAR');
+    d.stepAttachmentRefused();
+    d.workoutEnded();
+    d.clearRefused('mount-1');
+    expect(kept).toEqual(['BAR', null]);
+  });
+
+  it("names its own mount in a clear's request id, also under an owner taken over from an earlier mount", () => {
+    const d = new AccessoryDeclaration(() => {}, 'mount-2');
+    d.leftBehind('mount-1');
+    expect(d.reconnected()).toEqual({ ...declare(null), owner: 'mount-1', request: 'mount-2.1' });
+    // The earlier mount's own clear's refusal (it sent mount-1.1 before the reload) isn't this one's.
+    d.clearRefused('mount-1', 'mount-1.1');
+    d.linkDropped();
+    expect(d.reconnected()).toEqual({ ...declare(null), owner: 'mount-1', request: 'mount-2.2' });
+  });
+
   it('names its own owner when clearing a left-behind declaration that kept none', () => {
     const d = new AccessoryDeclaration(() => {}, 'mount-2');
     d.leftBehind('');
@@ -452,6 +569,12 @@ describe('expectAccessoryMessage', () => {
   it('declares an attachment, or clears with null', () => {
     expect(expectAccessoryMessage('BAR')).toEqual({ type: 'expect_accessory', accessory: 'BAR' });
     expect(expectAccessoryMessage(null)).toEqual({ type: 'expect_accessory', accessory: null });
+    expect(expectAccessoryMessage(null, 'mount-1', 'mount-1.4')).toEqual({
+      type: 'expect_accessory',
+      accessory: null,
+      owner: 'mount-1',
+      request: 'mount-1.4',
+    });
     expect(expectAccessoryMessage('BAR', 'mount-1')).toEqual({
       type: 'expect_accessory',
       accessory: 'BAR',
@@ -505,6 +628,16 @@ describe('heldButtonEngageNotice', () => {
     for (const reason of ['BAR_TILT_CUTOUT', 'SAFETY_CUTOUT', 'INACTIVITY_CUTOUT', undefined]) {
       expect(heldButtonEngageNotice({ reason, message: 'cut' }, 'BAR')).toBeNull();
     }
+  });
+});
+
+describe('declarationRequestOf', () => {
+  it("reads a short string request id, and '' for none or anything else", () => {
+    expect(declarationRequestOf({ request: 'mount-1.2' })).toBe('mount-1.2');
+    expect(declarationRequestOf({ request: 'x'.repeat(64) })).toBe('x'.repeat(64));
+    expect(declarationRequestOf({ request: 'x'.repeat(65) })).toBe('');
+    expect(declarationRequestOf({ request: 7 })).toBe('');
+    expect(declarationRequestOf({})).toBe('');
   });
 });
 

@@ -51,7 +51,7 @@ import {
   setExperimentalModesEnabled,
 } from './services/runtimeSettings';
 import { sessionCoordinator } from './services/sessionState';
-import { ACCESSORIES, declarationOwnerOf, expectedAccessoryOf } from './accessories';
+import { ACCESSORIES, declarationOwnerOf, declarationRequestOf, expectedAccessoryOf } from './accessories';
 import { ROTATION_REFUSAL_MATCH_MS, rotationWeightHold } from './services/rotationWeight';
 import { homeAssistantBus } from './integrations/homeAssistantBus';
 import {
@@ -749,11 +749,13 @@ export async function createSwonalServer(
           // A client's declaration of the attachment its step owes (null clears it), relayed to the daemon, which
           // holds Smart Handle / Bar engages while it differs from the active attachment (DECISIONS section 8). It
           // changes no weight, mode or attachment, so it is never refused for an engaged weight or a lost board link.
-          // Only a known attachment or null goes out, normalized, with the owner it names; anything else is refused
+          // Only a known attachment or null goes out, normalized, with the owner it names (and a clear's request id);
+          // anything else is refused
           // to this client. The daemon's accessory_expectation reply is relayed to every client like its other
-          // messages, a NOT_OWNER one (a clear the daemon refused) included: it names the clear's owner.
+          // messages, a NOT_OWNER one (a clear the daemon refused) included: it names the clear's owner and request id.
           const accessory = expectedAccessoryOf(msg);
           const owner = declarationOwnerOf(msg);
+          const request = accessory === null ? declarationRequestOf(msg) : '';
           if (accessory === undefined) {
             client.send(
               JSON.stringify({
@@ -785,13 +787,15 @@ export async function createSwonalServer(
                 code: 'NOT_OWNER',
                 command: 'expect_accessory',
                 message: 'Not cleared: a newer declaration was made since',
+                // The clear this answers, so the client drops only that one.
+                ...(request ? { request } : {}),
               })
             );
             return;
           }
-          const forwarded = owner
-            ? { type: 'expect_accessory', accessory, owner }
-            : { type: 'expect_accessory', accessory };
+          const forwarded: Record<string, unknown> = { type: 'expect_accessory', accessory };
+          if (owner) forwarded.owner = owner;
+          if (request) forwarded.request = request;
           if (sendToDaemon(forwarded)) {
             if (accessory !== null) lastDeclarationOwner = owner;
           } else {

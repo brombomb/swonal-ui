@@ -25,12 +25,37 @@ export function missedDaemonLinkDrop(previous: string | null, next: unknown): bo
 }
 
 /**
+ * Whether a change of the shared session clears this client's declaration ([AccessoryDeclaration.workoutEnded]): the
+ * workout [previous] ended with none after it ([next]), finished on another device. Not one replaced by another
+ * workout (that can be this client's own start, whose first refused step may be declared already), and not one this
+ * client's own finish ended ([finishedHere], noted before that finish goes out): that finish clears the declaration
+ * itself, and may then ask for the exercise's own attachment, or the lifter moved on meanwhile (an exercise picked
+ * while it was out, whose refused attachment is declared). Either way what is declared then is owed by what is shown,
+ * however late that session update comes.
+ */
+export function sessionEndClearsDeclaration(
+  previous: string | null | undefined,
+  next: string | null | undefined,
+  finishedHere: string | null
+): boolean {
+  return Boolean(previous) && !next && previous !== finishedHere;
+}
+
+/**
  * The `expect_accessory` message declaring [accessory] (null clears the declaration), naming [owner]: the owner id of
  * the declaration it makes or clears ('' names none). `server-app` relays a clear only from the owner of the last
  * declaration a web client sent it, so a clear left over from an older one can't remove a newer one (section 7).
+ * [request]: a clear's own id ('' none), which a `NOT_OWNER` refusal of it echoes.
  */
-export function expectAccessoryMessage(accessory: AccessoryType | null, owner = ''): Record<string, unknown> {
-  return owner ? { type: 'expect_accessory', accessory, owner } : { type: 'expect_accessory', accessory };
+export function expectAccessoryMessage(
+  accessory: AccessoryType | null,
+  owner = '',
+  request = ''
+): Record<string, unknown> {
+  const message: Record<string, unknown> = { type: 'expect_accessory', accessory };
+  if (owner) message.owner = owner;
+  if (request) message.request = request;
+  return message;
 }
 
 /**
@@ -52,7 +77,7 @@ export type PersistedDeclaration = AccessoryType | typeof UNSAVED_CLEAR | null;
 export class AccessoryDeclaration {
   /** This client's declaration, or null when it holds none. */
   private declared: AccessoryType | null = null;
-  /** The attachment of the step's load this client sent last (refusals name no request: one answers the last). */
+  /** The attachment of the step's load this client sent last (step-load refusals name no request: one answers the last). */
   private lastStepAttachment: AccessoryType | null = null;
   /** Whether the current declaration or clear may not have reached the daemon: sent again on [reconnected]. */
   private unsent = false;
@@ -67,6 +92,9 @@ export class AccessoryDeclaration {
   private unsavedClear = false;
   /** The owner id a clear names: this mount's, or an earlier mount's whose declaration it took over ([leftBehind]). */
   private clearOwner: string;
+  /** The request id of the last clear sent ([clearMessage]): a `NOT_OWNER` naming another one answers an older clear. */
+  private clearRequest = '';
+  private clearSeq = 0;
 
   /**
    * [persist] is told each declaration this client makes, [UNSAVED_CLEAR] for a clear the daemon couldn't save, and
@@ -135,7 +163,7 @@ export class AccessoryDeclaration {
 
   /**
    * The workout ended: what it owed is no longer shown, so the declaration is cleared, and a refusal arriving after
-   * this no longer declares its last step's attachment ([stepAttachmentRefused]; refusals name no request, so one is
+   * this no longer declares its last step's attachment ([stepAttachmentRefused]; step-load refusals name no request, so one is
    * taken for a load sent after this, such as the exercise's own attachment on leaving a routine).
    */
   workoutEnded(): Record<string, unknown> | null {
@@ -171,8 +199,13 @@ export class AccessoryDeclaration {
       if (expected === this.declared) this.unconfirmed = false;
       return;
     }
+    // No clear of this client's in flight and no unsaved clear owed (none sent, or only a plain clear an earlier
+    // mount left behind, not sent yet; or a mount whose check for one hasn't finished): a reply can't be answering it
+    // and settles nothing, so the stored declaration (maybe that earlier mount's, with the daemon link its clear
+    // failed on) stays as it is.
+    if (!this.unconfirmed && !this.unsavedClear) return;
     if (expected === null) {
-      this.unsavedClear = persisted === false && (this.unconfirmed || this.unsavedClear);
+      this.unsavedClear = persisted === false;
     } else if (isAccessoryType(expected)) {
       const unsavedClear = this.unsavedClear;
       this.unsavedClear = false;
@@ -194,10 +227,13 @@ export class AccessoryDeclaration {
    * client's; the daemon, any app's, the kiosk's included), so that newer one is its owner's to clear. Nothing is
    * owed any more, the stored declaration included: the clear is dropped, never sent again. [owner]: the refused
    * clear's owner, from the daemon's reply (relayed to every client); another one's refusal is ignored. Omitted for
-   * `server-app`'s own refusal, which goes to the sender only.
+   * `server-app`'s own refusal, which goes to the sender only. [request]: the refused clear's request id: one naming
+   * an older clear (refused after this client declared and cleared again) is ignored, so the newer clear is still
+   * owed. A refusal naming none (from a `server-app` or daemon older than that) is taken as this one's.
    */
-  clearRefused(owner?: unknown): void {
+  clearRefused(owner?: unknown, request?: unknown): void {
     if (owner !== undefined && owner !== this.clearOwner) return;
+    if (request !== undefined && request !== this.clearRequest) return;
     if (this.declared !== null) return;
     this.unsent = false;
     this.unconfirmed = false;
@@ -229,7 +265,7 @@ export class AccessoryDeclaration {
     }
     if (!unsent) return null;
     this.unconfirmed = true;
-    return expectAccessoryMessage(null, this.clearOwner);
+    return this.clearMessage();
   }
 
   private declare(accessory: AccessoryType): Record<string, unknown> | null {
@@ -245,7 +281,17 @@ export class AccessoryDeclaration {
   private clear(): Record<string, unknown> {
     this.declared = null;
     this.unconfirmed = true;
-    return expectAccessoryMessage(null, this.clearOwner);
+    return this.clearMessage();
+  }
+
+  /**
+   * A clear, with a request id of its own: this mount's owner id (so another mount's, under an owner taken over from
+   * it, never matches) and a count.
+   */
+  private clearMessage(): Record<string, unknown> {
+    this.clearSeq += 1;
+    this.clearRequest = `${this.ownerId || 'mount'}.${this.clearSeq}`;
+    return expectAccessoryMessage(null, this.clearOwner, this.clearRequest);
   }
 }
 

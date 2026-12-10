@@ -32,3 +32,12 @@ export function expectedAccessoryOf(msg: Record<string, unknown>): Accessory | n
 export function declarationOwnerOf(msg: Record<string, unknown>): string {
   return typeof msg.owner === 'string' && msg.owner.length <= 64 ? msg.owner : '';
 }
+
+/**
+ * The request id an `expect_accessory` clear names (`request`, the web client's id for that one clear, which a
+ * `NOT_OWNER` refusal echoes so the client drops only the clear it answers), or '' when it names none or one that
+ * isn't a short string.
+ */
+export function declarationRequestOf(msg: Record<string, unknown>): string {
+  return typeof msg.request === 'string' && msg.request.length <= 64 ? msg.request : '';
+}

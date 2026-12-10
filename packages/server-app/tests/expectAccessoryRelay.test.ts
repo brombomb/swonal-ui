@@ -217,26 +217,52 @@ describe('expect_accessory with a daemon link', () => {
       const errors = (got: Array<Record<string, unknown>>) => got.filter((m) => m.type === 'error');
       // A reloaded page's clear of tab-a's declaration, after tab-b declared: refused to its sender only.
       client.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: 'BAR', owner: 'tab-a' }));
+      // Separate sockets: tab-b's goes out only once tab-a's reached the daemon, so it is the later one.
+      await until("tab-a's declaration", () => declarations().length === 1);
       other.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: 'HANDLES', owner: 'tab-b' }));
       await until('both declarations', () => declarations().length === 2);
-      client.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: null, owner: 'tab-a' }));
+      client.ws.send(
+        JSON.stringify({ type: 'expect_accessory', accessory: null, owner: 'tab-a', request: 'tab-a.1' })
+      );
       await until('the refusal', () => errors(client.got).length === 1);
-      expect(errors(client.got)[0]).toMatchObject({ code: 'NOT_OWNER', command: 'expect_accessory' });
+      // Naming the clear it answers.
+      expect(errors(client.got)[0]).toMatchObject({
+        code: 'NOT_OWNER',
+        command: 'expect_accessory',
+        request: 'tab-a.1',
+      });
+      // A refusal of a clear naming no request id, or not a valid one, names none.
+      for (const request of [undefined, 7, 'x'.repeat(65)]) {
+        const before = errors(client.got).length;
+        client.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: null, owner: 'tab-a', request }));
+        await until('that refusal', () => errors(client.got).length === before + 1);
+        expect(errors(client.got)[before]).toMatchObject({ code: 'NOT_OWNER' });
+        expect(errors(client.got)[before]).not.toHaveProperty('request');
+      }
       // One naming no owner is refused too (INVALID).
       client.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: null }));
-      await until('the second refusal', () => errors(client.got).length === 2);
-      expect(errors(client.got)[1]).toMatchObject({ code: 'INVALID', command: 'expect_accessory' });
+      await until('the INVALID refusal', () => errors(client.got).length === 5);
+      expect(errors(client.got)[4]).toMatchObject({ code: 'INVALID', command: 'expect_accessory' });
       await daemonCaughtUp();
       expect(declarations()).toEqual([
         { type: 'expect_accessory', accessory: 'BAR', owner: 'tab-a' },
         { type: 'expect_accessory', accessory: 'HANDLES', owner: 'tab-b' },
       ]);
-      // The owner's clear goes out, and again (a resend, as after NOT_PERSISTED).
+      // The owner's clear goes out, with its request id (the daemon echoes it if it refuses), and again (a resend,
+      // as after NOT_PERSISTED). A declaration's request id isn't forwarded.
+      other.ws.send(
+        JSON.stringify({ type: 'expect_accessory', accessory: null, owner: 'tab-b', request: 'tab-b.1' })
+      );
       other.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: null, owner: 'tab-b' }));
-      other.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: null, owner: 'tab-b' }));
-      await until('the clears', () => declarations().length === 4);
+      other.ws.send(
+        JSON.stringify({ type: 'expect_accessory', accessory: 'ROPE', owner: 'tab-b', request: 'tab-b.2' })
+      );
+      other.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: null, owner: 'tab-b', request: 7 }));
+      await until('the clears', () => declarations().length === 6);
       expect(declarations().slice(2)).toEqual([
+        { type: 'expect_accessory', accessory: null, owner: 'tab-b', request: 'tab-b.1' },
         { type: 'expect_accessory', accessory: null, owner: 'tab-b' },
+        { type: 'expect_accessory', accessory: 'ROPE', owner: 'tab-b' },
         { type: 'expect_accessory', accessory: null, owner: 'tab-b' },
       ]);
       await settled(other);

@@ -3865,15 +3865,35 @@ def test_websocket_owned_clear_of_another_apps_declaration_is_answered_not_owner
             assert next_of(ws, "accessory_expectation")["expected_accessory"] == "BAR"
             ws.send_json({"type": "expect_accessory", "accessory": "ROPE"})  # no owner: the kiosk
             next_of(ws, "accessory_expectation")
-            ws.send_json({"type": "expect_accessory", "accessory": None, "owner": "tab-a"})
+            ws.send_json(
+                {"type": "expect_accessory", "accessory": None, "owner": "tab-a", "request": "a.1"}
+            )
             msg = next_of(ws, "accessory_expectation")
             assert msg["code"] == "NOT_OWNER"
             assert msg["owner"] == "tab-a"
+            assert msg["request"] == "a.1"  # names the clear it answers
             assert msg["expected_accessory"] == "ROPE"
+            for bad in (7, "", "x" * 65):  # not a request id: not echoed
+                ws.send_json(
+                    {"type": "expect_accessory", "accessory": None, "owner": "tab-a", "request": bad}
+                )
+                msg = next_of(ws, "accessory_expectation")
+                assert msg["code"] == "NOT_OWNER" and "request" not in msg
             assert client.get("/health").json()["expected_accessory"] == "ROPE"
             ws.send_json({"type": "expect_accessory", "accessory": None, "owner": 7})
             err = next_of(ws, "error")
             assert err["command"] == "expect_accessory" and "Invalid owner" in err["message"]
+            # Only a refusal names the request: an accepted declaration's reply doesn't.
+            ws.send_json(
+                {"type": "expect_accessory", "accessory": "BAR", "owner": "tab-a", "request": "a.2"}
+            )
+            msg = next_of(ws, "accessory_expectation")
+            assert msg["expected_accessory"] == "BAR" and "request" not in msg
+            ws.send_json(
+                {"type": "expect_accessory", "accessory": None, "owner": "tab-a", "request": "a.3"}
+            )
+            msg = next_of(ws, "accessory_expectation")  # an accepted clear: no request either
+            assert msg["expected_accessory"] is None and "request" not in msg
             ws.send_json({"type": "expect_accessory", "accessory": None})
             assert next_of(ws, "accessory_expectation")["expected_accessory"] is None
         daemon_main.motor.expected_accessory = None
