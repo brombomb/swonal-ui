@@ -1783,8 +1783,8 @@ class SwonalRepository(
                 // Work-In rotation, Companion, server sync)
                 _uiStateFlow.map { it.activeUser?.id }.distinctUntilChanged().collect { uid ->
                     if (uid != null) publishAutoAdjustFor(uid)
-                    // A switch drops it itself, before the new lifter is shown; this covers the rest.
-                    dropCoachAnswerNotFor(uid)
+                    // A switch drops it itself; this covers the rest.
+                    clearCoachAnswerOfAnotherLifter()
                 }
             }
 
@@ -6579,7 +6579,11 @@ class SwonalRepository(
                     // switch, so a guarded one (a Work-In rotation) checks again here, in the same
                     // section as the publish. If not, it ends the chain like the commit below, with
                     // nothing to apply: no lifter was published.
+                    // The engine's lifter before this switch: the UI's can already show the new one (the
+                    // engine's state is mirrored there as soon as it changes).
+                    var engineLifterBefore = ""
                     val nextState = localEngine.withSessionStateLocked { state ->
+                        engineLifterBefore = state.activeUserId
                         if (onlyIf != null && !onlyIf(seq - 1)) null
                         else user?.let { localEngine.activateUser(it) } ?: state
                     }
@@ -6599,11 +6603,11 @@ class SwonalRepository(
                     // An open "No reps counted" prompt asks about the previous lifter's set: it closes
                     // as the next lifter is shown (its count is no longer logged). Not for an unknown
                     // id, which leaves the current lifter, and their set, in place.
-                    val lifterChanged = user != null && userId != _uiStateFlow.value.activeUser?.id
-                    if (lifterChanged) dismissRepPromptLocked()
-                    // The coach's answer is the previous lifter's: gone before the new lifter is shown,
-                    // never theirs to tap. (coachReplyLock is never held while taking telemetryLock.)
-                    if (lifterChanged) dropCoachAnswer()
+                    if (user != null && userId != _uiStateFlow.value.activeUser?.id) dismissRepPromptLocked()
+                    // The coach's answer is the previous lifter's: gone as the new lifter is shown, never
+                    // theirs to tap. (coachReplyLock is never held while taking telemetryLock.)
+                    val lifterBefore = engineLifterBefore.takeIf { it.isNotBlank() } ?: _uiStateFlow.value.activeUser?.id
+                    if (user != null && userId != lifterBefore) dropCoachAnswer()
                     _uiStateFlow.update { it.copy(sessionState = nextState) }
                     // A Companion's step load for the previous lifter ends with the switch, not on the next frame:
                     // with none between, a switch back would otherwise find it theirs again and send it.
@@ -9798,14 +9802,16 @@ class SwonalRepository(
     }
 
     /**
-     * [dropCoachAnswer] if one is on screen for a lifter other than [userId], who is now active (a
-     * Work-In rotation, a routine started for them, a Companion or server change).
+     * Clears the coach's answer from the screen if it was for a lifter other than the one active now (a
+     * Work-In rotation, a routine started for them, a Companion or server change made them active).
+     * Only the answer shown: a question the new lifter has already asked is theirs, and keeps going (an
+     * answer still on its way for the previous one is dropped as it comes back: [publishCoachAnswer]).
      */
-    private fun dropCoachAnswerNotFor(userId: String?) {
+    private fun clearCoachAnswerOfAnotherLifter() {
         synchronized(coachReplyLock) {
             val answeredFor = coachAnswerUserId ?: return
-            val ui = _uiStateFlow.value
-            if (answeredFor != userId && (ui.coachReply != null || ui.coachAction != null)) dropCoachAnswer()
+            if (answeredFor == _uiStateFlow.value.activeUser?.id) return
+            _uiStateFlow.update { it.copy(coachReply = null, coachAction = null) }
         }
     }
 
