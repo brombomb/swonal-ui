@@ -61,13 +61,7 @@ import { normalizeAccessory, SELECTABLE_ACCESSORIES } from '../utils/accessories
 import { soundEngine } from '../utils/soundEngine';
 import { sidesOf, sidesRepsSuffix, sidesTag } from '../utils/sidesLabel';
 import { acceptedPositions, armsMatchExercise, formatArmTarget } from '../utils/armPositions';
-import {
-  dynamicModeDefaultPct,
-  formatDisplayWeight,
-  getContrastTextColor,
-  KG_TO_LB,
-  stepDisplayWeight,
-} from '../utils/units';
+import { formatDisplayWeight, getContrastTextColor, KG_TO_LB, stepDisplayWeight } from '../utils/units';
 import {
   COACH_LOAD_WHILE_ENGAGED_REPLY,
   executeCoachSuggestedAction,
@@ -526,7 +520,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
         setWeightEnabled,
         toggleWeight,
         setWeightMode: (mode, modifierPct) =>
-          setCoachWeight(telemetry.target_weight_lb, mode, modifierPct ?? dynamicModeDefaultPct(mode)),
+          setCoachWeight(telemetry.target_weight_lb, mode, modifierPct),
         stepRoutine,
         selectExercise,
         skipRest,
