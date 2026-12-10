@@ -68,9 +68,14 @@ import {
   isDisengageVoiceCommand,
   matchClientVoiceCommand,
   speakCoachAudio,
+  spokenVoiceText,
+  VOICE_ENGAGE_REPLY,
   VOICE_SUGGESTION_REPLY,
   VOICE_WEIGHT_OFF_ACTION,
+  voiceActionLabel,
+  voiceActionNeedsEngageControl,
   voiceActionRunsAtOnce,
+  voiceActionWaitsForWeightOff,
 } from '../utils/voiceCommands';
 
 type SwonalHookReturn = ReturnType<typeof useSwonalState>;
@@ -478,10 +483,12 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
   const [lastVoiceHeard, setLastVoiceHeard] = useState<string | null>(null);
   // A heard command waiting for the lifter's tap (voiceActionRunsAtOnce: all but a weight off).
   const [pendingVoiceAction, setPendingVoiceAction] = useState<CoachSuggestedAction | null>(null);
-  // Bumped by each heard utterance, so a slow coach answer doesn't replace a newer one's suggestion.
+  // Bumped by each heard utterance, and when Voice stops or the lifter changes, so a slow coach answer doesn't
+  // replace a newer suggestion or bring one back.
   const voiceAskSeqRef = useRef(0);
   // An offer was heard for the lifter who was active then (and is labeled in their unit).
   useEffect(() => {
+    voiceAskSeqRef.current++;
     setPendingVoiceAction(null);
   }, [activeUser?.id]);
   const voiceMicActiveRef = useRef(false);
@@ -545,32 +552,34 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     const confirmText = await executeCompanionVoiceActionRef.current(action);
     setVoiceCoachReply(confirmText);
     showToast(`${action.label}: ${confirmText}`);
-    speakCoachAudio(confirmText, soundMuted);
+    speakCoachAudio(spokenVoiceText(confirmText), soundMuted);
   };
 
   /**
-   * A heard command: a weight off runs at once; anything else is offered as a button and changes nothing until
-   * tapped, unless a newer utterance ([ask] is stale) came since. The offer is shown, not spoken: the microphone
-   * would hear it, and a new utterance replaces the offer.
+   * A heard command: a weight off runs at once; an engage is not offered (one tap must not engage the motor), and
+   * the reply names the weight button; anything else is offered as a button and changes nothing until tapped.
+   * Nothing but a weight off happens if a newer utterance ([ask] is stale) came since. The offer is shown, not
+   * spoken: the microphone would hear it, and a new utterance replaces the offer.
    */
-  const takeHeardVoiceAction = async (action: CoachSuggestedAction, ask: number, reply: string) => {
+  const takeHeardVoiceAction = async (action: CoachSuggestedAction, ask: number) => {
     if (voiceActionRunsAtOnce(action)) {
       setPendingVoiceAction(null);
       await runVoiceAction(action);
       return;
     }
     if (ask !== voiceAskSeqRef.current) return;
-    setPendingVoiceAction(action);
-    setVoiceCoachReply(reply);
+    if (voiceActionNeedsEngageControl(action)) {
+      setVoiceCoachReply(VOICE_ENGAGE_REPLY);
+      return;
+    }
+    setPendingVoiceAction({ ...action, label: voiceActionLabel(action, activeUnit) });
+    setVoiceCoachReply(VOICE_SUGGESTION_REPLY);
   };
 
   const applyPendingVoiceAction = async () => {
     const action = pendingVoiceAction;
     if (!action) return;
-    if (
-      telemetry.weight_enabled &&
-      (action.type === 'set_weight_delta' || action.type === 'set_weight_target')
-    ) {
+    if (telemetry.weight_enabled && voiceActionWaitsForWeightOff(action)) {
       // As on the kiosk: a coach load change waits for the weight off, and the offer stays.
       setVoiceCoachReply(COACH_LOAD_WHILE_ENGAGED_REPLY);
       showToast(COACH_LOAD_WHILE_ENGAGED_REPLY);
@@ -596,7 +605,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     const fastAction = matchClientVoiceCommand(trimmed, activeUnit);
     const handledClientSide = fastAction !== null;
     if (fastAction) {
-      await takeHeardVoiceAction(fastAction, ask, VOICE_SUGGESTION_REPLY);
+      await takeHeardVoiceAction(fastAction, ask);
     }
 
     try {
@@ -628,10 +637,10 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
               : rawServerAction
             : null;
         if (safeServerAction && !handledClientSide) {
-          await takeHeardVoiceAction(safeServerAction, ask, data.reply || VOICE_SUGGESTION_REPLY);
+          await takeHeardVoiceAction(safeServerAction, ask);
         } else if (!handledClientSide && ask === voiceAskSeqRef.current) {
           setVoiceCoachReply(data.reply);
-          speakCoachAudio(data.reply, soundMuted);
+          speakCoachAudio(spokenVoiceText(data.reply), soundMuted);
         }
       }
     } catch {
@@ -649,6 +658,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
 
   const stopCompanionVoice = () => {
     voiceMicActiveRef.current = false;
+    voiceAskSeqRef.current++;
     setPendingVoiceAction(null);
     if (voicePauseTimerRef.current) {
       clearTimeout(voicePauseTimerRef.current);

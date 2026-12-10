@@ -6,8 +6,14 @@ import {
   executeCoachSuggestedAction,
   isDisengageVoiceCommand,
   matchClientVoiceCommand,
+  spokenVoiceText,
+  VOICE_ENGAGE_REPLY,
+  VOICE_SUGGESTION_REPLY,
+  voiceActionLabel,
   type VoiceActionHandlers,
+  voiceActionNeedsEngageControl,
   voiceActionRunsAtOnce,
+  voiceActionWaitsForWeightOff,
 } from '../src/client/src/utils/voiceCommands';
 
 const handlers = (): VoiceActionHandlers => ({
@@ -65,6 +71,43 @@ describe('Companion Voice: tap to apply', () => {
     expect(matchClientVoiceCommand('drop 5', 'KG')).toMatchObject({ deltaLb: -11, label: 'Drop -5 kg' });
     expect(matchClientVoiceCommand('add 10 pounds', 'KG')).toMatchObject({ deltaLb: 10, label: 'Add +4.5 kg' });
     expect(matchClientVoiceCommand('set weight to 300', 'LB')).toMatchObject({ targetLb: 200, label: 'Set Weight to 200 lb' });
+    // A weight reads as the dial rounds it, not 49.9 kg.
+    expect(matchClientVoiceCommand('set weight to 50 kg', 'KG')).toMatchObject({ targetLb: 110, label: 'Set Weight to 50 kg' });
+    // A coach answer's own label ("Add +50 lb") is replaced by what a tap sends.
+    expect(voiceActionLabel({ type: 'set_weight_delta', deltaLb: 50, label: 'Add +50 lb' }, 'LB')).toBe('Add +20 lb');
+    expect(voiceActionLabel({ type: 'set_weight_target', targetLb: 500, label: 'Set Weight to 500 lb' }, 'LB')).toBe(
+      'Set Weight to 200 lb'
+    );
+    expect(voiceActionLabel({ type: 'skip_rest', label: 'Skip Rest Timer' }, 'LB')).toBe('Skip Rest Timer');
+  });
+
+  it('offers no engage: one tap must not engage the motor', () => {
+    const heard = (prompt: string) => matchClientVoiceCommand(prompt, 'LB') as CoachSuggestedAction;
+    expect(voiceActionNeedsEngageControl(heard('weight on'))).toBe(true);
+    expect(voiceActionNeedsEngageControl(heard('engage weight'))).toBe(true);
+    expect(voiceActionNeedsEngageControl(heard('toggle weight'))).toBe(true);
+    for (const prompt of ['add 5 pounds', 'eccentric mode', 'next exercise', 'skip rest', 'complete set', 'weight off']) {
+      expect(voiceActionNeedsEngageControl(heard(prompt)), prompt).toBe(false);
+    }
+    expect(matchClientVoiceCommand(VOICE_ENGAGE_REPLY, 'LB')).toBeNull();
+    expect(isDisengageVoiceCommand(VOICE_ENGAGE_REPLY)).toBe(false);
+    expect(matchClientVoiceCommand(VOICE_SUGGESTION_REPLY, 'LB')).toBeNull();
+  });
+
+  it('holds a tapped load or mode change while the weight is on', () => {
+    const heard = (prompt: string) => matchClientVoiceCommand(prompt, 'LB') as CoachSuggestedAction;
+    for (const prompt of ['add 5 pounds', 'drop 5 pounds', 'set weight to 50', 'eccentric mode']) {
+      expect(voiceActionWaitsForWeightOff(heard(prompt)), prompt).toBe(true);
+    }
+    for (const prompt of ['next exercise', 'skip rest', 'complete set']) {
+      expect(voiceActionWaitsForWeightOff(heard(prompt)), prompt).toBe(false);
+    }
+  });
+
+  it('speaks a weight-off phrase as "motor off", so its own microphone sends no weight off', () => {
+    const spoken = spokenVoiceText('Great set. Rack it and recover, then weight off for good.');
+    expect(spoken).toBe('Great set. motor off and recover, then motor off for good.');
+    expect(isDisengageVoiceCommand(spoken)).toBe(false);
   });
 
   it("confirms each command in words that the microphone hearing them doesn't read as a command", async () => {
@@ -111,8 +154,8 @@ describe('Companion Voice: tap to apply', () => {
     expect(ask.indexOf('if (!activeUser) return;')).toBeGreaterThan(weightOff);
     expect(ask).not.toContain('executeCompanionVoiceAction');
     expect(ask.split('runVoiceAction(').length - 1).toBe(1);
-    expect(ask).toContain('await takeHeardVoiceAction(fastAction, ask, VOICE_SUGGESTION_REPLY);');
-    expect(ask).toContain('await takeHeardVoiceAction(safeServerAction, ask,');
+    expect(ask).toContain('await takeHeardVoiceAction(fastAction, ask);');
+    expect(ask).toContain('await takeHeardVoiceAction(safeServerAction, ask);');
 
     const take = body('takeHeardVoiceAction');
     const runsAtOnce = take.indexOf('if (voiceActionRunsAtOnce(action)) {');
@@ -121,27 +164,39 @@ describe('Companion Voice: tap to apply', () => {
     expect(run).toBeGreaterThan(runsAtOnce);
     expect(run).toBeLessThan(take.indexOf('return;', runsAtOnce));
     expect(take.split('runVoiceAction(').length - 1).toBe(1);
-    expect(take).toContain('setPendingVoiceAction(action);');
+    const engage = take.indexOf('if (voiceActionNeedsEngageControl(action)) {');
+    expect(engage).toBeGreaterThan(run);
+    expect(take.slice(engage, take.indexOf('return;', engage))).toContain('setVoiceCoachReply(VOICE_ENGAGE_REPLY);');
+    const offer = take.indexOf('setPendingVoiceAction({ ...action, label: voiceActionLabel(action, activeUnit) });');
+    expect(offer).toBeGreaterThan(take.indexOf('return;', engage));
     // Offered, not spoken: the phone's own microphone would hear it.
     expect(take).not.toContain('speakCoachAudio');
   });
 
   it('applies the offered command on a tap, but no weight change while the weight is on', () => {
     const apply = body('applyPendingVoiceAction');
-    const engaged = apply.indexOf('telemetry.weight_enabled &&');
+    const engaged = apply.indexOf('if (telemetry.weight_enabled && voiceActionWaitsForWeightOff(action)) {');
     expect(engaged).toBeGreaterThanOrEqual(0);
-    expect(apply.slice(engaged, apply.indexOf('return;', engaged))).toContain(
-      "(action.type === 'set_weight_delta' || action.type === 'set_weight_target')"
-    );
     expect(apply.indexOf('await runVoiceAction(action);')).toBeGreaterThan(apply.indexOf('return;', engaged));
     const button = view.indexOf('onClick={() => void applyPendingVoiceAction()}');
     expect(button).toBeGreaterThanOrEqual(0);
     expect(view.slice(button, view.indexOf('</button>', button))).toContain('Apply: {pendingVoiceAction.label}');
   });
 
-  it('drops an offer when Voice stops or the lifter changes', () => {
+  it('drops an offer when Voice stops or the lifter changes, and a slower answer brings none back', () => {
     const stop = view.indexOf('\n  const stopCompanionVoice = () => {');
-    expect(view.slice(stop, view.indexOf('\n  };\n', stop))).toContain('setPendingVoiceAction(null);');
-    expect(view).toMatch(/useEffect\(\(\) => \{\n {4}setPendingVoiceAction\(null\);\n {2}\}, \[activeUser\?\.id\]\);/);
+    const stopBody = view.slice(stop, view.indexOf('\n  };\n', stop));
+    expect(stopBody).toContain('voiceAskSeqRef.current++;');
+    expect(stopBody).toContain('setPendingVoiceAction(null);');
+    const lifter = view.indexOf('}, [activeUser?.id]);');
+    const effect = view.slice(view.lastIndexOf('useEffect(', lifter), lifter);
+    expect(effect).toContain('voiceAskSeqRef.current++;');
+    expect(effect).toContain('setPendingVoiceAction(null);');
+  });
+
+  it('speaks every Voice reply through spokenVoiceText', () => {
+    const calls = view.match(/speakCoachAudio\([^;]*;/g) ?? [];
+    expect(calls.length).toBeGreaterThan(0);
+    for (const call of calls) expect(call).toContain('speakCoachAudio(spokenVoiceText(');
   });
 });

@@ -69,6 +69,37 @@ export function isDisengageVoiceCommand(prompt: string): boolean {
   return DISENGAGE_PATTERN.test(prompt.trim().toLowerCase().replace(/[.!?]+$/g, ''));
 }
 
+/**
+ * [text] as the Companion speaks it: each weight-off phrase reads "motor off" (as the kiosk speaks its replies),
+ * so the phone's own microphone hearing it doesn't send a weight off.
+ */
+export function spokenVoiceText(text: string): string {
+  return text.replace(new RegExp(DISENGAGE_PATTERN.source, 'gi'), 'motor off');
+}
+
+/**
+ * [weightLb] as a voice button shows it, in [unit]: a step ([exact]) in kg to the tenth, so a half-pound step
+ * never reads as 0 kg; a weight as the dial rounds it.
+ */
+function labelWeight(weightLb: number, unit: WeightUnit, exact: boolean): string {
+  return `${formatDisplayWeight(weightLb, unit, exact)} ${unit === 'KG' ? 'kg' : 'lb'}`;
+}
+
+/**
+ * [action] labeled with what a tap sends, in [unit]: a step capped at 20 lb either way, a weight inside 5–200 lb.
+ * Other actions keep their label.
+ */
+export function voiceActionLabel(action: CoachSuggestedAction, unit: WeightUnit): string {
+  if (action.type === 'set_weight_delta' && action.deltaLb !== undefined) {
+    const deltaLb = Math.max(-20, Math.min(20, action.deltaLb));
+    return deltaLb >= 0 ? `Add +${labelWeight(deltaLb, unit, true)}` : `Drop -${labelWeight(-deltaLb, unit, true)}`;
+  }
+  if (action.type === 'set_weight_target' && action.targetLb !== undefined) {
+    return `Set Weight to ${labelWeight(Math.max(5, Math.min(200, action.targetLb)), unit, false)}`;
+  }
+  return action.label;
+}
+
 /** The weight off a heard weight-off phrase runs. */
 export const VOICE_WEIGHT_OFF_ACTION: CoachSuggestedAction = {
   type: 'set_weight_enabled',
@@ -93,8 +124,6 @@ export function matchClientVoiceCommand(
     return activeUnit === 'KG' ? 'KG' : 'LB';
   };
   const roundHalfLb = (lb: number) => Math.round(lb * 2) / 2;
-  // Labels show what a tap sends (a step is capped at 20 lb), in the lifter's unit; kg to the tenth.
-  const labelWeight = (lb: number) => `${formatDisplayWeight(lb, activeUnit, true)} ${activeUnit === 'KG' ? 'kg' : 'lb'}`;
 
   // 1. Weight adjustments (delta up / down with digits or number words)
   const addRegex = new RegExp(
@@ -110,7 +139,7 @@ export function matchClientVoiceCommand(
       return {
         type: 'set_weight_delta',
         deltaLb,
-        label: `Add +${labelWeight(deltaLb)}`,
+        label: voiceActionLabel({ type: 'set_weight_delta', deltaLb, label: '' }, activeUnit),
       };
     }
   }
@@ -128,7 +157,7 @@ export function matchClientVoiceCommand(
       return {
         type: 'set_weight_delta',
         deltaLb,
-        label: `Drop -${labelWeight(-deltaLb)}`,
+        label: voiceActionLabel({ type: 'set_weight_delta', deltaLb, label: '' }, activeUnit),
       };
     }
   }
@@ -147,7 +176,7 @@ export function matchClientVoiceCommand(
       return {
         type: 'set_weight_target',
         targetLb,
-        label: `Set Weight to ${labelWeight(targetLb)}`,
+        label: voiceActionLabel({ type: 'set_weight_target', targetLb, label: '' }, activeUnit),
       };
     }
   }
@@ -274,6 +303,22 @@ export function voiceActionRunsAtOnce(action: CoachSuggestedAction): boolean {
   return action.type === 'set_weight_enabled' && action.enabled === false;
 }
 
+/**
+ * Whether a heard command would engage the weight ("weight on", or a toggle). It is not offered: one tap of an
+ * offer must not engage the motor, so the reply names the weight button instead.
+ */
+export function voiceActionNeedsEngageControl(action: CoachSuggestedAction): boolean {
+  return (action.type === 'set_weight_enabled' && action.enabled === true) || action.type === 'toggle_weight';
+}
+
+/** Shown instead of an offer to engage. */
+export const VOICE_ENGAGE_REPLY = 'Hold or double-tap the weight button to engage.';
+
+/** Whether a tapped offer changes the load, which waits for the weight off: a step, a weight or a mode. */
+export function voiceActionWaitsForWeightOff(action: CoachSuggestedAction): boolean {
+  return action.type === 'set_weight_delta' || action.type === 'set_weight_target' || action.type === 'set_mode';
+}
+
 /** Shown when a tapped coach weight change meets the weight on (the kiosk's own message). */
 export const COACH_LOAD_WHILE_ENGAGED_REPLY = 'Disengage weight before applying Coach load change';
 
@@ -371,7 +416,8 @@ export function executeCoachSuggestedAction(
         handlers.selectExercise(matched);
         return `Switching to ${matched.name}.`;
       }
-      return `Could not find exercise matching ${query}.`;
+      // Not the lifter's words: a microphone hearing them back could read a command in them.
+      return 'Could not find that exercise.';
     }
     case 'skip_rest': {
       handlers.skipRest();
