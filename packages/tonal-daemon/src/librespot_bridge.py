@@ -74,7 +74,7 @@ class LibrespotBridge:
         self._log_rotation_retry_at = 0.0
         self._log_rotation_failing = False
         # Once the log can't be opened (after a rotation renamed it, or at the start), it is opened
-        # again on the first line after this time, not on every line.
+        # again on the first line after this time, not on every line. 0: the first launch opens it at once.
         self._log_reopen_at = 0.0
         self._log_unwritable = False
         self._clock = time.monotonic
@@ -377,9 +377,9 @@ class LibrespotBridge:
         proc = self.process
         if not proc or not proc.stderr:
             return
-        # Opened by _write_log_line on the first line (and again later if it can't be).
+        # Opened by _write_log_line on the first line (and again later if it can't be). The reopen
+        # deadline is the bridge's, kept across librespot restarts: a restart doesn't cut a cooldown short.
         log_file = None
-        self._log_reopen_at = 0.0
 
         try:
             while not self._stopping:
@@ -450,12 +450,13 @@ class LibrespotBridge:
                     logger.warning("Could not open %s; trying again after %g s: %s",
                                    self.log_path, self.log_rotation_retry_after, exc)
                 return None
-            if self._log_unwritable:
-                self._log_unwritable = False
-                logger.info("%s is written again", self.log_path)
         try:
             log_file.write(line + "\n")
             log_file.flush()
+            # Only once a line has reached the file (an open can work and the write still fail).
+            if self._log_unwritable:
+                self._log_unwritable = False
+                logger.info("%s is written again", self.log_path)
             if (
                 os.fstat(log_file.fileno()).st_size >= self.log_max_bytes
                 and self._clock() >= self._log_rotation_retry_at
@@ -474,8 +475,11 @@ class LibrespotBridge:
                     # No file could be opened after it (rename_and_reopen has said so): opened again later.
                     self._log_unwritable = True
                     self._log_reopen_at = self._clock() + self.log_rotation_retry_after
-        except Exception:
-            pass
+        except Exception as exc:
+            # A file that opened but can't be written (a full disk): said once, until a line reaches it again.
+            if not self._log_unwritable:
+                self._log_unwritable = True
+                logger.warning("Could not write %s: %s", self.log_path, exc)
         return log_file
 
     async def _watchdog_loop(self) -> None:

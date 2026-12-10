@@ -5,6 +5,7 @@ its own, except one that runs a real child process with its stdout and stderr on
 supervisor starts the daemon.
 """
 
+import asyncio
 import functools
 import io
 import logging
@@ -159,7 +160,7 @@ def test_every_logging_handler_is_locked_during_the_swap_and_released_after(log_
     monkeypatch.setattr(log_rotation.os, "replace", checking_replace)
     try:
         assert rotate_stdio_log(str(log), CAP, fds=(out, err), streams=[]) is True
-        assert seen == [False]
+        assert seen == [False, False]
         assert handler.lock.acquire(blocking=False), "released after the swap"
         handler.lock.release()
     finally:
@@ -190,19 +191,103 @@ def test_the_new_file_is_opened_close_on_exec_with_the_shells_mode_and_closed_af
     assert os.stat(log).st_mode & 0o777 == 0o666 & ~old_umask
 
 
-def test_a_new_file_that_cannot_be_opened_puts_the_old_one_back(log_fds, monkeypatch):
+def test_a_new_file_that_cannot_be_created_moves_nothing(log_fds, monkeypatch):
     log, out, err = log_fds
     old = _ino(log)
+    renames = []
 
     def failing_open(path, flags, mode=0o777):
         raise PermissionError(13, "denied", path)
 
     monkeypatch.setattr(log_rotation.os, "open", failing_open)
+    monkeypatch.setattr(log_rotation.os, "replace", lambda src, dst: renames.append(src))
     with pytest.raises(OSError):
         rotate_stdio_log(str(log), CAP, fds=(out, err), streams=[])
 
+    assert renames == [], "created first: nothing renamed when it can't be"
     assert _ino(log) == old == _ino(err) == _ino(out)
     assert not Path(rotated_path(str(log))).exists()
+
+
+def test_a_new_file_that_cannot_be_created_keeps_the_log_and_the_previous_backup(log_fds, monkeypatch):
+    # Both daemon.log and daemon.log.1 present: a rotation whose new file can't be created loses neither.
+    log, out, err = log_fds
+    backup = Path(rotated_path(str(log)))
+    backup.write_bytes(b"the previous backup\n")
+    log_bytes = log.read_bytes()
+
+    def failing_open(path, flags, mode=0o777):
+        raise OSError(28, "No space left on device", path)
+
+    monkeypatch.setattr(log_rotation.os, "open", failing_open)
+    with pytest.raises(OSError):
+        rotate_stdio_log(str(log), CAP, fds=(out, err), streams=[])
+
+    assert backup.read_bytes() == b"the previous backup\n"
+    assert log.read_bytes() == log_bytes
+    assert _ino(err) == _ino(out) == _ino(log)
+
+
+def test_a_new_file_that_cannot_take_the_logs_place_puts_the_old_one_back(log_fds, monkeypatch):
+    log, out, err = log_fds
+    old = _ino(log)
+    real_replace = os.replace
+    renames = []
+
+    def second_fails(src, dst):
+        renames.append((src, dst))
+        if len(renames) == 2:
+            raise PermissionError(13, "denied", src)
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(log_rotation.os, "replace", second_fails)
+    with pytest.raises(OSError):
+        rotate_stdio_log(str(log), CAP, fds=(out, err), streams=[])
+
+    assert len(renames) == 3, "the old log renamed back"
+    assert _ino(log) == old == _ino(err) == _ino(out)
+    assert not Path(log_rotation.replacement_path(str(log))).exists(), "the new file removed"
+
+
+def test_a_failed_rename_of_the_log_removes_the_new_file(log_fds, monkeypatch):
+    log, out, err = log_fds
+    old = _ino(log)
+
+    def failing_replace(src, dst):
+        raise PermissionError(13, "denied", src)
+
+    monkeypatch.setattr(log_rotation.os, "replace", failing_replace)
+    with pytest.raises(OSError):
+        rotate_stdio_log(str(log), CAP, fds=(out, err), streams=[])
+
+    assert _ino(log) == old == _ino(err)
+    assert not Path(log_rotation.replacement_path(str(log))).exists()
+
+
+def test_a_new_file_path_that_is_a_symlink_is_not_followed(log_fds, tmp_path):
+    # The daemon runs as root: a LOG.new planted as a symlink must not truncate (or become) its target.
+    log, out, err = log_fds
+    target = tmp_path / "precious"
+    target.write_bytes(b"not a log\n")
+    os.symlink(str(target), log_rotation.replacement_path(str(log)))
+    old = _ino(log)
+
+    with pytest.raises(OSError):
+        rotate_stdio_log(str(log), CAP, fds=(out, err), streams=[])
+
+    assert target.read_bytes() == b"not a log\n"
+    assert _ino(log) == old == _ino(err), "nothing moved"
+
+
+def test_a_new_file_a_killed_daemon_left_is_emptied(log_fds):
+    log, out, err = log_fds
+    Path(log_rotation.replacement_path(str(log))).write_bytes(b"left by a daemon killed mid-rotation\n")
+
+    assert rotate_stdio_log(str(log), CAP, fds=(out, err), streams=[]) is True
+
+    os.write(err, b"err\n")
+    assert log.read_bytes() == b"err\n"
+    assert not Path(log_rotation.replacement_path(str(log))).exists()
 
 
 def test_a_failing_rotation_is_logged_once_and_never_raises(monkeypatch, caplog):
@@ -234,7 +319,8 @@ def test_a_failing_rotation_is_logged_once_and_never_raises(monkeypatch, caplog)
 
 
 def _strand_on_the_backup(log, out, err, monkeypatch):
-    """A rotation that renames the log but can neither open a new one nor rename it back: both fds are left on LOG.1."""
+    """A rotation that renames the log but can't rename the new file into its place nor the log back: both fds are
+    left on LOG.1."""
     real_replace = os.replace
     renames = []
 
@@ -244,17 +330,14 @@ def _strand_on_the_backup(log, out, err, monkeypatch):
             raise PermissionError(13, "denied", src)
         return real_replace(src, dst)
 
-    def failing_open(path, flags, mode=0o777):
-        raise OSError(28, "No space left on device", path)
-
     with monkeypatch.context() as m:
         m.setattr(log_rotation.os, "replace", replace_once)
-        m.setattr(log_rotation.os, "open", failing_open)
         with pytest.raises(OSError):
             rotate_stdio_log(str(log), CAP, fds=(out, err), streams=[])
     backup = Path(rotated_path(str(log)))
-    assert len(renames) == 2
+    assert len(renames) == 3
     assert not log.exists()
+    assert not Path(log_rotation.replacement_path(str(log))).exists()
     assert _ino(out) == _ino(err) == _ino(backup)
     return backup
 
@@ -382,9 +465,10 @@ def test_the_rotator_reattaches_once_the_filesystem_recovers_and_warns_once_mean
     with caplog.at_level(logging.INFO, logger="tonal-daemon.logs"):
         with monkeypatch.context() as m:
             m.setattr(log_rotation.os, "replace", replace_once)
+            assert rotator.check_once() is False  # renamed, then neither the new log into place nor the old back
+        assert _ino(err) == _ino(backup) and not log.exists()
+        with monkeypatch.context() as m:
             m.setattr(log_rotation.os, "open", failing_open)
-            assert rotator.check_once() is False  # renamed, then neither a new log nor the rename back
-            assert _ino(err) == _ino(backup) and not log.exists()
             os.write(err, b"while stranded\n")
             assert rotator.check_once() is False
             assert rotator.check_once() is False
@@ -473,6 +557,8 @@ def test_start_never_raises_and_leaves_a_log_that_is_not_stderr_alone(tmp_path, 
         ("inf", 2621440, 30.0),
         ("-inf", 2621440, 30.0),
         ("1e999", 2621440, 30.0),
+        # Above a week (and above threading.TIMEOUT_MAX on Linux, where Event.wait raises OverflowError).
+        ("1e10", 10000000000, 30.0),
         ("100", 2621440, 100.0),
         ("4096", 4096, 4096.0),
     ],
@@ -490,6 +576,73 @@ def test_defaults_without_the_environment(monkeypatch):
     assert log_rotation.max_bytes() == 2621440
     assert log_rotation.interval() == 30.0
     assert log_rotation.daemon_log_path() == "/data/swonal/daemon.log"
+
+
+@pytest.mark.parametrize(
+    "raw, every",
+    [
+        (str(7 * 24 * 3600), 7 * 24 * 3600.0),
+        (str(7 * 24 * 3600 + 1), 30.0),
+        (repr(threading.TIMEOUT_MAX * 2), 30.0),
+    ],
+)
+def test_an_interval_above_a_week_is_not_used(monkeypatch, raw, every):
+    monkeypatch.setenv("SWONAL_LOG_ROTATE_INTERVAL", raw)
+    assert log_rotation.interval() == every
+
+
+def _run_rotator_until(rotator, enough):
+    """Run the thread until `enough` (an Event its fake check sets) is set, then stop it; it must end."""
+    rotator.start()
+    assert enough.wait(10), "the thread went on checking"
+    rotator.stop()
+    rotator.join(timeout=5)
+    assert not rotator.is_alive()
+
+
+def test_the_rotation_thread_outlives_a_wait_that_raises(monkeypatch, caplog):
+    # An interval the wait refuses (OverflowError): the thread logs it once and goes on checking after the backoff.
+    monkeypatch.setattr(log_rotation, "LOOP_BACKOFF", 0.01)
+    rotator = LogRotator("/nowhere/daemon.log", CAP, threading.TIMEOUT_MAX * 4)
+    checks = []
+    enough = threading.Event()
+
+    def check():
+        checks.append(1)
+        if len(checks) >= 4:
+            enough.set()
+        return False
+
+    monkeypatch.setattr(rotator, "check_once", check)
+    with caplog.at_level(logging.WARNING, logger="tonal-daemon.logs"):
+        _run_rotator_until(rotator, enough)
+
+    assert len(checks) >= 4, "still checking"
+    warnings = [r.getMessage() for r in caplog.records if "Log rotation check failed" in r.getMessage()]
+    assert len(warnings) == 1, warnings
+    assert "OverflowError" in warnings[0]
+
+
+def test_the_rotation_thread_outlives_a_check_that_raises(monkeypatch, caplog):
+    monkeypatch.setattr(log_rotation, "LOOP_BACKOFF", 0.01)
+    rotator = LogRotator("/nowhere/daemon.log", CAP, 0.01)
+    checks = []
+    enough = threading.Event()
+
+    def flaky():
+        checks.append(1)
+        if len(checks) >= 6:
+            enough.set()
+        if len(checks) <= 3:
+            raise RuntimeError("boom")
+        return False
+
+    monkeypatch.setattr(rotator, "check_once", flaky)
+    with caplog.at_level(logging.WARNING, logger="tonal-daemon.logs"):
+        _run_rotator_until(rotator, enough)
+
+    assert len(checks) >= 6
+    assert sum("Log rotation check failed" in r.getMessage() for r in caplog.records) == 1
 
 
 def test_the_daemon_starts_rotating_before_it_serves():
@@ -814,6 +967,123 @@ def test_librespots_log_that_can_be_neither_renamed_nor_opened_is_one_streak_of_
     assert f"{path} rotated again" in messages
     assert len(renames) >= 2
     assert path.stat().st_size < 100
+
+
+class _FakeStderr:
+    def __init__(self, lines):
+        self._lines = list(lines)
+
+    async def readline(self):
+        return self._lines.pop(0) if self._lines else b""
+
+
+class _FakeProcess:
+    def __init__(self, lines):
+        self.stderr = _FakeStderr(lines)
+
+
+def test_a_librespot_restart_does_not_cut_the_reopen_cooldown_short(tmp_path, monkeypatch, caplog):
+    path = tmp_path / "swonal-librespot.log"
+    bridge = LibrespotBridge(log_path=str(path), mock_mode=True)
+    bridge.log_rotation_retry_after = 30.0
+    bridge._clock = _Clock()
+    opens = []
+
+    def failing_open(*args, **kwargs):
+        opens.append(args[0])
+        raise OSError(13, "Permission denied")
+
+    def pump(lines):
+        bridge.process = _FakeProcess([line.encode() + b"\n" for line in lines])
+        asyncio.run(bridge._pump_stderr())
+
+    with monkeypatch.context() as m:
+        m.setattr(librespot_bridge_module, "open", failing_open, raising=False)
+        pump(["first launch"])
+        assert len(opens) == 1, "the first launch opens at once"
+        bridge._clock.now += 10.0
+        pump(["restarted within the cooldown"])
+        assert len(opens) == 1, "a restart keeps the cooldown"
+        bridge._clock.now += 20.0
+        pump(["restarted after it"])
+        assert len(opens) == 2
+    bridge._clock.now += 30.0
+    with caplog.at_level(logging.INFO):
+        pump(["written"])
+    assert path.read_text() == "written\n"
+    assert f"{path} is written again" in [r.getMessage() for r in caplog.records]
+
+
+class _FileThatFailsFirst:
+    """A log file whose first write fails (say EFBIG) after the open worked."""
+
+    def __init__(self, real):
+        self._real = real
+        self.failed = False
+
+    def write(self, text):
+        if not self.failed:
+            self.failed = True
+            raise OSError(27, "File too large")
+        return self._real.write(text)
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
+def test_librespots_log_that_opened_but_cannot_be_written_is_warned_about_once(tmp_path, monkeypatch, caplog):
+    path = tmp_path / "swonal-librespot.log"
+    bridge = LibrespotBridge(log_path=str(path), mock_mode=True)
+
+    class FullDisk:
+        def __init__(self, real):
+            self._real = real
+            self.full = True
+
+        def write(self, text):
+            if self.full:
+                raise OSError(28, "No space left on device")
+            return self._real.write(text)
+
+        def __getattr__(self, name):
+            return getattr(self._real, name)
+
+    f = FullDisk(open(path, "a"))  # noqa: SIM115 - closed below
+    with caplog.at_level(logging.INFO):
+        for i in range(3):
+            assert bridge._write_log_line(f, f"lost {i}") is f
+        f.full = False
+        bridge._write_log_line(f, "written")
+    f.close()
+
+    messages = [r.getMessage() for r in caplog.records]
+    assert messages.count(f"Could not write {path}: [Errno 28] No space left on device") == 1, messages
+    assert messages.count(f"{path} is written again") == 1
+    assert path.read_text() == "written\n"
+
+
+def test_librespots_log_is_written_again_only_once_a_line_reached_it(tmp_path, monkeypatch, caplog):
+    path = tmp_path / "swonal-librespot.log"
+    bridge = LibrespotBridge(log_path=str(path), mock_mode=True)
+    bridge.log_rotation_retry_after = 30.0
+    bridge._clock = _Clock()
+    bridge._log_unwritable = True  # as after a rotation that couldn't open a new file
+    real_open = open
+
+    def opening_a_file_that_fails_first(*args, **kwargs):
+        return _FileThatFailsFirst(real_open(*args, **kwargs))
+
+    monkeypatch.setattr(librespot_bridge_module, "open", opening_a_file_that_fails_first, raising=False)
+    with caplog.at_level(logging.INFO):
+        f = bridge._write_log_line(None, "lost")
+        assert f is not None, "opened"
+        assert bridge._log_unwritable, "not written yet"
+        assert f"{path} is written again" not in [r.getMessage() for r in caplog.records]
+        f = bridge._write_log_line(f, "written")
+    f.close()
+    assert not bridge._log_unwritable
+    assert [r.getMessage() for r in caplog.records].count(f"{path} is written again") == 1
+    assert path.read_text() == "written\n"
 
 
 def test_librespots_cap_comes_from_the_environment(monkeypatch):
