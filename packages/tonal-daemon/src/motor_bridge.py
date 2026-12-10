@@ -929,6 +929,10 @@ class MotorBridge:
         # disengage and waits for the board to confirm off. The telemetry-loop fail-safe leaves
         # the disengage to it meanwhile (see _telemetry_loop_failsafe()).
         self._bring_up_sends_disengage = False
+        # The latest disengage write raised: no sample confirms off (see
+        # _board_disengage_confirmed()) until a later write returns or a bring-up or reconnect
+        # confirms the board off.
+        self._disengage_write_failed = False
         self._bring_up_offs: list = []
         self._off_epoch = 0
         self._telemetry_callbacks: list[Callable[[dict], Any]] = []
@@ -1751,6 +1755,10 @@ class MotorBridge:
             return True
         if self._link_lost:
             return False
+        if self._disengage_write_failed:
+            # An off sample decoded while that write was pending, before it raised, is no
+            # confirmation of a disengage that may not have reached the board.
+            return False
         sample = getattr(self._controller, "telemetry", None)
         if getattr(sample, "device_enabled", None) is not False:
             return False
@@ -1927,8 +1935,10 @@ class MotorBridge:
             except Exception as exc:
                 # Keep weight_enabled=True and enter FAULT so watchdogs keep retrying disengage
                 logger.critical("Hardware disable_resistance FAILED: %s", exc)
+                self._disengage_write_failed = True
                 self.state = "FAULT"
                 raise
+            self._disengage_write_failed = False
             if not report_off:
                 # A returned write is no latch reading: only a sample received from now on
                 # confirms it.
@@ -2599,6 +2609,7 @@ class MotorBridge:
         """After bring_up(disable_first=True) succeeded: weight off, safety timers restarted."""
         self.weight_enabled = False
         self._disengage_needs_confirmation = False
+        self._disengage_write_failed = False
         self._bar_tilt_start_time = None
         self._last_cable_activity_ts = time.monotonic()
         self._last_activity_cable_pos = None
@@ -2872,10 +2883,12 @@ class MotorBridge:
         reported state. weight_enabled stays as it was, and FAULT is not cleared when ticks
         succeed again: like the daemon's other FAULTs it lasts until a re-init (Custom mode) or a
         reconnect after a link loss, both of which send a disengage and wait for the board to
-        report resistance off, or a daemon restart. A bring-up during which FAULT was entered
-        stays in FAULT. If a re-init clears FAULT while ticks still fail, the next failed tick
-        enters it again. A read-only link sends nothing and keeps its state (see
-        _read_only_link()): only the CRITICAL line and the safety_event."""
+        report resistance off, or a daemon restart. A bring-up during which a fault event happened
+        (FAULT entered, or a fail-safe disengage write started) stays in FAULT; while a bring-up
+        that sends its own disengage runs, the fail-safe sends nothing. If a re-init clears FAULT
+        while ticks still fail, the next failed tick enters it again. A read-only link sends
+        nothing and keeps its state (see _read_only_link()): only the CRITICAL line and the
+        safety_event."""
         since = self._loop_errors_since
         if since is None or now - since < TELEMETRY_LOOP_FAULT_SEC:
             return
