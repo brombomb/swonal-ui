@@ -322,7 +322,7 @@ class LocalAiCoachEngine(
                     if (action.capped) "Voice changes are capped at ${coachWeightText(MAX_VOICE_DELTA_LB, unit)}. $tap" else tap
                 }
                 "set_weight_target" -> action.targetLb?.let { lb ->
-                    val tap = "Tap to set ${coachWeightText(lb, unit)}."
+                    val tap = "Tap to set ${coachWeightText(lb, unit, exact = false)}."
                     if (action.capped) "The dial allows ${weightLimits.rangeLabel(unit)}. $tap" else tap
                 } ?: "Tap the weight dial to change the weight."
                 // The button's name only: "eccentric mode" would read as the command again.
@@ -333,7 +333,10 @@ class LocalAiCoachEngine(
                 // In a routine these buttons read Next Step / Prev Step.
                 "next_exercise" -> "Tap Next to move on."
                 "prev_exercise" -> "Tap Prev to go back."
+                // The lifter's words, unless Voice hearing them back would read a command in them.
                 "select_exercise" -> "Tap Routines & Exercises to pick ${action.exerciseQuery}."
+                    .takeIf { detectVoiceCommand(it, unit) == null && !isDisengageCommand(it) }
+                    ?: "Tap Routines & Exercises to pick it."
                 "complete_set" -> "Tap Complete to log the set."
                 "skip_rest" -> "Tap the button to end your rest."
                 else -> "Got it, ${user?.name ?: "athlete"} — ready to ${action.label.lowercase(Locale.US)}."
@@ -614,14 +617,15 @@ class LocalAiCoachEngine(
             spokenLb(spokenVal, unit).coerceIn(0.5, MAX_VOICE_DELTA_LB)
 
         /**
-         * [weightLb] as the coach shows it to a lifter who uses [unit]: "5 LB", or kg to the tenth
-         * ("2.3 KG"), so a half-pound step never reads as 0 kg.
+         * [weightLb] as the coach shows it to a lifter who uses [unit]: "5 LB", or kg. A step ([exact])
+         * shows kg to the tenth ("2.3 KG"), so a half-pound step never reads as 0 kg; a weight
+         * (`exact = false`) is rounded as the dial and its range show it.
          */
-        fun coachWeightText(weightLb: Double, unit: String): String =
-            "${Units.formatCompactWeight(weightLb, unit, exact = true)} ${if (Units.isKg(unit)) "KG" else "LB"}"
+        fun coachWeightText(weightLb: Double, unit: String, exact: Boolean = true): String =
+            "${Units.formatCompactWeight(weightLb, unit, exact)} ${if (Units.isKg(unit)) "KG" else "LB"}"
 
         private fun weightTargetLabel(targetLb: Double, unit: String): String =
-            "Set Weight to ${coachWeightText(targetLb, unit).lowercase(Locale.US)}"
+            "Set Weight to ${coachWeightText(targetLb, unit, exact = false).lowercase(Locale.US)}"
 
         /** The kiosk's mode-row button for [mode] ([detectVoiceCommand]'s `set_mode`). */
         private fun modeButtonName(mode: String?): String = when (mode) {

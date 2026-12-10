@@ -3,6 +3,7 @@ package com.swonal.kiosk.engine
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.model.CoachSuggestedAction
 import com.swonal.kiosk.model.WeightLimits
+import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.util.CryptoCompat
 import com.swonal.kiosk.util.PlaintextTestCipher
 import com.swonal.kiosk.util.UrlSecurity
@@ -175,17 +176,25 @@ class LocalAiCoachEngineTest {
     }
 
     @Test
+    fun `a kg weight target reads as the dial and its range show it`() = runBlocking {
+        val kg = LocalAiCoachEngine(lifterDb("KG"), PlaintextTestCipher).ask("u-1", "set weight to 100")
+        assertEquals("The dial allows 2.5–90.5 KG. Tap to set 90.5 KG.", kg.reply)
+        assertEquals("Set Weight to 90.5 kg", kg.suggestedAction?.label)
+        assertEquals("Set 90.5 KG", SwonalRepository.sanitizeCoachAction(kg.suggestedAction, "KG")?.label)
+    }
+
+    @Test
     fun `local replies never claim the kiosk did something it didn't`() = runBlocking {
         val coach = LocalAiCoachEngine(lifterDb("LB"), PlaintextTestCipher)
         val claims = listOf("Setting", "Switched", "Moving", "logged!", "engaged", "skipped", "Switching", "Going back", "Target is now")
         for (prompt in listOf(
             "set weight to 50", "add 5", "drop 5", "eccentric mode", "chains mode", "next exercise",
             "previous exercise", "switch to bench press", "complete set", "skip rest", "weight on", "toggle weight",
-            "weight off", "set weight to 500"
+            "weight off", "set weight to 500", "switch to next set", "switch to weight on", "switch to complete set"
         )) {
             val reply = coach.ask("u-1", prompt, currentWeightLb = 45.0).reply
             assertTrue(claims.none { reply.contains(it) }, "$prompt -> $reply")
-            assertTrue(reply.startsWith("Tap "), "$prompt -> $reply")
+            assertTrue("Tap " in reply, "$prompt -> $reply")
             // Heard back by Voice, a reply must ask for nothing: no weight off, and no command to offer again.
             assertFalse(LocalAiCoachEngine.isDisengageCommand(reply), "$prompt -> $reply")
             assertNull(LocalAiCoachEngine.detectVoiceCommand(reply), "$prompt -> $reply")

@@ -82,7 +82,7 @@ Both the **On-Device Vosk** mic and the **Phone Companion HTTPS** mic route thro
 | **Workout Navigation** | *"Next exercise"*, *"Previous exercise"*, *"Switch to Barbell Bicep Curl"*, *"Skip rest"*, *"Complete set"* |
 | **Coaching Questions** | *"How did my last set look?"*, *"Suggest a weight for bench press"* *(uses local heuristics or your configured BYOK LLM)* |
 
-On the Tonal's **On-Device Vosk** mic, only the weight-off phrases act directly; a weight step (*"Add 5 pounds"*, *"Drop 5 pounds"*), a weight (*"Set weight to 45 pounds"*) or *"Skip rest"* shows a button you tap to apply, and the other commands, *"Weight on"* included, get a reply naming the control to tap (see §1, step 5).
+On the Tonal's **On-Device Vosk** mic, only the weight-off phrases act directly; a weight step (*"Add 5 pounds"*, *"Drop 5 pounds"*), a weight (*"Set weight to 45 pounds"*) or *"Skip rest"* shows a button you tap to apply, and the other commands, *"Weight on"* included, are not carried out; the built-in coach's reply names the control to tap (see §1, step 5).
 
 ---
 

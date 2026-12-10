@@ -9830,10 +9830,11 @@ class SwonalRepository(
 
     /**
      * Applies [action], the coach suggestion the lifter tapped: a weight step or weight target (refused
-     * while the weight is on, like every load the kiosk sends for the lifter off the dial; the
-     * suggestion then stays, to tap once the weight is off) or a rest skip. Then clears [action] from
-     * the screen, unless a newer answer has already replaced it there. Callers pass the instance their
-     * button showed, not the state's current one, so a tap never applies an answer it didn't show.
+     * while the weight is on, like every load the kiosk sends for the lifter off the dial; a refused
+     * suggestion stays, to tap once the weight is off) or a rest skip. Then clears the suggestion from
+     * the screen, unless a different answer has already replaced it there (an equal one is cleared:
+     * the screen may never have shown the newer instance). Callers pass the action their button
+     * showed, not the state's current one, so a tap never applies an answer it didn't show.
      */
     fun executeCoachAction(action: CoachSuggestedAction) {
         val ui = _uiStateFlow.value
@@ -9847,11 +9848,17 @@ class SwonalRepository(
                 }
                 // sanitizeCoachAction keeps a step only with its deltaLb and a target only with its weightLb.
                 val targetLb = safe.weightLb ?: (_telemetryFlow.value.targetWeightLb + (safe.deltaLb ?: 0.0))
-                setWeight(targetLb, allowWhileEngaged = false, byLifter = true)
+                // Refused anyway (the weight engaged, or the kiosk locked, since the check above): keep it.
+                if (setWeight(targetLb, allowWhileEngaged = false, byLifter = true) == MotorSend.REFUSED) {
+                    if (isWeightCurrentlyEngaged()) {
+                        _effectsFlow.tryEmit(KioskEffect.ShowMessage("Disengage weight before applying Coach load change"))
+                    }
+                    return
+                }
             }
             "skip_rest" -> skipRestTimer()
         }
-        _uiStateFlow.update { if (it.coachAction === action) it.copy(coachAction = null) else it }
+        _uiStateFlow.update { if (it.coachAction == action) it.copy(coachAction = null) else it }
     }
 
     /**
@@ -10105,7 +10112,7 @@ class SwonalRepository(
                     CoachSuggestedAction(
                         type = "set_weight_target",
                         weightLb = target,
-                        label = "Set ${LocalAiCoachEngine.coachWeightText(target, unit)}"
+                        label = "Set ${LocalAiCoachEngine.coachWeightText(target, unit, exact = false)}"
                     )
                 }
                 "skip_rest" -> CoachSuggestedAction(type = "skip_rest", deltaLb = null, label = "Skip Rest Timer")

@@ -22,8 +22,7 @@ class CoachControlsSourceTest {
         val main = source("java/com/swonal/kiosk/ui/MainActivity.kt")
         val click = main.indexOf("binding.btnCoachSuggestedAction.setOnClickListener {")
         assertTrue(click >= 0)
-        val handler = main.substring(click, main.indexOf("
-        }", click))
+        val handler = main.substring(click, main.indexOf("\n        }", click))
         assertTrue("binding.btnCoachSuggestedAction.tag as? CoachSuggestedAction" in handler, handler)
         assertTrue("binding.btnCoachSuggestedAction.tag = act" in main)
 

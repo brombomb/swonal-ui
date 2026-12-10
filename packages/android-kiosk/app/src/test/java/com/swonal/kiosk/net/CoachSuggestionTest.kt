@@ -58,6 +58,37 @@ class CoachSuggestionTest {
     }
 
     @Test
+    fun `a load refused after the engaged check keeps its button`() = withCoachRepo {
+        repo.askCoach("set weight to 50 pounds")
+        awaitCoachReply()
+        val action = repo.uiStateFlow.value.coachAction!!
+        clear()
+        // The weight engages between executeCoachAction's own check and the send.
+        repo.beforeSetWeightForTest = { kotlinx.coroutines.runBlocking { reportWeightOn() } }
+
+        repo.executeCoachAction(action)
+        repo.beforeSetWeightForTest = null
+        awaitMessage("Disengage weight before applying Coach load change")
+        settle()
+        assertEquals(emptyList<String>(), motorCommands())
+        assertSame(action, repo.uiStateFlow.value.coachAction)
+    }
+
+    @Test
+    fun `an Apply tap clears an equal answer the screen never showed`() = withCoachRepo {
+        repo.askCoach("add 5 pounds")
+        awaitCoachReply()
+        val shown = repo.uiStateFlow.value.coachAction!!
+        // The same words again: an equal action, which a StateFlow collector may never deliver.
+        repo.askCoach("add 5 pounds")
+        withTimeoutUntil { repo.uiStateFlow.value.coachAction.let { it != null && it !== shown } }
+
+        repo.executeCoachAction(shown)
+        awaitCommand("set_weight")
+        assertNull(repo.uiStateFlow.value.coachAction)
+    }
+
+    @Test
     fun `a kg lifter's suggestions are labeled in kg`() = withCoachRepo(unit = "KG") {
         repo.askCoach("add 2.5")
         assertEquals("Tap the button for 2.5 KG more.", awaitCoachReply())
@@ -120,7 +151,7 @@ class CoachSuggestionTest {
     }
 
     @Test
-    fun `the dialog's save shows the coach row without a restart`() = withCoachRepo {
+    fun `a saved coach config is on the kiosk's state at once, so the coach row follows without a restart`() = withCoachRepo {
         assertNotEquals("ollama", repo.uiStateFlow.value.coachConfig?.provider)
         repo.saveCoachConfig(provider = "ollama", model = "", apiKey = null, baseUrl = "http://127.0.0.1:11434")
         assertEquals("ollama", repo.uiStateFlow.value.coachConfig?.provider)
