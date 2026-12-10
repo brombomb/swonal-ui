@@ -26,7 +26,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
 import kotlin.coroutines.coroutineContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -35,6 +37,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -461,6 +465,50 @@ object AppUpdateManager {
         runCatching {
             getDaemonHttpClient().newCall(req).execute().use { it.isSuccessful }
         }.getOrDefault(false)
+    }
+
+    /**
+     * [setDaemonMaintenanceLock] within [budgetMs] in all: the call (connect, request and reply) is
+     * closed when the budget runs out (OkHttp's call timeout, on top of the client's own connect and
+     * read timeouts), and at once if the caller is cancelled. For the daemon handoff, whose one
+     * deadline covers its lock requests ([PendingInstall.confirmDaemonHandoff]). False if the budget
+     * is already spent, or on no answer, an error answer, or a timeout.
+     */
+    internal suspend fun setDaemonMaintenanceLockWithin(
+        localDaemonUrl: String,
+        locked: Boolean,
+        budgetMs: Long,
+        client: OkHttpClient = getDaemonHttpClient()
+    ): Boolean {
+        if (budgetMs <= 0L) return false
+        val base = SwonalPreferences.normalizeLoopbackDaemonUrl(localDaemonUrl).trimEnd('/')
+        val body = """{"locked":$locked}""".toRequestBody(jsonMediaType)
+        val req = Request.Builder()
+            .url("$base/api/motor/maintenance")
+            .post(body)
+            .build()
+        // newBuilder() shares the client's connection pool and dispatcher.
+        val call = client.newBuilder().callTimeout(budgetMs, TimeUnit.MILLISECONDS).build().newCall(req)
+        return try {
+            suspendCancellableCoroutine { cont ->
+                // Cancelling the caller (the handoff's deadline) closes the call at once.
+                cont.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : Callback {
+                    override fun onResponse(call: Call, response: Response) {
+                        val acknowledged = response.use { it.isSuccessful }
+                        cont.resume(acknowledged)
+                    }
+
+                    override fun onFailure(call: Call, e: IOException) {
+                        cont.resume(false)
+                    }
+                })
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            false
+        }
     }
 
     suspend fun checkForUpdate(
@@ -1454,8 +1502,9 @@ object AppUpdateManager {
                         // be tapped. That state also refuses further updates.
                         Log.e(TAG, "pm install's result was lost: ${outcome.detail}")
                         keepLockUntilRestart = true
-                        // The pending-install record is cleared only once the reboot lock is on disk:
-                        // if that write fails, a later kiosk process in this boot still finds the record.
+                        // The pending-install record stays (marked handed over once the reboot lock is on
+                        // disk): a later kiosk process in this boot still finds it, keeps the motor locked
+                        // and keeps the relaunch armed while this install may still commit.
                         keepPendingInstall = true
                         keepMotorLockedUntilReboot(context, localDaemonUrl, pendingStore.takeIf { pendingRecorded })
                         unsettledInstallMayCommit.set(true)
@@ -1564,7 +1613,8 @@ object AppUpdateManager {
      * same way a Restart that didn't take the device down does ([com.swonal.kiosk.util.DevicePower]):
      * a persisted marker that a recreated or restarted kiosk restores, the lock re-taken while it is
      * set, and kiosk engage requests refused. Restart can still be tapped in that state.
-     * [pending]'s record is cleared only once the marker is on disk ([PendingInstall.handOverToRebootLock]).
+     * [pending]'s record is marked handed over once the marker is on disk, and kept
+     * ([PendingInstall.handOverToRebootLock]): the install may still commit.
      */
     private suspend fun keepMotorLockedUntilReboot(context: Context, daemonUrl: String, pending: PendingInstall.Store?) {
         val power = com.swonal.kiosk.util.DevicePower
@@ -1583,12 +1633,13 @@ object AppUpdateManager {
      * its records on [Dispatchers.IO], then acting on the main thread:
      * - none, or one from an earlier boot (forgotten): nothing pending;
      * - the new APK runs: [startDaemonHandoff], which keeps the lock until the daemon runs from the
-     *   new tree;
+     *   new tree; or, if the record was already handed over to the reboot lock, the record is
+     *   cleared (the install committed, and the persisted marker keeps the motor locked);
      * - the old APK (or an unreadable one) runs, in the same boot: `pm install` may still be
-     *   running, so the motor is locked until reboot here, and the record is replaced by the
-     *   persisted marker that `restoreLockedUntilReboot` reads (if the marker can't be saved, the
-     *   record stays). That install may still replace this process, so the relaunch fallback alarm
-     *   is kept armed, as for an unsettled install in this process.
+     *   running, so the motor is locked until reboot here, and the persisted marker that
+     *   `restoreLockedUntilReboot` reads is saved; the record stays, marked handed over, as the
+     *   evidence that the install may still commit. So the relaunch fallback alarm is kept armed,
+     *   as for an unsettled install in this process, here and in any later process of this boot.
      * On a [freshStart] (no saved activity state), the relaunch alarm is cancelled once this shows no
      * install can still replace the process, and no update in this process may. Returns the job;
      * the startup release joins it, an update waits for it ([awaitPendingInstallRecovery]), and a
@@ -1602,16 +1653,16 @@ object AppUpdateManager {
 
     private suspend fun restorePendingInstall(context: Context, daemonUrl: String, freshStart: Boolean) {
         if (isUpdateInProgress.get() || daemonHandoffInProgress.get()) return
-        val store = PendingInstall.store(context)
-        val (record, decision) = withContext(Dispatchers.IO) {
+        val (store, record, decision) = withContext(Dispatchers.IO) {
+            val store = PendingInstall.store(context)
             val record = PendingInstall.decode(runCatching { store.read() }.getOrNull())
             val sameBoot = record != null &&
                 PendingInstall.sameBoot(record, PendingInstall.currentBootId(), PendingInstall.currentElapsedMs())
             val installed = record?.let { compareApkStamps(it.stampBefore, installedApkStamp(context)) } ?: InstalledApk.UNKNOWN
-            record to PendingInstall.decideAtStartup(record, sameBoot, installed)
+            Triple(store, record, PendingInstall.decideAtStartup(record, sameBoot, installed))
         }
-        if (decision != PendingInstall.Startup.LOCK_UNTIL_REBOOT && freshStart &&
-            !isUpdateInProgress.get() && !unsettledInstallMayCommit.get()
+        if (freshStart &&
+            PendingInstall.relaunchAlarmMayBeCancelled(decision, isUpdateInProgress.get(), unsettledInstallMayCommit.get())
         ) {
             // The app relaunched and no install can still replace it: the fallback alarm isn't needed.
             cancelRelaunchWithoutRoot(context)
@@ -1693,8 +1744,8 @@ object AppUpdateManager {
                             )?.takeIf { it.isSuccess }?.stdout
                         )
                     },
-                    // Bounded by the daemon client's own timeouts too (5 s connect, 10 s read).
-                    daemonLocked = { setDaemonMaintenanceLock(daemonUrl, locked = true) }
+                    // Closed when the budget left runs out, or when the deadline cancels it.
+                    daemonLocked = { budgetMs -> setDaemonMaintenanceLockWithin(daemonUrl, locked = true, budgetMs = budgetMs) }
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -1711,7 +1762,8 @@ object AppUpdateManager {
                 keeper.cancelAndJoin()
                 power.keepLockedUntilReboot(daemonUrl, connected)
                 daemonHandoffInProgress.set(false)
-                // The record stays unless the marker is on disk: a later process then retries the handoff.
+                // Marked handed over once the marker is on disk (a later process then clears it); left
+                // as it was otherwise, so a later process retries the handoff.
                 val marked = withContext(Dispatchers.IO) {
                     PendingInstall.handOverToRebootLock(store) { power.markLockedUntilReboot(appContext) }
                 }
