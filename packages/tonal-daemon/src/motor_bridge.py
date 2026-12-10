@@ -355,6 +355,10 @@ FIRMWARE_VERIFIED_BY_NONE = "none"
 # firmware handles can still engage the board, so storage must not hold it up without a bound.
 # A read that takes longer counts as no usable record (fail closed: FAULT, power cycle).
 FIRMWARE_RECORD_IO_TIMEOUT_SEC = 1.0
+# How long a daemon shutdown waits for firmware-record writes still queued (see
+# MotorBridge.finish_record_writes()); nothing is waiting on the motor by then.
+FIRMWARE_RECORD_SHUTDOWN_WAIT_SEC = 5.0
+_NO_RECORD_PATH = "no firmware record is kept (daemon.firmware_record_path is not set)"
 
 FIRMWARE_POWER_CYCLE_HINT = "power-cycle the Tonal to verify motor firmware"
 # firmware_problem from the start of a bring-up until its firmware check: a bring-up that fails
@@ -479,6 +483,20 @@ class _LatchSampleTap:
         return samples
 
 
+
+def _log_record_write_failure(future: "asyncio.Future") -> None:
+    """Done callback of a queued firmware-record write: each write logs its own outcome, so
+    this only reports what escaped it (e.g. the worker pool shut down)."""
+    if future.cancelled():
+        logger.critical(
+            "A motor firmware record write was dropped before it ran (daemon shutdown?): the "
+            "record may not reflect the last cold start"
+        )
+        return
+    exc = future.exception()
+    if exc is not None:
+        logger.critical("A motor firmware record write failed: %s", exc)
+
 class MotorBridge:
     """Manages communication with Tonal V1 Luminary Micro controller or offline mock."""
 
@@ -565,6 +583,7 @@ class MotorBridge:
         # in worker threads and never awaited under _cmd_lock: the tail of that chain (see
         # _chain_record_io()). A task nobody awaits must stay referenced.
         self._record_io: "Optional[asyncio.Future]" = None
+        self._record_deletion: "Optional[asyncio.Future]" = None  # the last deletion queued
         # The daemon is the record's only writer, so it keeps a copy (see _firmware_record()):
         # loaded by the first read in this process, then updated with every write it starts.
         self._record_known = False
@@ -1495,8 +1514,28 @@ class MotorBridge:
             return await _to_thread(fn)
 
         future = asyncio.ensure_future(run())
+        future.add_done_callback(_log_record_write_failure)
         self._record_io = future
         return future
+
+    async def finish_record_writes(self, timeout: float = FIRMWARE_RECORD_SHUTDOWN_WAIT_SEC) -> bool:
+        """Wait (at most ``timeout``) for the firmware-record writes still queued, for a daemon
+        shutdown: a write still waiting its turn in the chain would otherwise be dropped when
+        the event loop ends (one already in its worker thread finishes anyway). Never called
+        under _cmd_lock. Returns whether they all finished; if not, logs it as critical."""
+        tail = self._record_io
+        if tail is None or tail.done():
+            return True
+        done, _ = await asyncio.wait([tail], timeout=timeout)
+        if tail in done:
+            return True
+        logger.critical(
+            "Motor firmware record writes did not finish within %.1f s of shutdown (storage "
+            "did not answer): the record may not reflect the last cold start; power-cycle the "
+            "Tonal before the next daemon start if the board's firmware changed",
+            timeout,
+        )
+        return False
 
     def _set_record_copy(self, value: Optional[Dict[str, Any]], problem: Optional[str]) -> None:
         self._record_known = True
@@ -1525,6 +1564,8 @@ class MotorBridge:
                 "the firmware record could not be read within %.1f s (storage did not answer)"
                 % FIRMWARE_RECORD_IO_TIMEOUT_SEC
             )
+        if read.cancelled():
+            raise ValueError("the firmware record read was cancelled")
         exc = read.exception()
         if isinstance(exc, ValueError):
             raise exc
@@ -1535,9 +1576,11 @@ class MotorBridge:
     def _note_record_read(self, read: "asyncio.Future") -> None:
         """Fill in the record copy from a finished read, unless a write was started meanwhile
         (that write set the copy already)."""
-        if read.cancelled() or self._record_known:
+        if read.cancelled():
             return
-        exc = read.exception()
+        exc = read.exception()  # retrieved even when unused, so it isn't logged as unhandled
+        if self._record_known:
+            return
         if isinstance(exc, ValueError):
             self._set_record_copy(None, str(exc))
         elif exc is None:
@@ -1553,9 +1596,8 @@ class MotorBridge:
         Not waited for by the bring-up that refuses the link: a reconnect holds _cmd_lock while
         its link is still marked lost, so WEIGHT OFF waits for that lock and must not wait on
         this deletion too. The deletion completes, and logs its outcome, even if the bring-up is
-        cancelled. The one wait for it is before a later matching cold announcement saves a
-        fresh record (see _verify_link_firmware()), which happens only if a deletion started by
-        an earlier bring-up is still running then.
+        cancelled. Nothing waits for it under the lock: a fresh record that a later matching
+        cold announcement saves is written after it (see _chain_record_io()).
 
         On hardware only the cold-start announcement gets here (from _bring_up_handshake() as
         soon as swolectl's handshake ends, and again from _bring_up_finish() or
@@ -1567,10 +1609,14 @@ class MotorBridge:
         # record (see _verify_link_firmware()), whether or not the deletion completes: set
         # before anything is awaited, so a cancelled bring-up can't skip it.
         self._firmware_record_distrusted = "a later cold start of the board didn't confirm it"
-        self._set_record_copy(None, "it was deleted: a later cold start didn't confirm it")
         path = self._firmware_record_path
         if path is None:
+            self._set_record_copy(None, _NO_RECORD_PATH)
             return None
+        self._set_record_copy(None, "it was deleted: a later cold start didn't confirm it")
+        pending = self._record_io
+        if pending is not None and not pending.done() and pending is self._record_deletion:
+            return pending  # the last queued write already deletes it
 
         def delete_record() -> Optional[BaseException]:
             # Logged here, so a failure is reported even if the bring-up is cancelled meanwhile.
@@ -1634,6 +1680,7 @@ class MotorBridge:
 
         deletion = self._chain_record_io(delete_record)
         deletion.add_done_callback(note_failed_delete)
+        self._record_deletion = deletion
         return deletion
 
     def firmware_status(self) -> dict:
@@ -1664,7 +1711,7 @@ class MotorBridge:
         saying why there is none that can be used."""
         path = self._firmware_record_path
         if path is None:
-            raise ValueError("no firmware record is kept (daemon.firmware_record_path is not set)")
+            raise ValueError(_NO_RECORD_PATH)
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
@@ -1697,7 +1744,8 @@ class MotorBridge:
             if isinstance(value, str) and value:
                 record[field] = value
         if path is None:
-            return  # nothing is kept (daemon.firmware_record_path not set): no copy either
+            self._set_record_copy(None, _NO_RECORD_PATH)  # nothing is kept, so no copy either
+            return
         self._set_record_copy(record, None)
 
         def save_record() -> None:
