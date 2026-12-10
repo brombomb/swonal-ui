@@ -12,6 +12,7 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -38,6 +39,7 @@ class DaemonMaintenanceLockAnswerTest {
     @AfterEach
     fun tearDown() {
         AppUpdateManager.maintenanceLockReadTimeoutMs = 10_000L
+        AppUpdateManager.maintenanceLockCallTimeoutMs = 15_000L
         runCatching { server.shutdown() }
     }
 
@@ -316,5 +318,64 @@ class DaemonMaintenanceLockAnswerTest {
         server.shutdown()
         assertEquals(LockAnswer.NO_ANSWER, AppUpdateManager.requestDaemonMaintenanceLock(url, locked = true))
         assertFalse(AppUpdateManager.setDaemonMaintenanceLock(url, locked = true))
+    }
+
+    @Test
+    fun `a reply trickling in a byte at a time gives up at the total deadline, as an error`() = runBlocking {
+        // Each byte comes well within the read timeout (1 s here), so only a total deadline ends it.
+        AppUpdateManager.maintenanceLockCallTimeoutMs = 2_000L
+        ServerSocket(0, 50, InetAddress.getByName("127.0.0.1")).use { listener ->
+            val trickler = thread(isDaemon = true) {
+                try {
+                    listener.accept().use { socket ->
+                        val request = StringBuilder()
+                        val input = socket.getInputStream()
+                        while (!request.endsWith("}")) {
+                            val b = input.read()
+                            if (b < 0) break
+                            request.append(b.toChar())
+                        }
+                        val out = socket.getOutputStream()
+                        val head = "HTTP/1.1 200 OK\r\nX-Pad: "
+                        var i = 0
+                        while (true) {
+                            out.write((if (i < head.length) head[i] else 'a').code)
+                            out.flush()
+                            i++
+                            Thread.sleep(200L)
+                        }
+                    }
+                } catch (_: Exception) {
+                    // The kiosk closed the connection, or the listener closed: test over.
+                }
+            }
+            val startedNs = System.nanoTime()
+            val answer = kotlinx.coroutines.withTimeoutOrNull(8_000L) {
+                AppUpdateManager.requestDaemonMaintenanceLock("http://127.0.0.1:${listener.localPort}", locked = true)
+            }
+            val tookMs = (System.nanoTime() - startedNs) / 1_000_000L
+            assertNotNull(answer, "the total deadline ends a trickling reply (gave up waiting after $tookMs ms)")
+            // Bytes came back, so it's an answer (it refuses a Restart), not a dead daemon.
+            assertEquals(LockAnswer.ERROR, answer)
+            assertTrue(tookMs < 5_000L, "the 2 s total deadline ends a trickling reply (took $tookMs ms)")
+            listener.close()
+            trickler.join(2_000L)
+        }
+    }
+
+    @Test
+    fun `a total deadline with nothing back is no answer, and the request is abandoned`() = runBlocking {
+        // The total deadline (1 s) comes before the read timeout (5 s) here.
+        AppUpdateManager.maintenanceLockReadTimeoutMs = 5_000L
+        AppUpdateManager.maintenanceLockCallTimeoutMs = 1_000L
+        HungDaemon().use { daemon ->
+            val mark = AppUpdateManager.maintenanceLockChannel.mark()
+            val startedNs = System.nanoTime()
+            val answer = AppUpdateManager.requestDaemonMaintenanceLock(daemon.url, locked = true)
+            val tookMs = (System.nanoTime() - startedNs) / 1_000_000L
+            assertEquals(LockAnswer.NO_ANSWER, answer)
+            assertTrue(tookMs < 3_000L, "a silent daemon gives up at the 1 s total deadline, not the 5 s read timeout (took $tookMs ms)")
+            assertTrue(AppUpdateManager.maintenanceLockChannel.acquisitionAbandonedSince(mark), "it may still land")
+        }
     }
 }

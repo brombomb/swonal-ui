@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -119,6 +120,8 @@ object DevicePower {
     /** [PendingPowerRecord] in an [android.util.AtomicFile] (the [PendingPowerRecord.FileStore] says why). */
     private class AtomicRecordFile(override val base: java.io.File) : PendingPowerRecord.RecordFile {
         private val atomic = android.util.AtomicFile(base)
+
+        /** Null if there is no record; any other read failure throws (the record holds: see restore). */
         override fun read(): ByteArray? =
             try {
                 atomic.readFully()
@@ -152,9 +155,20 @@ object DevicePower {
                     )
                 }
             },
-            legacyClear = { if (legacy.contains(KEY_ELAPSED)) legacy.edit().clear().commit() }
+            legacyClear = {
+                // After a failed commit() the preferences' in-memory view no longer has the record,
+                // though the disk may: so one failure counts for the rest of this process.
+                when {
+                    legacyClearFailed.get() -> false
+                    !legacy.contains(KEY_ELAPSED) -> true
+                    else -> legacy.edit().clear().commit().also { if (!it) legacyClearFailed.set(true) }
+                }
+            }
         )
     }
+
+    /** A legacy record's removal failed in this process (see [recordStore]). */
+    private val legacyClearFailed = AtomicBoolean(false)
 
     /**
      * Set while the motor stays locked until the next reboot: a power command was issued and may
@@ -195,9 +209,16 @@ object DevicePower {
         if (lockKeeper?.isActive == true) return
         lockKeeper = scope.launch {
             while (lockedUntilReboot.get()) {
-                // Waits while a Restart / Shut Down owns the lock channel.
+                // Waits while a Restart / Shut Down owns the lock channel (the attempt re-asserts the
+                // lock itself meanwhile: PowerActionLockPolicy.untilCommand).
                 val answer = com.swonal.kiosk.net.AppUpdateManager.requestDaemonMaintenanceLock(daemonUrl, locked = true)
-                delay(if (answer == PowerActionLockPolicy.LockAnswer.ACKNOWLEDGED) 5_000L else 1_000L)
+                delay(
+                    if (answer == PowerActionLockPolicy.LockAnswer.ACKNOWLEDGED) {
+                        PowerActionLockPolicy.LOCK_KEEP_ACKNOWLEDGED_MS
+                    } else {
+                        PowerActionLockPolicy.LOCK_KEEP_RETRY_MS
+                    }
+                )
             }
         }
     }
@@ -225,30 +246,61 @@ object DevicePower {
         "Couldn't clear the Restart record, so the motor stays locked until Tonal restarts."
 
     /**
-     * Call at startup, before anything may release the maintenance lock. If an earlier kiosk process
-     * left the lock held for this boot with a command possibly dispatched, mark it locked again so
-     * nothing releases it, and return true. A marker from an earlier boot, or from an attempt that
-     * died while still preparing ([PendingPowerRecord]), is deleted: the startup release then frees
-     * the lock that attempt took.
+     * Call at startup, before anything may release the maintenance lock (does disk I/O: see
+     * [restoreAtStartup]). If an earlier kiosk process left the lock held for this boot with a
+     * command possibly dispatched, mark it locked again so nothing releases it, and return true. A
+     * marker from an earlier boot, or from an attempt that died while still preparing
+     * ([PendingPowerRecord]), is deleted: the startup release then frees the lock that attempt took.
+     * A record that can't be read, or any other failure here, holds the lock too (fail closed) and
+     * sets [restoreFailed]; nothing is thrown, so the state is decided when this returns.
      */
     fun restoreLockedUntilReboot(context: Context): Boolean =
         try {
             restoreOnce(context)
         } finally {
-            // Stock Tonal changes are refused until now (see MotorAdmission).
+            // Power actions and Stock Tonal changes are refused until now (see MotorAdmission).
             MotorAdmission.powerStateRestored.set(true)
         }
+
+    /** The startup restore couldn't read the pending-power record, so it holds the lock (fail closed). */
+    val restoreFailed = AtomicBoolean(false)
+
+    /** Shown when [restoreFailed]. */
+    const val RECORD_UNREADABLE_MESSAGE =
+        "Swonal couldn't read its power-action record from storage, so weight stays locked until Swonal " +
+            "can read it again. Tap Restart in Settings, or use the power switch on the back of the Tonal."
 
     private fun restoreOnce(context: Context): Boolean {
         // Once per process: later (a recreated activity) the in-memory state is the truth, owned by
         // the first restore or a running attempt, and re-reading the marker could race that
         // attempt's rollback (reading it just before the rollback clears it).
         if (!restoredThisProcess.compareAndSet(false, true)) return false
-        if (!PendingPowerRecord.restore(recordStore(context), bootId(), SystemClock.elapsedRealtime())) return false
+        val holds = try {
+            PendingPowerRecord.restore(recordStore(context), bootId(), SystemClock.elapsedRealtime()) {
+                restoreFailed.set(true)
+            }
+        } catch (e: Exception) {
+            android.util.Log.e("SwonalPower", "Couldn't restore the pending-power record; holding the motor lock", e)
+            restoreFailed.set(true)
+            true
+        }
+        if (!holds) return false
         lockedUntilReboot.set(true)
         actionInProgress.set(true)
         return true
     }
+
+    private var startupRestore: kotlinx.coroutines.Deferred<Boolean>? = null
+
+    /**
+     * [restoreLockedUntilReboot] on [Dispatchers.IO], started once per process and shared, so a
+     * recreated activity awaits the same result (true: the lock is held until reboot). Main thread
+     * only. Until it completes, power actions and Stock Tonal changes are refused ([MotorAdmission]).
+     */
+    fun restoreAtStartup(context: Context): kotlinx.coroutines.Deferred<Boolean> =
+        startupRestore ?: scope.async {
+            kotlinx.coroutines.withContext(Dispatchers.IO) { restoreLockedUntilReboot(context.applicationContext) }
+        }.also { startupRestore = it }
 
     /** A Restart / Shut Down tap while an earlier attempt is still running. */
     const val ATTEMPT_IN_PROGRESS_MESSAGE =

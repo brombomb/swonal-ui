@@ -228,4 +228,39 @@ class PendingPowerRecordTest {
             }
         )
     }
+
+    @Test
+    fun `a record that can't be read holds the motor, says so, and isn't cleared`() {
+        var cleared = false
+        var told = false
+        val unreadable = object : PendingPowerRecord.Store {
+            override fun read(): PendingPowerRecord.Stored? = throw java.io.IOException("I/O error")
+            override fun write(phase: Phase): Boolean = true
+            override fun clear(): Boolean {
+                cleared = true
+                return true
+            }
+        }
+        val restored = runCatching { PendingPowerRecord.restore(unreadable, "boot-1", 2_000L) { told = true } }
+        assertNull(restored.exceptionOrNull(), "a read failure doesn't escape the restore")
+        assertTrue(restored.getOrThrow(), "an unreadable record holds the motor (fail closed)")
+        assertTrue(told, "the lifter is told")
+        assertFalse(cleared, "the next kiosk process reads it again")
+    }
+
+    @Test
+    fun `an older build's record whose removal fails isn't cleared`(@org.junit.jupiter.api.io.TempDir dir: java.io.File) {
+        var legacyGone = false
+        val store = PendingPowerRecord.FileStore(
+            TempRecordFile(dir),
+            bootId = { "boot-1" },
+            elapsedMs = { 1_000L },
+            legacyRead = { PendingPowerRecord.Stored("boot-1", 1_000L, null) },
+            legacyClear = { legacyGone }
+        )
+        assertFalse(store.clear())
+        assertFalse(PendingPowerRecord.discard(store))
+        legacyGone = true
+        assertTrue(store.clear())
+    }
 }

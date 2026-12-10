@@ -13,9 +13,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * Releasing needs no lock: each operation clears its own flag when it ends.
  *
- * Until [DevicePower.restoreLockedUntilReboot] has run in this process, a Stock Tonal change is
- * refused: a pending Restart / Shut Down from an earlier kiosk process may not be restored yet, and
- * the embedded API can take requests before the activity that restores it opens.
+ * Until [DevicePower.restoreLockedUntilReboot] has run in this process (off the main thread, see
+ * [DevicePower.restoreAtStartup]), a Stock Tonal change and a Restart / Shut Down are refused: a
+ * pending Restart / Shut Down from an earlier kiosk process may not be restored yet, and the
+ * embedded API can take requests before the activity that restores it opens.
  */
 object MotorAdmission {
     enum class Refusal(val message: String) {
@@ -32,6 +33,9 @@ object MotorAdmission {
     /** Admits a Restart / Shut Down attempt (sets [DevicePower.actionInProgress]), or says why not. */
     fun tryAdmitPowerAction(): Refusal? = synchronized(lock) {
         when {
+            // The startup restore runs off the main thread: until it's done, a pending Restart /
+            // Shut Down from an earlier kiosk process may not be known yet.
+            !powerStateRestored.get() -> Refusal.POWER_STATE_NOT_RESTORED
             DevicePower.actionInProgress.get() -> Refusal.POWER_ATTEMPT_RUNNING
             StockTonalControl.ownershipChangeInProgress.get() -> Refusal.OWNERSHIP_CHANGE_RUNNING
             else -> {
@@ -64,3 +68,6 @@ object MotorAdmission {
 
 /** Shown when a Stock Tonal change comes in before the kiosk restored its Restart / Shut Down state. */
 const val POWER_STATE_NOT_RESTORED_MESSAGE = "Swonal is still starting up. Try the Stock Tonal change again in a moment."
+
+/** Shown when a Restart / Shut Down is tapped before the kiosk restored its Restart / Shut Down state. */
+const val POWER_ACTION_NOT_RESTORED_MESSAGE = "Swonal is still starting up. Try again in a moment."

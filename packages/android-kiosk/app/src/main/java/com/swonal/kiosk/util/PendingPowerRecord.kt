@@ -19,6 +19,7 @@ object PendingPowerRecord {
     data class Stored(val bootId: String, val elapsedMs: Long, val phase: String?)
 
     interface Store {
+        /** The record, or null if there is none. Throws [java.io.IOException] if it can't be read. */
         fun read(): Stored?
         /** Overwrites the record. Returns whether it reached the disk. */
         fun write(phase: Phase): Boolean
@@ -29,9 +30,18 @@ object PendingPowerRecord {
      * Startup: whether an earlier process's record means "keep the motor locked until reboot". A
      * record from another boot, or from an attempt that never got past [Phase.PREPARING], is
      * cleared and doesn't.
+     *
+     * A record that can't be read (an I/O error, not a missing file) may be a command still running
+     * in this boot, so it does hold the motor (fail closed), and [onUnreadable] is told so the
+     * lifter can be. Nothing is cleared then; the next kiosk process reads it again.
      */
-    fun restore(store: Store, currentBootId: String?, nowElapsedMs: Long): Boolean {
-        val stored = store.read() ?: return false
+    fun restore(store: Store, currentBootId: String?, nowElapsedMs: Long, onUnreadable: () -> Unit = {}): Boolean {
+        val stored = try {
+            store.read()
+        } catch (_: java.io.IOException) {
+            onUnreadable()
+            return true
+        } ?: return false
         val sameBoot = if (stored.bootId.isNotEmpty() && currentBootId != null) {
             stored.bootId == currentBootId
         } else {
@@ -110,14 +120,15 @@ object PendingPowerRecord {
      *
      * [legacyRead] / [legacyClear]: the record as builds before this one kept it (in preferences,
      * without a phase), read only when there is no file, so an attempt from an older build in this
-     * boot still keeps the motor locked.
+     * boot still keeps the motor locked. [legacyClear] returns whether that record is gone from the
+     * disk (true if there was none); [clear] fails if it isn't.
      */
     class FileStore(
         private val file: RecordFile,
         private val bootId: () -> String?,
         private val elapsedMs: () -> Long,
         private val legacyRead: () -> Stored? = { null },
-        private val legacyClear: () -> Unit = {}
+        private val legacyClear: () -> Boolean = { true }
     ) : Store {
         override fun read(): Stored? {
             val bytes = file.read() ?: return legacyRead()
@@ -148,8 +159,8 @@ object PendingPowerRecord {
 
         override fun clear(): Boolean {
             file.delete()
-            legacyClear()
-            return leftovers(file.base).none { it.exists() }
+            val legacyCleared = legacyClear()
+            return legacyCleared && leftovers(file.base).none { it.exists() }
         }
 
         companion object {

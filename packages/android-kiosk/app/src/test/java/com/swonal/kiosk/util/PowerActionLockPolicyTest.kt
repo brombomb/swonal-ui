@@ -294,6 +294,7 @@ class PowerActionLockPolicyTest {
         val job = async {
             PowerActionLockPolicy.resolveLock(
                 action = action,
+                stopKeeper = {},
                 requestLock = { daemon.request() },
                 swonalOwnsMotor = {
                     run.ownershipChecks++

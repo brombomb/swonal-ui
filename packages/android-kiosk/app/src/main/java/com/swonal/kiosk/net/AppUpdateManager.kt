@@ -290,7 +290,8 @@ object AppUpdateManager {
      * line) is an answer, but an error.
      *
      * Goes through [maintenanceLockChannel]: one request on the wire at a time, each closed after
-     * the daemon client's 10 s read timeout, and the newest state asked for wins (a superseded
+     * the daemon client's 10 s read timeout or a 15 s total deadline, whichever comes first, and the
+     * newest state asked for wins (a superseded
      * caller gets [LockAnswer.NO_ANSWER] without sending).
      */
     suspend fun requestDaemonMaintenanceLock(
@@ -304,6 +305,15 @@ object AppUpdateManager {
     /** The read timeout of each maintenance-lock request (the daemon client's). Tests shorten it. */
     @Volatile
     internal var maintenanceLockReadTimeoutMs = 10_000L
+
+    /**
+     * The total deadline of each maintenance-lock request, connect to last header byte: a read
+     * timeout bounds each read only, so a reply trickling in a byte at a time could otherwise hold
+     * the channel indefinitely. The connect timeout (5 s) plus the read timeout, so a silent daemon
+     * still gives up on the read timeout first. Tests shorten it.
+     */
+    @Volatile
+    internal var maintenanceLockCallTimeoutMs = 15_000L
 
     /** The call on the wire, so a Restart taking the channel can close it. */
     @Volatile
@@ -334,6 +344,9 @@ object AppUpdateManager {
             .socketFactory(sockets)
             .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
             .readTimeout(maintenanceLockReadTimeoutMs, TimeUnit.MILLISECONDS)
+            // One total deadline per request: a deadline after reply bytes is an error (it refuses a
+            // Restart), one with nothing back is no answer, abandoned (see onFailure).
+            .callTimeout(maintenanceLockCallTimeoutMs, TimeUnit.MILLISECONDS)
             .retryOnConnectionFailure(false)
             .build()
         val call = client.newCall(req)
@@ -356,7 +369,8 @@ object AppUpdateManager {
                             // Never reached the daemon.
                             e is java.net.ConnectException ->
                                 com.swonal.kiosk.util.LockChannel.Sent(LockAnswer.NO_ANSWER, abandoned = false)
-                            // Timed out or closed with nothing back: it may still be applied later.
+                            // Timed out (the read timeout or the total deadline) or closed with nothing
+                            // back: it may still be applied later.
                             else -> com.swonal.kiosk.util.LockChannel.Sent(LockAnswer.NO_ANSWER, abandoned = true)
                         }
                         cont.resume(sent)
