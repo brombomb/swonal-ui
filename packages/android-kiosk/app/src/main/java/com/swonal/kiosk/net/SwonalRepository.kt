@@ -9039,9 +9039,13 @@ class SwonalRepository(
         val rotation = resp.partnerRotation?.takeIf { consumed }
         // The partner's weight for the Companion's next step, when it differs from the set and the kiosk shows no
         // routine of its own (the set shown is not a step it holds as logged): the Companion moves on to that step.
+        // An experimental one only while the owner is opted in (the router checked it as the log came in, but the owner
+        // can opt out since): setWeight would refuse it and owe it, and the previous lifter's weight would stay on. Read
+        // again as the switch applies it and as the response reports it; without it, the set's load goes out.
+        val nextStepAllowed = { c: WeightCommand -> !Units.isExperimentalMode(c.mode) || prefs.experimentalModesEnabled }
         val nextStepLoad = rotation?.nextStepTargetLb?.takeIf { stepsAtLog.isEmpty() }?.let { lb ->
             partnerNextStep?.let { weightCommandFor(lb, it.mode, it.modifierPct) }
-        }
+        }?.takeIf(nextStepAllowed)
         if (rotation != null) beforeRemoteRotationForTest?.invoke()
         val rotated = rotation != null && switchUser(
             rotation.rotatedToUserId,
@@ -9064,7 +9068,8 @@ class SwonalRepository(
             // choice made since. In the mode and % the set was logged at, or the Companion's next step's.
             val ui = _uiStateFlow.value
             val frame = _telemetryFlow.value
-            val load = nextStepLoad ?: weightCommandFor(rotation.targetWeightLb, frame.profileMode, frame.modifierPct)
+            val load = nextStepLoad?.takeIf(nextStepAllowed)
+                ?: weightCommandFor(rotation.targetWeightLb, frame.profileMode, frame.modifierPct)
             load.takeIf {
                 localEngine.workInRevision() == pairAtLog &&
                     ui.routineSteps === stepsAtLog && ui.currentStepIdx == idxAtLog &&
@@ -9076,7 +9081,9 @@ class SwonalRepository(
             }
         }
         // Answered with the weight loaded for the partner, as server-app answers it.
-        val applied = rotation?.takeIf { rotated }?.let { r -> nextStepLoad?.let { r.copy(targetWeightLb = it.weightLb) } ?: r }
+        val applied = rotation?.takeIf { rotated }?.let { r ->
+            nextStepLoad?.takeIf(nextStepAllowed)?.let { r.copy(targetWeightLb = it.weightLb) } ?: r
+        }
         // Work-In is on, but this log moved no one (the lifter it logged for isn't the active one,
         // say a second client's log of a set the first already rotated, or its rotation didn't
         // apply): the logging web client must not load its next step over the partner's turn.

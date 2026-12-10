@@ -258,6 +258,69 @@ describe('Partner Work-In rotation weight for the routine step lifted next', () 
     }
   });
 
+  /** The daemon refuses the rotation weight (the weight is on), then reads the weight off: what the hold resends. */
+  function resendAfterEngagedRefusal(beforeFrame: () => void = () => {}): Array<Record<string, unknown>> {
+    expect(
+      rotationWeightHold.onDaemonError(
+        { type: 'error', code: 'ENGAGED', command: 'set_weight', message: 'Refused: weight is engaged' },
+        Date.now()
+      )
+    ).toBe(true);
+    beforeFrame();
+    const resent: Array<Record<string, unknown>> = [];
+    rotationWeightHold.onDaemonTelemetry({ weight_enabled: false, link_lost: false }, Date.now(), (msg) => {
+      resent.push(msg);
+      return true;
+    });
+    return resent;
+  }
+
+  it("resends the logged set's load for a held experimental next step once the owner opts out", async () => {
+    const nextStep = { exerciseId: nextExerciseId, mode: 'perturbation', modifierPct: 20, targetWeightLb: 40, targetReps: 8 };
+    setExperimentalModesEnabled(true);
+    try {
+      await logSet({ nextStep });
+      expect(rotationWeights()).toEqual([
+        { type: 'set_weight', weight_lb: 85, profile: 'perturbation', modifier_pct: 20, require_disengaged: true },
+      ]);
+      // Held while the weight is on; the owner opts out before it reads off (the daemon would refuse perturbation).
+      expect(resendAfterEngagedRefusal(() => setExperimentalModesEnabled(false))).toEqual([
+        { type: 'set_weight', weight_lb: 60, profile: 'standard', modifier_pct: 0, require_disengaged: true },
+      ]);
+    } finally {
+      setExperimentalModesEnabled(false);
+    }
+  });
+
+  it('resends a held experimental next step as it is while the owner stays opted in', async () => {
+    const nextStep = { exerciseId: nextExerciseId, mode: 'perturbation', modifierPct: 20, targetWeightLb: 40, targetReps: 8 };
+    setExperimentalModesEnabled(true);
+    try {
+      await logSet({ nextStep });
+      expect(resendAfterEngagedRefusal()).toEqual([
+        { type: 'set_weight', weight_lb: 85, profile: 'perturbation', modifier_pct: 20, require_disengaged: true },
+      ]);
+    } finally {
+      setExperimentalModesEnabled(false);
+    }
+  });
+
+  it('drops a held experimental weight with no other load once the owner opts out (an experimental logged set)', async () => {
+    setExperimentalModesEnabled(true);
+    try {
+      // No next step: the logged set's own experimental load is the rotation's.
+      await logSet({ mode: 'perturbation', modifierPct: 20 });
+      expect(rotationWeights()).toEqual([
+        { type: 'set_weight', weight_lb: 60, profile: 'perturbation', modifier_pct: 20, require_disengaged: true },
+      ]);
+      // Nothing the daemon would take: nothing is resent, and the hold is gone.
+      expect(resendAfterEngagedRefusal(() => setExperimentalModesEnabled(false))).toEqual([]);
+      expect(rotationWeightHold.isHolding()).toBe(false);
+    } finally {
+      setExperimentalModesEnabled(false);
+    }
+  });
+
   it("keeps a next step whose AUTO fields it doesn't use are odd (a long rep goal, a non-boolean flag)", async () => {
     await logSet({
       nextStep: { exerciseId: freshExerciseId, mode: 'eccentric', modifierPct: 30, targetWeightLb: 47.5, targetReps: 1200, autoWeight: 'yes' },

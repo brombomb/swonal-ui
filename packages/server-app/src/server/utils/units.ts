@@ -76,6 +76,22 @@ const LOAD_ADDING_MODES: readonly string[] = [
   'eccentric_reduction',
 ];
 
+/** The experimental modes: the daemon takes them only once the owner has opted in, as for a client's `set_weight`. */
+const EXPERIMENTAL_SET_MODES: readonly string[] = [
+  'bell_eccentric',
+  'reverse_chains_eccentric',
+  'chains_eccentric',
+  'quadratic_eccentric',
+  'perturbation',
+  'reverse_chains',
+  'eccentric_reduction',
+];
+
+/** Whether [mode] is an experimental one ([EXPERIMENTAL_SET_MODES]). */
+export function isExperimentalSetMode(mode: unknown): boolean {
+  return typeof mode === 'string' && EXPERIMENTAL_SET_MODES.includes(mode);
+}
+
 /**
  * The modifier % a mode actually uses: 0-100 for Chains, 0-60 for the other load-adding modes, 0 for the rest.
  * Same as the web client's effectiveModifierPct and the kiosk's Units.effectiveModifierPct.

@@ -49,6 +49,7 @@ import {
   effectiveModifierPct,
   estimateOneRepMaxLb,
   formatWeight,
+  isExperimentalSetMode,
   MAX_WEIGHT_LB,
   MIN_WEIGHT_LB,
   safeBaseWeightLb,
@@ -157,17 +158,6 @@ const SET_MODES = [
   'eccentric_reduction',
 ] as const;
 
-/** The experimental modes among them: loaded only once the owner opts in, as for a client's `set_weight`. */
-const EXPERIMENTAL_SET_MODES: readonly string[] = [
-  'bell_eccentric',
-  'reverse_chains_eccentric',
-  'chains_eccentric',
-  'quadratic_eccentric',
-  'perturbation',
-  'reverse_chains',
-  'eccentric_reduction',
-];
-
 /**
  * The routine step a logged set is followed by, sent by the web client so a Work-In rotation can give the partner a
  * load for the step they lift next. `targetReps` and `autoWeight` describe an AUTO step for a kiosk (Auto-Adjust);
@@ -213,14 +203,37 @@ function partnerLoadStep(set: z.infer<typeof LogSetSchema>): {
   const next = set.nextStep;
   if (
     next &&
-    (!EXPERIMENTAL_SET_MODES.includes(next.mode) || getExperimentalModesEnabled()) &&
+    (!isExperimentalSetMode(next.mode) || getExperimentalModesEnabled()) &&
     (next.exerciseId !== set.exerciseId ||
       next.mode !== set.mode ||
       effectiveModifierPct(next.mode, next.modifierPct) !== effectiveModifierPct(set.mode, set.modifierPct))
   ) {
     return { exerciseId: next.exerciseId, mode: next.mode, modifierPct: next.modifierPct, fallbackLb: next.targetWeightLb };
   }
+  return loggedLoadStep(set);
+}
+
+/** The logged [set] itself, as [partnerLoadStep] gives it when no next step applies. */
+function loggedLoadStep(set: z.infer<typeof LogSetSchema>): ReturnType<typeof partnerLoadStep> {
   return { exerciseId: set.exerciseId, mode: set.mode, modifierPct: set.modifierPct, fallbackLb: set.weightLb };
+}
+
+/**
+ * The server's own rotation load for [step] at the partner's best [maxLb] on its exercise (null: none): 85% of it,
+ * else the step's weight, sized for the mode and sent with the % that mode uses (a base whose added load would take
+ * the total over 200 lb is refused by the daemon, and the previous lifter's weight would stay on). Flagged, so the
+ * daemon refuses it while the weight is engaged (or its board link is down) instead of changing the weight mid-lift.
+ */
+function rotationLoad(step: ReturnType<typeof partnerLoadStep>, maxLb: number | null) {
+  const rawTarget = maxLb != null ? Math.round((maxLb * 0.85) / 5) * 5 : step.fallbackLb;
+  const modifierPct = effectiveModifierPct(step.mode, step.modifierPct);
+  return {
+    type: 'set_weight',
+    weight_lb: safeBaseWeightLb(rawTarget, step.mode, modifierPct),
+    profile: step.mode,
+    modifier_pct: modifierPct,
+    require_disengaged: true,
+  };
 }
 
 /** Whether any string (key or value) anywhere in a parsed JSON value contains `needle`. */
@@ -1172,35 +1185,37 @@ const PUBLIC_USER_SELECT = {
         const otherSetWeightsAtRotation = rotationWeightHold.otherSetWeightRevision();
         // A daemon socket close during the lookup: the weight was made for a link that's gone.
         const daemonLinkAtRotation = rotationWeightHold.daemonLinkRevision();
-        // For the routine step the partner lifts next when it differs from this set, else for this set.
-        let partnerStep = partnerLoadStep(parsed);
-        // From the partner's live sets, so an edited or deleted set (History, sync) can't raise it.
-        let partnerMaxLb = await workingMaxWeightLb(prisma, nextUserId, partnerStep.exerciseId);
-        // The owner can turn experimental modes off during the lookup: the daemon would then refuse the next step's
-        // experimental mode and the previous lifter's weight would stay on. Chosen again, it is the logged set's load.
-        const partnerStepNow = partnerLoadStep(parsed);
-        if (partnerStepNow.exerciseId !== partnerStep.exerciseId) {
-          partnerMaxLb = await workingMaxWeightLb(prisma, nextUserId, partnerStepNow.exerciseId);
-        }
-        partnerStep = partnerStepNow;
-        const rawTarget = partnerMaxLb != null
-          ? Math.round((partnerMaxLb * 0.85) / 5) * 5
-          : partnerStep.fallbackLb;
-        // Sent with the % the mode uses, and sized for it: a base whose added load would take the total over 200 lb
-        // is refused by the daemon, and the previous lifter's weight would stay on.
-        const partnerModifierPct = effectiveModifierPct(partnerStep.mode, partnerStep.modifierPct);
-        const partnerTargetLb = safeBaseWeightLb(rawTarget, partnerStep.mode, partnerModifierPct);
-
-        // The server's own load: flagged, so the daemon refuses it while the weight is engaged (or its board
-        // link is down) instead of changing the weight mid-lift. A refused rotation weight is held and resent
-        // once the daemon's telemetry reads the weight off (see RotationWeightHold).
-        const rotationWeight = {
-          type: 'set_weight',
-          weight_lb: partnerTargetLb,
-          profile: partnerStep.mode,
-          modifier_pct: partnerModifierPct,
-          require_disengaged: true,
+        // The partner's best on an exercise, from their live sets, so an edited or deleted set (History, sync) can't
+        // raise it. Each exercise is looked up once.
+        const partnerMaxLbs = new Map<string, number | null>();
+        const lookUpPartnerMax = async (exerciseId: string): Promise<number | null> => {
+          if (!partnerMaxLbs.has(exerciseId)) {
+            partnerMaxLbs.set(exerciseId, await workingMaxWeightLb(prisma, nextUserId, exerciseId));
+          }
+          return partnerMaxLbs.get(exerciseId) ?? null;
         };
+        // For the routine step the partner lifts next when it differs from this set, else for this set.
+        const loggedStep = loggedLoadStep(parsed);
+        const pickedStep = partnerLoadStep(parsed);
+        await lookUpPartnerMax(pickedStep.exerciseId);
+        // An experimental step's weight goes out only while the owner is opted in: the logged set's load is looked up
+        // too, before the opt-in is read again below, as what goes out without it.
+        if (isExperimentalSetMode(pickedStep.mode)) await lookUpPartnerMax(loggedStep.exerciseId);
+        // The owner can turn experimental modes off during the lookup: the daemon would then refuse the next step's
+        // experimental mode and the previous lifter's weight would stay on. Chosen again, it is the logged set's load,
+        // already looked up.
+        const partnerStep = partnerLoadStep(parsed);
+        const partnerMaxLb = await lookUpPartnerMax(partnerStep.exerciseId);
+        // A refused rotation weight is held and resent once the daemon's telemetry reads the weight off (see
+        // RotationWeightHold).
+        const rotationWeight = rotationLoad(partnerStep, partnerMaxLb);
+        const partnerTargetLb = rotationWeight.weight_lb;
+        // If the owner opts out of experimental modes while an experimental weight is held, the hold resends the
+        // logged set's load instead (the daemon would refuse the held one, and the previous lifter's weight would stay
+        // on); with no load that isn't experimental, it drops the held one.
+        const heldFallback = isExperimentalSetMode(partnerStep.mode) && !isExperimentalSetMode(loggedStep.mode)
+          ? rotationLoad(loggedStep, partnerMaxLbs.get(loggedStep.exerciseId) ?? null)
+          : undefined;
         const announceRotation = () =>
           bridge.broadcastToClients({
             type: 'partner_rotated',
@@ -1242,7 +1257,7 @@ const PUBLIC_USER_SELECT = {
             // partner's turn; it is the same as a rotation weight with no link to send it on.
             rotationWeightHold.unsentRotation();
           } else if (bridge.sendToDaemon(rotationWeight)) {
-            rotationWeightHold.sentRotation(rotationWeight, Date.now(), rotationScope);
+            rotationWeightHold.sentRotation(rotationWeight, Date.now(), rotationScope, heldFallback);
           } else {
             rotationWeightHold.unsentRotation();
           }
