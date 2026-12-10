@@ -202,29 +202,31 @@ def _write_json_atomically(path: Path, data: dict) -> None:
     _fsync_directory(path.parent)
 
 
-def _remove_file_if_present(path: Path) -> None:
-    """Delete ``path`` if it exists, and make the deletion durable. Blocking: run it in a worker
-    thread."""
-    try:
-        os.unlink(str(path))
-    except FileNotFoundError:
-        return
-    _fsync_directory(path.parent)
+def _remove_file_if_present(path: Path) -> Optional[OSError]:
+    """Delete ``path``; raise FileNotFoundError if there was none, or another OSError if it
+    can't be deleted (e.g. no permission: never mistaken for absence). After a deletion, return
+    the error that kept it from being synced to storage (see _fsync_directory()), or None.
+    Blocking: run it in a worker thread."""
+    os.unlink(str(path))
+    return _fsync_directory(path.parent)
 
 
-def _fsync_directory(directory: Path) -> None:
+def _fsync_directory(directory: Path) -> Optional[OSError]:
     """Best effort: make a rename or deletion in ``directory`` survive a power loss. Not every
-    platform can open a directory (Windows can't); the file operation itself has happened."""
+    platform can open a directory (Windows can't); the file operation itself has happened.
+    Returns the error that kept it from being synced (None once synced), for callers that
+    report it."""
     try:
         fd = os.open(str(directory), os.O_RDONLY)
-    except OSError:
-        return
+    except OSError as exc:
+        return exc
     try:
         os.fsync(fd)
-    except OSError:
-        pass
+    except OSError as exc:
+        return exc
     finally:
         os.close(fd)
+    return None
 
 
 async def _finish_even_if_cancelled(awaitable: Any) -> Any:
@@ -531,6 +533,7 @@ class MotorBridge:
         # Why the firmware record can't be trusted (it couldn't be deleted after the board
         # reported other firmware), until a matching cold announcement verifies the board again.
         self._firmware_record_distrusted: Optional[str] = None
+        self._record_deletion: "Optional[asyncio.Future]" = None  # see _start_refusing_detected_firmware()
         # Why the last reconnect kept its link in FAULT (see _try_reconnect()), for initialize().
         self._retained_link_fault: Optional[DisengageNotConfirmedError] = None
         self.cable_zero_offsets = {"left": 0.0, "right": 0.0}
@@ -903,12 +906,15 @@ class MotorBridge:
                 # A read-only reconnect keeps a link whose latch reads on or unknown, but stays in
                 # FAULT with the weight counted as possibly on. Link and telemetry are kept; this
                 # is not a success. (Another caller's reconnect can also have ended in FAULT.)
-                if not self._motor_commands_allowed():
+                fault = self._retained_link_fault
+                if not self._motor_commands_allowed() and not (
+                    fault is not None and self._read_only_latch_off()
+                ):
                     raise DisengageNotConfirmedError(
                         "Motor board link restored, but its latch is not reported off "
-                        "(read-only: no disengage can be sent)"
+                        "(read-only: no disengage can be sent)%s"
+                        % ("" if fault is None else "; also: %s" % fault)
                     )
-                fault = self._retained_link_fault
                 if fault is not None:
                     # The reconnect kept the link (firmware not verified, or no minimum profile):
                     # keep its reason and recovery hint for the caller.
@@ -1053,12 +1059,17 @@ class MotorBridge:
                     "Motor board link did not come up at daemon startup (%s); reconnecting, and "
                     "the reconnect disengages first" % detail
                 ) from exc
-            if disengage_error is not None and isinstance(exc, MotorFirmwareNotVerifiedError):
+            if isinstance(exc, MotorFirmwareNotVerifiedError) and (
+                disengage_error is not None or off_error is not None
+            ):
                 # The weight may be on: say that first (its firmware reason stays in /health).
+                if disengage_error is not None:
+                    what, cause = "did not confirm resistance off", disengage_error
+                else:
+                    what, cause = "WEIGHT OFF sent during the bring-up FAILED", off_error
                 raise DisengageNotConfirmedError(
-                    "Motor board did not confirm resistance off: %s (and %s)"
-                    % (disengage_error, exc)
-                ) from disengage_error
+                    "Motor board %s: %s (and %s)" % (what, cause, exc)
+                ) from cause
             raise
         except asyncio.CancelledError:
             # E.g. daemon shutdown during the bring-up. Every WEIGHT OFF sent past the lock has
@@ -1229,26 +1240,42 @@ class MotorBridge:
                     f"Firmware mismatch: Detected {board_info.board} {board_info.firmware}"
                 )
 
+        # swolectl keeps a cold board's version announcement as it arrives, before the rest of the
+        # handshake: one naming other firmware, or none readable, starts the record's deletion as
+        # soon as the handshake ends, so no failure or cancellation of the handshake or of what
+        # follows it can leave the record for a later warm link to the same board (see
+        # _verify_link_firmware(), which then refuses the link). A matching one neither saves nor
+        # deletes the record here. A handshake failure is still raised.
         try:
             await _finish_even_if_cancelled(_invoke_controller(self._controller.bring_up))
-        finally:
-            # swolectl keeps a cold board's version announcement as it arrives, before the rest of
-            # the handshake: one naming other firmware, or none readable, deletes the record here
-            # already, so no failure or cancellation of the handshake or of what follows it can
-            # leave the record for a later warm link to the same board (see
-            # _verify_link_firmware(), which then refuses the link). A matching one neither saves
-            # nor deletes the record here. A handshake failure is still raised.
-            announcement = getattr(self._controller, "last_announcement", None)
-            announced = getattr(announcement, "firmware_version", None)
-            if announcement is not None and announced != expected_fw:
-                if isinstance(announced, str) and announced:
-                    what = "announced firmware %s, expected %s" % (announced, expected_fw)
-                else:
-                    what = "started cold without a readable firmware version"
-                await self._refuse_detected_firmware(
-                    "Motor firmware not verified: the board %s; %s"
-                    % (what, FIRMWARE_POWER_CYCLE_HINT)
-                )
+        except BaseException:
+            problem = self._contradicting_announcement_problem(expected_fw)
+            if problem is not None:
+                await self._refuse_detected_firmware(problem)
+            raise
+        problem = self._contradicting_announcement_problem(expected_fw)
+        if problem is not None:
+            # The handshake succeeded, so the bring-up's disengage comes next: the deletion runs
+            # meanwhile in a worker thread (it completes even if the bring-up is cancelled), and
+            # storage latency can't hold up that disengage. _bring_up_finish() (or
+            # _verify_link_firmware()) refuses the link after the disengage, deleting again if
+            # needed and waiting for it.
+            self._start_refusing_detected_firmware(problem)
+
+    def _contradicting_announcement_problem(self, expected_fw: str) -> Optional[str]:
+        """The firmware problem of a cold-start announcement on this link that names other
+        firmware or no readable version, or None (no announcement, or a matching one)."""
+        announcement = getattr(self._controller, "last_announcement", None)
+        if announcement is None:
+            return None
+        announced = getattr(announcement, "firmware_version", None)
+        if announced == expected_fw:
+            return None
+        if isinstance(announced, str) and announced:
+            what = "announced firmware %s, expected %s" % (announced, expected_fw)
+        else:
+            what = "started cold without a readable firmware version"
+        return "Motor firmware not verified: the board %s; %s" % (what, FIRMWARE_POWER_CYCLE_HINT)
 
     async def _bring_up_finish(self, publish_idle: bool = True, write_profile: bool = True) -> None:
         """Frame callback, arm-sensor queries, firmware check (the board's announcement, or the
@@ -1413,21 +1440,29 @@ class MotorBridge:
         _verify_link_firmware(), which set the final reason): the board-info check in
         _bring_up_handshake() needs a controller get_board_info(), which swolectl's Controller
         doesn't have."""
+        deletion = self._start_refusing_detected_firmware(problem)
+        if deletion is not None:
+            await _finish_even_if_cancelled(deletion)
+
+    def _start_refusing_detected_firmware(self, problem: str) -> "Optional[asyncio.Future]":
+        """_refuse_detected_firmware() without waiting: report the problem, distrust the record
+        and start its deletion in a worker thread (which completes, and logs, even if the caller
+        is cancelled). Returns the deletion's future, or None without a record path."""
         self._set_firmware_status(FIRMWARE_VERIFIED_BY_NONE, None, problem)
         # Until this daemon sees a matching cold announcement, no warm link is accepted from the
-        # record (see _verify_link_firmware()), whether or not the delete below completes: set
-        # before it is awaited, so a cancelled bring-up can't skip it.
+        # record (see _verify_link_firmware()), whether or not the deletion completes: set
+        # before anything is awaited, so a cancelled bring-up can't skip it.
         self._firmware_record_distrusted = "a later cold start of the board didn't confirm it"
         path = self._firmware_record_path
         if path is None:
-            return
+            return None
 
         def delete_record() -> Optional[BaseException]:
             # Logged here, so a failure is reported even if the bring-up is cancelled meanwhile.
-            if not os.path.lexists(str(path)):
-                return None  # e.g. already deleted earlier in this bring-up
             try:
-                _remove_file_if_present(path)
+                sync_error = _remove_file_if_present(path)
+            except FileNotFoundError:
+                return None  # e.g. already deleted earlier in this bring-up
             except Exception as exc:
                 # A restart can't know the record is distrusted, so ask for a hand.
                 logger.critical(
@@ -1439,15 +1474,32 @@ class MotorBridge:
                     exc,
                 )
                 return exc
-            logger.warning("Motor firmware record %s deleted: %s", path, problem)
+            if sync_error is not None:
+                logger.critical(
+                    "Motor firmware record %s deleted after %s, but the deletion could not be "
+                    "synced to storage (%s): if the Tonal loses power before it is written out, "
+                    "the record may come back; check it is gone after a power loss",
+                    path,
+                    problem,
+                    sync_error,
+                )
+            else:
+                logger.warning("Motor firmware record %s deleted: %s", path, problem)
             return None
 
-        error = await _finish_even_if_cancelled(_to_thread(delete_record))
-        if error is not None:
-            self._firmware_record_distrusted = (
-                "a later cold start of the board didn't confirm it, and it couldn't be deleted (%s)"
-                % error
-            )
+        def note_failed_delete(future: "asyncio.Future") -> None:
+            if future.cancelled() or future.exception() is not None:
+                return
+            if future.result() is not None:
+                self._firmware_record_distrusted = (
+                    "a later cold start of the board didn't confirm it, and it couldn't be "
+                    "deleted (%s)" % future.result()
+                )
+
+        deletion = asyncio.ensure_future(_to_thread(delete_record))
+        deletion.add_done_callback(note_failed_delete)
+        self._record_deletion = deletion  # a task nobody awaits must stay referenced
+        return deletion
 
     def firmware_status(self) -> dict:
         """How the firmware on the current motor link was verified, for /health and calibration
