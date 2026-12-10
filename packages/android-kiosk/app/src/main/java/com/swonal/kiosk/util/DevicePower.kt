@@ -125,18 +125,12 @@ object DevicePower {
             } catch (_: java.io.FileNotFoundException) {
                 null
             }
-        override fun write(bytes: ByteArray): Boolean {
-            var out: java.io.FileOutputStream? = null
-            return try {
-                out = atomic.startWrite()
-                out.write(bytes)
-                atomic.finishWrite(out) // syncs, then replaces the record
-                true
-            } catch (_: java.io.IOException) {
-                out?.let { atomic.failWrite(it) }
-                false
-            }
+        private val writer = object : PendingPowerRecord.AtomicWriter {
+            override fun startWrite(): java.io.FileOutputStream = atomic.startWrite()
+            override fun finishWrite(out: java.io.FileOutputStream) = atomic.finishWrite(out)
+            override fun failWrite(out: java.io.FileOutputStream) = atomic.failWrite(out)
         }
+        override fun write(bytes: ByteArray): Boolean = PendingPowerRecord.writeAtomically(writer, bytes)
         override fun delete() = atomic.delete()
     }
 
