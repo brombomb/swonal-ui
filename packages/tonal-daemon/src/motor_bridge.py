@@ -101,11 +101,10 @@ TELEMETRY_LOOP_ERROR_LOG_INTERVAL_SEC = 10.0
 LOOP_STALL_TIMEOUT_SEC = 10.0
 LOOP_STALL_CHECK_INTERVAL_SEC = 1.0
 # A bring-up or reconnect pauses the watchdog (see _pauses_loop_stall_watchdog()): swolectl's
-# handshake alone can wait 4 x 3 s for frames, plus up to 1 s per write, LINK_DISENGAGE_CONFIRM_SEC
-# and, after a WEIGHT OFF sent meanwhile, BRING_UP_LATEST_OFF_CONFIRM_SEC. Pauses stop covering a
-# loop that hasn't ticked once the oldest one in progress has lasted this long, and no tick at all
-# for this plus LOOP_STALL_TIMEOUT_SEC is a stall whatever pauses there are (see
-# LoopStallWatchdog.check()).
+# handshake alone can wait 4 x 3 s for frames, plus up to 1 s per write and
+# LINK_DISENGAGE_CONFIRM_SEC. Pauses stop covering a loop that hasn't ticked once the oldest one in
+# progress has lasted this long, and no tick at all for this plus LOOP_STALL_TIMEOUT_SEC is a stall
+# whatever pauses there are (see LoopStallWatchdog.check()).
 LOOP_STALL_PAUSE_MAX_SEC = 60.0
 # How long the watchdog waits for its last-resort WEIGHT OFF and its CRITICAL log line before it
 # exits anyway (swolectl's serial write timeout is 1 s).
@@ -456,7 +455,9 @@ class LoopStallWatchdog:
 
     pause() covers work during which the loop may legitimately not tick: a bring-up or reconnect
     holds _cmd_lock for seconds, and the loop may be in it (its own reconnect) or waiting for the
-    lock behind it (its WEIGHT OFF, when it can't go past the lock). While a pause is in progress
+    lock behind it (its reconnect again; its cutoffs' WEIGHT OFF runs beside it, see
+    MotorBridge._dispatch_loop_stop(), so a bring-up it doesn't run itself leaves it ticking, and
+    pausing for one only delays catching a loop that stalls meanwhile). While a pause is in progress
     the loop not ticking is no stall, until the oldest pause in progress has lasted
     LOOP_STALL_PAUSE_MAX_SEC. A tick or the end of a pause restarts the timeout (the loop needs a
     moment to get the lock and tick again). Overlapping or repeated pauses can't put it off for
@@ -813,10 +814,11 @@ class LoopStallWatchdog:
 def _pauses_loop_stall_watchdog(method: Callable[..., Any]) -> Callable[..., Any]:
     """Decorator for MotorBridge coroutines that can keep the telemetry loop from ticking for
     seconds without a stall (see LoopStallWatchdog.pause()): the loop's own reconnect, which waits
-    for _cmd_lock and runs swolectl's handshake on the loop's task, and a re-init's bring-up. The
-    loop's cutoffs never wait for a bring-up's _cmd_lock (their WEIGHT OFF runs beside the loop,
-    see _dispatch_loop_stop()), so the loop keeps ticking through a re-init unless it is
-    reconnecting, which has its own pause."""
+    for _cmd_lock and runs swolectl's handshake on the loop's task, and a bring-up. A bring-up the
+    loop doesn't run itself (a re-init) no longer stops its ticks: the loop's cutoffs never wait
+    for its _cmd_lock (their WEIGHT OFF runs beside the loop, see _dispatch_loop_stop()), and only
+    the loop's reconnect waits for it, under its own pause. Pausing for that bring-up only delays
+    catching a loop that stalls meanwhile, by up to LOOP_STALL_PAUSE_MAX_SEC."""
 
     @functools.wraps(method)
     async def wrapper(self: "MotorBridge", *args: Any, **kwargs: Any) -> Any:
