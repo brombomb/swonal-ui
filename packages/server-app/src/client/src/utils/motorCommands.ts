@@ -97,6 +97,21 @@ export interface SentStepLoad {
 }
 
 /**
+ * The step loads sent for the step shown once a lifter switch's own ([switchLoads], the list its step load started)
+ * joins the ones sent for that step before it ([sameStepLoads]). The switch's load is for the step shown, so it is
+ * counted as that step's loads are: at [seqAtStepChange], the count the step was handled at, not its own. An
+ * AUTO_UNKNOWN refusal of it then clears with the next step change (stepChangeClearsStepLoadRefusal), and a step change
+ * that sends no load (a partner rotation's) drops it with the rest.
+ */
+export function stepLoadsWithSwitchLoad(
+  switchLoads: readonly SentStepLoad[],
+  sameStepLoads: readonly SentStepLoad[],
+  seqAtStepChange: number
+): SentStepLoad[] {
+  return [...switchLoads.map((load) => ({ ...load, seq: seqAtStepChange })), ...sameStepLoads];
+}
+
+/**
  * What a step_load_status does to the notice shown: `{ show }` its message, `'clear'` a step load's notice that no
  * longer holds, or null. Only the answer to this client's newest step load ([newestId]) counts, except an
  * AUTO_UNKNOWN refusal (below). Once that one is sent, any step load's notice shown ([noticeStepLoadId] not null) is
@@ -106,7 +121,8 @@ export interface SentStepLoad {
  * `untilStepChanges`: an AUTO step refused because the kiosk can't tell its weight yet (AUTO_UNKNOWN). Nothing was
  * loaded and nothing loads it later, while the motor is ready to engage on the previous step's load, so the lifter
  * is told until the step changes, as for a refused step load on server-app (isStepLoadRefusal). A `'clear'` leaves
- * that kept notice: a newer load for the same step (a lifter switch's weight) doesn't load what the refused one didn't.
+ * that kept notice: a newer load for the same step (a lifter switch's, a weight alone) doesn't load all the refused
+ * one didn't.
  * For the same reason an AUTO_UNKNOWN refusal of an older load for the step shown ([stepLoads]: the step loads sent for
  * it) is shown too, even when that newer load was sent before the refusal came back; one for a step the lifter has
  * left is not, even the newest load when the step change that left it sent none. `sentAtSeq`: the refused load's

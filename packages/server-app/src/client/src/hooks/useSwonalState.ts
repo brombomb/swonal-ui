@@ -64,6 +64,7 @@ import {
   stepChangeClearsStepLoadRefusal,
   stepLoadMessage,
   stepLoadAnswerEffect,
+  stepLoadsWithSwitchLoad,
   WeightLoad,
 } from '../utils/motorCommands';
 import {
@@ -536,8 +537,8 @@ export function useSwonalState() {
       if (!motorNoticeTimerRef.current) setMotorNotice(null);
     }
     // Step loads sent before the step change before this one were for a step no longer shown. A step change that sends
-    // none (a partner rotation's) keeps only those sent since that one: a lifter switch's, which carry no AUTO step and
-    // are never refused AUTO_UNKNOWN.
+    // none (a partner rotation's) keeps only those sent since that one, none of them for the step it left: a lifter
+    // switch's load counts as sent when its step was handled (stepLoadsWithSwitchLoad).
     stepLoadsForStepRef.current = stepLoadsForStepRef.current.filter(
       (load) => load.seq > appLoadSeqAtStepChangeRef.current
     );
@@ -1132,7 +1133,7 @@ export function useSwonalState() {
             if (effect === 'clear') {
               // The newest load went out: a "loads when you turn the weight off" for it, or for one it replaced,
               // no longer holds. A refusal kept until the step changes (AUTO_UNKNOWN) stays: a newer load for the
-              // same step (a lifter switch's weight) doesn't load what the refused one didn't.
+              // same step (a lifter switch's, a weight alone) doesn't load all the refused one didn't.
               if (motorNoticeTimerRef.current) clearTimeout(motorNoticeTimerRef.current);
               motorNoticeTimerRef.current = null;
               motorNoticeStepLoadIdRef.current = null;
@@ -1316,10 +1317,16 @@ export function useSwonalState() {
           const sameStepLoads = stepLoadsForStepRef.current;
           // For this lifter only: a kiosk drops it if another lifter is active by the time it arrives.
           const asked = sendStepIntent(null, load, userId);
-          // The same step: a refusal of a load it followed still speaks for this step. Only when a step load went
-          // out (it started the list again): a flagged load or a Sync Hub's no-op leaves the list as it was.
+          // The same step: a refusal of a load it followed still speaks for this step, and so does one of the switch's
+          // own (an AUTO step's, for this lifter), counted as the step's loads are so it clears with the next step
+          // change. Only when a step load went out (it started the list again): a flagged load or a Sync Hub's no-op
+          // leaves the list as it was.
           if (asked && stepLoadsForStepRef.current !== sameStepLoads) {
-            stepLoadsForStepRef.current = [...stepLoadsForStepRef.current, ...sameStepLoads];
+            stepLoadsForStepRef.current = stepLoadsWithSwitchLoad(
+              stepLoadsForStepRef.current,
+              sameStepLoads,
+              appLoadSeqAtStepChangeRef.current
+            );
           }
           // The socket closed while the lifter's records were fetched: the switch went, its weight didn't.
           if (!asked) showMotorNotice(LOAD_NOT_SENT);

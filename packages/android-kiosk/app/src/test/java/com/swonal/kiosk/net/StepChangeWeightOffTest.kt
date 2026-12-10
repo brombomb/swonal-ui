@@ -5958,9 +5958,9 @@ class StepChangeWeightOffTest {
 
     /**
      * As the web client's lifter switch in a routine: the switch, then the lifter's records (refreshUserHistory's
-     * two reads), then the step's own load for that lifter ([stepLoad], sent with their id). [afterSwitchSent] runs
-     * between the switch and the reads. Nothing but those reads' round trips orders the step load after the kiosk
-     * shows the lifter.
+     * two reads, in parallel), then the step's own load for that lifter ([stepLoad], sent with their id). In the web
+     * client nothing but those reads' round trips orders the step load after the kiosk shows the lifter; here
+     * [afterSwitchSent], run between the switch and the reads, sets the order each test needs.
      */
     private suspend fun Harness.companionSwitch(
         port: Int,
@@ -5971,8 +5971,12 @@ class StepChangeWeightOffTest {
     ) {
         ws.send("""{"type":"set_active_user","userId":"$lifterId"}""")
         afterSwitchSent()
-        assertEquals(200, companionGet(port, "/api/prs/$lifterId"))
-        assertEquals(200, companionGet(port, "/api/sessions?userId=$lifterId"))
+        coroutineScope {
+            val prs = async { companionGet(port, "/api/prs/$lifterId") }
+            val sessions = async { companionGet(port, "/api/sessions?userId=$lifterId") }
+            assertEquals(200, prs.await())
+            assertEquals(200, sessions.await())
+        }
         ws.send(stepLoad)
     }
 
@@ -6024,7 +6028,7 @@ class StepChangeWeightOffTest {
     }
 
     @Test
-    fun `a Companion's AUTO step load that reaches the kiosk before its lifter switch does is dropped and sends nothing`() = withRepo {
+    fun `a Companion's AUTO step load that reaches the kiosk before it shows the new lifter is dropped and sends nothing`() = withRepo {
         startRepo()
         val bench = repo.uiStateFlow.value.exercises.first { it.name == "Bench Press" }
         repo.localEngine.setAutoAdjustWeights(userId("Bea"), true)
