@@ -966,7 +966,7 @@ class EmbeddedApiRouter(
             }
             m == Method.POST && segs.getOrNull(2) == "config" -> {
                 val b = parseJsonBody(session)
-                val cfg = repo.localAiCoach.setConfig(
+                val cfg = repo.updateCoachConfig(
                     provider = b["provider"]?.jsonPrimitive?.contentOrNull,
                     model = b["model"]?.jsonPrimitive?.contentOrNull,
                     apiKey = b["apiKey"]?.jsonPrimitive?.contentOrNull,

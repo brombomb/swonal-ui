@@ -34,6 +34,7 @@ object KioskPopups {
         onBrightnessChanged: (Int) -> Unit = {},
         onBrightnessCommitted: (Int) -> Unit = {},
         onOpenApplicationSettings: () -> Unit,
+        onEditWorkoutLayout: () -> Unit,
         onLaunchStockTonal: () -> Unit,
         onOpenBugReport: () -> Unit,
         onOpenDeveloperTools: () -> Unit,
@@ -110,6 +111,9 @@ object KioskPopups {
             root.addView(row)
         }
 
+        addIconRow("Edit workout layout", com.swonal.kiosk.R.drawable.ic_settings) {
+            onEditWorkoutLayout()
+        }
         addIconRow("Application Settings", com.swonal.kiosk.R.drawable.ic_settings) {
             onOpenApplicationSettings()
         }

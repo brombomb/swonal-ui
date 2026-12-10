@@ -74,6 +74,31 @@
                     android:textStyle="bold" />
             </LinearLayout>
 
+            <!-- Audio controls (DEVICE volume + Voice) behind a button: only with the lifter's audio
+                 layout on "Speaker button". A 48dp touch target; its background is inset 4dp in code
+                 and the negative margins take the extra 4dp each side back, so it looks and sits like
+                 the 40dp buttons beside it and the top bar keeps its height. -->
+            <FrameLayout
+                android:id="@+id/btnAudioControls"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:layout_marginStart="4dp"
+                android:layout_marginTop="-4dp"
+                android:layout_marginEnd="-4dp"
+                android:layout_marginBottom="-4dp"
+                android:clickable="true"
+                android:contentDescription="Volume and voice"
+                android:focusable="true"
+                android:visibility="gone">
+
+                <ImageView
+                    android:id="@+id/ivAudioControls"
+                    android:layout_width="18dp"
+                    android:layout_height="18dp"
+                    android:layout_gravity="center"
+                    android:src="@drawable/ic_volume" />
+            </FrameLayout>
+
             <!-- Companion Phone QR Trigger -->
             <LinearLayout
                 android:id="@+id/btnCompanionQr"
@@ -1086,6 +1111,7 @@
 
             <!-- Left Column: Form Symmetry & Balance -->
             <LinearLayout
+                android:id="@+id/symmetryColumn"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_marginEnd="14dp"
@@ -1175,6 +1201,7 @@
 
             <!-- Right Column: Velocity & Fatigue (VBT) -->
             <LinearLayout
+                android:id="@+id/velocityColumn"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="14dp"
@@ -2068,8 +2095,11 @@
                 </LinearLayout>
             </LinearLayout>
 
-            <!-- Row 2: Tonal Device Hardware Volume (Spotify speaker & volume hidden for now) -->
+            <!-- Row 2: Tonal Device Hardware Volume (Spotify speaker & volume hidden for now).
+                 With the lifter's audio layout on "Speaker button" this row moves into a small popup
+                 under the top bar while it is open. -->
             <LinearLayout
+                android:id="@+id/deviceVolumeRow"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="0dp"
