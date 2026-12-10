@@ -1,5 +1,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import express from 'express';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import type { AddressInfo } from 'net';
 import type { Server } from 'http';
 import { DEFAULT_USERS } from '../prisma/seed';
@@ -8,6 +11,7 @@ import { createApiRouter } from '../src/server/routes/apiRoutes';
 import { sessionCoordinator } from '../src/server/services/sessionState';
 import { workingMaxWeightLb } from '../src/server/services/historyEdits';
 import { rotationWeightHold } from '../src/server/services/rotationWeight';
+import { invalidateRuntimeSettingsCache, setExperimentalModesEnabled } from '../src/server/services/runtimeSettings';
 
 // A Work-In set logged through the server in a routine: the partner the log rotates to gets a load for the step
 // they lift next (85% of their best on its exercise, else its prescribed weight), in its mode and %, sized so the
@@ -22,8 +26,13 @@ describe('Partner Work-In rotation weight for the routine step lifted next', () 
   let loggedExerciseId = '';
   let nextExerciseId = '';
   let freshExerciseId = '';
+  // The experimental-modes opt-in lives in the runtime settings file: a temporary one, off by default.
+  const settingsFile = path.join(os.tmpdir(), `swonal-rotation-next-step-${process.pid}-${Date.now()}.json`);
+  const prevSettingsFile = process.env.SWONAL_SETTINGS_FILE;
 
   beforeAll(async () => {
+    process.env.SWONAL_SETTINGS_FILE = settingsFile;
+    invalidateRuntimeSettingsCache();
     const app = express();
     app.use(express.json());
     app.use(
@@ -74,6 +83,10 @@ describe('Partner Work-In rotation weight for the routine step lifted next', () 
     }
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await prisma.$disconnect();
+    if (prevSettingsFile === undefined) delete process.env.SWONAL_SETTINGS_FILE;
+    else process.env.SWONAL_SETTINGS_FILE = prevSettingsFile;
+    invalidateRuntimeSettingsCache();
+    fs.rmSync(settingsFile, { force: true });
   });
 
   beforeEach(() => {
@@ -187,6 +200,36 @@ describe('Partner Work-In rotation weight for the routine step lifted next', () 
     expect((body.setLog as { exerciseId?: string }).exerciseId).toBe(loggedExerciseId);
     expect(rotationWeights()).toEqual([
       { type: 'set_weight', weight_lb: 125, profile: 'eccentric', modifier_pct: 60, require_disengaged: true },
+    ]);
+  });
+
+  it("loads an experimental next step only once the owner has opted in, as a client's set_weight", async () => {
+    const nextStep = { exerciseId: nextExerciseId, mode: 'perturbation', modifierPct: 20, targetWeightLb: 40, targetReps: 8 };
+    // Opted out: the daemon would refuse it, so the partner gets the logged set's load, as with no next step.
+    await logSet({ nextStep });
+    expect(rotationWeights()).toEqual([
+      { type: 'set_weight', weight_lb: 60, profile: 'standard', modifier_pct: 0, require_disengaged: true },
+    ]);
+    expect(rotatedBroadcast()?.exerciseId).toBe(loggedExerciseId);
+    setExperimentalModesEnabled(true);
+    try {
+      await logSet({ nextStep });
+      expect(rotationWeights()).toEqual([
+        { type: 'set_weight', weight_lb: 85, profile: 'perturbation', modifier_pct: 20, require_disengaged: true },
+      ]);
+      expect(rotatedBroadcast()?.exerciseId).toBe(nextExerciseId);
+    } finally {
+      setExperimentalModesEnabled(false);
+    }
+  });
+
+  it("keeps a next step whose AUTO fields it doesn't use are odd (a long rep goal, a non-boolean flag)", async () => {
+    await logSet({
+      nextStep: { exerciseId: freshExerciseId, mode: 'eccentric', modifierPct: 30, targetWeightLb: 47.5, targetReps: 1200, autoWeight: 'yes' },
+    });
+    // server-app has no Auto-Adjust: an AUTO step's own weight, as for any lifter.
+    expect(rotationWeights()).toEqual([
+      { type: 'set_weight', weight_lb: 47.5, profile: 'eccentric', modifier_pct: 30, require_disengaged: true },
     ]);
   });
 });

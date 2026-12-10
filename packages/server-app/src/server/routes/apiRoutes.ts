@@ -157,18 +157,30 @@ const SET_MODES = [
   'eccentric_reduction',
 ] as const;
 
+/** The experimental modes among them: loaded only once the owner opts in, as for a client's `set_weight`. */
+const EXPERIMENTAL_SET_MODES: readonly string[] = [
+  'bell_eccentric',
+  'reverse_chains_eccentric',
+  'chains_eccentric',
+  'quadratic_eccentric',
+  'perturbation',
+  'reverse_chains',
+  'eccentric_reduction',
+];
+
 /**
  * The routine step a logged set is followed by, sent by the web client so a Work-In rotation can give the partner a
  * load for the step they lift next. `targetReps` and `autoWeight` describe an AUTO step for a kiosk (Auto-Adjust);
- * server-app has none, so it loads an AUTO step's own weight, as for any lifter.
+ * server-app has none and loads an AUTO step's own weight, as for any lifter, so an odd value of either is dropped
+ * on its own rather than the whole step.
  */
 const NextStepSchema = z.object({
   exerciseId: z.string().uuid(),
   mode: z.enum(SET_MODES),
   modifierPct: z.number().int().min(0).max(100),
   targetWeightLb: z.number(),
-  targetReps: z.number().int().min(1).max(500).optional(),
-  autoWeight: z.boolean().optional(),
+  targetReps: z.number().int().min(1).optional().catch(undefined),
+  autoWeight: z.boolean().optional().catch(undefined),
 });
 
 const LogSetSchema = z.object({
@@ -188,8 +200,9 @@ const LogSetSchema = z.object({
 
 /**
  * What a Work-In rotation after [set] loads the partner for: the step they lift next when the client named one that
- * differs from the set (another exercise, or the same one in another mode or effective %), else the set itself.
- * `fallbackLb` is their weight when they have no best on the exercise: the step's prescribed weight, or the set's.
+ * differs from the set (another exercise, or the same one in another mode or effective %) in a mode the daemon takes
+ * (an experimental one only once the owner has opted in), else the set itself. `fallbackLb` is their weight when they
+ * have no best on the exercise: the step's prescribed weight, or the set's.
  */
 function partnerLoadStep(set: z.infer<typeof LogSetSchema>): {
   exerciseId: string;
@@ -200,6 +213,7 @@ function partnerLoadStep(set: z.infer<typeof LogSetSchema>): {
   const next = set.nextStep;
   if (
     next &&
+    (!EXPERIMENTAL_SET_MODES.includes(next.mode) || getExperimentalModesEnabled()) &&
     (next.exerciseId !== set.exerciseId ||
       next.mode !== set.mode ||
       effectiveModifierPct(next.mode, next.modifierPct) !== effectiveModifierPct(set.mode, set.modifierPct))
