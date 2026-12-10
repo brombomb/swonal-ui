@@ -4890,7 +4890,8 @@ class SwonalRepository(
      * [weightSendLock], as a socket took it, or as it was owed while the board link is down), or
      * null if it took none ([sendLifterWeight]).
      * @param refuseIfCutDown refuse, sending and showing nothing, a weight the daemon's range or the
-     *   mode would change ([weightCommandFor], on the dial's half pounds): a coach load the lifter tapped.
+     *   mode would change ([weightCommandFor]: other than on the dial's half pounds or exactly as asked): a
+     *   coach load the lifter tapped.
      */
     private fun setWeightTracked(
         weightLb: Double,
@@ -4903,12 +4904,14 @@ class SwonalRepository(
     ): WeightSendResult {
         beforeSetWeightForTest?.invoke()
         if (_uiStateFlow.value.authRequired) return WeightSendResult(MotorSend.REFUSED, null)
-        // A coach load ([refuseIfCutDown]) refused before it counts as the lifter's change (below), so
-        // one that sends nothing doesn't take over from a switch's or the launch's load: cut down, the
-        // weight on, or the board link down and not to be owed. Checked again below, against the command
-        // that is sent; a change in between can still leave a refused one counted.
+        // A coach load ([refuseIfCutDown]) is refused up front if it would be cut down, the weight is on,
+        // or the board link is down and it isn't to be owed; the cut-down check runs again below, against
+        // the command that is sent. (Its caller counts it as the lifter's change only once it took effect.)
+        // Not cut down: on the dial's half pounds, or exactly as asked (a range top that isn't on a half
+        // pound, say 60.3 LB, is sent as itself).
+        val cutsDown = { sent: Double -> sent != round(weightLb * 2.0) / 2.0 && sent != weightLb }
         if (refuseIfCutDown) {
-            if (weightCommandFor(weightLb, profileMode, modifierPct).weightLb != round(weightLb * 2.0) / 2.0) {
+            if (cutsDown(weightCommandFor(weightLb, profileMode, modifierPct).weightLb)) {
                 return WeightSendResult(MotorSend.REFUSED, null, cutDown = true)
             }
             if (!allowWhileEngaged && isWeightCurrentlyEngaged()) return WeightSendResult(MotorSend.REFUSED, null)
@@ -4932,7 +4935,7 @@ class SwonalRepository(
             return WeightSendResult(MotorSend.REFUSED, null)
         }
         // A load the lifter approved as shown: refused, not sent lower, if the range or the mode cuts it down.
-        if (refuseIfCutDown && command.weightLb != round(weightLb * 2.0) / 2.0) {
+        if (refuseIfCutDown && cutsDown(command.weightLb)) {
             return WeightSendResult(MotorSend.REFUSED, null, cutDown = true)
         }
         // It becomes the newest weight once a socket takes it, or it is owed (weightIntentSeq): one
@@ -5965,6 +5968,9 @@ class SwonalRepository(
 
     private fun noteLifterWeightChange() = synchronized(telemetryLock) { lifterWeightChangeSeq.incrementAndGet() }
 
+    /** Unit tests only: how many weight changes the lifter made by hand ([noteLifterWeightChange]). */
+    internal fun lifterWeightChangesForTest(): Long = lifterWeightChangeSeq.get()
+
     private fun noteLifterTookOverLaunchRestore() {
         markLaunchRestoreTakenOver()
     }
@@ -6640,7 +6646,8 @@ class SwonalRepository(
                     // The coach's answer is the previous lifter's: gone as the new lifter is shown, never
                     // theirs to tap. (coachReplyLock is never held while taking telemetryLock.)
                     val lifterBefore = engineLifterBefore.takeIf { it.isNotBlank() } ?: _uiStateFlow.value.activeUser?.id
-                    if (user != null && userId != lifterBefore) dropCoachAnswer()
+                    afterSwitchActivatedForTest?.invoke()
+                    if (user != null && userId != lifterBefore) dropCoachAnswer(userId)
                     _uiStateFlow.update { it.copy(sessionState = nextState) }
                     // A Companion's step load for the previous lifter ends with the switch, not on the next frame:
                     // with none between, a switch back would otherwise find it theirs again and send it.
@@ -6730,6 +6737,10 @@ class SwonalRepository(
 
     /** Runs in [switchUser] once the new lifter's default attachment is loaded, before they are published. */
     internal var afterSwitchAccessoriesLoadedForTest: (suspend () -> Unit)? = null
+
+    /** Unit tests only: runs in [switchUser] once the engine has the new lifter, before the coach's answer is dropped. */
+    @Volatile
+    internal var afterSwitchActivatedForTest: (() -> Unit)? = null
 
     /**
      * Runs in [switchUser]'s coroutine once its commit is done or skipped (overtaken), with the
@@ -9803,10 +9814,12 @@ class SwonalRepository(
      * [askCoach] (a weight off included) is dropped instead of replacing that one's reply or loading state.
      */
     private var coachRequestSeq = 0L
+    /** The lifter the newest [askCoach] request ([coachRequestSeq]) asks for, under [coachReplyLock]. */
+    private var coachRequestUserId: String? = null
 
     /**
      * The lifter the last [askCoach] answer shown was for, under [coachReplyLock] (null: none shown
-     * yet): a suggestion only they can apply. Kept when another lifter takes over ([dropCoachAnswer]),
+     * yet, or a weight off's reply with no lifter active): a suggestion only they can apply. Kept when another lifter takes over ([dropCoachAnswer]),
      * so a tap on the previous lifter's button still finds it theirs.
      */
     private var coachAnswerUserId: String? = null
@@ -9824,13 +9837,22 @@ class SwonalRepository(
     }
 
     /**
-     * Drops the coach's answer and any still on its way, when another lifter takes over: it was for
-     * the previous one.
+     * Drops the coach's answer and any still on its way when [userId] takes over, unless it is
+     * theirs: the engine can show the new lifter before the switch gets here, and a question they
+     * asked meanwhile is kept.
      */
-    private fun dropCoachAnswer() {
+    private fun dropCoachAnswer(userId: String) {
         synchronized(coachReplyLock) {
-            coachRequestSeq++
-            _uiStateFlow.update { it.copy(coachLoading = false, coachReply = null, coachAction = null) }
+            val askedByThem = coachRequestUserId == userId
+            val answerIsTheirs = coachAnswerUserId == userId
+            if (!askedByThem) coachRequestSeq++
+            _uiStateFlow.update {
+                it.copy(
+                    coachLoading = askedByThem && it.coachLoading,
+                    coachReply = it.coachReply.takeIf { answerIsTheirs },
+                    coachAction = it.coachAction.takeIf { answerIsTheirs }
+                )
+            }
         }
     }
 
@@ -9870,6 +9892,9 @@ class SwonalRepository(
             disableWeight()
             synchronized(coachReplyLock) {
                 coachRequestSeq++
+                // The reply shown is now the lifter's on screen (none: no one's), so a switch to another
+                // lifter clears it ([dropCoachAnswer]) rather than finding an older answer of theirs.
+                coachAnswerUserId = _uiStateFlow.value.activeUser?.id
                 _uiStateFlow.update {
                     it.copy(coachLoading = false, coachReply = COACH_WEIGHT_OFF_REPLY, coachAction = null)
                 }
@@ -9886,6 +9911,7 @@ class SwonalRepository(
         val limits = coachWeightLimits()
         val request = synchronized(coachReplyLock) {
             _uiStateFlow.update { it.copy(coachLoading = true) }
+            coachRequestUserId = uid
             ++coachRequestSeq
         }
         scope.launch {
@@ -9940,7 +9966,10 @@ class SwonalRepository(
      * keeps it, and the load shown; so does a target while the motor reports its board link down (a
      * step is held for the link instead, as before, but only one scoped to the engine's lifter:
      * another lifter taking over drops it. A step for a lifter only a server shows over the engine's
-     * isn't held: it keeps its button, as a target does).
+     * isn't held: it keeps its button, as a target does). A load that did go out for the engine's
+     * lifter, and that the daemon then refused (say for a lost link), is owed for them like any step's
+     * load ([oweRefusedWeight]), and a lifter change drops it; one for a lifter only a server shows is
+     * owed unscoped, as before.
      */
     fun executeCoachAction(action: CoachSuggestedAction) {
         val ui = _uiStateFlow.value
@@ -9973,14 +10002,15 @@ class SwonalRepository(
                         KioskEffect.ShowMessage("The dial allows ${coachWeightLimits().rangeLabel(ui.activeUnit)} now. Ask the Coach again.")
                     )
                 }
-                if (!coachWeightLimits().contains(round(targetLb * 2.0) / 2.0)) {
+                if (coachWeightLimits().let { !it.contains(round(targetLb * 2.0) / 2.0) && !it.contains(targetLb) }) {
                     refuseCutDown()
                     return
                 }
                 val before = _telemetryFlow.value
                 // Checked again against the command itself (it carries its own mode and modifier), so
                 // a mode change since the check above can't cut it down either. A target isn't held
-                // while the motor reports its board link down; a step is, as before, but only one scoped
+                // while the motor reports its board link down (once sent, a daemon refusal owes it like
+                // a step's load, for the engine's lifter alone, below); a step is, as before, but only one scoped
                 // to the engine's lifter (a step for a lifter only a server shows isn't: nothing could
                 // drop it for the next one). Whatever the send leaves owed is that lifter's alone, as a
                 // Work-In partner's weight is ([sendLifterWeight]): the check, the send and the
@@ -10013,13 +10043,29 @@ class SwonalRepository(
                         targetLb, null, null,
                         allowWhileEngaged = false,
                         owedIfLinkLost = safe.type == "set_weight_delta" && scopeTo != null,
-                        byLifter = true,
+                        byLifter = false,
                         refuseIfCutDown = true
-                    ).also { s ->
+                    ).let { s ->
                         val seq = s.seq
                         if (scopeTo != null && s.result != MotorSend.REFUSED && seq != null) {
                             registerLifterWeightIntent(scopeTo, seq, null)
                         }
+                        // Shown, but no link took it while a motor is expected: the dial goes back to the
+                        // motor's load and the button stays (below). Read once, here, so that and the
+                        // takeover agree.
+                        val putBack = s.result == MotorSend.NO_LINK && seq == null && !s.notOwedForBoardLink &&
+                            motorLinkExpected()
+                        // The lifter's own change (setWeight's byLifter) only once the tap took effect: sent,
+                        // owed, or set on the dial with no motor expected. A tap that left the dial and its
+                        // button as they were doesn't take over from a switch's or the launch's load. Still
+                        // under telemetryLock, where those check it before they send.
+                        val tookEffect = s.result == MotorSend.SENT || seq != null ||
+                            (s.result == MotorSend.NO_LINK && !s.notOwedForBoardLink && !putBack)
+                        if (tookEffect) {
+                            noteLifterTookOverLaunchRestore()
+                            noteLifterWeightChange()
+                        }
+                        s to putBack
                     }
                 }
                 if (send == null) {
@@ -10027,13 +10073,14 @@ class SwonalRepository(
                     _effectsFlow.tryEmit(KioskEffect.ShowMessage(COACH_ACTION_OTHER_LIFTER))
                     return
                 }
-                if (send.cutDown) {
+                val (sent, putBack) = send
+                if (sent.cutDown) {
                     refuseCutDown()
                     return
                 }
                 // Refused anyway (the weight engaged or the kiosk locked since the check above, or an
                 // experimental mode is off, which shows its own message): keep it.
-                if (send.result == MotorSend.REFUSED) {
+                if (sent.result == MotorSend.REFUSED) {
                     if (isWeightCurrentlyEngaged()) {
                         _effectsFlow.tryEmit(KioskEffect.ShowMessage("Disengage weight before applying Coach load change"))
                     }
@@ -10042,11 +10089,11 @@ class SwonalRepository(
                 // A load not owed for the board link (nothing was shown or sent), or a load no link took
                 // while a motor is expected (shown, not sent: show the motor's load again). Either way it
                 // never left the kiosk: keep the button to retry.
-                if (send.notOwedForBoardLink) {
+                if (sent.notOwedForBoardLink) {
                     _effectsFlow.tryEmit(KioskEffect.ShowMessage(MOTOR_UNREACHABLE_NOT_CHANGED))
                     return
                 }
-                if (send.result == MotorSend.NO_LINK && send.seq == null && motorLinkExpected()) {
+                if (putBack) {
                     _telemetryFlow.update {
                         it.copy(targetWeightLb = before.targetWeightLb, profileMode = before.profileMode, modifierPct = before.modifierPct)
                     }

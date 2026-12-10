@@ -407,10 +407,55 @@ class CoachSuggestionTest {
         withTimeoutUntil { !repo.localDaemon.connected.value }
         clear()
 
+        val changesBefore = repo.lifterWeightChangesForTest()
+
         repo.executeCoachAction(action)
         awaitMessage(MOTOR_UNREACHABLE_NOT_CHANGED)
         assertSame(action, repo.uiStateFlow.value.coachAction)
         assertEquals(45.0, repo.latestTelemetryFrame().targetWeightLb)
+        // Not the lifter's own change: a switch's or the launch's load still waiting isn't overruled by it.
+        assertEquals(changesBefore, repo.lifterWeightChangesForTest())
+    }
+
+    @Test
+    fun `a target at a range top off the half pound is sent as shown`() = withCoachRepo {
+        healthJson.set("""{"minimum_resistance_lb":5,"maximum_resistance_lb":60.3}""")
+        repo.bootstrapAndConnect()
+        withTimeoutUntil { repo.uiStateFlow.value.weightLimits.maxLb == 60.3 }
+        repo.askCoach("set weight to 80 pounds")
+        awaitCoachReply()
+        val action = repo.uiStateFlow.value.coachAction!!
+        assertEquals(60.3, action.weightLb)
+        clear()
+
+        repo.executeCoachAction(action)
+        val loads = {
+            commands()
+                .map { SwonalJson.parseToJsonElement(it).jsonObject }
+                .filter { it["type"]?.jsonPrimitive?.content == "set_weight" }
+                .map { it["weight_lb"]!!.jsonPrimitive.double }
+        }
+        withTimeoutUntil { loads().isNotEmpty() }
+        settle()
+        assertEquals(listOf(60.3), loads())
+        assertNull(repo.uiStateFlow.value.coachAction)
+    }
+
+    @Test
+    fun `a question the next lifter asks as the switch shows them is kept`() = withCoachRepo {
+        // The engine shows Blake before the switch reaches the coach's answer, and Blake asks then.
+        repo.afterSwitchActivatedForTest = {
+            repo.afterSwitchActivatedForTest = null
+            repo.handleServerMessageForTest(
+                WsInboundMessage.SessionStateUpdate(repo.uiStateFlow.value.sessionState.copy(activeUserId = "u-blake"))
+            )
+            repo.askCoach("set weight to 60 pounds")
+        }
+
+        repo.switchUser("u-blake")
+        withTimeoutUntil { repo.uiStateFlow.value.coachAction?.weightLb == 60.0 }
+        assertEquals("u-blake", repo.uiStateFlow.value.coachAction?.answeredForUserId)
+        assertEquals("u-blake", repo.uiStateFlow.value.activeUser?.id)
     }
 
     @Test
