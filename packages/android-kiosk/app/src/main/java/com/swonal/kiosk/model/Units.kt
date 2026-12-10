@@ -70,10 +70,12 @@ object Units {
      * shows it. [savedWeightLb] is the weight the step was saved with (null for a new step): while
      * the step still shows it as [formatDisplayWeight] did when the builder opened, it is kept as is,
      * so re-saving a routine never moves a weight nobody changed (0.5 kg display rounding would move
-     * most lb weights by up to 0.5 lb). Otherwise [displayWeight] converts as the keypad's does
-     * ([parseDisplayWeightToLb]).
+     * most lb weights by up to 0.5 lb). Otherwise [displayWeight] converts to lb on the dial's
+     * 0.5 lb grid within 5-200 lb ([parseDisplayWeightToLb] with the default limits).
      */
     fun routineStepWeightLbToSave(displayWeight: Double, unit: String, savedWeightLb: Double?): Double =
+        // Exact comparison: an unchanged step's [displayWeight] is this same formatDisplayWeight
+        // result, and a typed one is on the 0.5 grid, which a Double holds exactly.
         if (savedWeightLb != null && formatDisplayWeight(savedWeightLb, unit) == displayWeight) {
             savedWeightLb
         } else {

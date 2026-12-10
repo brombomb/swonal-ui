@@ -48,9 +48,12 @@ class RoutineStepWeightTest {
     }
 
     @Test
-    fun `a weight changed and then changed back keeps the saved lb`() {
-        // 45 lb shows as 20.5 kg (20.41 kg exactly); typing 20.5 kg again is no change.
+    fun `typing the shown kg value again keeps the saved lb`() {
+        // 45 lb (about 20.41 kg) shows as 20.5 kg; 20.5 kg converts to 45.0 lb only by rounding.
         assertEquals(45.0, Units.routineStepWeightLbToSave(20.5, "KG", 45.0))
+        // 50 lb shows as 22.5 kg, which would convert to 49.5 lb.
+        assertEquals(49.5, Units.parseDisplayWeightToLb(22.5, "KG"))
+        assertEquals(50.0, Units.routineStepWeightLbToSave(22.5, "KG", 50.0))
     }
 
     @Test

@@ -489,13 +489,18 @@ class LocalWorkoutEngineTest {
         )
         assertEquals(listOf(47.5, 47.0, 99.5, 200.0, 5.0), created.weightsLb())
 
-        val updated = engine.updateTemplate(created.id, blocks = blocksWithWeights(ex.id, listOf(33.3, 61.9)), unit = "LB")
-        assertEquals(listOf(33.5, 62.0), updated!!.weightsLb())
-        assertEquals(listOf(33.5, 62.0), db.getTemplateById(created.id)!!.weightsLb())
+        // Ties round to even, as the motor command does (clampWeightForDynamicMode).
+        val updated = engine.updateTemplate(
+            created.id, blocks = blocksWithWeights(ex.id, listOf(33.3, 61.9, 47.25, 47.75)), unit = "LB"
+        )
+        val expected = listOf(33.5, 62.0, 47.0, 48.0)
+        assertEquals(expected, updated!!.weightsLb())
+        assertEquals(expected, db.getTemplateById(created.id)!!.weightsLb())
+        assertEquals(expected, listOf(33.3, 61.9, 47.25, 47.75).map { Units.clampWeightForDynamicMode(it, "standard", 0) })
     }
 
     @Test
-    fun `a kg lifter re-saving a routine in the kiosk builder keeps every dial weight`() = runBlocking {
+    fun `saving canonical lb for a kg lifter's unchanged steps keeps every dial weight`() = runBlocking {
         engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
         val alex = engine.listUsers()[0]
         val ex = engine.getAppState(daemonConnected = true).exercises.first()

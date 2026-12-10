@@ -1381,8 +1381,9 @@ class LocalWorkoutEngine(
 
     /**
      * Each step's weight, given in [unit], as canonical lb on the dial's 0.5 lb grid within
-     * 5-200 lb ([Units.parseDisplayWeightToLb]): kg converted, lb rounded (as server-app's
-     * `toCanonicalLb` does), so a routine never stores a weight the motor would round anyway.
+     * 5-200 lb ([Units.parseDisplayWeightToLb]): kg converted, lb rounded, so a routine never
+     * stores a weight the motor command would round anyway. A tie (x.25, x.75 lb) rounds to even,
+     * as the motor command does; server-app's `toCanonicalLb` rounds it up.
      */
     private fun normalizeBlocksToCanonicalLb(blocks: List<WorkoutBlock>, unit: String): List<WorkoutBlock> =
         blocks.map { b ->

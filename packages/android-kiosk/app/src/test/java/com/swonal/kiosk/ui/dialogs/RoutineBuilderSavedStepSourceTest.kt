@@ -39,7 +39,7 @@ class RoutineBuilderSavedStepSourceTest {
         assertEquals(2, Regex("""unit = CANONICAL_UNIT,""").findAll(source).count())
         assertFalse(source.contains("unit = unit,"))
         // AUTO items store 45 lb directly, not a kg round trip.
-        assertTrue(source.contains("AutoAdjust.FIXED_DEFAULT_WEIGHT_LB\n                    } else {"))
+        assertTrue(Regex("""AutoAdjust\.FIXED_DEFAULT_WEIGHT_LB\s*}\s*else\s*\{""").containsMatchIn(source))
     }
 
     @Test
