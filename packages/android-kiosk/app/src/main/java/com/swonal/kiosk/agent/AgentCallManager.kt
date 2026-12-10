@@ -36,8 +36,9 @@ data class AgentCallUiState(
  * - Intercepts explicit safety disengage phrases ("weight off", "rack it", etc.) locally in 0ms
  *   before sending anything over the network, also next to other words ("next set rack it");
  *   remote agents can never auto-engage motor weight.
- * - Speaks every sentence through [LocalAiCoachEngine.spokenCoachText], so its own speech never
- *   says a weight-off phrase the hands-free microphone would act on.
+ * - Speaks every sentence through [LocalAiCoachEngine.spokenCoachText], so its own speech doesn't
+ *   say a listed weight-off phrase as written (a recognizer may still mishear other speech as one,
+ *   which can only request a release).
  */
 class AgentCallManager(
     private val transport: AgentCallTransport,

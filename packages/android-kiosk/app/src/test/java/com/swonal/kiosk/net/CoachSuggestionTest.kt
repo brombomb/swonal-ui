@@ -60,7 +60,7 @@ class CoachSuggestionTest {
     @Test
     fun `a kg lifter's suggestions are labeled in kg`() = withCoachRepo(unit = "KG") {
         repo.askCoach("add 2.5")
-        assertEquals("Tap to add 2.5 KG.", awaitCoachReply())
+        assertEquals("Tap the button for 2.5 KG more.", awaitCoachReply())
         assertEquals("Adjust +2.5 KG", repo.uiStateFlow.value.coachAction?.label)
 
         repo.askCoach("set weight to 20")
@@ -72,8 +72,7 @@ class CoachSuggestionTest {
     fun `a capped step says it was capped`() = withCoachRepo {
         repo.askCoach("add 50 pounds")
         val reply = awaitCoachReply()
-        assertTrue(reply.contains("capped at 20 LB"), reply)
-        assertEquals("Tap to add 20 LB.", reply.substringAfter("LB. "))
+        assertEquals("Voice changes are capped at 20 LB. Tap the button for 20 LB more.", reply)
         assertEquals(20.0, repo.uiStateFlow.value.coachAction?.deltaLb)
     }
 
@@ -95,11 +94,11 @@ class CoachSuggestionTest {
     @Test
     fun `mode, log and exercise commands say which control to tap and change nothing`() = withCoachRepo {
         val expected = mapOf(
-            "switch to eccentric mode" to "Tap Eccentric in the mode row to switch to eccentric mode.",
-            "smart flex mode" to "Tap Smart Flex in the mode row to switch to smart flex mode.",
-            "next exercise" to "Tap Next Exercise to move on.",
-            "previous exercise" to "Tap Prev Exercise to go back.",
-            "complete set" to "Tap Complete & Log Set to log it.",
+            "switch to eccentric mode" to "Tap Eccentric in the mode row.",
+            "smart flex mode" to "Tap Smart Flex in the mode row.",
+            "next exercise" to "Tap Next to move on.",
+            "previous exercise" to "Tap Prev to go back.",
+            "complete set" to "Tap Complete to log the set.",
             "switch to bench press" to "Tap Routines & Exercises to pick bench press.",
             "weight on" to "Tap the weight dial to engage.",
             "toggle weight" to "Tap the weight dial to engage or release."
@@ -116,7 +115,7 @@ class CoachSuggestionTest {
     @Test
     fun `skip rest offers its button instead of saying it was skipped`() = withCoachRepo {
         repo.askCoach("skip rest")
-        assertEquals("Tap Skip Rest Timer to start your set.", awaitCoachReply())
+        assertEquals("Tap the button to end your rest.", awaitCoachReply())
         assertEquals("skip_rest", repo.uiStateFlow.value.coachAction?.type)
     }
 

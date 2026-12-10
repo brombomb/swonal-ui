@@ -9832,7 +9832,8 @@ class SwonalRepository(
      * Applies [action], the coach suggestion the lifter tapped: a weight step or weight target (refused
      * while the weight is on, like every load the kiosk sends for the lifter off the dial; the
      * suggestion then stays, to tap once the weight is off) or a rest skip. Then clears [action] from
-     * the screen, unless a newer answer has already replaced it there.
+     * the screen, unless a newer answer has already replaced it there. Callers pass the instance their
+     * button showed, not the state's current one, so a tap never applies an answer it didn't show.
      */
     fun executeCoachAction(action: CoachSuggestedAction) {
         val ui = _uiStateFlow.value
@@ -9860,9 +9861,14 @@ class SwonalRepository(
     suspend fun saveCoachConfig(provider: String, model: String, apiKey: String?, baseUrl: String?): CoachConfig {
         check(!_uiStateFlow.value.authRequired) { "Unlock the kiosk to change AI Coach settings" }
         val cfg = localAiCoach.setConfig(provider = provider, model = model, apiKey = apiKey, baseUrl = baseUrl)
+        coachConfigSaved(cfg)
+        return cfg
+    }
+
+    /** Shows [cfg], just saved, on the kiosk (the coach row follows it) and queues it for sync. */
+    fun coachConfigSaved(cfg: CoachConfig) {
         _uiStateFlow.update { it.copy(coachConfig = cfg) }
         notifyDirtySync()
-        return cfg
     }
 
     fun triggerMockBle(action: String) {

@@ -49,6 +49,7 @@ import com.swonal.kiosk.model.ArmAlignmentStatus
 import com.swonal.kiosk.model.ArmPositions
 import com.swonal.kiosk.model.ArmSetupDiagram
 import com.swonal.kiosk.model.ArmSetupDiagramState
+import com.swonal.kiosk.model.CoachSuggestedAction
 import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.model.SymmetryStatus
 import com.swonal.kiosk.model.TelemetryFrame
@@ -918,7 +919,9 @@ class MainActivity : AppCompatActivity() {
             openAgentCallDialog()
         }
         binding.btnCoachSuggestedAction.setOnClickListener {
-            val act = repo.uiStateFlow.value.coachAction ?: return@setOnClickListener
+            // The suggestion this button shows, not a newer one the screen hasn't caught up with.
+            val act = binding.btnCoachSuggestedAction.tag as? CoachSuggestedAction
+                ?: return@setOnClickListener
             repo.executeCoachAction(act)
         }
 
@@ -1770,8 +1773,10 @@ class MainActivity : AppCompatActivity() {
             if (act != null && act.label.isNotBlank()) {
                 binding.btnCoachSuggestedAction.visibility = View.VISIBLE
                 binding.btnCoachSuggestedAction.text = act.label
+                binding.btnCoachSuggestedAction.tag = act
             } else {
                 binding.btnCoachSuggestedAction.visibility = View.GONE
+                binding.btnCoachSuggestedAction.tag = null
             }
         }
 

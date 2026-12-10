@@ -59,7 +59,10 @@ data class ExtendedCoachSuggestedAction(
     val exerciseQuery: String? = null,
     val enabled: Boolean? = null,
     val label: String = "",
-    /** A spoken weight step larger than the most a voice step may change, cut down to it. */
+    /**
+     * A spoken weight step larger than the most a voice step may change, or a spoken weight outside
+     * the range the motor allows, cut down to fit.
+     */
     val capped: Boolean = false
 )
 
@@ -243,9 +246,10 @@ class LocalAiCoachEngine(
     /**
      * The coach's answer to [prompt]. Its suggested action is what the lifter's words ask for
      * ([detectVoiceCommand]; a weight target kept inside [weightLimits]), whichever provider answers.
-     * The built-in coach's reply to a command says what a tap does or which control to tap: the
-     * kiosk applies a weight step, a weight target or a rest skip only when the lifter taps the
-     * suggestion, and every other command only on its own control.
+     * The built-in coach's reply to a command never says it was done: it says what tapping the
+     * suggestion does or which kiosk control to tap (the kiosk applies a weight step, a weight target
+     * or a rest skip only on a tap of the suggestion, and drops every other command), in words
+     * [detectVoiceCommand] doesn't read as a command, so Voice hearing the reply asks for nothing.
      */
     private suspend fun askDetailed(
         userId: String,
@@ -266,7 +270,7 @@ class LocalAiCoachEngine(
             val target = cmd.targetLb
             if (cmd.type == "set_weight_target" && target != null) {
                 val inRange = weightLimits.clamp(target)
-                cmd.copy(targetLb = inRange, label = weightTargetLabel(inRange, unit))
+                cmd.copy(targetLb = inRange, label = weightTargetLabel(inRange, unit), capped = cmd.capped || inRange != target)
             } else {
                 cmd
             }
@@ -314,22 +318,24 @@ class LocalAiCoachEngine(
             val reply = when (action.type) {
                 "set_weight_delta" -> {
                     val d = action.deltaLb ?: 0.0
-                    val tap = "Tap to ${if (d > 0) "add" else "drop"} ${coachWeightText(abs(d), unit)}."
+                    val tap = "Tap the button for ${coachWeightText(abs(d), unit)} ${if (d > 0) "more" else "less"}."
                     if (action.capped) "Voice changes are capped at ${coachWeightText(MAX_VOICE_DELTA_LB, unit)}. $tap" else tap
                 }
-                "set_weight_target" -> "Tap to set ${coachWeightText(action.targetLb ?: currentWeightLb ?: Units.MIN_WEIGHT_LB, unit)}."
-                "set_mode" -> {
-                    val button = modeButtonName(action.mode)
-                    "Tap $button in the mode row to switch to ${button.lowercase(Locale.US)} mode."
-                }
-                // No "weight on" in it: Voice hearing the reply read aloud would ask again.
-                "set_weight_enabled" -> if (action.enabled == true) "Tap the weight dial to engage." else "Weight off. Great set, catch your breath."
+                "set_weight_target" -> action.targetLb?.let { lb ->
+                    val tap = "Tap to set ${coachWeightText(lb, unit)}."
+                    if (action.capped) "The dial allows ${weightLimits.rangeLabel(unit)}. $tap" else tap
+                } ?: "Tap the weight dial to change the weight."
+                // The button's name only: "eccentric mode" would read as the command again.
+                "set_mode" -> "Tap ${modeButtonName(action.mode)} in the mode row."
+                // No weight-off or weight-on phrase: Voice would act on it, or ask again.
+                "set_weight_enabled" -> if (action.enabled == true) "Tap the weight dial to engage." else "Tap the weight dial to release."
                 "toggle_weight" -> "Tap the weight dial to engage or release."
-                "next_exercise" -> "Tap Next Exercise to move on."
-                "prev_exercise" -> "Tap Prev Exercise to go back."
+                // In a routine these buttons read Next Step / Prev Step.
+                "next_exercise" -> "Tap Next to move on."
+                "prev_exercise" -> "Tap Prev to go back."
                 "select_exercise" -> "Tap Routines & Exercises to pick ${action.exerciseQuery}."
-                "complete_set" -> "Tap Complete & Log Set to log it."
-                "skip_rest" -> "Tap Skip Rest Timer to start your set."
+                "complete_set" -> "Tap Complete to log the set."
+                "skip_rest" -> "Tap the button to end your rest."
                 else -> "Got it, ${user?.name ?: "athlete"} — ready to ${action.label.lowercase(Locale.US)}."
             }
             return DetailedAskResult("local", DEFAULT_LOCAL_MODEL, reply, fallbackReason, action)
@@ -685,7 +691,8 @@ class LocalAiCoachEngine(
                 return ExtendedCoachSuggestedAction(
                     "set_weight_target",
                     targetLb = targetLb,
-                    label = weightTargetLabel(targetLb, defaultUnit)
+                    label = weightTargetLabel(targetLb, defaultUnit),
+                    capped = targetLb != spokenLb(rawNum, unit)
                 )
             }
 

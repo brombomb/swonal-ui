@@ -153,8 +153,8 @@ class AgentCallManagerTest {
 
             spoken.clear()
             manager.sendSpokenText("weight off", null)
-            assertEquals(1, spoken.size)
-            assertFalse(LocalAiCoachEngine.isDisengageCommand(spoken.single()))
+            assertEquals(listOf(SwonalRepository.COACH_WEIGHT_OFF_REPLY), spoken)
+            assertFalse(LocalAiCoachEngine.isDisengageCommand(SwonalRepository.COACH_WEIGHT_OFF_REPLY))
         } finally {
             manager.destroy()
             scope.cancel()

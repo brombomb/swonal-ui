@@ -26,6 +26,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.swonal.kiosk.engine.LocalAiCoachEngine
+import com.swonal.kiosk.model.CoachSuggestedAction
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -44,6 +45,8 @@ class CoachPromptDialog : BaseSwonalDialog() {
     private var ttsReady = false
     private var pendingSpeech: String? = null
     private var lastSpokenReply: String? = null
+    /** The suggestion the Apply button shows, which a tap applies. */
+    private var shownAction: CoachSuggestedAction? = null
     private var listening = false
     private var promptInputRef: EditText? = null
 
@@ -120,7 +123,7 @@ class CoachPromptDialog : BaseSwonalDialog() {
         root.addView(replyBox)
 
         val actionBtn = makeAccentButton("") {
-            val act = repo.uiStateFlow.value.coachAction ?: return@makeAccentButton
+            val act = shownAction ?: return@makeAccentButton
             repo.executeCoachAction(act)
             dismiss()
         }.apply {
@@ -202,8 +205,10 @@ class CoachPromptDialog : BaseSwonalDialog() {
                     if (act != null && act.label.isNotBlank()) {
                         actionBtn.text = "Apply: ${act.label}"
                         actionBtn.visibility = View.VISIBLE
+                        shownAction = act
                     } else {
                         actionBtn.visibility = View.GONE
+                        shownAction = null
                     }
                 }
             }

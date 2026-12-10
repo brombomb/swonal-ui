@@ -18,6 +18,24 @@ class CoachControlsSourceTest {
     }
 
     @Test
+    fun `an Apply tap applies the suggestion its button shows, not a newer one`() {
+        val main = source("java/com/swonal/kiosk/ui/MainActivity.kt")
+        val click = main.indexOf("binding.btnCoachSuggestedAction.setOnClickListener {")
+        assertTrue(click >= 0)
+        val handler = main.substring(click, main.indexOf("
+        }", click))
+        assertTrue("binding.btnCoachSuggestedAction.tag as? CoachSuggestedAction" in handler, handler)
+        assertTrue("binding.btnCoachSuggestedAction.tag = act" in main)
+
+        val dialog = source("java/com/swonal/kiosk/ui/dialogs/CoachPromptDialog.kt")
+        assertTrue("val act = shownAction ?: return@makeAccentButton" in dialog)
+        assertTrue("shownAction = act" in dialog)
+        for (src in listOf(main, dialog)) {
+            assertFalse("uiStateFlow.value.coachAction" in src, "a tap reads the latest suggestion instead of the shown one")
+        }
+    }
+
+    @Test
     fun `the Sound Mute button has a name for screen readers`() {
         val layout = source("res/layout/activity_kiosk.xml")
         val start = layout.indexOf("android:id=\"@+id/btnMuteChimes\"")

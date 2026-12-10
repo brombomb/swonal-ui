@@ -973,7 +973,7 @@ class EmbeddedApiRouter(
                     baseUrl = b["baseUrl"]?.jsonPrimitive?.contentOrNull,
                     clearApiKey = b["clearApiKey"]?.jsonPrimitive?.booleanOrNull == true
                 )
-                repo.notifyDirtySync()
+                repo.coachConfigSaved(cfg)
                 jsonOk(SwonalJson.encodeToString(cfg))
             }
             m == Method.POST && segs.getOrNull(2) == "test" -> {
