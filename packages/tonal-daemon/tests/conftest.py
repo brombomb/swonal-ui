@@ -33,13 +33,19 @@ def never_end_the_test_run(monkeypatch):
     that exits on a stall, so a stall anywhere is caught here (tests of an unsupervised daemon
     change the variables).
     Tests of the watchdog patch os._exit themselves (and so replace this recorder). A stall that
-    fired leaves the process-wide "only WEIGHT OFF frames" gate set: clear it for the next test."""
+    fired leaves the process-wide "only WEIGHT OFF frames" gate set: clear it for the next test.
+    The commit is checked as well as the recorder: a watchdog that committed can still be waiting
+    for its WEIGHT OFF or log worker, and so not have called os._exit yet, at teardown."""
     monkeypatch.setenv(motor_bridge.LOOP_STALL_SUPERVISED_ENV, "1")
     monkeypatch.setenv(motor_bridge.LOOP_STALL_SUPERVISOR_PID_ENV, str(os.getppid()))
     calls = []
-    monkeypatch.setattr(os, "_exit", calls.append)
+    recorder = calls.append
+    monkeypatch.setattr(os, "_exit", recorder)
     yield
+    # Still this recorder: the test didn't expect an exit (the watchdog tests that do replace it).
+    unexpected_commit = motor_bridge._STALL_EXIT_COMMITTED.is_set() and os._exit is recorder
     motor_bridge._STALL_EXIT_COMMITTED.clear()
     assert not calls, "os._exit%r was called during this test (the loop-stall watchdog?)" % (
         tuple(calls),
     )
+    assert not unexpected_commit, "the loop-stall watchdog committed to exit during this test"

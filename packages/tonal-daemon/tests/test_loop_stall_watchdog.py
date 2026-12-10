@@ -232,7 +232,8 @@ async def test_normal_ticks_never_fire(manual_checks, exits):
     try:
         for _ in range(60):  # 30 s of clock, far past the timeout, with the loop ticking
             clock.now += 0.5
-            await asyncio.sleep(0.05)
+            now = clock.now
+            assert await _wait_for(lambda now=now: watchdog._last_real_tick == now)  # ticked
             assert watchdog.check() is False
         assert watchdog.armed
         assert exits.codes == []
@@ -794,11 +795,14 @@ def test_once_the_exit_is_committed_only_weight_off_frames_are_written():
     ctrl = _gated_controller()
     ctrl.enable_resistance()  # before the commit: written
     motor_bridge_mod._STALL_EXIT_COMMITTED.set()
-    with pytest.raises(ControllerError, match="only WEIGHT OFF"):
-        ctrl.enable_resistance()
-    with pytest.raises(ControllerError, match="only WEIGHT OFF"):
-        ctrl.set_resistance(30.0)
-    ctrl.disable_resistance()
+    try:
+        with pytest.raises(ControllerError, match="only WEIGHT OFF"):
+            ctrl.enable_resistance()
+        with pytest.raises(ControllerError, match="only WEIGHT OFF"):
+            ctrl.set_resistance(30.0)
+        ctrl.disable_resistance()
+    finally:
+        motor_bridge_mod._STALL_EXIT_COMMITTED.clear()  # set by hand: no watchdog committed
     assert _toggles(ctrl._transport.writes) == [
         (MessageType.RESISTANCE_TOGGLE, ResistanceState.ENABLED),
         (MessageType.RESISTANCE_TOGGLE, ResistanceState.DISABLED),
