@@ -4603,10 +4603,12 @@ class SwonalRepository(
      * Under [telemetryLock], in the same block as a routine advance that sent a Work-In partner's load
      * for the next step ([sentSeq], the [weightIntentSeq] that send took) but didn't show that step (a
      * change asked for meanwhile superseded it): the partner's load for the step still shown ([load]),
-     * owed for [lifterId] only, so the next weight-off frame ([deliverOwedWeight]) or engage
-     * ([carryOwedWeight]) puts it back before that step is lifted. Nothing if another weight came
-     * after that send (a newer load is the motor's to keep), [lifterId] no longer lifts, or Work-In is
-     * off. In place of the change's own [settleChangeWeight], which would drop it again: true if owed.
+     * owed for [lifterId] only, so the next weight-off frame ([deliverOwedWeight]) or the kiosk's own
+     * engage ([carryOwedWeight]) puts it back. Until then the motor holds the next-step load: with both
+     * steps on the same attachment, a Smart Handle press before that frame engages at it. Nothing if
+     * another weight came after that send (a newer load is the motor's to keep), [lifterId] no longer
+     * lifts, or Work-In is off. In place of the change's own [settleChangeWeight], which would drop it
+     * again: true if owed.
      */
     private fun oweShownPartnerLoadLocked(lifterId: String, load: WeightCommand, sentSeq: Long): Boolean {
         val revision = localEngine.workInRevision() ?: return false
@@ -8661,8 +8663,8 @@ class SwonalRepository(
                                     disableWeight()
                                     // Nor the partner's load for the next step: theirs for the step
                                     // shown is owed again (unless a newer load came since), so it goes
-                                    // back on before that step is lifted if the change asked for
-                                    // doesn't apply.
+                                    // back on at the next weight-off frame, or ahead of the kiosk's
+                                    // Weight On, if the change asked for doesn't apply.
                                     val sentSeq = partnerNextStepSeq
                                     if (sentSeq != null && rotation != null && rotationLoad != null &&
                                         showsLoggedStep(_uiStateFlow.value) && loggedPairIsCurrent()

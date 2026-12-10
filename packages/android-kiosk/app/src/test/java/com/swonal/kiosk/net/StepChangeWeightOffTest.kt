@@ -7352,8 +7352,10 @@ class StepChangeWeightOffTest {
         assertOnStep(0, "Bench Press")
         assertEquals("u-bea", repo.localEngine.getSessionState().activeUserId)
         // Bea's bench load, then her row load with the advance: the motor is on the row's load under the bench
-        assertEquals(listOf("120.0/chains/25", "85.0/standard/0"), weightsSent())
-        // Her bench load is owed again, so it goes back on before the bench is lifted
+        // (both as the daemon received them: the kiosk only queues a send, and the daemon may read it later)
+        withTimeoutOrNull(5_000) { while (weightsSent().size < 2) delay(20) }
+        assertEquals(listOf("120.0/chains/25", "85.0/standard/0"), weightsSent(), "${motorLog()}")
+        // Her bench load is owed again, so it goes back on at the next weight-off frame
         assertEquals(120.0, repo.owedWeightForTest())
         assertEquals(listOf("120.0/chains/25"), loadsAtTheNextWeightOff())
         assertTrue(commands("set_weight").all { it.requiresDisengaged() }, "${motorLog()}")
@@ -7399,6 +7401,8 @@ class StepChangeWeightOffTest {
         assertOnStep(0, "Bench Press")
         assertEquals("u-bea", repo.localEngine.getSessionState().activeUserId)
         // Bea's bench load goes out in chains at 25%, as the prompt recorded the set: then her row load
+        // (both as the daemon received them)
+        withTimeoutOrNull(5_000) { while (weightsSent().size < 2) delay(20) }
         assertEquals(listOf("120.0/chains/25", "85.0/standard/0"), weightsSent(), "${motorLog()}")
         assertEquals(120.0, repo.owedWeightForTest())
         // And it is what goes back on, in that mode: not the standard the target shows now
