@@ -105,6 +105,8 @@ describe('expect_accessory with a daemon link', () => {
     client.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: 'BAR', owner: 'tab-z' }));
     client.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: null, owner: 'tab-z' }));
     await until('the forwards', () => declarations().length === 2);
+    // The refusal goes to the browser on its own socket: waited for too.
+    await settled(client);
     // With the owner it names, which the daemon checks. One naming none is refused to its sender, not forwarded.
     expect(declarations()).toEqual([
       { type: 'expect_accessory', accessory: 'BAR', owner: 'tab-z' },
@@ -211,67 +213,66 @@ describe('expect_accessory with a daemon link', () => {
 
   });
 
-  it('relays a clear only from the owner of the last web declaration, naming it to the daemon', async () => {
+  it("leaves whose declaration a clear removes to the daemon: forwards every owned clear, with its request id", async () => {
     const other = await openClient(srv);
     try {
       const errors = (got: Array<Record<string, unknown>>) => got.filter((m) => m.type === 'error');
-      // A reloaded page's clear of tab-a's declaration, after tab-b declared: refused to its sender only.
       client.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: 'BAR', owner: 'tab-a' }));
       // Separate sockets: tab-b's goes out only once tab-a's reached the daemon, so it is the later one.
       await until("tab-a's declaration", () => declarations().length === 1);
       other.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: 'HANDLES', owner: 'tab-b' }));
       await until('both declarations', () => declarations().length === 2);
+      // A reloaded page's clear of tab-a's declaration, after tab-b declared: forwarded all the same. The daemon
+      // holds the declaration (after a daemon restart, maybe tab-a's again, restored from its file), so it decides.
       client.ws.send(
         JSON.stringify({ type: 'expect_accessory', accessory: null, owner: 'tab-a', request: 'tab-a.1' })
       );
-      await until('the refusal', () => errors(client.got).length === 1);
-      // Naming the clear it answers.
-      expect(errors(client.got)[0]).toMatchObject({
-        code: 'NOT_OWNER',
-        command: 'expect_accessory',
-        request: 'tab-a.1',
-      });
-      // A refusal of a clear naming no request id, or not a valid one, names none.
-      for (const request of [undefined, 7, 'x'.repeat(65)]) {
-        const before = errors(client.got).length;
-        client.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: null, owner: 'tab-a', request }));
-        await until('that refusal', () => errors(client.got).length === before + 1);
-        expect(errors(client.got)[before]).toMatchObject({ code: 'NOT_OWNER' });
-        expect(errors(client.got)[before]).not.toHaveProperty('request');
-      }
-      // One naming no owner is refused too (INVALID).
-      client.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: null }));
-      await until('the INVALID refusal', () => errors(client.got).length === 5);
-      expect(errors(client.got)[4]).toMatchObject({ code: 'INVALID', command: 'expect_accessory' });
-      await daemonCaughtUp();
-      expect(declarations()).toEqual([
-        { type: 'expect_accessory', accessory: 'BAR', owner: 'tab-a' },
-        { type: 'expect_accessory', accessory: 'HANDLES', owner: 'tab-b' },
-      ]);
-      // The owner's clear goes out, with its request id (the daemon echoes it if it refuses), and again (a resend,
-      // as after NOT_PERSISTED). A declaration's request id isn't forwarded.
-      other.ws.send(
-        JSON.stringify({ type: 'expect_accessory', accessory: null, owner: 'tab-b', request: 'tab-b.1' })
+      // A request id that isn't one isn't forwarded; a declaration's never is.
+      client.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: null, owner: 'tab-a', request: 7 }));
+      client.ws.send(
+        JSON.stringify({ type: 'expect_accessory', accessory: null, owner: 'tab-a', request: 'x'.repeat(65) })
       );
-      other.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: null, owner: 'tab-b' }));
+      // Separate sockets again: tab-b's goes out only once those reached the daemon.
+      await until("tab-a's clears", () => declarations().length === 5);
       other.ws.send(
         JSON.stringify({ type: 'expect_accessory', accessory: 'ROPE', owner: 'tab-b', request: 'tab-b.2' })
       );
-      other.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: null, owner: 'tab-b', request: 7 }));
-      await until('the clears', () => declarations().length === 6);
-      expect(declarations().slice(2)).toEqual([
-        { type: 'expect_accessory', accessory: null, owner: 'tab-b', request: 'tab-b.1' },
-        { type: 'expect_accessory', accessory: null, owner: 'tab-b' },
-        { type: 'expect_accessory', accessory: 'ROPE', owner: 'tab-b' },
-        { type: 'expect_accessory', accessory: null, owner: 'tab-b' },
-      ]);
+      // One naming no owner is refused (INVALID), and not forwarded.
+      client.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: null }));
+      await until('the forwards', () => declarations().length === 6);
+      await daemonCaughtUp();
+      await settled(client);
       await settled(other);
+      expect(declarations()).toEqual([
+        { type: 'expect_accessory', accessory: 'BAR', owner: 'tab-a' },
+        { type: 'expect_accessory', accessory: 'HANDLES', owner: 'tab-b' },
+        { type: 'expect_accessory', accessory: null, owner: 'tab-a', request: 'tab-a.1' },
+        { type: 'expect_accessory', accessory: null, owner: 'tab-a' },
+        { type: 'expect_accessory', accessory: null, owner: 'tab-a' },
+        { type: 'expect_accessory', accessory: 'ROPE', owner: 'tab-b' },
+      ]);
+      expect(errors(client.got)).toEqual([expect.objectContaining({ code: 'INVALID', command: 'expect_accessory' })]);
       expect(errors(other.got)).toHaveLength(0);
+      // The daemon's refusal reaches every client, naming the clear it answers.
+      const refusal = {
+        type: 'accessory_expectation',
+        code: 'NOT_OWNER',
+        owner: 'tab-a',
+        request: 'tab-a.1',
+        expected_accessory: 'ROPE',
+        active_accessory: 'HANDLES',
+        button_engage_held: true,
+        weight_enabled: false,
+        persisted: true,
+        superseded: false,
+      };
+      daemonSocket!.send(JSON.stringify(refusal));
+      await until('the relayed refusal', () =>
+        [client, other].every((c) => c.got.some((m) => m.type === 'accessory_expectation' && m.code === 'NOT_OWNER'))
+      );
+      expect(other.got.find((m) => m.code === 'NOT_OWNER')).toEqual(refusal);
     } finally {
       other.ws.close();
-      // Leaves the last declaration naming no owner, as the other tests' messages do.
-      client.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: 'BAR' }));
-      await until('the reset', () => declarations().at(-1)?.accessory === 'BAR');
     }
   });
 
@@ -346,11 +347,17 @@ describe('expect_accessory with no daemon link', () => {
     expect(other.got.some((m) => m.type === 'error')).toBe(false);
   });
 
-  it('takes no ownership from a declaration it could not forward (a later clear: LINK_LOST, not NOT_OWNER)', async () => {
+  it('answers any valid clear LINK_LOST with no daemon link, whatever owner it names (no NOT_OWNER of its own)', async () => {
     sender.got.length = 0;
     sender.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: 'BAR', owner: 'tab-a' }));
     sender.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: null, owner: 'tab-b' }));
-    await until('both answers', () => sender.got.filter((m) => m.type === 'error').length === 2);
-    expect(sender.got.filter((m) => m.type === 'error').map((m) => m.code)).toEqual(['LINK_LOST', 'LINK_LOST']);
+    sender.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: null }));
+    await until('the answers', () => sender.got.filter((m) => m.type === 'error').length === 3);
+    // Checked in order: the message (INVALID) first, then the link.
+    expect(sender.got.filter((m) => m.type === 'error').map((m) => m.code)).toEqual([
+      'LINK_LOST',
+      'LINK_LOST',
+      'INVALID',
+    ]);
   });
 });

@@ -437,10 +437,8 @@ describe("on server-app the web client declares a refused step's attachment to t
     expect(error.slice(own, error.indexOf('refusalNotice('))).toContain(
       "if (msg.code === 'LINK_LOST') accessoryDeclaration.notSent();"
     );
-    // A clear refused for naming another owner than the last web declaration's: nothing more is owed.
-    expect(error.slice(own, error.indexOf('refusalNotice('))).toContain(
-      "if (msg.code === 'NOT_OWNER') accessoryDeclaration.clearRefused(undefined, msg.request);"
-    );
+    // server-app refuses no clear for its owner: that is the daemon's NOT_OWNER, an accessory_expectation.
+    expect(error.slice(own, error.indexOf('refusalNotice('))).not.toContain('clearRefused');
   });
 
   it("moves a held declaration with each step's attachment, before that attachment goes out", () => {
@@ -575,6 +573,39 @@ describe("on server-app the web client declares a refused step's attachment to t
     expect(pick).toContain('[sendWs, sendDeclaration, accessoryDeclaration, owedStepLoad, owedLoadEmptied]');
   });
 
+  it("clears a session end skipped while this client's finish was out, once that finish fails", () => {
+    const apply = callback('applySharedSessionId');
+    const skipped = apply.indexOf('} else if (!nextSessionId && finishesInFlightRef.current > 0) {');
+    expect(skipped).toBeGreaterThan(apply.indexOf('if (sessionEndClearsDeclaration('));
+    expect(apply.slice(skipped + 1)).toMatch(/^[^}]*skippedEndRef\.current = sharedSessionIdRef\.current;/);
+    const finish = callback('completeWorkout');
+    const failed = finish.indexOf('if ((!resp || !resp.ok) && finishedHereRef.current === sessionId) {');
+    const applied = finish.indexOf('if (skippedEndRef.current === sessionId && seq === workoutStartSeqRef.current) {');
+    expect(applied).toBeGreaterThan(failed);
+    expect(finish.slice(applied)).toMatch(/^[^}]*sendDeclaration\(accessoryDeclaration\.workoutEnded\(\)\);/);
+    expect(applied).toBeLessThan(finish.indexOf('if (!resp) {'));
+    // Forgotten once this finish is answered, either way.
+    const forgot = finish.indexOf('if (skippedEndRef.current === sessionId) skippedEndRef.current = null;');
+    expect(forgot).toBeGreaterThan(applied);
+    expect(forgot).toBeLessThan(finish.indexOf('if (!resp) {'));
+  });
+
+  it("applies a bootstrap reply's session only if no session_state came while it was out", () => {
+    const boot = callback('refreshBootstrap');
+    const start = boot.indexOf('const sessionStateSeqAtStart = sessionStateWsSeqRef.current;');
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(start).toBeLessThan(boot.indexOf("await fetch('/api/state'"));
+    const guard = boot.indexOf('if (sessionStateWsSeqRef.current === sessionStateSeqAtStart) {');
+    expect(guard).toBeGreaterThan(start);
+    const guarded = boot.slice(guard, boot.indexOf('}', guard));
+    expect(guarded).toContain('applySharedSessionId(data.sessionState?.activeSessionId);');
+    expect(guarded).toContain('setSessionState(data.sessionState);');
+    expect(boot.slice(0, guard)).not.toContain('applySharedSessionId(');
+    const ws = branch('session_state');
+    expect(ws.indexOf('sessionStateWsSeqRef.current += 1;')).toBeGreaterThanOrEqual(0);
+    expect(ws.indexOf('sessionStateWsSeqRef.current += 1;')).toBeLessThan(ws.indexOf('applySharedSessionId('));
+  });
+
   it('clears it when the shared workout ends with none after it (on another device), not when replaced', () => {
     const apply = callback('applySharedSessionId');
     const ended = apply.indexOf('if (isWorkoutEnded(sharedSessionIdRef.current, nextSessionId)) {');
@@ -594,8 +625,9 @@ describe("on server-app the web client declares a refused step's attachment to t
 
   it('clears it when a finish leaves the workout, before the exercise attachment is asked for', () => {
     const finish = callback('completeWorkout');
-    const cleared = finish.indexOf('sendDeclaration(accessoryDeclaration.workoutEnded());');
-    expect(cleared).toBeGreaterThan(finish.indexOf('if (seq !== workoutStartSeqRef.current) return true;'));
+    const sameSeq = finish.indexOf('if (seq !== workoutStartSeqRef.current) return true;');
+    const cleared = finish.indexOf('sendDeclaration(accessoryDeclaration.workoutEnded());', sameSeq);
+    expect(cleared).toBeGreaterThan(sameSeq);
     expect(cleared).toBeLessThan(finish.indexOf('sendStepIntent(activeExercise.accessory, null, lifterId)'));
   });
 
