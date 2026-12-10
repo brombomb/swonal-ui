@@ -452,6 +452,9 @@ class MotorBridge:
         # _off_write_gen, with the link generation they were sent on: still supervised (see
         # _supervise_loop_stop()) until their thread returns.
         self._orphaned_off_writes: dict = {}
+        # The controller each disengage write still running (in flight, or a worker thread whose
+        # caller was cancelled) was sent to, by _off_write_gen.
+        self._off_write_ctrl: dict = {}
         # Failed loop stops in a row on the current link, kept apart from the frame-error streak:
         # only a disengage write that returns resets it, and LINK_LOST_IO_ERRORS of them declare
         # the link lost (see _supervise_loop_stop()).
@@ -936,7 +939,8 @@ class MotorBridge:
         confirmed_off = False  # this bring-up's own disengage was confirmed by the board
         # The guard's own test of a commanded engagement (see _check_uncommanded_engage()), taken
         # before FAULT below would turn it into an uncommanded one.
-        was_commanded_on = self.weight_enabled and was_state != "FAULT"
+        # A weight counted as possibly on in FAULT or after a release to Stock mode was not commanded.
+        was_commanded_on = self.weight_enabled and was_state not in ("FAULT", "STOCK_MODE")
         if possibly_on:
             # Not shown off until this bring-up has confirmed it: FAULT from before the first
             # await until IDLE_WEIGHT_OFF is published at the end. A WEIGHT OFF that goes past the
@@ -1390,9 +1394,14 @@ class MotorBridge:
     def _latest_disengage_write_confirmed(self) -> bool:
         """The board-side half of _board_disengage_confirmed(), read from the one record all
         disengage writers update (see _write_disengage()): no write in flight, none failed since
-        the last one returned, and the newest sample is newer than the latest write's completion
-        (the boundary) and reads the latch off. One snapshot of the sample decides."""
-        if self._off_writes_in_flight or self._off_write_failed:
+        the last one returned, no write whose caller was cancelled still running on this
+        controller, and the newest sample is newer than the latest write's completion (the
+        boundary) and reads the latch off. One snapshot of the sample decides."""
+        if (
+            self._off_writes_in_flight
+            or self._off_write_failed
+            or self._off_writes_running_on(self._controller)
+        ):
             return False
         sample = getattr(self._controller, "telemetry", None)
         if getattr(sample, "device_enabled", None) is not False:
@@ -1400,11 +1409,18 @@ class MotorBridge:
         # swolectl decodes a new MotorTelemetry object per frame: a different object is newer.
         return sample is not self._off_write_boundary
 
+    def _off_writes_running_on(self, ctrl: Any) -> bool:
+        """A disengage write to `ctrl` is still running: in flight, or in a worker thread whose
+        caller was cancelled (it counts as unconfirmed until that thread returns, see
+        _off_write_thread_done())."""
+        return ctrl is not None and any(c is ctrl for c in self._off_write_ctrl.values())
+
     def _board_disengage_confirmed(self) -> bool:
         """True only when resistance is confirmed disengaged: weight_enabled is False and the
         board's latch reads off in a sample received after the latest disengage write completion,
         across all writers (see _latest_disengage_write_confirmed()). Not while a write is in
-        flight or after one failed, and not on the sample that was current when the latest one
+        flight (a cancelled caller's included, until its thread returns) or after one failed,
+        and not on the sample that was current when the latest one
         returned: that one may have been decoded while it was in flight, and swolectl keeps its
         last sample when frames stop. Every caller reads this one
         check: the telemetry-loop fail-safe (when it decides, and again once its disengage holds
@@ -1445,6 +1461,7 @@ class MotorBridge:
         link_gen = self._link_gen
         self._off_writes_in_flight += 1
         self._off_write_started[token] = time.monotonic()
+        self._off_write_ctrl[token] = ctrl
         in_thread = write is not None and not inspect.iscoroutinefunction(write)
         returned = False
         retired = False
@@ -1453,7 +1470,9 @@ class MotorBridge:
                 # Cancelling the caller can't stop a worker thread's write: it stays on record
                 # (its start time, for _supervise_loop_stop()'s hang check) until it returns.
                 fut = asyncio.ensure_future(_invoke_controller(write))
-                fut.add_done_callback(lambda f: self._off_write_thread_done(token, f))
+                fut.add_done_callback(
+                    lambda f: self._off_write_thread_done(token, f, ctrl, link_gen)
+                )
                 await (
                     _finish_even_if_cancelled(fut)
                     if keep_lock_if_cancelled
@@ -1468,6 +1487,7 @@ class MotorBridge:
             self._off_writes_in_flight -= 1
             if not in_thread:
                 self._off_write_started.pop(token, None)
+                self._off_write_ctrl.pop(token, None)
             elif token in self._off_write_started:
                 # The caller was cancelled while the thread runs on: keep supervising it.
                 self._orphaned_off_writes[token] = link_gen
@@ -1489,12 +1509,24 @@ class MotorBridge:
             )
         return baseline
 
-    def _off_write_thread_done(self, token: int, fut: Any) -> None:
-        """A disengage write's worker thread has returned (see _write_disengage())."""
+    def _off_write_thread_done(self, token: int, fut: Any, ctrl: Any, link_gen: int) -> None:
+        """A disengage write's worker thread has returned (see _write_disengage()).
+
+        For a write whose caller was cancelled (an orphan), nothing awaited it, so its outcome is
+        recorded here, on the link it was sent on only. It was counted as failed when its caller
+        was cancelled, and its late return confirms nothing: if it raised, the record is marked
+        failed again (even if a later write returned meanwhile) until a later write returns; if
+        it returned, only a sample after now confirms (the boundary moves to the current
+        sample), even if a later write returned meanwhile."""
         self._off_write_started.pop(token, None)
-        self._orphaned_off_writes.pop(token, None)
-        if not fut.cancelled():
-            fut.exception()  # retrieved: a cancelled caller no longer awaits it
+        self._off_write_ctrl.pop(token, None)
+        orphan = self._orphaned_off_writes.pop(token, None) is not None
+        error = None if fut.cancelled() else fut.exception()  # retrieved either way
+        if orphan and link_gen == self._link_gen and ctrl is self._controller:
+            if fut.cancelled() or error is not None:
+                self._off_write_failed = True
+            else:
+                self._off_write_boundary = getattr(ctrl, "telemetry", None)
 
     async def _enable_resistance_unlocked(self) -> None:
         if self._link_lost and not self.mock_mode:
@@ -1626,6 +1658,20 @@ class MotorBridge:
                 "Motor board link lost: cannot send disengage until it reconnects "
                 "(the reconnect disengages first; use the power switch if in doubt)"
             )
+        if (
+            self._controller is None
+            and not self.mock_mode
+            and self.state == "STOCK_MODE"
+            and self.weight_enabled
+        ):
+            # The port is released to the Stock app: nothing is written here, so nothing is
+            # reported either. A weight the release counted as possibly on stays so until the
+            # next Custom bring-up disengages and confirms (it always does from Stock mode).
+            logger.warning(
+                "WEIGHT OFF while the motor port is released to Stock mode: nothing sent; the "
+                "weight stays counted as possibly on until the next Custom bring-up."
+            )
+            return
         if self._controller and not self.mock_mode:
             if not report_off:
                 # A fault event: a bring-up running now must not clear FAULT on its own settle
@@ -2647,13 +2693,20 @@ class MotorBridge:
           one it waited behind) has been in flight for DISENGAGE_WRITE_STUCK_SEC (each write
           by its own start), the write path itself is hung: the link is declared lost at once
           (a fresh write would only block on the same hung path). Otherwise a watchdog,
-          bar-tilt or inactivity stop is sent afresh at once, without its cutoff event (its
-          trigger may have cleared); the guard and the fail-safe decide again on their own
-          ticks, with their own checks.
+          bar-tilt or inactivity stop is sent afresh at once, with its cutoff callback: its
+          event and timer reset never ran, so they run once, when the fresh write returns (the
+          kiosk's cutout banner and bookkeeping depend on that event); the guard and the
+          fail-safe decide again on their own ticks, with their own checks.
         - A disengage write whose caller was cancelled (e.g. the stop above, while its write was
           still young) stays supervised until its worker thread returns: if it is still in
           flight DISENGAGE_WRITE_STUCK_SEC after it started, the link is declared lost then,
-          even if no stop is pending any more.
+          even if no stop is pending any more. It is judged by the controller it was sent to,
+          not the link generation: a release_port() retires the generation before it writes,
+          but the controller (and a write hung on it) is the same until the close. While a
+          release blocks loop stops, every disengage write in flight on the current controller
+          (the release's own included) is supervised the same way, since no stop's deadline
+          sees it. The link loss puts the reconnect, and with it the loop, behind _cmd_lock,
+          which the release holds (see the next item).
         - After a link loss the reconnect takes _cmd_lock and closes the old port. Cancelling a
           loop stop doesn't stop a disengage write already running in a worker thread, so a
           stuck write can still hold the reconnect in either of two places: acquiring _cmd_lock
@@ -2701,7 +2754,7 @@ class MotorBridge:
                     self._note_loop_stop_failure(
                         self._link_gen, kind, "stuck for %.1f s" % pending_for
                     )
-                report_off, _on_written, escalates = self._loop_stop_args
+                report_off, on_written, escalates = self._loop_stop_args
                 if write_hung and not self.mock_mode and not self._link_lost:
                     await self._on_link_lost(
                         "%s disengage write stuck for %.1f s" % (kind, pending_for)
@@ -2711,26 +2764,36 @@ class MotorBridge:
                     and self._loop_stop_failures < LINK_LOST_IO_ERRORS
                     and not self._link_lost
                 ):
-                    self._dispatch_loop_stop(kind, now, report_off, None, escalates)
-        if self._orphaned_off_writes and not self._link_lost and not self.mock_mode:
-            for token, link_gen in list(self._orphaned_off_writes.items()):
-                started = self._off_write_started.get(token)
-                if (
-                    link_gen == self._link_gen
-                    and started is not None
-                    and now - started >= DISENGAGE_WRITE_STUCK_SEC
-                ):
+                    # Its cutoff callback (event, timer reset) never ran: it runs once, when the
+                    # fresh write returns, so the kiosk still gets the cutout and its bookkeeping.
+                    self._dispatch_loop_stop(kind, now, report_off, on_written, escalates)
+        if (
+            (self._orphaned_off_writes or self._loop_stops_blocked)
+            and not self._link_lost
+            and not self.mock_mode
+        ):
+            for token, started in list(self._off_write_started.items()):
+                orphan = token in self._orphaned_off_writes
+                if not (orphan or self._loop_stops_blocked):
+                    continue  # its caller still awaits it, and a stop's deadline checks it
+                # On the controller in use (a release has already retired the generation).
+                on_current = self._off_write_ctrl.get(token) is self._controller
+                if on_current and now - started >= DISENGAGE_WRITE_STUCK_SEC:
+                    who = (
+                        "whose caller was cancelled"
+                        if orphan
+                        else "sent while the motor port is being released"
+                    )
                     logger.critical(
-                        "A disengage write whose caller was cancelled is still in flight after "
-                        "%.1f s: the write path is hung. The weight is counted as possibly on "
-                        "(FAULT).",
+                        "A disengage write %s is still in flight after %.1f s: the write path "
+                        "is hung. The weight is counted as possibly on (FAULT).",
+                        who,
                         now - started,
                     )
                     self.state = "FAULT"
                     self.weight_enabled = True
                     await self._on_link_lost(
-                        "disengage write stuck for %.1f s after its caller was cancelled"
-                        % (now - started)
+                        "disengage write %s stuck for %.1f s" % (who, now - started)
                     )
                     break
         if (
@@ -3215,11 +3278,36 @@ class MotorBridge:
             self._loop_stops_blocked = True
             self._retire_link_stops("motor released to Stock mode")
             try:
+                ctrl = self._controller
+                release_off_failed = False
                 try:
                     await self._disable_resistance_unlocked()
                 except Exception as exc:
+                    release_off_failed = True
                     logger.error("Failed to disable resistance before port release: %s", exc)
-                self.weight_enabled = False
+                # This release's own disengage failed (e.g. on a lost link, or one declared lost
+                # while it waited behind a hung write) and either the link is lost or an earlier
+                # disengage write to this controller is still running (a worker thread whose stop
+                # was cancelled): nothing confirms the board is off, and the close below may wait
+                # behind that write. Count the weight as possibly on (FAULT) and keep it so after
+                # the close: the next Custom bring-up disengages and confirms first.
+                possibly_on = release_off_failed and (
+                    self._link_lost or self._off_writes_running_on(ctrl)
+                )
+                if possibly_on:
+                    logger.critical(
+                        "Releasing the motor port without a disengage that went out (the link is "
+                        "lost, or an earlier disengage write is still running): the weight is "
+                        "counted as possibly on (FAULT). The close may wait for a running write; "
+                        "if it never returns, only a daemon restart releases the port (use the "
+                        "power switch if in doubt)."
+                    )
+                    self.weight_enabled = True
+                    self.state = "FAULT"
+                elif ctrl is None and not self.mock_mode:
+                    pass  # no port open (e.g. a second release): nothing written, nothing reported
+                else:
+                    self.weight_enabled = False
                 if self._loop_task and not self._loop_task.done():
                     self._loop_task.cancel()
                     try:

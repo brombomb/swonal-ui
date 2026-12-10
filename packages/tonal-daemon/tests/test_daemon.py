@@ -2376,7 +2376,9 @@ async def test_telemetry_loop_failsafe_retries_the_disengage_at_a_bounded_rate(m
         original_disable = ctrl.disable_resistance
 
         def counted_disable():
-            attempts.append(time.monotonic())
+            # Stamped on the loop before the write's thread starts: the retry interval counts
+            # from this stamp, so thread start delays don't move it.
+            attempts.append(bridge._loop_fault_disengage_at)
             if cause == "write_fails":
                 raise ControllerError("write timed out")
             original_disable()
@@ -2384,10 +2386,11 @@ async def test_telemetry_loop_failsafe_retries_the_disengage_at_a_bounded_rate(m
         ctrl.disable_resistance = counted_disable
         ctrl.disable_takes_effect = False  # used by latch_stays_on only
         ctrl._new_sample(left_cable_position=None)
-        assert await _wait_for(lambda: attempts)
-        await asyncio.sleep(1.2)  # ~12 failed ticks; retries at most every 0.3 s
-        assert 2 <= len(attempts) <= 6
-        assert all(b - a >= 0.25 for a, b in zip(attempts, attempts[1:]))
+        # Observed retries, not elapsed time: wait (bounded) for the third attempt. Ticks fail
+        # every ~0.1 s, so without the bound there would be one attempt per tick; with it each
+        # attempt starts at least the retry interval (0.3 s) after the previous one started.
+        assert await _wait_for(lambda: len(attempts) >= 3, timeout=10.0)
+        assert all(b - a >= 0.29 for a, b in zip(attempts, attempts[1:]))
         # Possibly on either way: the write failed, or no sample after it read the latch off.
         assert bridge.weight_enabled is True
         assert bridge.state == "FAULT"
@@ -2835,7 +2838,8 @@ async def test_a_stuck_stop_is_cancelled_on_a_plain_tick(monkeypatch, caplog, cu
       free for the reconnect; nothing more is written on the hung path.
     - reader_dies (before the deadline): the link loss cancels it, freeing _cmd_lock.
     - waits_for_the_lock (held by something else, no disengage write in flight): a fresh stop
-      of the same kind is sent, without the cutoff's event (its trigger has cleared)."""
+      of the same kind is sent with the cutoff's callback: its event goes out exactly once,
+      when the fresh write returns (the kiosk's cutout banner and bookkeeping need it)."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     monkeypatch.setattr(
         motor_bridge_mod, "LOOP_STOP_STUCK_SEC", 60.0 if ending == "reader_dies" else 2.5
@@ -2914,7 +2918,7 @@ async def test_a_stuck_stop_is_cancelled_on_a_plain_tick(monkeypatch, caplog, cu
                 bridge._cmd_lock.release()
                 held = False
                 assert await _wait_for(lambda: writes() == 1, timeout=5.0)  # the fresh write
-                await asyncio.sleep(0.2)
+                assert await _wait_for(fresh.done, timeout=5.0)  # returned, callback run
             assert await _wait_for(stuck.cancelled)
             if ending != "waits_for_the_lock":
                 assert await _wait_for(lambda: not bridge._cmd_lock.locked())  # for the reconnect
@@ -2928,7 +2932,11 @@ async def test_a_stuck_stop_is_cancelled_on_a_plain_tick(monkeypatch, caplog, cu
             assert bridge.state == "FAULT"
             if ending != "waits_for_the_lock":
                 assert bridge.weight_enabled is True
-            assert not any(e.get("reason") == reason for e in events)  # no write returned for it
+            cutouts = [e for e in events if e.get("reason") == reason]
+            if ending == "waits_for_the_lock":
+                assert len(cutouts) == 1  # once, after the fresh write returned
+            else:
+                assert cutouts == []  # no write returned for it
             with pytest.raises(RuntimeError):
                 await bridge.enable_resistance()
     finally:
@@ -3153,6 +3161,273 @@ async def test_a_cancelled_stops_young_write_stays_supervised(monkeypatch, caplo
         await _wait_for(lambda: not bridge._off_write_started)  # the worker has returned
 
 
+async def test_a_release_behind_a_hung_cancelled_stop_keeps_the_weight_possibly_on(monkeypatch):
+    """A watchdog stop's write hangs inside swolectl (holding its write lock). At the stop's
+    deadline the write is past DISENGAGE_WRITE_STUCK_SEC: the stop is cancelled and the link
+    declared lost, which frees _cmd_lock while the worker still hangs. A queued Stock release
+    then gets the lock; its own disengage fails (link lost), and its close (which sends a
+    disable under the same write lock, as swolectl's does) waits behind the hung write. Nothing
+    may report the weight off meanwhile: FAULT with weight_enabled True. Once the write lets go
+    and the close returns, the release completes (STOCK_MODE) with the weight still counted as
+    possibly on, so the next Custom bring-up disengages and confirms first."""
+    monkeypatch.setattr(motor_bridge_mod, "LOOP_STOP_STUCK_SEC", 10.0)
+    monkeypatch.setattr(motor_bridge_mod, "DISENGAGE_WRITE_STUCK_SEC", 5.0)
+    bridge, ctrl, log, _events, opened = await _bridge_with_supervision_by_hand(monkeypatch)
+    write_lock = threading.Lock()  # swolectl's _write_lock
+    in_write, hang = threading.Event(), threading.Event()
+    real_disable = ctrl.disable_resistance
+
+    def hangs_once():
+        ctrl.disable_resistance = real_disable
+        with write_lock:
+            ctrl._write("disable_resistance")
+            in_write.set()
+            hang.wait(10.0)
+
+    def close_like_swolectl():
+        log.append(("ctrl", "close"))
+        with write_lock:  # swolectl's close() sends its own disable under the write lock
+            ctrl._write("disable_resistance")
+        ctrl.closed = True
+        ctrl._stop.set()
+
+    ctrl.close = close_like_swolectl
+    release = None
+    try:
+        bridge.update_heartbeat()
+        await bridge.enable_resistance()
+        assert bridge.weight_enabled is True
+        ctrl.disable_resistance = hangs_once
+        dispatched = time.monotonic()
+        bridge._dispatch_loop_stop("Heartbeat watchdog", dispatched, escalates=True)
+        stop = bridge._loop_stop_task
+        assert await _wait_for(in_write.is_set)
+        (started,) = bridge._off_write_started.values()
+        await bridge._supervise_loop_stop(max(dispatched + 10.01, started + 5.01))
+        assert bridge._link_lost
+        assert await _wait_for(stop.done)
+        assert not bridge._cmd_lock.locked()  # the release can take it
+        release = asyncio.ensure_future(bridge.release_port())
+        assert await _wait_for(lambda: ("ctrl", "close") in log)
+        await asyncio.sleep(0.3)
+        assert not release.done()  # the close waits behind the hung write
+        assert bridge.weight_enabled is True and bridge.state == "FAULT"
+        assert not bridge._board_disengage_confirmed()
+        hang.set()  # the hung write lets go; the close's own disable goes out
+        await asyncio.wait_for(release, timeout=5.0)
+        assert bridge.state == "STOCK_MODE"
+        assert bridge.weight_enabled is True  # still possibly on: a bring-up confirms first
+        await bridge.disable_resistance()  # e.g. the kiosk's socket closing: nothing sent
+        assert bridge.weight_enabled is True
+        await bridge.release_port()  # a second Switch to Stock (or shutdown): nothing sent
+        assert bridge.weight_enabled is True
+        assert opened == []
+    finally:
+        hang.set()
+        if release is not None:
+            await asyncio.gather(release, return_exceptions=True)
+        await bridge._settle_loop_stop()
+
+
+async def test_a_release_does_not_hide_a_young_cancelled_stops_hung_write(monkeypatch, caplog):
+    """A watchdog stop got _cmd_lock late; its write W hangs inside swolectl (holding its write
+    lock). At the stop's deadline W is under DISENGAGE_WRITE_STUCK_SEC old, so it isn't counted
+    as hung: the stop is cancelled and W runs on as an orphan. A release queued for _cmd_lock
+    takes it, retires the link generation and blocks loop stops; its own disengage waits behind
+    W. W must still be supervised by the controller it was sent to, not hidden by the release's
+    generation bump: once W is DISENGAGE_WRITE_STUCK_SEC old, the link is declared lost (so the
+    loop's reconnect waits behind the release's lock and a process watchdog can act), with FAULT
+    and the weight possibly on. Nothing reports the weight off, also after W lets go and the
+    release completes."""
+    monkeypatch.setattr(motor_bridge_mod, "LOOP_STOP_STUCK_SEC", 10.0)
+    monkeypatch.setattr(motor_bridge_mod, "DISENGAGE_WRITE_STUCK_SEC", 5.0)
+    bridge, ctrl, log, events, opened = await _bridge_with_supervision_by_hand(monkeypatch)
+    write_lock = threading.Lock()  # swolectl's _write_lock
+    in_write, hang = threading.Event(), threading.Event()
+    real_disable = ctrl.disable_resistance
+    calls: list = []
+
+    def disable_like_swolectl():
+        calls.append(True)
+        with write_lock:
+            if len(calls) == 1:
+                ctrl._write("disable_resistance")
+                in_write.set()
+                hang.wait(10.0)  # W: stuck in the write
+            else:
+                real_disable()
+
+    def close_like_swolectl():
+        log.append(("ctrl", "close"))
+        with write_lock:
+            ctrl._write("disable_resistance")
+        ctrl.closed = True
+        ctrl._stop.set()
+
+    ctrl.close = close_like_swolectl
+    release = None
+    try:
+        bridge.update_heartbeat()
+        await bridge.enable_resistance()
+        ctrl.disable_resistance = disable_like_swolectl
+        bridge._dispatch_loop_stop("Heartbeat watchdog", time.monotonic(), escalates=True)
+        stop = bridge._loop_stop_task
+        assert await _wait_for(in_write.is_set)
+        (w_token,) = bridge._off_write_started
+        # As if the stop was dispatched 10 s ago and got _cmd_lock 6 s late: W is 4 s old.
+        t = time.monotonic()
+        bridge._loop_stop_started = t - 10.01
+        bridge._off_write_started[w_token] = t - 4.0
+        release = asyncio.ensure_future(bridge.release_port())  # queued for _cmd_lock
+        await asyncio.sleep(0.05)
+        assert not release.done()
+        with caplog.at_level("CRITICAL", logger="tonal-daemon"):
+            await bridge._supervise_loop_stop(t)  # the stop's deadline: W 4 s old
+            assert await _wait_for(stop.done)
+            assert not bridge._link_lost  # not counted as hung
+            assert w_token in bridge._orphaned_off_writes
+            # The release takes the lock; its own disengage waits behind W in swolectl.
+            assert await _wait_for(lambda: len(calls) == 2)
+            assert bridge._loop_stops_blocked
+            assert bridge.weight_enabled is True and bridge.state == "FAULT"
+            await bridge._supervise_loop_stop(t + 0.5)  # W still young: nothing yet
+            assert not bridge._link_lost
+            await bridge._supervise_loop_stop(t + 1.01)  # W hung; the release's is young
+            assert bridge._link_lost
+            assert any("whose caller was cancelled" in r.getMessage() for r in caplog.records)
+        assert bridge.weight_enabled is True and bridge.state == "FAULT"
+        assert not release.done()  # still behind W
+        assert not any(e.get("reason") == "WATCHDOG_HEARTBEAT_TIMEOUT" for e in events)
+        hang.set()  # W lets go: the release's write, then its close, go through
+        await asyncio.wait_for(release, timeout=5.0)
+        assert bridge.state == "STOCK_MODE"
+        assert bridge.weight_enabled is True  # never reported off: a bring-up confirms first
+        assert opened == []
+    finally:
+        hang.set()
+        if release is not None:
+            await asyncio.gather(release, return_exceptions=True)
+        await bridge._settle_loop_stop()
+
+
+async def test_a_release_whose_own_write_hangs_declares_the_link_lost(monkeypatch, caplog):
+    """No loop stop involved: a release's own disengage write hangs. While it blocks loop stops
+    no stop deadline sees that write, so the supervision checks every disengage write in flight
+    on the current controller: once it is DISENGAGE_WRITE_STUCK_SEC old, the link is declared
+    lost (FAULT, weight possibly on), so the loop's reconnect waits behind the release's lock.
+    Before that, nothing. When the write lets go, the release completes, never reporting off."""
+    monkeypatch.setattr(motor_bridge_mod, "DISENGAGE_WRITE_STUCK_SEC", 5.0)
+    bridge, ctrl, _log, _events, opened = await _bridge_with_supervision_by_hand(monkeypatch)
+    in_write, gate = _held_write(ctrl)
+    release = None
+    try:
+        bridge.update_heartbeat()
+        await bridge.enable_resistance()
+        release = asyncio.ensure_future(bridge.release_port())
+        assert await _wait_for(in_write.is_set)
+        (started,) = bridge._off_write_started.values()
+        assert bridge._loop_stops_blocked
+        await bridge._supervise_loop_stop(started + 4.9)
+        assert not bridge._link_lost
+        with caplog.at_level("CRITICAL", logger="tonal-daemon"):
+            await bridge._supervise_loop_stop(started + 5.01)
+        assert bridge._link_lost
+        assert any("being released" in r.getMessage() for r in caplog.records)
+        assert bridge.weight_enabled is True and bridge.state == "FAULT"
+        assert not release.done()
+        gate.set()
+        await asyncio.wait_for(release, timeout=5.0)
+        assert bridge.state == "STOCK_MODE"
+        assert bridge.weight_enabled is True  # its write was on a link since retired
+        assert opened == []
+    finally:
+        gate.set()
+        if release is not None:
+            await asyncio.gather(release, return_exceptions=True)
+        await bridge._settle_loop_stop()
+
+
+async def test_a_release_that_fails_while_a_cancelled_write_runs_keeps_the_weight_possibly_on(
+    monkeypatch,
+):
+    """The link is not lost: a guard-style stop (not resent) is cancelled at its deadline while
+    its write is young and still running. A release then takes the lock and its own disengage
+    fails at once. With the earlier write still running on that controller, nothing confirms
+    the board off: the release keeps the weight counted as possibly on (FAULT, then STOCK_MODE
+    with weight_enabled True)."""
+    monkeypatch.setattr(motor_bridge_mod, "LOOP_STOP_STUCK_SEC", 10.0)
+    monkeypatch.setattr(motor_bridge_mod, "DISENGAGE_WRITE_STUCK_SEC", 5.0)
+    bridge, ctrl, _log, _events, opened = await _bridge_with_supervision_by_hand(monkeypatch)
+    in_write, gate = _held_write(ctrl)
+    try:
+        bridge.update_heartbeat()
+        await bridge.enable_resistance()
+        t = time.monotonic()
+        bridge._dispatch_loop_stop("Uncommanded-engage guard", t - 9.0, escalates=False)
+        stop = bridge._loop_stop_task
+        assert await _wait_for(in_write.is_set)
+        await bridge._supervise_loop_stop(t + 1.01)  # the stop's deadline; its write ~1 s old
+        assert await _wait_for(stop.done)
+        assert not bridge._link_lost  # young: not a hung write path
+        assert bridge._off_write_started  # but the cancelled stop's write still runs
+
+        def fails():
+            raise ControllerError("write failed")
+
+        ctrl.disable_resistance = fails
+        await asyncio.wait_for(bridge.release_port(), timeout=5.0)
+        assert bridge.state == "STOCK_MODE"
+        assert bridge.weight_enabled is True
+        assert opened == []
+    finally:
+        gate.set()
+        await bridge._settle_loop_stop()
+
+
+async def test_a_cancelled_stops_running_write_blocks_confirmation_until_it_returns(monkeypatch):
+    """A watchdog stop is cancelled at its deadline while its write is still young (in its
+    worker thread), and sent afresh. The fresh write returns and clears the failed record, and
+    off samples follow it. But the cancelled write still runs on the same link: no confirmation
+    until its thread returns. When it returns (no sample after it yet), it still doesn't confirm:
+    only a sample after its return does."""
+    monkeypatch.setattr(motor_bridge_mod, "LOOP_STOP_STUCK_SEC", 10.0)
+    monkeypatch.setattr(motor_bridge_mod, "DISENGAGE_WRITE_STUCK_SEC", 5.0)
+    bridge, ctrl, _log, _events, _opened = await _bridge_with_supervision_by_hand(monkeypatch)
+    gate = None
+    try:
+        bridge.update_heartbeat()
+        await bridge.enable_resistance()
+        in_write, gate = _held_write(ctrl)
+        dispatched = time.monotonic() - 9.0  # it waited 9 s for the lock
+        bridge._dispatch_loop_stop("Heartbeat watchdog", dispatched, escalates=True)
+        first = bridge._loop_stop_task
+        assert await _wait_for(in_write.is_set)
+        await bridge._supervise_loop_stop(dispatched + 10.01)  # stop expired, write ~1 s old
+        assert await _wait_for(first.done)
+        assert not bridge._link_lost
+        fresh = bridge._loop_stop_task
+        assert fresh is not None and fresh is not first
+        assert await _wait_for(fresh.done)  # the fresh write returned
+        assert bridge._off_write_failed is False and bridge.weight_enabled is False
+        after_fresh = ctrl.telemetry
+        assert await _wait_for(lambda: ctrl.telemetry is not after_fresh)  # newer off samples
+        assert ctrl.telemetry.device_enabled is False
+        assert not bridge._latest_disengage_write_confirmed()  # the cancelled write still runs
+        assert not bridge._board_disengage_confirmed()
+        with ctrl._sample_lock:
+            ctrl.sends_samples = False  # no sample after its return, yet
+        gate.set()
+        assert await _wait_for(lambda: not bridge._off_write_started)  # its thread returned
+        assert not bridge._latest_disengage_write_confirmed()
+        ctrl.resume_samples()  # a sample after its return
+        assert await _wait_for(bridge._latest_disengage_write_confirmed)
+        assert bridge._board_disengage_confirmed()
+    finally:
+        if gate is not None:
+            gate.set()
+        await bridge._settle_loop_stop()
+
+
 async def test_a_cancelled_disengage_write_stays_on_record_until_its_thread_returns(monkeypatch):
     """Cancelling the caller of a disengage write can't stop its worker thread. The write counts
     as failed at once, but its start time stays on record (the hang check in
@@ -3346,11 +3621,24 @@ async def test_no_loop_stop_starts_during_the_release_write(monkeypatch):
         await bridge.enable_resistance()
         mark = len(log)
         ctrl.disable_resistance = slow_release_write
+        checks: list = []
+        real_check = bridge._check_watchdog
+
+        async def check_watchdog():
+            expired = time.monotonic() - bridge.last_heartbeat > bridge.watchdog_timeout_sec
+            handled = await real_check()
+            checks.append((expired, handled))
+            return handled
+
+        monkeypatch.setattr(bridge, "_check_watchdog", check_watchdog)
         release = asyncio.ensure_future(bridge.release_port())
         assert await _wait_for(in_write.is_set)
-        await asyncio.sleep(0.6)  # the heartbeat expires while the release writes
+        bridge.last_heartbeat = time.monotonic() - 10.0  # expired while the release writes
+        # Two completed watchdog checks that saw it expired, with the weight still on.
+        assert await _wait_for(lambda: sum(1 for e, _ in checks if e) >= 2)
         assert bridge.weight_enabled is True  # the watchdog's trigger holds
         assert bridge._loop_stop_task is None  # but no stop was started
+        assert not any(handled for _, handled in checks)
         go_on.set()
         await release
         await asyncio.sleep(0.2)
@@ -4057,11 +4345,13 @@ async def test_a_queued_failsafe_disengage_leaves_the_retry_to_the_loop_after_a_
         mark = len(log)
         ctrl._new_sample(left_cable_position=None)
         assert await _wait_for(lambda: bridge.state == "FAULT" and queued)  # waiting for the lock
+        queued_stop = bridge._loop_stop_task
+        assert queued_stop is not None and not queued_stop.done()
         assert log[mark:] == []
         release.set()
         with pytest.raises(RuntimeError, match="entered FAULT during the enable"):
             await enabling
-        await asyncio.sleep(0.5)
+        await asyncio.wait_for(asyncio.shield(queued_stop), timeout=5.0)  # it has run
         assert log[mark:].count(("ctrl", "disable_resistance")) == 1  # the cleanup's only
         assert bridge.state == "FAULT"
         assert bridge.weight_enabled is True
@@ -7235,8 +7525,8 @@ async def test_startup_with_the_latch_on_disengages_and_confirms_first(monkeypat
 @pytest.mark.parametrize("board", ["confirms_off", "latch_stays_on"])
 async def test_stock_to_custom_disengages_first_on_the_new_link(monkeypatch, board):
     """release_port() hands the board to the Stock app, which may leave resistance on (and
-    release_port() marks the weight off even if its own disengage failed). The next open must
-    disengage and confirm before reporting IDLE_WEIGHT_OFF."""
+    release_port() reports the weight off once its own disengage write returned, which confirms
+    nothing). The next open must disengage and confirm before reporting IDLE_WEIGHT_OFF."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.5)
     log: list = []
