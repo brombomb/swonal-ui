@@ -192,45 +192,6 @@ class PendingPowerRecordTest {
         assertTrue(store.write(Phase.DISPATCH_POSSIBLE))
     }
 
-    /** [android.util.AtomicFile]'s write half on Android 6, on real files: the backup is `<base>.bak`. */
-    private class Api23AtomicWriter(private val base: java.io.File) : PendingPowerRecord.AtomicWriter {
-        private val backup = java.io.File(base.path + ".bak")
-        override fun startWrite(): java.io.FileOutputStream {
-            if (base.exists()) {
-                if (!backup.exists()) base.renameTo(backup) else base.delete()
-            }
-            return java.io.FileOutputStream(base)
-        }
-        override fun finishWrite(out: java.io.FileOutputStream) {
-            runCatching { out.fd.sync() } // Android 6 ignores a failure here
-            out.close()
-            backup.delete()
-        }
-        override fun failWrite(out: java.io.FileOutputStream) {
-            out.close()
-            base.delete()
-            backup.renameTo(base)
-        }
-    }
-
-    /** A record file written through [PendingPowerRecord.writeAtomically] with [sync]. */
-    private class SyncedRecordFile(dir: java.io.File, var sync: (java.io.FileDescriptor) -> Unit) : PendingPowerRecord.RecordFile {
-        override val base = java.io.File(dir, "pending_power_record")
-        private val backup = java.io.File(base.path + ".bak")
-        var syncs = 0
-        override fun read(): ByteArray? = when {
-            backup.exists() -> backup.readBytes()
-            base.exists() -> base.readBytes()
-            else -> null
-        }
-        override fun write(bytes: ByteArray): Boolean =
-            PendingPowerRecord.writeAtomically(Api23AtomicWriter(base), bytes) { fd -> syncs++; sync(fd) }
-        override fun delete() {
-            base.delete()
-            backup.delete()
-        }
-    }
-
     @Test
     fun `the record is synced before the write is finished`(@org.junit.jupiter.api.io.TempDir dir: java.io.File) {
         val file = SyncedRecordFile(dir) { it.sync() }
