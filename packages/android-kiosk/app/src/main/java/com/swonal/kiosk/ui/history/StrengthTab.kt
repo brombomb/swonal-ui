@@ -248,6 +248,7 @@ private class StrengthPanel(
         memory.beginView()
         body.removeAllViews()
         addScoreCard(card)
+        StrengthChartSection.addTo(body, host, report)
         addRegionCards(report.current)
         hasContent = true
         shown = StrengthShown(report, key.unit, card)

@@ -19,6 +19,9 @@ internal object StrengthChartSection {
     private const val CHART_HEIGHT_DP = 240
     private const val CHIP_HEIGHT_DP = 48
     private const val CHIP_GAP_DP = 8
+    private const val CARD_RADIUS_DP = 16f
+    private const val CARD_GAP_DP = 10
+    private const val TITLE_TEXT_SP = 18f
 
     /** Adds the section to [parent] when the overall score has at least two workouts; otherwise adds nothing. */
     fun addTo(parent: LinearLayout, host: HistoryHost, report: StrengthReport) {
@@ -112,13 +115,16 @@ internal object StrengthChartSection {
         chart.onSelect = { i -> shown.getOrNull(i)?.let { showCaption(it) } }
         render()
 
+        // A card like the tab's other sections.
         parent.addView(LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
+            background = p.surfaceCardDrawable(ctx.resources.displayMetrics.density, CARD_RADIUS_DP)
+            setPadding(host.dp(16), host.dp(14), host.dp(16), host.dp(14))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                .apply { topMargin = host.dp(16) }
+                .apply { bottomMargin = host.dp(CARD_GAP_DP) }
             addView(TextView(ctx).apply {
                 text = "Over time"
-                textSize = 20f
+                textSize = TITLE_TEXT_SP
                 typeface = SwonalFonts.interBlack(ctx)
                 setTextColor(p.textPrimary)
                 setPadding(0, 0, 0, host.dp(10))

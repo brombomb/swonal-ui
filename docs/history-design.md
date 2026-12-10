@@ -186,6 +186,11 @@ live in `com.swonal.kiosk.strength` (`StrengthMoves`, `StrengthEngine`).
   change since the previous workout that had a scored set ("▲ 8 since Mar 3" / "▼ 3 since …"; nothing
   when it is unchanged or the first score). Below it, Upper body, Lower body and Core, each with its
   muscle groups; a part the lifter hasn't trained reads "Not counted yet".
+- Between the score and the parts, "Over time" charts the score after each workout that had a scored set
+  (the exercise chart's view): Overall or one trained part (a workout without that part is skipped), over
+  3 months / 1 year / All (opens on the shortest range with two workouts). A ringed dot beat every earlier
+  score of that line, over all history; tapping one shows "Mar 3, 2026 · 512". Hidden until the lifter
+  has two scored workouts; a range or part with fewer than two says so instead of drawing.
 - With no scored set yet it says "No Strength Score yet" and "Do any workout to get your first Strength
   Score." A failed read shows an error with Try again, never zeros.
 - It reads `strengthReportFor` off the main thread and reloads while shown when a set is logged, edited or
