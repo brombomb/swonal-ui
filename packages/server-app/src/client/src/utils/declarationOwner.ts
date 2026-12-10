@@ -15,12 +15,15 @@ export const DECLARED_BY_KEY = 'swonal_declared_accessory_page';
 /** The owner that made it, which its clear names: kept when another owner takes it over. */
 export const DECLARATION_OWNER_KEY = 'swonal_declared_accessory_owner';
 /**
- * Set while a clear is owed as unsaved (answered `NOT_PERSISTED`, or followed or refused by a declaration that wasn't
- * saved): the id of the server's daemon link it failed on ('' unknown), so a reload sends it again only once another
+ * Set while a clear is owed as unsaved (answered `NOT_PERSISTED`, followed or refused by a declaration that wasn't
+ * saved, or still owed when its page declared again): the id of the server's daemon link it failed on ('' unknown), so a reload sends it again only once another
  * link is seen.
  */
 export const UNSAVED_CLEAR_LINK_KEY = 'swonal_declared_accessory_unsaved_clear';
-/** The owner that unsaved clear names: kept apart from the declaration's, which a newer declaration replaces. */
+/**
+ * The owners those unsaved clears name (a JSON array): kept apart from the declaration's, which a newer declaration
+ * replaces.
+ */
 export const UNSAVED_CLEAR_OWNER_KEY = 'swonal_declared_accessory_unsaved_clear_owner';
 /**
  * The owner that last went away for good in this tab (a reload, a page closed, a remount): noted as it goes, so the
@@ -58,38 +61,52 @@ function forgetDeclaration(storage: DeclarationStorage): void {
 
 /**
  * Stores what owner [ownerId]'s declaration tells it ([declared], see [PersistedDeclaration]): a declaration it made,
- * only an unsaved clear owed (with [daemonLinkId], the server's daemon link it failed on), or nothing owed; and
- * [unsavedClearOwner], the owner an unsaved clear still owed names (null: none), kept with a declaration made after it
- * (with the link it failed on), so that declaration doesn't drop it. Throws when storage fails.
+ * only unsaved clears owed (with [daemonLinkId], the server's daemon link they failed on), or nothing owed; and
+ * [unsavedClearOwners], the owners the unsaved clears still owed name (null: none), kept with a declaration made after
+ * them (with the link they failed on), so that declaration doesn't drop them. Throws when storage fails.
  */
 export function storeDeclaration(
   storage: DeclarationStorage,
   declared: PersistedDeclaration,
   ownerId: string,
   daemonLinkId: string | null,
-  unsavedClearOwner: string | null = null
+  unsavedClearOwners: string[] | null = null
 ): void {
   if (declared === UNSAVED_CLEAR) {
-    // No declaration (nor a clear of one) owed any more: only the unsaved clear, under this owner.
+    // No declaration (nor a clear of one) owed any more: only the unsaved clears, under this owner.
     storage.setItem(DECLARED_ACCESSORY_KEY, UNSAVED_CLEAR);
     storage.setItem(DECLARED_BY_KEY, ownerId);
     storage.removeItem(DECLARATION_OWNER_KEY);
     storage.setItem(UNSAVED_CLEAR_LINK_KEY, daemonLinkId ?? '');
-    storage.setItem(UNSAVED_CLEAR_OWNER_KEY, unsavedClearOwner ?? ownerId);
+    storage.setItem(UNSAVED_CLEAR_OWNER_KEY, JSON.stringify(unsavedClearOwners ?? [ownerId]));
   } else if (declared) {
     storage.setItem(DECLARED_ACCESSORY_KEY, declared);
     storage.setItem(DECLARED_BY_KEY, ownerId);
     storage.setItem(DECLARATION_OWNER_KEY, ownerId);
-    if (unsavedClearOwner === null) {
+    if (unsavedClearOwners === null) {
       storage.removeItem(UNSAVED_CLEAR_LINK_KEY);
       storage.removeItem(UNSAVED_CLEAR_OWNER_KEY);
     } else {
       if (storage.getItem(UNSAVED_CLEAR_LINK_KEY) === null) storage.setItem(UNSAVED_CLEAR_LINK_KEY, daemonLinkId ?? '');
-      storage.setItem(UNSAVED_CLEAR_OWNER_KEY, unsavedClearOwner);
+      storage.setItem(UNSAVED_CLEAR_OWNER_KEY, JSON.stringify(unsavedClearOwners));
     }
   } else {
     forgetDeclaration(storage);
   }
+}
+
+/**
+ * The owners stored under [UNSAVED_CLEAR_OWNER_KEY] ([stored]): a JSON array of strings, or [fallback] alone when
+ * there is none or it can't be read.
+ */
+function ownerList(stored: string | null, fallback: string): string[] {
+  try {
+    const parsed: unknown = stored === null ? null : JSON.parse(stored);
+    if (Array.isArray(parsed) && parsed.length > 0 && parsed.every((o) => typeof o === 'string')) return parsed;
+  } catch {
+    // Not a list: read as none.
+  }
+  return [fallback];
 }
 
 /** What an earlier mount left owed ([leftBehindDeclaration]). */
@@ -100,8 +117,8 @@ export type LeftBehind = {
   held: boolean;
   /** For a clear owed as unsaved, the daemon link it failed on ('' unknown); null when none is owed. */
   unsavedClearLink: string | null;
-  /** The owner that unsaved clear names; null when none is owed. */
-  unsavedClearOwner: string | null;
+  /** The owners those unsaved clears name; null when none is owed. */
+  unsavedClearOwners: string[] | null;
 };
 
 /**
@@ -116,10 +133,10 @@ export function leftBehindDeclaration(storage: DeclarationStorage): LeftBehind {
       owner,
       held: isAccessoryType(storage.getItem(DECLARED_ACCESSORY_KEY)),
       unsavedClearLink,
-      unsavedClearOwner: unsavedClearLink === null ? null : storage.getItem(UNSAVED_CLEAR_OWNER_KEY) ?? owner,
+      unsavedClearOwners: unsavedClearLink === null ? null : ownerList(storage.getItem(UNSAVED_CLEAR_OWNER_KEY), owner),
     };
   } catch {
-    return { owner: '', held: true, unsavedClearLink: null, unsavedClearOwner: null };
+    return { owner: '', held: true, unsavedClearLink: null, unsavedClearOwners: null };
   }
 }
 

@@ -45,6 +45,8 @@ describe('AccessoryDeclaration', () => {
     // Its whole interface: no input carries a motor attachment the browser saw.
     expect(Object.getOwnPropertyNames(AccessoryDeclaration.prototype).sort()).toEqual(
       [
+        'addUnsaved',
+        'answered',
         'clear',
         'clearMessage',
         'clearRefused',
@@ -57,9 +59,12 @@ describe('AccessoryDeclaration', () => {
         'notSent',
         'reconnected',
         'replied',
+        'requestSeq',
         'save',
+        'saveState',
         'stepAttachmentRefused',
         'stepAttachmentSent',
+        'unsavedClear',
         'workoutEnded',
       ].sort()
     );
@@ -297,7 +302,7 @@ describe('AccessoryDeclaration', () => {
 
   it("owes an unsaved clear left behind by a reload only after a daemon link drop, naming its owner", () => {
     const d = new AccessoryDeclaration(() => {}, 'mount-2');
-    d.leftBehind('mount-1', 'mount-1');
+    d.leftBehind('mount-1', ['mount-1']);
     // The same daemon link: the daemon's file is as that clear left it, so nothing is sent.
     expect(d.reconnected()).toBeNull();
     d.linkDropped();
@@ -356,7 +361,7 @@ describe('AccessoryDeclaration', () => {
     d.replied('BAR', true);
     expect(kept).toEqual([]);
     // The check then finds A gone: B owes A's unsaved clear, sent after a daemon link drop.
-    d.leftBehind('mount-a', 'mount-a');
+    d.leftBehind('mount-a', ['mount-a']);
     d.linkDropped(true);
     expect(d.reconnected()).toEqual({ ...declare(null), owner: 'mount-a' });
   });
@@ -726,30 +731,31 @@ describe('AccessoryDeclaration', () => {
   });
 
   it("keeps an earlier mount's unsaved clear apart from a newer declaration, until one is seen saved after it", () => {
-    const kept: Array<[string | null, string | null]> = [];
+    const kept: Array<[string | null, string[] | null]> = [];
     const mount = () => new AccessoryDeclaration((declared, owner) => kept.push([declared, owner]), 'mount-b');
     // Mount B inherited mount A's failed bar clear, then declared the rope.
     const d = mount();
-    d.leftBehind('', 'mount-a', false);
+    d.leftBehind('', ['mount-a'], false);
     d.stepAttachmentSent('ROPE');
     expect(d.stepAttachmentRefused()).toEqual({ ...declare('ROPE'), owner: 'mount-b' });
     // Stored with A's unsaved clear kept apart, so a reload still owes it.
-    expect(kept.at(-1)).toEqual(['ROPE', 'mount-a']);
+    expect(kept.at(-1)).toEqual(['ROPE', ['mount-a']]);
     // The rope's reply, not saved: the daemon's file may still name A's bar, so it stays.
     d.replied('ROPE', false);
-    expect(kept.at(-1)).toEqual(['ROPE', 'mount-a']);
-    // The rope cleared: B's clear names B; its save failed, so the retry still names A (the rope never saved).
+    expect(kept.at(-1)).toEqual(['ROPE', ['mount-a']]);
+    // The rope cleared: B's clear names B; its save failed, so the file may name A's bar (the rope never saved) or
+    // B's rope: both owners are owed, A's retried first.
     const clear = d.workoutEnded()!;
     expect(clear).toEqual({ ...declare(null), owner: 'mount-b' });
     d.replied(null, false, false, clear.request);
-    expect(kept.at(-1)).toEqual([UNSAVED_CLEAR, 'mount-a']);
+    expect(kept.at(-1)).toEqual([UNSAVED_CLEAR, ['mount-a', 'mount-b']]);
     d.linkDropped(true);
     expect(d.reconnected()).toEqual({ ...declare(null), owner: 'mount-a' });
 
     // The rope seen saved: the file names it now, so A's unsaved clear is retired, its stored copy too.
     kept.length = 0;
     const saved = mount();
-    saved.leftBehind('', 'mount-a', false);
+    saved.leftBehind('', ['mount-a'], false);
     saved.stepAttachmentSent('ROPE');
     saved.stepAttachmentRefused();
     saved.replied('ROPE', true);
@@ -764,16 +770,16 @@ describe('AccessoryDeclaration', () => {
   it("sends an earlier owner's unsaved clear at once when the left-behind declaration's clear is refused", () => {
     // A's bar clear failed to save; B inherited it, declared the rope (not saved) and reloaded. The daemon restarted
     // and restored A's bar from its file (saved, as far as the daemon knows).
-    const kept: Array<[string | null, string | null]> = [];
+    const kept: Array<[string | null, string[] | null]> = [];
     const d = new AccessoryDeclaration((declared, owner) => kept.push([declared, owner]), 'mount-c');
-    d.leftBehind('mount-b', 'mount-a', true);
+    d.leftBehind('mount-b', ['mount-a'], true);
     d.linkDropped(true);
     const ropeClear = d.reconnected()!;
     expect(ropeClear).toEqual({ ...declare(null), owner: 'mount-b' });
     // Refused for A's bar, held saved: B's clear is dropped, but A's goes out now, naming A.
     const retry = d.clearRefused('mount-b', ropeClear.request, true);
     expect(retry).toEqual({ ...declare(null), owner: 'mount-a' });
-    expect(kept.at(-1)).toEqual([UNSAVED_CLEAR, 'mount-a']);
+    expect(kept.at(-1)).toEqual([UNSAVED_CLEAR, ['mount-a']]);
     // Its own saved reply settles it.
     d.replied(null, true, false, retry!.request);
     expect(kept.at(-1)).toEqual([null, null]);
@@ -781,7 +787,7 @@ describe('AccessoryDeclaration', () => {
     expect(d.reconnected()).toBeNull();
     // A refusal of that resend itself, with the held declaration saved, drops it as before.
     const e = new AccessoryDeclaration(() => {}, 'mount-c');
-    e.leftBehind('mount-b', 'mount-a', true);
+    e.leftBehind('mount-b', ['mount-a'], true);
     const first = e.reconnected()!;
     const again = e.clearRefused('mount-b', first.request, true)!;
     expect(e.clearRefused('mount-a', again.request, true)).toBeNull();
@@ -789,15 +795,136 @@ describe('AccessoryDeclaration', () => {
     expect(e.reconnected()).toBeNull();
   });
 
+  it("takes a saved declaration's reply as what the file names, even with this client's clear of it in flight", () => {
+    const kept: Array<[string | null, string[] | null]> = [];
+    const mount = () => new AccessoryDeclaration((declared, owners) => kept.push([declared, owners]), 'mount-b');
+    // B inherited A's failed bar clear, declared the rope, and cleared it before the rope's reply came.
+    const d = mount();
+    d.leftBehind('', ['mount-a'], false);
+    d.stepAttachmentSent('ROPE');
+    d.stepAttachmentRefused();
+    const clear = d.workoutEnded()!;
+    // The rope's reply (it names no request): saved, so the file names the rope now, not A's bar.
+    d.replied('ROPE', true, false, null);
+    // B's clear, not saved: the file still names B's rope, so B's clear is owed, and A's isn't.
+    d.replied(null, false, false, clear.request);
+    expect(kept.at(-1)).toEqual([UNSAVED_CLEAR, ['mount-b']]);
+    d.linkDropped(true);
+    const retry = d.reconnected()!;
+    expect(retry).toEqual({ ...declare(null), owner: 'mount-b' });
+    // The restart restored B's rope: B's clear removes it, saved.
+    d.replied(null, true, false, retry.request);
+    expect(kept.at(-1)).toEqual([null, null]);
+
+    // The rope's reply lost: the file may name A's bar or B's rope, so both are owed, sent in turn. A refusal with the
+    // declaration held saved rules that owner out and sends the next.
+    const e = mount();
+    e.leftBehind('', ['mount-a'], false);
+    e.stepAttachmentSent('ROPE');
+    e.stepAttachmentRefused();
+    const lostClear = e.workoutEnded()!;
+    e.replied(null, false, false, lostClear.request);
+    expect(kept.at(-1)).toEqual([UNSAVED_CLEAR, ['mount-a', 'mount-b']]);
+    e.linkDropped(true);
+    const first = e.reconnected()!;
+    expect(first).toEqual({ ...declare(null), owner: 'mount-a' });
+    const second = e.clearRefused('mount-a', first.request, true)!;
+    expect(second).toEqual({ ...declare(null), owner: 'mount-b' });
+    expect(kept.at(-1)).toEqual([UNSAVED_CLEAR, ['mount-b']]);
+    e.replied(null, true, false, second.request);
+    expect(kept.at(-1)).toEqual([null, null]);
+    // Refused with the declaration held unsaved: kept, and nothing more is sent until the next daemon link drop.
+    const f = mount();
+    f.leftBehind('', ['mount-a', 'mount-b'], false);
+    f.linkDropped(true);
+    const tried = f.reconnected()!;
+    expect(f.clearRefused('mount-a', tried.request, false)).toBeNull();
+    expect(kept.at(-1)).toEqual([UNSAVED_CLEAR, ['mount-a', 'mount-b']]);
+  });
+
+  it("keeps a taken-over declaration's clear owed when this client declares before that clear went out", () => {
+    const kept: Array<[string | null, string[] | null]> = [];
+    const mount = () => new AccessoryDeclaration((declared, owners) => kept.push([declared, owners]), 'mount-b');
+    // B took over A's declaration while the daemon link was down: A's clear is queued, not sent.
+    const d = mount();
+    d.leftBehind('mount-a');
+    d.stepAttachmentSent('BAR');
+    expect(d.stepAttachmentRefused()).toEqual({ ...declare('BAR'), owner: 'mount-b' });
+    // The bar replaces A's declaration on the daemon, but only once saved does the file stop naming A's.
+    expect(kept.at(-1)).toEqual(['BAR', ['mount-a']]);
+    d.replied('BAR', false);
+    const clear = d.workoutEnded()!;
+    expect(clear).toEqual({ ...declare(null), owner: 'mount-b' });
+    d.replied(null, false, false, clear.request);
+    expect(kept.at(-1)).toEqual([UNSAVED_CLEAR, ['mount-a', 'mount-b']]);
+    d.linkDropped(true);
+    expect(d.reconnected()).toEqual({ ...declare(null), owner: 'mount-a' });
+    // The bar seen saved: A's is off the file.
+    const e = mount();
+    e.leftBehind('mount-a');
+    e.stepAttachmentSent('BAR');
+    e.stepAttachmentRefused();
+    e.replied('BAR', true);
+    expect(kept.at(-1)).toEqual(['BAR', null]);
+  });
+
+  it("doesn't rule out a clear still in flight on a reply to a write made before it landed", () => {
+    const kept: Array<[string | null, string[] | null]> = [];
+    const d = new AccessoryDeclaration((declared, owners) => kept.push([declared, owners]), 'mount-1');
+    d.stepAttachmentSent('ROPE');
+    d.stepAttachmentRefused();
+    const first = d.workoutEnded()!;
+    // Declared again before that clear's reply: its owner is owed until the file is seen past it.
+    d.stepAttachmentSent('BAR');
+    d.stepAttachmentRefused();
+    expect(kept.at(-1)).toEqual(['BAR', ['mount-1']]);
+    // Another app's write, saved, landed before that clear: it says nothing about what the clear left.
+    d.replied('HANDLES', true, false, null);
+    expect(kept.at(-1)).toEqual(['BAR', ['mount-1']]);
+    // Nor does another mount's clear, saved, with a later count: only this mount's own clears are in its order.
+    d.replied(null, true, false, 'mount-9.5');
+    expect(kept.at(-1)).toEqual(['BAR', ['mount-1']]);
+    // That clear's own reply, not saved: still owed. Then the bar saved: the file names the bar.
+    d.replied(null, false, true, first.request);
+    expect(kept.at(-1)).toEqual(['BAR', ['mount-1']]);
+    d.replied('BAR', true);
+    expect(kept.at(-1)).toEqual(['BAR', null]);
+    // A clear that never reached the daemon (LINK_LOST) stops being awaited once a later clear of this mount's is
+    // answered: replies come in order, so its own never comes.
+    const lost = new AccessoryDeclaration((declared, owners) => kept.push([declared, owners]), 'mount-3');
+    lost.stepAttachmentSent('ROPE');
+    lost.stepAttachmentRefused();
+    lost.replied('ROPE', true);
+    lost.workoutEnded();
+    lost.notSent();
+    lost.stepAttachmentSent('BAR');
+    lost.stepAttachmentRefused();
+    expect(kept.at(-1)).toEqual(['BAR', ['mount-3']]);
+    lost.replied('BAR', true);
+    expect(kept.at(-1)).toEqual(['BAR', ['mount-3']]);
+    const later = lost.workoutEnded()!;
+    lost.replied(null, true, false, later.request);
+    expect(kept.at(-1)).toEqual([null, null]);
+    // Its refusal with the declaration held saved rules it out too.
+    const e = new AccessoryDeclaration((declared, owners) => kept.push([declared, owners]), 'mount-2');
+    e.stepAttachmentSent('ROPE');
+    e.stepAttachmentRefused();
+    const refused = e.workoutEnded()!;
+    e.stepAttachmentSent('BAR');
+    e.stepAttachmentRefused();
+    expect(e.clearRefused('mount-2', refused.request, true)).toBeNull();
+    expect(kept.at(-1)).toEqual(['BAR', null]);
+  });
+
   it('with a declaration and an unsaved clear both left behind, clears the declaration first, naming its owner', () => {
-    const kept: Array<[string | null, string | null]> = [];
+    const kept: Array<[string | null, string[] | null]> = [];
     const d = new AccessoryDeclaration((declared, owner) => kept.push([declared, owner]), 'mount-c');
-    d.leftBehind('mount-b', 'mount-a', true);
+    d.leftBehind('mount-b', ['mount-a'], true);
     const clear = d.reconnected()!;
     expect(clear).toEqual({ ...declare(null), owner: 'mount-b' });
-    // Not saved: the unsaved clear still names A, sent after a daemon link drop.
+    // Not saved: the file may name A's or B's declaration, so both are owed, A's sent first after a daemon link drop.
     d.replied(null, false, false, clear.request);
-    expect(kept.at(-1)).toEqual([UNSAVED_CLEAR, 'mount-a']);
+    expect(kept.at(-1)).toEqual([UNSAVED_CLEAR, ['mount-a', 'mount-b']]);
     d.linkDropped(true);
     expect(d.reconnected()).toEqual({ ...declare(null), owner: 'mount-a' });
   });
