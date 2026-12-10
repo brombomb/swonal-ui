@@ -2775,9 +2775,10 @@ class MainActivity : AppCompatActivity() {
                     dispatch = {
                         // A refused earlier pass's record was written over by this one's.
                         recordNotCleared = false
-                        // The channel is released: re-assert the lock while the command runs. The
-                        // decision is final and DISPATCH_POSSIBLE is already on disk, so a keeper
-                        // reply from here on can't change anything.
+                        // Re-assert the lock while the command runs. The keeper's requests wait until
+                        // the attempt lets go of the lock channel (once perform() returns or fails);
+                        // the decision is final and DISPATCH_POSSIBLE is already on disk, so a keeper
+                        // reply can't change anything.
                         power.keepLockedUntilReboot(daemonUrl)
                         // Taps meanwhile must not queue "still running" toasts ahead of this one.
                         power.cancelAttemptInProgressToast()

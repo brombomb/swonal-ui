@@ -389,8 +389,10 @@ object PowerActionLockPolicy {
      * refuses on either path, even if it's over by the next reading ([weightEngagedNow] is checked
      * too).
      *
-     * On [BeforeCommand.GO] the channel is released (so the lock keeper can run again while the
-     * command does), and only then [dispatch] runs. Anything else runs [undo] (nothing was sent:
+     * On [BeforeCommand.GO] [dispatch] runs with the channel still held, so no other lock request
+     * can start between the final check and the command; it is let go once [dispatch] returns or
+     * throws (the command failed, or returned without taking the device down). Anything else runs
+     * [undo] (nothing was sent:
      * drop the pending-power record); [BeforeCommand.CONFIRM_OFF_FIRST] (this attempt's own
      * acquisition was acknowledged) then goes round again on the confirm-off path. The channel is
      * released on every way out.
@@ -446,7 +448,7 @@ object PowerActionLockPolicy {
                     )
                 }
                 if (next == BeforeCommand.GO) {
-                    owner.release()
+                    // Still owned: released below, once the command returned or failed.
                     dispatch()
                     return UntilCommand.Dispatched
                 }

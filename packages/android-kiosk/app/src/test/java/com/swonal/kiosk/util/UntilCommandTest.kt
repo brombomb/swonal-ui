@@ -94,7 +94,7 @@ class UntilCommandTest {
             undo = { undoCalls++ },
             dispatch = {
                 events += "dispatch"
-                assertFalse(channel.isOwned, "the channel is released before the command")
+                assertTrue(channel.isOwned, "the channel is held through the command")
                 duringDispatch()
                 dispatched = true
             }
@@ -198,7 +198,7 @@ class UntilCommandTest {
     }
 
     @Test
-    fun `another caller waits while the attempt owns the channel`() = runTest {
+    fun `another caller waits while the attempt owns the channel, through the command`() = runTest {
         val attempt = Attempt(this, startWithConfirmOff = false)
         var otherSent = false
         attempt.duringPrepare = {
@@ -210,8 +210,14 @@ class UntilCommandTest {
             assertFalse(otherSent)
             assertEquals(1, attempt.requestsSent, "only the attempt's own request went out")
         }
+        attempt.duringDispatch = {
+            // Not even during the command: nothing slips in between the final check and it.
+            runCurrent()
+            assertFalse(otherSent)
+            assertEquals(1, attempt.requestsSent)
+        }
         assertEquals(UntilCommand.Dispatched, attempt.run())
-        // Released before the command: it goes now.
+        // Released once the command returned: it goes now.
         runCurrent()
         assertEquals(2, attempt.requestsSent)
     }

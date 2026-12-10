@@ -113,26 +113,53 @@ object DevicePower {
     private const val PREFS = "swonal_power_action"
     private const val KEY_BOOT_ID = "locked_until_reboot_boot_id"
     private const val KEY_ELAPSED = "locked_until_reboot_elapsed_ms"
-    private const val KEY_PHASE = "locked_until_reboot_phase"
 
-    /** [PendingPowerRecord] in this app's preferences. */
-    private class PrefsStore(context: Context) : PendingPowerRecord.Store {
-        private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        override fun read(): PendingPowerRecord.Stored? {
-            if (!prefs.contains(KEY_ELAPSED)) return null
-            return PendingPowerRecord.Stored(
-                prefs.getString(KEY_BOOT_ID, "").orEmpty(),
-                prefs.getLong(KEY_ELAPSED, Long.MAX_VALUE),
-                prefs.getString(KEY_PHASE, null)
-            )
+    private const val RECORD_FILE = "pending_power_record"
+
+    /** [PendingPowerRecord] in an [android.util.AtomicFile] (the [PendingPowerRecord.FileStore] says why). */
+    private class AtomicRecordFile(override val base: java.io.File) : PendingPowerRecord.RecordFile {
+        private val atomic = android.util.AtomicFile(base)
+        override fun read(): ByteArray? =
+            try {
+                atomic.readFully()
+            } catch (_: java.io.FileNotFoundException) {
+                null
+            }
+        override fun write(bytes: ByteArray): Boolean {
+            var out: java.io.FileOutputStream? = null
+            return try {
+                out = atomic.startWrite()
+                out.write(bytes)
+                atomic.finishWrite(out) // syncs, then replaces the record
+                true
+            } catch (_: java.io.IOException) {
+                out?.let { atomic.failWrite(it) }
+                false
+            }
         }
-        override fun write(phase: PendingPowerRecord.Phase): Boolean =
-            prefs.edit()
-                .putString(KEY_BOOT_ID, bootId() ?: "")
-                .putLong(KEY_ELAPSED, SystemClock.elapsedRealtime())
-                .putString(KEY_PHASE, phase.name)
-                .commit()
-        override fun clear(): Boolean = prefs.edit().clear().commit()
+        override fun delete() = atomic.delete()
+    }
+
+    private fun recordStore(context: Context): PendingPowerRecord.Store {
+        // Builds before this one kept the record in preferences, without a phase.
+        val legacy = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return PendingPowerRecord.FileStore(
+            file = AtomicRecordFile(java.io.File(context.filesDir, RECORD_FILE)),
+            bootId = { bootId() },
+            elapsedMs = { SystemClock.elapsedRealtime() },
+            legacyRead = {
+                if (!legacy.contains(KEY_ELAPSED)) {
+                    null
+                } else {
+                    PendingPowerRecord.Stored(
+                        legacy.getString(KEY_BOOT_ID, "").orEmpty(),
+                        legacy.getLong(KEY_ELAPSED, Long.MAX_VALUE),
+                        null
+                    )
+                }
+            },
+            legacyClear = { if (legacy.contains(KEY_ELAPSED)) legacy.edit().clear().commit() }
+        )
     }
 
     /**
@@ -158,7 +185,7 @@ object DevicePower {
      */
     fun markLockedUntilReboot(context: Context, phase: PendingPowerRecord.Phase): Boolean {
         lockedUntilReboot.set(true)
-        return PrefsStore(context).write(phase)
+        return recordStore(context).write(phase)
     }
 
     private var lockKeeper: Job? = null
@@ -194,7 +221,7 @@ object DevicePower {
      * kiosk process in this boot would restore the record).
      */
     fun clearLockedUntilReboot(context: Context): Boolean {
-        val cleared = PendingPowerRecord.discard(PrefsStore(context))
+        val cleared = PendingPowerRecord.discard(recordStore(context))
         if (cleared) lockedUntilReboot.set(false)
         return cleared
     }
@@ -223,7 +250,7 @@ object DevicePower {
         // the first restore or a running attempt, and re-reading the marker could race that
         // attempt's rollback (reading it just before the rollback clears it).
         if (!restoredThisProcess.compareAndSet(false, true)) return false
-        if (!PendingPowerRecord.restore(PrefsStore(context), bootId(), SystemClock.elapsedRealtime())) return false
+        if (!PendingPowerRecord.restore(recordStore(context), bootId(), SystemClock.elapsedRealtime())) return false
         lockedUntilReboot.set(true)
         actionInProgress.set(true)
         return true
