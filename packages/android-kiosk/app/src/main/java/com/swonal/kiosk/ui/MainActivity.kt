@@ -227,15 +227,6 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // A fresh start outside an update: the app relaunched, so an update's relaunch fallback alarm
-        // isn't needed. During an update (this process still installing), or after one in this
-        // process that couldn't be settled (it may still commit), the alarm is still the fallback.
-        if (savedInstanceState == null &&
-            !com.swonal.kiosk.net.AppUpdateManager.isUpdateInProgress.get() &&
-            !com.swonal.kiosk.net.AppUpdateManager.unsettledInstallMayCommit.get()
-        ) {
-            com.swonal.kiosk.net.AppUpdateManager.cancelRelaunchWithoutRoot(this)
-        }
         savedInstanceState?.let {
             workoutSummaries = SummaryQueue(
                 pending = restoreWorkoutSummaries(it, STATE_PENDING_SUMMARY),
@@ -321,8 +312,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         // An update an earlier process didn't settle (it died, or the new APK replaced it): finish
-        // the daemon handoff, or lock the motor until reboot, before anything releases the lock.
-        com.swonal.kiosk.net.AppUpdateManager.restorePendingInstall(applicationContext, app.prefs.localDaemonUrl)
+        // the daemon handoff, or lock the motor until reboot, before anything releases the lock. Its
+        // records are read on IO; the startup release below waits for it. On a fresh start it also
+        // cancels an update's relaunch fallback alarm, unless an install may still replace this process.
+        val pendingInstallRecovery = com.swonal.kiosk.net.AppUpdateManager.recoverPendingInstall(
+            applicationContext,
+            app.prefs.localDaemonUrl,
+            freshStart = savedInstanceState == null
+        )
         // A Restart / Shut Down that didn't take the device down keeps the motor locked until reboot,
         // even across a kiosk process restart. Restoring that reads the disk, so it runs off the main
         // thread, once per process (a recreated activity awaits the same result); power actions and
@@ -333,6 +330,7 @@ class MainActivity : AppCompatActivity() {
         // Engaging and updates stay refused (MotorAdmission's startup gate, installed when the process
         // started) until the result below is applied.
         startupLockReleaseJob = lifecycleScope.launch {
+            pendingInstallRecovery.join()
             val restored = try {
                 powerRestore.await()
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -3356,6 +3354,11 @@ class MainActivity : AppCompatActivity() {
                 return
             }
         } else {
+            // An earlier process's install is still being settled at startup: it may lock the motor until reboot.
+            if (com.swonal.kiosk.net.AppUpdateManager.pendingInstallRecoveryRunning()) {
+                Toast.makeText(this, "Tonal is still starting up. Try again in a moment.", Toast.LENGTH_LONG).show()
+                return
+            }
             // One guard with the Stock Tonal toggle and hand-off: whichever starts first refuses
             // the other (see MotorAdmission), before the maintenance lock is asked for.
             when (com.swonal.kiosk.util.MotorAdmission.tryAdmitPowerAction()) {
@@ -3416,8 +3419,10 @@ class MainActivity : AppCompatActivity() {
                 // On a retry the daemon holds its lock in memory only, so a daemon restart drops it:
                 // it is requested again below (it's idempotent); stay locked whatever the answer.
                 if (!retryWhileLocked) {
-                    // A late startup release must not clear the lock taken below.
+                    // A late startup release, or a finished update's daemon handoff releasing the lock,
+                    // must not clear the lock taken below.
                     startupLockReleaseJob?.join()
+                    com.swonal.kiosk.net.AppUpdateManager.awaitDaemonHandoffRelease()
                     // Daemon-enforced: disengages and refuses every engage path until released or
                     // reboot. Attempted counts too: the daemon may have applied it even if the
                     // response was lost.
@@ -3588,6 +3593,12 @@ class MainActivity : AppCompatActivity() {
                     // owned the lock channel), the engage block and actionInProgress until reboot.
                     power.keepLockedUntilReboot(daemonUrl)
                     repo.holdEngageBlockForPowerAction()
+                    return@launch
+                }
+                // A finished update's daemon handoff still owns the lock and the engage block: it
+                // releases them once the new daemon runs (or keeps them until reboot).
+                if (com.swonal.kiosk.net.AppUpdateManager.daemonHandoffInProgress.get()) {
+                    power.actionInProgress.set(false)
                     return@launch
                 }
                 // Aborted before the command, or the command failed quickly: engaging is allowed again.
