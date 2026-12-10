@@ -74,6 +74,30 @@ describe("server-app's load checks read the command daemon's state", () => {
         ...fields,
       })
     );
+  /**
+   * Sends the daemon a frame with [fields] until the browser gets a reading of it: the daemon's relayed frame, or the
+   * daemon_decision sent in its place while a paired kiosk's frames are shown. The server reads the daemon's state
+   * from that frame before it relays anything of it, so a load sent after this is checked against it.
+   */
+  async function daemonReading(fields: { weight_enabled: boolean; link_lost?: boolean }) {
+    const before = browser.got.length;
+    const linkLost = fields.link_lost ?? false;
+    const read = () =>
+      browser.got
+        .slice(before)
+        .some(
+          (m) =>
+            ((m.type === 'telemetry' && m.source === 'daemon') || m.type === 'daemon_decision') &&
+            m.weight_enabled === fields.weight_enabled &&
+            m.link_lost === linkLost
+        );
+    // A daemon_decision that reads as the last one goes out at most every 250 ms, so keep the frames coming.
+    for (let tries = 0; tries < 100 && !read(); tries += 1) {
+      daemonFrame(fields);
+      await pause(30);
+    }
+    await until('the daemon reading relayed', read);
+  }
   const kioskFrame = (weightEnabled: boolean) =>
     kiosk.ws.send(JSON.stringify({ type: 'telemetry', weight_enabled: weightEnabled, accessory: 'HANDLES' }));
 
@@ -116,7 +140,7 @@ describe("server-app's load checks read the command daemon's state", () => {
       browser.got.some((m) => m.type === 'telemetry' && m.source === 'kiosk' && m.weight_enabled === true)
     );
     for (const type of ['set_weight', 'set_accessory'] as const) {
-      daemonFrame({ weight_enabled: false });
+      await daemonReading({ weight_enabled: false });
       const { refusal, forwarded } = await load(type);
       expect(refusal).toBeUndefined();
       expect(forwarded).toBe(true);
@@ -125,8 +149,7 @@ describe("server-app's load checks read the command daemon's state", () => {
 
   it('refuses a load while the daemon reads the weight on, whatever the kiosk reads', async () => {
     kioskFrame(false);
-    daemonFrame({ weight_enabled: true });
-    await pause(100);
+    await daemonReading({ weight_enabled: true });
     for (const type of ['set_weight', 'set_accessory'] as const) {
       kioskFrame(false);
       const { refusal, forwarded } = await load(type);
@@ -137,8 +160,7 @@ describe("server-app's load checks read the command daemon's state", () => {
   });
 
   it("refuses a load LINK_LOST while the daemon's board link is down", async () => {
-    daemonFrame({ weight_enabled: false, link_lost: true });
-    await pause(100);
+    await daemonReading({ weight_enabled: false, link_lost: true });
     for (const type of ['set_weight', 'set_accessory'] as const) {
       const { refusal, forwarded } = await load(type);
       expect(forwarded).toBe(false);
@@ -147,8 +169,7 @@ describe("server-app's load checks read the command daemon's state", () => {
   });
 
   it("refuses a load once the daemon's last frame, off, is stale", async () => {
-    daemonFrame({ weight_enabled: false });
-    await pause(100);
+    await daemonReading({ weight_enabled: false });
     expect((await load('set_weight')).forwarded).toBe(true);
     // The kiosk keeps streaming the weight off; the daemon goes quiet.
     const deadline = Date.now() + DAEMON_STATE_FRESH_MS + 300;

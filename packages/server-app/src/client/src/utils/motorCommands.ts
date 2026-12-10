@@ -152,6 +152,13 @@ export const STEP_LOAD_REFUSED_WEIGHT_ON =
  */
 export const STEP_LOAD_OWED_WEIGHT_ON =
   "The weight is on, so this step's attachment, weight or both load once you turn the weight off.";
+/**
+ * An owed load's delivery (see OwedStepLoad) that the motor didn't take for another reason than the weight being on:
+ * an error naming no command (a weight outside the daemon's bounds, or one server-app can't read), or another code
+ * than ENGAGED or LINK_LOST. It isn't sent again, so the lifter sets it. Shown until the step changes.
+ */
+export const STEP_LOAD_NOT_LOADED =
+  "The motor didn't take this step's attachment, weight or both. Set them yourself before lifting.";
 /** As STEP_LOAD_REFUSED_WEIGHT_ON, for an app-made load refused because the motor was reconnecting. */
 export const STEP_LOAD_REFUSED_LINK_LOST =
   "The motor was reconnecting, so this step's attachment, weight or both were not loaded. Once it is back, with the weight off, set them yourself before lifting.";
@@ -173,7 +180,8 @@ export function isStepLoadRefusal(notice: string): boolean {
   return (
     notice === STEP_LOAD_REFUSED_WEIGHT_ON ||
     notice === STEP_LOAD_REFUSED_LINK_LOST ||
-    notice === STEP_LOAD_OWED_WEIGHT_ON
+    notice === STEP_LOAD_OWED_WEIGHT_ON ||
+    notice === STEP_LOAD_NOT_LOADED
   );
 }
 export const LOAD_REFUSED_LOCKED = "The kiosk is locked, so that change didn't load.";

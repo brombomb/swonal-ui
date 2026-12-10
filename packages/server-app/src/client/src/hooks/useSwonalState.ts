@@ -74,6 +74,7 @@ import {
   START_UNREACHABLE,
   startFailedNotice,
   isStepLoadRefusal,
+  STEP_LOAD_NOT_LOADED,
   STEP_LOAD_OWED_WEIGHT_ON,
   STEP_LOAD_REFUSED_LINK_LOST,
   STEP_LOAD_REFUSED_WEIGHT_ON,
@@ -463,7 +464,17 @@ export function useSwonalState() {
     if (!motorNoticeTimerRef.current) setMotorNotice(notice);
   }, []);
   /**
-   * Nothing is owed any more and nothing is wrong (it went out, the lifter set it, or a newer step replaced it):
+   * An owed load's delivery the motor didn't take for another reason than the weight being on (OwedStepLoad
+   * deliveryFailed): its kept notice now says it didn't load and to set it by hand. Only replaces the owed notice.
+   */
+  const owedLoadFailed = useCallback(() => {
+    if (motorNoticeStickyRef.current !== STEP_LOAD_OWED_WEIGHT_ON) return;
+    motorNoticeStickyRef.current = STEP_LOAD_NOT_LOADED;
+    // A passing notice shown over it (the refusal's own, say) gives way to it on its own timer.
+    if (!motorNoticeTimerRef.current) setMotorNotice(STEP_LOAD_NOT_LOADED);
+  }, []);
+  /**
+   * Nothing is owed any more and nothing is wrong (it loaded, the lifter set it, or a newer step replaced it):
    * the kept notice that it loads once the weight is off no longer holds.
    */
   const clearOwedNotice = useCallback(() => {
@@ -1267,13 +1278,12 @@ export function useSwonalState() {
         );
         if (owed && 'deliver' in owed) {
           sendFlaggedStepLoad(ws, owed.deliver);
-          if (owed.partial) {
-            // Part of it was dropped since (a lifter change, or someone set it): not all of it loads.
-            owedLoadDropped(true, false);
-          } else {
-            // It went out: the notice that it loads once the weight is off no longer holds.
-            clearOwedNotice();
-          }
+          // Part of it was dropped since (a lifter change, or someone set it): not all of it loads. Otherwise its
+          // notice stays until a live frame shows it on the motor (delivered below): the daemon may still refuse it.
+          if (owed.partial) owedLoadDropped(true, false);
+        } else if (owed && 'delivered' in owed) {
+          // A live frame shows the delivery on the motor: it loaded, so its notice goes.
+          clearOwedNotice();
         } else if (owed && 'satisfied' in owed) {
           // Someone else set what it asks for: nothing is left to load, and nothing is wrong.
           clearOwedNotice();
@@ -1462,11 +1472,26 @@ export function useSwonalState() {
             if (msg.code === 'LINK_LOST' && (msg.command === 'set_weight' || msg.command === 'set_accessory')) {
               owedLoadDropped(owedStepLoad.clear(), true);
             }
+            // An owed load's delivery the motor didn't take for another reason than the weight being on (an error
+            // naming no command, as for a weight outside the daemon's bounds, or another code): not loaded, never
+            // sent again, and the lifter is told to set it.
+            const otherError = msg.code !== 'ENGAGED' && msg.code !== 'LINK_LOST';
+            if (otherError && msg.origin === undefined) {
+              const part = msg.command === 'set_weight' || msg.command === 'set_accessory' ? msg.command : null;
+              if (
+                (part !== null || msg.command === undefined) &&
+                owedStepLoad.deliveryFailed(part, workoutStartSeqRef.current, performance.now())
+              ) {
+                owedLoadFailed();
+              }
+            }
             let notice = refusalNotice(msg, lastLoadWasAppRef.current);
             // A step's load refused because the weight is on is owed for the step shown: it goes out once the
             // weight is off (OwedStepLoad), and the lifter is told so. A part a live frame already showed on the
-            // motor (a step that keeps the weight, refused anyway under load) has nothing to load or tell.
-            if (notice === STEP_LOAD_REFUSED_WEIGHT_ON) {
+            // motor (a step that keeps the weight, refused anyway under load) has nothing to load or tell. Only with
+            // a daemon link id (server-app's daemon_status): an older kiosk serving this page sends none, and its
+            // readings never count (isCommandDaemonReading), so the lifter is told to set it instead.
+            if (notice === STEP_LOAD_REFUSED_WEIGHT_ON && daemonLinkIdRef.current !== null) {
               const owed = owedStepLoad.refused(
                 msg.command,
                 msg.code,

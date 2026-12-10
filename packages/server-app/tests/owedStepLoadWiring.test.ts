@@ -3,6 +3,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   isStepLoadRefusal,
+  STEP_LOAD_NOT_LOADED,
   STEP_LOAD_OWED_WEIGHT_ON,
   STEP_LOAD_REFUSED_WEIGHT_ON,
 } from '../src/client/src/utils/motorCommands';
@@ -79,8 +80,11 @@ describe('the web client owes a step load refused while the weight is on (server
 
   it('owes only a weight-on refusal, for the step shown, and says it loads once the weight is off', () => {
     const error = between('error', 'session_state');
-    const owe = error.indexOf('if (notice === STEP_LOAD_REFUSED_WEIGHT_ON) {');
+    // Only with a daemon link id: an older kiosk serving the page sends none, and none of its readings count
+    // (isCommandDaemonReading), so the refusal keeps its set-it-yourself notice and nothing is owed.
+    const owe = error.indexOf('if (notice === STEP_LOAD_REFUSED_WEIGHT_ON && daemonLinkIdRef.current !== null) {');
     expect(owe).toBeGreaterThanOrEqual(0);
+    expect(error.match(/owedStepLoad\.refused\(/g)).toHaveLength(1);
     const call = error.slice(owe, error.indexOf(');', owe)).replace(/\s+/g, ' ');
     expect(call).toContain(
       'owedStepLoad.refused( msg.command, msg.code, workoutStartSeqRef.current, performance.now(), messageSeq'
@@ -92,6 +96,31 @@ describe('the web client owes a step load refused while the weight is on (server
     expect(isStepLoadRefusal(STEP_LOAD_OWED_WEIGHT_ON)).toBe(true);
     expect(error.indexOf('showMotorNotice(notice, null, isStepLoadRefusal(notice));')).toBeGreaterThan(owe);
     expect(error).toContain('accessoryDeclaration.stepAttachmentRefused()');
+  });
+
+  it("tells the lifter to set a delivery the motor didn't take for another reason than the weight being on", () => {
+    const error = between('error', 'session_state');
+    // Another code than ENGAGED or LINK_LOST, unmarked (not someone else's command), on a load command or on none
+    // (the daemon's error for a weight outside its bounds names no command): the delivery awaiting it failed.
+    const other = error.indexOf("const otherError = msg.code !== 'ENGAGED' && msg.code !== 'LINK_LOST';");
+    expect(other).toBeGreaterThanOrEqual(0);
+    const body = error.slice(other, error.indexOf('let notice = refusalNotice(', other)).replace(/\s+/g, ' ');
+    expect(body).toContain('if (otherError && msg.origin === undefined) {');
+    expect(body).toContain(
+      "const part = msg.command === 'set_weight' || msg.command === 'set_accessory' ? msg.command : null;"
+    );
+    expect(body).toContain(
+      '(part !== null || msg.command === undefined) && owedStepLoad.deliveryFailed(part, workoutStartSeqRef.current, performance.now())'
+    );
+    expect(body).toContain('owedLoadFailed();');
+    expect(hook.match(/owedStepLoad\.deliveryFailed\(/g)).toHaveLength(1);
+    // It replaces only the owed notice, with one that says it didn't load and to set it, kept until the step changes.
+    const failed = callback('owedLoadFailed');
+    expect(failed).toContain('if (motorNoticeStickyRef.current !== STEP_LOAD_OWED_WEIGHT_ON) return;');
+    expect(failed).toContain('motorNoticeStickyRef.current = STEP_LOAD_NOT_LOADED;');
+    expect(failed).toContain('if (!motorNoticeTimerRef.current) setMotorNotice(STEP_LOAD_NOT_LOADED);');
+    expect(isStepLoadRefusal(STEP_LOAD_NOT_LOADED)).toBe(true);
+    expect(STEP_LOAD_NOT_LOADED).toMatch(/Set them yourself/);
   });
 
   it('drops what is owed on any link-lost refusal', () => {
@@ -133,15 +162,18 @@ describe('the web client owes a step load refused while the weight is on (server
     );
     const delivered = telemetry.indexOf("if (owed && 'deliver' in owed) {");
     expect(delivered).toBeGreaterThan(frame);
-    expect(telemetry.slice(delivered)).toContain('sendFlaggedStepLoad(ws, owed.deliver);');
-    // It went out: the "loads once the weight is off" notice is cleared; a drop says it won't load.
-    expect(telemetry.slice(delivered)).toContain('clearOwedNotice();');
-    expect(telemetry.slice(delivered)).toContain("owedLoadDropped(true, owed.dropped === 'link');");
+    const deliverBody = telemetry.slice(delivered, telemetry.indexOf('} else if (owed', delivered));
+    expect(deliverBody).toContain('sendFlaggedStepLoad(ws, owed.deliver);');
     // Part of it was dropped since (a lifter change, someone set it): the lifter is told not all of it loads.
-    const partial = telemetry.indexOf('if (owed.partial) {', delivered);
-    expect(partial).toBeGreaterThan(delivered);
-    const partialBody = telemetry.slice(partial, telemetry.indexOf('} else {', partial));
-    expect(partialBody).toContain('owedLoadDropped(true, false);');
+    expect(deliverBody).toContain('if (owed.partial) owedLoadDropped(true, false);');
+    // Sent, not loaded yet: the "loads once the weight is off" notice stays until a live frame shows it on the
+    // motor (the daemon may still refuse it), and only then goes.
+    expect(deliverBody).not.toContain('clearOwedNotice();');
+    const shown = telemetry.indexOf("} else if (owed && 'delivered' in owed) {", delivered);
+    expect(shown).toBeGreaterThan(delivered);
+    expect(telemetry.slice(shown, telemetry.indexOf('} else if (owed', shown + 1))).toContain('clearOwedNotice();');
+    // A drop says it won't load.
+    expect(telemetry.slice(delivered)).toContain("owedLoadDropped(true, owed.dropped === 'link');");
   });
 
   it("drops it when the server's daemon link is down or dropped unseen, and when this socket closes", () => {
