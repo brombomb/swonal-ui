@@ -113,6 +113,18 @@ describe('Companion Voice: tap to apply', () => {
     expect(spokenVoiceText('Rack. It!')).toBe('motor off!');
     expect(spokenVoiceText('r\u00ADack it')).toBe('motor off');
     expect(spokenVoiceText('Your bodyweight offset is fine.')).toBe('Your bodyweight offset is fine.');
+    expect(spokenVoiceText('Rack it, rack it!')).toBe('motor off, motor off!');
+    expect(spokenVoiceText('Déjà vu: rack it.')).toBe('Déjà vu: motor off.');
+    expect(spokenVoiceText('Unrack it carefully.')).toBe('Unrack it carefully.');
+  });
+
+  it('builds its patterns only from regex features every supported browser has (ES2018 build target)', () => {
+    // A RegExp made at runtime isn't transpiled: one older browsers can't parse throws as the module loads.
+    const source = fs
+      .readFileSync(path.resolve(__dirname, '../src/client/src/utils/voiceCommands.ts'), 'utf8')
+      .replace(/\r\n/g, '\n');
+    expect(source).not.toContain('(?<');
+    expect(source).not.toContain('\\p{');
   });
 
   it('confirms a kg step as the button showed it', async () => {

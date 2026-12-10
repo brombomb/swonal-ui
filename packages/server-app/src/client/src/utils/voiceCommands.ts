@@ -73,13 +73,19 @@ const DISENGAGE_PHRASES = [
 ];
 /** [DISENGAGE_PHRASES] in lowercased command text, words split by whitespace. */
 const DISENGAGE_PATTERN = new RegExp(`\\b(?:${DISENGAGE_PHRASES.map((p) => p.split(' ').join('\\s+')).join('|')})\\b`);
+/** Latin letters, as a character-class body: Unicode property escapes aren't in the build target (ES2018). */
+const SPOKEN_LETTERS = 'A-Za-z\\u00C0-\\u024F';
 /**
  * [DISENGAGE_PHRASES] in text to speak, as the kiosk's SPOKEN_DISENGAGE_REGEX: any case, words split by anything
- * but a letter or digit ("Weight-off", "rack. it"), and not inside a longer word.
+ * but a letter or digit ("Weight-off", "rack. it"), and not inside a longer word. The letter before it is captured
+ * ($1), not looked behind for: lookbehind is not in the build target either, and a RegExp built at runtime isn't
+ * transpiled, so it would throw when this module loads on an older browser.
  */
 const SPOKEN_DISENGAGE_PATTERN = new RegExp(
-  `(?<!\\p{L})(?:${DISENGAGE_PHRASES.map((p) => p.split(' ').join('[^\\p{L}\\p{N}]*')).join('|')})(?!\\p{L})`,
-  'giu'
+  `(^|[^${SPOKEN_LETTERS}])(?:${DISENGAGE_PHRASES.map((p) => p.split(' ').join(`[^${SPOKEN_LETTERS}0-9]*`)).join(
+    '|'
+  )})(?![${SPOKEN_LETTERS}])`,
+  'gi'
 );
 /** Characters text-to-speech doesn't say, which could hide a phrase inside a word (the kiosk's list). */
 const SILENT_CHARACTERS = /[­​‌⁠﻿]/g;
@@ -97,7 +103,7 @@ export function isDisengageVoiceCommand(prompt: string): boolean {
  * speaks its replies, so the phone's own microphone hearing it doesn't send a weight off.
  */
 export function spokenVoiceText(text: string): string {
-  return text.replace(SILENT_CHARACTERS, '').replace(SPOKEN_DISENGAGE_PATTERN, 'motor off');
+  return text.replace(SILENT_CHARACTERS, '').replace(SPOKEN_DISENGAGE_PATTERN, '$1motor off');
 }
 
 /**
