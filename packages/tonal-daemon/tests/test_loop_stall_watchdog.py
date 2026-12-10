@@ -241,6 +241,48 @@ async def test_normal_ticks_never_fire(manual_checks, exits):
         await _release(bridge)
 
 
+async def test_a_failsafe_weight_off_waiting_for_the_write_lock_never_fires(
+    manual_checks, exits, monkeypatch
+):
+    """The telemetry-loop fail-safe's WEIGHT OFF runs as a task beside the loop: while it waits
+    for _cmd_lock (held here, as an enable write would), the loop keeps ticking, so the watchdog
+    sees no stall however long the wait. Awaited inline, the loop would stop ticking."""
+    monkeypatch.setattr(motor_bridge_mod, "TELEMETRY_LOOP_FAULT_SEC", 0.1)
+    clock = _Clock()
+    log: list = []
+    board = _Board(log)
+    bridge = await _live_bridge(board, clock)
+    watchdog = bridge._loop_stall
+    try:
+        mark = len(log)
+        await bridge._cmd_lock.acquire()
+        try:
+            # Every frame build now fails, with the latch reading on: the fail-safe sends WEIGHT OFF.
+            board._new_sample(left_cable_position=None, device_enabled=True)
+
+            def waiting():
+                task = bridge._loop_fault_off_task
+                return task is not None and not task.done()
+
+            assert await _wait_for(waiting)
+            for _ in range(30):  # 15 s of clock, past the timeout, with the WEIGHT OFF waiting
+                clock.now += 0.5
+                now = clock.now
+                assert await _wait_for(lambda now=now: watchdog._last_real_tick == now)  # ticked
+                assert watchdog.check() is False
+            assert waiting()  # still waiting for the lock all along
+            assert log[mark:] == []
+        finally:
+            bridge._cmd_lock.release()
+        assert await _wait_for(lambda: ("board", "disable_resistance") in log[mark:])
+        assert await _wait_for(bridge._loop_fault_off_task.done)
+        assert exits.codes == []
+        assert bridge.state == "FAULT"
+    finally:
+        board._new_sample(left_cable_position=10.0, device_enabled=False)
+        await _release(bridge)
+
+
 async def test_never_armed_in_mock_mode(manual_checks, exits):
     clock = _Clock()
     bridge = MotorBridge(_config(mock_mode=True))
