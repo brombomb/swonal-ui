@@ -1211,6 +1211,33 @@ async def test_a_stalled_record_delete_does_not_hold_up_the_bring_ups_disengage(
         await _stop_loop(bridge)
 
 
+async def test_a_deletion_left_from_an_earlier_bring_up_does_not_remove_a_fresh_record(
+    monkeypatch, record_path
+):
+    """A bring-up that failed or was cancelled after starting the record's deletion doesn't wait
+    for it. If the next one verifies a cold board meanwhile, the record it saves must stay."""
+    _write_record(record_path, firmware_version=FIRMWARE, verified_at=1.0)
+    release = threading.Event()
+    real_remove = motor_bridge_mod._remove_file_if_present
+
+    def stalled_remove(path):
+        release.wait(3.0)
+        return real_remove(path)
+
+    monkeypatch.setattr(motor_bridge_mod, "_remove_file_if_present", stalled_remove)
+    log: list = []
+    bridge = MotorBridge(_config(), controller=ProfileBoard("board", log))
+    bridge._start_refusing_detected_firmware("Motor firmware not verified: other firmware")
+    asyncio.get_running_loop().call_later(0.3, release.set)
+    problem = await bridge._verify_link_firmware(
+        SimpleNamespace(firmware_version=FIRMWARE), FIRMWARE
+    )
+    await bridge._record_deletion
+    assert problem is None
+    assert json.loads(record_path.read_text(encoding="utf-8"))["firmware_version"] == FIRMWARE
+    assert bridge._firmware_record_distrusted is None
+
+
 async def test_a_record_that_cannot_be_accessed_is_not_taken_for_missing(
     monkeypatch, record_path, caplog
 ):

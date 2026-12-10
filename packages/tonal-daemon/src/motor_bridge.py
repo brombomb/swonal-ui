@@ -216,6 +216,8 @@ def _fsync_directory(directory: Path) -> Optional[OSError]:
     platform can open a directory (Windows can't); the file operation itself has happened.
     Returns the error that kept it from being synced (None once synced), for callers that
     report it."""
+    if os.name == "nt":
+        return None  # a directory can't be opened there (development only)
     try:
         fd = os.open(str(directory), os.O_RDONLY)
     except OSError as exc:
@@ -225,7 +227,10 @@ def _fsync_directory(directory: Path) -> Optional[OSError]:
     except OSError as exc:
         return exc
     finally:
-        os.close(fd)
+        try:
+            os.close(fd)
+        except OSError:
+            pass
     return None
 
 
@@ -1339,6 +1344,7 @@ class MotorBridge:
             return
         self.state = "FAULT"
         self.weight_enabled = True  # counts as possibly on (a stale profile, or not confirmed off)
+        await self._wait_for_record_deletion()  # e.g. started by _verify_link_firmware()
         if redisengage_error is not None:
             logger.critical(
                 "Motor bring-up: the latch read on again before the minimum-weight profile and the "
@@ -1384,6 +1390,9 @@ class MotorBridge:
         if isinstance(detected, str) and detected:
             self._set_firmware_status(FIRMWARE_VERIFIED_BY_ANNOUNCEMENT, detected, None)
             logger.info("Motor firmware %s verified from the board's version announcement", detected)
+            # A deletion still running from an earlier bring-up (its worker isn't waited for when
+            # that bring-up failed or was cancelled) must not remove the record saved below.
+            await self._wait_for_record_deletion()
             self._firmware_record_distrusted = None  # the board runs the expected firmware again
             await self._save_firmware_record(announcement)
             return None
@@ -1392,7 +1401,9 @@ class MotorBridge:
                 "Motor firmware not verified: the board's version announcement carried no "
                 "readable firmware version; %s" % FIRMWARE_POWER_CYCLE_HINT
             )
-            await self._refuse_detected_firmware(problem)
+            # Not waited for here: _bring_up_finish() writes the minimum profile and starts the
+            # hardware loop first, then waits for the deletion before it raises.
+            self._start_refusing_detected_firmware(problem)
             logger.critical("%s. Staying in FAULT; enables are refused.", problem)
             return problem
         try:
@@ -1430,6 +1441,13 @@ class MotorBridge:
         self._firmware_version = version
         self._firmware_problem = problem
 
+    async def _wait_for_record_deletion(self) -> None:
+        """Wait for a firmware-record deletion still running in its worker thread, if any (see
+        _start_refusing_detected_firmware()); its outcome is logged and noted there."""
+        deletion = self._record_deletion
+        if deletion is not None and not deletion.done():
+            await _finish_even_if_cancelled(deletion)
+
     async def _refuse_detected_firmware(self, problem: str) -> None:
         """The board reported firmware (or a board) other than the one expected, or started cold
         without a readable version. Report it, and delete the firmware record: it describes an
@@ -1456,6 +1474,9 @@ class MotorBridge:
         path = self._firmware_record_path
         if path is None:
             return None
+        pending = self._record_deletion
+        if pending is not None and not pending.done():
+            return pending  # it deletes the record; nothing writes one while it is distrusted
 
         def delete_record() -> Optional[BaseException]:
             # Logged here, so a failure is reported even if the bring-up is cancelled meanwhile.
@@ -1490,6 +1511,8 @@ class MotorBridge:
         def note_failed_delete(future: "asyncio.Future") -> None:
             if future.cancelled() or future.exception() is not None:
                 return
+            if future is not self._record_deletion or self._firmware_record_distrusted is None:
+                return  # superseded: a later cold start verified the board meanwhile
             if future.result() is not None:
                 self._firmware_record_distrusted = (
                     "a later cold start of the board didn't confirm it, and it couldn't be "
