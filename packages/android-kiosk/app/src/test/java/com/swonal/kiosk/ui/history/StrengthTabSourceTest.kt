@@ -1,0 +1,78 @@
+package com.swonal.kiosk.ui.history
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.io.File
+
+/**
+ * Unit tests can't run History's views, so this guards the Strength tab's wiring in the source: where it
+ * sits in the tab bar, that seven tab labels fit one line, the body builder's section order (other
+ * sections hook in after each call), and that it loads like the Awards tab.
+ */
+class StrengthTabSourceTest {
+
+    private fun source(name: String): String =
+        File("src/main/java/com/swonal/kiosk/ui/history/$name").readText().replace("\r\n", "\n")
+
+    private val tab by lazy { source("StrengthTab.kt") }
+    private val screen by lazy { source("HistoryScreen.kt") }
+
+    @Test
+    fun `the Strength tab sits between PRs and Lifetime`() {
+        val tabs = historyTabs()
+        assertEquals(listOf("Summary", "Calendar", "Exercises", "PRs", "Strength", "Lifetime", "Awards"), tabs.map { it.title })
+        assertTrue(tabs[4] is StrengthTab)
+        assertEquals(1, tabs.count { it is StrengthTab })
+    }
+
+    @Test
+    fun `tab pills stay on one line with an 8 dp gap`() {
+        val bar = screen.substringAfter("private fun renderTabBar()").substringBefore("private fun renderBackBar(")
+        assertTrue(bar.contains("maxLines = 1"), "tab labels never wrap")
+        assertTrue(bar.contains("if (idx < tabs.lastIndex) marginEnd = dp(8)"))
+        assertFalse(bar.contains("dp(10)"))
+    }
+
+    @Test
+    fun `the body builder adds the score card, then the region cards, on consecutive lines`() {
+        val builder = tab.substringAfter("private fun render(").substringBefore("\n    }\n")
+        assertTrue(
+            Regex("""\n {8}addScoreCard\(card\)\n {8}addRegionCards\(report\.current\)\n""").containsMatchIn(builder),
+            "the chart hooks in right after addScoreCard and the what-counts list right after addRegionCards"
+        )
+        assertEquals(1, Regex("""addScoreCard\(""").findAll(tab).count() - 1, "one call besides the definition")
+        assertEquals(1, Regex("""addRegionCards\(""").findAll(tab).count() - 1, "one call besides the definition")
+    }
+
+    @Test
+    fun `one loader reads on IO, one read at a time, and a failure shows the error row`() {
+        assertEquals(1, Regex("""\.strengthReportFor\(""").findAll(tab).count(), "the tab reads in exactly one place")
+        assertTrue(Regex("""withContext\(Dispatchers\.IO\)\s*\{\s*db\.strengthReportFor\(lifterId\)""").containsMatchIn(tab))
+        assertTrue(Regex("""if \(loadJob\?\.isActive == true\)\s*\{\s*reloadPending = true\s*return\s*}""").containsMatchIn(tab))
+        assertTrue(Regex("""loadJob = null\s*if \(reloadPending\)\s*\{[^}]*if \(watchers > 0\) load\(\)\s*return@launch\s*}""").containsMatchIn(tab))
+        assertTrue(Regex("""catch \(e: CancellationException\)\s*\{\s*throw e\s*}""").containsMatchIn(tab))
+        assertTrue(tab.contains("val ok = report != null && show(report, key)"))
+        assertTrue(tab.contains("if (!ok) showMessage(StrengthTabModel.ERROR, retry = true)"))
+        assertFalse(tab.contains("GlobalScope"))
+    }
+
+    @Test
+    fun `reloads follow the page's lifecycle and every input of the load key`() {
+        assertTrue(tab.contains("addOnAttachStateChangeListener"))
+        assertTrue(tab.contains("repeatOnLifecycle(Lifecycle.State.STARTED)"))
+        assertTrue(tab.contains("onViewDetachedFromWindow"))
+        assertTrue(tab.contains(".map { ui -> unitOf(ui) to ui.exercises }"))
+        assertTrue(tab.contains(".combine(host.repo.setsLoggedFlow)"))
+        assertTrue(tab.contains(".collect { key -> if (key != loadedKey) load() }"))
+        assertTrue(tab.contains("StrengthTabModel.LoadKey(lifterId, host.repo.setsLoggedFlow.value, unitOf(ui), ui.exercises)"))
+    }
+
+    @Test
+    fun `the tab never touches weight or the motor and is not gated by the lock`() {
+        listOf("disableWeight", "setWeight", "localDaemon", "authRequired", "sendCommand").forEach {
+            assertFalse(tab.contains(it), "StrengthTab must not reference $it")
+        }
+    }
+}

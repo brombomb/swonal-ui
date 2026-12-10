@@ -59,7 +59,7 @@ object HistoryEntry {
 }
 
 /** The tab bar, left to right. History opens on the first tab (Summary) unless a saved tab is restored. */
-internal fun historyTabs(): List<HistoryPage> = listOf(SummaryTab(), CalendarTab(), ExercisesTab(), PrsTab(), LifetimeTab(), AwardsTab())
+internal fun historyTabs(): List<HistoryPage> = listOf(SummaryTab(), CalendarTab(), ExercisesTab(), PrsTab(), StrengthTab(), LifetimeTab(), AwardsTab())
 
 /**
  * New full-screen History (design §4): lifter pills that apply to every tab, the tab bar, and a
@@ -317,8 +317,9 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
                 }
             }.apply {
                 textSize = 14f
+                maxLines = 1
                 layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
-                    if (idx < tabs.lastIndex) marginEnd = dp(10)
+                    if (idx < tabs.lastIndex) marginEnd = dp(8)
                 }
             })
         }
