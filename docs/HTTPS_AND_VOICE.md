@@ -63,7 +63,7 @@ To let you use the **Mic** toggle in the Phone Companion (great for wearing AirP
 1. On your phone, open **`https://<TONAL_IP>:53443/companion`**.
    - You should see a padlock icon with no certificate warning.
 2. Tap the **Microphone** button in the Companion header and allow microphone access.
-3. Speak commands through your phone or AirPods — the phone browser transcribes speech via the Web Speech API and sends the command over encrypted HTTPS/WSS to the Tonal's AI Coach engine, which executes weight, mode, and exercise changes in real time.
+3. Speak commands through your phone or AirPods — the phone browser transcribes speech via the Web Speech API over encrypted HTTPS/WSS. A weight-off phrase (*"weight off"*, *"rack it"*, …), even inside a longer phrase and with no lifter active, sends a weight off at once. Any other command (a weight change, *"weight on"*, a mode, an exercise, *"skip rest"*, *"complete set"*) shows an **Apply** button under Voice Control and changes nothing until you tap it, because the phone may also hear the Tonal's own speech. A weight change tapped while the weight is on shows *"Disengage weight before applying Coach load change"* and the button stays. Anything else goes to the AI Coach as a question.
 
 > [!NOTE]
 > If your Tonal's LAN IP address changes later (e.g. DHCP lease change), Swonal automatically regenerates the server certificate with the new LAN IP SAN. Setting a static DHCP reservation for your Tonal in your router is recommended so you never need to re-trust the CA.
