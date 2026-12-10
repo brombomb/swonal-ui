@@ -6386,6 +6386,33 @@ class SwonalRepository(
     }
 
     /**
+     * For a phone's set log in a routine the Companion runs (its body's `autoStep`): the AUTO step the set was
+     * lifted on, its [targetReps] rep goal and its own [mode] and [modifierPct], for [logRemoteSet] to remember the
+     * lift at, as the kiosk's own AUTO sets are. Only the fields [withAutoFieldsLocked] reads matter.
+     */
+    fun companionAutoStep(exerciseId: String, targetReps: Int, mode: String, modifierPct: Int): RoutineStep =
+        RoutineStep(
+            blockIndex = 0, blockType = "STRAIGHT_SET", itemIndex = 0, exerciseId = exerciseId, setNumber = 1,
+            totalSetsInItem = 1, targetReps = targetReps, targetWeightLb = 0.0, mode = mode,
+            modifierPct = modifierPct, restSeconds = 0, autoWeight = true
+        )
+
+    /**
+     * Under [telemetryLock], for a phone's set log while the kiosk shows no routine (the Companion runs it):
+     * [noted], the lift [rememberLoggedLocked] remembered for the set shown, remembered again at [autoStep]'s
+     * rep goal with its Auto-Adjust fields, so the AUTO weight it loads next follows the lift, as after the
+     * kiosk's own AUTO sets. Nothing for another exercise's step, a lift already remembered for a routine step,
+     * or a lifter with Auto-Adjust OFF (their AUTO steps load the step's own weight). Returns the AUTO lift, else
+     * [noted].
+     */
+    private fun rememberCompanionAutoLocked(noted: RememberedLift, autoStep: RoutineStep?, ui: KioskUiState): RememberedLift {
+        if (autoStep == null || !autoStep.autoWeight || ui.routineSteps.isNotEmpty()) return noted
+        if (noted.routineTargetReps != null || autoStep.exerciseId != noted.exerciseId) return noted
+        val auto = withAutoFieldsLocked(noted.copy(routineTargetReps = autoStep.targetReps), autoStep, ui)
+        return if (auto.autoStep) rememberLocked(auto) else noted
+    }
+
+    /**
      * Under [telemetryLock]: what a Free Lift pick of [exercise] loads for [userId]: their remembered
      * Free Lift weight, mode and modifier on it, else [fallbackWeightLb] (the PR-based suggestion; null
      * leaves the weight), with load-adding modes reset to standard at 0% on an exercise they never did
@@ -8843,6 +8870,10 @@ class SwonalRepository(
      *   same one [save] passes the engine). While the kiosk runs no routine of its own, a rotation's partner gets
      *   their weight for it in its mode and % ([PartnerRotation.nextStepTargetLb]), as the Companion moves on to
      *   it; a step the kiosk holds as logged keeps the load for the logged exercise, as its own held log does.
+     * @param autoStep the AUTO routine step the set was lifted on, when a Companion running a routine names it
+     *   ([companionAutoStep]). If the set is the one shown and the kiosk shows no routine, the lift is also
+     *   remembered at its rep goal for a lifter with Auto-Adjust ON ([rememberCompanionAutoLocked]), so their
+     *   next AUTO set there loads the adjusted weight, as after the kiosk's own AUTO sets.
      * @return failure ([IllegalStateException], its message for the client) when nothing was
      *   logged: another log still running after [LOG_SET_WAIT_MS], or the routine step shown is
      *   already logged for that lifter and waiting to advance. A set numbered other than the
@@ -8861,6 +8892,7 @@ class SwonalRepository(
         userId: String?,
         setNumber: Int,
         partnerNextStep: PartnerNextStep? = null,
+        autoStep: RoutineStep? = null,
         save: suspend (lifterId: String?) -> SetLogResponse
     ): Result<SetLogResponse> {
         // A flag, not the result: the timeout can still fire once the block has returned.
@@ -8986,6 +9018,9 @@ class SwonalRepository(
                             saved.setLog.repsCompleted, liftAtLog, prompted = null, setGenerationAtLog = atLog.generation
                         )
                     }
+
+                    // A Companion-run routine's AUTO set: also its AUTO weight's memory (the kiosk shows no step).
+                    remoteNoted = remoteNoted?.let { rememberCompanionAutoLocked(it, autoStep, ui) }
                 }
                 if (consumed) {
                     // The set's reps and countdown are used up, in the same locked check that

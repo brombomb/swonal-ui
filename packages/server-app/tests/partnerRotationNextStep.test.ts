@@ -203,6 +203,20 @@ describe('Partner Work-In rotation weight for the routine step lifted next', () 
     ]);
   });
 
+  it("ignores a logged set's AUTO step (a kiosk's memory; server-app has no Auto-Adjust): saved, the rotation as without it", async () => {
+    const { status, body } = await logSet({
+      mode: 'eccentric',
+      modifierPct: 80,
+      weightLb: 190,
+      autoStep: { targetReps: 10, mode: 'eccentric', modifierPct: 80 },
+    });
+    expect(status).toBe(201);
+    expect((body.setLog as { exerciseId?: string }).exerciseId).toBe(loggedExerciseId);
+    expect(rotationWeights()).toEqual([
+      { type: 'set_weight', weight_lb: 125, profile: 'eccentric', modifier_pct: 60, require_disengaged: true },
+    ]);
+  });
+
   it("loads an experimental next step only once the owner has opted in, as a client's set_weight", async () => {
     const nextStep = { exerciseId: nextExerciseId, mode: 'perturbation', modifierPct: 20, targetWeightLb: 40, targetReps: 8 };
     // Opted out: the daemon would refuse it, so the partner gets the logged set's load, as with no next step.

@@ -1,0 +1,267 @@
+package com.swonal.kiosk.net
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.swonal.kiosk.model.ExercisePref
+import com.swonal.kiosk.model.TelemetryFrame
+import com.swonal.kiosk.server.EmbeddedSwonalServer
+import com.swonal.kiosk.util.IdleActivityTracker
+import com.swonal.kiosk.util.PlaintextTestCipher
+import fi.iki.elonen.NanoHTTPD
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
+import java.nio.file.Files
+
+/**
+ * A set a Companion logs through the kiosk's embedded API on an AUTO routine step (Auto-Adjust Weights) while it
+ * runs the routine (the kiosk shows the set, but no routine of its own): the body names the AUTO step it was lifted
+ * on (`autoStep`), and the kiosk remembers the lift there, as after its own AUTO sets, so the lifter's next AUTO set
+ * at that rep goal loads the adjusted weight. Only for a lifter with Auto-Adjust ON, and never from a malformed step.
+ */
+class CompanionAutoRememberTest {
+
+    init {
+        IdleActivityTracker.clock = { System.nanoTime() / 1_000_000L }
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private lateinit var mockDaemon: NanoHTTPD
+    private lateinit var localDaemon: LocalDaemonFailSafeClient
+    private lateinit var repo: SwonalRepository
+    private lateinit var tempDir: java.io.File
+
+    @BeforeEach
+    fun setUp() {
+        mockDaemon = object : NanoHTTPD("127.0.0.1", 0) {
+            override fun serve(session: IHTTPSession): Response =
+                newFixedLengthResponse(Response.Status.OK, "application/json", """{"ok":true}""")
+        }
+        mockDaemon.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
+        localDaemon = LocalDaemonFailSafeClient(
+            daemonBaseUrlProvider = { "http://127.0.0.1:${mockDaemon.listeningPort}" },
+            scope = scope,
+            uiAliveCheck = { true }
+        )
+        tempDir = Files.createTempDirectory("swonal-companion-auto-test-").toFile()
+        val prefs = SwonalPreferences(testContext(tempDir))
+        prefs.localDaemonUrl = "http://127.0.0.1:${mockDaemon.listeningPort}"
+        repo = SwonalRepository(
+            prefs = prefs,
+            scope = scope,
+            localDaemonOverride = localDaemon,
+            localDbPath = ":memory:",
+            seedCatalogJson = SEED,
+            secretCipherOverride = PlaintextTestCipher
+        )
+        runBlocking {
+            repo.localEngine.initialize(SEED, includeDemoUsersAndRoutines = false)
+            repo.refreshAppState()
+        }
+        assertEquals("u-alex", repo.uiStateFlow.value.activeUser?.id)
+        assertEquals(ROW, repo.uiStateFlow.value.activeExerciseId)
+    }
+
+    @AfterEach
+    fun tearDown() {
+        try {
+            localDaemon.stop()
+            runCatching { repo.stop() }
+            scope.cancel()
+            mockDaemon.stop()
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    private fun frame(on: Boolean, reps: Int = 0, lb: Double = 50.0) =
+        repo.handleLocalTelemetryFrame(
+            TelemetryFrame(weightEnabled = on, repCount = reps, targetWeightLb = lb, profileMode = "standard", modifierPct = 0)
+        )
+
+    private fun savedPref(userId: String, exerciseId: String, scope: String): ExercisePref? =
+        runBlocking { repo.localEngine.getExercisePref(userId, exerciseId, scope) }
+
+    private fun autoAdjust(on: Boolean) {
+        repo.setAutoAdjustWeights(on)
+        awaitTrue("Auto-Adjust saved") { runBlocking { repo.localEngine.getAutoAdjustWeights("u-alex") } == on }
+    }
+
+    /**
+     * A session for Alex, the kiosk showing the seated row in Free Lift (what it shows while a Companion runs a
+     * routine on it), and one lift of [reps] at 50 lb in standard, released: the session's id.
+     */
+    private fun companionRowLifted(reps: Int): String {
+        val sessionId = runBlocking {
+            val session = repo.localEngine.createSession("u-alex", null)
+            repo.refreshAppState()
+            session.id
+        }
+        frame(on = false)
+        frame(on = true)
+        frame(on = true, reps = reps)
+        frame(on = false)
+        return sessionId
+    }
+
+    /** Alex's phone logs set 1 of the row at 50 lb, [reps] reps, step 0 of a routine with [autoStep]: the status. */
+    private fun postSet(sessionId: String, reps: Int, autoStep: String?): Int {
+        val mediaDir = Files.createTempDirectory("swonal-companion-auto-media-").toFile()
+        val server = EmbeddedSwonalServer(
+            repo = repo, port = 0, mediaDir = mediaDir, webAssetOpener = { null }, mediaAssetOpener = { null }
+        )
+        server.startServer()
+        try {
+            val auto = autoStep?.let { ""","autoStep":$it""" } ?: ""
+            val body = """{"userId":"u-alex","exerciseId":"$ROW","setNumber":1,"mode":"standard","modifierPct":0,""" +
+                """"weightLb":50,"repsCompleted":$reps,"targetReps":10,"targetWeightLb":null,"blockIndex":0,"stepIndex":0$auto}"""
+            val conn = java.net.URL("http://127.0.0.1:${server.listeningPort}/api/sessions/$sessionId/sets").openConnection()
+                as java.net.HttpURLConnection
+            try {
+                conn.requestMethod = "POST"
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                conn.outputStream.use { it.write(body.toByteArray()) }
+                return conn.responseCode
+            } finally {
+                conn.disconnect()
+            }
+        } finally {
+            server.stopServer()
+            mediaDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `a Companion's AUTO set is remembered at its rep goal, so the next AUTO set loads the adjusted weight`() {
+        autoAdjust(true)
+        val sessionId = companionRowLifted(reps = 8)
+        assertEquals(201, postSet(sessionId, reps = 8, autoStep = """{"targetReps":10,"mode":"standard","modifierPct":0}"""))
+        // 2 short of 10 at 50 lb: -10%, remembered at this rep goal, as after the kiosk's own AUTO set
+        awaitTrue("AUTO weight saved") { savedPref("u-alex", ROW, ExercisePref.routineScope(10))?.weightLb == 45.0 }
+        assertEquals(8, savedPref("u-alex", ROW, ExercisePref.routineScope(10))?.lastReps)
+    }
+
+    @Test
+    fun `a Companion's AUTO set for a lifter with Auto-Adjust OFF remembers no AUTO weight`() {
+        autoAdjust(false)
+        val sessionId = companionRowLifted(reps = 8)
+        assertEquals(201, postSet(sessionId, reps = 8, autoStep = """{"targetReps":10,"mode":"standard","modifierPct":0}"""))
+        // The set is logged (201) and its own memory saved, but no AUTO row: OFF loads the step's weight
+        settleSaves()
+        assertNull(savedPref("u-alex", ROW, ExercisePref.routineScope(10)))
+    }
+
+    @Test
+    fun `a Companion's set on a fixed step remembers no AUTO weight`() {
+        autoAdjust(true)
+        val sessionId = companionRowLifted(reps = 8)
+        assertEquals(201, postSet(sessionId, reps = 8, autoStep = null))
+        settleSaves()
+        assertNull(savedPref("u-alex", ROW, ExercisePref.routineScope(10)))
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+        strings = [
+            """{"targetReps":0,"mode":"standard","modifierPct":0}""",
+            """{"targetReps":"10","mode":"standard","modifierPct":0}""",
+            """{"targetReps":10,"mode":"bogus","modifierPct":0}""",
+            """{"targetReps":10,"mode":"perturbation","modifierPct":20}""",
+            """{"targetReps":10,"mode":"standard","modifierPct":101}""",
+            """{"targetReps":10,"mode":"standard","modifierPct":"0"}""",
+            """{"mode":"standard","modifierPct":0}""",
+            "true"
+        ]
+    )
+    fun `a Companion's malformed AUTO step is ignored, and the set still logged`(autoStep: String) {
+        assertEquals(false, repo.prefs.experimentalModesEnabled)
+        autoAdjust(true)
+        val sessionId = companionRowLifted(reps = 8)
+        assertEquals(201, postSet(sessionId, reps = 8, autoStep = autoStep))
+        settleSaves()
+        assertNull(savedPref("u-alex", ROW, ExercisePref.routineScope(10)))
+    }
+
+    /**
+     * Lets the remembered-settings save queue run what the log queued: it saves in order, off the caller, and an
+     * AUTO row would be queued in the same locked block as the logged lift's own rows.
+     */
+    private fun settleSaves() {
+        awaitTrue("attachment saved") { savedPref("u-alex", ROW, ExercisePref.SCOPE_ATTACHMENT) != null }
+        Thread.sleep(500)
+    }
+
+    private fun awaitTrue(what: String, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (System.currentTimeMillis() < deadline) {
+            if (condition()) return
+            Thread.sleep(20)
+        }
+        throw AssertionError("Timed out waiting for $what")
+    }
+
+    private class InMemorySharedPreferences : SharedPreferences {
+        private val data = mutableMapOf<String, Any?>()
+        override fun getAll(): MutableMap<String, *> = HashMap(data)
+        override fun getString(key: String?, defValue: String?): String? = data[key] as? String ?: defValue
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? = defValues
+        override fun getInt(key: String?, defValue: Int): Int = data[key] as? Int ?: defValue
+        override fun getLong(key: String?, defValue: Long): Long = data[key] as? Long ?: defValue
+        override fun getFloat(key: String?, defValue: Float): Float = data[key] as? Float ?: defValue
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean = data[key] as? Boolean ?: defValue
+        override fun contains(key: String?): Boolean = data.containsKey(key)
+        override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+        override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+        override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
+            private val pending = mutableMapOf<String, Any?>()
+            private var clearAll = false
+            override fun putString(key: String?, value: String?) = apply { if (key != null) pending[key] = value }
+            override fun putStringSet(key: String?, values: MutableSet<String>?) = apply { }
+            override fun putInt(key: String?, value: Int) = apply { if (key != null) pending[key] = value }
+            override fun putLong(key: String?, value: Long) = apply { if (key != null) pending[key] = value }
+            override fun putFloat(key: String?, value: Float) = apply { if (key != null) pending[key] = value }
+            override fun putBoolean(key: String?, value: Boolean) = apply { if (key != null) pending[key] = value }
+            override fun remove(key: String?) = apply { if (key != null) pending[key] = null }
+            override fun clear() = apply { clearAll = true }
+            override fun commit(): Boolean { apply(); return true }
+            override fun apply() {
+                if (clearAll) data.clear()
+                pending.forEach { (k, v) -> if (v == null) data.remove(k) else data[k] = v }
+            }
+        }
+    }
+
+    private fun testContext(dir: java.io.File): Context {
+        val prefs = InMemorySharedPreferences()
+        return object : android.content.ContextWrapper(null) {
+            override fun getFilesDir(): java.io.File = dir
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefs
+            override fun getApplicationContext(): Context = this
+        }
+    }
+
+    private companion object {
+        const val ROW = "ex-row"
+
+        val SEED = """
+            {
+              "users": [
+                { "id": "u-alex", "name": "Alex", "avatarColor": "#3B82F6", "weightUnit": "LB" }
+              ],
+              "exercises": [
+                { "id": "ex-row", "name": "Seated Row", "muscleGroup": "Back", "accessory": "HANDLES", "defaultWeight": 40, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "LOW" }
+              ]
+            }
+        """.trimIndent()
+    }
+}

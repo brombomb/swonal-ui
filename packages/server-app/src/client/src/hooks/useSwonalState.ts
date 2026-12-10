@@ -45,7 +45,7 @@ import { nextFreeLiftExercise } from '../utils/freeLiftNavigation';
 import { findMissingExerciseId } from '../utils/missingExercise';
 import { endOfSetCueDelayMs, type LoggedSetMark, repCueFor, repCueTarget } from '../utils/repCues';
 import { applyCompletedSession } from '../utils/routineList';
-import { nextStepFieldForLog, restFieldForStep, setPlanForStep } from '../utils/setPlan';
+import { autoStepFieldForLog, nextStepFieldForLog, restFieldForStep, setPlanForStep } from '../utils/setPlan';
 import {
   finishFailedNotice,
   FINISH_UNREACHABLE,
@@ -1657,6 +1657,8 @@ export function useSwonalState() {
           ...setPlanForStep(currentStep, activeExercise.id),
           // The step this set is followed by, for a Work-In partner's load (none on the last step or in a free lift).
           ...nextStepFieldForLog(currentStep ? routineSteps[currentStepIdx + 1] : null),
+          // The AUTO step it was lifted on, for a kiosk's memory of the lifter's AUTO weight (none on a fixed step).
+          ...autoStepFieldForLog(currentStep, activeExercise.id),
         }),
       });
 

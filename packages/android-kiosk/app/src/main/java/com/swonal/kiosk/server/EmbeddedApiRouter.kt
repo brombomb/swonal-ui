@@ -16,6 +16,7 @@ import com.swonal.kiosk.model.ExerciseFields
 import com.swonal.kiosk.model.NetworkInfo
 import com.swonal.kiosk.model.PersonalRecord
 import com.swonal.kiosk.model.RoutineSort
+import com.swonal.kiosk.model.RoutineStep
 import com.swonal.kiosk.model.SetPlan
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.Units
@@ -727,6 +728,9 @@ class EmbeddedApiRouter(
         // The step this set is followed by, when the Companion runs a routine (server-app's NextStepSchema): a
         // Work-In partner's weight is for it. Missing or malformed = none, as from an older client.
         val partnerNextStep = (b["nextStep"] as? JsonObject)?.let(::companionNextStep)
+        // The AUTO step this set was lifted on, when the Companion runs a routine: its lift is remembered there
+        // too, as the kiosk's own AUTO sets are. Missing or malformed = none, as from an older client.
+        val autoStep = (b["autoStep"] as? JsonObject)?.let { companionAutoStep(exerciseId, it) }
         // A set of a routine (it names its next step, or its plan places it) never gives the partner Free Lift memory.
         val inRoutine = partnerNextStep != null || plan.blockIndex != null || plan.stepIndex != null
         // Logged like the kiosk's own sets (one at a time, under logSetMutex), and scoped to what the
@@ -734,7 +738,9 @@ class EmbeddedApiRouter(
         // is the set shown does it end that set (held reps and the board's rep counter reset,
         // Auto-Complete cancelled). A due Work-In rotation then switches the lifter like a profile
         // tap, and the partner's weight is sent, or owed until the weight is off (see logRemoteSet).
-        val res = repo.logRemoteSet(sessionId, exerciseId, b["userId"]?.jsonPrimitive?.contentOrNull, setNumber, partnerNextStep) { lifterId ->
+        val res = repo.logRemoteSet(
+            sessionId, exerciseId, b["userId"]?.jsonPrimitive?.contentOrNull, setNumber, partnerNextStep, autoStep
+        ) { lifterId ->
             val logged = engine.logSet(
                 sessionId = sessionId,
                 userId = lifterId,
@@ -781,6 +787,23 @@ class EmbeddedApiRouter(
             null
         }
         return repo.companionPartnerNextStep(exerciseId, mode, modifierPct, targetWeightLb, autoRepGoal)
+    }
+
+    /**
+     * A logged set's `autoStep` ({targetReps, mode, modifierPct}: the AUTO routine step the set was lifted on), or
+     * null if one of them is missing, of the wrong type or out of range: a rep goal a routine's plan takes, a mode
+     * a `set_weight` may name (an experimental one only when opted in, as the step could only run then) and a % in
+     * 0..100, on an exercise the kiosk has.
+     */
+    private fun companionAutoStep(exerciseId: String, o: JsonObject): RoutineStep? {
+        if (repo.uiStateFlow.value.exercises.none { it.id == exerciseId }) return null
+        val targetReps = (o["targetReps"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+            ?.takeIf { it in 1..SetPlan.MAX_TARGET_REPS } ?: return null
+        val mode = (o["mode"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.uppercase(Locale.US)
+            ?.takeIf { it in EmbeddedSwonalServer.VALID_WEIGHT_PROFILES }?.lowercase(Locale.US) ?: return null
+        if (Units.isExperimentalMode(mode) && !repo.prefs.experimentalModesEnabled) return null
+        val modifierPct = (o["modifierPct"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull?.takeIf { it in 0..100 } ?: return null
+        return repo.companionAutoStep(exerciseId, targetReps, mode, modifierPct)
     }
 
     private suspend fun handlePrs(m: Method, segs: List<String>): Response {

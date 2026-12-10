@@ -41,6 +41,26 @@ export function restFieldForStep(step: RoutineStep | null | undefined): { restSe
   return step ? { restSeconds: step.restSeconds } : {};
 }
 
+/** The AUTO routine step a logged set was lifted on, sent with the log for the lifter's AUTO weight memory. */
+export interface AutoStepField {
+  autoStep?: {
+    targetReps: number;
+    mode: RoutineStep['mode'];
+    modifierPct: number;
+  };
+}
+
+/**
+ * The AUTO step (kiosk Auto-Adjust Weights) a set of [exerciseId] is logged on: its rep goal, mode and %. A kiosk
+ * remembers the lift there, as after its own AUTO sets, so the lifter's next AUTO set at that rep goal loads the
+ * adjusted weight. server-app has no Auto-Adjust and ignores it. Left out for a fixed step, a set of another
+ * exercise than the step's, and a free lift.
+ */
+export function autoStepFieldForLog(step: RoutineStep | null | undefined, exerciseId: string): AutoStepField {
+  if (!step || step.exerciseId !== exerciseId || step.autoWeight !== true) return {};
+  return { autoStep: { targetReps: step.targetReps, mode: step.mode, modifierPct: step.modifierPct } };
+}
+
 /** The routine step a logged set is followed by, sent with the log for a Work-In partner's weight. */
 export interface NextStepField {
   nextStep?: {
