@@ -60,14 +60,35 @@ class UntilCommandTest {
             LockChannel.Sent(LockAnswer.NO_ANSWER, abandoned = true)
         }
         var requestsSent = 0
+
+        /**
+         * What the daemon answers the confirm-off path's lock request right before the command
+         * (after the dispatch record): an acknowledgement by default. Counted apart, in [gateRequests].
+         */
+        var gate: suspend (locked: Boolean) -> LockChannel.Sent = {
+            LockChannel.Sent(LockAnswer.ACKNOWLEDGED, abandoned = false)
+        }
+        var gateRequests = 0
+        private var atGate = false
         val channel = LockChannel { _, locked ->
-            requestsSent++
-            daemon(locked)
+            if (atGate) {
+                gateRequests++
+                gate(locked)
+            } else {
+                requestsSent++
+                daemon(locked)
+            }
         }
 
         /** The request on the wire when the attempt takes the channel (cancelled then). */
         var onTheWire: kotlinx.coroutines.Job? = null
         var confirmOff: suspend () -> Result = { Result.CONFIRMED_OFF }
+
+        /** [confirmOff] with the mark at the confirming reading; by default taken once it returns. */
+        var confirmOffMarked: suspend () -> PowerActionLockPolicy.OffConfirmation<Int> = {
+            val result = confirmOff()
+            PowerActionLockPolicy.OffConfirmation(result, weight.mark())
+        }
         var duringPrepare: suspend () -> Unit = {}
         var duringRecordDispatch: suspend () -> Unit = {}
         var duringDispatch: suspend () -> Unit = {}
@@ -84,16 +105,16 @@ class UntilCommandTest {
                 channel.takeOwnership { onTheWire?.cancel() }
             },
             requestLock = { owner -> owner.request(url, locked = true) },
-            confirmOff = { confirmOff() },
+            confirmOff = { confirmOffMarked() },
             weightEngagedNow = { weight.on },
-            weightOnMark = { weight.mark() },
             weightOnFrameSince = { weight.onSince(it) },
             attemptWeightMark = attemptMark,
             ownershipUncertain = { false },
             prepare = { duringPrepare(); true },
-            recordDispatch = { recordDispatchCalls++; duringRecordDispatch(); true },
+            recordDispatch = { recordDispatchCalls++; duringRecordDispatch(); atGate = true; true },
             undo = { undoCalls++ },
             dispatch = {
+                atGate = false
                 events += "dispatch"
                 assertTrue(channel.isOwned, "the channel is held through the command")
                 duringDispatch()
@@ -139,7 +160,8 @@ class UntilCommandTest {
         assertEquals(UntilCommand.Dispatched, attempt.run())
         assertTrue(attempt.dispatched)
         assertEquals(0, attempt.undoCalls)
-        assertEquals(0, attempt.requestsSent, "the confirm-off path asks nothing again")
+        assertEquals(0, attempt.requestsSent, "the confirm-off path asks nothing again while it prepares")
+        assertEquals(1, attempt.gateRequests, "it asks once more, right before the command")
     }
 
     @Test
@@ -321,5 +343,76 @@ class UntilCommandTest {
         val after = attempt.requestsSent
         delay(20_000L)
         assertEquals(after, attempt.requestsSent)
+    }
+
+    // --- round 25: the lock right before the command, and the confirming reading ----------------
+
+    @Test
+    fun `confirm-off path - a daemon that restarted during the dispatch write and doesn't answer refuses`() = runTest {
+        val attempt = Attempt(this, startWithConfirmOff = true)
+        // The daemon restarts while the dispatch record is written: it is down at the gate.
+        attempt.gate = {
+            delay(10_000L)
+            LockChannel.Sent(LockAnswer.NO_ANSWER, abandoned = true)
+        }
+        assertRefused(BeforeCommand.REFUSE_LOCK_NOT_CONFIRMED, confirmedOff = true, actual = attempt.run())
+        assertFalse(attempt.dispatched, "no command without the lock acknowledged after the record write")
+        assertEquals(1, attempt.gateRequests)
+        assertEquals(1, attempt.undoCalls)
+    }
+
+    @Test
+    fun `confirm-off path - a daemon that restarted during the dispatch write is locked again before the command`() = runTest {
+        val attempt = Attempt(this, startWithConfirmOff = true)
+        var daemonLocked = true
+        attempt.duringRecordDispatch = { daemonLocked = false } // restarted: its in-memory lock is gone
+        attempt.gate = { locked ->
+            daemonLocked = locked
+            LockChannel.Sent(LockAnswer.ACKNOWLEDGED, abandoned = false)
+        }
+        var lockedAtCommand = false
+        attempt.duringDispatch = { lockedAtCommand = daemonLocked }
+        assertEquals(UntilCommand.Dispatched, attempt.run())
+        assertTrue(lockedAtCommand, "the lock was acknowledged again before the command")
+    }
+
+    @Test
+    fun `confirm-off path - an error at the lock check right before the command refuses`() = runTest {
+        val attempt = Attempt(this, startWithConfirmOff = true)
+        attempt.gate = { LockChannel.Sent(LockAnswer.ERROR, abandoned = false) }
+        assertRefused(BeforeCommand.REFUSE_LOCK_NOT_CONFIRMED, confirmedOff = true, actual = attempt.run())
+        assertFalse(attempt.dispatched)
+    }
+
+    @Test
+    fun `confirm-off path - the weight is checked again after the lock check right before the command`() = runTest {
+        val attempt = Attempt(this, startWithConfirmOff = true)
+        attempt.gate = {
+            attempt.weight.pulse()
+            LockChannel.Sent(LockAnswer.ACKNOWLEDGED, abandoned = false)
+        }
+        assertRefused(BeforeCommand.REFUSE_WEIGHT_ON, confirmedOff = true, actual = attempt.run())
+        assertFalse(attempt.dispatched)
+    }
+
+    @Test
+    fun `the no-answer path has no lock to confirm right before the command`() = runTest {
+        val attempt = Attempt(this, startWithConfirmOff = false)
+        assertEquals(UntilCommand.Dispatched, attempt.run())
+        assertEquals(0, attempt.gateRequests)
+    }
+
+    @Test
+    fun `confirm-off path - a pulse after the reading that confirmed off, before the policy looks, refuses`() = runTest {
+        val attempt = Attempt(this, startWithConfirmOff = true)
+        attempt.confirmOffMarked = {
+            // The reading that confirms the weight off...
+            val confirmedAt = attempt.weight.mark()
+            // ...then the telemetry reader records an on frame and an off frame before it returns.
+            attempt.weight.pulse()
+            PowerActionLockPolicy.OffConfirmation(Result.CONFIRMED_OFF, confirmedAt)
+        }
+        assertRefused(BeforeCommand.REFUSE_WEIGHT_ON, confirmedOff = true, actual = attempt.run())
+        assertFalse(attempt.dispatched)
     }
 }

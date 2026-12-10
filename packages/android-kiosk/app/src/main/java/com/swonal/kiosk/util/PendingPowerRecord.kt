@@ -148,9 +148,13 @@ object PendingPowerRecord {
         override fun read(): Stored? {
             val bytes = file.read() ?: return legacyRead()
             val lines = String(bytes, Charsets.UTF_8).split('\n')
-            // Unparseable: like a record from another boot (an uptime no boot can be at).
-            val elapsed = lines.getOrNull(1)?.toLongOrNull() ?: Long.MAX_VALUE
-            return Stored(lines.getOrNull(0).orEmpty(), elapsed, lines.getOrNull(2)?.takeIf { it.isNotEmpty() })
+            // The boot metadata (boot ID, then uptime) must be complete: a truncated or empty record
+            // can't tell which boot wrote it, so it is unreadable (restore holds), never "an old
+            // boot". The boot ID may be empty (it couldn't be read when written; the uptime decides
+            // then). A missing or unknown phase is read as such (see [restore]).
+            val elapsed = lines.getOrNull(1)?.toLongOrNull()?.takeIf { it >= 0L }
+                ?: throw java.io.IOException("The pending-power record has no valid boot metadata")
+            return Stored(lines[0], elapsed, lines.getOrNull(2)?.takeIf { it.isNotEmpty() })
         }
 
         /**

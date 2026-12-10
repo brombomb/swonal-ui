@@ -180,8 +180,9 @@ class PowerActionLockPolicyTest {
         assertTrue(weightOn.contains("won't restart"))
         assertTrue(weightOn.contains("power switch on the back of the Tonal"))
         assertFalse(weightOn.contains("WEIGHT OFF"))
+        // No completion time: with a hung daemon it takes longer than any short promise.
         assertEquals(
-            "Restart confirmed. Tonal restarts within about 40 s if the motor software still isn't answering.",
+            "Restart confirmed. Swonal is still checking the motor software, and restarts Tonal if it still isn't answering.",
             PowerActionLockPolicy.RESTART_CONFIRMED_MESSAGE
         )
     }
@@ -513,9 +514,10 @@ class PowerActionLockPolicyTest {
         // Even when the daemon answers meanwhile: nothing goes ahead on an unsaved record.
         val (answered, _) = prepare(daemon = FakeDaemon(listOf(LockAnswer.ACKNOWLEDGED)), recordSaved = false)
         assertEquals(PowerActionLockPolicy.BeforeCommand.REFUSE_RECORD_NOT_SAVED, answered)
-        // A weight-on reading still takes its own refusal first.
+        // A failed save is what the lifter is told even with a weight-on reading (it changes the
+        // recovery: the lock is held).
         val (weightOn, _) = prepare(recordSaved = false, weightReportedOn = { true })
-        assertEquals(PowerActionLockPolicy.BeforeCommand.REFUSE_WEIGHT_ON, weightOn)
+        assertEquals(PowerActionLockPolicy.BeforeCommand.REFUSE_RECORD_NOT_SAVED, weightOn)
         // The confirm-off path (the daemon acknowledged and the weight was confirmed off) refuses too:
         // any record-write failure refuses the attempt.
         val (confirmed, _) = prepare(listening = false, recordSaved = false)
@@ -846,5 +848,43 @@ class PowerActionLockPolicyTest {
         val answers = listOf(LockAnswer.NO_ANSWER, LockAnswer.NO_ANSWER, LockAnswer.ACKNOWLEDGED, LockAnswer.NO_ANSWER)
         val run = resolve(restart, FakeDaemon(answers, answerDelayMs = 10_000L), tapAtMs = 12_000L)
         assertEquals(Outcome.CONFIRM_OFF, run.outcome)
+    }
+
+    @Test
+    fun `a failed record save is what refuses, even when the weight also read on`() = runTest {
+        for (listening in listOf(true, false)) {
+            val next = PowerActionLockPolicy.prepareCommand(
+                listening = listening,
+                requestLock = { LockAnswer.NO_ANSWER },
+                weightReportedOn = { true },
+                ownershipUncertain = { true },
+                prepare = { false }
+            )
+            assertEquals(PowerActionLockPolicy.BeforeCommand.REFUSE_RECORD_NOT_SAVED, next, "listening=$listening")
+        }
+        // A saved record keeps the weight veto.
+        val saved = PowerActionLockPolicy.prepareCommand(
+            listening = false,
+            requestLock = { LockAnswer.NO_ANSWER },
+            weightReportedOn = { true },
+            ownershipUncertain = { false },
+            prepare = { true }
+        )
+        assertEquals(PowerActionLockPolicy.BeforeCommand.REFUSE_WEIGHT_ON, saved)
+    }
+
+    @Test
+    fun `a pulse latched just before the acknowledgement, after the last check, still refuses`() = runTest {
+        // Hung daemon, one request at a time: the one sent at 12 s is acknowledged at 22 s. The weight
+        // read on (latched from the frame count) at 21.5 s, after the 21 s check, and no check
+        // runs again before the acknowledgement.
+        val run = resolve(
+            restart,
+            FakeDaemon(listOf(LockAnswer.NO_ANSWER, LockAnswer.ACKNOWLEDGED), answerDelayMs = 10_000L),
+            tapAtMs = 12_000L,
+            weightReportedOn = { testScheduler.currentTime >= 21_500L }
+        )
+        assertEquals(Outcome.REFUSE_RESTART_WEIGHT_ON, run.outcome)
+        assertEquals(22_000L, run.weightOnToldAtMs)
     }
 }
