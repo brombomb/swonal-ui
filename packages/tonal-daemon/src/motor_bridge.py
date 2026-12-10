@@ -2667,8 +2667,12 @@ class MotorBridge:
           sends one link-lost frame (link_lost true; like every link-lost frame it shows
           weight_enabled false and 0 lb, which confirms nothing); then no frames are sent.
         - LINK_LOST_IO_ERRORS failed loop stops in a row on this link (counted apart from the
-          frame-error streak; only a disengage write that returns resets them) declare the link
-          lost: the reconnect closes it, reopens it and disengages first."""
+          frame-error streak) declare the link lost: the reconnect closes it, reopens it and
+          disengages first. Counted: a watchdog, bar-tilt or inactivity stop whose write fails,
+          and a stop of any kind (the guard's and the fail-safe's included) cancelled at its
+          deadline above. A write failure of the guard's or the fail-safe's stop is logged, not
+          counted (they decide again on their own ticks). Any disengage write on the current link
+          that returns resets the count, and so does retiring the link (_retire_link_stops())."""
         task = self._loop_stop_task
         if task is not None and not task.done():
             pending_for = now - self._loop_stop_started
