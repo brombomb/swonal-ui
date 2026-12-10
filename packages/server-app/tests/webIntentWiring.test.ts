@@ -475,10 +475,13 @@ describe("on server-app the web client declares a refused step's attachment to t
     const close = hook.indexOf('ws.onclose = () => {');
     expect(hook.slice(close, hook.indexOf('};', close))).toContain('accessoryDeclaration.linkDropped();');
     expect(branch('accessory_expectation')).toContain(
-      "if (msg.code === 'NOT_OWNER') accessoryDeclaration.clearRefused(msg.owner, msg.request, msg.persisted);"
+      'const retry = accessoryDeclaration.clearRefused(msg.owner, msg.request, msg.persisted);'
     );
+    // An earlier owner's unsaved clear a refusal leaves owed goes out at once.
+    expect(branch('accessory_expectation')).toContain('if (retry) ws.send(JSON.stringify(retry));');
     expect(branch('accessory_expectation')).toContain(
-      'else accessoryDeclaration.replied(msg.expected_accessory, msg.persisted, msg.superseded);'
+      // With the request id each reply names: only a clear's own reply settles it.
+      'else accessoryDeclaration.replied(msg.expected_accessory, msg.persisted, msg.superseded, msg.request);'
     );
   });
 
@@ -492,7 +495,11 @@ describe("on server-app the web client declares a refused step's attachment to t
     // mount left instead of taking that for its own. Named in every message it sends, and stored with what it
     // declares, with the daemon link a clear it couldn't save failed on (see storeDeclaration).
     expect(body).toContain('const ownerId = Math.random().toString(36).slice(2, 10);');
-    expect(body).toContain('storeDeclaration(window.sessionStorage, declared, ownerId, daemonLinkId());');
+    // With the owner an unsaved clear names, kept apart from a newer declaration.
+    expect(body).toContain('new AccessoryDeclaration((declared, unsavedClearOwner) => {');
+    expect(body).toContain(
+      'storeDeclaration(window.sessionStorage, declared, ownerId, daemonLinkId(), unsavedClearOwner);'
+    );
     expect(body).toContain('}, ownerId);');
     expect(hook).toContain('createAccessoryDeclaration(() => daemonLinkIdRef.current)');
     expect(hook.indexOf('const daemonLinkIdRef = useRef<string | null>(null);')).toBeLessThan(
@@ -503,7 +510,7 @@ describe("on server-app the web client declares a refused step's attachment to t
     expect(body).not.toContain('leftBehind');
   });
 
-  it("clears on mount what a gone owner left behind, and leaves an open tab's copy (a duplicated tab) to it", () => {
+  it("clears on mount what a gone owner left behind, and never an open (or silent) tab's copy (a duplicated tab)", () => {
     const start = hook.indexOf('if (channel) answerOwnerProbes(channel, declarationOwnerId);');
     expect(start).toBeGreaterThanOrEqual(0);
     const effect = hook.slice(
@@ -519,9 +526,11 @@ describe("on server-app the web client declares a refused step's attachment to t
     expect(after).toContain('if (!leftBehind || cancelled) return;');
     // Cleared naming the owner that declared it; a clear the daemon couldn't save only once another daemon link than
     // the one it failed on is seen (now, or by the next daemon_status: the id it is compared with is seeded).
-    const read = after.indexOf('const { owner, unsavedClearLink } = leftBehindDeclaration(storage);');
+    const read = after.indexOf(
+      'const { owner, held, unsavedClearLink, unsavedClearOwner } = leftBehindDeclaration(storage);'
+    );
     expect(read).toBeGreaterThanOrEqual(0);
-    const left = after.indexOf('accessoryDeclaration.leftBehind(owner, unsavedClearLink !== null);');
+    const left = after.indexOf('accessoryDeclaration.leftBehind(owner, unsavedClearOwner, held);');
     expect(left).toBeGreaterThan(read);
     const seed = after.indexOf('if (daemonLinkIdRef.current === null) daemonLinkIdRef.current = unsavedClearLink;');
     expect(seed).toBeGreaterThan(left);
@@ -535,6 +544,14 @@ describe("on server-app the web client declares a refused step's attachment to t
     expect(send).toBeGreaterThan(dropped);
     expect(effect).toContain('cancelled = true;');
     expect(effect).toContain('channel?.close();');
+    // Its proof it is gone, for the next mount in this tab: noted as it goes (unmount, and a page unload that won't
+    // come back), and dropped as it starts (StrictMode's repeated setup ran the cleanup in between).
+    expect(effect.indexOf('noteOwnerOpen(storage, declarationOwnerId);')).toBeLessThan(decide);
+    expect(effect).toContain("if (storage && !event.persisted) noteOwnerClosed(storage, declarationOwnerId);");
+    expect(effect).toContain("window.addEventListener('pagehide', onPageHide);");
+    const cleanup = effect.slice(effect.indexOf('return () => {'));
+    expect(cleanup).toContain("window.removeEventListener('pagehide', onPageHide);");
+    expect(cleanup).toContain('if (storage) noteOwnerClosed(storage, declarationOwnerId);');
   });
 
   it('notes a daemon link drop it missed while its own socket was down (another daemon link id on reconnect)', () => {
