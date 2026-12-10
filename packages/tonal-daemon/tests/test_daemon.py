@@ -3747,12 +3747,28 @@ async def test_owned_clear_never_removes_a_newer_kiosk_declaration(tmp_path):
     assert state["owner"] == "tab-a"
     assert state["expected_accessory"] == "ROPE"
     assert state["superseded"] is False
+    # The held declaration's own save result: the app keeps its clear owed only if that one wasn't saved.
+    assert state["persisted"] is True
     # Memory and file agree: nothing was written.
     assert bridge.expected_accessory == "ROPE"
     assert bridge._expected_owner is None
     assert _kept(path) == {"expected_accessory": "ROPE"}
     with pytest.raises(ButtonEngageRefused):
         await bridge.toggle_resistance(from_button=True)
+
+
+@pytest.mark.asyncio
+async def test_not_owner_reply_reports_whether_the_held_declaration_was_saved(tmp_path, monkeypatch):
+    """A refusal's persisted is the held declaration's save result: False when that save failed, so the
+    file may still name the declaration the refused clear removes (the app keeps that clear owed)."""
+    bridge, path, _ = _owned_bridge(tmp_path)
+    await bridge.set_expected_accessory("BAR", "tab-a")
+    monkeypatch.setattr(bridge, "_save_expected_accessory", lambda: False)
+    assert (await bridge.set_expected_accessory("ROPE", "tab-b"))["persisted"] is False
+    state = await bridge.set_expected_accessory(None, "tab-a")
+    assert state["code"] == "NOT_OWNER"
+    assert state["persisted"] is False
+    assert _kept(path) == {"expected_accessory": "BAR", "owner": "tab-a"}
 
 
 @pytest.mark.asyncio
