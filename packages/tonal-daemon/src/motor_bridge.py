@@ -798,8 +798,8 @@ class LoopStallWatchdog:
             else:
                 started.append(worker)
         restart = (
-            "the supervisor decides whether to restart the daemon (its stop file, its restart "
-            "limit or Stock Tonal owning the motor can stop it). A restarted daemon's first "
+            "the supervisor decides whether to restart the daemon (its stop file or Stock Tonal "
+            "owning the motor can stop it). A restarted daemon's first "
             "motor command is a disengage, which it waits for the board to confirm."
         )
         if started:
