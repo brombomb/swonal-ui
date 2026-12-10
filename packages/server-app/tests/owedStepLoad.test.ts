@@ -616,7 +616,8 @@ describe("OwedStepLoad with S1's attachment declaration", () => {
     expect(declaration.stepAttachmentSent('BAR')).toBeNull();
     expect(owed.frame(off({ accessory: 'BAR' }), STEP, true, 1000, next())).toBeNull();
     expect(declaration.current).toBe('BAR');
-    expect(declaration.workoutEnded()).toEqual(expectAccessoryMessage(null));
+    // The clear carries its own request id (#242), which a NOT_OWNER refusal of it echoes.
+    expect(declaration.workoutEnded()).toEqual({ ...expectAccessoryMessage(null), request: expect.any(String) });
     expect(declaration.current).toBeNull();
   });
 });
