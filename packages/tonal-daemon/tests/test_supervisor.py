@@ -474,6 +474,105 @@ def test_a_quick_exit_with_an_unreadable_log_keeps_the_base_delay(rig):
     assert rig.delays()[:3] == [1, 1, 1]
 
 
+def _rotate_like_the_daemon(log):
+    """What src/log_rotation.py does: create the new file first, then rename LOG to LOG.1 and the new file to LOG.
+
+    Created first, as the daemon does, so the filesystem can't hand the new LOG an inode freed by the rename (ext4
+    reuses them), which would make a rotated log look unrotated.
+    """
+    new = Path(str(log) + ".new")
+    new.touch()
+    os.replace(str(log), str(log) + ".1")
+    os.replace(str(new), str(log))
+
+
+def test_a_quick_exit_is_still_seen_after_the_daemon_rotated_the_log_during_the_run(rig):
+    # The rotation moved this run's start line to LOG.1, which still has the inode the log had at the start: the
+    # run's lines are read from there, so the start line is still the evidence and the delay doubles.
+    rig.set_mode("hang")
+    rig.start(SWONAL_RESTART_DELAY=1)
+    for n in (1, 2):
+        rig.wait_starts(n)
+        pid = rig.daemon_pids()[n - 1]
+        rig.wait_log(f"daemon started (pid {pid})")
+        _rotate_like_the_daemon(rig.log)
+        os.kill(pid, signal.SIGKILL)
+    rig.wait_log("restarting in 2 s")
+
+
+def test_a_daemon_that_came_up_after_the_log_was_rotated_keeps_the_base_delay(rig):
+    # Start line in LOG.1, uvicorn's line in the new LOG (the daemon writes there once it rotated): came up.
+    rig.set_mode("hang")
+    rig.start(SWONAL_RESTART_DELAY=1)
+    for n in (1, 2):
+        rig.wait_starts(n)
+        pid = rig.daemon_pids()[n - 1]
+        rig.wait_log(f"daemon started (pid {pid})")
+        _rotate_like_the_daemon(rig.log)
+        with open(rig.log, "a") as f:
+            f.write("INFO:     Uvicorn running on http://127.0.0.1:8765 (Press CTRL+C to quit)\n")
+        os.kill(pid, signal.SIGKILL)
+    rig.wait_starts(3, timeout=5)
+    text = rig.log_text()
+    assert "restarting in 1 s" in text
+    assert "restarting in 2 s" not in text
+
+
+def test_a_log_rotated_twice_during_a_run_is_no_evidence(rig):
+    # LOG.1 is then a later file, not the one the run started in: unknown, so the base delay.
+    rig.set_mode("hang")
+    rig.start(SWONAL_RESTART_DELAY=1)
+    for n in (1, 2):
+        rig.wait_starts(n)
+        pid = rig.daemon_pids()[n - 1]
+        rig.wait_log(f"daemon started (pid {pid})")
+        _rotate_like_the_daemon(rig.log)
+        # A copy of the start line in the second file, past the run's first line number (that file isn't the run's,
+        # so it must not count).
+        with open(rig.log, "a") as f:
+            f.write("filler\n" * 200)
+            f.write(f"x [INFO] tonal-daemon.supervisor: daemon started (pid {pid})\n")
+        _rotate_like_the_daemon(rig.log)
+        os.kill(pid, signal.SIGKILL)
+    rig.wait_starts(3, timeout=5)
+    assert "restarting in 2 s" not in rig.log_text()
+
+
+def test_an_inode_that_ls_pads_with_blanks_is_still_read(rig):
+    # BusyBox's ls pads the number; the rotated run's lines are still found, so the quick exit doubles the delay.
+    if not _runs_from_path(rig, "ls"):
+        pytest.skip("this shell runs its own ls, not the one on PATH")
+    fake_ls = _fake_bin(rig) / "ls"
+    fake_ls.write_text(f'#!/bin/sh\nout=$({shutil.which("ls")} "$@") || exit $?\necho "   $out"\n')
+    fake_ls.chmod(0o755)
+    rig.set_mode("hang")
+    rig.start(PATH=_path_with(fake_ls.parent), SWONAL_RESTART_DELAY=1)
+    for n in (1, 2):
+        rig.wait_starts(n)
+        pid = rig.daemon_pids()[n - 1]
+        rig.wait_log(f"daemon started (pid {pid})")
+        _rotate_like_the_daemon(rig.log)
+        os.kill(pid, signal.SIGKILL)
+    rig.wait_log("restarting in 2 s")
+
+
+def test_without_ls_quick_exits_are_still_seen_in_a_log_that_was_not_rotated(rig):
+    # The log's inode can't be read: came_up reads the log as before.
+    if not _runs_from_path(rig, "ls"):
+        pytest.skip("this shell runs its own ls, not the one on PATH")
+    fake_ls = _fake_bin(rig) / "ls"
+    fake_ls.write_text("#!/bin/sh\nexit 1\n")
+    fake_ls.chmod(0o755)
+    rig.set_mode("hang")
+    rig.start(PATH=_path_with(fake_ls.parent), SWONAL_RESTART_DELAY=1)
+    for n in (1, 2):
+        rig.wait_starts(n)
+        pid = rig.daemon_pids()[n - 1]
+        rig.wait_log(f"daemon started (pid {pid})")
+        os.kill(pid, signal.SIGKILL)
+    rig.wait_log("restarting in 2 s")
+
+
 def test_a_daemon_that_cannot_bind_its_port_still_backs_off(rig):
     # Its app startup finished ("Application startup complete."), but it never served: not "came up".
     rig.set_mode("bind-fail")

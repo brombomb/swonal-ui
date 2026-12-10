@@ -289,21 +289,37 @@ log_lines() {
     esac
 }
 
-# True if the daemon that just exited came up: it ran $1 s, and the log had $2 lines before it
-# started. uvicorn logs STARTED_LINE once the app's startup (the motor bring-up, which turns
-# resistance off first, or leaves the motor in FAULT) has finished and its port is open, so apps
-# could connect and engage weight. A daemon whose startup or port bind failed never logs it, so it
-# counts as a quick exit. The supervisor cuts the log only before a start, so the run's lines
-# follow line $2, unless the daemon rotated the log during the run (src/log_rotation.py), which
-# moves them to LOG.1.
+# The inode of file $1 ("" if it can't be read), so came_up can tell whether the daemon rotated the
+# log during a run: a rename keeps the inode, so LOG.1 then has the one LOG had at the start. Parsed
+# with parameter expansion (some ls pad the number with blanks), not a here-document, which mksh
+# writes to a temporary file.
+file_inode() {
+    listing=$(ls -di "$1" 2>/dev/null) || listing=
+    ino=${listing#"${listing%%[! ]*}"}
+    ino=${ino%% *}
+    case "$ino" in
+        '' | *[!0-9]*) echo "" ;;
+        *) echo "$ino" ;;
+    esac
+}
+
+# True if the daemon that just exited came up: it ran $1 s, and the log (inode $4, "" if unknown)
+# had $2 lines before it started. uvicorn logs STARTED_LINE once the app's startup (the motor
+# bring-up, which turns resistance off first, or leaves the motor in FAULT) has finished and its
+# port is open, so apps could connect and engage weight. A daemon whose startup or port bind failed
+# never logs it, so it counts as a quick exit. The supervisor cuts the log only before a start, so
+# the run's lines follow line $2 of the file the run started in. If the daemon rotated the log once
+# during the run (src/log_rotation.py), that file is now LOG.1 (same inode $4), and the run's lines
+# are its lines after $2, then all of LOG.
 #
 # Only positive evidence counts a run as a quick exit, since that grows the delay while a daemon
 # that did come up may hold weight: the supervisor's own "daemon started (pid $3)" line for this
-# run is there after line $2, and uvicorn's line is not. If the log can't be read, or that line is
-# missing (the daemon rotated the log during the run, the log was replaced, or the supervisor could
-# not write it), the run counts as having come up: the base delay. Not covered: a log that becomes
-# unwritable after that line was written, before uvicorn's (for one, /data filling up between the
-# two), reads as a quick exit.
+# run is in the run's lines, and uvicorn's line is not. If they can't be read, or that line is
+# missing (the log was cut or replaced during the run, rotated more than once, or the supervisor
+# could not write it), the run counts as having come up: the base delay. Not covered: a log that
+# becomes unwritable after that line was written, before uvicorn's (for one, /data filling up
+# between the two), reads as a quick exit. If the inode can't be read (the log missing at the start,
+# or no ls), the log is read as before, so a rotation during that run reads as unknown.
 #
 # The run's lines are copied to a file next to the log, not held in memory, and each step's own
 # status counts: a read that fails, even after it has passed this run's start line, is unknown,
@@ -312,7 +328,14 @@ log_lines() {
 came_up() {
     [ "$1" -ge "$RESTART_WINDOW" ] && return 0
     run_log="$LOG.run.$$"
-    if ! tail -n "+$(($2 + 1))" "$LOG" > "$run_log" 2>/dev/null; then
+    if [ -n "$4" ] && [ "$(file_inode "$LOG")" != "$4" ]; then
+        # Not the file the run started in: rotated once (it is LOG.1), else unknown.
+        [ "$(file_inode "$LOG.1")" = "$4" ] || return 0
+        if ! tail -n "+$(($2 + 1))" "$LOG.1" > "$run_log" 2>/dev/null || ! cat "$LOG" >> "$run_log" 2>/dev/null; then
+            rm -f "$run_log"
+            return 0
+        fi
+    elif ! tail -n "+$(($2 + 1))" "$LOG" > "$run_log" 2>/dev/null; then
         rm -f "$run_log"
         return 0
     fi
@@ -388,6 +411,7 @@ run() {
     while :; do
         rotate_log
         lines_before=$(log_lines)
+        inode_before=$(file_inode "$LOG")
         started=$(now)
         start_daemon
         run_pid=$child
@@ -401,7 +425,7 @@ run() {
         fi
         exit_if_stop_file "$status"
         exit_if_stock_owns_motor "$status"
-        if came_up "$ran" "$lines_before" "$run_pid"; then
+        if came_up "$ran" "$lines_before" "$run_pid" "$inode_before"; then
             next_delay 1
         else
             next_delay 0

@@ -6,9 +6,11 @@ this process while it runs, so this process rotates them: once a log reaches its
 to LOG.1 (replacing the previous one) and a new LOG takes its place. A rename is atomic and moves
 no data, so nothing written is lost and no logging record is split between the two files (text
 written in pieces outside logging, such as a traceback printed to stderr, can be), and nothing
-outside this process takes part: there is nothing to coordinate with the supervisor. A daemon
-killed in the middle of a rotation can leave an empty LOG.new, which the next rotation reuses.
-Each log then takes at most about twice its cap on disk.
+outside this process takes part: there is nothing to coordinate with the supervisor. Each log
+then takes at most about twice its cap on disk, and up to three times while a previous LOG.1 is
+left aside as LOG.1.prev (a daemon killed in the middle of a rotation, or a rotation whose rollback
+failed; the next rotation replaces it). A killed daemon can also leave an empty LOG.new, which the
+next rotation reuses.
 
 daemon.log is the daemon's stdout and stderr (file descriptors 1 and 2), which the daemon did not
 open itself. A thread (LogRotator) checks it every interval: only while fd 2 is still that file
@@ -58,6 +60,11 @@ LOOP_BACKOFF = DEFAULT_INTERVAL
 def rotated_path(path: str) -> str:
     """Where a rotated log goes."""
     return path + ".1"
+
+
+def previous_path(path: str) -> str:
+    """Where a rotation keeps the previous LOG.1 until the new files are in place (same directory)."""
+    return path + ".1.prev"
 
 
 def replacement_path(path: str) -> str:
@@ -125,9 +132,10 @@ def _move_stdio_to_new_file(
     touched (a stdout on a stalled pipe must not hold every handler's lock).
 
     With `rename` (`on_path` is then `path`), the log is rotated: the new file is created first, as
-    LOG.new, then `path` is renamed to LOG.1 and LOG.new to `path`. So a new file that can't be
-    created moves nothing (LOG and the previous LOG.1 both stay); if LOG.new can't take `path`'s
-    place, LOG.1 is renamed back. Raises OSError if any of that fails.
+    LOG.new, then the previous LOG.1 is set aside as LOG.1.prev, `path` renamed to LOG.1 and LOG.new
+    to `path`, and LOG.1.prev removed (_rename_into_place). So a new file that can't be created
+    moves nothing, and a rename that fails puts back what moved: LOG and the previous LOG.1 both
+    stay. Raises OSError if any of that fails.
     """
     try:
         on_disk = os.stat(on_path)
@@ -180,25 +188,55 @@ def _move_stdio_to_new_file(
 
 
 def _rename_into_place(path: str, new_path: str) -> None:
-    """Rename `path` to LOG.1, then `new_path` to `path`; on a failure, undo what moved and raise."""
+    """Rename `path` to LOG.1 and `new_path` to `path`, keeping the previous LOG.1 until both have worked.
+
+    The previous LOG.1 is set aside as LOG.1.prev first (renaming `path` over it would destroy it),
+    and removed once `new_path` is in place. On a failure, what moved is put back and OSError raised.
+    """
+    backup = rotated_path(path)
+    previous = previous_path(path)
+    kept_previous = False
+    if os.path.lexists(backup):
+        try:
+            os.replace(backup, previous)
+        except OSError:
+            _remove_quietly(new_path)
+            raise
+        kept_previous = True
     try:
-        os.replace(path, rotated_path(path))
+        os.replace(path, backup)
     except OSError:
+        if kept_previous:
+            _replace_quietly(previous, backup)
         _remove_quietly(new_path)
         raise
     try:
         os.replace(new_path, path)
     except OSError:
         # Put the old file back, so the next check finds it again instead of a log that no longer
-        # matches fd 2. If that fails too, the fds stay on LOG.1 until reattach_stdio_log can open
-        # the log again.
+        # matches fd 2, then the previous LOG.1. If the old file can't go back, the fds stay on LOG.1
+        # until reattach_stdio_log can open the log again, and the previous LOG.1 stays as
+        # LOG.1.prev (putting it back would replace the file the daemon is writing).
+        restored = False
         try:
             if not os.path.exists(path):
-                os.replace(rotated_path(path), path)
+                os.replace(backup, path)
+                restored = True
         except OSError:
             pass
+        if restored and kept_previous:
+            _replace_quietly(previous, backup)
         _remove_quietly(new_path)
         raise
+    if kept_previous:
+        _remove_quietly(previous)
+
+
+def _replace_quietly(src: str, dst: str) -> None:
+    try:
+        os.replace(src, dst)
+    except OSError:
+        pass
 
 
 def _remove_quietly(path: str) -> None:

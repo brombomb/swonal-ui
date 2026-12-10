@@ -279,6 +279,108 @@ def test_a_new_file_path_that_is_a_symlink_is_not_followed(log_fds, tmp_path):
     assert _ino(log) == old == _ino(err), "nothing moved"
 
 
+def _with_a_previous_backup(log):
+    backup = Path(rotated_path(str(log)))
+    backup.write_bytes(b"the previous backup\n")
+    return backup
+
+
+def _failing_replace(monkeypatch, fails):
+    """os.replace that fails for the (src, dst) pairs `fails` picks, recording every call."""
+    real_replace = os.replace
+    calls = []
+
+    def replace(src, dst):
+        calls.append((os.path.basename(src), os.path.basename(dst)))
+        if fails(calls[-1]):
+            raise PermissionError(13, "denied", src)
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(log_rotation.os, "replace", replace)
+    return calls
+
+
+def test_a_rotation_keeps_the_previous_backup_until_the_new_log_is_in_place(log_fds):
+    log, out, err = log_fds
+    _with_a_previous_backup(log)
+    log_bytes = log.read_bytes()
+
+    assert rotate_stdio_log(str(log), CAP, fds=(out, err), streams=[]) is True
+
+    assert Path(rotated_path(str(log))).read_bytes() == log_bytes
+    assert not Path(log_rotation.previous_path(str(log))).exists(), "removed once the rotation worked"
+
+
+def test_a_failed_second_rename_keeps_the_log_and_the_previous_backup(log_fds, monkeypatch):
+    log, out, err = log_fds
+    backup = _with_a_previous_backup(log)
+    log_bytes = log.read_bytes()
+    old = _ino(log)
+    calls = _failing_replace(monkeypatch, lambda call: call[0] == "daemon.log.new")
+
+    with pytest.raises(OSError):
+        rotate_stdio_log(str(log), CAP, fds=(out, err), streams=[])
+
+    assert calls == [
+        ("daemon.log.1", "daemon.log.1.prev"),
+        ("daemon.log", "daemon.log.1"),
+        ("daemon.log.new", "daemon.log"),
+        ("daemon.log.1", "daemon.log"),
+        ("daemon.log.1.prev", "daemon.log.1"),
+    ]
+    assert log.read_bytes() == log_bytes
+    assert backup.read_bytes() == b"the previous backup\n"
+    assert _ino(log) == old == _ino(err) == _ino(out)
+    for leftover in (log_rotation.replacement_path(str(log)), log_rotation.previous_path(str(log))):
+        assert not Path(leftover).exists()
+
+
+def test_a_failed_rename_of_the_log_keeps_the_previous_backup(log_fds, monkeypatch):
+    log, out, err = log_fds
+    backup = _with_a_previous_backup(log)
+    _failing_replace(monkeypatch, lambda call: call == ("daemon.log", "daemon.log.1"))
+
+    with pytest.raises(OSError):
+        rotate_stdio_log(str(log), CAP, fds=(out, err), streams=[])
+
+    assert backup.read_bytes() == b"the previous backup\n"
+    assert not Path(log_rotation.previous_path(str(log))).exists()
+    assert not Path(log_rotation.replacement_path(str(log))).exists()
+
+
+def test_a_previous_backup_that_cannot_be_set_aside_moves_nothing(log_fds, monkeypatch):
+    log, out, err = log_fds
+    backup = _with_a_previous_backup(log)
+    old = _ino(log)
+    calls = _failing_replace(monkeypatch, lambda call: call[1] == "daemon.log.1.prev")
+
+    with pytest.raises(OSError):
+        rotate_stdio_log(str(log), CAP, fds=(out, err), streams=[])
+
+    assert len(calls) == 1
+    assert backup.read_bytes() == b"the previous backup\n"
+    assert _ino(log) == old == _ino(err)
+    assert not Path(log_rotation.replacement_path(str(log))).exists()
+
+
+def test_when_the_log_cannot_go_back_the_previous_backup_stays_aside(log_fds, monkeypatch):
+    # Second rename and the rename back both fail: the fds are on LOG.1 (the live log). Putting the previous backup
+    # back would replace that file, so it stays as LOG.1.prev, and the output is reattached later.
+    log, out, err = log_fds
+    _with_a_previous_backup(log)
+    _failing_replace(monkeypatch, lambda call: call[0] == "daemon.log.new" or call == ("daemon.log.1", "daemon.log"))
+
+    with pytest.raises(OSError):
+        rotate_stdio_log(str(log), CAP, fds=(out, err), streams=[])
+
+    backup = Path(rotated_path(str(log)))
+    assert _ino(err) == _ino(out) == _ino(backup), "stranded on the live LOG.1"
+    assert Path(log_rotation.previous_path(str(log))).read_bytes() == b"the previous backup\n"
+    monkeypatch.undo()
+    assert reattach_stdio_log(str(log), fds=(out, err), streams=[]) is True
+    assert _ino(err) == _ino(log)
+
+
 def test_a_new_file_a_killed_daemon_left_is_emptied(log_fds):
     log, out, err = log_fds
     Path(log_rotation.replacement_path(str(log))).write_bytes(b"left by a daemon killed mid-rotation\n")
