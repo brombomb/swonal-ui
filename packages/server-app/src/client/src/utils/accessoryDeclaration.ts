@@ -24,44 +24,61 @@ export function missedDaemonLinkDrop(previous: string | null, next: unknown): bo
   return typeof next === 'string' && previous !== null && next !== previous;
 }
 
-/** The `expect_accessory` message declaring [accessory] (null clears the declaration). */
-export function expectAccessoryMessage(accessory: AccessoryType | null): Record<string, unknown> {
-  return { type: 'expect_accessory', accessory };
+/**
+ * The `expect_accessory` message declaring [accessory] (null clears the declaration), naming [owner]: the owner id of
+ * the declaration it makes or clears ('' names none). `server-app` relays a clear only from the owner of the last
+ * declaration a web client sent it, so a clear left over from an older one can't remove a newer one (section 7).
+ */
+export function expectAccessoryMessage(accessory: AccessoryType | null, owner = ''): Record<string, unknown> {
+  return owner ? { type: 'expect_accessory', accessory, owner } : { type: 'expect_accessory', accessory };
 }
 
 /**
+ * What [AccessoryDeclaration] tells its storage: a declaration it made, null once nothing is owed, or
+ * [UNSAVED_CLEAR] for a clear the daemon answered `NOT_PERSISTED` (kept, with the declaration it cleared, so a reload
+ * still sends it again after the next daemon link drop).
+ */
+export const UNSAVED_CLEAR = 'unsaved-clear';
+export type PersistedDeclaration = AccessoryType | typeof UNSAVED_CLEAR | null;
+
+/**
  * What this client has declared, and when it clears it. Each method returns the `expect_accessory` message to send,
- * or null when nothing changes. The client only ever clears a declaration it made itself and still holds; the daemon
- * keeps one declaration for every app (the kiosk's direct link included), so the last one sent wins, and a clear from
- * this client also clears a declaration another app made since.
+ * or null when nothing changes. The client only ever clears a declaration it made itself (or one an earlier mount of
+ * this tab left behind); the daemon keeps one declaration for every app (the kiosk's direct link included), so the
+ * last one sent wins. `server-app` refuses a clear of a declaration another web client replaced since (NOT_OWNER,
+ * [clearRefused]), but a clear from this client still clears a declaration the kiosk made since.
  */
 export class AccessoryDeclaration {
   /** This client's declaration, or null when it holds none. */
   private declared: AccessoryType | null = null;
-  /** The attachment on the motor when [declared] was made (or by the first live frame after it), else null. */
-  private activeAtDeclare: AccessoryType | null = null;
   /** The attachment of the step's load this client sent last (refusals name no request: one answers the last). */
   private lastStepAttachment: AccessoryType | null = null;
-  /** The lifter's own attachment pick, until telemetry shows it on the motor or a step's load replaces it. */
-  private lifterPick: AccessoryType | null = null;
   /** Whether the current declaration or clear may not have reached the daemon: sent again on [reconnected]. */
   private unsent = false;
   /** Whether a declaration or clear went out that no relayed reply has confirmed yet (see [linkDropped]). */
   private unconfirmed = false;
   /**
    * Whether this client's last clear was answered `persisted: false` (`NOT_PERSISTED`): the daemon holds nothing now,
-   * but its file still names the declaration that clear removed, and a daemon restart would bring it back. Sent again
-   * after the server's daemon link drops ([linkDropped]), which is how a daemon restart shows here, until a reply
-   * shows a declaration held after it ([replied]).
+   * but its file may still name the declaration that clear removed, and a daemon restart would bring it back. Sent
+   * again after the server's daemon link drops ([linkDropped]), which is how a daemon restart shows here, until a reply
+   * shows a declaration held after it ([replied]) or the server refuses it ([clearRefused]).
    */
   private unsavedClear = false;
+  /** The owner id a clear names: this mount's, or an earlier mount's whose declaration it took over ([leftBehind]). */
+  private clearOwner: string;
 
   /**
-   * [persist] is told each declaration this client makes, and null once a reply settles a clear of it ([replied]), so
-   * a page reloaded (or remounted) while holding one, or while its clear isn't settled yet, clears it the next time it
-   * mounts ([leftBehind]).
+   * [persist] is told each declaration this client makes, [UNSAVED_CLEAR] for a clear the daemon couldn't save, and
+   * null once a reply settles a clear ([replied]), so a page reloaded (or remounted) while holding one, or while its
+   * clear isn't settled yet, still owes that clear the next time it mounts ([leftBehind]). [ownerId]: this mount's
+   * owner id, named in every message it sends ([expectAccessoryMessage]).
    */
-  constructor(private readonly persist: (declared: AccessoryType | null) => void = () => {}) {}
+  constructor(
+    private readonly persist: (declared: PersistedDeclaration) => void = () => {},
+    private readonly ownerId = ''
+  ) {
+    this.clearOwner = ownerId;
+  }
 
   /** The attachment this client declares, or null. */
   get current(): AccessoryType | null {
@@ -69,63 +86,47 @@ export class AccessoryDeclaration {
   }
 
   /**
-   * An earlier mount held a declaration when it went away (a reload, or a remount such as Lock Now), or had cleared
-   * it with no reply settling that yet. The step that owed it isn't shown any more, so it is cleared once the server's
-   * daemon link reads connected ([reconnected]).
+   * An earlier mount, owner [owner], held a declaration when it went away (a reload, or a remount such as Lock Now),
+   * or had cleared it with no reply settling that yet. The step that owed it isn't shown any more, so it is cleared,
+   * naming [owner], once the server's daemon link reads connected ([reconnected]). [unsavedClear]: that mount's clear
+   * was answered `NOT_PERSISTED`, so it is sent again only after a daemon link drop ([linkDropped]), as before.
    */
-  leftBehind(): void {
-    if (this.declared === null) this.unsent = true;
+  leftBehind(owner = '', unsavedClear = false): void {
+    if (this.declared !== null) return;
+    this.clearOwner = owner;
+    if (unsavedClear) this.unsavedClear = true;
+    else this.unsent = true;
   }
 
   /**
-   * A step's attachment is going out ([accessory], flagged). [active]: the attachment on the motor by the last live
-   * frame, or null when unknown. It replaces the lifter's pick. A declaration this client holds is for an attachment
-   * the motor doesn't have yet: with the step's attachment already active it is cleared, and a step owing another
-   * attachment is declared at once, so the hold stays on until that one lands. With no declaration held, only a
-   * refusal of this load declares it ([stepAttachmentRefused]).
+   * A step's attachment is going out ([accessory], flagged). A declaration this client holds moves to it at once, so
+   * the hold stays on until that one is on the motor: the daemon holds a press only while the declared attachment
+   * isn't its own active one, so declaring one already on holds nothing. With no declaration held, only a refusal of
+   * this load declares it ([stepAttachmentRefused]). Telemetry never clears a declaration: the motor attachment the
+   * browser sees can be another device's (a paired kiosk's frames), not the daemon's.
    */
-  stepAttachmentSent(accessory: AccessoryType, active: AccessoryType | null): Record<string, unknown> | null {
+  stepAttachmentSent(accessory: AccessoryType): Record<string, unknown> | null {
     this.lastStepAttachment = accessory;
-    this.lifterPick = null;
-    if (this.declared === null) return null;
-    if (accessory === active) return this.clear();
-    return this.declare(accessory, active);
+    return this.declared === null ? null : this.declare(accessory);
   }
 
   /**
    * The step's attachment this client sent last was refused (the weight on, or the motor link down): it isn't on the
-   * motor until the weight is off (when an owed one goes out, OwedStepLoad) or someone sets it, so it is declared
-   * until it is on the motor. Not when the last live frame already shows it there (then
-   * a declaration still held for it is cleared).
+   * motor until the weight is off (when an owed one goes out, OwedStepLoad) or someone sets it, so it is declared,
+   * and held until the step changes, the lifter picks an attachment or the workout ends; once it is on the motor the
+   * daemon holds nothing for it.
    */
-  stepAttachmentRefused(active: AccessoryType | null): Record<string, unknown> | null {
+  stepAttachmentRefused(): Record<string, unknown> | null {
     const owed = this.lastStepAttachment;
-    if (owed === null) return null;
-    if (owed === active) return this.declared === null ? null : this.clear();
-    return this.declare(owed, active);
-  }
-
-  /** The lifter picked [accessory] themselves: once a live frame shows it on the motor, the declaration is cleared. */
-  lifterPicked(accessory: AccessoryType): void {
-    this.lifterPick = accessory;
+    return owed === null ? null : this.declare(owed);
   }
 
   /**
-   * A live telemetry frame (not the server's cached snapshot) shows [active] on the motor. The declaration is
-   * cleared once it shows the declared attachment, this client's own pick, or any attachment other than the one the
-   * motor had when it was declared (someone set one by hand: the kiosk touchscreen, another client). After a link
-   * drop that one is taken again from the first live frame ([linkDropped]): a restarted daemon only guesses HANDLES.
+   * The lifter picked [accessory] themselves: a declaration this client holds moves to the pick, so the hold is for
+   * the attachment the lifter is setting up (and holds nothing once it is on the motor). None held: nothing is sent.
    */
-  liveFrame(active: AccessoryType): Record<string, unknown> | null {
-    const pickLanded = this.lifterPick !== null && active === this.lifterPick;
-    if (pickLanded) this.lifterPick = null;
-    if (this.declared === null) return null;
-    if (active === this.declared || pickLanded) return this.clear();
-    if (this.activeAtDeclare === null) {
-      this.activeAtDeclare = active;
-      return null;
-    }
-    return active !== this.activeAtDeclare ? this.clear() : null;
+  lifterPicked(accessory: AccessoryType): Record<string, unknown> | null {
+    return this.declared === null ? null : this.declare(accessory);
   }
 
   /**
@@ -134,7 +135,6 @@ export class AccessoryDeclaration {
    * taken for a load sent after this, such as the exercise's own attachment on leaving a routine).
    */
   workoutEnded(): Record<string, unknown> | null {
-    this.lifterPick = null;
     this.lastStepAttachment = null;
     return this.declared === null ? null : this.clear();
   }
@@ -153,10 +153,11 @@ export class AccessoryDeclaration {
    * own state, nothing this client sent is taken as still in flight. With none held, a clear of this client's is
    * settled, and the stored declaration dropped ([persist] null), by a null reply, or by a superseded one showing
    * another declaration (another app declared after this clear, so that one is theirs to clear). A null reply with
-   * `persisted: false` (`NOT_PERSISTED`) means the daemon's file still names what the clear removed: a reload or a
-   * drop of this client's own socket can't change that, so it is sent again only after the server's daemon link
+   * `persisted: false` (`NOT_PERSISTED`) means the daemon's file may still name what the clear removed: a reload or
+   * a drop of this client's own socket can't change that, so it is sent again only after the server's daemon link
    * drops ([linkDropped]), until a reply shows any declaration held after it (replies arrive in the daemon's order):
-   * a resend would now remove that newer one, which its owner declares again on its own reconnect. Replies name no
+   * a resend would now remove that newer one, which its owner declares again on its own reconnect. It is kept stored
+   * ([persist] [UNSAVED_CLEAR]), so a reload still owes it ([leftBehind]). Replies name no
    * sender, so another client's reply showing the same state counts too, and a clear of this client's lost in flight
    * then isn't sent again.
    */
@@ -168,12 +169,30 @@ export class AccessoryDeclaration {
     if (expected === null) {
       this.unsavedClear = persisted === false && (this.unconfirmed || this.unsavedClear);
     } else if (isAccessoryType(expected)) {
+      const unsavedClear = this.unsavedClear;
       this.unsavedClear = false;
-      if (superseded !== true) return;
+      if (superseded !== true) {
+        // A declaration held after a clear the daemon couldn't save, with none of this client's in flight: the
+        // stored unsaved clear goes too, so a reload doesn't send it again over that newer one.
+        if (unsavedClear && !this.unconfirmed) this.persist(null);
+        return;
+      }
     } else {
       return;
     }
     this.unconfirmed = false;
+    this.persist(this.unsavedClear ? UNSAVED_CLEAR : null);
+  }
+
+  /**
+   * The server refused this client's clear (`NOT_OWNER`): a web client declared after the declaration it clears, so
+   * that newer one is its owner's to clear. Nothing is owed any more, the stored declaration included.
+   */
+  clearRefused(): void {
+    if (this.declared !== null) return;
+    this.unsent = false;
+    this.unconfirmed = false;
+    this.unsavedClear = false;
     this.persist(null);
   }
 
@@ -181,12 +200,10 @@ export class AccessoryDeclaration {
    * This client's socket closed, or ([daemonLink]) the server's daemon link went down: a declaration or clear that
    * went out and was never confirmed ([replied]) may have been lost on the way, so it goes out again on
    * [reconnected]. After a daemon link drop (the daemon may have restarted and reloaded its file), so does a clear the
-   * daemon couldn't save, until a later declaration is seen ([replied]). The motor's attachment at declaration is
-   * taken again from the next live frame ([liveFrame]).
+   * daemon couldn't save, until a later declaration is seen ([replied]) or the server refuses it ([clearRefused]).
    */
   linkDropped(daemonLink = false): void {
     if (this.unconfirmed || (daemonLink && this.unsavedClear)) this.unsent = true;
-    this.activeAtDeclare = null;
   }
 
   /**
@@ -199,28 +216,27 @@ export class AccessoryDeclaration {
     this.unsent = false;
     if (this.declared !== null) {
       this.unconfirmed = true;
-      return expectAccessoryMessage(this.declared);
+      return expectAccessoryMessage(this.declared, this.ownerId);
     }
     if (!unsent) return null;
     this.unconfirmed = true;
-    return expectAccessoryMessage(null);
+    return expectAccessoryMessage(null, this.clearOwner);
   }
 
-  private declare(accessory: AccessoryType, active: AccessoryType | null): Record<string, unknown> | null {
+  private declare(accessory: AccessoryType): Record<string, unknown> | null {
     if (this.declared === accessory) return null;
     this.declared = accessory;
-    this.activeAtDeclare = active;
     this.unconfirmed = true;
+    this.clearOwner = this.ownerId;
     this.persist(accessory);
-    return expectAccessoryMessage(accessory);
+    return expectAccessoryMessage(accessory, this.ownerId);
   }
 
   /** The stored declaration stays until a reply settles this clear ([replied]), so a reload before then resends it. */
   private clear(): Record<string, unknown> {
     this.declared = null;
-    this.activeAtDeclare = null;
     this.unconfirmed = true;
-    return expectAccessoryMessage(null);
+    return expectAccessoryMessage(null, this.clearOwner);
   }
 }
 

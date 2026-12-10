@@ -6,8 +6,9 @@ import {
   heldButtonEngageNotice,
   missedDaemonLinkDrop,
   STEP_LOAD_PENDING_FALLBACK,
+  UNSAVED_CLEAR,
 } from '../src/client/src/utils/accessoryDeclaration';
-import { expectedAccessoryOf } from '../src/server/accessories';
+import { declarationOwnerOf, expectedAccessoryOf } from '../src/server/accessories';
 
 // On server-app a step's refused attachment is loaded by nothing later, so the web client declares it to the daemon
 // (expect_accessory): a Smart Handle / Bar press then can't engage on the old attachment until it is on the motor.
@@ -15,112 +16,95 @@ import { expectedAccessoryOf } from '../src/server/accessories';
 const declare = (accessory: string | null) => ({ type: 'expect_accessory', accessory });
 
 describe('AccessoryDeclaration', () => {
-  it("declares a step's attachment refused under load, and clears it once a live frame shows it on the motor", () => {
+  it("declares a step's attachment refused under load, and holds it until the workout ends", () => {
     const d = new AccessoryDeclaration();
-    expect(d.stepAttachmentSent('BAR', 'HANDLES')).toBeNull();
-    expect(d.stepAttachmentRefused('HANDLES')).toEqual(declare('BAR'));
+    expect(d.stepAttachmentSent('BAR')).toBeNull();
+    expect(d.stepAttachmentRefused()).toEqual(declare('BAR'));
     expect(d.current).toBe('BAR');
     // A second refusal of the same load declares nothing new.
-    expect(d.stepAttachmentRefused('HANDLES')).toBeNull();
-    expect(d.liveFrame('HANDLES')).toBeNull();
-    expect(d.current).toBe('BAR');
-    expect(d.liveFrame('BAR')).toEqual(declare(null));
+    expect(d.stepAttachmentRefused()).toBeNull();
+    expect(d.workoutEnded()).toEqual(declare(null));
     expect(d.current).toBeNull();
-    expect(d.liveFrame('BAR')).toBeNull();
   });
 
   it('declares nothing for a step whose attachment is sent and not refused', () => {
     const d = new AccessoryDeclaration();
-    expect(d.stepAttachmentSent('BAR', 'HANDLES')).toBeNull();
-    expect(d.liveFrame('BAR')).toBeNull();
+    expect(d.stepAttachmentSent('BAR')).toBeNull();
     expect(d.current).toBeNull();
   });
 
-  it('clears a held declaration when a refused attachment turns out to be on the motor already', () => {
-    const d = new AccessoryDeclaration();
-    d.stepAttachmentSent('BAR', 'HANDLES');
-    d.stepAttachmentRefused('HANDLES');
-    d.stepAttachmentSent('BAR', 'HANDLES');
-    expect(d.stepAttachmentRefused('BAR')).toEqual(declare(null));
-    expect(d.current).toBeNull();
-  });
-
-  it('declares nothing for a refused attachment the motor already has', () => {
-    const d = new AccessoryDeclaration();
-    d.stepAttachmentSent('BAR', 'BAR');
-    expect(d.stepAttachmentRefused('BAR')).toBeNull();
-    expect(d.current).toBeNull();
+  it("never clears from telemetry: it has no frame input, as the frames a browser sees can be a paired kiosk's", () => {
+    // With a kiosk streaming, server-app merges its frames over the cached daemon frame, so an attachment seen here
+    // can differ from the daemon's own. The daemon holds a press only while the declared attachment isn't its own
+    // active one, so the declaration is left to the step change, the lifter's pick and the workout's end.
+    // Its whole interface: no input carries a motor attachment the browser saw.
+    expect(Object.getOwnPropertyNames(AccessoryDeclaration.prototype).sort()).toEqual(
+      [
+        'clear',
+        'clearRefused',
+        'constructor',
+        'current',
+        'declare',
+        'leftBehind',
+        'lifterPicked',
+        'linkDropped',
+        'notSent',
+        'reconnected',
+        'replied',
+        'stepAttachmentRefused',
+        'stepAttachmentSent',
+        'workoutEnded',
+      ].sort()
+    );
   });
 
   it('declares nothing for a refusal before any step attachment was sent', () => {
-    expect(new AccessoryDeclaration().stepAttachmentRefused('HANDLES')).toBeNull();
+    expect(new AccessoryDeclaration().stepAttachmentRefused()).toBeNull();
   });
 
-  it("moves a held declaration to the next step's attachment, or clears it when that one is already on", () => {
+  it("moves a held declaration to the next step's attachment, also when that one looks already on", () => {
     const d = new AccessoryDeclaration();
-    d.stepAttachmentSent('BAR', 'HANDLES');
-    d.stepAttachmentRefused('HANDLES');
+    d.stepAttachmentSent('BAR');
+    d.stepAttachmentRefused();
     // The next step owes the rope: the hold stays on, now for the rope, before its set_accessory goes out.
-    expect(d.stepAttachmentSent('ROPE', 'HANDLES')).toEqual(declare('ROPE'));
+    expect(d.stepAttachmentSent('ROPE')).toEqual(declare('ROPE'));
     expect(d.current).toBe('ROPE');
-    // A step whose attachment is already on the motor owes nothing.
-    expect(d.stepAttachmentSent('HANDLES', 'HANDLES')).toEqual(declare(null));
-    expect(d.current).toBeNull();
+    // Declared even if it is on the motor: the daemon then holds nothing for it.
+    expect(d.stepAttachmentSent('HANDLES')).toEqual(declare('HANDLES'));
+    expect(d.current).toBe('HANDLES');
   });
 
   it("keeps a held declaration when the next step owes the same attachment", () => {
     const d = new AccessoryDeclaration();
-    d.stepAttachmentSent('BAR', 'HANDLES');
-    d.stepAttachmentRefused('HANDLES');
-    expect(d.stepAttachmentSent('BAR', null)).toBeNull();
+    d.stepAttachmentSent('BAR');
+    d.stepAttachmentRefused();
+    expect(d.stepAttachmentSent('BAR')).toBeNull();
     expect(d.current).toBe('BAR');
   });
 
-  it("clears the declaration once the lifter's own pick is on the motor, not before", () => {
+  it("moves a held declaration to the lifter's own pick at once, and sends nothing for a pick with none held", () => {
     const d = new AccessoryDeclaration();
-    d.stepAttachmentSent('BAR', 'HANDLES');
-    d.stepAttachmentRefused('HANDLES');
-    d.lifterPicked('ROPE');
-    expect(d.liveFrame('HANDLES')).toBeNull();
-    expect(d.current).toBe('BAR');
-    expect(d.liveFrame('ROPE')).toEqual(declare(null));
-    expect(d.current).toBeNull();
+    expect(d.lifterPicked('ROPE')).toBeNull();
+    d.stepAttachmentSent('BAR');
+    d.stepAttachmentRefused();
+    expect(d.lifterPicked('ROPE')).toEqual(declare('ROPE'));
+    expect(d.current).toBe('ROPE');
+    expect(d.lifterPicked('ROPE')).toBeNull();
   });
 
-  it('clears the declaration once a live frame shows someone set another attachment by hand', () => {
+  it("declares a refused step's attachment after an earlier pick of the lifter's", () => {
     const d = new AccessoryDeclaration();
-    d.stepAttachmentSent('BAR', 'HANDLES');
-    d.stepAttachmentRefused('HANDLES');
-    expect(d.liveFrame('HANDLES')).toBeNull();
-    // The kiosk touchscreen (or another client) set the rope: the bar is no longer what the lifter is setting up.
-    expect(d.liveFrame('ROPE')).toEqual(declare(null));
-    expect(d.current).toBeNull();
-  });
-
-  it('takes the first live frame as the motor attachment when none was known at declaration', () => {
-    const d = new AccessoryDeclaration();
-    d.stepAttachmentSent('BAR', null);
-    expect(d.stepAttachmentRefused(null)).toEqual(declare('BAR'));
-    expect(d.liveFrame('HANDLES')).toBeNull();
-    expect(d.current).toBe('BAR');
-    expect(d.liveFrame('ROPE')).toEqual(declare(null));
-  });
-
-  it("a step's load replaces the lifter's earlier pick", () => {
-    const d = new AccessoryDeclaration();
-    // A pick of the attachment already on, then a step owing the bar: that pick no longer clears the bar's hold.
     d.lifterPicked('HANDLES');
-    d.stepAttachmentSent('BAR', 'HANDLES');
-    d.stepAttachmentRefused('HANDLES');
-    expect(d.liveFrame('HANDLES')).toBeNull();
+    d.stepAttachmentSent('BAR');
+    expect(d.stepAttachmentRefused()).toEqual(declare('BAR'));
     expect(d.current).toBe('BAR');
   });
 
   it('clears a held declaration when the workout ends, and sends nothing when none is held', () => {
     const d = new AccessoryDeclaration();
     expect(d.workoutEnded()).toBeNull();
-    d.stepAttachmentSent('BAR', 'HANDLES');
-    d.stepAttachmentRefused('HANDLES');
+    d.stepAttachmentSent('BAR');
+    d.stepAttachmentRefused();
     expect(d.workoutEnded()).toEqual(declare(null));
     expect(d.current).toBeNull();
   });
@@ -128,24 +112,24 @@ describe('AccessoryDeclaration', () => {
   it('declares a held declaration again when the daemon link is back', () => {
     const d = new AccessoryDeclaration();
     expect(d.reconnected()).toBeNull();
-    d.stepAttachmentSent('BAR', 'HANDLES');
-    d.stepAttachmentRefused('HANDLES');
+    d.stepAttachmentSent('BAR');
+    d.stepAttachmentRefused();
     expect(d.reconnected()).toEqual(declare('BAR'));
     expect(d.reconnected()).toEqual(declare('BAR'));
   });
 
   it('declares a held declaration again after one that could not be sent', () => {
     const d = new AccessoryDeclaration();
-    d.stepAttachmentSent('BAR', 'HANDLES');
-    d.stepAttachmentRefused('HANDLES');
+    d.stepAttachmentSent('BAR');
+    d.stepAttachmentRefused();
     d.notSent();
     expect(d.reconnected()).toEqual(declare('BAR'));
   });
 
   it('sends an unconfirmed clear again after the link drops, and not once a reply confirmed it', () => {
     const d = new AccessoryDeclaration();
-    d.stepAttachmentSent('BAR', 'HANDLES');
-    d.stepAttachmentRefused('HANDLES');
+    d.stepAttachmentSent('BAR');
+    d.stepAttachmentRefused();
     d.workoutEnded();
     d.linkDropped();
     expect(d.reconnected()).toEqual(declare(null));
@@ -157,8 +141,8 @@ describe('AccessoryDeclaration', () => {
 
   it('takes only a reply showing its own state as confirmation', () => {
     const d = new AccessoryDeclaration();
-    d.stepAttachmentSent('BAR', 'HANDLES');
-    d.stepAttachmentRefused('HANDLES');
+    d.stepAttachmentSent('BAR');
+    d.stepAttachmentRefused();
     d.workoutEnded();
     d.replied('BAR');
     d.linkDropped();
@@ -174,10 +158,10 @@ describe('AccessoryDeclaration', () => {
   it('keeps each declaration, and forgets it only once the daemon confirms its clear', () => {
     const kept: Array<string | null> = [];
     const d = new AccessoryDeclaration((declared) => kept.push(declared));
-    d.stepAttachmentSent('BAR', 'HANDLES');
-    d.stepAttachmentRefused('HANDLES');
+    d.stepAttachmentSent('BAR');
+    d.stepAttachmentRefused();
     expect(kept).toEqual(['BAR']);
-    d.liveFrame('BAR');
+    d.workoutEnded();
     // The clear went out, unconfirmed: a reload now still clears it.
     expect(kept).toEqual(['BAR']);
     d.replied(null, true);
@@ -212,8 +196,8 @@ describe('AccessoryDeclaration', () => {
       return d;
     };
     const first = load();
-    first.stepAttachmentSent('BAR', 'HANDLES');
-    first.stepAttachmentRefused('HANDLES');
+    first.stepAttachmentSent('BAR');
+    first.stepAttachmentRefused();
     // The workout ends with this tab's socket closed: the clear can't go out.
     expect(first.workoutEnded()).toEqual(declare(null));
     first.notSent();
@@ -228,13 +212,13 @@ describe('AccessoryDeclaration', () => {
   it("sends a clear the daemon couldn't save again only after the daemon link drops (a restart reloads its file)", () => {
     const kept: Array<string | null> = [];
     const d = new AccessoryDeclaration((declared) => kept.push(declared));
-    d.stepAttachmentSent('BAR', 'HANDLES');
-    d.stepAttachmentRefused('HANDLES');
+    d.stepAttachmentSent('BAR');
+    d.stepAttachmentRefused();
     d.workoutEnded();
     // NOT_PERSISTED: the hold is gone now, but the daemon's file still names the bar, which a restart brings back.
     d.replied(null, false);
-    // A reload can't change the daemon's file: the stored copy goes, so a reload sends no clear.
-    expect(kept).toEqual(['BAR', null]);
+    // Kept stored as an unsaved clear, so a reload still owes it (after a daemon link drop, as here).
+    expect(kept).toEqual(['BAR', UNSAVED_CLEAR]);
     // Nor can a drop of this client's own socket.
     d.linkDropped();
     expect(d.reconnected()).toBeNull();
@@ -247,14 +231,98 @@ describe('AccessoryDeclaration', () => {
     expect(d.reconnected()).toEqual(declare(null));
     // Saved this time: nothing more is owed.
     d.replied(null, true);
+    expect(kept.at(-1)).toBeNull();
     d.linkDropped(true);
     expect(d.reconnected()).toBeNull();
   });
 
+  it('names its owner id in every message, and an earlier mount\'s in the clear of a declaration taken over', () => {
+    const d = new AccessoryDeclaration(() => {}, 'mount-1');
+    d.stepAttachmentSent('BAR');
+    expect(d.stepAttachmentRefused()).toEqual({ ...declare('BAR'), owner: 'mount-1' });
+    d.linkDropped(true);
+    expect(d.reconnected()).toEqual({ ...declare('BAR'), owner: 'mount-1' });
+    expect(d.workoutEnded()).toEqual({ ...declare(null), owner: 'mount-1' });
+    // A reload: the new mount clears what mount-1 declared, naming mount-1 (the server relays a clear only from the
+    // owner of the last web declaration).
+    const reloaded = new AccessoryDeclaration(() => {}, 'mount-2');
+    reloaded.leftBehind('mount-1');
+    expect(reloaded.reconnected()).toEqual({ ...declare(null), owner: 'mount-1' });
+    // Its own declaration, and the clear of it, name its own id.
+    reloaded.stepAttachmentSent('BAR');
+    expect(reloaded.stepAttachmentRefused()).toEqual({ ...declare('BAR'), owner: 'mount-2' });
+    expect(reloaded.workoutEnded()).toEqual({ ...declare(null), owner: 'mount-2' });
+    // A declaration held is never replaced by one left behind.
+    const holding = new AccessoryDeclaration(() => {}, 'mount-3');
+    holding.stepAttachmentSent('BAR');
+    holding.stepAttachmentRefused();
+    holding.leftBehind('mount-1');
+    expect(holding.workoutEnded()).toEqual({ ...declare(null), owner: 'mount-3' });
+  });
+
+  it('drops the stored unsaved clear once a reply shows a declaration held after it, so a reload owes nothing', () => {
+    const kept: Array<string | null> = [];
+    const d = new AccessoryDeclaration((declared) => kept.push(declared), 'mount-1');
+    d.stepAttachmentSent('BAR');
+    d.stepAttachmentRefused();
+    d.workoutEnded();
+    d.replied(null, false);
+    expect(kept.at(-1)).toBe(UNSAVED_CLEAR);
+    // The kiosk declared the rope after it (a reply relayed from another web client's, or this one's reconnect).
+    d.replied('ROPE', true);
+    expect(kept.at(-1)).toBeNull();
+    d.linkDropped(true);
+    expect(d.reconnected()).toBeNull();
+  });
+
+  it('keeps the stored unsaved clear while its resend is in flight, past a reply to an earlier declaration', () => {
+    const kept: Array<string | null> = [];
+    const d = new AccessoryDeclaration((declared) => kept.push(declared), 'mount-1');
+    d.stepAttachmentSent('BAR');
+    d.stepAttachmentRefused();
+    d.workoutEnded();
+    d.replied(null, false);
+    d.linkDropped(true);
+    expect(d.reconnected()).toEqual({ ...declare(null), owner: 'mount-1' });
+    d.replied('ROPE', true);
+    expect(kept.at(-1)).toBe(UNSAVED_CLEAR);
+  });
+
+  it("owes an unsaved clear left behind by a reload only after a daemon link drop, naming its owner", () => {
+    const d = new AccessoryDeclaration(() => {}, 'mount-2');
+    d.leftBehind('mount-1', true);
+    // The same daemon link: the daemon's file is as that clear left it, so nothing is sent.
+    expect(d.reconnected()).toBeNull();
+    d.linkDropped();
+    expect(d.reconnected()).toBeNull();
+    // The daemon link dropped (a restart may have reloaded the declaration): the clear goes out.
+    d.linkDropped(true);
+    expect(d.reconnected()).toEqual({ ...declare(null), owner: 'mount-1' });
+  });
+
+  it('drops a clear the server refused (NOT_OWNER: a web client declared since), and its stored copy', () => {
+    const kept: Array<string | null> = [];
+    const d = new AccessoryDeclaration((declared) => kept.push(declared), 'mount-1');
+    d.stepAttachmentSent('BAR');
+    d.stepAttachmentRefused();
+    d.workoutEnded();
+    d.replied(null, false);
+    d.clearRefused();
+    expect(kept).toEqual(['BAR', UNSAVED_CLEAR, null]);
+    d.linkDropped(true);
+    expect(d.reconnected()).toBeNull();
+    // A refusal arriving once this client declared again leaves that declaration as it is.
+    d.stepAttachmentSent('BAR');
+    d.stepAttachmentRefused();
+    d.clearRefused();
+    expect(kept.at(-1)).toBe('BAR');
+    expect(d.current).toBe('BAR');
+  });
+
   it("drops the retry of an unsaved clear once a reply shows a declaration made after it", () => {
     const d = new AccessoryDeclaration();
-    d.stepAttachmentSent('BAR', 'HANDLES');
-    d.stepAttachmentRefused('HANDLES');
+    d.stepAttachmentSent('BAR');
+    d.stepAttachmentRefused();
     d.workoutEnded();
     d.replied(null, false);
     // Another web client declared the rope since (its reply, relayed): the daemon's file now names the rope, so
@@ -266,8 +334,8 @@ describe('AccessoryDeclaration', () => {
 
   it("drops that retry also for a later declaration the daemon couldn't save, but not for a malformed reply", () => {
     const d = new AccessoryDeclaration();
-    d.stepAttachmentSent('BAR', 'HANDLES');
-    d.stepAttachmentRefused('HANDLES');
+    d.stepAttachmentSent('BAR');
+    d.stepAttachmentRefused();
     d.workoutEnded();
     d.replied(null, false);
     // No attachment named: not a declaration, so the retry stays.
@@ -291,8 +359,8 @@ describe('AccessoryDeclaration', () => {
   it("settles a clear that another app's later declaration superseded, so a reload doesn't clear that one", () => {
     const kept: Array<string | null> = [];
     const d = new AccessoryDeclaration((declared) => kept.push(declared));
-    d.stepAttachmentSent('BAR', 'HANDLES');
-    d.stepAttachmentRefused('HANDLES');
+    d.stepAttachmentSent('BAR');
+    d.stepAttachmentRefused();
     d.workoutEnded();
     // The kiosk declared the rope after this clear landed: the clear's reply shows the rope, superseded.
     d.replied('ROPE', true, true);
@@ -304,8 +372,8 @@ describe('AccessoryDeclaration', () => {
   it("doesn't settle a clear on a reply showing another declaration that isn't marked superseded (it may predate the clear)", () => {
     const kept: Array<string | null> = [];
     const d = new AccessoryDeclaration((declared) => kept.push(declared));
-    d.stepAttachmentSent('BAR', 'HANDLES');
-    d.stepAttachmentRefused('HANDLES');
+    d.stepAttachmentSent('BAR');
+    d.stepAttachmentRefused();
     d.workoutEnded();
     d.replied('BAR', true);
     expect(kept).toEqual(['BAR']);
@@ -315,22 +383,10 @@ describe('AccessoryDeclaration', () => {
 
   it("declares nothing for a refusal of the last step's load that arrives after the workout ended", () => {
     const d = new AccessoryDeclaration();
-    expect(d.stepAttachmentSent('BAR', 'HANDLES')).toBeNull();
+    expect(d.stepAttachmentSent('BAR')).toBeNull();
     expect(d.workoutEnded()).toBeNull();
-    expect(d.stepAttachmentRefused('HANDLES')).toBeNull();
+    expect(d.stepAttachmentRefused()).toBeNull();
     expect(d.current).toBeNull();
-  });
-
-  it('takes the motor attachment again from the first live frame after a link drop (a restarted daemon guesses)', () => {
-    const d = new AccessoryDeclaration();
-    d.stepAttachmentSent('BAR', 'ROPE');
-    d.stepAttachmentRefused('ROPE');
-    d.linkDropped();
-    expect(d.reconnected()).toEqual(declare('BAR'));
-    // The restarted daemon reports its HANDLES guess: not a hand-set attachment, so the bar stays declared.
-    expect(d.liveFrame('HANDLES')).toBeNull();
-    expect(d.current).toBe('BAR');
-    expect(d.liveFrame('ROPE')).toEqual(declare(null));
   });
 
   it('clears a declaration an earlier load of the page left behind, once the daemon link is up', () => {
@@ -342,8 +398,8 @@ describe('AccessoryDeclaration', () => {
 
   it("sends a clear that didn't reach the daemon again when the daemon link is back, once", () => {
     const d = new AccessoryDeclaration();
-    d.stepAttachmentSent('BAR', 'HANDLES');
-    d.stepAttachmentRefused('HANDLES');
+    d.stepAttachmentSent('BAR');
+    d.stepAttachmentRefused();
     d.workoutEnded();
     d.notSent();
     expect(d.reconnected()).toEqual(declare(null));
@@ -369,6 +425,11 @@ describe('expectAccessoryMessage', () => {
   it('declares an attachment, or clears with null', () => {
     expect(expectAccessoryMessage('BAR')).toEqual({ type: 'expect_accessory', accessory: 'BAR' });
     expect(expectAccessoryMessage(null)).toEqual({ type: 'expect_accessory', accessory: null });
+    expect(expectAccessoryMessage('BAR', 'mount-1')).toEqual({
+      type: 'expect_accessory',
+      accessory: 'BAR',
+      owner: 'mount-1',
+    });
   });
 });
 
@@ -417,6 +478,16 @@ describe('heldButtonEngageNotice', () => {
     for (const reason of ['BAR_TILT_CUTOUT', 'SAFETY_CUTOUT', 'INACTIVITY_CUTOUT', undefined]) {
       expect(heldButtonEngageNotice({ reason, message: 'cut' }, 'BAR')).toBeNull();
     }
+  });
+});
+
+describe('declarationOwnerOf', () => {
+  it('takes a short string owner, and reads anything else as naming none', () => {
+    expect(declarationOwnerOf({ owner: 'mount-1' })).toBe('mount-1');
+    expect(declarationOwnerOf({ owner: 'x'.repeat(64) })).toBe('x'.repeat(64));
+    expect(declarationOwnerOf({ owner: 'x'.repeat(65) })).toBe('');
+    expect(declarationOwnerOf({ owner: 7 })).toBe('');
+    expect(declarationOwnerOf({})).toBe('');
   });
 });
 

@@ -55,7 +55,7 @@ describe('the web client owes a step load refused while the weight is on (server
 
   it('sends a delivery as the flagged attachment and weight only, never an enable', () => {
     const sender = callback('sendFlaggedStepLoad');
-    const declared = sender.indexOf('accessoryDeclaration.stepAttachmentSent(accessory, liveAccessoryRef.current)');
+    const declared = sender.indexOf('accessoryDeclaration.stepAttachmentSent(accessory)');
     const loads = sender.indexOf(
       'for (const message of flaggedStepLoadMessages({ accessory, load })) ws.send(JSON.stringify(message));'
     );
@@ -91,7 +91,7 @@ describe('the web client owes a step load refused while the weight is on (server
     // Kept until the step changes or it goes out, and the refused attachment is still declared meanwhile.
     expect(isStepLoadRefusal(STEP_LOAD_OWED_WEIGHT_ON)).toBe(true);
     expect(error.indexOf('showMotorNotice(notice, null, isStepLoadRefusal(notice));')).toBeGreaterThan(owe);
-    expect(error).toContain('accessoryDeclaration.stepAttachmentRefused(liveAccessoryRef.current)');
+    expect(error).toContain('accessoryDeclaration.stepAttachmentRefused()');
   });
 
   it('drops what is owed on any link-lost refusal', () => {
@@ -260,6 +260,14 @@ describe('the web client owes a step load refused while the weight is on (server
     );
     expect(finish.indexOf('++workoutStartSeqRef.current')).toBeLessThan(finish.indexOf('await fetch('));
     expect(hook).not.toContain('inFlight');
+  });
+
+  it("never feeds the attachment declaration from the daemon's readings or the owed load", () => {
+    // AccessoryDeclaration takes no motor attachment: neither a frame, a daemon_decision nor a delivery's outcome
+    // clears it. Only an attachment sent (a step's, or an owed one through the same sender, which is the attachment
+    // already declared), the lifter's pick, a refusal or the workout ending moves it.
+    expect(reading()).not.toMatch(/accessoryDeclaration|sendDeclaration/);
+    expect(between('daemon_decision', 'daemon_status')).not.toMatch(/accessoryDeclaration|sendDeclaration/);
   });
 
   it('clears the owed notice when someone else set all of what was owed', () => {

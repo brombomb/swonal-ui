@@ -202,6 +202,43 @@ describe('expect_accessory with a daemon link', () => {
 
   });
 
+  it("relays a clear only from the owner of the last web declaration, and strips the owner it names", async () => {
+    const other = await openClient(srv);
+    try {
+      const errors = (got: Array<Record<string, unknown>>) => got.filter((m) => m.type === 'error');
+      // A reloaded page's clear of tab-a's declaration, after tab-b declared: refused to its sender only.
+      client.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: 'BAR', owner: 'tab-a' }));
+      other.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: 'HANDLES', owner: 'tab-b' }));
+      await until('both declarations', () => declarations().length === 2);
+      client.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: null, owner: 'tab-a' }));
+      await until('the refusal', () => errors(client.got).length === 1);
+      expect(errors(client.got)[0]).toMatchObject({ code: 'NOT_OWNER', command: 'expect_accessory' });
+      // So is one naming no owner.
+      client.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: null }));
+      await until('the second refusal', () => errors(client.got).length === 2);
+      await daemonCaughtUp();
+      expect(declarations()).toEqual([
+        { type: 'expect_accessory', accessory: 'BAR' },
+        { type: 'expect_accessory', accessory: 'HANDLES' },
+      ]);
+      // The owner's clear goes out, and again (a resend, as after NOT_PERSISTED).
+      other.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: null, owner: 'tab-b' }));
+      other.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: null, owner: 'tab-b' }));
+      await until('the clears', () => declarations().length === 4);
+      expect(declarations().slice(2)).toEqual([
+        { type: 'expect_accessory', accessory: null },
+        { type: 'expect_accessory', accessory: null },
+      ]);
+      await settled(other);
+      expect(errors(other.got)).toHaveLength(0);
+    } finally {
+      other.ws.close();
+      // Leaves the last declaration naming no owner, as the other tests' messages do.
+      client.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: 'BAR' }));
+      await until('the reset', () => declarations().at(-1)?.accessory === 'BAR');
+    }
+  });
+
   // Last in this block: it drops the daemon link, which the server takes a few seconds to bring back.
   it('names each daemon link in daemon_status, so a client that reconnects sees a link drop it missed', async () => {
     const statuses = (got: Array<Record<string, unknown>>) => got.filter((m) => m.type === 'daemon_status');
@@ -271,5 +308,13 @@ describe('expect_accessory with no daemon link', () => {
       },
     ]);
     expect(other.got.some((m) => m.type === 'error')).toBe(false);
+  });
+
+  it('takes no ownership from a declaration it could not forward (a later clear: LINK_LOST, not NOT_OWNER)', async () => {
+    sender.got.length = 0;
+    sender.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: 'BAR', owner: 'tab-a' }));
+    sender.ws.send(JSON.stringify({ type: 'expect_accessory', accessory: null, owner: 'tab-b' }));
+    await until('both answers', () => sender.got.filter((m) => m.type === 'error').length === 2);
+    expect(sender.got.filter((m) => m.type === 'error').map((m) => m.code)).toEqual(['LINK_LOST', 'LINK_LOST']);
   });
 });

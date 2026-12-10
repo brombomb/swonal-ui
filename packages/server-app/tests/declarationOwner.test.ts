@@ -2,14 +2,19 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   answerOwnerProbes,
   DECLARATION_OWNER_CHANNEL,
+  DECLARATION_OWNER_KEY,
   DECLARED_ACCESSORY_KEY,
   DECLARED_BY_KEY,
   type DeclarationStorage,
+  leftBehindDeclaration,
   ownerStillOpen,
+  storeDeclaration,
   storedDeclarationOwner,
   takeOverIfLeftBehind,
   takeOverLeftBehind,
+  UNSAVED_CLEAR_LINK_KEY,
 } from '../src/client/src/utils/declarationOwner';
+import { UNSAVED_CLEAR } from '../src/client/src/utils/accessoryDeclaration';
 
 // A reload, a remount (Lock Now) and a duplicated tab all start with the tab's sessionStorage: an owner (one mount of
 // the page's state hook) asks, over a BroadcastChannel, whether the owner that stored a declaration is still open
@@ -85,6 +90,44 @@ describe('storedDeclarationOwner', () => {
   });
 });
 
+describe('storeDeclaration and leftBehindDeclaration', () => {
+  it('keeps a declaration with the owner that made it, which a takeover keeps for its clear', () => {
+    const s = storage();
+    storeDeclaration(s, 'BAR', 'mount-1', 'link-a');
+    expect(Object.fromEntries(s.map)).toEqual({
+      [DECLARED_ACCESSORY_KEY]: 'BAR',
+      [DECLARED_BY_KEY]: 'mount-1',
+      [DECLARATION_OWNER_KEY]: 'mount-1',
+    });
+    expect(takeOverLeftBehind(s, 'mount-1', false, 'mount-2')).toBe(true);
+    expect(s.map.get(DECLARED_BY_KEY)).toBe('mount-2');
+    expect(leftBehindDeclaration(s)).toEqual({ owner: 'mount-1', unsavedClearLink: null });
+  });
+
+  it("keeps a clear the daemon couldn't save, with the daemon link it failed on, until a new declaration", () => {
+    const s = storage();
+    storeDeclaration(s, 'BAR', 'mount-1', 'link-a');
+    storeDeclaration(s, UNSAVED_CLEAR, 'mount-1', 'link-a');
+    expect(s.map.get(DECLARED_ACCESSORY_KEY)).toBe('BAR');
+    expect(leftBehindDeclaration(s)).toEqual({ owner: 'mount-1', unsavedClearLink: 'link-a' });
+    // Failed with no daemon link id known: '' (sent again only after a drop seen).
+    storeDeclaration(s, UNSAVED_CLEAR, 'mount-1', null);
+    expect(leftBehindDeclaration(s).unsavedClearLink).toBe('');
+    storeDeclaration(s, 'HANDLES', 'mount-1', 'link-a');
+    expect(leftBehindDeclaration(s)).toEqual({ owner: 'mount-1', unsavedClearLink: null });
+    // Settled: nothing is left.
+    storeDeclaration(s, UNSAVED_CLEAR, 'mount-1', 'link-a');
+    storeDeclaration(s, null, 'mount-1', 'link-a');
+    expect(s.map.size).toBe(0);
+  });
+
+  it('reads one stored by an earlier version, or unreadable storage, as naming no owner', () => {
+    const none = { owner: '', unsavedClearLink: null };
+    expect(leftBehindDeclaration(storage({ [DECLARED_ACCESSORY_KEY]: 'BAR' }))).toEqual(none);
+    expect(leftBehindDeclaration(storage({}, true))).toEqual(none);
+  });
+});
+
 describe('takeOverLeftBehind', () => {
   const held = (by?: string) =>
     storage(by === undefined ? { [DECLARED_ACCESSORY_KEY]: 'BAR' } : { [DECLARED_ACCESSORY_KEY]: 'BAR', [DECLARED_BY_KEY]: by });
@@ -104,6 +147,8 @@ describe('takeOverLeftBehind', () => {
 
   it("drops an open tab's copy (a duplicated tab) and clears nothing", () => {
     const s = held('page-a');
+    s.map.set(DECLARATION_OWNER_KEY, 'page-a');
+    s.map.set(UNSAVED_CLEAR_LINK_KEY, 'link-a');
     expect(takeOverLeftBehind(s, 'page-a', true, 'page-b')).toBe(false);
     expect(s.map.size).toBe(0);
   });

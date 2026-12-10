@@ -601,22 +601,22 @@ describe('OwedStepLoad: cleared on finish and link loss', () => {
 });
 
 describe("OwedStepLoad with S1's attachment declaration", () => {
-  it('keeps the declaration through the delivery and clears it once a live frame shows the attachment on', () => {
+  it('keeps the declaration through the delivery, whatever frames show, until the workout ends', () => {
     const owed = new OwedStepLoad();
     const declaration = new AccessoryDeclaration();
     // The step's BAR goes out flagged while the motor has HANDLES and the weight is on: refused, declared and owed.
-    expect(declaration.stepAttachmentSent('BAR', 'HANDLES')).toBeNull();
+    expect(declaration.stepAttachmentSent('BAR')).toBeNull();
     owed.sent('BAR', LOAD, STEP, 0);
     expect(owed.refused('set_accessory', 'ENGAGED', STEP, 0, next())).toBe('owed');
-    expect(declaration.stepAttachmentRefused('HANDLES')).toEqual(expectAccessoryMessage('BAR'));
-    expect(declaration.liveFrame('HANDLES')).toBeNull();
+    expect(declaration.stepAttachmentRefused()).toEqual(expectAccessoryMessage('BAR'));
     expect(owed.frame(frame(), STEP, true, 0, next())).toBeNull();
-    // Weight off: the owed BAR goes out; the declaration stays until the motor shows it.
+    // Weight off: the owed BAR goes out through the same sender, which keeps the declaration on BAR (nothing new to
+    // send). No frame clears it, even one showing BAR on: the daemon holds nothing once BAR is its own attachment.
     expect(settle(owed, 1)).toEqual({ deliver: { accessory: 'BAR', load: null }, partial: false });
-    expect(declaration.stepAttachmentSent('BAR', 'HANDLES')).toBeNull();
+    expect(declaration.stepAttachmentSent('BAR')).toBeNull();
+    expect(owed.frame(off({ accessory: 'BAR' }), STEP, true, 1000, next())).toBeNull();
     expect(declaration.current).toBe('BAR');
-    expect(declaration.liveFrame('HANDLES')).toBeNull();
-    expect(declaration.liveFrame('BAR')).toEqual(expectAccessoryMessage(null));
+    expect(declaration.workoutEnded()).toEqual(expectAccessoryMessage(null));
     expect(declaration.current).toBeNull();
   });
 });
