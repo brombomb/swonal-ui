@@ -204,6 +204,50 @@ describe('the web client owes a step load refused while the weight is on (server
     }
   });
 
+  it('drops what is owed when another client finishes or replaces the workout, not on its own session changes', () => {
+    // From the live session_state, in order, before the new session is taken as the one shown; not from a bootstrap
+    // reply, which can be older.
+    const state = between('session_state', 'workout_queued');
+    const drop = state.indexOf(
+      'sessionChangeDropsOwedLoad(sharedSessionIdRef.current, nextSessionId, ownSessionChangesRef.current)'
+    );
+    expect(drop).toBeGreaterThanOrEqual(0);
+    expect(state.indexOf('owedLoadDropped(owedStepLoad.clear(), false);', drop)).toBeGreaterThan(drop);
+    expect(state.indexOf('applySharedSessionId(nextSessionId);')).toBeGreaterThan(drop);
+    expect(callback('applySharedSessionId')).not.toContain('sessionChangeDropsOwedLoad');
+    // Its own Start, Finish and Free Lift set's session: counted while out, and noted from the reply before the
+    // counter drops (nothing is awaited between them for a Start or Finish, the note is inside the try for the set).
+    const start = callback('startWorkoutTemplate');
+    expect(start).toContain('ownSessionChangesRef.current.inFlight += 1;');
+    expect(start).toContain('ownSessionChangesRef.current.inFlight -= 1;');
+    const startNote = start.indexOf(
+      "if (session?.id) noteOwnSession(ownSessionChangesRef.current, 'started', session.id);"
+    );
+    expect(startNote).toBeGreaterThan(start.indexOf('const session = body as WorkoutSession | null;'));
+    expect(startNote).toBeLessThan(start.indexOf('sendStepIntent('));
+    const finish = callback('completeWorkout');
+    expect(finish).toContain('ownSessionChangesRef.current.inFlight += 1;');
+    expect(finish).toContain('ownSessionChangesRef.current.inFlight -= 1;');
+    expect(finish.indexOf("noteOwnSession(ownSessionChangesRef.current, 'finished', sessionId);")).toBeGreaterThan(
+      finish.indexOf('completed = body as WorkoutSession | null;')
+    );
+    const log = callback('logCompletedSet');
+    const counted = log.indexOf('ownSessionChangesRef.current.inFlight += 1;');
+    const noted = log.indexOf("noteOwnSession(ownSessionChangesRef.current, 'started', sess.id);");
+    const uncounted = log.indexOf('ownSessionChangesRef.current.inFlight -= 1;');
+    expect(counted).toBeGreaterThanOrEqual(0);
+    expect(noted).toBeGreaterThan(counted);
+    expect(uncounted).toBeGreaterThan(noted);
+    expect(log.slice(counted, uncounted)).toContain('} finally {');
+  });
+
+  it('clears the owed notice when someone else set all of what was owed', () => {
+    const frame = between('telemetry', 'session_state');
+    const satisfied = frame.indexOf("} else if (owed && 'satisfied' in owed) {");
+    expect(satisfied).toBeGreaterThanOrEqual(0);
+    expect(frame.slice(satisfied, frame.indexOf('} else if (owed) {', satisfied))).toContain('clearOwedNotice();');
+  });
+
   it("replaces only the owed notice when what was owed is dropped, keeping a passing notice's timer", () => {
     const dropped = callback('owedLoadDropped');
     expect(dropped).toContain('if (!dropped || motorNoticeStickyRef.current !== STEP_LOAD_OWED_WEIGHT_ON) return;');

@@ -3,11 +3,14 @@ import type { WeightLoad } from '../src/client/src/utils/motorCommands';
 import { AccessoryDeclaration, expectAccessoryMessage } from '../src/client/src/utils/accessoryDeclaration';
 import {
   flaggedStepLoadMessages,
+  noteOwnSession,
+  OWED_LOAD_MAX_FRAME_GAP_MS,
   OWED_LOAD_MAX_REFUSED_DELIVERIES,
   OWED_LOAD_REFUSAL_MATCH_MS,
   OWED_LOAD_SETTLE_MS,
   OwedStepLoad,
   owedLoadBackoffMs,
+  sessionChangeDropsOwedLoad,
   type OwedFrameResult,
   type OwedLoadFrame,
 } from '../src/client/src/utils/owedStepLoad';
@@ -316,6 +319,7 @@ describe('OwedStepLoad: a refused delivery is owed again, backing off, and given
     expect(owed.frame(off(), STEP, true, 1600, next())).toEqual(WEIGHT_ONLY);
     expect(owed.refused('set_weight', 'ENGAGED', STEP, 2000, next())).toBe('owed');
     expect(owed.frame(off(), STEP, true, 2000, next())).toBeNull();
+    expect(owed.frame(off(), STEP, true, 3000, next())).toBeNull();
     expect(owed.frame(off(), STEP, true, 3999, next())).toBeNull();
     expect(owed.frame(off(), STEP, true, 4000, next())).toEqual(WEIGHT_ONLY);
   });
@@ -415,6 +419,97 @@ describe('OwedStepLoad: superseded and cancelled', () => {
     expect(owed.lifterChanged()).toBe(false);
     expect(owed.current).toEqual({ accessory: 'BAR', load: null });
     expect(settle(owed, 1)).toEqual({ deliver: { accessory: 'BAR', load: null }, partial: true });
+  });
+
+  it("a same-step load carrying only the weight leaves the earlier send's attachment to answer its refusal", () => {
+    // A lifter switch sends the new lifter's weight before the step's BAR refusal comes back.
+    const owed = new OwedStepLoad();
+    owed.sent('BAR', LOAD, STEP, 0);
+    owed.sent(null, OTHER_LOAD, STEP, 100);
+    expect(owed.refused('set_accessory', 'ENGAGED', STEP, 200, next())).toBe('owed');
+    expect(owed.refused('set_weight', 'ENGAGED', STEP, 200, next())).toBe('owed');
+    expect(owed.current).toEqual({ accessory: 'BAR', load: OTHER_LOAD });
+    // Each part's refusal window counts from its own send.
+    const late = new OwedStepLoad();
+    late.sent('BAR', LOAD, STEP, 0);
+    late.sent(null, OTHER_LOAD, STEP, 9_000);
+    expect(late.refused('set_accessory', 'ENGAGED', STEP, OWED_LOAD_REFUSAL_MATCH_MS + 1, next())).toBe(false);
+    expect(late.refused('set_weight', 'ENGAGED', STEP, OWED_LOAD_REFUSAL_MATCH_MS + 1, next())).toBe('owed');
+    // The same for a load carrying only the attachment: the earlier weight answers its refusal.
+    const attachment = new OwedStepLoad();
+    attachment.sent('BAR', LOAD, STEP, 0);
+    attachment.sent('ROPE', null, STEP, 100);
+    expect(attachment.refused('set_weight', 'ENGAGED', STEP, 200, next())).toBe('owed');
+    expect(attachment.current).toEqual({ accessory: null, load: LOAD });
+    // A kept part a live frame showed on the motor stays applied, even after someone changed it.
+    const seen = new OwedStepLoad();
+    seen.sent('BAR', LOAD, STEP, 0);
+    seen.frame(off({ accessory: 'BAR' }), STEP, true, 0, next());
+    seen.frame(frame({ accessory: 'HANDLES' }), STEP, true, 50, next());
+    seen.sent(null, OTHER_LOAD, STEP, 100);
+    expect(seen.refused('set_accessory', 'ENGAGED', STEP, 200, next())).toBe('applied');
+    expect(seen.current).toBeNull();
+    // Another step's load keeps nothing of the step before.
+    const moved = new OwedStepLoad();
+    moved.sent('BAR', LOAD, STEP, 0);
+    moved.sent(null, LOAD, STEP + 1, 100);
+    expect(moved.refused('set_accessory', 'ENGAGED', STEP + 1, 200, next())).toBe(false);
+  });
+
+  it('a same-step weight send keeps a partial delivery\'s dropped attachment dropped', () => {
+    const owed = new OwedStepLoad();
+    owed.sent('BAR', LOAD, STEP, 0);
+    owed.refused('set_accessory', 'ENGAGED', STEP, 0, next());
+    owed.refused('set_weight', 'ENGAGED', STEP, 0, next());
+    // Someone sets another attachment: only the weight goes out.
+    expect(owed.frame(frame(), STEP, true, 1, next())).toBeNull();
+    expect(owed.frame(frame({ accessory: 'ROPE' }), STEP, true, 2, next())).toBeNull();
+    expect(settle(owed, 3)).toEqual({ deliver: { accessory: null, load: LOAD }, partial: true });
+    // A lifter switch's weight replaces it, refused in turn: still only part of the step's load.
+    owed.sent(null, OTHER_LOAD, STEP, 600);
+    expect(owed.refused('set_weight', 'ENGAGED', STEP, 700, next())).toBe('owed');
+    expect(settle(owed, 10_000)).toEqual({ deliver: { accessory: null, load: OTHER_LOAD }, partial: true });
+  });
+
+  it('a part someone else set to what it asks for is done, not dropped', () => {
+    const owed = owedBoth();
+    expect(owed.frame(frame(), STEP, true, 1, next())).toBeNull();
+    // The kiosk puts BAR on: nothing left to send for it, and the weight still goes out whole.
+    expect(owed.frame(frame({ accessory: 'BAR' }), STEP, true, 2, next())).toBeNull();
+    expect(owed.current).toEqual({ accessory: null, load: LOAD });
+    expect(settle(owed, 3, { accessory: 'BAR' })).toEqual(WEIGHT_ONLY);
+    // Both set to what they ask for: nothing to send, and nothing went wrong.
+    const both = owedBoth();
+    expect(both.frame(frame(), STEP, true, 1, next())).toBeNull();
+    expect(both.frame(frame({ accessory: 'BAR' }), STEP, true, 2, next())).toBeNull();
+    expect(both.frame(frame({ accessory: 'BAR', target_weight_lb: 60 }), STEP, true, 3, next())).toEqual({
+      satisfied: true,
+    });
+    expect(both.current).toBeNull();
+    // Set to another weight: dropped, so what goes out is only part of it.
+    const other = owedBoth();
+    expect(other.frame(frame(), STEP, true, 1, next())).toBeNull();
+    expect(other.frame(frame({ target_weight_lb: 50 }), STEP, true, 2, next())).toBeNull();
+    expect(settle(other, 3, { target_weight_lb: 50 })).toEqual({
+      deliver: { accessory: 'BAR', load: null },
+      partial: true,
+    });
+  });
+
+  it('starts the settle time again after a gap in the frames', () => {
+    const owed = owedBoth();
+    expect(owed.frame(off(), STEP, true, 0, next())).toBeNull();
+    // Five seconds with no frame: not five seconds read off.
+    expect(owed.frame(off(), STEP, true, 5_000, next())).toBeNull();
+    expect(owed.frame(off(), STEP, true, 5_000 + SETTLE - 1, next())).toBeNull();
+    expect(owed.frame(off(), STEP, true, 5_000 + SETTLE, next())).toEqual(BOTH);
+    // A paired kiosk's frames, every 500 ms, or a gap of up to [OWED_LOAD_MAX_FRAME_GAP_MS], still count.
+    const slow = owedBoth();
+    expect(slow.frame(off(), STEP, true, 0, next())).toBeNull();
+    expect(slow.frame(off(), STEP, true, OWED_LOAD_MAX_FRAME_GAP_MS, next())).toEqual(BOTH);
+    const stalled = owedBoth();
+    expect(stalled.frame(off(), STEP, true, 0, next())).toBeNull();
+    expect(stalled.frame(off(), STEP, true, OWED_LOAD_MAX_FRAME_GAP_MS + 1, next())).toBeNull();
   });
 
   it('a partial delivery refused and owed again is still partial', () => {
@@ -547,5 +642,43 @@ describe('flaggedStepLoadMessages: what a step load or a delivery sends', () => 
       'set_accessory',
       'set_weight',
     ]);
+  });
+});
+
+describe('sessionChangeDropsOwedLoad: another client finishing or replacing the workout', () => {
+  const none = { inFlight: 0, started: [] as string[], finished: [] as string[] };
+  it('drops when another client finished the workout shown or started another in its place', () => {
+    expect(sessionChangeDropsOwedLoad('a', 'b', none)).toBe(true);
+    expect(sessionChangeDropsOwedLoad('a', null, none)).toBe(true);
+    // A workout this client started, finished on another client (the kiosk's Finish).
+    expect(sessionChangeDropsOwedLoad('a', null, { ...none, started: ['a'] })).toBe(true);
+    // This client finished 'a' itself, but another client's next session isn't its own.
+    expect(sessionChangeDropsOwedLoad('a', 'b', { ...none, finished: ['a'] })).toBe(true);
+  });
+
+  it('not on no change, a session appearing where none was, or a change this client made', () => {
+    expect(sessionChangeDropsOwedLoad('a', 'a', none)).toBe(false);
+    expect(sessionChangeDropsOwedLoad(null, null, none)).toBe(false);
+    // A Free Lift set's session on another client: the same workout going on (isWorkoutEnded).
+    expect(sessionChangeDropsOwedLoad(null, 'b', none)).toBe(false);
+    // Its own Start's or Free Lift set's session, its own Finish, or any change while a request of its own is out.
+    expect(sessionChangeDropsOwedLoad('a', 'b', { ...none, started: ['b'] })).toBe(false);
+    expect(sessionChangeDropsOwedLoad('a', null, { ...none, finished: ['a'] })).toBe(false);
+    expect(sessionChangeDropsOwedLoad('a', 'b', { ...none, inFlight: 1 })).toBe(false);
+    expect(sessionChangeDropsOwedLoad('a', null, { ...none, inFlight: 1 })).toBe(false);
+  });
+
+  it('keeps the newest of its own sessions, once each, per list', () => {
+    const own = { inFlight: 0, started: [] as readonly string[], finished: [] as readonly string[] };
+    for (let i = 0; i < 20; i += 1) noteOwnSession(own, 'started', `s${i}`);
+    noteOwnSession(own, 'started', 's10');
+    expect(own.started).toHaveLength(16);
+    expect(own.started[own.started.length - 1]).toBe('s10');
+    expect(own.started).not.toContain('s3');
+    expect(own.started).toContain('s4');
+    expect(own.started.filter((id) => id === 's10')).toHaveLength(1);
+    expect(own.finished).toEqual([]);
+    noteOwnSession(own, 'finished', 's10');
+    expect(own.finished).toEqual(['s10']);
   });
 });
