@@ -1319,6 +1319,8 @@ export function useSwonalState() {
       const seq = workoutStartSeqRef.current;
       const switchSeq = ++switchUserSeqRef.current;
       const manualWeightSeq = manualWeightSeqRef.current;
+      // A workout another client starts or ends meanwhile (the shared session changes) is newer too.
+      const sessionAtSwitch = sharedSessionIdRef.current;
       await refreshUserHistory(userId);
       const target = users.find((u) => u.id === userId);
       if (target && activeExercise) {
@@ -1341,6 +1343,7 @@ export function useSwonalState() {
           seq === workoutStartSeqRef.current &&
           switchSeq === switchUserSeqRef.current &&
           manualWeightSeq === manualWeightSeqRef.current &&
+          sessionAtSwitch === sharedSessionIdRef.current &&
           switchWeightStillDue(userId, activeAtSwitch, reportedLifterRef.current)
         ) {
           const sameStepLoads = stepLoadsForStepRef.current;

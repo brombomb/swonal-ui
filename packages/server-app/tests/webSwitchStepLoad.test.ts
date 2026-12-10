@@ -147,6 +147,23 @@ describe('a lifter switch during a routine', () => {
     expect(callback('sendStepIntent')).not.toContain('sendWs(');
   });
 
+  it('gives way to a workout another client starts or ends while the switch reads the records', () => {
+    const body = callback('switchUser');
+    const captured = body.indexOf('const sessionAtSwitch = sharedSessionIdRef.current;');
+    expect(captured).toBeGreaterThan(-1);
+    expect(captured).toBeLessThan(body.indexOf('await refreshUserHistory(userId);'));
+    const sendIf = body.indexOf('if (\n          load &&');
+    const condition = body.slice(sendIf, body.indexOf('const sameStepLoads', sendIf));
+    expect(condition).toContain('sessionAtSwitch === sharedSessionIdRef.current &&');
+    // The shared session is noted as each session_state comes in, before it renders.
+    const handler = hook.slice(
+      hook.indexOf("} else if (msg.type === 'session_state') {"),
+      hook.indexOf("} else if (msg.type === 'workout_queued') {")
+    );
+    expect(handler).toContain('applySharedSessionId(');
+    expect(callback('applySharedSessionId')).toContain('sharedSessionIdRef.current = nextSessionId ?? null;');
+  });
+
   it('counts each change of the lifter the server reports, keeping an id this client does not know yet', () => {
     const start = { userId: null, changes: 0 };
     const alex = nextActiveLifterReport(start, 'u-alex');
