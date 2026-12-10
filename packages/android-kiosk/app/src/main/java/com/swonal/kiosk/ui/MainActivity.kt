@@ -228,8 +228,12 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // A fresh start outside an update: the app relaunched, so an update's relaunch fallback alarm
-        // isn't needed. During an update (this process still installing) the alarm is still the fallback.
-        if (savedInstanceState == null && !com.swonal.kiosk.net.AppUpdateManager.isUpdateInProgress.get()) {
+        // isn't needed. During an update (this process still installing), or after one in this
+        // process that couldn't be settled (it may still commit), the alarm is still the fallback.
+        if (savedInstanceState == null &&
+            !com.swonal.kiosk.net.AppUpdateManager.isUpdateInProgress.get() &&
+            !com.swonal.kiosk.net.AppUpdateManager.unsettledInstallMayCommit.get()
+        ) {
             com.swonal.kiosk.net.AppUpdateManager.cancelRelaunchWithoutRoot(this)
         }
         savedInstanceState?.let {
@@ -316,6 +320,9 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread { if (!isFinishing && !isDestroyed) renderBootMotorNotice() }
         }
 
+        // An update an earlier process didn't settle (it died, or the new APK replaced it): finish
+        // the daemon handoff, or lock the motor until reboot, before anything releases the lock.
+        com.swonal.kiosk.net.AppUpdateManager.restorePendingInstall(applicationContext, app.prefs.localDaemonUrl)
         // A Restart / Shut Down that didn't take the device down keeps the motor locked until reboot,
         // even across a kiosk process restart. Restoring that reads the disk, so it runs off the main
         // thread, once per process (a recreated activity awaits the same result); power actions and
@@ -353,6 +360,7 @@ class MainActivity : AppCompatActivity() {
             }
             // A pending Restart / Shut Down (even from before this activity was recreated) owns the lock.
             if (!com.swonal.kiosk.net.AppUpdateManager.isUpdateInProgress.get() &&
+                !com.swonal.kiosk.net.AppUpdateManager.daemonHandoffInProgress.get() &&
                 !com.swonal.kiosk.util.DevicePower.actionInProgress.get()
             ) {
                 com.swonal.kiosk.net.AppUpdateManager.setDaemonMaintenanceLock(
@@ -3544,6 +3552,7 @@ class MainActivity : AppCompatActivity() {
                         return@launch
                     }
                 }
+
                 // Only a real non-zero exit (or su not starting at all) proves nothing is pending; if
                 // the outcome couldn't be read, the command may still be running.
                 val result = res

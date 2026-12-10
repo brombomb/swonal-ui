@@ -4205,6 +4205,8 @@ class SwonalRepository(
             val message = when {
                 com.swonal.kiosk.util.DevicePower.lockedUntilReboot.get() -> com.swonal.kiosk.util.DevicePower.LOCKED_UNTIL_REBOOT_MESSAGE
                 com.swonal.kiosk.util.MotorAdmission.startupGateInstalled() -> com.swonal.kiosk.util.ENGAGE_BEFORE_RESTORE_MESSAGE
+                AppUpdateManager.daemonHandoffInProgress.get() ->
+                    "Finishing the update: weight stays off until the new tonal-daemon is running."
                 else -> "Tonal is restarting or shutting down"
             }
             _effectsFlow.tryEmit(KioskEffect.ShowMessage(message))
