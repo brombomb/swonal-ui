@@ -194,13 +194,13 @@ interface SentLoad extends StepLoadParts {
   /** A delivery's parts dropped before it went out: owed again, it is still only part of the step's load. */
   dropped: Record<PartKey, boolean>;
   /**
-   * The parts a live frame has shown land on the motor since: shown after the motor was seen holding something else
-   * for that part since the send (or, for a delivery, when it went out). A refusal of one later isn't this load's. A
+   * The parts a live frame has shown land on the motor since: shown after a fresh reading at the send, or a frame
+   * since, showed the motor holding something else for that part. A refusal of one later isn't this load's. A
    * frame showing the part with no other value seen first proves nothing: it may be what the motor held before the
    * daemon took this send.
    */
   seen: Record<PartKey, boolean>;
-  /** The parts a live frame has shown holding something else since the send (or when a delivery went out). */
+  /** The parts a fresh reading at the send, or a frame since, showed the motor holding something else for. */
   differed: Record<PartKey, boolean>;
   /**
    * A delivery's parts that no live frame has shown on the motor yet and no reply has answered: the lifter's notice
@@ -220,6 +220,21 @@ type PartKey = 'accessory' | 'load';
 /** Neither part. */
 function neither(): Record<PartKey, boolean> {
   return { accessory: false, load: false };
+}
+
+/** What a live reading shows on the motor: its attachment and its weight ([weightOf]); null where unknown. */
+interface OnMotor {
+  accessory: string | null;
+  weight: string | null;
+}
+
+/** Which of [parts] a reading [onMotor] shows the motor holding something other than (a known value). */
+function differsOnMotor(parts: StepLoadParts, onMotor: OnMotor | null): Record<PartKey, boolean> {
+  if (onMotor === null) return neither();
+  return {
+    accessory: parts.accessory !== null && onMotor.accessory !== null && onMotor.accessory !== parts.accessory,
+    load: parts.load !== null && onMotor.weight !== null && onMotor.weight !== weightOfLoad(parts.load),
+  };
 }
 
 /** No value known for either part. */
@@ -295,7 +310,7 @@ export class OwedStepLoad {
   /** Deliveries of the owed load refused in a row since this client last sent a step load ([owedLoadBackoffMs]). */
   private refusedDeliveries = 0;
   /** What the last live frame with the board link up showed on the motor, or null when none has since a link loss. */
-  private onMotor: { accessory: string | null; weight: string | null } | null = null;
+  private onMotor: OnMotor | null = null;
   /** When that frame came (the client's clock): see [OWED_LOAD_FRESH_MS]. */
   private onMotorAtMs = 0;
 
@@ -324,6 +339,9 @@ export class OwedStepLoad {
     }
     const before = this.lastSent !== null && this.lastSent.stepSeq === stepSeq ? this.lastSent : null;
     const wasAwaiting = isAwaiting(this.lastSent);
+    // A fresh reading showing the motor holding something other than a part sent is seen to differ already: a frame
+    // showing the part later shows it land. With none fresh, only a frame after this send can show that.
+    const freshOnMotor = nowMs - this.onMotorAtMs >= 0 && nowMs - this.onMotorAtMs <= OWED_LOAD_FRESH_MS;
     const sent: SentLoad = {
       accessory,
       load,
@@ -332,7 +350,7 @@ export class OwedStepLoad {
       delivery: false,
       dropped: neither(),
       seen: neither(),
-      differed: neither(),
+      differed: differsOnMotor({ accessory, load }, freshOnMotor ? this.onMotor : null),
       awaiting: neither(),
       prior: unknown(),
       superseded: false,
@@ -355,11 +373,11 @@ export class OwedStepLoad {
    * [messageSeq]: the count of messages received on the socket, this one included. ENGAGED: the part this client
    * sent last is owed, if it was sent for the step still shown and within [OWED_LOAD_REFUSAL_MATCH_MS], unless a live
    * frame showed it on the motor ('applied': the last one, as a refused load changed nothing, so a step that keeps
-   * the weight, refused anyway because the weight is on; or any since it was sent that showed it land, after one
-   * showing something else: the refusal is then someone else's), and the last live frame is fresh ([OWED_LOAD_FRESH_MS]): with none fresh, the server may have
-   * refused it for not knowing the daemon's state, and the motor may hold something else by now, so it is owed, and a
-   * new frame showing it settles it. A delivery refused that way is owed again (only part of the step's load still, if it was),
-   * after [owedLoadBackoffMs], until [OWED_LOAD_MAX_REFUSED_DELIVERIES] of them were refused in a row: then
+   * the weight, refused anyway because the weight is on; or any since it was sent that showed it land, after a fresh
+   * reading showed something else: the refusal is then someone else's), and the last live frame is fresh
+   * ([OWED_LOAD_FRESH_MS]): with none fresh, the server may have refused it for not knowing the daemon's state, and
+   * the motor may hold something else by now, so it is owed, and a new frame showing it settles it. A delivery
+   * refused that way is owed again (only part of the step's load still, if it was), after [owedLoadBackoffMs], until [OWED_LOAD_MAX_REFUSED_DELIVERIES] of them were refused in a row: then
    * everything owed is given up. LINK_LOST: nothing is owed across a link loss, so everything owed is dropped.
    */
   refused(part: OwedPart, code: unknown, stepSeq: number, nowMs: number, messageSeq: number): OwedRefusal {
@@ -531,11 +549,8 @@ export class OwedStepLoad {
     const awaiting = { accessory: deliver.accessory !== null, load: deliver.load !== null };
     // What this frame shows the motor holding: a later frame showing something else for a part is someone else's.
     const prior = { accessory, load: weight };
-    // This frame is live: a part it shows holding something else than what goes out is seen to differ already.
-    const differed = {
-      accessory: deliver.accessory !== null && accessory !== null && accessory !== deliver.accessory,
-      load: deliver.load !== null && weight !== null && weight !== weightOfLoad(deliver.load),
-    };
+    // This frame is live: a part it shows holding something other than what goes out is seen to differ already.
+    const differed = differsOnMotor(deliver, this.onMotor);
     const delivery: SentLoad = {
       ...deliver,
       stepSeq,

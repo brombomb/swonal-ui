@@ -665,9 +665,49 @@ describe('OwedStepLoad: only a fresh reading shows a refused part applied', () =
     expect(landed.refused('set_weight', 'ENGAGED', STEP, 80, next())).toBe('applied');
   });
 
-  it('owes a part seen on the motor since it was sent when the last reading is stale', () => {
+  it('a fresh reading at the send showing another value counts: the first frame after it showing the part shows it land', () => {
+    const owed = new OwedStepLoad();
+    expect(owed.frame(frame(), STEP, true, 0, next())).toBeNull();
+    owed.sent(null, LOAD, STEP, 10);
+    expect(owed.frame(frame(SIXTY), STEP, true, 30, next())).toBeNull();
+    // Someone sets 70 lb; a refusal relayed unmarked is theirs.
+    expect(owed.frame(frame({ target_weight_lb: 70 }), STEP, true, 60, next())).toBeNull();
+    expect(owed.refused('set_weight', 'ENGAGED', STEP, 70, next())).toBe('applied');
+    // A reading exactly OWED_LOAD_FRESH_MS old at the send still counts.
+    const edge = new OwedStepLoad();
+    expect(edge.frame(frame(), STEP, true, 0, next())).toBeNull();
+    edge.sent(null, LOAD, STEP, OWED_LOAD_FRESH_MS);
+    expect(edge.frame(frame(SIXTY), STEP, true, OWED_LOAD_FRESH_MS + 20, next())).toBeNull();
+    expect(edge.frame(frame({ target_weight_lb: 70 }), STEP, true, OWED_LOAD_FRESH_MS + 50, next())).toBeNull();
+    expect(edge.refused('set_weight', 'ENGAGED', STEP, OWED_LOAD_FRESH_MS + 60, next())).toBe('applied');
+    // A stale reading at the send shows nothing about what the motor held then.
+    const stale = new OwedStepLoad();
+    expect(stale.frame(frame(), STEP, true, 0, next())).toBeNull();
+    stale.sent(null, LOAD, STEP, OWED_LOAD_FRESH_MS + 1);
+    expect(stale.frame(frame(SIXTY), STEP, true, OWED_LOAD_FRESH_MS + 20, next())).toBeNull();
+    expect(stale.frame(frame({ target_weight_lb: 70 }), STEP, true, OWED_LOAD_FRESH_MS + 50, next())).toBeNull();
+    expect(stale.refused('set_weight', 'ENGAGED', STEP, OWED_LOAD_FRESH_MS + 60, next())).toBe('owed');
+    // Nor does one timed after the send.
+    const ahead = new OwedStepLoad();
+    expect(ahead.frame(frame(), STEP, true, 100, next())).toBeNull();
+    ahead.sent(null, LOAD, STEP, 50);
+    expect(ahead.frame(frame(SIXTY), STEP, true, 130, next())).toBeNull();
+    expect(ahead.frame(frame({ target_weight_lb: 70 }), STEP, true, 160, next())).toBeNull();
+    expect(ahead.refused('set_weight', 'ENGAGED', STEP, 170, next())).toBe('owed');
+    // Nor does a reading of an unknown weight, before the send or after it.
+    const unknown = new OwedStepLoad();
+    expect(unknown.frame(frame({ profile_mode: undefined }), STEP, true, 0, next())).toBeNull();
+    unknown.sent(null, LOAD, STEP, 10);
+    expect(unknown.frame(frame({ profile_mode: undefined }), STEP, true, 20, next())).toBeNull();
+    expect(unknown.frame(frame(SIXTY), STEP, true, 30, next())).toBeNull();
+    expect(unknown.frame(frame({ target_weight_lb: 70 }), STEP, true, 60, next())).toBeNull();
+    expect(unknown.refused('set_weight', 'ENGAGED', STEP, 70, next())).toBe('owed');
+  });
+
+  it('owes a part seen land on the motor since it was sent when the last reading is stale', () => {
     const owed = new OwedStepLoad();
     owed.sent(null, LOAD, STEP, 0);
+    expect(owed.frame(frame(), STEP, true, 5, next())).toBeNull();
     expect(owed.frame(frame(SIXTY), STEP, true, 10, next())).toBeNull();
     // Then the daemon went quiet, and server-app refused for not knowing its state.
     expect(owed.refused('set_weight', 'ENGAGED', STEP, 10 + OWED_LOAD_FRESH_MS + 1, next())).toBe('owed');
