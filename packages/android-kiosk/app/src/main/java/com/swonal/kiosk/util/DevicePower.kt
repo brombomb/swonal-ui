@@ -182,7 +182,10 @@ object DevicePower {
      * immediately before the command (a later process keeps the motor locked until reboot). Written
      * synchronously, so a crash mid-command can't lose it. Returns whether it reached the disk.
      */
-    fun markLockedUntilReboot(context: Context, phase: PendingPowerRecord.Phase): Boolean {
+    fun markLockedUntilReboot(
+        context: Context,
+        phase: PendingPowerRecord.Phase = PendingPowerRecord.Phase.DISPATCH_POSSIBLE
+    ): Boolean {
         lockedUntilReboot.set(true)
         return recordStore(context).write(phase)
     }
