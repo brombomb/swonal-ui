@@ -2,6 +2,9 @@ package com.swonal.kiosk.engine
 
 import com.swonal.kiosk.db.BuiltInExerciseCatalog
 import com.swonal.kiosk.db.CatalogReconcileReport
+import com.swonal.kiosk.db.LOCAL_AUTH_API_TOKEN_SETTING
+import com.swonal.kiosk.db.LOCAL_AUTH_HASH_SETTING
+import com.swonal.kiosk.db.LOCAL_AUTH_TRUST_LOCALHOST_SETTING
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.model.Accessories
 import com.swonal.kiosk.model.AccessoryCatalog
@@ -1286,10 +1289,25 @@ class LocalWorkoutEngine(
     suspend fun getAuthStatus(
         isLoopbackClient: Boolean = true,
         isSessionAuthenticated: Boolean = false
+    ): AuthStatus = authStatus(db.getLocalAuthSettings(), isLoopbackClient, isSessionAuthenticated)
+
+    internal suspend fun authenticateRequest(
+        isLoopbackClient: Boolean,
+        hasValidCookie: Boolean,
+        bearerToken: String?
+    ): Pair<AuthStatus, Boolean> {
+        val settings = db.getLocalAuthSettings()
+        val hasCredentials = hasValidCookie || verifyApiToken(bearerToken, settings)
+        return authStatus(settings, isLoopbackClient, hasCredentials) to hasCredentials
+    }
+
+    private fun authStatus(
+        settings: Map<String, String?>,
+        isLoopbackClient: Boolean,
+        isSessionAuthenticated: Boolean
     ): AuthStatus {
-        val hash = db.getSetting(SETTING_AUTH_HASH)
-        val enabled = !hash.isNullOrBlank()
-        val trustLocal = (db.getSetting(SETTING_AUTH_TRUST_LOCALHOST) ?: "true") != "false"
+        val enabled = !settings[SETTING_AUTH_HASH].isNullOrBlank()
+        val trustLocal = settings[SETTING_AUTH_TRUST_LOCALHOST] != "false"
         val loopbackBypass = enabled && trustLocal && isLoopbackClient
         return AuthStatus(
             enabled = enabled,
@@ -1324,7 +1342,7 @@ class LocalWorkoutEngine(
     }
 
     suspend fun verifyPasscode(passcode: String, clientKey: String = "local"): Result<Boolean> {
-        val hash = db.getSetting(SETTING_AUTH_HASH)
+        val hash = db.getLocalAuthSettings()[SETTING_AUTH_HASH]
         if (hash.isNullOrBlank()) return Result.success(true)
 
         val now = System.currentTimeMillis()
@@ -1371,10 +1389,12 @@ class LocalWorkoutEngine(
         return created
     }
 
-    suspend fun verifyApiToken(candidate: String?): Boolean {
+    suspend fun verifyApiToken(candidate: String?): Boolean =
+        !candidate.isNullOrBlank() && verifyApiToken(candidate, db.getLocalAuthSettings())
+
+    private fun verifyApiToken(candidate: String?, settings: Map<String, String?>): Boolean {
         if (candidate.isNullOrBlank()) return false
-        val stored = db.getSetting(SETTING_LOCAL_API_TOKEN) ?: return false
-        return CryptoCompat.constantTimeEquals(candidate.trim(), stored)
+        return CryptoCompat.constantTimeEquals(candidate.trim(), settings[SETTING_LOCAL_API_TOKEN])
     }
 
     // --- Helpers ---
@@ -1417,9 +1437,9 @@ class LocalWorkoutEngine(
     companion object {
         const val SETTING_ACTIVE_USER_ID = "active_user_id"
         const val SETTING_AUTO_ADJUST_WEIGHTS_PREFIX = "auto_adjust_weights:"
-        const val SETTING_AUTH_HASH = "auth_passcode_hash"
-        const val SETTING_AUTH_TRUST_LOCALHOST = "auth_trust_localhost"
-        const val SETTING_LOCAL_API_TOKEN = "local_api_token"
+        const val SETTING_AUTH_HASH = LOCAL_AUTH_HASH_SETTING
+        const val SETTING_AUTH_TRUST_LOCALHOST = LOCAL_AUTH_TRUST_LOCALHOST_SETTING
+        const val SETTING_LOCAL_API_TOKEN = LOCAL_AUTH_API_TOKEN_SETTING
         const val SETTING_SESSION_SECRET = "local_session_secret"
         const val SETTING_SYNC_CURSOR_MS = "last_sync_cursor_ms"
         const val SETTING_INITIAL_SERVER_IMPORT_DONE = "initial_server_import_done"
