@@ -9938,8 +9938,9 @@ class SwonalRepository(
      * if its load is no longer one the dial can send as shown ([coachWeightLimits]: the daemon's
      * range, the mode or the modifier changed since). A load no link carried to an expected motor
      * keeps it, and the load shown; so does a target while the motor reports its board link down (a
-     * step is held for the link instead, as before, for the engine's lifter only: another lifter
-     * taking over drops it; a lifter only a server shows over the engine's gets it unscoped, as before).
+     * step is held for the link instead, as before, but only one scoped to the engine's lifter:
+     * another lifter taking over drops it. A step for a lifter only a server shows over the engine's
+     * isn't held: it keeps its button, as a target does).
      */
     fun executeCoachAction(action: CoachSuggestedAction) {
         val ui = _uiStateFlow.value
