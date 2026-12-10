@@ -176,9 +176,11 @@ async def _in_daemon_thread(fn: Callable[[], Any]) -> Any:
     interpreter exits, so one that storage never answers would keep the daemon process alive
     after its shutdown (and its supervisor from restarting it); a daemon thread is abandoned
     instead. A save replaces the record atomically (see _write_json_atomically()), so a
-    process that ends mid-save leaves the old file or the new one; an in-place invalidation
-    cut short (see _invalidate_file_in_place()) leaves a file that doesn't parse, which counts
-    as no usable record (fail closed)."""
+    process that ends mid-save leaves the old file or the new one. An in-place invalidation
+    (see _invalidate_file_in_place()) cut short once it has started writing leaves a file that
+    doesn't parse, which counts as no usable record (fail closed); one that ends before it
+    writes anything leaves the old record, as a daemon that dies before the record is changed
+    does (a residual risk: see DECISIONS.md)."""
     loop = asyncio.get_running_loop()
     future = loop.create_future()
 
