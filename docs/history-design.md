@@ -179,6 +179,13 @@ live in `com.swonal.kiosk.strength` (`StrengthMoves`, `StrengthEngine`).
   report with its reason and never changes a number. A move with only 0 lb sets is listed as no weight
   (`NO_WEIGHT`); a move with any heavier set scores normally and just skips its 0 lb sets.
 
+### Profile pill
+
+The active lifter's pill on the main screen shows a dumbbell and their overall score between the name and
+the weekly streak flame ("Sam [dumbbell] 512 [flame] 3"; `ui/StrengthBadge.kt`). It is read again after any
+change to logged sets (a new set, a History edit or delete, a sync) or to an exercise, and hidden when the
+lifter has no score or the read fails.
+
 ## PR plan
 
 Rules: each tab/screen in its own file under `ui/history/`, each feature's queries in its own
