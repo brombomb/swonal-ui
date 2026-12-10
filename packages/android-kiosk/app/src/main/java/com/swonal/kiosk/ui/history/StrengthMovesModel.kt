@@ -20,12 +20,12 @@ internal object StrengthMovesModel {
     /** "How it works", in order. The window size comes from the engine, so the text follows the rule. */
     val HOW_IT_WORKS: List<String> = listOf(
         "Your Strength Score is the average of the parts you train (${regionList()}). Parts you haven't trained don't count yet.",
-        "Each move counts its best estimated 1RM from its last ${StrengthEngine.WINDOW_WORKOUTS} workouts.",
-        "Bodyweight, timed and \"Full Body\" moves don't count.",
+        "Each move counts its best estimated 1RM from its last ${StrengthEngine.WINDOW_WORKOUTS} workouts with a weighted set.",
+        "Bodyweight, timed, off-Tonal and \"Full Body\" moves don't count.",
         "It's just for fun: your Strength Score never changes your weights."
     )
 
-    /** One scored move: its name, rounded points, and "Est. 1RM 185 lb · 4 workouts". */
+    /** One scored move: its name, rounded points, and "Est. 1RM 185 lb · 4 workouts" (workouts with a weighted set). */
     data class MoveLine(val name: String, val points: String, val detail: String, val description: String)
 
     /** One region's scored moves, in the report's order; [heading] is the region's label. */
@@ -58,7 +58,10 @@ internal object StrengthMovesModel {
         return Section(regions, notScored)
     }
 
-    /** The line for a scored move; null for a not-scored one (or one missing its numbers). */
+    /**
+     * The line for a scored move; null for a not-scored one. A scored move always has points and strength
+     * (the engine's contract); one without them is left out rather than shown with made-up numbers.
+     */
     private fun moveLine(m: StrengthMoveScore, unit: String): MoveLine? {
         if (m.notScored != null) return null
         val points = m.points ?: return null
@@ -68,9 +71,9 @@ internal object StrengthMovesModel {
         val workouts = workoutsText(m.workouts)
         return MoveLine(
             name = name,
-            points = points.toString(),
+            points = StrengthTabModel.number(points),
             detail = "Est. 1RM $strength · $workouts",
-            description = "$name, $points points, estimated 1RM $strength, $workouts"
+            description = "$name, ${pointsText(points)}, estimated 1RM $strength, $workouts"
         )
     }
 
@@ -90,7 +93,10 @@ internal object StrengthMovesModel {
     }
 
     /** "1 workout", "4 workouts". */
-    fun workoutsText(count: Int): String = if (count == 1) "1 workout" else "$count workouts"
+    fun workoutsText(count: Int): String = if (count == 1) "1 workout" else "${StrengthTabModel.number(count)} workouts"
+
+    /** "1 point", "512 points". */
+    fun pointsText(points: Int): String = if (points == 1) "1 point" else "${StrengthTabModel.number(points)} points"
 
     private fun nameOf(m: StrengthMoveScore): String = m.name?.takeIf { it.isNotBlank() } ?: UNKNOWN_NAME
 }

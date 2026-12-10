@@ -12,12 +12,17 @@ import com.swonal.kiosk.theme.SwonalFonts
 /**
  * The Strength tab's "what counts" section, under the region cards: the lifter's scored moves per region
  * (name, points, estimated 1RM in the lifter's unit, workouts), the moves that aren't scored and why, and
- * "How it works". Text comes from [StrengthMovesModel]. Read-only: nothing here is tappable, and it never
- * changes a weight.
+ * "How it works". Text comes from [StrengthMovesModel]. With no score yet it still lists any not-scored
+ * moves and always explains how it works. Read-only: nothing here is tappable, and it never changes a weight.
  */
 internal object StrengthMovesSection {
     private const val CARD_RADIUS_DP = 16f
     private const val ROW_MIN_HEIGHT_DP = 48
+    private const val HEADING_TEXT_SP = 20f
+    private const val CARD_TITLE_TEXT_SP = 18f
+    private const val NAME_TEXT_SP = 16f
+    private const val BODY_TEXT_SP = 15f
+    private const val DETAIL_TEXT_SP = 13f
 
     /** Adds the section's views to the end of [parent], the tab's body, for [report] shown in [unit]. */
     fun addTo(parent: LinearLayout, host: HistoryHost, report: StrengthReport, unit: String) {
@@ -40,8 +45,9 @@ internal object StrengthMovesSection {
         parent.addView(heading(host, StrengthMovesModel.HOW_TITLE))
         parent.addView(card(host).apply {
             StrengthMovesModel.HOW_IT_WORKS.forEach { line ->
-                addView(text(host, "• $line", 15f, host.palette.textPrimary, oneLine = false).apply {
+                addView(text(host, "• $line", BODY_TEXT_SP, host.palette.textPrimary, oneLine = false).apply {
                     setPadding(0, host.dp(4), 0, host.dp(4))
+                    contentDescription = line // without the bullet, which TalkBack would read aloud
                     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
                 })
             }
@@ -54,24 +60,24 @@ internal object StrengthMovesSection {
             addView(LinearLayout(host.context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                addView(text(host, line.name, 16f, host.palette.textPrimary).apply {
+                addView(text(host, line.name, NAME_TEXT_SP, host.palette.textPrimary).apply {
                     typeface = SwonalFonts.interBold(host.context)
                 }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                addView(text(host, line.points, 16f, host.palette.textPrimary).apply {
+                addView(text(host, line.points, NAME_TEXT_SP, host.palette.textPrimary).apply {
                     typeface = SwonalFonts.monoBold(host.context)
                     setPadding(host.dp(12), 0, 0, 0)
                 })
             })
-            addView(text(host, line.detail, 13f, host.palette.textMuted))
+            addView(text(host, line.detail, DETAIL_TEXT_SP, host.palette.textMuted))
         }
 
     /** The move's name, and its reason under it. */
     private fun notScoredRow(host: HistoryHost, line: StrengthMovesModel.NotScoredLine): View =
         row(host, line.description).apply {
-            addView(text(host, line.name, 16f, host.palette.textPrimary).apply {
+            addView(text(host, line.name, NAME_TEXT_SP, host.palette.textPrimary).apply {
                 typeface = SwonalFonts.interBold(host.context)
             })
-            addView(text(host, line.reason, 13f, host.palette.textMuted))
+            addView(text(host, line.reason, DETAIL_TEXT_SP, host.palette.textMuted))
         }
 
     /** A vertical row at least 48 dp tall that TalkBack reads as [description]; not clickable. */
@@ -93,14 +99,14 @@ internal object StrengthMovesSection {
     }
 
     private fun heading(host: HistoryHost, value: String): TextView =
-        text(host, value, 18f, host.palette.textPrimary, oneLine = false).apply {
+        text(host, value, HEADING_TEXT_SP, host.palette.textPrimary, oneLine = false).apply {
             typeface = SwonalFonts.interBlack(host.context)
             setPadding(host.dp(4), host.dp(16), 0, host.dp(8))
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         }
 
     private fun cardTitle(host: HistoryHost, value: String): TextView =
-        text(host, value, 20f, host.palette.textPrimary).apply {
+        text(host, value, CARD_TITLE_TEXT_SP, host.palette.textPrimary).apply {
             typeface = SwonalFonts.interBlack(host.context)
             setPadding(0, 0, 0, host.dp(4))
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES

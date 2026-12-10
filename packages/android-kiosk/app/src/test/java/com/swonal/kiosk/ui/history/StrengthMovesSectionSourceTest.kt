@@ -30,8 +30,12 @@ class StrengthMovesSectionSourceTest {
     @Test
     fun `the section is read-only`() {
         val section = source("StrengthMovesSection.kt")
-        assertFalse(section.contains("setOnClickListener"))
-        assertFalse(section.contains("isClickable = true"))
-        assertFalse(section.contains("repo."), "it shows the report it is given and reads or changes nothing")
+        listOf("setOnClickListener", "setOnTouchListener", "isClickable = true", "isFocusable = true").forEach {
+            assertFalse(section.contains(it), "nothing in the section is tappable ($it)")
+        }
+        // It shows the report it is given: it reads nothing and never touches weight, the motor or the lock.
+        listOf("repo.", "disableWeight", "setWeight", "localDaemon", "authRequired", "sendCommand").forEach {
+            assertFalse(section.contains(it), "StrengthMovesSection must not reference $it")
+        }
     }
 }

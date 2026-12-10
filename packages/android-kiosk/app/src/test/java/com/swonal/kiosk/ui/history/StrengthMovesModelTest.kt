@@ -17,8 +17,7 @@ class StrengthMovesModelTest {
 
     @Test
     fun `scored moves group by region in the report's order, not re-sorted`() {
-        // Report order (R14): group order, then points desc. Within Chest the 300-point move comes first
-        // and names are not alphabetical, so any re-sort would show.
+        // Report order (R14): group order, then points desc; names are not alphabetical.
         val moves = listOf(
             scored("fly", "Cable Fly", StrengthGroup.CHEST, 300, 50.0, 2),
             scored("bench", "Bench Press", StrengthGroup.CHEST, 250, 60.0, 5),
@@ -36,6 +35,23 @@ class StrengthMovesModelTest {
         assertEquals(listOf("300", "250", "400"), section.regions[0].moves.map { it.points })
         // A not-scored move never lands in a region, even when it carries a group.
         assertEquals(listOf("Push-Up"), section.notScored.map { it.name })
+    }
+
+    @Test
+    fun `the given order is kept even when it isn't the engine's sort`() {
+        // Out of R14 order on purpose (fewer points first, Back before Chest): re-sorting by group, points or
+        // name would change it, so this pins that the section only groups by region.
+        val moves = listOf(
+            scored("bench", "Bench Press", StrengthGroup.CHEST, 250, 60.0, 5),
+            scored("row", "Seated Cable Row", StrengthGroup.BACK, 400, 96.0, 3),
+            scored("fly", "Cable Fly", StrengthGroup.CHEST, 300, 50.0, 2),
+            scored("curl", "Bicep Curl", StrengthGroup.ARMS, 100, 26.0, 1),
+            scored("arnold", "Arnold Press", StrengthGroup.SHOULDERS, 90, 14.4, 1)
+        )
+        assertEquals(
+            listOf("Bench Press", "Seated Cable Row", "Cable Fly", "Bicep Curl", "Arnold Press"),
+            StrengthMovesModel.section(moves, "LB").regions.single().moves.map { it.name }
+        )
     }
 
     @Test
@@ -123,10 +139,19 @@ class StrengthMovesModelTest {
                 "Parts you haven't trained don't count yet.",
             lines[0]
         )
-        assertEquals("Each move counts its best estimated 1RM from its last 3 workouts.", lines[1])
-        assertEquals("Bodyweight, timed and \"Full Body\" moves don't count.", lines[2])
+        assertEquals("Each move counts its best estimated 1RM from its last 3 workouts with a weighted set.", lines[1])
+        assertEquals("Bodyweight, timed, off-Tonal and \"Full Body\" moves don't count.", lines[2])
         assertTrue(lines.last().startsWith("It's just for fun"))
         assertTrue(StrengthMovesModel.TITLE.contains("Strength Score"))
+    }
+
+    @Test
+    fun `a single point reads as one point`() {
+        val line = StrengthMovesModel.section(listOf(scored("k", "Kickback", StrengthGroup.ARMS, 1, 0.1, 1)), "LB")
+            .regions.single().moves.single()
+        assertEquals("1", line.points)
+        assertEquals("Kickback, 1 point, estimated 1RM 0.1 lb, 1 workout", line.description)
+        assertEquals("512 points", StrengthMovesModel.pointsText(512))
     }
 
     @Test
