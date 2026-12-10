@@ -108,6 +108,19 @@ describe('Companion Voice: tap to apply', () => {
     const spoken = spokenVoiceText('Great set. Rack it and recover, then weight off for good.');
     expect(spoken).toBe('Great set. motor off and recover, then motor off for good.');
     expect(isDisengageVoiceCommand(spoken)).toBe(false);
+    // As the kiosk's spokenCoachText: any separator, hidden characters, and never inside a longer word.
+    expect(spokenVoiceText('Weight-off now, then rest.')).toBe('motor off now, then rest.');
+    expect(spokenVoiceText('Rack. It!')).toBe('motor off!');
+    expect(spokenVoiceText('r\u00ADack it')).toBe('motor off');
+    expect(spokenVoiceText('Your bodyweight offset is fine.')).toBe('Your bodyweight offset is fine.');
+  });
+
+  it('confirms a kg step as the button showed it', async () => {
+    const reply = await executeCoachSuggestedAction(
+      { type: 'set_weight_delta', deltaLb: 5, label: 'Add +2.3 kg' },
+      { ...handlers(), activeUnit: 'KG' }
+    );
+    expect(reply).toContain('Adding 2.3 kilograms.');
   });
 
   it("confirms each command in words that the microphone hearing them doesn't read as a command", async () => {
@@ -158,8 +171,11 @@ describe('Companion Voice: tap to apply', () => {
     expect(ask).toContain('await takeHeardVoiceAction(safeServerAction, ask);');
 
     const take = body('takeHeardVoiceAction');
+    // A stale ask does nothing at all, not even a weight off the coach suggested.
+    const stale = take.indexOf('if (ask !== voiceAskSeqRef.current) return;');
+    expect(stale).toBeGreaterThanOrEqual(0);
     const runsAtOnce = take.indexOf('if (voiceActionRunsAtOnce(action)) {');
-    expect(runsAtOnce).toBeGreaterThanOrEqual(0);
+    expect(runsAtOnce).toBeGreaterThan(stale);
     const run = take.indexOf('await runVoiceAction(action);');
     expect(run).toBeGreaterThan(runsAtOnce);
     expect(run).toBeLessThan(take.indexOf('return;', runsAtOnce));
@@ -167,17 +183,35 @@ describe('Companion Voice: tap to apply', () => {
     const engage = take.indexOf('if (voiceActionNeedsEngageControl(action)) {');
     expect(engage).toBeGreaterThan(run);
     expect(take.slice(engage, take.indexOf('return;', engage))).toContain('setVoiceCoachReply(VOICE_ENGAGE_REPLY);');
-    const offer = take.indexOf('setPendingVoiceAction({ ...action, label: voiceActionLabel(action, activeUnit) });');
+    const offer = take.indexOf(
+      'setPendingVoiceAction({ ...action, label: voiceActionLabel(action, voiceLatestRef.current.activeUnit) });'
+    );
     expect(offer).toBeGreaterThan(take.indexOf('return;', engage));
     // Offered, not spoken: the phone's own microphone would hear it.
     expect(take).not.toContain('speakCoachAudio');
+    // A coach answer's plain reply is shown and spoken only for the current ask.
+    const reply = ask.indexOf('setVoiceCoachReply(data.reply);');
+    expect(ask.lastIndexOf('ask === voiceAskSeqRef.current', reply)).toBeGreaterThan(ask.indexOf('if (res.ok) {'));
   });
 
   it('applies the offered command on a tap, but no weight change while the weight is on', () => {
     const apply = body('applyPendingVoiceAction');
     const engaged = apply.indexOf('if (telemetry.weight_enabled && voiceActionWaitsForWeightOff(action)) {');
     expect(engaged).toBeGreaterThanOrEqual(0);
-    expect(apply.indexOf('await runVoiceAction(action);')).toBeGreaterThan(apply.indexOf('return;', engaged));
+    const applied = apply.indexOf('await runVoiceAction(action);');
+    expect(applied).toBeGreaterThan(apply.indexOf('return;', engaged));
+    expect(apply.indexOf('setPendingVoiceAction((current)')).toBeGreaterThan(apply.indexOf('return;', engaged));
+    // The motor also refuses it under load, whatever this phone's telemetry says.
+    expect(view).toContain('setTargetWeight: setCoachWeight,');
+    expect(view).toContain('setCoachWeight(telemetry.target_weight_lb, mode,');
+    const hook = fs
+      .readFileSync(path.resolve(__dirname, '../src/client/src/hooks/useSwonalState.ts'), 'utf8')
+      .replace(/\r\n/g, '\n');
+    const coachWeight = hook.indexOf('const setCoachWeight = useCallback(');
+    expect(coachWeight).toBeGreaterThanOrEqual(0);
+    expect(hook.slice(coachWeight, hook.indexOf('\n  );\n', coachWeight))).toContain(
+      'sendWs(setWeightMessage(weightLb, profile, modifierPct, true));'
+    );
     const button = view.indexOf('onClick={() => void applyPendingVoiceAction()}');
     expect(button).toBeGreaterThanOrEqual(0);
     expect(view.slice(button, view.indexOf('</button>', button))).toContain('Apply: {pendingVoiceAction.label}');

@@ -61,7 +61,13 @@ import { normalizeAccessory, SELECTABLE_ACCESSORIES } from '../utils/accessories
 import { soundEngine } from '../utils/soundEngine';
 import { sidesOf, sidesRepsSuffix, sidesTag } from '../utils/sidesLabel';
 import { acceptedPositions, armsMatchExercise, formatArmTarget } from '../utils/armPositions';
-import { formatDisplayWeight, getContrastTextColor, KG_TO_LB, stepDisplayWeight } from '../utils/units';
+import {
+  dynamicModeDefaultPct,
+  formatDisplayWeight,
+  getContrastTextColor,
+  KG_TO_LB,
+  stepDisplayWeight,
+} from '../utils/units';
 import {
   COACH_LOAD_WHILE_ENGAGED_REPLY,
   executeCoachSuggestedAction,
@@ -127,10 +133,9 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     playlists,
     favoritePlaylistIds,
     setWeight,
-    setTargetWeight,
+    setCoachWeight,
     toggleWeight,
     setWeightEnabled,
-    setWeightMode,
     switchUser,
     updateUserPreferences,
     togglePartnerMode,
@@ -516,10 +521,12 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
         currentWeightLb: telemetry.target_weight_lb,
         activeUnit,
         exercises,
-        setTargetWeight,
+        // Coach loads are flagged require_disengaged: refused under load even if this phone's telemetry is stale.
+        setTargetWeight: setCoachWeight,
         setWeightEnabled,
         toggleWeight,
-        setWeightMode,
+        setWeightMode: (mode, modifierPct) =>
+          setCoachWeight(telemetry.target_weight_lb, mode, modifierPct ?? dynamicModeDefaultPct(mode)),
         stepRoutine,
         selectExercise,
         skipRest,
@@ -530,10 +537,9 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
       telemetry.target_weight_lb,
       activeUnit,
       exercises,
-      setTargetWeight,
+      setCoachWeight,
       setWeightEnabled,
       toggleWeight,
-      setWeightMode,
       stepRoutine,
       selectExercise,
       skipRest,
@@ -542,8 +548,11 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
   );
 
   const executeCompanionVoiceActionRef = useRef(executeCompanionVoiceAction);
+  // What a coach answer that arrives later must read: the latest, not the render that asked.
+  const voiceLatestRef = useRef({ soundMuted, activeUnit });
   useLayoutEffect(() => {
     executeCompanionVoiceActionRef.current = executeCompanionVoiceAction;
+    voiceLatestRef.current = { soundMuted, activeUnit };
   });
 
   /** Runs [action] (the latest handler: state may have changed since it was heard) and says what it did. */
@@ -552,27 +561,27 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     const confirmText = await executeCompanionVoiceActionRef.current(action);
     setVoiceCoachReply(confirmText);
     showToast(`${action.label}: ${confirmText}`);
-    speakCoachAudio(spokenVoiceText(confirmText), soundMuted);
+    speakCoachAudio(spokenVoiceText(confirmText), voiceLatestRef.current.soundMuted);
   };
 
   /**
    * A heard command: a weight off runs at once; an engage is not offered (one tap must not engage the motor), and
    * the reply names the weight button; anything else is offered as a button and changes nothing until tapped.
-   * Nothing but a weight off happens if a newer utterance ([ask] is stale) came since. The offer is shown, not
-   * spoken: the microphone would hear it, and a new utterance replaces the offer.
+   * Nothing happens if a newer utterance, Voice stopping or a lifter change ([ask] is stale) came since. The offer
+   * is shown, not spoken: the microphone would hear it, and a new utterance replaces the offer.
    */
   const takeHeardVoiceAction = async (action: CoachSuggestedAction, ask: number) => {
+    if (ask !== voiceAskSeqRef.current) return;
     if (voiceActionRunsAtOnce(action)) {
       setPendingVoiceAction(null);
       await runVoiceAction(action);
       return;
     }
-    if (ask !== voiceAskSeqRef.current) return;
     if (voiceActionNeedsEngageControl(action)) {
       setVoiceCoachReply(VOICE_ENGAGE_REPLY);
       return;
     }
-    setPendingVoiceAction({ ...action, label: voiceActionLabel(action, activeUnit) });
+    setPendingVoiceAction({ ...action, label: voiceActionLabel(action, voiceLatestRef.current.activeUnit) });
     setVoiceCoachReply(VOICE_SUGGESTION_REPLY);
   };
 
@@ -640,7 +649,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
           await takeHeardVoiceAction(safeServerAction, ask);
         } else if (!handledClientSide && ask === voiceAskSeqRef.current) {
           setVoiceCoachReply(data.reply);
-          speakCoachAudio(spokenVoiceText(data.reply), soundMuted);
+          speakCoachAudio(spokenVoiceText(data.reply), voiceLatestRef.current.soundMuted);
         }
       }
     } catch {

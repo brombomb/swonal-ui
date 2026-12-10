@@ -1201,6 +1201,16 @@ export function useSwonalState() {
     [sendWs, telemetry.profile_mode, telemetry.modifier_pct]
   );
 
+  // A coach suggestion the lifter tapped: flagged, so the motor refuses it under load even when this client's
+  // telemetry still reads the weight off.
+  const setCoachWeight = useCallback(
+    (weightLb: number, profile: DynamicMode = telemetry.profile_mode, modifierPct = telemetry.modifier_pct) => {
+      lastLoadWasAppRef.current.set_weight = false;
+      sendWs(setWeightMessage(weightLb, profile, modifierPct, true));
+    },
+    [sendWs, telemetry.profile_mode, telemetry.modifier_pct]
+  );
+
   const toggleWeight = useCallback(() => {
     setSafetyEvent(null);
     sendWs({ type: 'toggle_weight' });
@@ -2225,6 +2235,7 @@ export function useSwonalState() {
     sendWs,
     setWeight,
     setTargetWeight: setWeight,
+    setCoachWeight,
     toggleWeight,
     setWeightEnabled,
     setWeightMode,

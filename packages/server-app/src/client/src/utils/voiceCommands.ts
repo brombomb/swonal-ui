@@ -58,8 +58,31 @@ const NUMBER_TOKEN_PATTERN =
   '(?:\\d+(?:\\.\\d+)?|twenty[-\\s]five|thirty[-\\s]five|forty[-\\s]five|fifty[-\\s]five|sixty[-\\s]five|seventy[-\\s]five|eighty[-\\s]five|ninety[-\\s]five|one\\s+hundred|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)';
 
 /** Phrases asking for the weight off (the kiosk's LocalAiCoachEngine DISENGAGE_PHRASES). */
-const DISENGAGE_PATTERN =
-  /\b(?:weight\s+off|turn\s+weight\s+off|turn\s+off\s+weight|stop\s+weight|rack\s+weight|rack\s+it|kill\s+weight|drop\s+load|emergency\s+stop|disable\s+weight|load\s+off)\b/;
+const DISENGAGE_PHRASES = [
+  'weight off',
+  'turn weight off',
+  'turn off weight',
+  'stop weight',
+  'rack weight',
+  'rack it',
+  'kill weight',
+  'drop load',
+  'emergency stop',
+  'disable weight',
+  'load off',
+];
+/** [DISENGAGE_PHRASES] in lowercased command text, words split by whitespace. */
+const DISENGAGE_PATTERN = new RegExp(`\\b(?:${DISENGAGE_PHRASES.map((p) => p.split(' ').join('\\s+')).join('|')})\\b`);
+/**
+ * [DISENGAGE_PHRASES] in text to speak, as the kiosk's SPOKEN_DISENGAGE_REGEX: any case, words split by anything
+ * but a letter or digit ("Weight-off", "rack. it"), and not inside a longer word.
+ */
+const SPOKEN_DISENGAGE_PATTERN = new RegExp(
+  `(?<!\\p{L})(?:${DISENGAGE_PHRASES.map((p) => p.split(' ').join('[^\\p{L}\\p{N}]*')).join('|')})(?!\\p{L})`,
+  'giu'
+);
+/** Characters text-to-speech doesn't say, which could hide a phrase inside a word (the kiosk's list). */
+const SILENT_CHARACTERS = /[­​‌⁠﻿]/g;
 
 /**
  * Whether [prompt] asks for the weight off anywhere in it, also next to another command ("next set rack it"),
@@ -70,11 +93,11 @@ export function isDisengageVoiceCommand(prompt: string): boolean {
 }
 
 /**
- * [text] as the Companion speaks it: each weight-off phrase reads "motor off" (as the kiosk speaks its replies),
- * so the phone's own microphone hearing it doesn't send a weight off.
+ * [text] as the Companion speaks it: each weight-off phrase reads "motor off", as the kiosk's spokenCoachText
+ * speaks its replies, so the phone's own microphone hearing it doesn't send a weight off.
  */
 export function spokenVoiceText(text: string): string {
-  return text.replace(new RegExp(DISENGAGE_PATTERN.source, 'gi'), 'motor off');
+  return text.replace(SILENT_CHARACTERS, '').replace(SPOKEN_DISENGAGE_PATTERN, 'motor off');
 }
 
 /**
@@ -382,7 +405,8 @@ export function executeCoachSuggestedAction(
       const deltaLbCanonical = Math.max(-20, Math.min(20, action.deltaLb ?? 0));
       const nextLb = Math.max(5, Math.min(200, handlers.currentWeightLb + deltaLbCanonical));
       handlers.setTargetWeight(nextLb);
-      const dispDelta = formatDisplayWeight(Math.abs(deltaLbCanonical), handlers.activeUnit);
+      // To the tenth, as the button showed it ("Add +2.3 kg").
+      const dispDelta = formatDisplayWeight(Math.abs(deltaLbCanonical), handlers.activeUnit, true);
       const dispTarget = formatDisplayWeight(nextLb, handlers.activeUnit);
       const verb = deltaLbCanonical >= 0 ? 'Adding' : 'Dropping';
       return `${verb} ${dispDelta} ${unitLabel}. Target is now ${dispTarget} ${unitLabel}.`;
