@@ -1783,6 +1783,8 @@ class SwonalRepository(
                 // Work-In rotation, Companion, server sync)
                 _uiStateFlow.map { it.activeUser?.id }.distinctUntilChanged().collect { uid ->
                     if (uid != null) publishAutoAdjustFor(uid)
+                    // A switch drops it itself, before the new lifter is shown; this covers the rest.
+                    dropCoachAnswerNotFor(uid)
                 }
             }
 
@@ -6599,10 +6601,10 @@ class SwonalRepository(
                     // id, which leaves the current lifter, and their set, in place.
                     val lifterChanged = user != null && userId != _uiStateFlow.value.activeUser?.id
                     if (lifterChanged) dismissRepPromptLocked()
-                    _uiStateFlow.update { it.copy(sessionState = nextState) }
-                    // The coach's answer was the previous lifter's: never theirs to tap. (coachReplyLock is
-                    // never held while taking telemetryLock.)
+                    // The coach's answer is the previous lifter's: gone before the new lifter is shown,
+                    // never theirs to tap. (coachReplyLock is never held while taking telemetryLock.)
                     if (lifterChanged) dropCoachAnswer()
+                    _uiStateFlow.update { it.copy(sessionState = nextState) }
                     // A Companion's step load for the previous lifter ends with the switch, not on the next frame:
                     // with none between, a switch back would otherwise find it theirs again and send it.
                     remoteStepLoad?.takeIf { it.userId != nextState.activeUserId.takeIf { id -> id.isNotBlank() }.orEmpty() }
@@ -9795,6 +9797,18 @@ class SwonalRepository(
         }
     }
 
+    /**
+     * [dropCoachAnswer] if one is on screen for a lifter other than [userId], who is now active (a
+     * Work-In rotation, a routine started for them, a Companion or server change).
+     */
+    private fun dropCoachAnswerNotFor(userId: String?) {
+        synchronized(coachReplyLock) {
+            val answeredFor = coachAnswerUserId ?: return
+            val ui = _uiStateFlow.value
+            if (answeredFor != userId && (ui.coachReply != null || ui.coachAction != null)) dropCoachAnswer()
+        }
+    }
+
     /** Unit tests only: runs once an [askCoach] answer from the coach has been applied or dropped. */
     @Volatile
     internal var afterCoachAnswerForTest: (() -> Unit)? = null
@@ -9881,8 +9895,8 @@ class SwonalRepository(
      * showed, not the state's current one, so a tap never applies an answer it didn't show.
      *
      * Applies nothing, and clears the suggestion, if it was another lifter's (one took over since), or
-     * if its load is no longer one the dial can send as shown ([coachWeightLimits]: the mode or
-     * modifier changed since). A load no link carried to an expected motor keeps it, and the load shown.
+     * if its load is no longer one the dial can send as shown ([coachWeightLimits]: the daemon's
+     * range, the mode or the modifier changed since). A load no link carried to an expected motor keeps it, and the load shown.
      */
     fun executeCoachAction(action: CoachSuggestedAction) {
         val ui = _uiStateFlow.value
@@ -9900,8 +9914,11 @@ class SwonalRepository(
                     _effectsFlow.tryEmit(KioskEffect.ShowMessage("Disengage weight before applying Coach load change"))
                     return
                 }
-                // sanitizeCoachAction keeps a step only with its deltaLb and a target only with its weightLb.
-                val targetLb = safe.weightLb ?: (_telemetryFlow.value.targetWeightLb + (safe.deltaLb ?: 0.0))
+                // sanitizeCoachAction keeps a step only with its deltaLb and a target only with a finite
+                // weightLb. The target as its button showed it, not clamped into the range now: a range
+                // that changed since (the daemon's, or the mode's) is caught below, not sent silently.
+                val targetLb = if (safe.type == "set_weight_target") action.weightLb ?: return
+                else _telemetryFlow.value.targetWeightLb + (safe.deltaLb ?: 0.0)
                 // On the dial's half-pound steps, as setWeight sends it: anything else is the range or the
                 // mode cutting it down, so the tap would send a load it didn't show.
                 val limits = coachWeightLimits()

@@ -29,6 +29,7 @@ import java.io.File
 import java.nio.file.Files
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * A [SwonalRepository] on an in-memory database, connected to a fake local daemon, for the coach
@@ -44,7 +45,9 @@ internal class CoachRepoHarness(
     /** Every message the kiosk showed the lifter. */
     private val messages: MutableList<String>,
     /** The daemon's side of each open socket. */
-    private val daemonSockets: MutableList<WebSocket>
+    private val daemonSockets: MutableList<WebSocket>,
+    /** What the daemon answers on /health (its weight range): `{}` until a test sets it. */
+    val healthJson: AtomicReference<String>
 ) {
     /** The type of every command the daemon received, in order. */
     fun commandTypes(): List<String> = commands().map {
@@ -197,6 +200,7 @@ internal fun withCoachRepo(unit: String = "LB", body: suspend CoachRepoHarness.(
     val wsCommands = mutableListOf<String>()
     val daemonSockets = mutableListOf<WebSocket>()
     val openSockets = AtomicInteger(0)
+    val healthJson = AtomicReference("{}")
     val socketListener = object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
             openSockets.incrementAndGet()
@@ -232,7 +236,7 @@ internal fun withCoachRepo(unit: String = "LB", body: suspend CoachRepoHarness.(
             val path = request.path.orEmpty()
             if (path == "/ws") return MockResponse().withWebSocketUpgrade(socketListener)
             synchronized(paths) { paths += path }
-            return MockResponse().setResponseCode(200).setBody("{}")
+            return MockResponse().setResponseCode(200).setBody(if (path == "/health") healthJson.get() else "{}")
         }
     }
     daemon.start()
@@ -258,7 +262,7 @@ internal fun withCoachRepo(unit: String = "LB", body: suspend CoachRepoHarness.(
             repo.refreshAppState()
             repo.localDaemon.start()
             withTimeout(15_000) { while (!repo.localDaemon.connected.value) delay(20) }
-            val harness = CoachRepoHarness(repo, wsCommands, paths, messages, daemonSockets)
+            val harness = CoachRepoHarness(repo, wsCommands, paths, messages, daemonSockets, healthJson)
             harness.clear()
             harness.body()
         }

@@ -124,6 +124,24 @@ class CoachSuggestionTest {
     }
 
     @Test
+    fun `a target the daemon's range no longer holds sends nothing, and says so`() = withCoachRepo {
+        repo.askCoach("set weight to 150 pounds")
+        assertEquals("Tap to set 150 LB.", awaitCoachReply())
+        val action = repo.uiStateFlow.value.coachAction!!
+        // The daemon reports a 100 LB top (e.g. a light motor test) after the answer.
+        healthJson.set("""{"minimum_resistance_lb":5,"maximum_resistance_lb":100}""")
+        repo.bootstrapAndConnect()
+        withTimeoutUntil { repo.uiStateFlow.value.weightLimits.maxLb == 100.0 }
+        clear()
+
+        repo.executeCoachAction(action)
+        awaitMessage("The dial allows 5–100 LB now. Ask the Coach again.")
+        settle()
+        assertEquals(emptyList<String>(), motorCommands())
+        assertNull(repo.uiStateFlow.value.coachAction)
+    }
+
+    @Test
     fun `a step past the top of the dial sends nothing, and says so`() = withCoachRepo {
         repo.setWeight(190.0)
         awaitCommand("set_weight")
@@ -157,6 +175,20 @@ class CoachSuggestionTest {
         settle()
         assertEquals(emptyList<String>(), motorCommands())
     }
+
+    @Test
+    fun `a lifter made active any other way, such as a Work-In rotation, drops the previous lifter's suggestion`() =
+        withCoachRepo {
+            repo.start()
+            repo.askCoach("set weight to 50 pounds")
+            awaitCoachReply()
+            assertNotNull(repo.uiStateFlow.value.coachAction)
+
+            // The engine makes Blake active, as a Work-In rotation does, with no switchUser.
+            repo.localEngine.activateUser(repo.localEngine.findUser("u-blake")!!)
+            withTimeoutUntil { repo.uiStateFlow.value.activeUser?.id == "u-blake" }
+            withTimeoutUntil { repo.uiStateFlow.value.let { it.coachAction == null && it.coachReply == null } }
+        }
 
     @Test
     fun `a load no link carried keeps its button and the load the motor has`() = withCoachRepo {
