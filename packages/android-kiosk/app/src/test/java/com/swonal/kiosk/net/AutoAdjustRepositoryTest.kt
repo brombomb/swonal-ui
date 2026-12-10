@@ -451,6 +451,37 @@ class AutoAdjustRepositoryTest {
     }
 
     @Test
+    fun `a step changed before the saved weights are read keeps its own weight when they are`() {
+        relaunchWithSavedAutoWeight()
+        val readsFail = AtomicBoolean(true)
+        repo.beforeRememberedReadForTest = { if (readsFail.get()) throw java.io.IOException("read failed") }
+        runBlocking { repo.refreshAppState() }
+        frame(on = false, lb = 50.0)
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(
+                id = "t-auto-row", userId = "u-alex", name = "Auto then row",
+                blocks = listOf(
+                    WorkoutBlock(items = listOf(WorkoutBlockItem(BENCH, sets = 1, targetReps = 10, autoWeight = true))),
+                    WorkoutBlock(
+                        items = listOf(WorkoutBlockItem(ROW, sets = 1, targetReps = 10, targetWeightLb = 40.0))
+                    )
+                )
+            )
+        )
+        awaitTrue("told") { AUTO_WEIGHT_STILL_READING in messages }
+        awaitTrue("lowest weight") { telemetry().targetWeightLb == lowestLb() }
+        // The lifter goes on to the Row step (a typed 40 lb) before any read lands.
+        repo.stepRoutine(1)
+        awaitTrue("row step") { repo.uiStateFlow.value.activeExerciseId == ROW }
+        awaitTrue("row weight") { telemetry().targetWeightLb == 40.0 }
+        readsFail.set(false)
+        awaitTrue("read", timeoutMs = 10_000) { repo.rememberedReadForTest() }
+        Thread.sleep(300)
+        assertEquals(40.0, telemetry().targetWeightLb)
+        assertTrue(AUTO_WEIGHT_READ_NOT_LOADED !in messages && AUTO_WEIGHT_UNREADABLE !in messages, "$messages")
+    }
+
+    @Test
     fun `reps counted at the lowest weight keep it when the saved weights are read, and the lifter is told`() {
         relaunchWithSavedAutoWeight()
         val readsFail = AtomicBoolean(true)
@@ -491,6 +522,14 @@ class AutoAdjustRepositoryTest {
         awaitTrue("saved weight") { telemetry().targetWeightLb == 30.0 }
         drainSaves()
         assertEquals(30.0, savedPref("u-alex", BENCH, ExercisePref.routineScope(10))?.weightLb)
+        // That log ended it: the next set, lifted, released and logged 2 short at 30 lb, adjusts as any (-10%).
+        lift(reps = 8, lb = 30.0)
+        repo.logCompletedSet(8)
+        awaitTrue("advanced again") { repo.uiStateFlow.value.currentStepIdx == 2 }
+        awaitTrue("adjusted weight loaded") { telemetry().targetWeightLb == 27.0 }
+        awaitTrue("adjusted weight saved") {
+            savedPref("u-alex", BENCH, ExercisePref.routineScope(10))?.weightLb == 27.0
+        }
     }
 
     @Test

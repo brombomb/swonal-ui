@@ -6080,6 +6080,14 @@ class SwonalRepository(
                 consumedRepsGeneration = setRepTracker.generation
             }
         }
+        // The set lifted at the lowest weight ([autoSetLiftedUnread]) ends with its log, whichever lift it noted
+        // (or none): the next one at this rep goal adjusts again
+        val unread = autoSetLiftedUnread
+        if (unread != null && unread.userId == lifterId && unread.exerciseId == exercise.id &&
+            step?.exerciseId == exercise.id && step.targetReps == unread.targetReps
+        ) {
+            autoSetLiftedUnread = null
+        }
         return noted
     }
 
@@ -6363,8 +6371,6 @@ class SwonalRepository(
         if (unread != null && unread.userId == lift.lifterId && unread.exerciseId == step.exerciseId &&
             unread.targetReps == step.targetReps
         ) {
-            // That set ends with its log (its release lift doesn't): the next one at this rep goal adjusts again
-            if (lift.logged) autoSetLiftedUnread = null
             return false
         }
         return rememberedCache.isRead() ||
@@ -6374,7 +6380,8 @@ class SwonalRepository(
     /**
      * The AUTO step whose saved weight didn't load ([loadAutoWeightHeldLocked]: reps already counted, the weight
      * on, no link, the kiosk locked; or no retry could read it), so its set may be lifted at the lowest weight:
-     * that set's lifts adjust nothing ([autoBaseKnownLocked]). Cleared by the set's log, a later held load of the
+     * that set's lifts adjust nothing ([autoBaseKnownLocked]). Cleared by the set's log ([rememberLoggedLocked],
+     * whatever lift it notes: its release, a prompt's, or none), a later held load of the
      * saved weight, or [stop]; not when a step's weight is worked out, since a change refused under load (the set
      * still to finish) does that too. A set left unlogged leaves the next one logged at that lifter's exercise and
      * rep goal unadjusted. Under [telemetryLock].
@@ -6453,9 +6460,12 @@ class SwonalRepository(
     /**
      * Under [telemetryLock], once a read of the saved remembered settings lands: loads the AUTO weight
      * [autoWeightUnreadLocked] held at the lowest, if that step is still the one shown, for the same lifter, and
-     * they haven't set a weight by hand since. As a step's own load: refused with the weight on (and flagged
-     * `require_disengaged`). Not once reps are counted on the set shown: it would be logged at a weight not lifted.
-     * The lifter is told when it doesn't load.
+     * they haven't set a weight by hand since. As a step's own load, never owed by the kiosk itself: refused
+     * while the weight reads on ([isWeightCurrentlyEngaged]), the lifter told and the set marked
+     * ([autoSetLiftedUnread]). With engagement unknown (no fresh frame reading it on) it goes out flagged
+     * `require_disengaged`: a daemon that finds the weight engaged refuses it, and that refusal owes it as any
+     * step load's ([handleLoadRefusal]), to go out once fresh telemetry reads the weight off. Not once reps are
+     * counted on the set shown: it would be logged at a weight not lifted. The lifter is told when it doesn't load.
      */
     private fun loadAutoWeightHeldLocked() {
         val held = autoWeightHeld ?: return
