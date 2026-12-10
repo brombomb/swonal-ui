@@ -691,6 +691,10 @@ def entry_point() -> None:
 
     import uvicorn
 
+    from src.log_rotation import start_log_rotation
+
+    # daemon.log (this process's stdout and stderr) stays bounded while the daemon runs.
+    start_log_rotation()
     uvicorn.run(app, host=host, port=port, log_level="info")
 
 

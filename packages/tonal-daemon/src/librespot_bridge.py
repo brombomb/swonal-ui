@@ -12,7 +12,9 @@ from pathlib import Path
 import subprocess
 import time
 import urllib.request
-from typing import Any, Callable, Optional
+from typing import IO, Any, Callable, Optional
+
+from src.log_rotation import max_bytes as log_max_bytes, rotate_open_file
 
 logger = logging.getLogger("tonal-daemon.librespot")
 
@@ -64,6 +66,9 @@ class LibrespotBridge:
         self.binary_path = binary_path
         self.cache_dir = cache_dir
         self.log_path = log_path
+        # librespot's log is rotated by rename once it reaches this size (see _write_log_line).
+        self.log_max_bytes = log_max_bytes()
+        self._log_rotation_failed = False
         self.device_name = device_name
         self.zeroconf_port = zeroconf_port
         self.pcm_port = pcm_port
@@ -377,11 +382,7 @@ class LibrespotBridge:
                 line = raw_line.decode("utf-8", errors="replace").rstrip()
                 self.recent_logs.append(line)
                 if log_file:
-                    try:
-                        log_file.write(line + "\n")
-                        log_file.flush()
-                    except Exception:
-                        pass
+                    log_file = self._write_log_line(log_file, line)
 
                 if "Authenticated as '" in line:
                     try:
@@ -417,6 +418,27 @@ class LibrespotBridge:
                     log_file.close()
                 except Exception:
                     pass
+
+    def _write_log_line(self, log_file: IO[str], line: str) -> IO[str] | None:
+        """Append `line` to librespot's log, and rotate the log once it has reached log_max_bytes.
+
+        This bridge is the log's only writer, so it rotates it itself, by rename (see log_rotation): no line is lost and
+        nothing outside this process takes part. Returns the file to write the next line to; None once none can be
+        opened. Never raises. If a rotation can't rename the log, it is no longer rotated (logged once), instead of
+        retrying, and warning, on every line.
+        """
+        try:
+            log_file.write(line + "\n")
+            log_file.flush()
+            if not self._log_rotation_failed and os.fstat(log_file.fileno()).st_size >= self.log_max_bytes:
+                log_file = rotate_open_file(log_file, self.log_path)
+                if log_file is not None and os.fstat(log_file.fileno()).st_size >= self.log_max_bytes:
+                    self._log_rotation_failed = True
+                    logger.warning("%s could not be rotated; not tried again while the daemon runs",
+                                   self.log_path)
+        except Exception:
+            pass
+        return log_file
 
     async def _watchdog_loop(self) -> None:
         """Ensure librespot stays running in Zeroconf/Connect mode and rebinds if wlan0 IP appears after boot."""

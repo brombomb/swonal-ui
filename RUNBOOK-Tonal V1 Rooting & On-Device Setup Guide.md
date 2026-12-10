@@ -418,4 +418,5 @@ chmod 755 /data/adb/service.d/99-swonal.sh
 ````
 
 * **Verification:** Reboot the Tonal (`adb reboot`), wait 60 seconds, and visit `http://<TONAL_LAN_IP>:8765/health` from your laptop. Confirm it returns `{"status": "ok", "serial": "connected", "firmware": "5.2.18.0"}` and that `"Tonal Gym"` appears in your Spotify Connect device list.
+* **Daemon logs:** with the current install (`98-swonal-daemon.sh` running the daemon under `supervise-daemon.sh`), the daemon writes `/data/swonal/daemon.log` and `/data/local/swonal-librespot.log`, and renames each to `daemon.log.1` or `swonal-librespot.log.1` (replacing the previous one) once it reaches 2.5 MB, so each takes at most about 5 MB. Right after a rotation the recent history is in the `.1` file, so read both, older first: `adb shell "su -c 'cat /data/swonal/daemon.log.1 /data/swonal/daemon.log | tail -n 300'"`. The kiosk's bug report includes only the last 120 lines of `daemon.log`, so right after a rotation it shows little recent history.
 
