@@ -326,6 +326,8 @@ data class AppStateResponse(
     val sessionState: SharedSessionState = SharedSessionState(),
     val daemonConnected: Boolean = false,
     val experimentalModesEnabled: Boolean = false,
+    /** The modes this server's routine create/update accepts ([Units.ROUTINE_MODES] on the kiosk). */
+    val routineModes: List<String> = emptyList(),
     val users: List<User> = emptyList(),
     val exercises: List<Exercise> = emptyList(),
     val templates: List<WorkoutTemplate> = emptyList(),
@@ -547,7 +549,10 @@ data class DaemonHealth(
     @SerialName("mock_mode") val mockMode: Boolean = false,
     // The daemon's configured safety range; null from daemons that don't report it.
     @SerialName("minimum_resistance_lb") val minimumResistanceLb: Double? = null,
-    @SerialName("maximum_resistance_lb") val maximumResistanceLb: Double? = null
+    @SerialName("maximum_resistance_lb") val maximumResistanceLb: Double? = null,
+    // Whether the daemon holds button engages for a step load now (hold_button_engage); null from
+    // daemons without the command, which ignore it.
+    @SerialName("step_load_hold") val stepLoadHold: Boolean? = null
 )
 
 @Serializable
@@ -669,7 +674,9 @@ data class SafetyEvent(
 data class HandleEvent(
     val action: String = "",
     val source: String = "ble",
-    val timestamp: Double? = null
+    val timestamp: Double? = null,
+    /** Set by the kiosk, never sent: the daemon held this press (HeldButtonPressMatcher), so nothing toggled. */
+    @kotlinx.serialization.Transient val heldByDaemon: Boolean = false
 )
 
 @Serializable
