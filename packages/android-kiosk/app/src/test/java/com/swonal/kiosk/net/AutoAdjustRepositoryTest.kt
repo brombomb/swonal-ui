@@ -240,6 +240,9 @@ class AutoAdjustRepositoryTest {
             repo.beforeLogSetAdvanceForTest = null
             repo.switchUser("u-sam")
             awaitTrue("Sam active") { repo.uiStateFlow.value.activeUser?.id == "u-sam" }
+            // Sam is shown before Sam's Auto-Adjust setting is read (the switch's user-scoped refresh reads it):
+            // this test is about the remembered weight, so the advance waits for the setting to be known.
+            awaitTrue("Sam's Auto-Adjust read") { repo.autoAdjustKnownForTest("u-sam") == true }
         }
         repo.logCompletedSet(10)
         awaitTrue("advanced") { repo.uiStateFlow.value.currentStepIdx == 1 }

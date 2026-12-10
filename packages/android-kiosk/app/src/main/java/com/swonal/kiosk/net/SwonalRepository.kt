@@ -1401,6 +1401,9 @@ class SwonalRepository(
     @Volatile
     internal var beforeAutoAdjustReadForTest: (suspend () -> Unit)? = null
 
+    /** Tests only: [userId]'s Auto-Adjust setting as the step loads see it, or null while not read or toggled yet. */
+    internal fun autoAdjustKnownForTest(userId: String): Boolean? = autoAdjustKnownOrNull(userId)
+
     /** Test hook: runs before an Auto-Adjust toggle's save ([setAutoAdjustWeights]) writes the database. */
     @Volatile
     internal var beforeAutoAdjustSaveForTest: (suspend () -> Unit)? = null
