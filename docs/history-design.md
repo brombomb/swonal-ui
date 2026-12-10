@@ -192,6 +192,12 @@ live in `com.swonal.kiosk.strength` (`StrengthMoves`, `StrengthEngine`).
   undone, when the lifter's weight unit changes, or when an exercise is edited (a changed group,
   accessory, place, sides or tracking can change what counts). Like the rest of History it stays viewable
   while the kiosk is locked; it has no controls that change anything.
+- Under the region cards, "What counts toward your Strength Score" lists the lifter's scored moves
+  by region in the score's own order, each with its points, its estimated 1RM in the lifter's unit and
+  its workouts. "Not scored" lists every other move the lifter did with its reason (bodyweight move, done
+  off the Tonal, timed move, custom move without a standard muscle group, no weighted sets yet, or
+  exercise no longer in the library, when its exercise row is missing), and "How it works" sums up
+  the rules in a few lines. Read-only (`StrengthMovesSection`, text in `StrengthMovesModel`).
 
 ## PR plan
 

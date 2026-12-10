@@ -249,6 +249,7 @@ private class StrengthPanel(
         body.removeAllViews()
         addScoreCard(card)
         addRegionCards(report.current)
+        StrengthMovesSection.addTo(body, host, report, key.unit)
         hasContent = true
         shown = StrengthShown(report, key.unit, card)
         // After layout, so the content is tall enough to scroll back to where it was.
