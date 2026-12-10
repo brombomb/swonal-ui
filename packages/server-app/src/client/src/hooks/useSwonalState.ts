@@ -556,6 +556,7 @@ export function useSwonalState() {
    */
   const applySharedSessionId = useCallback(
     (nextSessionId: string | null | undefined) => {
+      if ((nextSessionId ?? null) !== sharedSessionIdRef.current) sharedSessionChangesRef.current += 1;
       if (isWorkoutEnded(sharedSessionIdRef.current, nextSessionId)) {
         resetSetReps();
         setRepConfirm(null);
@@ -991,6 +992,9 @@ export function useSwonalState() {
   const reportedLifterRef = useRef<ActiveLifterReport>({ userId: null, changes: 0 });
   // The lifter's own weights sent (sendWs): one sent while a switch reads the records is newer than its load.
   const manualWeightSeqRef = useRef(0);
+  // Changes of the shared session applied (applySharedSessionId): a workout started and ended, or a session changed
+  // and back, while a switch reads the records still counts as a change.
+  const sharedSessionChangesRef = useRef(0);
   const activeProviderIdRef = useRef<string>(activeProviderId);
   const refreshBootstrapRef = useRef(refreshBootstrap);
   const refreshMusicRef = useRef(refreshMusic);
@@ -1320,8 +1324,9 @@ export function useSwonalState() {
       const switchSeq = ++switchUserSeqRef.current;
       const manualWeightSeq = manualWeightSeqRef.current;
       // A workout another client starts or ends meanwhile (the shared session changes) is newer too.
-      const sessionAtSwitch = sharedSessionIdRef.current;
-      await refreshUserHistory(userId);
+      const sessionChangesAtSwitch = sharedSessionChangesRef.current;
+      // A records read that fails doesn't stop the switch's weight: a routine step's load needs none of it.
+      await refreshUserHistory(userId).catch(() => undefined);
       const target = users.find((u) => u.id === userId);
       if (target && activeExercise) {
         // In a routine, the step's own load for this lifter, as Next and Prev load it (its weight, mode and %, or
@@ -1343,7 +1348,7 @@ export function useSwonalState() {
           seq === workoutStartSeqRef.current &&
           switchSeq === switchUserSeqRef.current &&
           manualWeightSeq === manualWeightSeqRef.current &&
-          sessionAtSwitch === sharedSessionIdRef.current &&
+          sessionChangesAtSwitch === sharedSessionChangesRef.current &&
           switchWeightStillDue(userId, activeAtSwitch, reportedLifterRef.current)
         ) {
           const sameStepLoads = stepLoadsForStepRef.current;

@@ -20,6 +20,9 @@ const hook = fs
   .readFileSync(path.resolve(__dirname, '../src/client/src/hooks/useSwonalState.ts'), 'utf8')
   .replace(/\r\n/g, '\n');
 
+/** switchUser's read of the lifter's records, which the switch's weight follows. */
+const READ = 'await refreshUserHistory(userId).catch(() => undefined);';
+
 /** The body of the hook's `const name = useCallback(` callback, up to its dependency list. */
 function callback(name: string): string {
   const start = hook.indexOf(`const ${name} = useCallback(`);
@@ -133,7 +136,7 @@ describe('a lifter switch during a routine', () => {
     const body = callback('switchUser');
     const captured = body.indexOf('const manualWeightSeq = manualWeightSeqRef.current;');
     expect(captured).toBeGreaterThan(-1);
-    expect(captured).toBeLessThan(body.indexOf('await refreshUserHistory(userId);'));
+    expect(captured).toBeLessThan(body.indexOf(READ));
     const sendIf = body.indexOf('if (\n          load &&');
     const condition = body.slice(sendIf, body.indexOf('const sameStepLoads', sendIf));
     expect(condition).toContain('manualWeightSeq === manualWeightSeqRef.current &&');
@@ -147,21 +150,36 @@ describe('a lifter switch during a routine', () => {
     expect(callback('sendStepIntent')).not.toContain('sendWs(');
   });
 
-  it('gives way to a workout another client starts or ends while the switch reads the records', () => {
+  it('gives way to a workout another client starts or ends during the records read, also one changed back', () => {
     const body = callback('switchUser');
-    const captured = body.indexOf('const sessionAtSwitch = sharedSessionIdRef.current;');
+    const captured = body.indexOf('const sessionChangesAtSwitch = sharedSessionChangesRef.current;');
     expect(captured).toBeGreaterThan(-1);
-    expect(captured).toBeLessThan(body.indexOf('await refreshUserHistory(userId);'));
+    expect(captured).toBeLessThan(body.indexOf(READ));
     const sendIf = body.indexOf('if (\n          load &&');
     const condition = body.slice(sendIf, body.indexOf('const sameStepLoads', sendIf));
-    expect(condition).toContain('sessionAtSwitch === sharedSessionIdRef.current &&');
-    // The shared session is noted as each session_state comes in, before it renders.
+    expect(condition).toContain('sessionChangesAtSwitch === sharedSessionChangesRef.current &&');
+    // Each change of the shared session is counted where it is applied (a session_state as it comes in, or
+    // /api/state), so a workout started and ended, or a session changed and back, still counts.
+    const apply = callback('applySharedSessionId');
+    expect(apply).toContain(
+      'if ((nextSessionId ?? null) !== sharedSessionIdRef.current) sharedSessionChangesRef.current += 1;'
+    );
+    expect(apply.indexOf('sharedSessionChangesRef.current += 1')).toBeLessThan(
+      apply.indexOf('sharedSessionIdRef.current = nextSessionId ?? null;')
+    );
     const handler = hook.slice(
       hook.indexOf("} else if (msg.type === 'session_state') {"),
       hook.indexOf("} else if (msg.type === 'workout_queued') {")
     );
     expect(handler).toContain('applySharedSessionId(');
-    expect(callback('applySharedSessionId')).toContain('sharedSessionIdRef.current = nextSessionId ?? null;');
+    expect(hook.match(/sharedSessionChangesRef\.current \+= 1/g)).toHaveLength(1);
+  });
+
+  it("sends the switch's weight even if the lifter's records fail to load", () => {
+    // A routine step's load needs none of the records; the read only orders it after the switch on a kiosk.
+    const body = callback('switchUser');
+    expect(body).toContain(READ);
+    expect(body).not.toContain('await refreshUserHistory(userId);');
   });
 
   it('counts each change of the lifter the server reports, keeping an id this client does not know yet', () => {
@@ -184,7 +202,7 @@ describe('a lifter switch during a routine', () => {
     expect(captured).toBeLessThan(body.indexOf("sendWs({ type: 'set_active_user', userId });"));
     // In the send's own condition, after the records read: a skipped weight never reaches LOAD_NOT_SENT.
     const sendIf = body.indexOf('if (\n          load &&');
-    expect(sendIf).toBeGreaterThan(body.indexOf('await refreshUserHistory(userId);'));
+    expect(sendIf).toBeGreaterThan(body.indexOf(READ));
     const condition = body.slice(sendIf, body.indexOf('const sameStepLoads', sendIf));
     expect(condition).toContain('switchWeightStillDue(userId, activeAtSwitch, reportedLifterRef.current)');
     expect(body.indexOf('if (!asked) showMotorNotice(LOAD_NOT_SENT);')).toBeGreaterThan(
