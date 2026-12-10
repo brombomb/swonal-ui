@@ -812,9 +812,11 @@ class LoopStallWatchdog:
 
 def _pauses_loop_stall_watchdog(method: Callable[..., Any]) -> Callable[..., Any]:
     """Decorator for MotorBridge coroutines that can keep the telemetry loop from ticking for
-    seconds without a stall (see LoopStallWatchdog.pause()): the loop's own reconnect, or a
-    bring-up that holds _cmd_lock while the loop's WEIGHT OFF waits for it (when it can't go past
-    the lock, see _can_preempt_bring_up())."""
+    seconds without a stall (see LoopStallWatchdog.pause()): the loop's own reconnect, which waits
+    for _cmd_lock and runs swolectl's handshake on the loop's task, and a re-init's bring-up. The
+    loop's cutoffs never wait for a bring-up's _cmd_lock (their WEIGHT OFF runs beside the loop,
+    see _dispatch_loop_stop()), so the loop keeps ticking through a re-init unless it is
+    reconnecting, which has its own pause."""
 
     @functools.wraps(method)
     async def wrapper(self: "MotorBridge", *args: Any, **kwargs: Any) -> Any:
