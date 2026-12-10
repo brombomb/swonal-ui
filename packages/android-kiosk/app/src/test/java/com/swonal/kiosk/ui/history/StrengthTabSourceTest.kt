@@ -8,8 +8,8 @@ import java.io.File
 
 /**
  * Unit tests can't run History's views, so this guards the Strength tab's wiring in the source: where it
- * sits in the tab bar, that seven tab labels fit one line, the body builder's section order (other
- * sections hook in after each call), and that it loads like the Awards tab.
+ * sits in the tab bar, that tab labels are limited to one line with an 8 dp gap, the body builder's section
+ * order (other sections hook in after each call), and that it loads like the Awards tab.
  */
 class StrengthTabSourceTest {
 
@@ -21,9 +21,12 @@ class StrengthTabSourceTest {
 
     @Test
     fun `the Strength tab sits between PRs and Lifetime`() {
+        // HistoryEntryTest pins the full title list.
         val tabs = historyTabs()
-        assertEquals(listOf("Summary", "Calendar", "Exercises", "PRs", "Strength", "Lifetime", "Awards"), tabs.map { it.title })
+        assertTrue(tabs[3] is PrsTab)
         assertTrue(tabs[4] is StrengthTab)
+        assertTrue(tabs[5] is LifetimeTab)
+        assertEquals("Strength", tabs[4].title)
         assertEquals(1, tabs.count { it is StrengthTab })
     }
 
@@ -52,6 +55,9 @@ class StrengthTabSourceTest {
         assertTrue(Regex("""withContext\(Dispatchers\.IO\)\s*\{\s*db\.strengthReportFor\(lifterId\)""").containsMatchIn(tab))
         assertTrue(Regex("""if \(loadJob\?\.isActive == true\)\s*\{\s*reloadPending = true\s*return\s*}""").containsMatchIn(tab))
         assertTrue(Regex("""loadJob = null\s*if \(reloadPending\)\s*\{[^}]*if \(watchers > 0\) load\(\)\s*return@launch\s*}""").containsMatchIn(tab))
+        assertTrue(Regex("""watchers\+\+\s*launch\s*\{\s*try\s*\{\s*awaitCancellation\(\)\s*}\s*finally\s*\{\s*watchers--""").containsMatchIn(tab))
+        // A reread held back while stopped runs before the replayed flows are collected.
+        assertTrue(Regex("""if \(reloadPending\) load\(\)\s*launch\s*\{\s*host\.repo\.uiStateFlow""").containsMatchIn(tab))
         assertTrue(Regex("""catch \(e: CancellationException\)\s*\{\s*throw e\s*}""").containsMatchIn(tab))
         assertTrue(tab.contains("val ok = report != null && show(report, key)"))
         assertTrue(tab.contains("if (!ok) showMessage(StrengthTabModel.ERROR, retry = true)"))

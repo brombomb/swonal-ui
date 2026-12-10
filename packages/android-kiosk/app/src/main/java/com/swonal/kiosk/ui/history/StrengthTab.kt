@@ -61,8 +61,9 @@ private data class StrengthShown(val report: StrengthReport, val unit: String, v
  * without reading. While on screen and STARTED it reloads when anything in its
  * [StrengthTabModel.LoadKey] changes: a set logged, edited or undone (`setsLoggedFlow`), the lifter's
  * weight unit, or the exercise list (an edited group, accessory, place, sides or tracking reclassifies a
- * move). The score doesn't depend on the clock, so there is no timed reload; the "since" date is worded
- * with the zone and year at render time. A reload keeps the content and scroll on screen until its result
+ * move). The score doesn't depend on the clock, so there is no timed reload: the "since" date is worded
+ * with the kiosk's time zone and year when the panel renders, and a zone change while it stays on screen
+ * shows on its next build or reload. A reload keeps the content and scroll on screen until its result
  * arrives, and a result equal to the one shown leaves the views untouched.
  */
 private class StrengthPanel(
@@ -240,9 +241,8 @@ private class StrengthPanel(
     }
 
     /**
-     * Builds the tab's body, top to bottom. Each section is one call; a new section is one more call
-     * here (the chart goes right after the score card, the "what counts" list right after the region
-     * cards), so the existing ones don't change.
+     * Builds the tab's body, top to bottom. Each section is one call, so a later section is one more call
+     * here and the existing ones don't change.
      */
     private fun render(report: StrengthReport, key: StrengthTabModel.LoadKey, card: StrengthTabModel.ScoreCard?) {
         memory.beginView()
@@ -262,21 +262,21 @@ private class StrengthPanel(
     private fun addScoreCard(card: StrengthTabModel.ScoreCard?) {
         body.addView(cardView(card?.description ?: "${StrengthTabModel.EMPTY_TITLE}. ${StrengthTabModel.EMPTY_DETAIL}").apply {
             if (card == null) {
-                addView(text(StrengthTabModel.EMPTY_TITLE, 20f, p.textPrimary).apply { typeface = SwonalFonts.interBlack(ctx) })
-                addView(text(StrengthTabModel.EMPTY_DETAIL, 15f, p.textMuted).apply {
+                addView(text(StrengthTabModel.EMPTY_TITLE, EMPTY_TITLE_TEXT_SP, p.textPrimary).apply { typeface = SwonalFonts.interBlack(ctx) })
+                addView(text(StrengthTabModel.EMPTY_DETAIL, EMPTY_DETAIL_TEXT_SP, p.textMuted).apply {
                     maxLines = 2
                     setPadding(0, host.dp(6), 0, 0)
                 })
                 return@apply
             }
-            addView(text(StrengthTabModel.SCORE_LABEL, 11f, p.textMuted).apply { typeface = SwonalFonts.interBold(ctx) })
+            addView(text(StrengthTabModel.SCORE_LABEL, LABEL_TEXT_SP, p.textMuted).apply { typeface = SwonalFonts.interBold(ctx) })
             addView(text(card.score, SCORE_TEXT_SP, p.textPrimary).apply {
                 typeface = SwonalFonts.interBlack(ctx)
                 setPadding(0, host.dp(4), 0, 0)
             })
-            addView(text(StrengthTabModel.SCORE_CAPTION, 14f, p.textMuted))
+            addView(text(StrengthTabModel.SCORE_CAPTION, MUTED_TEXT_SP, p.textMuted))
             card.change?.let { change ->
-                addView(text(change.text, 16f, if (change.up) p.successText else p.textMuted).apply {
+                addView(text(change.text, BODY_TEXT_SP, if (change.up) p.successText else p.textMuted).apply {
                     typeface = SwonalFonts.interSemiBold(ctx)
                     setPadding(0, host.dp(8), 0, 0)
                 })
@@ -289,10 +289,8 @@ private class StrengthPanel(
         if (score == null) return
         StrengthTabModel.regionCards(score).forEach { region ->
             body.addView(cardView(region.description).apply {
-                addView(row(region.title, region.value, region.counted, TITLE_TEXT_SP, REGION_SCORE_TEXT_SP).apply {
-                    (getChildAt(0) as TextView).typeface = SwonalFonts.interBlack(ctx)
-                })
-                region.groups.forEach { g -> addView(row(g.label, g.value, g.counted, 16f, 16f)) }
+                addView(row(region.title, region.value, region.counted, TITLE_TEXT_SP, REGION_SCORE_TEXT_SP, heading = true))
+                region.groups.forEach { g -> addView(row(g.label, g.value, g.counted, BODY_TEXT_SP, BODY_TEXT_SP, heading = false)) }
             })
         }
     }
@@ -309,15 +307,20 @@ private class StrengthPanel(
             .apply { bottomMargin = host.dp(10) }
     }
 
-    /** A label on the left and its score (or "Not counted yet", muted and smaller) on the right. */
-    private fun row(label: String, value: String, counted: Boolean, labelSp: Float, valueSp: Float): LinearLayout =
+    /**
+     * A label on the left (heavier for a region's [heading]) and its score (or "Not counted yet", muted and
+     * smaller) on the right.
+     */
+    private fun row(label: String, value: String, counted: Boolean, labelSp: Float, valueSp: Float, heading: Boolean): LinearLayout =
         LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = host.dp(ROW_MIN_HEIGHT_DP)
-            addView(text(label, labelSp, p.textPrimary).apply { typeface = SwonalFonts.interBold(ctx) },
+            addView(text(label, labelSp, p.textPrimary).apply {
+                typeface = if (heading) SwonalFonts.interBlack(ctx) else SwonalFonts.interBold(ctx)
+            },
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addView(text(value, if (counted) valueSp else 14f, if (counted) p.textPrimary else p.textMuted).apply {
+            addView(text(value, if (counted) valueSp else MUTED_TEXT_SP, if (counted) p.textPrimary else p.textMuted).apply {
                 typeface = if (counted) SwonalFonts.monoBold(ctx) else SwonalFonts.interSemiBold(ctx)
                 gravity = Gravity.END
                 setPadding(host.dp(12), 0, 0, 0)
@@ -341,14 +344,14 @@ private class StrengthPanel(
         body.removeAllViews()
         body.addView(TextView(ctx).apply {
             text = message
-            textSize = 14f
+            textSize = MUTED_TEXT_SP
             setTextColor(p.textMuted)
             setPadding(0, host.dp(24), 0, host.dp(12))
         })
         if (retry) {
             body.addView(TextView(ctx).apply {
                 text = "Try again"
-                textSize = 16f
+                textSize = BODY_TEXT_SP
                 gravity = Gravity.CENTER
                 includeFontPadding = false
                 typeface = SwonalFonts.interBold(ctx)
@@ -368,6 +371,11 @@ private class StrengthPanel(
         const val SCORE_TEXT_SP = 56f
         const val TITLE_TEXT_SP = 18f
         const val REGION_SCORE_TEXT_SP = 22f
+        const val EMPTY_TITLE_TEXT_SP = 20f
+        const val EMPTY_DETAIL_TEXT_SP = 15f
+        const val LABEL_TEXT_SP = 11f
+        const val BODY_TEXT_SP = 16f
+        const val MUTED_TEXT_SP = 14f
         const val ROW_MIN_HEIGHT_DP = 36
     }
 }

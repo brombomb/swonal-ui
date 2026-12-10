@@ -31,7 +31,8 @@ internal object StrengthTabModel {
     /**
      * Everything a load reads or is shown with: when any of it differs from what was loaded, the tab
      * reads again. [exercises] is the kiosk's exercise list, so an edited group, accessory, place, sides
-     * or tracking (which reclassify a move) reloads; [unit] is the lifter's weight unit.
+     * or tracking (which reclassify a move) reloads. [unit] is the lifter's weight unit: the score itself
+     * has none, but sections of the tab that show a move's strength word it in that unit.
      */
     data class LoadKey(
         val lifterId: String,
@@ -46,7 +47,7 @@ internal object StrengthTabModel {
     /** The top card. */
     data class ScoreCard(
         val score: String,
-        /** Null when the score didn't change or this is the first one (R15). */
+        /** Null when the score didn't change or this is the first one (see [change]). */
         val change: Change?,
         /** What TalkBack reads for the whole card. */
         val description: String
@@ -76,8 +77,8 @@ internal object StrengthTabModel {
     }
 
     /**
-     * R15: the difference of the two latest history points' rounded overall scores, dated by the earlier
-     * one. Null when there is no earlier point or the difference is 0.
+     * The change since the previous score: the difference of the two latest history points' rounded
+     * overall scores, dated by the earlier one. Null when there is no earlier point or the difference is 0.
      */
     fun change(history: List<StrengthPoint>, nowMs: Long, tz: TimeZone): Change? {
         if (history.size < 2) return null

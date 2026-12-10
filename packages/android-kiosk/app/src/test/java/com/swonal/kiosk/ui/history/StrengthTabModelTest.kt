@@ -88,7 +88,7 @@ class StrengthTabModelTest {
     }
 
     @Test
-    fun `the date is the lifter's local day`() {
+    fun `the date is the local day in the kiosk's time zone`() {
         // 2026-03-03T02:00Z is still Mar 2 in New York.
         val lateEvening = mar3 - 10 * HOUR_MS
         val history = listOf(point("a", lateEvening, 500), point("b", mar10, 501))
