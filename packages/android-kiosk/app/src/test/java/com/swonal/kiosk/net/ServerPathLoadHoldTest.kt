@@ -948,6 +948,22 @@ class ServerPathLoadHoldTest {
             cleanup += { alive.set(false); keepalive.join(2_000) }
             repo.heldWeightLandMsForTest = landMs
 
+            // The launch restore (startup's own attachment and weight, sent through the server on a weight-off frame) has
+            // gone out before anything here is counted: on a slow run it otherwise lands after the clear below, as a
+            // second set_weight.
+            waitUntil("the launch restore settled") {
+                serverFrame()
+                Thread.sleep(40)
+                repo.launchRestoreSettledForTest()
+            }
+            // ...and received: its commands are only queued on the server socket then. A reset_reps (nothing is counted
+            // yet) goes out behind them on that socket, in order, so once the server has it, it has theirs too.
+            val resetsBefore = fake.received.count { it["type"]?.jsonPrimitive?.content == "reset_reps" }
+            repo.resetReps()
+            waitUntil("the server socket flushed") {
+                fake.received.count { it["type"]?.jsonPrimitive?.content == "reset_reps" } > resetsBefore
+            }
+
             // Reps counted on the set shown, the weight back off.
             listOf(0, 1, 2, 3).forEach { serverFrame(weightOn = true, reps = it) }
             serverFrame()

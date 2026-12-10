@@ -6742,6 +6742,15 @@ class SwonalRepository(
     /** Unit tests only: no launch restore attempt is running. */
     internal fun launchRestoreIdleForTest(): Boolean = !launchRestoreInFlight.get()
 
+    /**
+     * Unit tests only: the launch restore is over (it went out or was given up for good), with no attempt running. Final
+     * once true: nothing schedules an attempt after [launchSettingsRestored] is set and no attempt is running. Read again
+     * after the in-flight flag, so an attempt that gave its claim back between the two reads isn't taken for settled.
+     * Its commands are queued on their sockets by then, not necessarily received.
+     */
+    internal fun launchRestoreSettledForTest(): Boolean =
+        launchSettingsRestored.get() && !launchRestoreInFlight.get() && launchSettingsRestored.get()
+
     /** Unit tests only: runs after a server Work-In rotation's refresh, before the partner's remembered weight loads. */
     @Volatile
     internal var beforeRotatedPartnerLoadForTest: (() -> Unit)? = null
