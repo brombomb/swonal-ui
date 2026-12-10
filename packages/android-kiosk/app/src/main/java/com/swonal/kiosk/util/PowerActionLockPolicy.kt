@@ -524,10 +524,12 @@ object PowerActionLockPolicy {
      * either path, refuses the attempt ([BeforeCommand.REFUSE_RECORD_NOT_SAVED]; a failed
      * preparation write never reaches [recordDispatch], see [prepareCommand]). Nothing is rolled
      * back then, and the lock is held until reboot by this kiosk process. That hold is
-     * process-local when only a [PendingPowerRecord.Phase.PREPARING] record is on disk (a first
-     * attempt): a later kiosk process in this boot discards it and releases the lock, which is safe
-     * because no command was sent. (A retry's earlier [PendingPowerRecord.Phase.DISPATCH_POSSIBLE]
-     * record stays on disk, so that hold survives.) So on failing
+     * process-local whenever only a [PendingPowerRecord.Phase.PREPARING] record is on disk: on a
+     * first attempt, and on a retry after an earlier attempt's rollback couldn't clear its
+     * PREPARING record (AttemptRecordGateTest). A later kiosk process in this boot discards it and
+     * releases the lock, which is safe because no command was sent. Only when an earlier command's
+     * [PendingPowerRecord.Phase.DISPATCH_POSSIBLE] record is on disk does the hold survive a kiosk
+     * restart. So on failing
      * storage the kiosk can't restart the device and the owner must power-cycle it: fail-closed by
      * design (AGENTS.md §2.2).
      */

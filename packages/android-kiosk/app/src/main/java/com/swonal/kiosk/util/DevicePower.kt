@@ -8,12 +8,8 @@ import com.swonal.kiosk.receiver.DaemonPresence
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 /**
  * Restart / Shut Down for the Tonal V1 (Quick Preferences → Power), run as root via [RootShell].
@@ -121,13 +117,8 @@ object DevicePower {
     private class AtomicRecordFile(override val base: java.io.File) : PendingPowerRecord.RecordFile {
         private val atomic = android.util.AtomicFile(base)
 
-        /** Null if there is no record; any other read failure throws (the record holds: see restore). */
-        override fun read(): ByteArray? =
-            try {
-                atomic.readFully()
-            } catch (_: java.io.FileNotFoundException) {
-                null
-            }
+        /** Null only if there is no record; any other read failure throws (the record holds: see restore). */
+        override fun read(): ByteArray? = PendingPowerRecord.readOrAbsent(base) { atomic.readFully() }
         private val writer = object : PendingPowerRecord.AtomicWriter {
             override fun startWrite(): java.io.FileOutputStream = atomic.startWrite()
             override fun finishWrite(out: java.io.FileOutputStream) = atomic.finishWrite(out)
@@ -196,38 +187,23 @@ object DevicePower {
         return recordStore(context).write(phase)
     }
 
-    private var lockKeeper: Job? = null
+    private val lockKeeper = LockKeeper(scope, locked = { lockedUntilReboot.get() })
 
     /**
      * While locked until reboot, keeps re-asserting the daemon maintenance lock (idempotent): the
      * daemon holds it in memory only, so it is lost if the daemon restarts, or not yet taken if the
      * daemon wasn't reachable when the kiosk restored this state. Retries every second until the
      * daemon acknowledges, then every 5 s. Stops by itself once [lockedUntilReboot] is cleared.
+     * Does nothing while a Restart / Shut Down attempt is live ([LockKeeper]): the attempt is the
+     * only lock writer then, even if the activity is recreated, and restarts the keeper when it ends.
      * Main thread only.
      */
     fun keepLockedUntilReboot(daemonUrl: String) {
-        if (lockKeeper?.isActive == true) return
-        lockKeeper = scope.launch {
-            while (lockedUntilReboot.get()) {
-                // Waits while a Restart / Shut Down owns the lock channel (the attempt re-asserts the
-                // lock itself meanwhile: PowerActionLockPolicy.untilCommand).
-                val answer = com.swonal.kiosk.net.AppUpdateManager.requestDaemonMaintenanceLock(daemonUrl, locked = true)
-                delay(
-                    if (answer == PowerActionLockPolicy.LockAnswer.ACKNOWLEDGED) {
-                        PowerActionLockPolicy.LOCK_KEEP_ACKNOWLEDGED_MS
-                    } else {
-                        PowerActionLockPolicy.LOCK_KEEP_RETRY_MS
-                    }
-                )
-            }
-        }
+        lockKeeper.start { com.swonal.kiosk.net.AppUpdateManager.requestDaemonMaintenanceLock(daemonUrl, locked = true) }
     }
 
     /** Stops [keepLockedUntilReboot] and waits for any lock request it has in flight. Main thread only. */
-    suspend fun stopLockKeeper() {
-        lockKeeper?.cancelAndJoin()
-        lockKeeper = null
-    }
+    suspend fun stopLockKeeper() = lockKeeper.stop()
 
     /**
      * Forgets the marker: nothing was sent, or the command failed quickly, so nothing is pending.

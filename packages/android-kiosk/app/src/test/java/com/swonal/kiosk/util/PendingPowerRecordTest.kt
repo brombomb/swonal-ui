@@ -263,4 +263,43 @@ class PendingPowerRecordTest {
         legacyGone = true
         assertTrue(store.clear())
     }
+
+    @Test
+    fun `no record file and no backup is no record`(@org.junit.jupiter.api.io.TempDir dir: java.io.File) {
+        val base = java.io.File(dir, "pending_power_record")
+        assertNull(PendingPowerRecord.readOrAbsent(base) { throw java.io.FileNotFoundException(base.path) })
+    }
+
+    @Test
+    fun `a record file that exists but can't be opened holds the motor`(@org.junit.jupiter.api.io.TempDir dir: java.io.File) {
+        // A directory at the record's path: it exists, and opening it throws FileNotFoundException.
+        val base = java.io.File(dir, "pending_power_record").apply { mkdirs() }
+        val read = runCatching { PendingPowerRecord.readOrAbsent(base) { base.readBytes() } }
+        assertTrue(read.exceptionOrNull() is java.io.IOException, "an inaccessible record isn't absent: $read")
+        assertHolds(base) { base.readBytes() }
+    }
+
+    @Test
+    fun `a backup that exists but can't be restored holds the motor`(@org.junit.jupiter.api.io.TempDir dir: java.io.File) {
+        val base = java.io.File(dir, "pending_power_record")
+        java.io.File(base.path + ".bak").writeText("boot-1\n1000\nDISPATCH_POSSIBLE")
+        // AtomicFile couldn't move the backup into place, so opening the base file fails.
+        val read = runCatching { PendingPowerRecord.readOrAbsent(base) { throw java.io.FileNotFoundException(base.path) } }
+        assertTrue(read.exceptionOrNull() is java.io.IOException, "an inaccessible backup isn't absent: $read")
+        assertHolds(base) { throw java.io.FileNotFoundException(base.path) }
+    }
+
+    /** Restore through the file store, the record read through [read]: it holds, and says so. */
+    private fun assertHolds(baseFile: java.io.File, readBytes: () -> ByteArray) {
+        val file = object : PendingPowerRecord.RecordFile {
+            override val base = baseFile
+            override fun read(): ByteArray? = PendingPowerRecord.readOrAbsent(baseFile, readBytes)
+            override fun write(bytes: ByteArray): Boolean = true
+            override fun delete() {}
+        }
+        var told = false
+        val store = PendingPowerRecord.FileStore(file, bootId = { "boot-1" }, elapsedMs = { 2_000L })
+        assertTrue(PendingPowerRecord.restore(store, "boot-1", 2_000L) { told = true }, "held until reboot")
+        assertTrue(told)
+    }
 }

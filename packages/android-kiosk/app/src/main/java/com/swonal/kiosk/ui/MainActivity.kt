@@ -248,7 +248,8 @@ class MainActivity : AppCompatActivity() {
             if (powerRestore.await() && com.swonal.kiosk.util.DevicePower.lockedUntilReboot.get()) {
                 app.repository.holdEngageBlockForPowerAction()
                 // The daemon may have restarted (and dropped its in-memory lock), or not be reachable
-                // yet: keep re-taking the lock until reboot.
+                // yet: keep re-taking the lock until reboot. Turned away while a Restart / Shut Down
+                // attempt is live (this may be a recreated activity): the attempt restarts it.
                 com.swonal.kiosk.util.DevicePower.keepLockedUntilReboot(app.prefs.localDaemonUrl)
             }
             if (com.swonal.kiosk.util.DevicePower.restoreFailed.getAndSet(false)) {
