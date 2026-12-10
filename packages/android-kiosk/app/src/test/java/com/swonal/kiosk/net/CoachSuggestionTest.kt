@@ -3,6 +3,7 @@ package com.swonal.kiosk.net
 import com.swonal.kiosk.model.CoachSuggestedAction
 import com.swonal.kiosk.model.QueuedWorkoutPayload
 import com.swonal.kiosk.model.SwonalJson
+import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.WeightLimits
 import com.swonal.kiosk.model.WsInboundMessage
 import kotlinx.coroutines.delay
@@ -442,6 +443,81 @@ class CoachSuggestionTest {
     }
 
     @Test
+    fun `a target offered at a range top off the half pound sends nothing once the range grows past it`() = withCoachRepo {
+        healthJson.set("""{"minimum_resistance_lb":5,"maximum_resistance_lb":60.3}""")
+        repo.bootstrapAndConnect()
+        withTimeoutUntil { repo.uiStateFlow.value.weightLimits.maxLb == 60.3 }
+        repo.askCoach("set weight to 80 pounds")
+        awaitCoachReply()
+        val action = repo.uiStateFlow.value.coachAction!!
+        assertEquals("Set 60.3 LB", action.label)
+        // The range grows after the button showed: the dial would now send 60.5, not the 60.3 offered.
+        healthJson.set("""{"minimum_resistance_lb":5,"maximum_resistance_lb":60.5}""")
+        repo.bootstrapAndConnect()
+        withTimeoutUntil { repo.uiStateFlow.value.weightLimits.maxLb == 60.5 }
+        clear()
+
+        repo.executeCoachAction(action)
+        awaitMessage("The dial allows 5–60.5 LB now. Ask the Coach again.")
+        settle()
+        assertEquals(emptyList<String>(), motorCommands())
+        assertNull(repo.uiStateFlow.value.coachAction)
+    }
+
+    @Test
+    fun `a load put on the dial just after a tap no link carried isn't overwritten by its put-back`() = withCoachRepo {
+        repo.setWeight(45.0)
+        awaitCommand("set_weight")
+        repo.askCoach("set weight to 50 pounds")
+        awaitCoachReply()
+        val action = repo.uiStateFlow.value.coachAction!!
+        repo.motorLinkGraceMs = 60_000L
+        repo.localDaemon.stop()
+        withTimeoutUntil { !repo.localDaemon.connected.value }
+        clear()
+        // Another path puts a load on the dial under the telemetry lock (say a switch's remembered load,
+        // from its own coroutine): it asks for the lock while the tap's send holds it, so it gets it as
+        // soon as the tap's lock block returns, and is done before the tap goes on.
+        var other: Thread? = null
+        repo.beforeSetWeightForTest = {
+            repo.beforeSetWeightForTest = null
+            other = Thread { repo.withTelemetryLockForTest { repo.setWeight(55.0, allowWhileEngaged = false) } }
+                .also { it.start() }
+        }
+        repo.afterCoachLoadSendForTest = {
+            repo.afterCoachLoadSendForTest = null
+            other?.join(CoachRepoHarness.AWAIT_MS)
+        }
+
+        repo.executeCoachAction(action)
+        awaitMessage(MOTOR_UNREACHABLE_NOT_CHANGED)
+        assertNotNull(other)
+        assertTrue(other?.isAlive == false)
+        assertSame(action, repo.uiStateFlow.value.coachAction)
+        assertEquals(55.0, repo.latestTelemetryFrame().targetWeightLb)
+    }
+
+    @Test
+    fun `a step past an off-grid dial's range top sends nothing, not its half-pound rounding`() = withCoachRepo {
+        // The dial holds a 55.2 LB top, then the range grows to 60: a +5 step asks for 60.2, past it.
+        healthJson.set("""{"minimum_resistance_lb":5,"maximum_resistance_lb":55.2}""")
+        repo.bootstrapAndConnect()
+        withTimeoutUntil { repo.uiStateFlow.value.weightLimits.maxLb == 55.2 }
+        repo.setWeight(80.0)
+        awaitCommand("set_weight")
+        assertEquals(55.2, repo.latestTelemetryFrame().targetWeightLb)
+        healthJson.set("""{"minimum_resistance_lb":5,"maximum_resistance_lb":60}""")
+        repo.bootstrapAndConnect()
+        withTimeoutUntil { repo.uiStateFlow.value.weightLimits.maxLb == 60.0 }
+        clear()
+
+        repo.executeCoachAction(CoachSuggestedAction(type = "set_weight_delta", deltaLb = 5.0, label = "Adjust +5 LB"))
+        awaitMessage("The dial allows 5–60 LB now. Ask the Coach again.")
+        settle()
+        assertEquals(emptyList<String>(), motorCommands())
+    }
+
+    @Test
     fun `a question the next lifter asks as the switch shows them is kept`() = withCoachRepo {
         // The engine shows Blake before the switch reaches the coach's answer, and Blake asks then.
         repo.afterSwitchActivatedForTest = {
@@ -547,12 +623,33 @@ class CoachSuggestionTest {
         )
         assertEquals(60.0, clamped?.weightLb)
         assertEquals("Set 60 LB", clamped?.label)
+        assertEquals(60.0, clamped?.offeredLb)
+        // The load the dial sends for it as shown, and labeled so: on its half pounds, or a range end that
+        // isn't, as itself.
+        val rounded = SwonalRepository.sanitizeCoachAction(
+            CoachSuggestedAction(type = "set_weight_target", weightLb = 60.3), unit = "LB", limits = WeightLimits(5.0, 61.0)
+        )
+        assertEquals(60.5, rounded?.offeredLb)
+        assertEquals("Set 60.5 LB", rounded?.label)
+        assertEquals(
+            60.3,
+            SwonalRepository.sanitizeCoachAction(
+                CoachSuggestedAction(type = "set_weight_target", weightLb = 80.0), unit = "LB", limits = WeightLimits(5.0, 60.3)
+            )?.offeredLb
+        )
 
         val kg = SwonalRepository.sanitizeCoachAction(
             CoachSuggestedAction(type = "set_weight_target", weightLb = 44.0, label = "spoofed"),
             unit = "KG"
         )
         assertEquals("Set 20 KG", kg?.label)
+        // A kg target off the half pound: the load sent reads as the kg the button shows.
+        val kg30 = SwonalRepository.sanitizeCoachAction(
+            CoachSuggestedAction(type = "set_weight_target", weightLb = 30.0 / Units.LB_TO_KG), unit = "KG"
+        )
+        assertEquals("Set 30 KG", kg30?.label)
+        assertEquals(66.0, kg30?.offeredLb)
+        assertEquals("30", Units.formatCompactWeight(kg30!!.offeredLb!!, "KG"))
 
         val kgDelta = SwonalRepository.sanitizeCoachAction(
             CoachSuggestedAction(type = "set_weight_delta", deltaLb = -11.0, label = "spoofed"),

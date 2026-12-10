@@ -4890,8 +4890,8 @@ class SwonalRepository(
      * [weightSendLock], as a socket took it, or as it was owed while the board link is down), or
      * null if it took none ([sendLifterWeight]).
      * @param refuseIfCutDown refuse, sending and showing nothing, a weight the daemon's range or the
-     *   mode would change ([weightCommandFor]: other than on the dial's half pounds or exactly as asked): a
-     *   coach load the lifter tapped.
+     *   mode would change ([weightCommandFor]: anything but [weightLb] itself, which the caller passes as
+     *   the dial sends it): a coach load the lifter tapped.
      */
     private fun setWeightTracked(
         weightLb: Double,
@@ -4907,9 +4907,9 @@ class SwonalRepository(
         // A coach load ([refuseIfCutDown]) is refused up front if it would be cut down, the weight is on,
         // or the board link is down and it isn't to be owed; the cut-down check runs again below, against
         // the command that is sent. (Its caller counts it as the lifter's change only once it took effect.)
-        // Not cut down: on the dial's half pounds, or exactly as asked (a range top that isn't on a half
-        // pound, say 60.3 LB, is sent as itself).
-        val cutsDown = { sent: Double -> sent != round(weightLb * 2.0) / 2.0 && sent != weightLb }
+        // Not cut down: exactly as asked. The caller passes the load as the dial sends it (on its half
+        // pounds, or a range end that isn't on one, say a 60.3 LB top, as itself), so any other is a change.
+        val cutsDown = { sent: Double -> sent != weightLb }
         if (refuseIfCutDown) {
             if (cutsDown(weightCommandFor(weightLb, profileMode, modifierPct).weightLb)) {
                 return WeightSendResult(MotorSend.REFUSED, null, cutDown = true)
@@ -5971,6 +5971,9 @@ class SwonalRepository(
     /** Unit tests only: how many weight changes the lifter made by hand ([noteLifterWeightChange]). */
     internal fun lifterWeightChangesForTest(): Long = lifterWeightChangeSeq.get()
 
+    /** Unit tests only: runs [block] holding [telemetryLock], as a path that sends under it does. */
+    internal fun <T> withTelemetryLockForTest(block: () -> T): T = synchronized(telemetryLock) { block() }
+
     private fun noteLifterTookOverLaunchRestore() {
         markLaunchRestoreTakenOver()
     }
@@ -6737,6 +6740,10 @@ class SwonalRepository(
 
     /** Runs in [switchUser] once the new lifter's default attachment is loaded, before they are published. */
     internal var afterSwitchAccessoriesLoadedForTest: (suspend () -> Unit)? = null
+
+    /** Unit tests only: runs in [executeCoachAction] once a coach load's [telemetryLock] block has returned (sent or not). */
+    @Volatile
+    internal var afterCoachLoadSendForTest: (() -> Unit)? = null
 
     /** Unit tests only: runs in [switchUser] once the engine has the new lifter, before the coach's answer is dropped. */
     @Volatile
@@ -9990,23 +9997,26 @@ class SwonalRepository(
                     return
                 }
                 // sanitizeCoachAction keeps a step only with its deltaLb and a target only with a finite
-                // weightLb. The target as its button showed it, not clamped into the range now: a range
-                // that changed since (the daemon's, or the mode's) is caught below, not sent silently.
-                val targetLb = if (safe.type == "set_weight_target") action.weightLb ?: return
-                else _telemetryFlow.value.targetWeightLb + (safe.deltaLb ?: 0.0)
-                // On the dial's half-pound steps, as setWeight sends it: anything else is the range or the
-                // mode cutting it down, so the tap would send a load it didn't show.
+                // weightLb. The load the tap sends, exactly, or nothing: a target's as its button offered it
+                // when shown ([CoachSuggestedAction.offeredLb]; one built without it, as its weightLb), not
+                // worked out again in the range now, so a range that changed since (the daemon's, or the
+                // mode's) is caught below, not sent silently (a 60.3 LB top that grows to 60.5 would turn it
+                // into 60.5); a step's as the dial sends it now ([coachDialLoad]), only if the step itself
+                // stays inside the range. Anything else is the range or the mode changing it, so the tap
+                // would send a load it didn't show.
+                val limitsNow = coachWeightLimits()
+                val stepTo = if (safe.type == "set_weight_delta") _telemetryFlow.value.targetWeightLb + (safe.deltaLb ?: 0.0) else null
+                val loadLb = if (stepTo == null) action.offeredLb ?: action.weightLb ?: return else coachDialLoad(stepTo, limitsNow)
                 val refuseCutDown = {
                     clearCoachAction(action)
                     _effectsFlow.tryEmit(
                         KioskEffect.ShowMessage("The dial allows ${coachWeightLimits().rangeLabel(ui.activeUnit)} now. Ask the Coach again.")
                     )
                 }
-                if (coachWeightLimits().let { !it.contains(round(targetLb * 2.0) / 2.0) && !it.contains(targetLb) }) {
+                if (!limitsNow.contains(loadLb) || (stepTo != null && !limitsNow.contains(stepTo))) {
                     refuseCutDown()
                     return
                 }
-                val before = _telemetryFlow.value
                 // Checked again against the command itself (it carries its own mode and modifier), so
                 // a mode change since the check above can't cut it down either. A target isn't held
                 // while the motor reports its board link down (once sent, a daemon refusal owes it like
@@ -10039,8 +10049,10 @@ class SwonalRepository(
                         ) return@synchronized null
                     }
                     val scopeTo = lifter.takeIf { it.isNotBlank() && (answeredFor == null || answeredFor == it) }
+                    // The dial as it was, put back below, still under the lock, if no link took the load.
+                    val before = _telemetryFlow.value
                     setWeightTracked(
-                        targetLb, null, null,
+                        loadLb, null, null,
                         allowWhileEngaged = false,
                         owedIfLinkLost = safe.type == "set_weight_delta" && scopeTo != null,
                         byLifter = false,
@@ -10050,9 +10062,9 @@ class SwonalRepository(
                         if (scopeTo != null && s.result != MotorSend.REFUSED && seq != null) {
                             registerLifterWeightIntent(scopeTo, seq, null)
                         }
-                        // Shown, but no link took it while a motor is expected: the dial goes back to the
-                        // motor's load and the button stays (below). Read once, here, so that and the
-                        // takeover agree.
+                        // Shown, but no link took it while a motor is expected: the dial goes back to what it
+                        // showed before the tap (here, below, still under the lock) and the button stays. Read
+                        // once, here, so that and the takeover agree.
                         val putBack = s.result == MotorSend.NO_LINK && seq == null && !s.notOwedForBoardLink &&
                             motorLinkExpected()
                         // The lifter's own change (setWeight's byLifter) only once the tap took effect: sent,
@@ -10065,9 +10077,17 @@ class SwonalRepository(
                             noteLifterTookOverLaunchRestore()
                             noteLifterWeightChange()
                         }
+                        // Put back before the lock is let go: a load another path puts on the dial under it
+                        // (a switch's remembered load) comes after, and stays.
+                        if (putBack) {
+                            _telemetryFlow.update {
+                                it.copy(targetWeightLb = before.targetWeightLb, profileMode = before.profileMode, modifierPct = before.modifierPct)
+                            }
+                        }
                         s to putBack
                     }
                 }
+                afterCoachLoadSendForTest?.invoke()
                 if (send == null) {
                     clearCoachAction(action)
                     _effectsFlow.tryEmit(KioskEffect.ShowMessage(COACH_ACTION_OTHER_LIFTER))
@@ -10087,16 +10107,13 @@ class SwonalRepository(
                     return
                 }
                 // A load not owed for the board link (nothing was shown or sent), or a load no link took
-                // while a motor is expected (shown, not sent: show the motor's load again). Either way it
-                // never left the kiosk: keep the button to retry.
+                // while a motor is expected (shown, not sent: the dial was put back above, under the lock).
+                // Either way it never left the kiosk: keep the button to retry.
                 if (sent.notOwedForBoardLink) {
                     _effectsFlow.tryEmit(KioskEffect.ShowMessage(MOTOR_UNREACHABLE_NOT_CHANGED))
                     return
                 }
                 if (putBack) {
-                    _telemetryFlow.update {
-                        it.copy(targetWeightLb = before.targetWeightLb, profileMode = before.profileMode, modifierPct = before.modifierPct)
-                    }
                     _effectsFlow.tryEmit(KioskEffect.ShowMessage(MOTOR_UNREACHABLE_NOT_CHANGED))
                     return
                 }
@@ -10344,11 +10361,21 @@ class SwonalRepository(
         }
 
         /**
+         * [weightLb] as the dial sends it within [limits]: on its half pounds, or, where that rounding is
+         * outside them, [weightLb] itself (a range end that isn't on a half pound, say a 60.3 LB top).
+         * Outside [limits] only if both are: a caller that must not round a value outside [limits] in
+         * checks [weightLb] itself.
+         */
+        private fun coachDialLoad(weightLb: Double, limits: WeightLimits): Double =
+            (round(weightLb * 2.0) / 2.0).takeIf(limits::contains) ?: weightLb
+
+        /**
          * Validates & clamps LLM-suggested actions and ignores untrusted LLM label text
          * so a prompt-injected or hallucinated response can never spoof a button label or spike load.
          * Keeps a weight step (at most [MAX_COACH_DELTA_LB] either way), a weight target (inside
          * [limits]) and a rest skip, labeled in the lifter's [unit]; a step or target that isn't a
-         * finite number is dropped.
+         * finite number is dropped. A target carries the load the dial sends for it as shown
+         * ([CoachSuggestedAction.offeredLb], [coachDialLoad] within [limits]), the only one a tap sends.
          */
         fun sanitizeCoachAction(
             raw: CoachSuggestedAction?,
@@ -10367,10 +10394,13 @@ class SwonalRepository(
                 }
                 "set_weight_target" -> {
                     val target = raw.weightLb?.takeIf { it.isFinite() }?.let(limits::clamp) ?: return null
+                    // Labeled with the load a tap sends, not the target before the dial's rounding.
+                    val offered = coachDialLoad(target, limits)
                     CoachSuggestedAction(
                         type = "set_weight_target",
                         weightLb = target,
-                        label = "Set ${LocalAiCoachEngine.coachWeightText(target, unit, exact = false)}"
+                        label = "Set ${LocalAiCoachEngine.coachWeightText(offered, unit, exact = false)}",
+                        offeredLb = offered
                     )
                 }
                 "skip_rest" -> CoachSuggestedAction(type = "skip_rest", deltaLb = null, label = "Skip Rest Timer")

@@ -640,7 +640,14 @@ data class CoachSuggestedAction(
      * The lifter whose question this suggestion answers, set as the kiosk shows it: only they can
      * apply it. Kiosk-side only, never in a payload.
      */
-    @Transient val answeredForUserId: String? = null
+    @Transient val answeredForUserId: String? = null,
+    /**
+     * For a `set_weight_target`: the load the dial sends for it when its button is shown, canonical lb
+     * (SwonalRepository.sanitizeCoachAction: on the dial's half pounds, or a range end that isn't,
+     * as itself), which its label shows. A tap sends exactly this, or nothing. Kiosk-side only, never
+     * in a payload.
+     */
+    @Transient val offeredLb: Double? = null
 )
 
 @Serializable
