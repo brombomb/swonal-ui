@@ -305,6 +305,50 @@
                 android:textStyle="bold" />
         </LinearLayout>
 
+        <!-- Motor Software Not Responding (no live telemetry: SwonalRepository.isMotorSoftwareUnreachable).
+             Not dismissible: it stays until frames come back. Nothing to tap, so it never takes a
+             tap meant for WEIGHT OFF; it sits above the load stage and only shrinks it. -->
+        <LinearLayout
+            android:id="@+id/motorUnreachableBanner"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="18dp"
+            android:paddingVertical="12dp"
+            android:visibility="gone">
+
+            <ImageView
+                android:id="@+id/ivMotorUnreachableIcon"
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:src="@drawable/ic_alert_triangle" />
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="12dp"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/tvMotorUnreachableTitle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="MOTOR SOFTWARE NOT RESPONDING"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvMotorUnreachableBody"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="The weight may still be on. To release it, use the power switch on the back of the Tonal."
+                    android:textSize="12sp" />
+            </LinearLayout>
+        </LinearLayout>
+
         <!-- Boot Motor Handoff Notice (motor not handed to the swonal daemon at boot) -->
         <LinearLayout
             android:id="@+id/bootMotorNoticeBanner"
