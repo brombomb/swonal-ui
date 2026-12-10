@@ -19,6 +19,7 @@ import fi.iki.elonen.NanoHTTPD
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonNull
@@ -94,6 +95,94 @@ class EmbeddedSwonalServerTest {
             override fun getFilesDir(): File = dir
             override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefs
             override fun getApplicationContext(): Context = this
+        }
+    }
+
+    @Test
+    fun `only authenticated requests can occupy the readiness slot`() = runBlocking {
+        val tempDir = Files.createTempDirectory("swonal-readiness-test-").toFile()
+        val testScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val repo = SwonalRepository(
+            prefs = SwonalPreferences(testContext(tempDir)),
+            scope = testScope,
+            localDbPath = ":memory:",
+            secretCipherOverride = PlaintextTestCipher
+        )
+        val server = EmbeddedSwonalServer(
+            repo = repo,
+            port = 0,
+            mediaDir = tempDir,
+            webAssetOpener = { null },
+            mediaAssetOpener = { null }
+        )
+        val http = OkHttpClient.Builder().callTimeout(5, TimeUnit.SECONDS).build()
+        try {
+            repo.localEngine.configureAuth(enabled = true, passcode = "2468", trustLocalhost = false)
+            val token = repo.localEngine.getOrCreateLocalApiToken()
+            val cookie = "${EmbeddedSwonalServer.COOKIE_NAME}=${server.issueAuthSessionCookie()}"
+            server.startServer()
+            fun readiness(userId: String, bearer: String? = null, sessionCookie: String? = null) = http.newCall(
+                Request.Builder().url("http://127.0.0.1:${server.listeningPort}/api/readiness/$userId")
+                    .apply {
+                        if (bearer != null) header("Authorization", "Bearer $bearer")
+                        if (sessionCookie != null) header("Cookie", sessionCookie)
+                    }.build()
+            ).execute()
+
+            // Credential rejection should work even while a workout database operation holds the lock.
+            val dbBusy = CountDownLatch(1)
+            val finishWrite = CountDownLatch(1)
+            val workoutDb = async(Dispatchers.IO) {
+                repo.localDb.withDb {
+                    dbBusy.countDown()
+                    check(finishWrite.await(15, TimeUnit.SECONDS))
+                }
+            }
+            try {
+                assertTrue(dbBusy.await(5, TimeUnit.SECONDS))
+                readiness("other-lifter").use { assertEquals(401, it.code) }
+                readiness("other-lifter", bearer = "invalid-token").use { assertEquals(401, it.code) }
+            } finally {
+                finishWrite.countDown()
+            }
+            workoutDb.await()
+
+            val reading = CountDownLatch(1)
+            val finishRead = CountDownLatch(1)
+            repo.localDb.beforeReadinessQueryForTest = {
+                reading.countDown()
+                check(finishRead.await(15, TimeUnit.SECONDS))
+            }
+            val first = async(Dispatchers.IO) { readiness("first-lifter", bearer = token).use { it.code } }
+            try {
+                assertTrue(reading.await(5, TimeUnit.SECONDS))
+                readiness("second-lifter").use { assertEquals(401, it.code) }
+                readiness("second-lifter", sessionCookie = cookie).use { busy ->
+                    assertEquals(503, busy.code)
+                    assertEquals("1", busy.header("Retry-After"))
+                    assertEquals("no-store", busy.header("Cache-Control"))
+                }
+            } finally {
+                finishRead.countDown()
+            }
+            assertEquals(200, first.await())
+            readiness("second-lifter", sessionCookie = cookie).use { later ->
+                assertEquals(200, later.code)
+                val response = SwonalJson.parseToJsonElement(later.body!!.string()).jsonObject
+                assertEquals(0, response["muscles"]!!.jsonArray.size)
+            }
+
+            // The in-memory policy must reflect committed credential and passcode changes.
+            repo.localDb.setSetting(LocalWorkoutEngine.SETTING_LOCAL_API_TOKEN, "replacement-test-token")
+            readiness("second-lifter", bearer = token).use { assertEquals(401, it.code) }
+            readiness("second-lifter", bearer = "replacement-test-token").use { assertEquals(200, it.code) }
+            assertTrue(repo.localEngine.configureAuth(enabled = false).authenticated)
+            readiness("second-lifter").use { assertEquals(200, it.code) }
+        } finally {
+            server.stopServer()
+            testScope.cancel()
+            repo.localDb.close()
+            tempDir.deleteRecursively()
         }
     }
 
@@ -588,13 +677,15 @@ class EmbeddedSwonalServerTest {
             ).execute().use { r ->
                 assertEquals(200, r.code)
             }
-            http.newCall(
-                Request.Builder().url("$baseUrl/api/users")
-                    .header("x-swonal-test-remote-ip", "192.168.1.42")
-                    .get()
-                    .build()
-            ).execute().use { r ->
-                assertEquals(401, r.code)
+            for (path in listOf("users", "readiness/$createdUserId")) {
+                http.newCall(
+                    Request.Builder().url("$baseUrl/api/$path")
+                        .header("x-swonal-test-remote-ip", "192.168.1.42")
+                        .get()
+                        .build()
+                ).execute().use { r ->
+                    assertEquals(401, r.code, path)
+                }
             }
             val sessionCookie: String
             http.newCall(

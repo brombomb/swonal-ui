@@ -25,6 +25,7 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -254,6 +255,13 @@ class RepCountPromptRepositoryTest {
             val daemon = deadLocalDaemon()
             try {
                 val r = newRepo(scope, daemon, server.baseUrl)
+                // A foreground kiosk keeps sending pings even when the daemon's telemetry stalls.
+                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    while (isActive) {
+                        r.markUiHeartbeat(true)
+                        delay(500L)
+                    }
+                }
                 r.start()
                 awaitLiveServerTelemetry(r, server)
                 // The server stops relaying telemetry but keeps its link up (it answers pings).
