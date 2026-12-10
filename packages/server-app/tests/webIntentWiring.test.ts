@@ -496,9 +496,9 @@ describe("on server-app the web client declares a refused step's attachment to t
     // declares, with the daemon link a clear it couldn't save failed on (see storeDeclaration).
     expect(body).toContain('const ownerId = Math.random().toString(36).slice(2, 10);');
     // With the owner an unsaved clear names, kept apart from a newer declaration.
-    expect(body).toContain('new AccessoryDeclaration((declared, unsavedClearOwner) => {');
+    expect(body).toContain('new AccessoryDeclaration((declared, unsavedClearOwners) => {');
     expect(body).toContain(
-      'storeDeclaration(window.sessionStorage, declared, ownerId, daemonLinkId(), unsavedClearOwner);'
+      'storeDeclaration(window.sessionStorage, declared, ownerId, daemonLinkId(), unsavedClearOwners);'
     );
     expect(body).toContain('}, ownerId);');
     expect(hook).toContain('createAccessoryDeclaration(() => daemonLinkIdRef.current)');
@@ -527,10 +527,10 @@ describe("on server-app the web client declares a refused step's attachment to t
     // Cleared naming the owner that declared it; a clear the daemon couldn't save only once another daemon link than
     // the one it failed on is seen (now, or by the next daemon_status: the id it is compared with is seeded).
     const read = after.indexOf(
-      'const { owner, held, unsavedClearLink, unsavedClearOwner } = leftBehindDeclaration(storage);'
+      'const { owner, held, unsavedClearLink, unsavedClearOwners } = leftBehindDeclaration(storage);'
     );
     expect(read).toBeGreaterThanOrEqual(0);
-    const left = after.indexOf('accessoryDeclaration.leftBehind(owner, unsavedClearOwner, held);');
+    const left = after.indexOf('accessoryDeclaration.leftBehind(owner, unsavedClearOwners, held);');
     expect(left).toBeGreaterThan(read);
     const seed = after.indexOf('if (daemonLinkIdRef.current === null) daemonLinkIdRef.current = unsavedClearLink;');
     expect(seed).toBeGreaterThan(left);

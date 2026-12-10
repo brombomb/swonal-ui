@@ -111,34 +111,34 @@ describe('storeDeclaration and leftBehindDeclaration', () => {
       owner: 'mount-1',
       held: true,
       unsavedClearLink: null,
-      unsavedClearOwner: null,
+      unsavedClearOwners: null,
     });
   });
 
   it("keeps a clear the daemon couldn't save, with its owner and the daemon link it failed on, apart from a newer declaration", () => {
     const s = storage();
     storeDeclaration(s, 'BAR', 'mount-1', 'link-a');
-    storeDeclaration(s, UNSAVED_CLEAR, 'mount-1', 'link-a', 'mount-1');
+    storeDeclaration(s, UNSAVED_CLEAR, 'mount-1', 'link-a', ['mount-1']);
     // Only the unsaved clear is owed: no declaration (nor a clear of one) left to send at once.
     expect(s.map.get(DECLARED_BY_KEY)).toBe('mount-1');
     expect(leftBehindDeclaration(s)).toEqual({
       owner: '',
       held: false,
       unsavedClearLink: 'link-a',
-      unsavedClearOwner: 'mount-1',
+      unsavedClearOwners: ['mount-1'],
     });
     // Failed with no daemon link id known: '' (sent again only after a drop seen).
-    storeDeclaration(s, UNSAVED_CLEAR, 'mount-1', null, 'mount-1');
+    storeDeclaration(s, UNSAVED_CLEAR, 'mount-1', null, ['mount-1']);
     expect(leftBehindDeclaration(s).unsavedClearLink).toBe('');
     // A reload (mount-2) inherited it and declared the rope: that declaration is stored, and the unsaved clear stays
     // apart, naming mount-1, with the link it failed on.
-    storeDeclaration(s, UNSAVED_CLEAR, 'mount-1', 'link-a', 'mount-1');
-    storeDeclaration(s, 'ROPE', 'mount-2', 'link-b', 'mount-1');
+    storeDeclaration(s, UNSAVED_CLEAR, 'mount-1', 'link-a', ['mount-1']);
+    storeDeclaration(s, 'ROPE', 'mount-2', 'link-b', ['mount-1']);
     expect(leftBehindDeclaration(s)).toEqual({
       owner: 'mount-2',
       held: true,
       unsavedClearLink: 'link-a',
-      unsavedClearOwner: 'mount-1',
+      unsavedClearOwners: ['mount-1'],
     });
     // Retired (a declaration seen saved after it): only the declaration is left.
     storeDeclaration(s, 'HANDLES', 'mount-2', 'link-b', null);
@@ -146,16 +146,33 @@ describe('storeDeclaration and leftBehindDeclaration', () => {
       owner: 'mount-2',
       held: true,
       unsavedClearLink: null,
-      unsavedClearOwner: null,
+      unsavedClearOwners: null,
     });
     // Settled: nothing is left.
-    storeDeclaration(s, UNSAVED_CLEAR, 'mount-2', 'link-a', 'mount-2');
+    storeDeclaration(s, UNSAVED_CLEAR, 'mount-2', 'link-a', ['mount-2']);
     storeDeclaration(s, null, 'mount-2', 'link-a');
     expect(s.map.size).toBe(0);
   });
 
+  it('keeps every owner the unsaved clears name, in order, and reads an unreadable list as the declaration owner', () => {
+    const s = storage();
+    storeDeclaration(s, UNSAVED_CLEAR, 'mount-2', 'link-a', ['mount-1', 'mount-2']);
+    expect(leftBehindDeclaration(s).unsavedClearOwners).toEqual(['mount-1', 'mount-2']);
+    storeDeclaration(s, 'ROPE', 'mount-3', 'link-b', ['mount-1', 'mount-2']);
+    expect(leftBehindDeclaration(s)).toEqual({
+      owner: 'mount-3',
+      held: true,
+      unsavedClearLink: 'link-a',
+      unsavedClearOwners: ['mount-1', 'mount-2'],
+    });
+    for (const unreadable of ['not json', '[]', '[7]', '"mount-1"']) {
+      s.map.set(UNSAVED_CLEAR_OWNER_KEY, unreadable);
+      expect(leftBehindDeclaration(s).unsavedClearOwners).toEqual(['mount-3']);
+    }
+  });
+
   it('reads one stored by an earlier version, or unreadable storage, as a declaration naming no owner', () => {
-    const none = { owner: '', held: true, unsavedClearLink: null, unsavedClearOwner: null };
+    const none = { owner: '', held: true, unsavedClearLink: null, unsavedClearOwners: null };
     expect(leftBehindDeclaration(storage({ [DECLARED_ACCESSORY_KEY]: 'BAR' }))).toEqual(none);
     expect(leftBehindDeclaration(storage({}, true))).toEqual(none);
   });
@@ -258,11 +275,12 @@ describe('takeOverIfLeftBehind', () => {
     await expect(takeOverIfLeftBehind(s, open(), 'mount-2', () => false, 50)).resolves.toBe(false);
     // Nothing taken over: no clear goes out, and the copy is left as it was.
     expect(Object.fromEntries(s.map)).toEqual({ [DECLARED_ACCESSORY_KEY]: 'BAR', [DECLARED_BY_KEY]: 'mount-1' });
-    // Likewise with nothing answering at all (a page that ended without noting it, or another owner's note).
-    const gone = held('mount-1');
-    noteOwnerClosed(gone, 'mount-0');
+    // Likewise with nothing answering at all (a page that ended without noting it, or another owner's note): an owner
+    // nothing answers for, apart from the slow one above, which is still due to answer.
+    const gone = held('mount-3');
+    gone.map.set(CLOSED_OWNER_KEY, 'mount-0');
     await expect(takeOverIfLeftBehind(gone, open(), 'mount-2', () => false, 50)).resolves.toBe(false);
-    expect(gone.map.get(DECLARED_BY_KEY)).toBe('mount-1');
+    expect(gone.map.get(DECLARED_BY_KEY)).toBe('mount-3');
     await new Promise((r) => setTimeout(r, 200));
   });
 

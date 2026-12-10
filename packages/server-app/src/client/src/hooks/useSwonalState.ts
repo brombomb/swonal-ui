@@ -295,9 +295,9 @@ type DeclarationTracker = { declaration: AccessoryDeclaration; ownerId: string }
  */
 function createAccessoryDeclaration(daemonLinkId: () => string | null): DeclarationTracker {
   const ownerId = Math.random().toString(36).slice(2, 10);
-  const declaration = new AccessoryDeclaration((declared, unsavedClearOwner) => {
+  const declaration = new AccessoryDeclaration((declared, unsavedClearOwners) => {
     try {
-      storeDeclaration(window.sessionStorage, declared, ownerId, daemonLinkId(), unsavedClearOwner);
+      storeDeclaration(window.sessionStorage, declared, ownerId, daemonLinkId(), unsavedClearOwners);
     } catch {
       // Storage unavailable (private mode, quota): only the clean-up after a reload is lost.
     }
@@ -880,8 +880,8 @@ export function useSwonalState() {
       noteOwnerOpen(storage, declarationOwnerId);
       void takeOverIfLeftBehind(storage, channel, declarationOwnerId, () => cancelled).then((leftBehind) => {
         if (!leftBehind || cancelled) return;
-        const { owner, held, unsavedClearLink, unsavedClearOwner } = leftBehindDeclaration(storage);
-        accessoryDeclaration.leftBehind(owner, unsavedClearOwner, held);
+        const { owner, held, unsavedClearLink, unsavedClearOwners } = leftBehindDeclaration(storage);
+        accessoryDeclaration.leftBehind(owner, unsavedClearOwners, held);
         // A clear the daemon couldn't save is sent again only once a daemon link other than the one it failed on is
         // seen: now, if one is up already, or else on the next daemon_status (see missedDaemonLinkDrop).
         if (unsavedClearLink) {
@@ -1444,7 +1444,7 @@ export function useSwonalState() {
             // refused a clear naming an owner other than the declaration's, so that clear (if it is this client's
             // last clear, the one it names) is dropped, never sent again, unless the declaration it was refused for
             // wasn't saved (persisted false: then owed as an unsaved clear); nothing changed on the daemon.
-            // A refusal of a left-behind clear may leave an earlier owner's unsaved clear to send at once.
+            // A refusal with the declaration held saved may leave another owner's unsaved clear to send at once.
             if (msg.code === 'NOT_OWNER') {
               const retry = accessoryDeclaration.clearRefused(msg.owner, msg.request, msg.persisted);
               if (retry) ws.send(JSON.stringify(retry));
