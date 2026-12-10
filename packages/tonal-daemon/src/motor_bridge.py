@@ -309,6 +309,17 @@ class LinkLostDuringBringUpError(RuntimeError):
     does after any link loss (new link, disengage first and confirmed).
     """
 
+
+class BringUpProfileNotWrittenError(DisengageNotConfirmedError):
+    """The board confirmed resistance off, but the bring-up could not write its minimum-weight
+    profile (see MotorBridge._write_bring_up_profile()), so the board may still hold a stale one
+    that a handle button it handles in firmware would engage.
+
+    Handled like DisengageNotConfirmedError (its base): the bridge is left in FAULT with
+    weight_enabled True, enables are refused, and a later initialize() tries again.
+    """
+
+
 class _LatchSampleTap:
     """Collects the board's enable latch from every motor telemetry frame while capturing.
 
@@ -399,6 +410,8 @@ class MotorBridge:
         self.maintenance_locked = False
         # Start at the configured minimum, not a fixed 45 lb: a handle/bar press right after the
         # daemon starts (or the board engaging on its own) must not apply a weight nobody chose.
+        # This is only the daemon's record: the board keeps the last profile it was sent, so every
+        # hardware bring-up also writes this minimum to it (see _write_bring_up_profile()).
         self.target_weight_lb = self.min_weight
         self.profile_mode = "standard"
         self.modifier_pct = 0
@@ -890,7 +903,11 @@ class MotorBridge:
                 # failed WEIGHT OFF and the checks after it pass. A WEIGHT OFF that fails during
                 # the bring-up sets FAULT, and nothing here overwrites it. (A bring-up that started
                 # idle with the weight off keeps that state; one that may find it on is in FAULT.)
-                await self._bring_up_finish(publish_idle=False)
+                # After a disengage that wasn't confirmed no profile is written: the weight may
+                # be on, and a load change must never reach an engaged motor.
+                await self._bring_up_finish(
+                    publish_idle=False, write_profile=disengage_error is None
+                )
             finally:
                 self._bring_up_disengaging = False  # also when the handshake raised
                 # Before anything is committed or the lock is released: no more WEIGHT OFF past
@@ -1096,11 +1113,17 @@ class MotorBridge:
 
         await _finish_even_if_cancelled(_invoke_controller(self._controller.bring_up))
 
-    async def _bring_up_finish(self, publish_idle: bool = True) -> None:
-        """Frame callback, arm-sensor queries, announced-firmware check, telemetry loop.
+    async def _bring_up_finish(self, publish_idle: bool = True, write_profile: bool = True) -> None:
+        """Frame callback, arm-sensor queries, announced-firmware check, minimum-weight profile
+        (see _write_bring_up_profile()), telemetry loop.
 
         With publish_idle False the state is left to the caller, which publishes IDLE_WEIGHT_OFF
-        only once the whole bring-up has succeeded."""
+        only once the whole bring-up has succeeded. With write_profile False (the caller's
+        disengage wasn't confirmed, so the weight may be on) no profile is written.
+
+        If the profile write fails, the telemetry loop is still started (telemetry, the watchdog,
+        the uncommanded-engage guard and WEIGHT OFF keep working), then the bridge is left in
+        FAULT with weight_enabled True and BringUpProfileNotWrittenError is raised."""
         expected_fw = self.config.get("serial", {}).get("expected_firmware", "5.2.18.0")
         if (
             self._frame_callback_ctrl is not self._controller
@@ -1121,9 +1144,76 @@ class MotorBridge:
                     f"Firmware mismatch: Detected {detected_fw} (expected {expected_fw})"
                 )
 
-        if publish_idle:
+        profile_error: Optional[Exception] = None
+        if write_profile:
+            try:
+                await self._write_bring_up_profile()
+            except Exception as exc:
+                profile_error = exc
+        if publish_idle and profile_error is None:
             self.state = "IDLE_WEIGHT_OFF"
         self._ensure_hardware_loop()
+        if profile_error is not None:
+            self.state = "FAULT"
+            self.weight_enabled = True  # the board may hold a stale profile: counts as possibly on
+            logger.critical(
+                "Motor bring-up: minimum-weight profile NOT written (%s). Staying in FAULT; "
+                "enables are refused. Switch to Custom Mode tries again.",
+                profile_error,
+            )
+            raise BringUpProfileNotWrittenError(
+                "Motor board did not take the bring-up's minimum-weight profile: %s" % profile_error
+            ) from profile_error
+
+    async def _write_bring_up_profile(self) -> None:
+        """Write a standard profile at the configured minimum weight, and report it as the target.
+
+        The board keeps the last profile it was sent (by a daemon that crashed or was restarted,
+        or by the Stock app) and a handle button it handles in firmware engages with it until the
+        uncommanded-engage guard disengages it (UNCOMMANDED_LATCH_GRACE_SEC at the earliest). The
+        daemon's own enable writes its target first only when swolectl has no profile on record
+        (configured_profile None), which doesn't cover such a press. So every bring-up writes the
+        minimum, the weight the daemon reports at startup, once the weight is off.
+
+        Caller holds _cmd_lock; the board confirmed the weight off, or its latch read off and no
+        disengage was needed. Raises if the board's latch reads on now: no load change reaches an
+        engaged motor. On a read-only link (allow_motor_commands False) swolectl refuses the write,
+        as it refuses the daemon's enables there, so it is skipped and logged.
+        """
+        ctrl = self._controller
+        if self.mock_mode or ctrl is None:
+            return
+        if not self._motor_commands_allowed():
+            logger.warning(
+                "Read-only: no minimum-weight profile written at bring-up; the board keeps the "
+                "profile it holds"
+            )
+            return
+        if self._hardware_reports_engaged():
+            raise RuntimeError(
+                "the board's latch reads on, so no profile is written while it may be engaged"
+            )
+        weight_lb = round(float(self.min_weight), 1)
+        # Not _set_target_weight_unlocked(): a reconnect runs this before it clears _link_lost,
+        # which that refuses. The profile is the one set_weight sends for "standard".
+        if hasattr(ctrl, "configure_resistance") and callable(ctrl.configure_resistance):
+            from swolectl.messages import ResistanceMode, ResistanceProfile
+
+            profile = ResistanceProfile.for_mode(weight_lb, ResistanceMode.BASIC)
+            await _finish_even_if_cancelled(_invoke_controller(ctrl.configure_resistance, profile))
+        elif hasattr(ctrl, "set_profile") and callable(ctrl.set_profile):
+            await _finish_even_if_cancelled(
+                _invoke_controller(
+                    ctrl.set_profile, weight_lb=weight_lb, mode="standard", modifier_pct=0
+                )
+            )
+        else:
+            return  # nothing to write to: keep the daemon's record as it is
+        self.target_weight_lb = weight_lb
+        self.profile_mode = "standard"
+        self.modifier_pct = 0
+        # The standard profile replaces any experimental one an earlier revert still owed.
+        self._pending_experimental_revert = False
 
     async def poll_arm_sensors(self) -> None:
         """Query router component 9 (0x1005 / 0x1026) and component 1 so static arm height/rotation/angle sensors report immediately."""
