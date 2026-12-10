@@ -3724,6 +3724,161 @@ async def test_failed_save_still_holds_and_is_reported(tmp_path, monkeypatch):
     ] is None  # no file configured
 
 
+def _owned_bridge(tmp_path):
+    config = make_test_config(mock_mode=True)
+    path = tmp_path / "expected-accessory.json"
+    config["daemon"]["expected_accessory_path"] = str(path)
+    return MotorBridge(config), path, config
+
+
+def _kept(path):
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
+@pytest.mark.asyncio
+async def test_owned_clear_never_removes_a_newer_kiosk_declaration(tmp_path):
+    """A web client's clear names the owner of the declaration it clears. The kiosk declares on its
+    own link with no owner: a later owned clear is refused, the slot, its file and the hold stay."""
+    bridge, path, _ = _owned_bridge(tmp_path)
+    await bridge.set_expected_accessory("BAR", "tab-a")
+    await bridge.set_expected_accessory("ROPE")  # the kiosk, after the web client
+    state = await bridge.set_expected_accessory(None, "tab-a")
+    assert state["code"] == "NOT_OWNER"
+    assert state["owner"] == "tab-a"
+    assert state["expected_accessory"] == "ROPE"
+    assert state["superseded"] is False
+    # Memory and file agree: nothing was written.
+    assert bridge.expected_accessory == "ROPE"
+    assert bridge._expected_owner is None
+    assert _kept(path) == {"expected_accessory": "ROPE"}
+    with pytest.raises(ButtonEngageRefused):
+        await bridge.toggle_resistance(from_button=True)
+
+
+@pytest.mark.asyncio
+async def test_owned_clear_clears_its_own_declaration_only(tmp_path):
+    bridge, path, _ = _owned_bridge(tmp_path)
+    await bridge.set_expected_accessory("BAR", "tab-a")
+    await bridge.set_expected_accessory("ROPE", "tab-b")  # another web client, after it
+    assert (await bridge.set_expected_accessory(None, "tab-a"))["code"] == "NOT_OWNER"
+    assert _kept(path) == {"expected_accessory": "ROPE", "owner": "tab-b"}
+    state = await bridge.set_expected_accessory(None, "tab-b")
+    assert "code" not in state
+    assert state["expected_accessory"] is None
+    assert bridge._expected_owner is None
+    assert not path.exists()
+    # None held: an owned clear is accepted (a resend after an unsaved clear removes a stale file).
+    path.write_text(json.dumps({"expected_accessory": "BAR", "owner": "tab-b"}), encoding="utf-8")
+    state = await bridge.set_expected_accessory(None, "tab-c")
+    assert "code" not in state and state["persisted"] is True
+    assert not path.exists()
+
+
+@pytest.mark.asyncio
+async def test_clear_naming_no_owner_clears_any_declaration_as_before(tmp_path):
+    bridge, path, _ = _owned_bridge(tmp_path)
+    await bridge.set_expected_accessory("BAR", "tab-a")
+    state = await bridge.set_expected_accessory(None)  # the kiosk
+    assert "code" not in state
+    assert bridge.expected_accessory is None
+    assert not path.exists()
+
+
+@pytest.mark.asyncio
+async def test_declaration_owner_is_kept_across_a_restart(tmp_path):
+    bridge, path, config = _owned_bridge(tmp_path)
+    await bridge.set_expected_accessory("BAR", "tab-a")
+    after = MotorBridge(config)  # the daemon restarted
+    assert after.expected_accessory == "BAR"
+    assert after._expected_owner == "tab-a"
+    assert (await after.set_expected_accessory(None, "tab-b"))["code"] == "NOT_OWNER"
+    assert "code" not in await after.set_expected_accessory(None, "tab-a")
+    # A file kept before owners were (or naming an invalid one) names none: only a clear naming no
+    # owner, or a new declaration, removes it.
+    for kept, held in (
+        ({"expected_accessory": "BAR"}, "BAR"),
+        ({"expected_accessory": "BAR", "owner": 7}, "BAR"),
+        ({"expected_accessory": "SKATEBOARD", "owner": "tab-a"}, motor_bridge_mod.UNKNOWN_ACCESSORY),
+    ):
+        path.write_text(json.dumps(kept), encoding="utf-8")
+        old = MotorBridge(config)
+        assert old.expected_accessory == held and old._expected_owner is None
+        assert (await old.set_expected_accessory(None, "tab-a"))["code"] == "NOT_OWNER"
+        assert "code" not in await old.set_expected_accessory(None)
+
+
+@pytest.mark.asyncio
+async def test_set_expected_accessory_rejects_an_invalid_owner(tmp_path):
+    bridge, _, _ = _owned_bridge(tmp_path)
+    await bridge.set_expected_accessory("BAR", "tab-a")
+    for owner in ("", "x" * (motor_bridge_mod.MAX_DECLARATION_OWNER_LEN + 1), 7):
+        with pytest.raises(ValueError):
+            await bridge.set_expected_accessory(None, owner)
+        with pytest.raises(ValueError):
+            await bridge.set_expected_accessory("ROPE", owner)
+    assert bridge.expected_accessory == "BAR" and bridge._expected_owner == "tab-a"
+    await bridge.set_expected_accessory("ROPE", "x" * motor_bridge_mod.MAX_DECLARATION_OWNER_LEN)
+    assert bridge.expected_accessory == "ROPE"
+
+
+@pytest.mark.asyncio
+async def test_refused_clear_and_a_declaration_behind_a_command_keep_memory_and_file_agreeing(
+    tmp_path,
+):
+    """The owner check and the slot write take no await between them: a refused clear writes
+    nothing, and a declaration landing while it waits for the command lock is kept in both."""
+    bridge, path, _ = _owned_bridge(tmp_path)
+    await bridge.set_expected_accessory("ROPE")  # the kiosk's
+    await bridge._cmd_lock.acquire()  # a command in flight
+    try:
+        refused = asyncio.ensure_future(bridge.set_expected_accessory(None, "tab-a"))
+        await asyncio.sleep(0)
+        declared = asyncio.ensure_future(bridge.set_expected_accessory("BAR", "tab-a"))
+        await asyncio.sleep(0)
+        assert bridge.expected_accessory == "BAR"
+        assert _kept(path) == {"expected_accessory": "BAR", "owner": "tab-a"}
+    finally:
+        bridge._cmd_lock.release()
+    refused_state = await asyncio.wait_for(refused, timeout=3.0)
+    assert refused_state["code"] == "NOT_OWNER"
+    await asyncio.wait_for(declared, timeout=3.0)
+    assert bridge.expected_accessory == "BAR" and bridge._expected_owner == "tab-a"
+    assert _kept(path) == {"expected_accessory": "BAR", "owner": "tab-a"}
+
+
+def test_websocket_owned_clear_of_another_apps_declaration_is_answered_not_owner(monkeypatch):
+    monkeypatch.setenv("MOCK_TONAL", "true")
+    daemon_main._cli_mock_override = True
+
+    def next_of(ws, msg_type: str) -> dict:
+        for _ in range(30):
+            msg = ws.receive_json()
+            if msg.get("type") == msg_type:
+                return msg
+        raise AssertionError("no %s message" % msg_type)
+
+    with TestClient(daemon_main.app) as client:
+        # A failed save must not hide the refusal under NOT_PERSISTED.
+        monkeypatch.setattr(daemon_main.motor, "_save_expected_accessory", lambda: False)
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "expect_accessory", "accessory": "BAR", "owner": "tab-a"})
+            assert next_of(ws, "accessory_expectation")["expected_accessory"] == "BAR"
+            ws.send_json({"type": "expect_accessory", "accessory": "ROPE"})  # no owner: the kiosk
+            next_of(ws, "accessory_expectation")
+            ws.send_json({"type": "expect_accessory", "accessory": None, "owner": "tab-a"})
+            msg = next_of(ws, "accessory_expectation")
+            assert msg["code"] == "NOT_OWNER"
+            assert msg["owner"] == "tab-a"
+            assert msg["expected_accessory"] == "ROPE"
+            assert client.get("/health").json()["expected_accessory"] == "ROPE"
+            ws.send_json({"type": "expect_accessory", "accessory": None, "owner": 7})
+            err = next_of(ws, "error")
+            assert err["command"] == "expect_accessory" and "Invalid owner" in err["message"]
+            ws.send_json({"type": "expect_accessory", "accessory": None})
+            assert next_of(ws, "accessory_expectation")["expected_accessory"] is None
+        daemon_main.motor.expected_accessory = None
+
+
 def test_websocket_expect_accessory_flags_unsaved_declaration(monkeypatch):
     monkeypatch.setenv("MOCK_TONAL", "true")
     daemon_main._cli_mock_override = True

@@ -229,7 +229,8 @@ export async function createSwonalServer(
   // The owner id named by the last declaration (not a clear) a web client had relayed to the daemon, or undefined
   // when none was since this server started: a clear naming another owner is refused (NOT_OWNER), so a clear left
   // over from an older declaration (a reloaded page's, say) can't remove a web client's newer one. Kept across daemon
-  // link drops, as the daemon's file keeps that declaration too.
+  // link drops, as the daemon's file keeps that declaration too. The daemon checks the owner itself as well (it also
+  // sees the kiosk's declarations, which this server doesn't); this check still covers a daemon older than that.
   let lastDeclarationOwner: string | undefined;
   // Whether the daemon's last frame on its current socket reported its motor-board link down (read from the
   // daemon's own frames, also while sync telemetry replaces them in latestTelemetry).
@@ -712,8 +713,9 @@ export async function createSwonalServer(
           // A client's declaration of the attachment its step owes (null clears it), relayed to the daemon, which
           // holds Smart Handle / Bar engages while it differs from the active attachment (DECISIONS section 8). It
           // changes no weight, mode or attachment, so it is never refused for an engaged weight or a lost board link.
-          // Only a known attachment or null goes out, normalized; anything else is refused to this client. The
-          // daemon's accessory_expectation reply is relayed to every client like its other messages.
+          // Only a known attachment or null goes out, normalized, with the owner it names; anything else is refused
+          // to this client. The daemon's accessory_expectation reply is relayed to every client like its other
+          // messages, a NOT_OWNER one (a clear the daemon refused) included: it names the clear's owner.
           const accessory = expectedAccessoryOf(msg);
           const owner = declarationOwnerOf(msg);
           if (accessory === undefined) {
@@ -723,6 +725,19 @@ export async function createSwonalServer(
                 code: 'INVALID',
                 command: 'expect_accessory',
                 message: `Invalid accessory: expected one of ${ACCESSORIES.join(', ')} or null`,
+              })
+            );
+            return;
+          }
+          if (accessory === null && !owner) {
+            // Every web clear names the owner of the declaration it clears, which the daemon checks: one naming
+            // none would clear any declaration, the kiosk's included.
+            client.send(
+              JSON.stringify({
+                type: 'error',
+                code: 'INVALID',
+                command: 'expect_accessory',
+                message: 'Not cleared: a clear must name its owner',
               })
             );
             return;
@@ -738,7 +753,10 @@ export async function createSwonalServer(
             );
             return;
           }
-          if (sendToDaemon({ type: 'expect_accessory', accessory })) {
+          const forwarded = owner
+            ? { type: 'expect_accessory', accessory, owner }
+            : { type: 'expect_accessory', accessory };
+          if (sendToDaemon(forwarded)) {
             if (accessory !== null) lastDeclarationOwner = owner;
           } else {
             client.send(

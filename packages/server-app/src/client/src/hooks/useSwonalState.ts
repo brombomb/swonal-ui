@@ -1221,8 +1221,11 @@ export function useSwonalState() {
               accessoryDeclaration.linkDropped(true);
             }
           } else if (msg.type === 'accessory_expectation') {
-            // The daemon's reply to a declaration (any client's: the server relays it to all).
-            accessoryDeclaration.replied(msg.expected_accessory, msg.persisted, msg.superseded);
+            // The daemon's reply to a declaration (any client's: the server relays it to all). NOT_OWNER: it
+            // refused a clear naming an owner other than the declaration's, so that clear (if this client's) is
+            // dropped, never sent again; nothing changed on the daemon.
+            if (msg.code === 'NOT_OWNER') accessoryDeclaration.clearRefused(msg.owner);
+            else accessoryDeclaration.replied(msg.expected_accessory, msg.persisted, msg.superseded);
           } else if (msg.type === 'tonal_sync_status') {
             tonalSyncWsSeqRef.current += 1;
             setTonalSyncConnected(Boolean(msg.connected));

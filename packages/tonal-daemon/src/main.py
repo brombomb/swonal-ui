@@ -431,14 +431,16 @@ async def websocket_endpoint(websocket: WebSocket):
                 # differs from the active one, handle / bar button presses can't engage.
                 try:
                     raw = data["accessory"]
-                    state = await motor.set_expected_accessory(None if raw is None else str(raw))
+                    state = await motor.set_expected_accessory(
+                        None if raw is None else str(raw), data.get("owner")
+                    )
                 except (ValueError, KeyError) as exc:
                     await websocket.send_text(
                         json.dumps({"type": "error", "command": msg_type, "message": str(exc)})
                     )
                 else:
                     reply = dict(state, type="accessory_expectation")
-                    if state.get("persisted") is False:
+                    if state.get("persisted") is False and "code" not in state:
                         # Holds now, but a daemon restart would not keep it: flag it, so the
                         # kiosk doesn't count on it surviving one (it re-declares on reconnect).
                         reply["code"] = "NOT_PERSISTED"

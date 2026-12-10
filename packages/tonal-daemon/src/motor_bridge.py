@@ -270,6 +270,9 @@ class TelemetryFrame(BaseModel):
 # expected_accessory after a daemon restart when the kept declaration can't be read: matches no
 # attachment, so button engages stay held until an app declares (or clears) one again.
 UNKNOWN_ACCESSORY = "UNKNOWN"
+# The longest owner an expect_accessory may name (an app's id for its declaration; see
+# MotorBridge.set_expected_accessory).
+MAX_DECLARATION_OWNER_LEN = 64
 
 
 class ButtonEngageRefused(RuntimeError):
@@ -414,6 +417,9 @@ class MotorBridge:
         self._expected_accessory_path: Optional[Path] = (
             Path(expected_path) if expected_path else None
         )
+        # The owner the declaration was made under (an app's id, so only its owner clears it), or
+        # None for one made with no owner (the kiosk's) or none held. Kept on disk with it.
+        self._expected_owner: Optional[str] = None
         self.expected_accessory: Optional[str] = self._load_expected_accessory()
         # Whether the declaration in expected_accessory is the one kept on disk (True), isn't
         # (False: its save failed, or the kept file was unreadable), or there is no file (None).
@@ -1585,7 +1591,9 @@ class MotorBridge:
         if expected is not None and expected != self.active_accessory:
             raise ButtonEngageRefused(expected, self.active_accessory)
 
-    async def set_expected_accessory(self, accessory: Optional[str]) -> dict:
+    async def set_expected_accessory(
+        self, accessory: Optional[str], owner: Optional[str] = None
+    ) -> dict:
         """Declare the attachment of the step an app shows (None clears the declaration).
 
         Opt-in: until an app declares one, button presses engage as before. Applied at once,
@@ -1599,13 +1607,45 @@ class MotorBridge:
         It describes the declaration the reply shows, which is the caller's own unless another
         declaration landed while this one waited for the lock: then ``superseded`` is True and
         ``expected_accessory`` / ``persisted`` describe the newer declaration.
+
+        ``owner`` (optional) is the app's id for its declaration, kept with it (and on disk). A
+        declaration always replaces the one held, owner included. A clear naming an owner clears
+        only a declaration made under that owner (or none held): another app's, or one made with
+        no owner (the kiosk's), stays, and the reply says so (``code`` NOT_OWNER, ``owner`` the
+        clear's), so a clear left over from an older declaration can't remove a newer one. A clear
+        naming no owner clears whatever is held, as before.
         """
+        if owner is not None and (
+            not isinstance(owner, str) or not owner or len(owner) > MAX_DECLARATION_OWNER_LEN
+        ):
+            raise ValueError(
+                f"Invalid owner: expected a string of 1 to {MAX_DECLARATION_OWNER_LEN} characters"
+            )
         if accessory is None:
             normalized: Optional[str] = None
         else:
             normalized = str(accessory).upper().strip()
             if normalized not in VALID_ACCESSORIES:
                 raise ValueError(f"Unsupported accessory: {accessory}")
+        # Checked with no await before the declaration is replaced below, so no other declaration
+        # or clear can land between the check and the write.
+        if (
+            normalized is None
+            and owner is not None
+            and self.expected_accessory is not None
+            and owner != self._expected_owner
+        ):
+            logger.info(
+                "Refused clear of expected attachment %s: not declared by its owner %s",
+                self.expected_accessory,
+                owner,
+            )
+            async with self._cmd_lock:
+                state = self.accessory_expectation_state()
+                state["superseded"] = False
+                state["code"] = "NOT_OWNER"
+                state["owner"] = owner
+            return state
         if normalized != self.expected_accessory:
             logger.info(
                 "Expected attachment %s -> %s (active %s)",
@@ -1616,6 +1656,7 @@ class MotorBridge:
         self._expected_seq += 1
         seq = self._expected_seq
         self.expected_accessory = normalized
+        self._expected_owner = owner if normalized is not None else None
         # No await between setting the declaration and its save result, so they stay paired.
         self._expected_persisted = self._save_expected_accessory()
         async with self._cmd_lock:
@@ -1637,7 +1678,9 @@ class MotorBridge:
         try:
             # No exists() check first: on Python 3.8 it raises (PermissionError) for a parent
             # directory the daemon can't enter, which would abort construction.
-            raw = json.loads(path.read_text(encoding="utf-8")).get("expected_accessory")
+            kept = json.loads(path.read_text(encoding="utf-8"))
+            raw = kept.get("expected_accessory")
+            owner = kept.get("owner")
         except FileNotFoundError:
             return None
         except Exception as exc:
@@ -1649,6 +1692,10 @@ class MotorBridge:
         if normalized not in VALID_ACCESSORIES:
             logger.warning("Unknown expected attachment %r in %s: holding button engages", raw, path)
             return UNKNOWN_ACCESSORY
+        # A file from before owners were kept names none: then only a clear naming no owner (or a
+        # new declaration) removes it.
+        if isinstance(owner, str) and 0 < len(owner) <= MAX_DECLARATION_OWNER_LEN:
+            self._expected_owner = owner
         logger.info("Kept expected attachment %s (active %s)", normalized, self.active_accessory)
         return normalized
 
@@ -1666,9 +1713,11 @@ class MotorBridge:
                     pass
             else:
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(
-                    json.dumps({"expected_accessory": self.expected_accessory}), encoding="utf-8"
-                )
+                kept = {"expected_accessory": self.expected_accessory}
+                if self._expected_owner is not None:
+                    # Only with an owner, so one made with none is kept exactly as before.
+                    kept["owner"] = self._expected_owner
+                path.write_text(json.dumps(kept), encoding="utf-8")
         except Exception as exc:
             # The in-memory declaration still holds; only a daemon restart would lose it (or, for
             # a failed clear, keep holding the old one). The reply reports it (persisted: false).
