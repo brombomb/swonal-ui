@@ -6,6 +6,7 @@ import com.swonal.kiosk.db.applyPulledSync
 import com.swonal.kiosk.db.exportRestoreBundle
 import com.swonal.kiosk.db.getFriendActivityByEventId
 import com.swonal.kiosk.engine.LocalWorkoutEngine
+import com.swonal.kiosk.engine.PartnerNextStep
 import com.swonal.kiosk.heartrate.HeartRateLiveSnapshot
 import com.swonal.kiosk.heartrate.HeartRateZones
 import com.swonal.kiosk.model.AppStateResponse
@@ -715,12 +716,24 @@ class EmbeddedApiRouter(
         // Absent (a Free Lift set from the Companion) = the lifter's Default Rest; their rest timer
         // setting can also turn it off (see LocalWorkoutEngine.logSet).
         val restSeconds = (b["restSeconds"] as? JsonPrimitive)?.intOrNull
+        // The routine's plan (server-app's SetPlanSchema); absent, null or not a number = no plan.
+        val plan = SetPlan(
+            targetReps = (b["targetReps"] as? JsonPrimitive)?.intOrNull,
+            targetWeightLb = (b["targetWeightLb"] as? JsonPrimitive)?.doubleOrNull,
+            blockIndex = (b["blockIndex"] as? JsonPrimitive)?.intOrNull,
+            stepIndex = (b["stepIndex"] as? JsonPrimitive)?.intOrNull
+        )
+        // The step this set is followed by, when the Companion runs a routine (server-app's NextStepSchema): a
+        // Work-In partner's weight is for it. Missing or malformed = none, as from an older client.
+        val partnerNextStep = (b["nextStep"] as? JsonObject)?.let(::companionNextStep)
+        // A set of a routine (it names its next step, or its plan places it) never gives the partner Free Lift memory.
+        val inRoutine = partnerNextStep != null || plan.blockIndex != null || plan.stepIndex != null
         // Logged like the kiosk's own sets (one at a time, under logSetMutex), and scoped to what the
         // kiosk shows. On its own it never disengages, advances or changes the exercise. Only if this
         // is the set shown does it end that set (held reps and the board's rep counter reset,
         // Auto-Complete cancelled). A due Work-In rotation then switches the lifter like a profile
         // tap, and the partner's weight is sent, or owed until the weight is off (see logRemoteSet).
-        val res = repo.logRemoteSet(sessionId, exerciseId, b["userId"]?.jsonPrimitive?.contentOrNull, setNumber) { lifterId ->
+        val res = repo.logRemoteSet(sessionId, exerciseId, b["userId"]?.jsonPrimitive?.contentOrNull, setNumber, partnerNextStep) { lifterId ->
             val logged = engine.logSet(
                 sessionId = sessionId,
                 userId = lifterId,
@@ -733,14 +746,9 @@ class EmbeddedApiRouter(
                 rpe = rpe,
                 restSeconds = restSeconds,
                 remote = true,
-                rememberedPartnerWeightLb = repo.remoteFreeLiftPartnerWeightLb(sessionId, exerciseId),
-                // The routine's plan (server-app's SetPlanSchema); absent, null or not a number = no plan.
-                plan = SetPlan(
-                    targetReps = (b["targetReps"] as? JsonPrimitive)?.intOrNull,
-                    targetWeightLb = (b["targetWeightLb"] as? JsonPrimitive)?.doubleOrNull,
-                    blockIndex = (b["blockIndex"] as? JsonPrimitive)?.intOrNull,
-                    stepIndex = (b["stepIndex"] as? JsonPrimitive)?.intOrNull
-                )
+                rememberedPartnerWeightLb = if (inRoutine) null else repo.remoteFreeLiftPartnerWeightLb(sessionId, exerciseId),
+                partnerNextStep = partnerNextStep,
+                plan = plan
             )
             kioskLocked = kioskLocked || repo.uiStateFlow.value.authRequired
             logged
@@ -749,6 +757,21 @@ class EmbeddedApiRouter(
         repo.noteSetLoggedElsewhere(res, kioskLocked)
         repo.notifyDirtySync()
         return jsonOk(SwonalJson.encodeToString(res), Status.CREATED)
+    }
+
+    /**
+     * A logged set's `nextStep` ({exerciseId, mode, modifierPct, targetWeightLb, targetReps?, autoWeight?}), or
+     * null if a field is missing or of the wrong type. Only JSON `true` makes it AUTO, which then needs a rep goal.
+     */
+    private fun companionNextStep(o: JsonObject): PartnerNextStep? {
+        val exerciseId = (o["exerciseId"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() } ?: return null
+        val mode = (o["mode"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() } ?: return null
+        val modifierPct = (o["modifierPct"] as? JsonPrimitive)?.intOrNull ?: return null
+        val targetWeightLb = (o["targetWeightLb"] as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() } ?: return null
+        val autoWeight = (o["autoWeight"] as? JsonPrimitive)?.booleanOrNull == true
+        val targetReps = (o["targetReps"] as? JsonPrimitive)?.intOrNull?.takeIf { it >= 1 }
+        if (autoWeight && targetReps == null) return null
+        return repo.companionPartnerNextStep(exerciseId, mode, modifierPct, targetWeightLb, targetReps ?: 1, autoWeight)
     }
 
     private suspend fun handlePrs(m: Method, segs: List<String>): Response {

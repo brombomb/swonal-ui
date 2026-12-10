@@ -804,12 +804,12 @@ class LocalWorkoutEngine(
      *   before the PR-based target ([partnerTargetLb]). Null (the default) keeps the PR-based target,
      *   so Free Lift memory never reaches a routine step's partner.
      * @param partnerNextStep the routine step the Work-In partner lifts next, set by the kiosk's own
-     *   routine log when there is one (never with [rememberedPartnerWeightLb]). If it differs from
-     *   this set ([PartnerNextStep.differsFrom]), the partner's weight for it (85% of their PR on its
-     *   exercise, else its prescribed weight, capped for its mode and %) is returned as
-     *   [PartnerRotation.nextStepTargetLb]; nothing is sent for it here. The weight sent is this
-     *   set's either way. Null (the default: Free Lift, a routine's last step): none. Ignored for a
-     *   [remote] log.
+     *   routine log, or by a Companion's that names it, when there is one (never with
+     *   [rememberedPartnerWeightLb]). If it differs from this set ([PartnerNextStep.differsFrom]), the
+     *   partner's weight for it (85% of their PR on its exercise, else its prescribed weight, capped
+     *   for its mode and %) is returned as [PartnerRotation.nextStepTargetLb]; nothing is sent for it
+     *   here. The weight sent (none for a [remote] log) is this set's either way. Null (the default:
+     *   Free Lift, a routine's last step): none.
      */
     suspend fun logSet(
         sessionId: String,
@@ -890,15 +890,20 @@ class LocalWorkoutEngine(
         // that matches the step shown. When the kiosk's own routine log is followed by a step unlike this
         // set, the partner's weight for that step is worked out too and returned with the rotation
         // ([PartnerRotation.nextStepTargetLb]), for the repository to send with the advance to it. A
-        // remote log never does (server-app's log doesn't know the next step).
-        val partnerStep = partnerNextStep?.takeIf { !remote && it.differsFrom(exerciseId, mode, modifierPct) }
+        // remote log names its next step when the Companion runs the routine (its body's `nextStep`): the
+        // repository decides whether that load applies ([com.swonal.kiosk.net.SwonalRepository.logRemoteSet]).
+        val partnerStep = partnerNextStep?.takeIf { it.differsFrom(exerciseId, mode, modifierPct) }
         var rotation: PartnerRotation? = null
         val curState = getSessionState()
         if (remote) {
             // Due only after the active lifter's own set; another lifter's set rotates no one.
             if (curState.partnerModeEnabled && curState.partnerUserIds.size >= 2 && effectiveUserId == curState.activeUserId) {
                 val nextUserId = curState.partnerUserIds[(curState.activePartnerIndex + 1) % curState.partnerUserIds.size]
-                rotation = PartnerRotation(nextUserId, partnerTargetLb(nextUserId, exerciseId, safeWeight, mode, modifierPct, rememberedPartnerWeightLb))
+                rotation = PartnerRotation(
+                    nextUserId,
+                    partnerTargetLb(nextUserId, exerciseId, safeWeight, mode, modifierPct, rememberedPartnerWeightLb),
+                    partnerStep?.let { nextStepPartnerTargetLb(nextUserId, it, safeWeight) }
+                )
             }
         } else {
             beforeWorkInRotationForTest?.invoke()
@@ -934,19 +939,8 @@ class LocalWorkoutEngine(
                 val stillValid = { workInRevision() == revision && partnerWeightStillValid() }
                 if (setLifterWeight != null) setLifterWeight(nextUserId, partnerTargetLb, mode, modifierPct, stillValid)
                 else if (stillValid()) daemonSetWeight(partnerTargetLb, mode, modifierPct)
-                // Worked out after the send, which it doesn't hold up. Never Free Lift memory: a routine step's.
-                // The set is saved and the partner rotated by now: a failed lookup only leaves the partner
-                // with the weight just sent (null), as when the next step is like this set.
-                val nextStepTargetLb = partnerStep?.let { next ->
-                    try {
-                        partnerTargetLb(nextUserId, next.exerciseId, safeWeight, next.mode, next.modifierPct, prescribedWeightLb = next.prescribedWeightLb)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (t: Throwable) {
-                        runCatching { android.util.Log.w("LocalWorkoutEngine", "Work-In partner's next-step weight not worked out: ${t.message}", t) }
-                        null
-                    }
-                }
+                // Worked out after the send, which it doesn't hold up.
+                val nextStepTargetLb = partnerStep?.let { nextStepPartnerTargetLb(nextUserId, it, safeWeight) }
                 rotation = PartnerRotation(nextUserId, partnerTargetLb, nextStepTargetLb)
             }
         }
@@ -1011,6 +1005,22 @@ class LocalWorkoutEngine(
     fun inProgressSessionIds(): Set<String> = synchronized(stateLock) {
         (heldSessionIds.keys - completedHeldIds).toMutableSet().apply { sessionState.activeSessionId?.let { add(it) } }
     }
+
+    /**
+     * A Work-In partner's weight for the routine step [next] they lift next ([partnerTargetLb] for its exercise,
+     * mode and %, its prescribed weight for them as the fallback; never Free Lift memory). The set is saved and
+     * the rotation made by then, so a failed lookup only leaves the partner with the logged set's weight (null),
+     * as when the next step is like the set.
+     */
+    private suspend fun nextStepPartnerTargetLb(userId: String, next: PartnerNextStep, setWeightLb: Double): Double? =
+        try {
+            partnerTargetLb(userId, next.exerciseId, setWeightLb, next.mode, next.modifierPct, prescribedWeightLb = next.prescribedWeightLb)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            runCatching { android.util.Log.w("LocalWorkoutEngine", "Work-In partner's next-step weight not worked out: ${t.message}", t) }
+            null
+        }
 
     /**
      * A Work-In partner's weight on [exerciseId], capped for [mode] and [modifierPct]: their remembered Free

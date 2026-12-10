@@ -6,7 +6,8 @@ import com.swonal.kiosk.model.Units
  * The routine step a Work-In partner lifts next, for [LocalWorkoutEngine.logSet]: when it is another
  * exercise than the set logged, or the same one in another mode or %, the partner's weight is also
  * worked out for it ([com.swonal.kiosk.model.PartnerRotation.nextStepTargetLb]), for the kiosk to
- * send in its mode and % with the advance to it. The weight sent at once is still the logged set's.
+ * send in its mode and % with the advance to it (a Companion's log: with the switch to the partner).
+ * The weight the kiosk's own log sends at once is still the logged set's.
  *
  * @param prescribedWeightLb the step's weight for a lifter, the last fallback for the partner's weight
  *   (after 85% of their PR on [exerciseId]): a fixed step's typed weight, or what an AUTO step loads
