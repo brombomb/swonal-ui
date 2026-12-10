@@ -256,7 +256,13 @@ internal class PeriodSummaryPanel(
         // Two rows: the four toggle pills share the full width (as the six History tabs above them do),
         // and the arrows leave the label the rest of its row, wrapping to two lines only if it must.
         if (showKindToggle) {
-            val toggle = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+            val toggle = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                // A horizontal LinearLayout lines children up by their first baseline unless told not to. That
+                // pushed the two-line pills down until "LAST" sat on "Week"'s baseline, so they hung lower than
+                // the one-line pills; with it off, all four share one top.
+                isBaselineAligned = false
+            }
             SummaryPanelRules.TOGGLE.forEachIndexed { i, t ->
                 // One height for all four, so "LAST / 7 Days" and the one-line "Week" line up.
                 toggle.addView(togglePill(t, active = t.kind == kind), LinearLayout.LayoutParams(0, host.dp(56), 1f).apply {

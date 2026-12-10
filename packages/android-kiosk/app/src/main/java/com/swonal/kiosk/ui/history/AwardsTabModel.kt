@@ -18,7 +18,8 @@ import kotlin.math.floor
  * Pure logic for the Awards tab ([AwardsTab]), unit-tested without Android views: the text and row
  * builders, and the reload key, result expiry and day-boundary wait. Award names and weight thresholds come from
  * [AwardText]; this file only adds the tab's own wording (header, this-week line, progress numbers).
- * Each section has its own builder, so a new section is a new function and the existing ones don't change.
+ * Each section has its own builder, so a new section is a new function and the existing ones don't change;
+ * the Ladders and Badges sections' builders are in [AwardsCollectionModel].
  */
 internal object AwardsTabModel {
 
