@@ -2386,10 +2386,31 @@ async def test_telemetry_loop_failsafe_retries_the_disengage_at_a_bounded_rate(m
         await _stop_loop(bridge)
 
 
+def _hold_failsafe(monkeypatch, bridge):
+    """While the returned asyncio.Event is clear, a failed tick waits before the fail-safe runs
+    (the loop holds that tick); set it to let the fail-safe run, at the time it is released."""
+    gate = asyncio.Event()
+    gate.set()
+    held = []
+    real_failsafe = bridge._telemetry_loop_failsafe
+
+    async def failsafe(exc, now):
+        if not gate.is_set():
+            held.append(True)
+            await gate.wait()
+            now = time.monotonic()
+        await real_failsafe(exc, now)
+
+    monkeypatch.setattr(bridge, "_telemetry_loop_failsafe", failsafe)
+    return gate, held
+
+
 async def test_telemetry_loop_failsafe_turns_off_an_engage_after_a_reinit_at_once(monkeypatch):
-    """A re-init while ticks still fail clears FAULT, so an enable can go on. The next failed tick
-    enters FAULT again and disengages at once: that is a new engagement, not a retry."""
+    """A re-init while ticks still fail clears FAULT, and an enable completes before the next
+    failed tick. That tick enters FAULT again and disengages at once (a new engagement, not a
+    retry), and the kiosk gets a new TELEMETRY_LOOP_FAULT event for that new FAULT."""
     bridge, ctrl, log, events = await _failing_frames_bridge(monkeypatch, retry_sec=60.0)
+    gate, held = _hold_failsafe(monkeypatch, bridge)
     try:
         await bridge.enable_resistance()
         mark = len(log)
@@ -2397,25 +2418,48 @@ async def test_telemetry_loop_failsafe_turns_off_an_engage_after_a_reinit_at_onc
         assert await _wait_for(
             lambda: bridge.state == "FAULT" and ("ctrl", "disable_resistance") in log[mark:]
         )
+        assert len(_loop_fault_events(events)) == 1
+        gate.clear()  # the next failed tick waits until the enable below has succeeded
         await bridge.initialize()  # confirms the board's latch off, then IDLE_WEIGHT_OFF
         assert bridge.state == "IDLE_WEIGHT_OFF"
+        await bridge.enable_resistance()
+        assert bridge.state == "ACTIVE_WEIGHT_ON" and bridge.weight_enabled is True
+        assert await _wait_for(lambda: held)  # a failed tick is waiting: same streak
         mark = len(log)
-        try:
-            await bridge.enable_resistance()  # may race the next failed tick's FAULT
-        except RuntimeError as exc:
-            # FAULT set before the enable started, or during its write (then the enable's own
-            # cleanup disengages): nothing else.
-            assert str(exc) in (
-                "Cannot enable resistance: Motor controller in FAULT state",
-                "Cannot enable resistance: Motor controller entered FAULT during the enable",
-            )
-        else:
-            assert await _wait_for(
-                lambda: ("ctrl", "disable_resistance") in log[mark:], timeout=1.0
-            )
-        assert await _wait_for(lambda: bridge.state == "FAULT")
+        gate.set()
+        # At once, not after the 60 s retry interval: a new engagement.
+        assert await _wait_for(lambda: ("ctrl", "disable_resistance") in log[mark:], timeout=1.0)
+        assert bridge.state == "FAULT"
         assert bridge.weight_enabled is True  # possibly on until a re-init confirms it off
-        assert len(_loop_fault_events(events)) == 1  # same streak
+        assert len(_loop_fault_events(events)) == 2  # a new FAULT after a confirmed recovery
+        await asyncio.sleep(0.5)
+        assert log[mark:].count(("ctrl", "disable_resistance")) == 1  # retries stay quiet
+        assert len(_loop_fault_events(events)) == 2
+    finally:
+        gate.set()
+        await _stop_loop(bridge)
+
+
+async def test_an_enable_after_a_reinit_is_refused_once_a_failed_tick_faults_again(monkeypatch):
+    """A re-init while ticks still fail clears FAULT, but the next failed tick enters FAULT again
+    before an enable: the enable is refused before any write. That is a new transition into
+    FAULT, so the kiosk gets a new event; nothing was engaged since the re-init confirmed the
+    board off, so nothing is sent."""
+    bridge, ctrl, log, events = await _failing_frames_bridge(monkeypatch, retry_sec=60.0)
+    try:
+        await bridge.enable_resistance()
+        ctrl._new_sample(left_cable_position=None)
+        assert await _wait_for(lambda: bridge.state == "FAULT")
+        await bridge.initialize()
+        mark = len(log)
+        assert await _wait_for(lambda: bridge.state == "FAULT")  # the next failed tick
+        with pytest.raises(RuntimeError, match="Motor controller in FAULT state"):
+            await bridge.enable_resistance()
+        await asyncio.sleep(0.3)
+        assert ("ctrl", "enable_resistance") not in log[mark:]
+        assert ("ctrl", "disable_resistance") not in log[mark:]
+        assert bridge.weight_enabled is False
+        assert len(_loop_fault_events(events)) == 2  # one per transition into FAULT
     finally:
         await _stop_loop(bridge)
 
@@ -3020,6 +3064,52 @@ async def test_an_enable_whose_write_runs_when_the_failsafe_faults_ends_in_fault
         assert bridge.weight_enabled is True  # possibly on until a re-init confirms it off
         await asyncio.sleep(0.3)
         assert bridge.state == "FAULT"
+    finally:
+        release.set()
+        await _stop_loop(bridge)
+
+
+async def test_a_queued_failsafe_disengage_leaves_the_retry_to_the_loop_after_a_cleanup(
+    monkeypatch,
+):
+    """A repeat enable, with the weight on, is writing when the fail-safe enters FAULT; the
+    fail-safe's disengage waits for _cmd_lock. The enable ends in FAULT and sends its own cleanup
+    disengage. The queued one is then not sent right after it: the next disengage follows the
+    retry interval."""
+    bridge, ctrl, log, events = await _failing_frames_bridge(monkeypatch, retry_sec=60.0)
+    entered = threading.Event()
+    release = threading.Event()
+    original_enable = ctrl.enable_resistance
+    queued = []
+    real_disable = bridge.disable_resistance
+
+    def slow_enable():
+        entered.set()
+        release.wait(timeout=5.0)
+        original_enable()
+
+    async def disable_resistance(report_off=True):
+        if not report_off:
+            queued.append(True)  # the fail-safe decided to send it
+        await real_disable(report_off)
+
+    monkeypatch.setattr(bridge, "disable_resistance", disable_resistance)
+    try:
+        await bridge.enable_resistance()  # the weight is on
+        ctrl.enable_resistance = slow_enable
+        enabling = asyncio.ensure_future(bridge.enable_resistance())  # a repeat enable
+        assert await _wait_for(entered.is_set)
+        mark = len(log)
+        ctrl._new_sample(left_cable_position=None)
+        assert await _wait_for(lambda: bridge.state == "FAULT" and queued)  # waiting for the lock
+        assert log[mark:] == []
+        release.set()
+        with pytest.raises(RuntimeError, match="entered FAULT during the enable"):
+            await enabling
+        await asyncio.sleep(0.5)
+        assert log[mark:].count(("ctrl", "disable_resistance")) == 1  # the cleanup's only
+        assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is True
     finally:
         release.set()
         await _stop_loop(bridge)
