@@ -46,16 +46,20 @@ export function dynamicModeDefaultPct(mode: string): number {
   return LOAD_ADDING_MODES.includes(mode) ? 25 : 0;
 }
 
-/** The lowest modifier % the routine builder sets for a mode with a modifier (kiosk Units.MIN_MODIFIER_PCT). */
+/** The lowest modifier % the routine builder sets for a mode with a modifier (kiosk Units.clampModifierPctForMode). */
 export const MIN_MODIFIER_PCT = 5;
-/** The highest modifier % for Eccentric, Smart Flex and the experimental curve modes (kiosk Units.MAX_MODIFIER_PCT). */
+/** The highest modifier % for Eccentric, Smart Flex and the experimental curve modes (kiosk Units.effectiveModifierPct). */
 export const MAX_MODIFIER_PCT = 60;
-/** The highest modifier % for Chains (kiosk Units.MAX_CHAINS_MODIFIER_PCT). */
+/** The highest modifier % for Chains (kiosk Units.effectiveModifierPct). */
 export const MAX_CHAINS_MODIFIER_PCT = 100;
+/** The routine builder's modifier % step up to MAX_MODIFIER_PCT. */
+const ROUTINE_MODIFIER_PCT_STEP = 5;
+/** The routine builder's modifier % step above MAX_MODIFIER_PCT (Chains only). */
+const CHAINS_HIGH_MODIFIER_PCT_STEP = 10;
 
 /**
  * The highest modifier % a mode uses: 100 for Chains, 60 for Eccentric, Smart Flex and the
- * experimental curve modes, 0 for the rest (kiosk Units.maxModifierPctForMode).
+ * experimental curve modes, 0 for the rest (the caps of the kiosk's Units.effectiveModifierPct).
  */
 export function maxModifierPctForMode(mode: string): number {
   if (mode === 'chains') return MAX_CHAINS_MODIFIER_PCT;
@@ -65,6 +69,11 @@ export function maxModifierPctForMode(mode: string): number {
 /** A stored modifier % as a whole number; anything not a finite number counts as 0. */
 function wholePct(modifierPct: number): number {
   return Number.isFinite(modifierPct) ? Math.round(modifierPct) : 0;
+}
+
+/** A routine step's stored modifier % as the builder shows it: a whole number, 0 or more. */
+export function routineModifierPctShown(modifierPct: number): number {
+  return Math.max(0, wholePct(modifierPct));
 }
 
 /**
@@ -82,8 +91,14 @@ export function effectiveModifierPct(mode: string, modifierPct: number): number 
  * (Units.clampModifierPctForMode).
  */
 const ROUTINE_MODIFIER_PCT_STEPS: number[] = [
-  ...Array.from({ length: (MAX_MODIFIER_PCT - MIN_MODIFIER_PCT) / 5 + 1 }, (_, i) => MIN_MODIFIER_PCT + i * 5),
-  ...Array.from({ length: (MAX_CHAINS_MODIFIER_PCT - MAX_MODIFIER_PCT) / 10 }, (_, i) => MAX_MODIFIER_PCT + (i + 1) * 10),
+  ...Array.from(
+    { length: (MAX_MODIFIER_PCT - MIN_MODIFIER_PCT) / ROUTINE_MODIFIER_PCT_STEP + 1 },
+    (_, i) => MIN_MODIFIER_PCT + i * ROUTINE_MODIFIER_PCT_STEP
+  ),
+  ...Array.from(
+    { length: (MAX_CHAINS_MODIFIER_PCT - MAX_MODIFIER_PCT) / CHAINS_HIGH_MODIFIER_PCT_STEP },
+    (_, i) => MAX_MODIFIER_PCT + (i + 1) * CHAINS_HIGH_MODIFIER_PCT_STEP
+  ),
 ];
 
 /** The modifier % choices for `mode` in the routine builder: empty for modes without a modifier. */

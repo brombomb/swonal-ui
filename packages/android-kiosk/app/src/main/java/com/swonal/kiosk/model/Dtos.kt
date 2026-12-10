@@ -325,7 +325,7 @@ data class AppStateResponse(
     val sessionState: SharedSessionState = SharedSessionState(),
     val daemonConnected: Boolean = false,
     val experimentalModesEnabled: Boolean = false,
-    /** The modes a routine saved through this server may use ([Units.ROUTINE_MODES] on the kiosk). */
+    /** The modes this server's routine create/update accepts ([Units.ROUTINE_MODES] on the kiosk). */
     val routineModes: List<String> = emptyList(),
     val users: List<User> = emptyList(),
     val exercises: List<Exercise> = emptyList(),

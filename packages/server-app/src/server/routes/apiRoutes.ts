@@ -277,7 +277,8 @@ const PUBLIC_USER_SELECT = {
         daemonConnected: bridge.isDaemonConnected(),
         tonalSyncConnected: bridge.isTonalSyncConnected?.() ?? false,
         experimentalModesEnabled: getExperimentalModesEnabled(),
-        // The modes a routine saved here may use (WorkoutItemSchema): the routine builder offers no others.
+        // The modes a routine saved here may use (WorkoutItemSchema): the routine builder offers an experimental
+        // mode only if it is listed.
         routineModes: RESISTANCE_MODES,
         users,
         exercises,

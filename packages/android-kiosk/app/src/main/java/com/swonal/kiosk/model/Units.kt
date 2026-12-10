@@ -81,13 +81,16 @@ object Units {
         "eccentric_reduction"
     )
 
+    /** The six standard modes (Tonal's own), in the order the routine builder cycles them. */
+    val BASE_DYNAMIC_MODES: List<String> = listOf("standard", "chains", "eccentric", "spotter", "burnout", "smart_flex")
+
     /**
-     * Every mode a routine step may hold here: the six standard modes and the experimental ones. The
-     * Companion's routine builder reads it from /api/state (`routineModes`) and offers no others; a
-     * step in an experimental mode still loads only while experimental modes are turned on.
+     * Every mode a routine step saved here may hold: [BASE_DYNAMIC_MODES] and [EXPERIMENTAL_DYNAMIC_MODES].
+     * /api/state sends it as `routineModes`; the Companion's routine builder offers an experimental mode
+     * only if it is listed. A step in an experimental mode still loads only while experimental modes are
+     * turned on.
      */
-    val ROUTINE_MODES: List<String> =
-        listOf("standard", "eccentric", "chains", "spotter", "burnout", "smart_flex") + EXPERIMENTAL_DYNAMIC_MODES
+    val ROUTINE_MODES: List<String> = BASE_DYNAMIC_MODES + EXPERIMENTAL_DYNAMIC_MODES
 
     fun isExperimentalMode(mode: String): Boolean =
         mode.lowercase(Locale.US) in EXPERIMENTAL_DYNAMIC_MODES

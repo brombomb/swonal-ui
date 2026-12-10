@@ -69,6 +69,7 @@ import {
   lowerRoutineModifierPct,
   raiseRoutineModifierPct,
   routineModifierPctForModeChange,
+  routineModifierPctShown,
   stepDisplayWeight,
 } from '../utils/units';
 import {
@@ -92,7 +93,7 @@ const DYNAMIC_MODES: Array<{ id: DynamicMode; label: string; defaultPct: number 
 
 /**
  * A routine step's modifier % in the builder: the step's saved % (0 included, as the kiosk builder shows it), and
- * buttons that step through the mode's choices (5-60, Chains on to 100), as the kiosk's % button does.
+ * buttons that step through the mode's choices (5-60 by 5, Chains on to 100 by 10) within the kiosk's per-mode range.
  */
 const RoutineModifierPctRow: React.FC<{
   mode: DynamicMode;
@@ -116,7 +117,7 @@ const RoutineModifierPctRow: React.FC<{
         >
           -
         </button>
-        <span style={{ color: 'var(--accent-ink)' }}>+{Number.isFinite(modifierPct) ? modifierPct : 0}%</span>
+        <span style={{ color: 'var(--accent-ink)' }}>+{routineModifierPctShown(modifierPct)}%</span>
         <button
           type="button"
           disabled={raisePct === null}
@@ -2573,7 +2574,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                                     <optgroup label="Experimental (Firmware ROM)">
                                       {experimentalOptions.map((m) => (
                                         <option key={m.id} value={m.id}>
-                                          [EXP] {m.label}
+                                          {/* A step's own mode this server doesn't list: shown, but a save is refused. */}
+                                          {`[EXP] ${m.label}${routineModes.includes(m.id) ? '' : " (can't save here)"}`}
                                         </option>
                                       ))}
                                     </optgroup>

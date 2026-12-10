@@ -197,37 +197,46 @@ class EmbeddedSwonalServerTest {
             }
 
             // 3. GET /api/state, POST /api/users, and PATCH /api/users/:id
+            val routineModes: List<String>
             http.newCall(Request.Builder().url("$baseUrl/api/state").get().build()).execute().use { r ->
                 assertEquals(200, r.code)
                 val obj = SwonalJson.parseToJsonElement(r.body?.string().orEmpty()).jsonObject
                 assertTrue(obj["users"]?.jsonArray?.isNotEmpty() == true)
                 // The Companion's routine builder offers only the modes listed here: the kiosk saves the
                 // experimental ones too (server-app doesn't).
+                routineModes = obj["routineModes"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty()
                 assertEquals(
                     listOf(
-                        "standard", "eccentric", "chains", "spotter", "burnout", "smart_flex",
+                        "standard", "chains", "eccentric", "spotter", "burnout", "smart_flex",
                         "bell_eccentric", "reverse_chains_eccentric", "chains_eccentric", "quadratic_eccentric",
                         "perturbation", "reverse_chains", "eccentric_reduction"
                     ),
-                    obj["routineModes"]?.jsonArray?.map { it.jsonPrimitive.content }
+                    routineModes
                 )
             }
-            // 3a. A routine with an experimental step (what the Companion builder sends) saves with its mode and %.
+            // 3a. A routine saves a step in every listed mode (what the Companion builder can send), each with its %.
+            val modeItems = routineModes.joinToString(",") { mode ->
+                """{"exerciseId":"ex-bench","sets":3,"targetReps":10,"mode":"$mode","modifierPct":35,"targetWeightLb":40}"""
+            }
             http.newCall(
                 Request.Builder().url("$baseUrl/api/templates")
                     .post(
                         (
-                            """{"userId":"u-alex","name":"Experimental","unit":"LB","blocks":[{"blockType":"STRAIGHT_SET","restSeconds":60,""" +
-                                """"items":[{"exerciseId":"ex-bench","sets":3,"targetReps":10,"mode":"bell_eccentric","modifierPct":35,"targetWeightLb":40}]}]}"""
+                            """{"userId":"u-alex","name":"Every mode","unit":"LB","blocks":[{"blockType":"CIRCUIT",""" +
+                                """"restSeconds":60,"items":[$modeItems]}]}"""
                             ).toRequestBody(jsonType)
                     )
                     .build()
             ).execute().use { r ->
                 assertEquals(201, r.code)
                 val tpl = SwonalJson.parseToJsonElement(r.body?.string().orEmpty()).jsonObject
-                val item = tpl["blocks"]!!.jsonArray[0].jsonObject["items"]!!.jsonArray[0].jsonObject
-                assertEquals("bell_eccentric", item["mode"]!!.jsonPrimitive.content)
-                assertEquals(35, item["modifierPct"]!!.jsonPrimitive.int)
+                val items = tpl["blocks"]!!.jsonArray[0].jsonObject["items"]!!.jsonArray.map { it.jsonObject }
+                assertEquals(routineModes, items.map { it["mode"]!!.jsonPrimitive.content })
+                // Every step in a mode with a modifier keeps its %, the experimental ones included.
+                val modifierPcts = items
+                    .filter { com.swonal.kiosk.model.Units.modeSupportsModifier(it["mode"]!!.jsonPrimitive.content) }
+                    .map { it["modifierPct"]!!.jsonPrimitive.int }
+                assertEquals(List(10) { 35 }, modifierPcts)
             }
             val createdUserId: String
             http.newCall(
