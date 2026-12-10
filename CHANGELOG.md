@@ -2,6 +2,21 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.30.0](https://github.com/brombomb/swonal-ui/compare/v2.29.0...v2.30.0) (2026-12-10)
+
+
+### New Features
+
+* **history:** add muscle recovery and readiness dashboard ([#231](https://github.com/brombomb/swonal-ui/issues/231)) ([d39c2c7](https://github.com/brombomb/swonal-ui/commit/d39c2c7040e43be65fb514016c0585863bffb996))
+* **kiosk:** ladders and badges in the Awards tab ([#211](https://github.com/brombomb/swonal-ui/issues/211)) ([f73a353](https://github.com/brombomb/swonal-ui/commit/f73a353e929960560a0ba37bdff53d2b0bfd8ae3))
+* **kiosk:** type a routine block's rest on a keypad ([#236](https://github.com/brombomb/swonal-ui/issues/236)) ([92e38f0](https://github.com/brombomb/swonal-ui/commit/92e38f08cd290f003cdf42ad7bc09725521dfdf5))
+
+
+### Bug Fixes
+
+* **daemon:** stay up and keep reconnecting when the first motor link bring-up fails ([#239](https://github.com/brombomb/swonal-ui/issues/239)) ([25d6731](https://github.com/brombomb/swonal-ui/commit/25d673156a0f43c0a73cd20061134655704b9f87))
+* **kiosk:** line up the History Summary's LAST pills with Week and Month ([#237](https://github.com/brombomb/swonal-ui/issues/237)) ([f107d72](https://github.com/brombomb/swonal-ui/commit/f107d72f0708741290bdcb13c9c75f1518962f09))
+
 ## [2.29.0](https://github.com/brombomb/swonal-ui/compare/v2.28.0...v2.29.0) (2026-12-08)
 
 
