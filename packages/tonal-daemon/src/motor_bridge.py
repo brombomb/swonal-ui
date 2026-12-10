@@ -798,6 +798,8 @@ class LoopStallWatchdog:
         takes its own threading lock, so the frame can't interleave with one the loop is writing.
         If that lock is held by a write that hangs, this thread waits, but _fire() does not."""
         try:
+            # Not through _write_disengage(): its record only matters to a process that goes on,
+            # and this one exits next.
             off()
         except Exception as exc:
             logger.warning("Loop-stall last-resort WEIGHT OFF failed: %s", exc)
@@ -931,10 +933,11 @@ class MotorBridge:
         # the disengage to it meanwhile (see _telemetry_loop_failsafe()).
         self._bring_up_sends_disengage = False
         # The latest disengage write: the one record the disengage confirmation reads (see
-        # _board_disengage_confirmed()). Every disengage write (WEIGHT OFF and the cutoffs, the
-        # telemetry-loop fail-safe's, a bring-up's or reconnect's own) goes through
-        # _write_disengage(), which sets it. _off_write_gen counts the writes started, so only the
-        # latest one's end is recorded. _off_write_outcome: None before any write (and after a
+        # _board_disengage_confirmed()). Every disengage write but the loop-stall watchdog's
+        # last-resort one (WEIGHT OFF and the cutoffs, the telemetry-loop fail-safe's, a bring-up's
+        # or reconnect's own) goes through _write_disengage(), which sets it. _off_write_gen counts
+        # the writes started, so only the latest one's end is recorded. _off_write_outcome: None
+        # before any write (and after a
         # read-only bring-up or reconnect, see _mark_disengaged()), "pending" while it runs,
         # "failed" if it raised, "returned" once it returned. _off_write_baseline: the sample that
         # was current when it returned, which confirms nothing.
@@ -1838,7 +1841,8 @@ class MotorBridge:
 
     async def _write_disengage(self, ctrl: Any, keep_lock_if_cancelled: bool = False) -> Any:
         """Send one disengage write to `ctrl` and record it as the latest one, the record
-        _board_disengage_confirmed() reads. Every disengage write goes through here.
+        _board_disengage_confirmed() reads. Every disengage write but the loop-stall watchdog's
+        last-resort one goes through here.
 
         Returns the sample that was current when the write returned (the baseline): it confirms
         nothing. Nothing moves before the write has ended: while it runs the record says
