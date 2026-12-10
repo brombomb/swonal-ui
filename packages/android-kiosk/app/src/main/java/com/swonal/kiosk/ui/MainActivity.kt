@@ -2042,26 +2042,13 @@ class MainActivity : AppCompatActivity() {
         val showModifierRow = Units.modeSupportsModifier(norm)
         binding.modifierControlRow.visibility = if (showModifierRow) View.VISIBLE else View.GONE
         if (showModifierRow) {
-            val addedLb = Units.calculateDynamicAddedWeightLb(targetWeightLb, norm, effPct)
-            val addedDisp = Units.formatCompactWeight(addedLb, unit)
-            binding.tvModifierModeLabel.text = "${norm.replace('_', ' ').uppercase(Locale.US)} EXTRA LOAD"
-            binding.tvModifierValue.text = "+$effPct% (+$addedDisp $unit)"
+            // The load the modifier % adds (or, for Eccentric Reduction, takes off the lowering phase).
+            val modifierLb = Units.calculateDynamicAddedWeightLb(targetWeightLb, norm, effPct)
+            val modifierDisp = Units.formatCompactWeight(modifierLb, unit)
+            binding.tvModifierModeLabel.text = ModeWording.modifierLabel(norm)
+            binding.tvModifierValue.text = ModeWording.modifierValue(norm, effPct, modifierDisp, unit)
         }
-        binding.tvModeDescription.text = when (norm) {
-            "eccentric" -> "Eccentric — Adds +$effPct% extra load during the lowering phase"
-            "chains" -> "Chains — Progressively adds up to +$effPct% as you extend the cables"
-            "spotter" -> "Spotter — Automatically reduces weight if you slow down or stall mid-rep"
-            "burnout" -> "Burnout — Gradually drops weight as you fatigue so you can push further"
-            "smart_flex" -> "Smart Flex — Dynamically adds up to +$effPct% at your strongest point"
-            "bell_eccentric" -> "Experimental: Bell + Eccentric — Bell curve resistance with +$effPct% eccentric load"
-            "reverse_chains_eccentric" -> "Experimental: Rev Chains + Ecc — Heavier at start with +$effPct% eccentric load"
-            "chains_eccentric" -> "Experimental: Chains + Ecc — Progressive chains with +$effPct% eccentric load"
-            "quadratic_eccentric" -> "Experimental: Quad + Ecc — Quadratic ascending curve with +$effPct% eccentric load"
-            "perturbation" -> "Experimental: Perturbation — Oscillating stability load up to +$effPct%"
-            "reverse_chains" -> "Experimental: Reverse Chains — Heavier at the bottom (+$effPct%), lighter at full extension"
-            "eccentric_reduction" -> "Experimental: Eccentric Reduction — Reduces resistance during the lowering phase ($effPct%)"
-            else -> "Standard — Constant resistance through the full range of motion"
-        }
+        binding.tvModeDescription.text = ModeWording.description(norm, effPct)
     }
 
     private fun rebuildProfilePills(ui: KioskUiState) {

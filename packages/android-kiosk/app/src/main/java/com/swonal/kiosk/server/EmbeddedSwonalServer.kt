@@ -3,6 +3,7 @@ package com.swonal.kiosk.server
 import com.swonal.kiosk.model.AccessoryCatalog
 import com.swonal.kiosk.model.LOAD_REFUSED_ENGAGED
 import com.swonal.kiosk.model.SwonalJson
+import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.UnknownExerciseException
 import com.swonal.kiosk.model.WeightLimits
 import com.swonal.kiosk.net.MotorSend
@@ -773,15 +774,13 @@ class EmbeddedSwonalServer(
                         runCatching { send("""{"type":"error","message":"Invalid weight profile"}""") }
                         return
                     }
-                    if (profile != null && com.swonal.kiosk.model.Units.isExperimentalMode(profile) && !repo.prefs.experimentalModesEnabled) {
-                        runCatching {
-                            send("""{"type":"error","message":"Experimental resistance modes are disabled; opt in from Admin settings first"}""")
-                        }
-                        return
-                    }
+                    // Checked here too with no profile (the repository then sends the mode the kiosk shows),
+                    // so the reply says why. A locked kiosk is refused as locked by setWeight.
+                    if (experimentalModeRefused(profile)) return sendExperimentalModesOff("set_weight")
                     val mod = obj["modifier_pct"]?.jsonPrimitive?.intOrNull?.coerceIn(0, 100)
                     if (repo.setWeight(w, profile, mod, allowWhileEngaged = false, byLifter = true) == MotorSend.REFUSED) {
-                        sendRefusal("set_weight")
+                        // Experimental modes turned off since the check above are why the repository refused it, if so.
+                        if (experimentalModeRefused(profile)) sendExperimentalModesOff("set_weight") else sendRefusal("set_weight")
                     }
                 }
                 "disable_weight" -> repo.disableWeight()
@@ -837,8 +836,8 @@ class EmbeddedSwonalServer(
 
         /**
          * A step_load: the next step's attachment and weight from a Companion that only asks. Checked
-         * here (a usable id; a known attachment; a weight in range, as a set_weight's); then the
-         * repository sends it now or owes it until the weight is off
+         * here (a usable id; a known attachment; a weight in range and a mode the kiosk may send, as a
+         * set_weight's); then the repository sends it now or owes it until the weight is off
          * ([SwonalRepository.applyRemoteStepLoad]). This client alone hears back, with step_load_status.
          */
         private fun handleStepLoad(obj: JsonObject) {
@@ -877,6 +876,10 @@ class EmbeddedSwonalServer(
                 // As set_weight: validated in upper case, sent lower case.
                 profile = rawProfile?.uppercase(Locale.US)?.takeIf { it in VALID_WEIGHT_PROFILES }?.lowercase(Locale.US)
                 if (rawProfile != null && profile == null) return invalid("Invalid weight profile")
+                // Refused whole, attachment too, as an invalid profile is. Taken, its weight would be owed and never go
+                // out (setWeight refuses an experimental mode while they are off), and the lifter told it loads once the
+                // weight is off. A locked kiosk is still answered LOCKED (by applyRemoteStepLoad).
+                if (experimentalModeRefused(profile)) return invalid(STEP_LOAD_EXPERIMENTAL_MODES_OFF)
                 // Given but not a whole number: refused, never taken as the current modifier.
                 mod = obj["modifier_pct"]?.takeIf { it !is JsonNull }?.let { raw ->
                     ((raw as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull ?: return invalid("Invalid modifier_pct"))
@@ -923,13 +926,35 @@ class EmbeddedSwonalServer(
          * weight may be on (code ENGAGED, as the daemon's own refusal). Only this client is told.
          */
         private fun sendRefusal(command: String) {
-            val locked = repo.uiStateFlow.value.authRequired
+            if (repo.uiStateFlow.value.authRequired) sendError(command, REFUSED_LOCKED, "Kiosk is locked")
+            else sendError(command, LOAD_REFUSED_ENGAGED, "Refused: weight is engaged")
+        }
+
+        /**
+         * Whether a weight in [profile] is refused because its mode is experimental and experimental
+         * modes are off, on a kiosk that isn't locked (a locked one is refused as locked). With no
+         * [profile], the mode the kiosk shows ([SwonalRepository.telemetryFlow]), which setWeight then
+         * sends: the motor can still be on an experimental mode after they are turned off, until its
+         * next Weight On. Checked before engaged: turning the weight off wouldn't let it go out.
+         */
+        private fun experimentalModeRefused(profile: String?): Boolean =
+            !repo.uiStateFlow.value.authRequired &&
+                Units.isExperimentalMode(profile ?: repo.telemetryFlow.value.profileMode) &&
+                !repo.prefs.experimentalModesEnabled
+
+        /**
+         * [command] refused because its mode is experimental and experimental modes are off. No code:
+         * it isn't a motor refusal, and nothing the lifter does on the motor makes it go out.
+         */
+        private fun sendExperimentalModesOff(command: String) = sendError(command, null, EXPERIMENTAL_MODES_OFF)
+
+        private fun sendError(command: String, code: String?, message: String) {
             runCatching {
                 send(SwonalJson.encodeToString(buildJsonObject {
                     put("type", "error")
                     put("command", command)
-                    put("code", if (locked) REFUSED_LOCKED else LOAD_REFUSED_ENGAGED)
-                    put("message", if (locked) "Kiosk is locked" else "Refused: weight is engaged")
+                    code?.let { put("code", it) }
+                    put("message", message)
                 }))
             }
         }
@@ -952,6 +977,18 @@ class EmbeddedSwonalServer(
 
         /** Error code of a /ws command refused because the kiosk is locked. */
         const val REFUSED_LOCKED = "LOCKED"
+
+        /**
+         * A /ws set_weight refused because its mode (the one it names, or with none the kiosk's) is
+         * experimental and experimental modes are off.
+         */
+        const val EXPERIMENTAL_MODES_OFF =
+            "Experimental resistance modes are off on the kiosk: pick another mode, or turn them on under Settings > Admin & System"
+
+        /** A step load refused, attachment and weight, because its mode is experimental and they are off. */
+        const val STEP_LOAD_EXPERIMENTAL_MODES_OFF =
+            "Experimental resistance modes are off on the kiosk, so this step's attachment and weight were not loaded. " +
+                "Set another mode for this step, or turn them on under Settings > Admin & System."
 
         private val VALID_WEIGHT_PROFILES = setOf(
             "STANDARD",
