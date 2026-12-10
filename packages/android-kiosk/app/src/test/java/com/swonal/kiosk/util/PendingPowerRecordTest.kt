@@ -115,7 +115,7 @@ class PendingPowerRecordTest {
         }
     }
 
-    private fun fileStore(file: TempRecordFile, legacy: PendingPowerRecord.Stored? = null) =
+    private fun fileStore(file: PendingPowerRecord.RecordFile, legacy: PendingPowerRecord.Stored? = null) =
         PendingPowerRecord.FileStore(file, bootId = { "boot-1" }, elapsedMs = { 1_000L }, legacyRead = { legacy })
 
     @Test
@@ -190,5 +190,81 @@ class PendingPowerRecordTest {
         assertFalse(store.write(Phase.DISPATCH_POSSIBLE))
         file.writeLandsDifferently = false
         assertTrue(store.write(Phase.DISPATCH_POSSIBLE))
+    }
+
+    /** [android.util.AtomicFile]'s write half on Android 6, on real files: the backup is `<base>.bak`. */
+    private class Api23AtomicWriter(private val base: java.io.File) : PendingPowerRecord.AtomicWriter {
+        private val backup = java.io.File(base.path + ".bak")
+        override fun startWrite(): java.io.FileOutputStream {
+            if (base.exists()) {
+                if (!backup.exists()) base.renameTo(backup) else base.delete()
+            }
+            return java.io.FileOutputStream(base)
+        }
+        override fun finishWrite(out: java.io.FileOutputStream) {
+            runCatching { out.fd.sync() } // Android 6 ignores a failure here
+            out.close()
+            backup.delete()
+        }
+        override fun failWrite(out: java.io.FileOutputStream) {
+            out.close()
+            base.delete()
+            backup.renameTo(base)
+        }
+    }
+
+    /** A record file written through [PendingPowerRecord.writeAtomically] with [sync]. */
+    private class SyncedRecordFile(dir: java.io.File, var sync: (java.io.FileDescriptor) -> Unit) : PendingPowerRecord.RecordFile {
+        override val base = java.io.File(dir, "pending_power_record")
+        private val backup = java.io.File(base.path + ".bak")
+        var syncs = 0
+        override fun read(): ByteArray? = when {
+            backup.exists() -> backup.readBytes()
+            base.exists() -> base.readBytes()
+            else -> null
+        }
+        override fun write(bytes: ByteArray): Boolean =
+            PendingPowerRecord.writeAtomically(Api23AtomicWriter(base), bytes) { fd -> syncs++; sync(fd) }
+        override fun delete() {
+            base.delete()
+            backup.delete()
+        }
+    }
+
+    @Test
+    fun `the record is synced before the write is finished`(@org.junit.jupiter.api.io.TempDir dir: java.io.File) {
+        val file = SyncedRecordFile(dir) { it.sync() }
+        val store = fileStore(file)
+        assertTrue(store.write(Phase.DISPATCH_POSSIBLE))
+        assertEquals(1, file.syncs)
+        assertEquals("DISPATCH_POSSIBLE", store.read()?.phase)
+    }
+
+    @Test
+    fun `a failed sync isn't saved - the restart is refused, and the previous record is back with nothing left over`(
+        @org.junit.jupiter.api.io.TempDir dir: java.io.File
+    ) {
+        val file = SyncedRecordFile(dir) { it.sync() }
+        val store = fileStore(file)
+        assertTrue(store.write(Phase.PREPARING))
+        file.sync = { throw java.io.SyncFailedException("sync failed") }
+        assertFalse(store.write(Phase.DISPATCH_POSSIBLE))
+        // failWrite put the previous record back, and no backup is left over.
+        assertEquals("PREPARING", store.read()?.phase)
+        assertTrue(file.base.exists())
+        assertFalse(java.io.File(file.base.path + ".bak").exists())
+        assertFalse(java.io.File(file.base.path + ".new").exists())
+        // So the command isn't dispatched.
+        assertEquals(
+            PowerActionLockPolicy.BeforeCommand.REFUSE_RECORD_NOT_SAVED,
+            kotlinx.coroutines.runBlocking {
+                PowerActionLockPolicy.recordDispatchAndRecheck(
+                    listening = true,
+                    recordDispatch = { store.write(Phase.DISPATCH_POSSIBLE) },
+                    weightReportedOn = { false },
+                    ownershipUncertain = { false }
+                )
+            }
+        )
     }
 }

@@ -70,6 +70,39 @@ object PendingPowerRecord {
         fun delete()
     }
 
+    /** The write half of [android.util.AtomicFile], so [writeAtomically] can be tested. */
+    interface AtomicWriter {
+        fun startWrite(): java.io.FileOutputStream
+        fun finishWrite(out: java.io.FileOutputStream)
+        fun failWrite(out: java.io.FileOutputStream)
+    }
+
+    /**
+     * Writes [bytes] through [writer], and [sync]s them to storage itself before `finishWrite()`:
+     * on Android 6, `AtomicFile.finishWrite()` ignores a failed sync, so the record could seem saved
+     * while only in the page cache. A failed sync (`SyncFailedException`, an `IOException`) runs
+     * `failWrite()`, which puts the previous record back, and returns false: the caller fails
+     * closed. `finishWrite()`'s own sync is then redundant, and harmless.
+     */
+    fun writeAtomically(
+        writer: AtomicWriter,
+        bytes: ByteArray,
+        sync: (java.io.FileDescriptor) -> Unit = { it.sync() }
+    ): Boolean {
+        var out: java.io.FileOutputStream? = null
+        return try {
+            out = writer.startWrite()
+            out.write(bytes)
+            out.flush()
+            sync(out.fd)
+            writer.finishWrite(out)
+            true
+        } catch (_: java.io.IOException) {
+            out?.let { runCatching { writer.failWrite(it) } }
+            false
+        }
+    }
+
     /**
      * The record in a [RecordFile]. Unlike `SharedPreferences.commit()` on Android 6, which can
      * report success without the file changing after an earlier failed write, [clear] checks the
