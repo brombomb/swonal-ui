@@ -100,10 +100,11 @@ TELEMETRY_LOOP_ERROR_LOG_INTERVAL_SEC = 10.0
 LOOP_STALL_TIMEOUT_SEC = 10.0
 LOOP_STALL_CHECK_INTERVAL_SEC = 1.0
 # A bring-up or reconnect pauses the watchdog (see _pauses_loop_stall_watchdog()): swolectl's
-# handshake alone can wait 4 x 3 s for frames, plus up to 1 s per write and
-# LINK_DISENGAGE_CONFIRM_SEC. Pauses stop covering a loop that hasn't ticked once the oldest one in
-# progress has lasted this long, and no tick at all for this plus LOOP_STALL_TIMEOUT_SEC is a stall
-# whatever pauses there are (see LoopStallWatchdog.check()).
+# handshake alone can wait 4 x 3 s for frames, plus up to 1 s per write, LINK_DISENGAGE_CONFIRM_SEC
+# and, after a WEIGHT OFF sent meanwhile, BRING_UP_LATEST_OFF_CONFIRM_SEC. Pauses stop covering a
+# loop that hasn't ticked once the oldest one in progress has lasted this long, and no tick at all
+# for this plus LOOP_STALL_TIMEOUT_SEC is a stall whatever pauses there are (see
+# LoopStallWatchdog.check()).
 LOOP_STALL_PAUSE_MAX_SEC = 60.0
 # How long the watchdog waits for its last-resort WEIGHT OFF and its CRITICAL log line before it
 # exits anyway (swolectl's serial write timeout is 1 s).
