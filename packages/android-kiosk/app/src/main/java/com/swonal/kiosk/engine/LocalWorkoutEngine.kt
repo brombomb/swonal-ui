@@ -1379,19 +1379,19 @@ class LocalWorkoutEngine(
 
     // --- Helpers ---
 
-    private fun normalizeBlocksToCanonicalLb(blocks: List<WorkoutBlock>, unit: String): List<WorkoutBlock> {
-        if (!Units.isKg(unit)) return blocks
-        return blocks.map { b ->
+    /**
+     * Each step's weight, given in [unit], as canonical lb on the dial's 0.5 lb grid within
+     * 5-200 lb ([Units.parseDisplayWeightToLb]): kg converted, lb rounded (as server-app's
+     * `toCanonicalLb` does), so a routine never stores a weight the motor would round anyway.
+     */
+    private fun normalizeBlocksToCanonicalLb(blocks: List<WorkoutBlock>, unit: String): List<WorkoutBlock> =
+        blocks.map { b ->
             b.copy(
                 items = b.items.map { item ->
-                    item.copy(
-                        targetWeightLb = (round((item.targetWeightLb * Units.KG_TO_LB) * 2.0) / 2.0)
-                            .coerceIn(Units.MIN_WEIGHT_LB, Units.MAX_WEIGHT_LB)
-                    )
+                    item.copy(targetWeightLb = Units.parseDisplayWeightToLb(item.targetWeightLb, unit))
                 }
             )
         }
-    }
 
     private fun sanitizeMediaUrl(raw: String?): String? {
         val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null

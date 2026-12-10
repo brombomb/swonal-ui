@@ -65,6 +65,21 @@ object Units {
         return limits.clamp(halfRounded)
     }
 
+    /**
+     * The canonical lb a routine builder step saves, from [displayWeight] (in [unit]) as the builder
+     * shows it. [savedWeightLb] is the weight the step was saved with (null for a new step): while
+     * the step still shows it as [formatDisplayWeight] did when the builder opened, it is kept as is,
+     * so re-saving a routine never moves a weight nobody changed (0.5 kg display rounding would move
+     * most lb weights by up to 0.5 lb). Otherwise [displayWeight] converts as the keypad's does
+     * ([parseDisplayWeightToLb]).
+     */
+    fun routineStepWeightLbToSave(displayWeight: Double, unit: String, savedWeightLb: Double?): Double =
+        if (savedWeightLb != null && formatDisplayWeight(savedWeightLb, unit) == displayWeight) {
+            savedWeightLb
+        } else {
+            parseDisplayWeightToLb(displayWeight, unit)
+        }
+
     fun stepWeightLb(
         currentLb: Double,
         deltaDisplay: Double,

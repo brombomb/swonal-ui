@@ -45,6 +45,11 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
         var sets: Int = 3,
         var targetReps: Int = 10,
         var targetWeightDisplay: Double = 45.0,
+        /**
+         * The canonical lb the step was saved with, or null for a new step: saved again as is while
+         * [targetWeightDisplay] still shows it ([Units.routineStepWeightLbToSave]).
+         */
+        val savedWeightLb: Double? = null,
         var mode: String = "standard",
         var modifierPct: Int = 0,
         /** HANDLES / BAR / ROPE, or null to follow the lifter's default (then the exercise's own). */
@@ -111,8 +116,11 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                             sets = item.sets,
                             targetReps = item.targetReps,
                             targetWeightDisplay = Units.formatDisplayWeight(item.targetWeightLb, unit),
+                            savedWeightLb = item.targetWeightLb,
                             mode = item.mode,
-                            modifierPct = item.modifierPct,
+                            // What the motor command applies: a % saved above the mode's cap by
+                            // another client shows (and saves) as the cap, not as a % never lifted.
+                            modifierPct = Units.effectiveModifierPct(item.mode, item.modifierPct),
                             accessory = Accessories.normalize(item.accessory),
                             autoWeight = item.autoWeight
                         )
@@ -438,15 +446,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                 })
                 val baseModes = listOf("standard", "chains", "eccentric", "spotter", "burnout", "smart_flex")
                 val modes = if (ui.experimentalModesEnabled) {
-                    baseModes + listOf(
-                        "bell_eccentric",
-                        "reverse_chains_eccentric",
-                        "chains_eccentric",
-                        "quadratic_eccentric",
-                        "perturbation",
-                        "reverse_chains",
-                        "eccentric_reduction"
-                    )
+                    baseModes + Units.EXPERIMENTAL_DYNAMIC_MODES
                 } else {
                     baseModes
                 }
@@ -689,12 +689,13 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                     targetReps = item.targetReps.coerceIn(1, 200),
                     mode = item.mode,
                     modifierPct = Units.routineItemModifierPct(item.mode, item.modifierPct),
-                    // AUTO items store 45 lb as the first-time weight for lifters with Auto-Adjust OFF
-                    // (and for clients that don't know the flag); converted to canonical lb on save.
+                    // In canonical lb (saved with CANONICAL_UNIT below). AUTO items store 45 lb as the
+                    // first-time weight for lifters with Auto-Adjust OFF (and for clients that don't
+                    // know the flag).
                     targetWeightLb = if (item.autoWeight) {
-                        Units.formatDisplayWeight(AutoAdjust.FIXED_DEFAULT_WEIGHT_LB, unit, exact = true)
+                        AutoAdjust.FIXED_DEFAULT_WEIGHT_LB
                     } else {
-                        item.targetWeightDisplay
+                        Units.routineStepWeightLbToSave(item.targetWeightDisplay, unit, item.savedWeightLb)
                     },
                     accessory = Accessories.normalize(item.accessory),
                     autoWeight = item.autoWeight
@@ -716,7 +717,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                         name = cleanName,
                         description = draftDescription.trim().ifEmpty { null },
                         blocks = blocks,
-                        unit = unit,
+                        unit = CANONICAL_UNIT,
                         scheduleDays = selectedDays.sorted()
                     )
                 } else {
@@ -725,7 +726,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                         name = cleanName,
                         description = draftDescription.trim().ifEmpty { null },
                         blocks = blocks,
-                        unit = unit,
+                        unit = CANONICAL_UNIT,
                         scheduleDays = selectedDays.sorted()
                     )
                 }
@@ -751,6 +752,9 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
 
     companion object {
         private const val ARG_TEMPLATE_ID = "template_id"
+
+        /** The unit the engine gets with the saved steps: each step's weight is converted to canonical lb first. */
+        private const val CANONICAL_UNIT = "LB"
 
         fun newInstance(templateId: String? = null, onSaved: (() -> Unit)? = null): RoutineBuilderDialog {
             return RoutineBuilderDialog().apply {
