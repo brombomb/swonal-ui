@@ -78,6 +78,7 @@ import {
   voiceActionRunsAtOnce,
   voiceActionWaitsForWeightOff,
   voiceActionFollowsWorkout,
+  voiceOfferMovedOn,
   voiceWorkoutPosition,
   VOICE_WORKOUT_CHANGED_REPLY,
   voiceDialRangeReply,
@@ -491,6 +492,11 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
   // Bumped by each heard utterance, and when Voice stops or the lifter changes, so a slow coach answer doesn't
   // replace a newer suggestion or bring one back.
   const voiceAskSeqRef = useRef(0);
+  // Bumped only by a heard utterance and by Voice stopping: what makes a tap's result no longer the latest. A
+  // lifter change doesn't (a Work-In set the tap logs rotates the lifter itself).
+  const voiceHeardSeqRef = useRef(0);
+  // Where the pending offer was heard ([voiceWorkoutPosition], the rest timer): checked again as it is tapped.
+  const pendingVoiceHeardAtRef = useRef<{ workoutAt: string; restAt: number | null }>({ workoutAt: '', restAt: null });
   // An offer was heard for the lifter who was active then (and is labeled in their unit).
   useEffect(() => {
     voiceAskSeqRef.current++;
@@ -504,9 +510,18 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     currentStep,
     setGeneration
   );
+  // A Skip Rest offer was also heard for the rest timer as it stood: a new rest, or time added on another device,
+  // drops it. Compared with where the offer was heard, not just on a change: an offer made from the new position
+  // before this effect runs stays.
+  const voiceRestAt = sessionState.restTimerEndsAt ?? null;
   useEffect(() => {
-    setPendingVoiceAction((current) => (current && voiceActionFollowsWorkout(current) ? null : current));
-  }, [voiceWorkoutAt]);
+    setPendingVoiceAction((current) => {
+      const heard = pendingVoiceHeardAtRef.current;
+      return current && voiceOfferMovedOn(current, heard.workoutAt, heard.restAt, voiceWorkoutAt, voiceRestAt)
+        ? null
+        : current;
+    });
+  }, [voiceWorkoutAt, voiceRestAt]);
   const voiceMicActiveRef = useRef(false);
   const voicePauseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const voicePendingRef = useRef('');
@@ -566,6 +581,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     profileMode: telemetry.profile_mode as string,
     modifierPct: telemetry.modifier_pct,
     workoutAt: voiceWorkoutAt,
+    restAt: voiceRestAt,
   });
   useLayoutEffect(() => {
     executeCompanionVoiceActionRef.current = executeCompanionVoiceAction;
@@ -575,18 +591,27 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
       profileMode: telemetry.profile_mode,
       modifierPct: telemetry.modifier_pct,
       workoutAt: voiceWorkoutAt,
+      restAt: voiceRestAt,
     };
   });
 
   /**
-   * Runs [action] (the latest handler: state may have changed since it was heard) and says what it did. For a
-   * heard command ([ask]): if Voice stopped, a newer utterance or a lifter change came while it ran, what it did
-   * stands, but its reply is no longer the latest, and isn't shown or spoken. A tap's own result is always shown.
+   * Runs [action] (the latest handler: state may have changed since it was heard) and says what it did. If its
+   * reply is no longer the latest when it is done, what it did stands, but the reply isn't spoken and the reply line
+   * keeps the newer one: for a heard command ([ask]), Voice stopped, a newer utterance or a lifter change came while
+   * it ran, and it shows nothing; for a tap, Voice stopped or a newer utterance came (a lifter change, such as the
+   * Work-In rotation its own set log makes, doesn't count), and its result still shows as a toast, so "Could not
+   * log the set." reaches the lifter.
    */
   const runVoiceAction = async (action: CoachSuggestedAction, ask?: number) => {
+    const tappedAt = voiceHeardSeqRef.current;
     // A "complete set" reply waits for the log and says what it did.
     const confirmText = await executeCompanionVoiceActionRef.current(action);
-    if (ask !== undefined && ask !== voiceAskSeqRef.current) return;
+    const stale = ask !== undefined ? ask !== voiceAskSeqRef.current : tappedAt !== voiceHeardSeqRef.current;
+    if (stale) {
+      if (ask === undefined) showToast(`${action.label}: ${confirmText}`);
+      return;
+    }
     setVoiceCoachReply(confirmText);
     showToast(`${action.label}: ${confirmText}`);
     speakCoachAudio(spokenVoiceText(confirmText), voiceLatestRef.current.soundMuted);
@@ -597,9 +622,15 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
    * the reply names the weight button; anything else is offered as a button and changes nothing until tapped.
    * Nothing happens if a newer utterance, Voice stopping or a lifter change ([ask] is stale) came since. The offer
    * is shown, not spoken: the microphone would hear it, and a new utterance replaces the offer. A workout offer
-   * isn't made once the workout moved on since it was heard ([workoutAt]).
+   * isn't made once the workout moved on since it was heard ([workoutAt]), nor a Skip Rest once the rest timer
+   * changed ([restAt]).
    */
-  const takeHeardVoiceAction = async (action: CoachSuggestedAction, ask: number, workoutAt: string) => {
+  const takeHeardVoiceAction = async (
+    action: CoachSuggestedAction,
+    ask: number,
+    workoutAt: string,
+    restAt: number | null
+  ) => {
     if (ask !== voiceAskSeqRef.current) return;
     if (voiceActionRunsAtOnce(action)) {
       setPendingVoiceAction(null);
@@ -610,11 +641,12 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
       setVoiceCoachReply(VOICE_ENGAGE_REPLY);
       return;
     }
-    const { activeUnit: unit, profileMode, modifierPct, workoutAt: workoutNow } = voiceLatestRef.current;
-    if (voiceActionFollowsWorkout(action) && workoutAt !== workoutNow) {
+    const { activeUnit: unit, profileMode, modifierPct, workoutAt: workoutNow, restAt: restNow } = voiceLatestRef.current;
+    if (voiceOfferMovedOn(action, workoutAt, restAt, workoutNow, restNow)) {
       setVoiceCoachReply(VOICE_WORKOUT_CHANGED_REPLY);
       return;
     }
+    pendingVoiceHeardAtRef.current = { workoutAt, restAt };
     setPendingVoiceAction(offeredVoiceAction(action, unit, profileMode, modifierPct));
     setVoiceCoachReply(VOICE_SUGGESTION_REPLY);
   };
@@ -626,6 +658,16 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
       // As on the kiosk: a coach load change waits for the weight off, and the offer stays.
       setVoiceCoachReply(COACH_LOAD_WHILE_ENGAGED_REPLY);
       showToast(COACH_LOAD_WHILE_ENGAGED_REPLY);
+      return;
+    }
+    // The workout (or the rest timer, for a Skip Rest) moved on since it was heard, and the render that showed it
+    // hasn't dropped it yet: nothing is sent.
+    const heard = pendingVoiceHeardAtRef.current;
+    const { workoutAt: workoutNow, restAt: restNow } = voiceLatestRef.current;
+    if (voiceOfferMovedOn(action, heard.workoutAt, heard.restAt, workoutNow, restNow)) {
+      setPendingVoiceAction((current) => (current === action ? null : current));
+      setVoiceCoachReply(VOICE_WORKOUT_CHANGED_REPLY);
+      showToast(VOICE_WORKOUT_CHANGED_REPLY);
       return;
     }
     // As on the kiosk: a load the dial no longer sends as shown (the mode changed since, or a step would pass
@@ -646,7 +688,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     if (!trimmed) return;
     setLastVoiceHeard(trimmed);
     const ask = ++voiceAskSeqRef.current;
-    const workoutAt = voiceLatestRef.current.workoutAt;
+    voiceHeardSeqRef.current++;
+    const { workoutAt, restAt } = voiceLatestRef.current;
     setPendingVoiceAction(null);
     // A weight-off phrase anywhere ("next set, rack it") runs at once, also with no lifter active.
     if (isDisengageVoiceCommand(trimmed)) {
@@ -658,7 +701,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     const fastAction = matchClientVoiceCommand(trimmed, activeUnit);
     const handledClientSide = fastAction !== null;
     if (fastAction) {
-      await takeHeardVoiceAction(fastAction, ask, workoutAt);
+      await takeHeardVoiceAction(fastAction, ask, workoutAt, restAt);
     }
 
     try {
@@ -690,7 +733,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
               : rawServerAction
             : null;
         if (safeServerAction && !handledClientSide) {
-          await takeHeardVoiceAction(safeServerAction, ask, workoutAt);
+          await takeHeardVoiceAction(safeServerAction, ask, workoutAt, restAt);
         } else if (!handledClientSide && ask === voiceAskSeqRef.current) {
           setVoiceCoachReply(data.reply);
           speakCoachAudio(spokenVoiceText(data.reply), voiceLatestRef.current.soundMuted);
@@ -712,6 +755,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
   const stopCompanionVoice = () => {
     voiceMicActiveRef.current = false;
     voiceAskSeqRef.current++;
+    voiceHeardSeqRef.current++;
     setPendingVoiceAction(null);
     if (voicePauseTimerRef.current) {
       clearTimeout(voicePauseTimerRef.current);

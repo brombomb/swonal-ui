@@ -425,6 +425,22 @@ export function voiceWorkoutPosition(
   return [sessionId ?? '', exerciseId ?? '', step?.stepIndex ?? '', step?.setNumber ?? '', setGeneration].join('|');
 }
 
+/**
+ * Whether a workout offer ([voiceActionFollowsWorkout]) heard at one position ([heardWorkoutAt], and the rest timer
+ * it saw, [heardRestAt]) no longer applies now: the workout moved on, or, for a Skip Rest, the rest timer changed (a
+ * new rest, or time added on another device), so it would skip a rest it wasn't heard for.
+ */
+export function voiceOfferMovedOn(
+  action: CoachSuggestedAction,
+  heardWorkoutAt: string,
+  heardRestAt: number | null,
+  workoutAtNow: string,
+  restAtNow: number | null
+): boolean {
+  if (!voiceActionFollowsWorkout(action)) return false;
+  return heardWorkoutAt !== workoutAtNow || (action.type === 'skip_rest' && heardRestAt !== restAtNow);
+}
+
 /** Shown instead of a workout offer heard before the workout moved on. */
 export const VOICE_WORKOUT_CHANGED_REPLY = 'The workout changed since. Say it again.';
 

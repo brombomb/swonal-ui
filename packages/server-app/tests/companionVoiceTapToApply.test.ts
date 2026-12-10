@@ -18,6 +18,7 @@ import {
   voiceActionWaitsForWeightOff,
   voiceActionFollowsWorkout,
   voiceDialRangeReply,
+  voiceOfferMovedOn,
   voiceWorkoutPosition,
   VOICE_WORKOUT_CHANGED_REPLY,
 } from '../src/client/src/utils/voiceCommands';
@@ -212,8 +213,8 @@ describe('Companion Voice: tap to apply', () => {
     expect(ask.indexOf('if (!activeUser) return;')).toBeGreaterThan(weightOff);
     expect(ask).not.toContain('executeCompanionVoiceAction');
     expect(ask.split('runVoiceAction(').length - 1).toBe(1);
-    expect(ask).toContain('await takeHeardVoiceAction(fastAction, ask, workoutAt);');
-    expect(ask).toContain('await takeHeardVoiceAction(safeServerAction, ask, workoutAt);');
+    expect(ask).toContain('await takeHeardVoiceAction(fastAction, ask, workoutAt, restAt);');
+    expect(ask).toContain('await takeHeardVoiceAction(safeServerAction, ask, workoutAt, restAt);');
 
     const take = body('takeHeardVoiceAction');
     // A stale ask does nothing at all, not even a weight off the coach suggested.
@@ -270,22 +271,40 @@ describe('Companion Voice: tap to apply', () => {
     const stop = view.indexOf('\n  const stopCompanionVoice = () => {');
     const stopBody = view.slice(stop, view.indexOf('\n  };\n', stop));
     expect(stopBody).toContain('voiceAskSeqRef.current++;');
+    expect(stopBody).toContain('voiceHeardSeqRef.current++;');
     expect(stopBody).toContain('setPendingVoiceAction(null);');
     const lifter = view.indexOf('}, [activeUser?.id]);');
     const effect = view.slice(view.lastIndexOf('useEffect(', lifter), lifter);
     expect(effect).toContain('voiceAskSeqRef.current++;');
     expect(effect).toContain('setPendingVoiceAction(null);');
+    // A lifter change isn't speech: a tap whose own set log rotates the Work-In lifter keeps its reply.
+    expect(effect).not.toContain('voiceHeardSeqRef');
+    const ask = body('askCompanionCoach');
+    expect(ask.indexOf('voiceHeardSeqRef.current++;')).toBeGreaterThan(ask.indexOf('const ask = ++voiceAskSeqRef.current;'));
+    expect(view.split('voiceHeardSeqRef.current++;').length - 1).toBe(2);
   });
 
-  it("shows a heard command's reply only while it is still the latest, and a tap's always", () => {
+  it("shows and speaks a command's reply only while it is still the latest; a stale tap's result is a toast", () => {
     const run = body('runVoiceAction');
     expect(run).toContain('const runVoiceAction = async (action: CoachSuggestedAction, ask?: number) => {');
+    const started = run.indexOf('const tappedAt = voiceHeardSeqRef.current;');
+    expect(started).toBeGreaterThanOrEqual(0);
     const done = run.indexOf('await executeCompanionVoiceActionRef.current(action);');
-    expect(done).toBeGreaterThanOrEqual(0);
-    const stale = run.indexOf('if (ask !== undefined && ask !== voiceAskSeqRef.current) return;');
+    expect(done).toBeGreaterThan(started);
+    // A heard command is stale on any newer ask (speech, Voice stopping, a lifter change); a tap only on speech.
+    expect(run.indexOf(
+      'const stale = ask !== undefined ? ask !== voiceAskSeqRef.current : tappedAt !== voiceHeardSeqRef.current;'
+    )).toBeGreaterThan(done);
+    const stale = run.indexOf('if (stale) {');
     expect(stale).toBeGreaterThan(done);
-    for (const shown of ['setVoiceCoachReply(', 'showToast(', 'speakCoachAudio(']) {
-      expect(run.indexOf(shown), shown).toBeGreaterThan(stale);
+    const staleBody = run.slice(stale, run.indexOf('return;', stale));
+    // A stale command is never spoken and never replaces the newer reply line; a tap's result is still a toast.
+    expect(staleBody).toContain('if (ask === undefined) showToast(`${action.label}: ${confirmText}`);');
+    expect(staleBody).not.toContain('speakCoachAudio');
+    expect(staleBody).not.toContain('setVoiceCoachReply');
+    const fresh = run.indexOf('return;', stale);
+    for (const shown of ['setVoiceCoachReply(', 'showToast(`${action.label}: ${confirmText}`);', 'speakCoachAudio(']) {
+      expect(run.indexOf(shown, fresh), shown).toBeGreaterThan(fresh);
     }
     // A tap passes no ask: "Could not log the set." still shows after Voice stops or another utterance.
     const apply = body('applyPendingVoiceAction');
@@ -310,6 +329,14 @@ describe('Companion Voice: tap to apply', () => {
     expect(voiceWorkoutPosition('s1', 'ex-bench', step(0, 1), 3)).toBe(at);
     // In Free Lift no step changes: a set logged here or by another client is a new set boundary.
     expect(voiceWorkoutPosition('s1', 'ex-bench', null, 4)).not.toBe(voiceWorkoutPosition('s1', 'ex-bench', null, 3));
+    // A Skip Rest is also bound to its rest timer: a new rest or time added elsewhere is a different one.
+    const skip = offered('skip rest');
+    expect(voiceOfferMovedOn(skip, at, 1000, at, 1000)).toBe(false);
+    expect(voiceOfferMovedOn(skip, at, 1000, at, 16000)).toBe(true);
+    expect(voiceOfferMovedOn(skip, at, 1000, at, null)).toBe(true);
+    expect(voiceOfferMovedOn(offered('complete set'), at, 1000, at, 16000)).toBe(false);
+    expect(voiceOfferMovedOn(offered('complete set'), at, 1000, voiceWorkoutPosition('s1', 'ex-bench', step(0, 2), 3), 1000)).toBe(true);
+    expect(voiceOfferMovedOn(offered('add 5 pounds'), at, 1000, 'elsewhere', null)).toBe(false);
     // Its reply is shown, never read back as a command.
     expect(matchClientVoiceCommand(VOICE_WORKOUT_CHANGED_REPLY, 'LB')).toBeNull();
     expect(isDisengageVoiceCommand(VOICE_WORKOUT_CHANGED_REPLY)).toBe(false);
@@ -327,18 +354,34 @@ describe('Companion Voice: tap to apply', () => {
     expect(hook.slice(reset, hook.indexOf('}, [publishSetReps]);', reset))).toContain(
       'setSetGeneration(setRepTrackerRef.current.generation);'
     );
-    const moved = view.indexOf('}, [voiceWorkoutAt]);', position);
-    expect(view.slice(position, moved)).toContain(
-      'setPendingVoiceAction((current) => (current && voiceActionFollowsWorkout(current) ? null : current));'
-    );
-    expect(body('askCompanionCoach')).toContain('const workoutAt = voiceLatestRef.current.workoutAt;');
+    // The workout position or the rest timer changing drops the offer only if it no longer matches where the
+    // offer was heard: one made from the new position before the effect runs stays.
+    const rest = view.indexOf('const voiceRestAt = sessionState.restTimerEndsAt ?? null;');
+    expect(rest).toBeGreaterThan(position);
+    const drop = view.slice(rest, view.indexOf('}, [voiceWorkoutAt, voiceRestAt]);', rest));
+    expect(drop).toContain('const heard = pendingVoiceHeardAtRef.current;');
+    expect(drop).toContain('voiceOfferMovedOn(current, heard.workoutAt, heard.restAt, voiceWorkoutAt, voiceRestAt)');
+    const ask = body('askCompanionCoach');
+    expect(ask).toContain('const { workoutAt, restAt } = voiceLatestRef.current;');
+    expect(ask).toContain('await takeHeardVoiceAction(fastAction, ask, workoutAt, restAt);');
     const take = body('takeHeardVoiceAction');
-    const changed = take.indexOf('if (voiceActionFollowsWorkout(action) && workoutAt !== workoutNow) {');
+    const changed = take.indexOf('if (voiceOfferMovedOn(action, workoutAt, restAt, workoutNow, restNow)) {');
     expect(changed).toBeGreaterThanOrEqual(0);
     expect(take.slice(changed, take.indexOf('return;', changed))).toContain(
       'setVoiceCoachReply(VOICE_WORKOUT_CHANGED_REPLY);'
     );
-    expect(take.indexOf('setPendingVoiceAction(offeredVoiceAction(')).toBeGreaterThan(take.indexOf('return;', changed));
+    // The offer records where it was heard as it is made.
+    const recorded = take.indexOf('pendingVoiceHeardAtRef.current = { workoutAt, restAt };');
+    expect(recorded).toBeGreaterThan(take.indexOf('return;', changed));
+    expect(take.indexOf('setPendingVoiceAction(offeredVoiceAction(')).toBeGreaterThan(recorded);
+    // A tap checks it again before anything is sent: the render it came from may not have dropped it yet.
+    const apply = body('applyPendingVoiceAction');
+    const recheck = apply.indexOf('if (voiceOfferMovedOn(action, heard.workoutAt, heard.restAt, workoutNow, restNow)) {');
+    expect(recheck).toBeGreaterThanOrEqual(0);
+    const recheckBody = apply.slice(recheck, apply.indexOf('return;', recheck));
+    expect(recheckBody).toContain('setVoiceCoachReply(VOICE_WORKOUT_CHANGED_REPLY);');
+    expect(recheckBody).not.toContain('runVoiceAction');
+    expect(apply.indexOf('await runVoiceAction(action);')).toBeGreaterThan(apply.indexOf('return;', recheck));
   });
 
   it('speaks every Voice reply through spokenVoiceText', () => {
