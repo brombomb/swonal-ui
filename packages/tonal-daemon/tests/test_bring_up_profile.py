@@ -1766,9 +1766,9 @@ async def test_the_record_copy_follows_saves_and_deletions(monkeypatch, record_p
     assert json.loads(record_path.read_text(encoding="utf-8"))["firmware_version"] == FIRMWARE
 
 
-async def test_a_read_that_times_out_fills_the_copy_when_it_ends(monkeypatch, record_path):
-    """A read that missed the deadline isn't wasted: when it ends, a later warm link is checked
-    against what it read, without a power cycle or another read."""
+async def test_a_pending_read_fills_the_copy_when_it_ends(monkeypatch, record_path):
+    """A read that hadn't ended by a firmware check isn't wasted: when it ends, a later warm link
+    is checked against what it read, without a power cycle or another read."""
     _write_record(record_path, firmware_version=FIRMWARE, verified_at=1.0)
     release = threading.Event()
     _stall(monkeypatch, "_read_firmware_record", release, on_class=True)
@@ -1865,9 +1865,10 @@ async def test_a_slow_record_read_does_not_delay_the_reconnect_disengage_or_weig
     monkeypatch, record_path
 ):
     """A reconnect starts the record read but doesn't wait for it: its disengage, the first
-    write on the new link, goes out while storage still hasn't answered (gated past 1 s), and a
-    WEIGHT OFF waiting for the reconnect's lock isn't held by it either. The reconnect then
-    fails closed for that read (FAULT, power cycle) with the board disengaged."""
+    write on the new link, goes out while storage still hasn't answered (gated for 3 s), and a
+    WEIGHT OFF meanwhile isn't held up by the read either. The reconnect then fails closed for
+    that read (FAULT, power cycle) with the board disengaged. (Before this, a bring-up waited
+    up to 1 s for the read before its disengage.)"""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 0.05)
     log: list = []
     first = ProfileBoard("first", log)
@@ -1881,15 +1882,15 @@ async def test_a_slow_record_read_does_not_delay_the_reconnect_disengage_or_weig
         bridge._record_known = False
         bridge._record_read = None
         _stall(monkeypatch, "_read_firmware_record", release, on_class=True)
-        threading.Timer(1.5, release.set).start()
+        threading.Timer(3.0, release.set).start()
         lost = time.monotonic()
         first.break_link()
         assert await _wait_for(lambda: bridge._controller is warm)
         assert await _wait_for(lambda: "disable_resistance" in _writes(log, "warm"))
-        assert time.monotonic() - lost < 1.0
+        assert time.monotonic() - lost < 0.9  # no wait on the read before the disengage
         assert not bridge._record_read.done()  # the disengage went out before the read ended
-        await bridge.disable_resistance()  # WEIGHT OFF: waits for the reconnect, not the read
-        assert time.monotonic() - lost < 1.0
+        await bridge.disable_resistance()  # WEIGHT OFF
+        assert time.monotonic() - lost < 2.0
         assert not bridge._record_read.done()
         assert not bridge._link_lost
         assert "was not read in time" in bridge.firmware_status()["firmware_problem"]

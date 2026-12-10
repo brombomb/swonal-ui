@@ -1652,7 +1652,7 @@ class MotorBridge:
         if not read.done():
             raise ValueError(
                 "the firmware record was not read in time (storage had not answered by the "
-                "firmware check)"
+                "firmware check; Switch to Custom Mode checks again once it has been read)"
             )
         if read.cancelled():
             raise ValueError("the firmware record read was cancelled")
