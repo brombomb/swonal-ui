@@ -2853,8 +2853,9 @@ class SwonalRepository(
                         lastAutoLoggedStepKey = stepKey
                         shouldAutoLogReps = autoReps
                         shouldAutoLogClaim = SetClaim(setRepTracker.generation, ui.sessionState.activeSessionId)
-                        // The lift those reps were counted in, as released just above: the log is at its
-                        // load, also if another lift has been released by the time it runs (a busy wait)
+                        // The lift released with the count those reps are (this release's, or an earlier
+                        // one's when this re-grip counted nothing), taken now: the log is at its load, also
+                        // if another lift has counted or been released by the time it runs (a busy wait)
                         shouldAutoLogCount = countedLiftLocked()
                         // In this block, before the log is launched: no tap lands between the count it
                         // takes and the refusal (see adjustSetReps).
@@ -5953,9 +5954,8 @@ class SwonalRepository(
         fun withoutReleased(): LiftAtLog =
             LiftAtLog(liftId, engaged, null, accessory, lifterId, exerciseId, NO_COUNT_ID)
 
-        /** The count [countId] (read with the reps logged), and the released lift if it is that count's. */
-        fun countedLift(countId: Long): CountedLift =
-            CountedLift(countId, released?.takeIf { releasedCountId == countId })
+        /** The released lift if it was released with the count [countId] (read with the reps logged). */
+        fun countedLift(countId: Long): CountedLift = CountedLift(released?.takeIf { releasedCountId == countId })
 
         companion object {
             val NONE = LiftAtLog(0L, false, null, null, null, null, NO_COUNT_ID)
@@ -5963,14 +5963,14 @@ class SwonalRepository(
     }
 
     /**
-     * A held count ([SetRepTracker.countId]) and the lift released with it ([lastReleasedLift]), or
-     * null when no lift was released with it (none yet, or with nothing counted in that engagement).
+     * The lift released with a held count ([SetRepTracker.countId], [lastReleasedLift]), taken with that
+     * count; [lift] null when no lift was released with it (none yet, or nothing counted in its engagement).
      */
-    private class CountedLift(val countId: Long, val lift: RememberedLift?)
+    private class CountedLift(val lift: RememberedLift?)
 
-    /** Under [telemetryLock]: the count held now, and the lift released with it. */
+    /** Under [telemetryLock]: the lift released with the count held now. */
     private fun countedLiftLocked(): CountedLift =
-        CountedLift(setRepTracker.countId, lastReleasedLift?.takeIf { lastReleasedLiftCountId == setRepTracker.countId })
+        CountedLift(lastReleasedLift?.takeIf { lastReleasedLiftCountId == setRepTracker.countId })
 
     /** Under [telemetryLock]: see [LiftAtLog]. [ui] is the snapshot's state. */
     private fun liftAtLogLocked(telemetry: TelemetryFrame, ui: KioskUiState, accessory: String?): LiftAtLog =
@@ -5989,8 +5989,11 @@ class SwonalRepository(
      * a reset, a lifter, step or exercise change, and a later engagement's counted rep, which replaces
      * it (also when a correction then takes that rep back). A re-grip since that has counted nothing
      * leaves it the count held ([SetRepTracker]: the latest engagement that counts wins), also while
-     * that re-grip is still engaged at the log. Otherwise null: the log records the snapshot's load (the
-     * lift in hand when logged with the weight on, the load shown when there is no lift of its own).
+     * that re-grip is still engaged at the log. The release auto-log logs the reps taken at the release,
+     * so it is logged at the lift released with them, as captured then, even if a later lift has
+     * counted or been released by the time it runs (it waited for another log). Otherwise null: the log
+     * records the snapshot's load (the lift in hand when logged with the weight on, the load shown when
+     * there is no lift of its own).
      */
     private fun releasedLiftForLogLocked(counted: CountedLift, lifterId: String, exerciseId: String): RememberedLift? =
         counted.lift?.takeIf { it.liftId > lastLoggedLiftId && it.lifterId == lifterId && it.exerciseId == exerciseId }
@@ -6123,9 +6126,10 @@ class SwonalRepository(
      *   same lifter and exercise only. A kiosk log passes the lift it logged as [loggedLift] instead
      *   (and [at] without its released lift), so history and memory always agree on the lift.
      * - The lift a kiosk log recorded ([loggedLift]): the one a "No reps counted" prompt recorded when
-     *   it opened, or the released lift it logged ([releasedLiftForLogLocked]), also one logged during
-     *   a re-grip that has counted nothing (the engaged lift then counts as logged, as above, and its
-     *   reps from here on as a newer lift).
+     *   it opened, or the released lift it logged ([releasedLiftForLogLocked]), also one logged with a
+     *   newer lift engaged: a re-grip that has counted nothing, or one that has counted since a release
+     *   auto-log took its reps (that log ends the set, so the engaged lift then counts as logged, as
+     *   above, and its reps from here on as a newer lift).
      * Anything else (no engage seen, the lift already logged, or a release with nothing counted
      * followed by a count entered with the weight off) remembers nothing. Never suspends: called with
      * [logSetMutex] held, so it only notes and queues.
@@ -8399,8 +8403,10 @@ class SwonalRepository(
             }
             // Logged (and remembered) at the load the set was lifted at, even if the target changed since:
             // a confirmed "No reps counted" count's, the lift its prompt recorded; one logged after the
-            // release (or during a re-grip that has counted nothing), the lift as released. Otherwise
-            // (logged mid-lift, or no lift of its own) the snapshot's load. A Work-In partner's load for this set goes out in the same mode and %.
+            // release (or during a re-grip that has counted nothing), the lift as released; the release
+            // auto-log, the lift released with its reps, also if a newer lift is in hand by the time it
+            // runs. Otherwise (logged mid-lift, or no lift of its own) the snapshot's load. A Work-In
+            // partner's load for this set goes out in the same mode and %.
             val lifted = prompted
                 ?: synchronized(telemetryLock) {
                     val counted = repsCount ?: liftAtLog.countedLift(current.countId)

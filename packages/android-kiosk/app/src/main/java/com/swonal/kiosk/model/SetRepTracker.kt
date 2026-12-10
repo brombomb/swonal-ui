@@ -24,6 +24,9 @@ package com.swonal.kiosk.model
  * - Each new set gets a new [generation]. A log queued for a set (the disengage auto-log, a "No reps
  *   counted" confirmation) carries the generation it was queued in and is dropped if the set has
  *   ended by the time it runs.
+ * - [countId] names the count held: it changes with each new set and with each engagement's first
+ *   counted rep (the latest engagement wins), so a lift released with one count is not credited with
+ *   a later engagement's reps.
  *
  * Manual adjustment (the +1 / −1 buttons on COMPLETED REPS, [adjust]): the board can miss reps on
  * short moves (a calf raise travels about 2.7 in), so the lifter can add a rep it missed, or take
@@ -76,9 +79,9 @@ class SetRepTracker {
     /**
      * Names the count held: changes when the set ends (as [generation] does) and when an engagement's
      * board count starts, at its first counted rep (from 0, or from a reset's baseline; it replaces a
-     * count held from an earlier engagement). The lifter's
-     * corrections don't change it: they edit the count held. A lift's load recorded with this at its
-     * release belongs to the count only while it is unchanged (SwonalRepository logs a set at that load).
+     * count held from an earlier engagement). The lifter's corrections don't change it: they edit the
+     * count held. A lift's load recorded with this at its release belongs to the count only while it
+     * is unchanged (SwonalRepository logs a set at that load).
      */
     var countId: Long = 0L
         private set

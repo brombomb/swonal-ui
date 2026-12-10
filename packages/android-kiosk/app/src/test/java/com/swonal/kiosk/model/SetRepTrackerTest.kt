@@ -56,6 +56,21 @@ class SetRepTrackerTest {
     }
 
     @Test
+    fun `countId changes at the first rep counted past a mid-lift log's baseline, in the same engagement`() {
+        val tracker = SetRepTracker()
+        tracker.onFrame(0, KEY, weightOn = true)
+        tracker.onFrame(3, KEY, weightOn = true)
+        // Logged with the weight on: the board's 3 become the next set's baseline
+        tracker.reset()
+        val atLog = tracker.countId
+        tracker.onFrame(3, KEY, weightOn = true)
+        assertEquals(atLog, tracker.countId, "nothing counted past the baseline yet")
+        tracker.onFrame(4, KEY, weightOn = true)
+        assertEquals(1, tracker.setReps)
+        assertNotEquals(atLog, tracker.countId, "the first rep of the new set starts its count")
+    }
+
+    @Test
     fun `V1 frames - Complete and Log Set after weight off logs 4, no dialog`() {
         val tracker = SetRepTracker()
         assertEquals(4, tracker.replay(v1FourReps))
