@@ -1414,6 +1414,9 @@ class MotorBridge:
             logger.info("Motor firmware %s verified from the board's version announcement", detected)
             # A deletion still running from an earlier bring-up (its worker isn't waited for when
             # that bring-up failed or was cancelled) must not remove the record saved below.
+            # Waited for under _cmd_lock, which is safe: a board that just announced itself cold
+            # has resistance off and nothing can engage it while the lock is held, so a WEIGHT OFF
+            # waiting meanwhile has nothing to take off (hung storage only stalls the bring-up).
             await self._wait_for_record_deletion()
             self._firmware_record_distrusted = None  # the board runs the expected firmware again
             await self._save_firmware_record(announcement)
