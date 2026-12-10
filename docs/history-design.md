@@ -187,7 +187,8 @@ live in `com.swonal.kiosk.strength` (`StrengthMoves`, `StrengthEngine`).
   when it is unchanged or the first score). Below it, Upper body, Lower body and Core, each with its
   muscle groups; a part the lifter hasn't trained reads "Not counted yet".
 - Between the score and the parts, "Over time" charts the score after each workout that had a scored set
-  (the exercise chart's view): Overall or one trained part (a workout without that part is skipped), over
+  (the exercise chart's view): Overall or one trained part (from that part's first score on, each scored
+  workout is a point; a workout that didn't train it repeats its score), over
   3 months / 1 year / All (opens on the shortest range with two workouts). A ringed dot beat every earlier
   score of that line, over all history; tapping one shows "Mar 3, 2026 · 512" (plus "New high" when it
   is ringed). The chips only change the view, and start over when the tab reloads. Hidden until the lifter

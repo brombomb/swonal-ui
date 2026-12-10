@@ -39,7 +39,9 @@ internal object StrengthChartModel {
             .map { Series(it) }
 
     /**
-     * [series] over the whole history, oldest first. A workout without that region's score is skipped. A
+     * [series] over the whole history, oldest first. A workout without that region's score is skipped: the
+     * engine's scores are cumulative, so that is every workout before the region's first score, and a later
+     * workout that didn't train the region repeats its held score. A
      * point is a new high when it is above every earlier point of the series (the first point is not: there
      * is nothing to beat, as the exercise chart rings PRs but not firsts); a tie is not a new high.
      */

@@ -60,6 +60,20 @@ class StrengthChartModelTest {
     }
 
     @Test
+    fun `a workout that didn't train a part repeats that part's held score, unringed`() {
+        // The engine's scores are cumulative: after a bench-only workout, a core-only one still carries Upper 300.
+        val history = listOf(
+            pt("bench", ms(2026, 4, 1), 300, UPPER to 300),
+            pt("core", ms(2026, 4, 8), 250, UPPER to 300, CORE to 200)
+        )
+        val points = StrengthChartModel.points(history, upper)
+        assertEquals(listOf("bench", "core"), points.map { it.sessionId })
+        assertEquals(listOf(300, 300), points.map { it.value })
+        assertEquals(listOf(false, false), points.map { it.newHigh })
+        assertEquals(listOf("core"), StrengthChartModel.points(history, StrengthChartModel.Series(CORE)).map { it.sessionId })
+    }
+
+    @Test
     fun `metric chips are Overall then each region present, in region order`() {
         val history = listOf(
             pt("a", ms(2026, 1, 5), 200, CORE to 200),
