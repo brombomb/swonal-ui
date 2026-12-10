@@ -135,10 +135,12 @@ describe('OwedStepLoad: a refused step load becomes owed', () => {
     expect(owed.current).toEqual({ accessory: 'BAR', load: null });
   });
 
-  it('a load seen on the motor since it was sent is applied, even if someone changed it after', () => {
+  it('a load seen land on the motor since it was sent is applied, even if someone changed it after', () => {
     const owed = new OwedStepLoad();
     owed.sent(null, LOAD, STEP, 0);
-    owed.frame(off({ target_weight_lb: 60 }), STEP, true, 0, next());
+    // The motor still held 45 lb, then 60 lb landed.
+    owed.frame(off(), STEP, true, 0, next());
+    owed.frame(off({ target_weight_lb: 60 }), STEP, true, 30, next());
     // Someone else sets 70 and engages; a refusal relayed unmarked to this client is theirs, not this load's.
     owed.frame(frame({ target_weight_lb: 70 }), STEP, true, 100, next());
     expect(owed.refused('set_weight', 'ENGAGED', STEP, 200, next())).toBe('applied');
@@ -447,11 +449,20 @@ describe('OwedStepLoad: superseded and cancelled', () => {
     // A kept part a live frame showed on the motor stays applied, even after someone changed it.
     const seen = new OwedStepLoad();
     seen.sent('BAR', LOAD, STEP, 0);
-    seen.frame(off({ accessory: 'BAR' }), STEP, true, 0, next());
+    seen.frame(off(), STEP, true, 0, next());
+    seen.frame(off({ accessory: 'BAR' }), STEP, true, 30, next());
     seen.frame(frame({ accessory: 'HANDLES' }), STEP, true, 50, next());
     seen.sent(null, OTHER_LOAD, STEP, 100);
     expect(seen.refused('set_accessory', 'ENGAGED', STEP, 200, next())).toBe('applied');
     expect(seen.current).toBeNull();
+    // The same when the other value shows before the weight-only load and BAR lands after it.
+    const kept = new OwedStepLoad();
+    kept.sent('BAR', LOAD, STEP, 0);
+    kept.frame(off(), STEP, true, 0, next());
+    kept.sent(null, OTHER_LOAD, STEP, 30);
+    kept.frame(off({ accessory: 'BAR' }), STEP, true, 60, next());
+    kept.frame(frame({ accessory: 'HANDLES' }), STEP, true, 90, next());
+    expect(kept.refused('set_accessory', 'ENGAGED', STEP, 120, next())).toBe('applied');
     // Another step's load keeps nothing of the step before.
     const moved = new OwedStepLoad();
     moved.sent('BAR', LOAD, STEP, 0);
@@ -630,6 +641,30 @@ describe('OwedStepLoad: only a fresh reading shows a refused part applied', () =
     expect(ahead.refused('set_weight', 'ENGAGED', STEP, 900, next())).toBe('owed');
   });
 
+  it("doesn't take a frame showing the part before any other value as it landing: a fresh reading of another owes it", () => {
+    // 60 lb was on the motor already when the load went out; a frame shows it before the daemon takes the load.
+    const owed = new OwedStepLoad();
+    owed.sent(null, LOAD, STEP, 0);
+    expect(owed.frame(frame(SIXTY), STEP, true, 10, next())).toBeNull();
+    // Someone set 45 lb; the daemon then refuses this load because the weight is on: it is this load's refusal.
+    expect(owed.frame(frame(), STEP, true, 40, next())).toBeNull();
+    expect(owed.refused('set_weight', 'ENGAGED', STEP, 50, next())).toBe('owed');
+    expect(owed.current).toEqual({ accessory: null, load: LOAD });
+    // The same for the attachment.
+    const bar = new OwedStepLoad();
+    bar.sent('BAR', null, STEP, 0);
+    expect(bar.frame(frame({ accessory: 'BAR' }), STEP, true, 10, next())).toBeNull();
+    expect(bar.frame(frame(), STEP, true, 40, next())).toBeNull();
+    expect(bar.refused('set_accessory', 'ENGAGED', STEP, 50, next())).toBe('owed');
+    // Seen land after another value, it is applied, whatever the motor shows now.
+    const landed = new OwedStepLoad();
+    landed.sent(null, LOAD, STEP, 0);
+    expect(landed.frame(frame(), STEP, true, 10, next())).toBeNull();
+    expect(landed.frame(frame(SIXTY), STEP, true, 40, next())).toBeNull();
+    expect(landed.frame(frame({ target_weight_lb: 70 }), STEP, true, 70, next())).toBeNull();
+    expect(landed.refused('set_weight', 'ENGAGED', STEP, 80, next())).toBe('applied');
+  });
+
   it('owes a part seen on the motor since it was sent when the last reading is stale', () => {
     const owed = new OwedStepLoad();
     owed.sent(null, LOAD, STEP, 0);
@@ -735,6 +770,14 @@ describe('OwedStepLoad: a delivery stays awaited until the motor shows it', () =
     const plain = new OwedStepLoad();
     plain.sent('BAR', LOAD, STEP, 0);
     expect(plain.deliveryFailed(null, STEP, 10)).toBe(false);
+  });
+
+  it('a delivery shown landing is applied to a late refusal: the motor held something else when it went out', () => {
+    const owed = delivered();
+    // The delivery went out while the motor showed HANDLES at 45 lb; BAR lands, then someone sets ROPE.
+    expect(owed.frame(off({ accessory: 'BAR' }), STEP, true, SETTLE + 10, next())).toBeNull();
+    expect(owed.frame(frame({ accessory: 'ROPE' }), STEP, true, SETTLE + 20, next())).toBeNull();
+    expect(owed.refused('set_accessory', 'ENGAGED', STEP, SETTLE + 30, next())).toBe('applied');
   });
 
   it("ends the wait when someone else's value lands for a part first: not all of it loaded", () => {

@@ -193,8 +193,15 @@ interface SentLoad extends StepLoadParts {
   delivery: boolean;
   /** A delivery's parts dropped before it went out: owed again, it is still only part of the step's load. */
   dropped: Record<PartKey, boolean>;
-  /** The parts a live frame has shown on the motor since: a refusal of one later isn't this load's. */
+  /**
+   * The parts a live frame has shown land on the motor since: shown after the motor was seen holding something else
+   * for that part since the send (or, for a delivery, when it went out). A refusal of one later isn't this load's. A
+   * frame showing the part with no other value seen first proves nothing: it may be what the motor held before the
+   * daemon took this send.
+   */
   seen: Record<PartKey, boolean>;
+  /** The parts a live frame has shown holding something else since the send (or when a delivery went out). */
+  differed: Record<PartKey, boolean>;
   /**
    * A delivery's parts that no live frame has shown on the motor yet and no reply has answered: the lifter's notice
    * stays until they show ([OwedFrameResult] delivered), and an error that isn't an `ENGAGED` refusal ends them as
@@ -325,6 +332,7 @@ export class OwedStepLoad {
       delivery: false,
       dropped: neither(),
       seen: neither(),
+      differed: neither(),
       awaiting: neither(),
       prior: unknown(),
       superseded: false,
@@ -347,8 +355,8 @@ export class OwedStepLoad {
    * [messageSeq]: the count of messages received on the socket, this one included. ENGAGED: the part this client
    * sent last is owed, if it was sent for the step still shown and within [OWED_LOAD_REFUSAL_MATCH_MS], unless a live
    * frame showed it on the motor ('applied': the last one, as a refused load changed nothing, so a step that keeps
-   * the weight, refused anyway because the weight is on; or any since it was sent: it landed, so the refusal is
-   * someone else's), and the last live frame is fresh ([OWED_LOAD_FRESH_MS]): with none fresh, the server may have
+   * the weight, refused anyway because the weight is on; or any since it was sent that showed it land, after one
+   * showing something else: the refusal is then someone else's), and the last live frame is fresh ([OWED_LOAD_FRESH_MS]): with none fresh, the server may have
    * refused it for not knowing the daemon's state, and the motor may hold something else by now, so it is owed, and a
    * new frame showing it settles it. A delivery refused that way is owed again (only part of the step's load still, if it was),
    * after [owedLoadBackoffMs], until [OWED_LOAD_MAX_REFUSED_DELIVERIES] of them were refused in a row: then
@@ -459,11 +467,14 @@ export class OwedStepLoad {
       const awaited = isAwaiting(sent);
       for (const key of ['accessory', 'load'] as const) {
         if (this.isOnMotor(sent, key)) {
-          sent.seen[key] = true;
+          // Shown after something else: it landed. Shown with nothing else seen since the send, it may be what the
+          // motor held before the daemon took it, so a refusal coming later can still be this send's.
+          if (sent.differed[key]) sent.seen[key] = true;
           sent.awaiting[key] = false;
           continue;
         }
         const shown = key === 'accessory' ? accessory : weight;
+        if (shown !== null) sent.differed[key] = true;
         if (sent.awaiting[key] && sent.prior[key] !== null && shown !== null && shown !== sent.prior[key]) {
           sent.awaiting[key] = false;
           sent.superseded = true;
@@ -520,6 +531,11 @@ export class OwedStepLoad {
     const awaiting = { accessory: deliver.accessory !== null, load: deliver.load !== null };
     // What this frame shows the motor holding: a later frame showing something else for a part is someone else's.
     const prior = { accessory, load: weight };
+    // This frame is live: a part it shows holding something else than what goes out is seen to differ already.
+    const differed = {
+      accessory: deliver.accessory !== null && accessory !== null && accessory !== deliver.accessory,
+      load: deliver.load !== null && weight !== null && weight !== weightOfLoad(deliver.load),
+    };
     const delivery: SentLoad = {
       ...deliver,
       stepSeq,
@@ -527,6 +543,7 @@ export class OwedStepLoad {
       delivery: true,
       dropped,
       seen: neither(),
+      differed,
       awaiting,
       prior,
       superseded: false,
@@ -630,6 +647,7 @@ export class OwedStepLoad {
     else sent.load = before.load;
     sent.atMs[key] = before.atMs[key];
     sent.seen[key] = before.seen[key];
+    sent.differed[key] = before.differed[key];
     sent.dropped[key] = before.dropped[key];
     sent.awaiting[key] = before.awaiting[key];
     sent.prior[key] = before.prior[key];
