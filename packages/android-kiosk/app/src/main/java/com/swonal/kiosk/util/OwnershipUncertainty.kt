@@ -133,8 +133,12 @@ class OwnershipUncertainty(
         }
     }
 
-    /** Memory only, never blocks: uncertain once marked this boot, while boot work runs, or before [load]. */
-    fun isUncertain(): Boolean = uncertain != false || bootWorkInFlight
+    /**
+     * Memory only, never blocks: uncertain once marked this boot, while boot work runs, or before
+     * [load]. Reads the boot-work flag first: boot work that ends between the two reads sets the
+     * sticky flag before it clears its own, so the second read still sees it.
+     */
+    fun isUncertain(): Boolean = bootWorkInFlight || uncertain != false
 
     /** For a process that holds nothing on disk (tests, before the app sets the real store). */
     class InMemoryStore : Store {

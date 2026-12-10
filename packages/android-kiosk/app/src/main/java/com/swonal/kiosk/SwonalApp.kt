@@ -42,6 +42,9 @@ class SwonalApp : Application(), ImageLoaderFactory {
             // app-level singletons, sounds, repository loops, or GeckoRuntime.
             return
         }
+        // Before anything can take input (the embedded API included): a Restart / Shut Down from an
+        // earlier kiosk process may be pending until MainActivity applies the startup restore.
+        com.swonal.kiosk.util.MotorAdmission.installStartupGate()
         // Before anything can change who owns the motor (the boot hook runs in this process too).
         val ownership = com.swonal.kiosk.util.OwnershipUncertainty(
             com.swonal.kiosk.util.OwnershipUncertainty.BootScopedPrefsStore(this),

@@ -3691,10 +3691,10 @@ class SwonalRepository(
         }
 
         if (isEngageBlockedForPowerAction()) {
-            val message = if (com.swonal.kiosk.util.DevicePower.lockedUntilReboot.get()) {
-                com.swonal.kiosk.util.DevicePower.LOCKED_UNTIL_REBOOT_MESSAGE
-            } else {
-                "Tonal is restarting or shutting down"
+            val message = when {
+                com.swonal.kiosk.util.DevicePower.lockedUntilReboot.get() -> com.swonal.kiosk.util.DevicePower.LOCKED_UNTIL_REBOOT_MESSAGE
+                com.swonal.kiosk.util.MotorAdmission.startupGateInstalled() -> com.swonal.kiosk.util.ENGAGE_BEFORE_RESTORE_MESSAGE
+                else -> "Tonal is restarting or shutting down"
             }
             _effectsFlow.tryEmit(KioskEffect.ShowMessage(message))
             return
@@ -3940,6 +3940,9 @@ class SwonalRepository(
     }
 
     fun isEngageBlockedForPowerAction(): Boolean {
+        // Startup: a Restart / Shut Down from an earlier kiosk process may be pending until the
+        // restore's result is applied (MotorAdmission's startup gate).
+        if (com.swonal.kiosk.util.MotorAdmission.startupGateInstalled()) return true
         val until = powerActionEngageBlockUntilMs.get()
         return until > 0L && (until == Long.MAX_VALUE || monotonicNowMs() < until)
     }
@@ -3951,21 +3954,36 @@ class SwonalRepository(
      * as proof, and server-relayed frames never do. Fails with
      * [WeightOffConfirmation.Result.NO_RESPONSE] if the local daemon didn't acknowledge the request.
      */
-    suspend fun disableWeightAndConfirmOff(timeoutMs: Long = 3_000L): WeightOffConfirmation.Result {
+    suspend fun disableWeightAndConfirmOff(timeoutMs: Long = 3_000L): WeightOffConfirmation.Result =
+        disableWeightAndConfirmOffMarked(timeoutMs).result
+
+    /**
+     * [disableWeightAndConfirmOff], with the [WeightOnMark] at the reading that decided it: for
+     * [WeightOffConfirmation.Result.CONFIRMED_OFF], the frames counted up to the confirming
+     * snapshot, so [weightOnFrameSince] catches a weight-on frame after that reading even if the
+     * weight reads off again before the caller looks (a Restart / Shut Down's veto starts here).
+     */
+    suspend fun disableWeightAndConfirmOffMarked(
+        timeoutMs: Long = 3_000L
+    ): com.swonal.kiosk.util.PowerActionLockPolicy.OffConfirmation<WeightOnMark> {
         // Best effort only: the server may not be connected to this Tonal's daemon.
         sendWs(buildJsonObject { put("type", "disable_weight") })
         val localSent = localDaemon.disableWeightAcknowledged()
         // Baseline once the daemon has acknowledged applying the disable: only frames after it count.
         val localBefore = localDaemon.telemetrySnapshot().frames
         if (!localSent) {
-            return if (isWeightCurrentlyEngaged()) {
+            val result = if (isWeightCurrentlyEngaged()) {
                 WeightOffConfirmation.Result.STILL_ENGAGED
             } else {
                 WeightOffConfirmation.Result.NO_RESPONSE
             }
+            return com.swonal.kiosk.util.PowerActionLockPolicy.OffConfirmation(result, weightOnMark())
         }
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
         while (true) {
+            // The shown-frame count first: a frame shown between the two reads then counts as after
+            // the mark (the safe side).
+            val shownBefore = weightOnFramesSeen.get()
             val now = localDaemon.telemetrySnapshot()
             val result = WeightOffConfirmation.evaluate(
                 newLocalFrames = now.frames - localBefore,
@@ -3973,7 +3991,9 @@ class SwonalRepository(
                 engagedNow = isWeightCurrentlyEngaged(),
                 timedOut = SystemClock.elapsedRealtime() >= deadline
             )
-            if (result != null) return result
+            if (result != null) {
+                return com.swonal.kiosk.util.PowerActionLockPolicy.OffConfirmation(result, WeightOnMark(now, shownBefore))
+            }
             delay(50L)
         }
     }

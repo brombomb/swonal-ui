@@ -668,11 +668,12 @@ object AppUpdateManager {
         if (!isUpdateInProgress.compareAndSet(false, true)) {
             return@withContext UpdateInstallResult.Failed("An update is already in progress")
         }
-        // A Restart / Shut Down owns the motor maintenance lock while it runs. Each side sets its own
-        // flag before checking the other's, so they can never both hold the lock.
-        if (com.swonal.kiosk.util.DevicePower.actionInProgress.get()) {
+        // A Restart / Shut Down owns the motor maintenance lock while it runs, or may be pending until
+        // the startup restore is applied. Each side sets its own flag before checking the other's, so
+        // they can never both hold the lock.
+        com.swonal.kiosk.util.MotorAdmission.updateRefusal()?.let { refusal ->
             isUpdateInProgress.set(false)
-            return@withContext UpdateInstallResult.Failed("Tonal is restarting or shutting down")
+            return@withContext UpdateInstallResult.Failed(refusal)
         }
 
         val patchFile = File(context.cacheDir, "swonal-update.bsdiff.tmp")

@@ -19,6 +19,7 @@ class MotorAdmissionTest {
         DevicePower.actionInProgress.set(false)
         StockTonalControl.releaseOwnershipChange()
         MotorAdmission.powerStateRestored.set(true)
+        MotorAdmission.liftStartupGate()
     }
 
     @Test
@@ -79,5 +80,18 @@ class MotorAdmissionTest {
         MotorAdmission.powerStateRestored.set(true)
         assertNull(MotorAdmission.tryAdmitPowerAction())
         assertTrue(DevicePower.actionInProgress.get())
+    }
+
+    @Test
+    fun `an update while the startup restore is being applied is refused, and allowed once it is`() {
+        // Installed when the process starts, before anything takes input.
+        MotorAdmission.installStartupGate()
+        assertEquals(UPDATE_BEFORE_RESTORE_MESSAGE, MotorAdmission.updateRefusal())
+        // Nothing was pending: lifted.
+        MotorAdmission.liftStartupGate()
+        assertNull(MotorAdmission.updateRefusal())
+        // A pending Restart / Shut Down was restored: actionInProgress refuses from here.
+        DevicePower.actionInProgress.set(true)
+        assertEquals("Tonal is restarting or shutting down", MotorAdmission.updateRefusal())
     }
 }

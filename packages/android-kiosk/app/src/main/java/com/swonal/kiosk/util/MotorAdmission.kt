@@ -38,6 +38,35 @@ object MotorAdmission {
      */
     fun powerAttemptLive(): Boolean = DevicePower.primaryInFlight.get() || DevicePower.retryInFlight.get()
 
+    private val startupGate = AtomicBoolean(false)
+
+    /**
+     * The startup gate: "a Restart / Shut Down from an earlier kiosk process may be pending".
+     * Installed synchronously when the app process starts (SwonalApp.onCreate), before anything can
+     * take input, and lifted ([liftStartupGate]) only once the startup restore's result has been
+     * applied (MainActivity: the engage block and lock keeper are in place, or nothing was
+     * pending). While it is installed, engaging weight (SwonalRepository.isEngageBlockedForPowerAction)
+     * and starting an update ([updateRefusal]) are refused; WEIGHT OFF never is. If the restore
+     * fails, it stays installed (fail closed).
+     */
+    fun installStartupGate() = startupGate.set(true)
+
+    /** See [installStartupGate]. */
+    fun liftStartupGate() = startupGate.set(false)
+
+    fun startupGateInstalled(): Boolean = startupGate.get()
+
+    /**
+     * Why an app update can't take the motor maintenance lock now, or null. Called after the update
+     * set its own flag (`AppUpdateManager.isUpdateInProgress`): a Restart / Shut Down sets its flag
+     * before checking that one, so they can never both hold the lock.
+     */
+    fun updateRefusal(): String? = when {
+        DevicePower.actionInProgress.get() -> "Tonal is restarting or shutting down"
+        startupGate.get() -> UPDATE_BEFORE_RESTORE_MESSAGE
+        else -> null
+    }
+
     fun tryAdmitPowerAction(): Refusal? = synchronized(lock) {
         when {
             // The startup restore runs off the main thread: until it's done, a pending Restart /
@@ -75,6 +104,12 @@ object MotorAdmission {
 
 /** Shown when a Stock Tonal change comes in before the kiosk restored its Restart / Shut Down state. */
 const val POWER_STATE_NOT_RESTORED_MESSAGE = "Swonal is still starting up. Try the Stock Tonal change again in a moment."
+
+/** Shown when an update is started before the kiosk applied its startup Restart / Shut Down state. */
+const val UPDATE_BEFORE_RESTORE_MESSAGE = "Swonal is still starting up. Try the update again in a moment."
+
+/** Shown when weight is engaged before the kiosk applied its startup Restart / Shut Down state. */
+const val ENGAGE_BEFORE_RESTORE_MESSAGE = "Swonal is still starting up, so weight stays off. Try again in a moment."
 
 /** Shown when a Restart / Shut Down is tapped before the kiosk restored its Restart / Shut Down state. */
 const val POWER_ACTION_NOT_RESTORED_MESSAGE = "Swonal is still starting up. Try again in a moment."

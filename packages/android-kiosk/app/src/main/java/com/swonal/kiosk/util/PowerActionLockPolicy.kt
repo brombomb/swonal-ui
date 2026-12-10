@@ -268,7 +268,14 @@ object PowerActionLockPolicy {
         CONFIRM_OFF_FIRST,
 
         /** The daemon answered with an error after all: refuse as usual. */
-        REFUSE
+        REFUSE,
+
+        /**
+         * Refuse with [lockNotConfirmedMessage]: on the confirm-off path the daemon didn't acknowledge
+         * the lock again right before the command ([recordDispatchAndRecheck]), so it may have
+         * restarted and dropped it.
+         */
+        REFUSE_LOCK_NOT_CONFIRMED
     }
 
     /**
@@ -287,8 +294,8 @@ object PowerActionLockPolicy {
      * on the wire. [weightReportedOn] should latch any weight-on reading since the weight was
      * confirmed off, or on the no-answer path since the attempt began. [prepare] returns whether
      * the pending-power record was saved to disk; on either path the command goes ahead only if it
-     * was ([BeforeCommand.REFUSE_RECORD_NOT_SAVED]), so the dispatch record is never written after a
-     * failed preparation write.
+     * was ([BeforeCommand.REFUSE_RECORD_NOT_SAVED], which takes precedence over every other
+     * refusal), so the dispatch record is never written after a failed preparation write.
      */
     suspend fun prepareCommand(
         listening: Boolean,
@@ -333,11 +340,13 @@ object PowerActionLockPolicy {
         // Every request finishes on the kiosk's side first (a reply queued at the boundary included).
         synchronized(sent) { ArrayList(sent) }.awaitAll()
         when {
+            // Any record-write failure refuses the attempt, on both paths ([AttemptRecord]). First:
+            // it changes the recovery (the lock is held, nothing is rolled back), so that is what the
+            // lifter is told, whatever else also refuses.
+            !recordSaved -> BeforeCommand.REFUSE_RECORD_NOT_SAVED
             // The marker gates only the no-answer path (see resolveLock).
             listening && ownershipUncertain() -> BeforeCommand.REFUSE_OWNERSHIP_UNCERTAIN
             weightReportedOn() -> BeforeCommand.REFUSE_WEIGHT_ON
-            // Any record-write failure refuses the attempt, on both paths ([AttemptRecord]).
-            !recordSaved -> BeforeCommand.REFUSE_RECORD_NOT_SAVED
             ownError.get() -> BeforeCommand.REFUSE
             ownAck.get() -> BeforeCommand.CONFIRM_OFF_FIRST
             else -> BeforeCommand.GO
@@ -353,20 +362,37 @@ object PowerActionLockPolicy {
      * are all done, and every older connection was closed when it took the channel. Anything but
      * [BeforeCommand.GO] means nothing was dispatched. [recordDispatch] returning false gives
      * [BeforeCommand.REFUSE_RECORD_NOT_SAVED].
+     *
+     * On the confirm-off path ([confirmLock] given) the lock must be acknowledged again after the
+     * record write, right before the command: owning the lock channel keeps other kiosk requests
+     * off it, but not the daemon's in-memory lock across a daemon restart (during the write, say).
+     * Anything but [LockAnswer.ACKNOWLEDGED] refuses ([BeforeCommand.REFUSE_LOCK_NOT_CONFIRMED]);
+     * the weight is checked again after that wait. The no-answer path (a Restart confirmed by a
+     * second tap while the daemon is silent) has no lock to confirm and passes null.
      */
     suspend fun recordDispatchAndRecheck(
         listening: Boolean,
         recordDispatch: suspend () -> Boolean,
         weightReportedOn: () -> Boolean,
-        ownershipUncertain: () -> Boolean
+        ownershipUncertain: () -> Boolean,
+        confirmLock: (suspend () -> LockAnswer)? = null
     ): BeforeCommand {
         if (!recordDispatch()) return BeforeCommand.REFUSE_RECORD_NOT_SAVED
+        if (confirmLock != null && confirmLock() != LockAnswer.ACKNOWLEDGED) return BeforeCommand.REFUSE_LOCK_NOT_CONFIRMED
         return when {
             listening && ownershipUncertain() -> BeforeCommand.REFUSE_OWNERSHIP_UNCERTAIN
             weightReportedOn() -> BeforeCommand.REFUSE_WEIGHT_ON
             else -> BeforeCommand.GO
         }
     }
+
+    /**
+     * A confirm-off result, with where telemetry stood at the reading that confirmed it ([mark]):
+     * the weight-on veto starts there, so a pulse between that reading and the caller's next step
+     * still refuses. (Not the attempt's start: valid on-frames from before the daemon disengaged
+     * the weight would refuse every attempt.)
+     */
+    class OffConfirmation<M>(val result: WeightOffConfirmation.Result, val mark: M)
 
     /** How [untilCommand] ended. */
     sealed class UntilCommand {
@@ -396,8 +422,9 @@ object PowerActionLockPolicy {
      * Starts on the confirm-off path ([startWithConfirmOff]: [confirmOff] must report the weight
      * confirmed off) or the no-answer path. Then [prepareCommand] (with [prepare], given whether
      * this pass listens for an answer) and, on [BeforeCommand.GO], [recordDispatchAndRecheck] (with
-     * [recordDispatch]). A weight-on frame counts from the point the weight was confirmed off
-     * ([weightOnMark] taken right after [confirmOff]), or on the no-answer path from
+     * [recordDispatch]; on the confirm-off path the lock must be acknowledged again right before the
+     * command). A weight-on frame counts from the reading that confirmed the weight off (the
+     * [OffConfirmation.mark] [confirmOff] returns), or on the no-answer path from
      * [attemptWeightMark]: so an on-then-off pulse during the bookkeeping or the dispatch write
      * refuses on either path, even if it's over by the next reading ([weightEngagedNow] is checked
      * too).
@@ -419,9 +446,8 @@ object PowerActionLockPolicy {
         stopKeeper: suspend () -> Unit,
         takeChannel: suspend () -> LockChannel.Owner,
         requestLock: suspend (LockChannel.Owner) -> LockAnswer,
-        confirmOff: suspend () -> WeightOffConfirmation.Result,
+        confirmOff: suspend () -> OffConfirmation<M>,
         weightEngagedNow: () -> Boolean,
-        weightOnMark: () -> M,
         weightOnFrameSince: (M) -> Boolean,
         attemptWeightMark: M,
         ownershipUncertain: () -> Boolean,
@@ -438,11 +464,12 @@ object PowerActionLockPolicy {
                 var weightMark = attemptWeightMark
                 if (confirmingOff) {
                     val confirmation = confirmOff()
-                    if (confirmation != WeightOffConfirmation.Result.CONFIRMED_OFF) {
-                        return UntilCommand.NotConfirmedOff(confirmation)
+                    if (confirmation.result != WeightOffConfirmation.Result.CONFIRMED_OFF) {
+                        return UntilCommand.NotConfirmedOff(confirmation.result)
                     }
-                    // From here the weight must stay off: a frame reading it on refuses, even if off again.
-                    weightMark = weightOnMark()
+                    // From the reading that confirmed it the weight must stay off: a frame reading it
+                    // on refuses, even if off again.
+                    weightMark = confirmation.mark
                 }
                 val listening = !confirmingOff
                 val mark = weightMark
@@ -454,6 +481,8 @@ object PowerActionLockPolicy {
                     ownershipUncertain = ownershipUncertain,
                     prepare = { prepare(listening) }
                 )
+                // The confirm-off path asks for the lock once more right before the command.
+                val confirmLock: (suspend () -> LockAnswer)? = if (listening) null else { { requestLock(owner) } }
                 val next = if (prepared != BeforeCommand.GO) {
                     prepared
                 } else {
@@ -461,7 +490,8 @@ object PowerActionLockPolicy {
                         listening = listening,
                         recordDispatch = recordDispatch,
                         weightReportedOn = weightReportedOn,
-                        ownershipUncertain = ownershipUncertain
+                        ownershipUncertain = ownershipUncertain,
+                        confirmLock = confirmLock
                     )
                 }
                 if (next == BeforeCommand.GO) {
@@ -665,6 +695,9 @@ object PowerActionLockPolicy {
             if (previous == null || previous.isCompleted) {
                 sent += async {
                     requestLock().also {
+                        // The first answer ends the checks (answered()): latch any weight-on frame
+                        // from the unanswered interval first, so an acknowledgement can't drop it.
+                        if (it != LockAnswer.NO_ANSWER) checkWeight()
                         when (it) {
                             LockAnswer.ACKNOWLEDGED -> acknowledged.set(true)
                             LockAnswer.ERROR -> errored.set(true)
@@ -696,16 +729,6 @@ object PowerActionLockPolicy {
 
     private const val WINDOW_S = RESTART_ANYWAY_WINDOW_MS / 1_000L
 
-    /** The daemon client's read timeout (`AppUpdateManager`): how long the last request can take. */
-    private const val DAEMON_READ_TIMEOUT_MS = 10_000L
-
-    /**
-     * About how long after the second tap a still-silent daemon gets the restart: the grace, plus
-     * up to two requests' timeouts with a hung daemon (one may still be out when the ownership
-     * check ends, and the last one goes out after it; the check runs alongside them).
-     */
-    private const val CONFIRMED_RESTART_WITHIN_S = (UNANSWERED_GRACE_MS + 2 * DAEMON_READ_TIMEOUT_MS) / 1_000L
-
     const val RESTART_UNANSWERED_MESSAGE =
         "Swonal's motor software isn't answering, so it can't confirm the weight is off. To restart " +
             "anyway, open Quick Preferences and tap Restart, then tap again to confirm, within $WINDOW_S s. " +
@@ -713,10 +736,18 @@ object PowerActionLockPolicy {
             "on after the restart, or is on now, use the power switch on the back of the Tonal."
 
     const val RESTART_CONFIRMED_MESSAGE =
-        "Restart confirmed. Tonal restarts within about $CONFIRMED_RESTART_WITHIN_S s if the motor software still isn't answering."
+        "Restart confirmed. Swonal is still checking the motor software, and restarts Tonal if it still isn't answering."
 
     const val RESTART_NOT_CONFIRMED_MESSAGE =
         "Restart cancelled: it wasn't tapped again within $WINDOW_S s."
+
+    /**
+     * [BeforeCommand.REFUSE_LOCK_NOT_CONFIRMED] for [action]: nothing was sent, and the record is
+     * handled as for any other refusal ([AttemptRecord.undo]).
+     */
+    fun lockNotConfirmedMessage(action: DevicePower.Action): String =
+        "Swonal's motor software didn't confirm the motor lock right before the command, so Swonal " +
+            "didn't ${action.failureVerb} Tonal. Try again in a moment."
 
     /**
      * [BeforeCommand.REFUSE_RECORD_NOT_SAVED] for [action]: nothing was sent by this attempt. This

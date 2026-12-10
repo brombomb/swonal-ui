@@ -34,10 +34,17 @@ object DaemonEndpoint {
     private const val TCP_END = "${PREFIX}tcp-end"
     private const val DONE = "${PREFIX}done"
 
-    /** The kiosk's endpoint is exactly the built-in default host and port (no override active). */
+    /**
+     * The kiosk's endpoint is exactly the built-in default base URL (no override active): scheme,
+     * host and port, and the same request target, so a path, query, fragment or credentials that
+     * would change where the lock requests go don't count. A trailing slash does.
+     */
     fun isAuthoritative(daemonUrl: String): Boolean {
         val url = daemonUrl.trim().toHttpUrlOrNull() ?: return false
-        return url.scheme == defaultUrl.scheme && url.host == defaultUrl.host && url.port == defaultUrl.port
+        return url.scheme == defaultUrl.scheme && url.host == defaultUrl.host && url.port == defaultUrl.port &&
+            url.encodedPath.trimEnd('/') == defaultUrl.encodedPath.trimEnd('/') &&
+            url.encodedQuery == null && url.encodedFragment == null &&
+            url.encodedUsername.isEmpty() && url.encodedPassword.isEmpty()
     }
 
     /**

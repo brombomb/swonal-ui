@@ -302,4 +302,32 @@ class PendingPowerRecordTest {
         assertTrue(PendingPowerRecord.restore(store, "boot-1", 2_000L) { told = true }, "held until reboot")
         assertTrue(told)
     }
+
+    @Test
+    fun `an empty or truncated record can't tell its boot, so it holds and isn't cleared`(@org.junit.jupiter.api.io.TempDir dir: java.io.File) {
+        for (bytes in listOf("", "boot-1", "boot-1\n", "boot-1\nabc")) {
+            val file = TempRecordFile(dir)
+            file.base.writeText(bytes)
+            val store = PendingPowerRecord.FileStore(file, bootId = { "boot-2" }, elapsedMs = { 2_000L })
+            var told = false
+            assertTrue(PendingPowerRecord.restore(store, "boot-2", 2_000L) { told = true }, "'$bytes' holds")
+            assertTrue(told, "'$bytes' is reported unreadable")
+            assertTrue(file.base.exists(), "'$bytes' isn't cleared")
+        }
+    }
+
+    @Test
+    fun `a complete record from an older boot is still cleared, with or without a boot ID`(@org.junit.jupiter.api.io.TempDir dir: java.io.File) {
+        val file = TempRecordFile(dir)
+        file.base.writeText("boot-1\n5000\nDISPATCH_POSSIBLE")
+        val store = PendingPowerRecord.FileStore(file, bootId = { "boot-2" }, elapsedMs = { 2_000L })
+        assertFalse(PendingPowerRecord.restore(store, "boot-2", 2_000L))
+        assertFalse(file.base.exists())
+        // No boot ID written (it couldn't be read): the uptime decides. 5 s then, 2 s now: a reboot.
+        file.base.writeText("\n5000\nDISPATCH_POSSIBLE")
+        assertFalse(PendingPowerRecord.restore(store, null, 2_000L))
+        // 1 s then, 2 s now: same boot, held.
+        file.base.writeText("\n1000\nDISPATCH_POSSIBLE")
+        assertTrue(PendingPowerRecord.restore(store, null, 2_000L))
+    }
 }

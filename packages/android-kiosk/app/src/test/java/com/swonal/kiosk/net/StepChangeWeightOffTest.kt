@@ -7187,4 +7187,30 @@ class StepChangeWeightOffTest {
         withTimeoutOrNull(5_000) { while (motorLog().none { it.startsWith("set_weight:70.0") }) delay(20) }
         assertTrue(motorLog().any { it.startsWith("set_weight:70.0!") }, "${motorLog()}")
     }
+
+    @Test
+    fun `a dial tap while the startup restore is being applied sends no enable, and engages once it is`() = withRepo {
+        startRepo()
+        startRoutine()
+        // Installed when the process starts: a Restart / Shut Down from an earlier process may be pending.
+        com.swonal.kiosk.util.MotorAdmission.installStartupGate()
+        try {
+            whileDaemonStreams(weightOn = false) {
+                // Fresh off telemetry (a restarted daemon): still no engage.
+                delay(300)
+                clearCommands()
+                repo.toggleWeight()
+                delay(500)
+                assertTrue("enable_weight" !in motorLog(), "no engage before the restore is applied: ${motorLog()}")
+                assertTrue(repo.isEngageBlockedForPowerAction())
+                // Applied, nothing pending: the gate is lifted, and the dial engages.
+                com.swonal.kiosk.util.MotorAdmission.liftStartupGate()
+                delay(400)
+                repo.toggleWeight()
+                withTimeout(5_000) { while ("enable_weight" !in motorLog()) delay(20) }
+            }
+        } finally {
+            com.swonal.kiosk.util.MotorAdmission.liftStartupGate()
+        }
+    }
 }

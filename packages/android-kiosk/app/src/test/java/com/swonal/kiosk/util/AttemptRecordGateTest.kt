@@ -48,8 +48,11 @@ class AttemptRecordGateTest {
         startWithConfirmOff: Boolean,
         weightPulseDuringPrepare: Boolean = false
     ): UntilCommand {
-        // A silent daemon (the no-answer path listens to it until the command).
+        // A silent daemon (the no-answer path listens to it until the command), which acknowledges
+        // the confirm-off path's lock request right before the command.
+        var atGate = false
         val channel = LockChannel { _, _ ->
+            if (atGate) return@LockChannel LockChannel.Sent(LockAnswer.ACKNOWLEDGED, abandoned = false)
             delay(10_000L)
             LockChannel.Sent(LockAnswer.NO_ANSWER, abandoned = true)
         }
@@ -59,14 +62,13 @@ class AttemptRecordGateTest {
             stopKeeper = {},
             takeChannel = { channel.takeOwnership {} },
             requestLock = { owner -> owner.request(url, locked = true) },
-            confirmOff = { WeightOffConfirmation.Result.CONFIRMED_OFF },
+            confirmOff = { PowerActionLockPolicy.OffConfirmation(WeightOffConfirmation.Result.CONFIRMED_OFF, weightOnFrames) },
             weightEngagedNow = { false },
-            weightOnMark = { weightOnFrames },
             weightOnFrameSince = { mark -> weightOnFrames > mark },
             attemptWeightMark = 0,
             ownershipUncertain = { false },
             prepare = { record.prepare().also { if (weightPulseDuringPrepare) weightOnFrames++ } },
-            recordDispatch = { record.recordDispatch() },
+            recordDispatch = { record.recordDispatch().also { atGate = it } },
             undo = { record.undo() },
             dispatch = {
                 record.dispatched()

@@ -99,7 +99,11 @@ class DaemonEndpointTest {
 
     @Test
     fun `an endpoint override refuses the silence path before any root command`() {
-        for (url in listOf("http://127.0.0.1:8766", "http://localhost:8765", "https://127.0.0.1:8765", "http://[::1]:8765", "not a url")) {
+        for (url in listOf(
+            "http://127.0.0.1:8766", "http://localhost:8765", "https://127.0.0.1:8765", "http://[::1]:8765", "not a url",
+            // Same host and port, but another request target: lock requests would go to /diagnostic/api/...
+            "http://127.0.0.1:8765/diagnostic", "http://127.0.0.1:8765/?x=1", "http://user:pw@127.0.0.1:8765"
+        )) {
             assertFalse(DaemonEndpoint.isAuthoritative(url), url)
             assertFalse(runBlocking { DevicePower.swonalOwnsMotorNow(url) }, url)
         }
@@ -147,7 +151,10 @@ class DaemonEndpointTest {
         assertFalse(allows(listing(mapOf(1 to fdList(5)), null)))
         assertFalse(DaemonEndpoint.listenerAllowsPort(2, "swonal-daemon-listen:not-root", port))
         assertFalse(DaemonEndpoint.listenerAllowsPort(5, "", port))
-        assertFalse(DaemonEndpoint.listenerAllowsPort(0, listing(mapOf(1 to fdList(5)), listOf(tcpHeader, loopbackListener)), port, timedOut = true))
+        // A listing that passes on its own (the PID holds the listener's inode) fails once timed out.
+        val valid = listing(mapOf(1 to fdList(4242)), listOf(tcpHeader, loopbackListener))
+        assertTrue(DaemonEndpoint.listenerAllowsPort(0, valid, port, timedOut = false))
+        assertFalse(DaemonEndpoint.listenerAllowsPort(0, valid, port, timedOut = true))
     }
 
     /**
