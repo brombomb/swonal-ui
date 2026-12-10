@@ -479,6 +479,10 @@ class MotorBridge:
         # been confirmed or has failed, or a WEIGHT OFF has been sent meanwhile: until then the
         # uncommanded-engage guard leaves the latch to it.
         self._bring_up_disengaging = False
+        # With _bring_up_active: the running bring-up may find the weight on, so it sends its own
+        # disengage and waits for the board to confirm off. The telemetry-loop fail-safe leaves
+        # the disengage to it meanwhile (see _telemetry_loop_failsafe()).
+        self._bring_up_sends_disengage = False
         self._bring_up_offs: list = []
         self._off_epoch = 0
         self._telemetry_callbacks: list[Callable[[dict], Any]] = []
@@ -884,11 +888,13 @@ class MotorBridge:
         counted_on = self.weight_enabled
         # A fault event while this runs is not cleared by it (see the end of this method): FAULT
         # entered by any path (the telemetry-loop fail-safe, the uncommanded-engage guard, a
-        # failed WEIGHT OFF...), or a fail-safe disengage write that started, which also covers
-        # a bring-up that started in FAULT (no new entry) and could settle while that write is
-        # still pending.
+        # failed WEIGHT OFF...), or a fail-safe disengage write that started. A bring-up that
+        # sends its own disengage gets no fail-safe write meanwhile (it owns the disengage, see
+        # _telemetry_loop_failsafe()), and one that held _cmd_lock before it started has
+        # finished: none is pending unseen during its settle window. The count is a backstop.
         fault_events = self._fault_events
         self._bring_up_offs = []
+        self._bring_up_sends_disengage = possibly_on
         self._bring_up_active = True  # from here WEIGHT OFF doesn't wait for _cmd_lock
         # Only an engagement the daemon commanded is left to this bring-up's own disengage. A
         # latch that was already uncommanded (on while recorded off, or in FAULT) stays the
@@ -2410,7 +2416,8 @@ class MotorBridge:
         latch that reads on or unknown, or no sample received after the latest disengage write
         reading off). It is sent again at most every TELEMETRY_LOOP_FAULT_RETRY_SEC, counted from
         when the previous write started; after a re-init took the bridge out of FAULT, at once.
-        The safety_event and the CRITICAL line go out once per streak.
+        Nothing is sent while a bring-up that sends its own disengage runs (it owns it). The
+        safety_event and the CRITICAL line go out once per streak.
 
         The disengage is the write only (disable_resistance(report_off=False)): it changes no
         reported state. weight_enabled stays as it was, and FAULT is not cleared when ticks
@@ -2463,6 +2470,12 @@ class MotorBridge:
             # now is a new engagement, not a retry: don't wait out the retry interval.
             self._loop_fault_disengage_at = None
         if not possibly_on:
+            return
+        if self._bring_up_active and self._bring_up_sends_disengage:
+            # A bring-up that sends its own disengage and waits for the board to confirm off
+            # (e.g. a re-init from FAULT) owns the disengage: a fail-safe write meanwhile would
+            # only be a fault event that ends it in FAULT, retry after retry, so it could never
+            # finish while ticks fail. If it fails, the retries resume after it.
             return
         last = self._loop_fault_disengage_at
         if last is not None and now - last < TELEMETRY_LOOP_FAULT_RETRY_SEC:
