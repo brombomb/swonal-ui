@@ -223,6 +223,25 @@ describe('the web client owes a step load refused while the weight is on (server
     }
   });
 
+  it("never lets a bootstrap reply older than a session_state undo its session or lifter, or drop that lifter's load", () => {
+    // Lifter A in the reply, B in a session_state that came while it was out: applying the reply would show A again,
+    // and the shown lifter's effect would then drop B's owed weight (lifterChanged). All three updates share the guard.
+    const bootstrap = callback('refreshBootstrap');
+    const guard = bootstrap.indexOf('if (sessionStateWsSeqRef.current === sessionStateSeqAtStart) {');
+    expect(guard).toBeGreaterThanOrEqual(0);
+    const guarded = bootstrap.slice(guard, bootstrap.indexOf('\n      }\n', guard));
+    for (const update of [
+      'sessionSeenForOwedLoad(data.sessionState?.activeSessionId ?? null);',
+      'applySharedSessionId(data.sessionState?.activeSessionId);',
+      'setSessionState(data.sessionState);',
+    ]) {
+      expect(guarded).toContain(update);
+      expect(bootstrap.split(update)).toHaveLength(2);
+    }
+    expect(bootstrap.match(/setSessionState\(/g)).toHaveLength(1);
+    expect(bootstrap.match(/applySharedSessionId\(/g)).toHaveLength(1);
+  });
+
   it('drops what is owed when another client finishes or replaces the workout, not on its own session changes', () => {
     // One check, against the session last seen for the owed load, from whichever brings a change first: the live
     // session_state, or a bootstrap reply that no session_state came after (an older one can't undo a newer one).

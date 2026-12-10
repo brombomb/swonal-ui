@@ -1012,12 +1012,13 @@ export function useSwonalState() {
       setExercises(data.exercises);
       setExercisesLoaded(true);
       setTemplates(data.templates);
-      // A session_state since this was asked for may be newer (and has been checked already).
+      // A session_state since this was asked for may be newer, and was applied as it came: this snapshot's session
+      // (its workout and lifter) would undo it, and its older lifter would drop the newer one's owed weight.
       if (sessionStateWsSeqRef.current === sessionStateSeqAtStart) {
         sessionSeenForOwedLoad(data.sessionState?.activeSessionId ?? null);
+        applySharedSessionId(data.sessionState?.activeSessionId);
+        setSessionState(data.sessionState);
       }
-      applySharedSessionId(data.sessionState?.activeSessionId);
-      setSessionState(data.sessionState);
       setDaemonConnected(data.daemonConnected);
       if (typeof data.tonalSyncConnected === 'boolean' && tonalSyncWsSeqRef.current === tonalSyncSeqAtStart) {
         setTonalSyncConnected(data.tonalSyncConnected);

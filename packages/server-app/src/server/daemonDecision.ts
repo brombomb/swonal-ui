@@ -78,3 +78,62 @@ export class DaemonDecisionRelay {
     this.lastKey = null;
   }
 }
+
+/**
+ * How long the command daemon's last frame counts as its current state for server-app's own load checks. Its
+ * frames come about 30 times a second, so a longer gap means it stopped reporting, and nothing is known: the same
+ * bound as the browser's for an owed load (OWED_LOAD_MAX_FRAME_GAP_MS). Kept short, as a daemon older than
+ * `require_disengaged` relies on this check alone.
+ */
+export const DAEMON_STATE_FRESH_MS = 1000;
+
+/** Why server-app refuses a load itself: the code it answers with, and what it read. */
+export interface DaemonLoadRefusal {
+  code: 'ENGAGED' | 'LINK_LOST';
+  reason: 'engaged' | 'link_lost' | 'unknown';
+}
+
+/**
+ * The command daemon's own state, from its frames on the current link, suppressed ones included: what server-app
+ * checks a set_weight or flagged set_accessory against before forwarding it (a daemon older than
+ * `require_disengaged` would apply it under load). Never a paired kiosk's frame, which can read otherwise.
+ * Unknown (no frame yet on this link, or none for [DAEMON_STATE_FRESH_MS]) never reads as off (AGENTS.md 2.2).
+ */
+export class CommandDaemonState {
+  private weightEnabled: boolean | null = null;
+  private linkLost = false;
+  private atMs: number | null = null;
+
+  /** One of the daemon's frames came in at [nowMs] (a monotonic clock). */
+  frame(frame: Record<string, unknown>, nowMs: number): void {
+    this.weightEnabled = typeof frame.weight_enabled === 'boolean' ? frame.weight_enabled : null;
+    this.linkLost = frame.link_lost === true;
+    this.atMs = nowMs;
+  }
+
+  /** A new daemon link, or none: nothing is known until its first frame. */
+  reset(): void {
+    this.weightEnabled = null;
+    this.linkLost = false;
+    this.atMs = null;
+  }
+
+  /** Whether its board link was down in its last frame (kept however old that frame is). */
+  get boardLinkLost(): boolean {
+    return this.linkLost;
+  }
+
+  /**
+   * Null when a load may go to the daemon at [nowMs]: its last frame, fresh, read the weight off and its board link
+   * up. Otherwise the refusal: `ENGAGED` while it reads the weight on, `LINK_LOST` while its board link is down, and
+   * `ENGAGED` while its state is unknown (not known to be off).
+   */
+  loadRefusal(nowMs: number): DaemonLoadRefusal | null {
+    if (this.weightEnabled === true) return { code: 'ENGAGED', reason: 'engaged' };
+    if (this.linkLost) return { code: 'LINK_LOST', reason: 'link_lost' };
+    if (this.weightEnabled === null || this.atMs === null || nowMs - this.atMs > DAEMON_STATE_FRESH_MS) {
+      return { code: 'ENGAGED', reason: 'unknown' };
+    }
+    return null;
+  }
+}

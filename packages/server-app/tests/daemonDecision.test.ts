@@ -7,6 +7,8 @@ import {
   tagDaemonFrame,
   tagKioskFrame,
   untaggedFrame,
+  CommandDaemonState,
+  DAEMON_STATE_FRESH_MS,
 } from '../src/server/daemonDecision';
 import { OWED_LOAD_MAX_FRAME_GAP_MS } from '../src/client/src/utils/owedStepLoad';
 
@@ -130,5 +132,61 @@ describe("server-app's relay wiring", () => {
     expect(server.indexOf('broadcastToClients(tagDaemonFrame(msg, daemonLinkId));')).toBeGreaterThan(reset);
     expect(server.match(/normalizeTelemetryFrame\(untaggedFrame\(msg\), latestTelemetry\)/g)).toHaveLength(2);
     expect(server).not.toContain('normalizeTelemetryFrame(msg, latestTelemetry)');
+  });
+});
+
+describe('CommandDaemonState', () => {
+  it('is unknown, never off, until a frame comes, and again after a reset', () => {
+    const state = new CommandDaemonState();
+    expect(state.loadRefusal(0)).toEqual({ code: 'ENGAGED', reason: 'unknown' });
+    state.frame({ weight_enabled: false }, 0);
+    expect(state.loadRefusal(0)).toBeNull();
+    state.reset();
+    expect(state.loadRefusal(0)).toEqual({ code: 'ENGAGED', reason: 'unknown' });
+    expect(state.boardLinkLost).toBe(false);
+  });
+
+  it('reads a fresh frame: off passes, on is ENGAGED, a missing weight_enabled is unknown', () => {
+    const state = new CommandDaemonState();
+    state.frame({ weight_enabled: true }, 100);
+    expect(state.loadRefusal(100)).toEqual({ code: 'ENGAGED', reason: 'engaged' });
+    state.frame({ weight_enabled: false }, 200);
+    expect(state.loadRefusal(200)).toBeNull();
+    state.frame({ accessory: 'BAR' }, 300);
+    expect(state.loadRefusal(300)).toEqual({ code: 'ENGAGED', reason: 'unknown' });
+    state.frame({ weight_enabled: 'false' }, 400);
+    expect(state.loadRefusal(400)).toEqual({ code: 'ENGAGED', reason: 'unknown' });
+  });
+
+  it('is LINK_LOST while the board link is down, however old that frame, unless the weight reads on', () => {
+    const state = new CommandDaemonState();
+    state.frame({ weight_enabled: false, link_lost: true }, 0);
+    expect(state.boardLinkLost).toBe(true);
+    expect(state.loadRefusal(0)).toEqual({ code: 'LINK_LOST', reason: 'link_lost' });
+    expect(state.loadRefusal(60_000)).toEqual({ code: 'LINK_LOST', reason: 'link_lost' });
+    state.frame({ weight_enabled: true, link_lost: true }, 10);
+    expect(state.loadRefusal(10)).toEqual({ code: 'ENGAGED', reason: 'engaged' });
+  });
+
+  it('is unknown once its last frame is older than the freshness bound', () => {
+    const state = new CommandDaemonState();
+    state.frame({ weight_enabled: false }, 1000);
+    expect(state.loadRefusal(1000 + DAEMON_STATE_FRESH_MS)).toBeNull();
+    expect(state.loadRefusal(1000 + DAEMON_STATE_FRESH_MS + 1)).toEqual({ code: 'ENGAGED', reason: 'unknown' });
+  });
+});
+
+describe("server-app's load checks", () => {
+  const server = fs
+    .readFileSync(path.resolve(__dirname, '../src/server/index.ts'), 'utf8')
+    .replace(/\r\n/g, '\n');
+  it("read the command daemon's state, fed by every daemon frame (suppressed ones too), not the cached frame", () => {
+    const fed = server.indexOf('commandDaemon.frame(msg, monoNowMs());');
+    expect(fed).toBeGreaterThanOrEqual(0);
+    expect(fed).toBeLessThan(server.indexOf('const decision = daemonDecisions.next(msg, daemonLinkId, monoNowMs());'));
+    expect(server.match(/commandDaemon\.loadRefusal\(monoNowMs\(\)\)/g)).toHaveLength(2);
+    expect(server.match(/commandDaemon\.reset\(\);/g)).toHaveLength(2);
+    expect(server).not.toContain('latestTelemetry.weight_enabled ? ');
+    expect(server).not.toContain('latestTelemetry.weight_enabled && (daemonConnected');
   });
 });
