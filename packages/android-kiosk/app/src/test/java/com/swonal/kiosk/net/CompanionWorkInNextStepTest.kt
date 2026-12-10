@@ -254,6 +254,17 @@ class CompanionWorkInNextStepTest {
     }
 
     @Test
+    fun `a Companion's Free Lift log with an out-of-range plan index still gives the partner Free Lift memory`() {
+        remember(ExercisePref("u-sam", ROW, 95.0))
+        val sessionId = companionRoutineOnRow()
+        // No next step, and indexes no routine has (the log drops them): a Free Lift set, not a routine's
+        val response = postSet(sessionId, ROW, null, ""","blockIndex":-1,"stepIndex":-1""")
+        // Sam's remembered 95 lb row, not 85% of their PR
+        assertEquals(95.0, rotationWeightIn(response))
+        awaitSamLoaded(95.0, "chains", 25)
+    }
+
+    @Test
     fun `a phone's log of a step the kiosk's own routine holds keeps the partner's load for the logged exercise`() {
         // Regression guard (as on main): the kiosk runs bench (chains 25%) then row; Alex's phone logs bench
         repo.setPartnerMode(true)
