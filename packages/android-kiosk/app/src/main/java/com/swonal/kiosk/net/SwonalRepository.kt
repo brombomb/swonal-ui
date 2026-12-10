@@ -4643,16 +4643,17 @@ class SwonalRepository(
             sent.result
         }
 
-    /** What [setWeightTracked] did, and the [weightIntentSeq] it took (sent, or owed), or null if none. */
     /**
+     * What [setWeightTracked] did, and the [weightIntentSeq] it took (sent, or owed), or null if none.
      * [cutDown]: refused because the range or the mode would have sent less or more than asked.
-     * [heldForBoardLink]: not sent, shown or owed, because the motor reports its board link down.
+     * [notOwedForBoardLink]: not sent, shown or owed (the caller asked not to owe it), because the
+     * motor reports its board link down.
      */
     private class WeightSendResult(
         val result: MotorSend,
         val seq: Long?,
         val cutDown: Boolean = false,
-        val heldForBoardLink: Boolean = false
+        val notOwedForBoardLink: Boolean = false
     )
 
     /** Unit tests only: runs once [sendLifterWeight]'s send is done, before its weight is scoped to the lifter. */
@@ -4902,15 +4903,17 @@ class SwonalRepository(
     ): WeightSendResult {
         beforeSetWeightForTest?.invoke()
         if (_uiStateFlow.value.authRequired) return WeightSendResult(MotorSend.REFUSED, null)
-        // A coach load refused before it counts as the lifter's change (below): one that sends
-        // nothing doesn't take over from a switch's or the launch's load. Checked again below, against
-        // the command that is sent.
+        // A coach load ([refuseIfCutDown]) refused before it counts as the lifter's change (below), so
+        // one that sends nothing doesn't take over from a switch's or the launch's load: cut down, the
+        // weight on, or the board link down and not to be owed. Checked again below, against the command
+        // that is sent; a change in between can still leave a refused one counted.
         if (refuseIfCutDown) {
             if (weightCommandFor(weightLb, profileMode, modifierPct).weightLb != round(weightLb * 2.0) / 2.0) {
                 return WeightSendResult(MotorSend.REFUSED, null, cutDown = true)
             }
+            if (!allowWhileEngaged && isWeightCurrentlyEngaged()) return WeightSendResult(MotorSend.REFUSED, null)
             if (!allowWhileEngaged && !owedIfLinkLost && motorBoardLinkLost()) {
-                return WeightSendResult(MotorSend.NO_LINK, null, heldForBoardLink = true)
+                return WeightSendResult(MotorSend.NO_LINK, null, notOwedForBoardLink = true)
             }
         }
         if (byLifter) {
@@ -4937,7 +4940,7 @@ class SwonalRepository(
         val requireDisengaged = !allowWhileEngaged
         if (requireDisengaged && motorBoardLinkLost()) {
             val owedSeq = if (owedIfLinkLost) oweWeightUntilLinkBack(command) else null
-            return WeightSendResult(MotorSend.NO_LINK, owedSeq, heldForBoardLink = owedSeq == null)
+            return WeightSendResult(MotorSend.NO_LINK, owedSeq, notOwedForBoardLink = owedSeq == null)
         }
 
         // Optimistic target update so rapid +/-5 taps accumulate without server RTT loss
@@ -9976,11 +9979,15 @@ class SwonalRepository(
                 val before = _telemetryFlow.value
                 // Checked again against the command itself (it carries its own mode and modifier), so
                 // a mode change since the check above can't cut it down either. A target isn't held
-                // while the motor reports its board link down (a step is held, as before). Whatever
-                // the send leaves owed is the lifter's alone, as a Work-In partner's weight is
-                // ([sendLifterWeight]): the check, the send and the registration are one step under
-                // [telemetryLock], which [switchUser] holds while it ends the old lifter's intent, so a
-                // step held for the link, or a load the daemon refuses, never goes out for the next lifter.
+                // while the motor reports its board link down; a step is, as before, but only one scoped
+                // to the engine's lifter (a step for a lifter only a server shows isn't: nothing could
+                // drop it for the next one). Whatever the send leaves owed is that lifter's alone, as a
+                // Work-In partner's weight is ([sendLifterWeight]): the check, the send and the
+                // registration are one step under [telemetryLock], which [switchUser] holds while it ends
+                // the old lifter's intent, so a step held for the link, or a load the daemon refuses,
+                // never goes out for the next lifter picked on this kiosk. (A lifter another client picks
+                // in server sync changes only the screen, and ends no intent: a Work-In partner's weight
+                // is the same.)
                 // The lifter shown may be a server's (another client picked them) over the engine's
                 // ([serverLifterOverlay]): their own load goes out, unscoped, as before; the engine
                 // moving on without such a server state (a Work-In rotation) refuses it. The overlay must
@@ -10004,7 +10011,7 @@ class SwonalRepository(
                     setWeightTracked(
                         targetLb, null, null,
                         allowWhileEngaged = false,
-                        owedIfLinkLost = safe.type == "set_weight_delta",
+                        owedIfLinkLost = safe.type == "set_weight_delta" && scopeTo != null,
                         byLifter = true,
                         refuseIfCutDown = true
                     ).also { s ->
@@ -10031,10 +10038,10 @@ class SwonalRepository(
                     }
                     return
                 }
-                // A target not held for the board link (nothing was shown or sent), or a load no link took
+                // A load not owed for the board link (nothing was shown or sent), or a load no link took
                 // while a motor is expected (shown, not sent: show the motor's load again). Either way it
                 // never left the kiosk: keep the button to retry.
-                if (send.heldForBoardLink) {
+                if (send.notOwedForBoardLink) {
                     _effectsFlow.tryEmit(KioskEffect.ShowMessage(MOTOR_UNREACHABLE_NOT_CHANGED))
                     return
                 }

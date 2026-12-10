@@ -374,6 +374,27 @@ class CoachSuggestionTest {
         }
 
     @Test
+    fun `a step for a lifter only a server shows isn't held for the board link, and its button stays`() = withCoachRepo {
+        // Another client picked Blake: the kiosk shows him, its engine still has Alex.
+        repo.handleServerMessageForTest(
+            WsInboundMessage.SessionStateUpdate(repo.uiStateFlow.value.sessionState.copy(activeUserId = "u-blake"))
+        )
+        repo.askCoach("add 5 pounds")
+        awaitCoachReply()
+        val action = repo.uiStateFlow.value.coachAction!!
+        reportBoardLinkLost()
+        clear()
+
+        repo.executeCoachAction(action)
+        awaitMessage(MOTOR_UNREACHABLE_NOT_CHANGED)
+        settle()
+        // Nothing owed with no lifter to scope it to: no switch could drop it for the next one.
+        assertNull(repo.owedWeightForTest())
+        assertEquals(emptyList<String>(), motorCommands())
+        assertSame(action, repo.uiStateFlow.value.coachAction)
+    }
+
+    @Test
     fun `a load no link carried keeps its button and the load the motor has`() = withCoachRepo {
         repo.setWeight(45.0)
         awaitCommand("set_weight")
