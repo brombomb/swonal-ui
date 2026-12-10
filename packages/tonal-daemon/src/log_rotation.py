@@ -142,7 +142,8 @@ def _move_stdio_to_new_file(
     With `rename` (`on_path` is then `path`), the log is rotated: the new file is created first, as
     LOG.new, then put in place by _rename_into_place (`path` stays present throughout), and LOG.1.prev
     is removed only once the new file is on the fds. A failure in those file operations leaves `path`
-    where it was and the previous LOG.1 kept. A dup2 that fails after the new file is in place (EBADF,
+    where it was and the previous LOG.1 kept (as LOG.1, or as LOG.1.prev if putting it back failed
+    too; see _rename_into_place). A dup2 that fails after the new file is in place (EBADF,
     say) can't be undone: the fds not yet moved go on writing to LOG.1 until a later check reattaches
     them (reattach_stdio_log), and LOG.1.prev is kept. Raises OSError if any of that fails.
     """
@@ -227,7 +228,10 @@ def _rename_into_place(path: str, new_path: str) -> None:
     The caller removes LOG.1.prev (also one a daemon killed mid-rotation left) once its writers are
     on the new file.
     On a failure `path` hasn't moved: LOG.1's link to it is dropped, the previous LOG.1 put back and
-    `new_path` removed, and OSError raised.
+    `new_path` removed, and OSError raised. That cleanup is best effort, and its own errors are
+    ignored so the first one is raised: if putting the previous LOG.1 back fails too, it stays at
+    LOG.1.prev (with LOG.1 missing, or still a link to `path`) until the next rotation that completes,
+    which removes it as it would drop that LOG.1.
     """
     backup = rotated_path(path)
     previous = previous_path(path)
@@ -285,7 +289,8 @@ def rotate_stdio_log(
     Returns True if it rotated: `path` made LOG.1 and a new `path` put on those of `fds` that wrote to
     it, under every logging handler's lock (see _move_stdio_to_new_file). Raises OSError if a step
     fails. If a file operation failed (creating, linking or renaming), `path` and the fds are where
-    they were and the previous LOG.1 is kept. If only a dup2 failed, after the new `path` was in place,
+    they were and the previous LOG.1 is kept (at LOG.1.prev if putting it back failed too). If only a
+    dup2 failed, after the new `path` was in place,
     the fds it didn't move still write to LOG.1 (the old file), which the kiosk's bug report doesn't
     include, until a later check reattaches them to `path` (reattach_stdio_log); the previous LOG.1
     is kept as LOG.1.prev until a rotation completes.
