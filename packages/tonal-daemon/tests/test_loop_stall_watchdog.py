@@ -241,12 +241,19 @@ async def test_normal_ticks_never_fire(manual_checks, exits):
         await _release(bridge)
 
 
+def _loop_stop_waiting(bridge: MotorBridge) -> bool:
+    """A telemetry-loop cutoff's WEIGHT OFF is in flight (see MotorBridge._dispatch_loop_stop())."""
+    task = bridge._loop_stop_task
+    return task is not None and not task.done()
+
+
 async def test_a_failsafe_weight_off_waiting_for_the_write_lock_never_fires(
     manual_checks, exits, monkeypatch
 ):
-    """The telemetry-loop fail-safe's WEIGHT OFF runs as a task beside the loop: while it waits
-    for _cmd_lock (held here, as an enable write would), the loop keeps ticking, so the watchdog
-    sees no stall however long the wait. Awaited inline, the loop would stop ticking."""
+    """The loop's cutoffs (the telemetry-loop fail-safe here) run their WEIGHT OFF as a task
+    beside the loop: while it waits for _cmd_lock (held here, as an enable write would), the loop
+    keeps ticking, so the watchdog sees no stall however long the wait. Awaited inline, the loop
+    would stop ticking."""
     monkeypatch.setattr(motor_bridge_mod, "TELEMETRY_LOOP_FAULT_SEC", 0.1)
     clock = _Clock()
     log: list = []
@@ -259,25 +266,49 @@ async def test_a_failsafe_weight_off_waiting_for_the_write_lock_never_fires(
         try:
             # Every frame build now fails, with the latch reading on: the fail-safe sends WEIGHT OFF.
             board._new_sample(left_cable_position=None, device_enabled=True)
-
-            def waiting():
-                task = bridge._loop_fault_off_task
-                return task is not None and not task.done()
-
-            assert await _wait_for(waiting)
+            assert await _wait_for(lambda: _loop_stop_waiting(bridge))
+            stop = bridge._loop_stop_task
             for _ in range(30):  # 15 s of clock, past the timeout, with the WEIGHT OFF waiting
                 clock.now += 0.5
                 now = clock.now
                 assert await _wait_for(lambda now=now: watchdog._last_real_tick == now)  # ticked
                 assert watchdog.check() is False
-            assert waiting()  # still waiting for the lock all along
+            assert bridge._loop_stop_task is stop and not stop.done()  # waiting all along
             assert log[mark:] == []
         finally:
             bridge._cmd_lock.release()
         assert await _wait_for(lambda: ("board", "disable_resistance") in log[mark:])
-        assert await _wait_for(bridge._loop_fault_off_task.done)
+        assert await _wait_for(stop.done)
         assert exits.codes == []
         assert bridge.state == "FAULT"
+    finally:
+        board._new_sample(left_cable_position=10.0, device_enabled=False)
+        await _release(bridge)
+
+
+async def test_a_weight_off_in_flight_never_hides_a_stalled_loop(manual_checks, exits, monkeypatch):
+    """A cutoff's WEIGHT OFF waiting for _cmd_lock beside the loop is no tick: a loop that stops
+    ticking meanwhile is a stall, and the last-resort WEIGHT OFF goes out without that lock."""
+    monkeypatch.setattr(motor_bridge_mod, "TELEMETRY_LOOP_FAULT_SEC", 0.1)
+    clock = _Clock()
+    log: list = []
+    board = _Board(log)
+    bridge = await _live_bridge(board, clock)
+    watchdog = bridge._loop_stall
+    try:
+        mark = len(log)
+        await bridge._cmd_lock.acquire()
+        try:
+            board._new_sample(left_cable_position=None, device_enabled=True)
+            assert await _wait_for(lambda: _loop_stop_waiting(bridge))
+            # No await from here on: the loop doesn't tick, with the WEIGHT OFF still waiting.
+            clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
+            assert watchdog.check() is True
+            assert exits.codes == [LOOP_STALL_EXIT_CODE]
+            assert log[mark:] == [("board", "disable_resistance")]  # the last-resort one
+            assert _loop_stop_waiting(bridge)
+        finally:
+            bridge._cmd_lock.release()
     finally:
         board._new_sample(left_cable_position=10.0, device_enabled=False)
         await _release(bridge)
@@ -706,12 +737,12 @@ async def test_the_exit_goes_ahead_without_a_weight_off(manual_checks, exits, ca
     _forget(watchdog)  # this test's task is no telemetry loop: don't log its end
 
 
-async def test_a_loop_waiting_behind_a_bring_up_for_its_weight_off_is_covered(
+async def test_a_loop_weight_off_waiting_behind_a_bring_up_never_stops_the_ticks(
     manual_checks, exits, monkeypatch
 ):
     """When the loop's WEIGHT OFF can't go past a bring-up's _cmd_lock (see
-    _can_preempt_bring_up()), it waits for the lock and doesn't tick: the bring-up's pause
-    covers it."""
+    _can_preempt_bring_up()), it waits for the lock beside the loop (see _dispatch_loop_stop()):
+    the loop keeps ticking meanwhile, so it needs no pause to cover it."""
     clock = _Clock()
     board = _Board([])
     bridge = await _live_bridge(board, clock)
@@ -725,8 +756,13 @@ async def test_a_loop_waiting_behind_a_bring_up_for_its_weight_off_is_covered(
         bridge.watchdog_timeout_sec = 0.0  # the heartbeat watchdog's WEIGHT OFF on the next tick
         # The loop's next tick sends that WEIGHT OFF, which waits for _cmd_lock.
         assert await _wait_for(lambda: bool(bridge._cmd_lock._waiters))
-        clock.now += 30.0
-        assert watchdog.check() is False
+        assert _loop_stop_waiting(bridge)
+        for _ in range(60):  # 30 s of clock with the WEIGHT OFF waiting
+            clock.now += 0.5
+            now = clock.now
+            assert await _wait_for(lambda now=now: watchdog._last_real_tick == now)  # ticked
+            assert watchdog.check() is False
+        assert _loop_stop_waiting(bridge)
     finally:
         board.hold_bring_up.set()
         await reinit
