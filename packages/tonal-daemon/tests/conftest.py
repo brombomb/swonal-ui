@@ -1,7 +1,19 @@
 import pytest
 
 import src.main as daemon_main
-import src.motor_bridge as motor_bridge_mod
+
+
+@pytest.fixture(autouse=True)
+def firmware_record_path(tmp_path, monkeypatch):
+    """Keep the motor firmware record (MotorBridge._verify_link_firmware()) out of the real
+    /data/local: a hardware bridge with no daemon.firmware_record_path uses
+    DEFAULT_FIRMWARE_RECORD_PATH. Returns the path every test's bridges use."""
+    import src.motor_bridge as bridge_module
+
+    path = tmp_path / "swonal-motor-firmware.json"
+    # raising=False: so tests also run (and fail) on a daemon without the record.
+    monkeypatch.setattr(bridge_module, "DEFAULT_FIRMWARE_RECORD_PATH", str(path), raising=False)
+    return path
 
 
 @pytest.fixture(autouse=True)
@@ -21,14 +33,3 @@ def use_example_config(monkeypatch):
         return real_load_config(path or example)
 
     monkeypatch.setattr(daemon_main, "load_config", load_config)
-
-
-@pytest.fixture(autouse=True)
-def firmware_record_path(tmp_path, monkeypatch):
-    """Keep the motor firmware record (MotorBridge._verify_link_firmware()) out of the real
-    /data/local: a hardware bridge with no daemon.firmware_record_path uses
-    DEFAULT_FIRMWARE_RECORD_PATH. Returns the path every test's bridges use."""
-    path = tmp_path / "swonal-motor-firmware.json"
-    # raising=False: so tests also run (and fail) on a daemon without the record.
-    monkeypatch.setattr(motor_bridge_mod, "DEFAULT_FIRMWARE_RECORD_PATH", str(path), raising=False)
-    return path
