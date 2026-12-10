@@ -250,6 +250,66 @@ class AutoAdjustRepositoryTest {
         awaitTrue("Sam's AUTO weight") { telemetry().targetWeightLb == 33.0 }
     }
 
+    /**
+     * Alex (Auto-Adjust ON) lifts Bench set 1 at the first-time 20 lb; as it is logged the kiosk switches to Sam
+     * (33 lb remembered at this rep goal, Auto-Adjust [samOn]), whose setting is read only once [samRead] completes:
+     * the next step starts at the lowest weight and the lifter is told. Returns the weights shown from then on.
+     */
+    private fun switchToSamWhoseSettingIsReadLate(samOn: Boolean, samRead: CompletableDeferred<Unit>): List<Double> {
+        autoAdjust(true)
+        runBlocking { repo.localEngine.setAutoAdjustWeights("u-sam", samOn) }
+        remember(ExercisePref("u-sam", BENCH, 33.0, scope = ExercisePref.routineScope(10)))
+        frame(on = false, lb = 50.0)
+        startBench(auto = true)
+        awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
+        lift(reps = 10, lb = 20.0)
+        repo.beforeLogSetAdvanceForTest = {
+            repo.beforeLogSetAdvanceForTest = null
+            repo.beforeAutoAdjustReadForTest = { samRead.await() }
+            repo.switchUser("u-sam")
+            awaitTrue("Sam active") { repo.uiStateFlow.value.activeUser?.id == "u-sam" }
+        }
+        repo.logCompletedSet(10)
+        awaitTrue("advanced") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        awaitTrue("told") { AUTO_WEIGHT_STILL_READING in messages }
+        awaitTrue("lowest weight") { telemetry().targetWeightLb == lowestLb() }
+        assertNull(repo.autoAdjustKnownForTest("u-sam"))
+        val shown = java.util.Collections.synchronizedList(mutableListOf<Double>())
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { repo.telemetryFlow.collect { shown += it.targetWeightLb } }
+        return shown
+    }
+
+    @Test
+    fun `a lifter switched to whose Auto-Adjust setting is read late gets the lowest weight, then their AUTO one`() {
+        val samRead = CompletableDeferred<Unit>()
+        val shown = switchToSamWhoseSettingIsReadLate(samOn = true, samRead = samRead)
+        samRead.complete(Unit)
+        awaitTrue("Sam's AUTO weight") { telemetry().targetWeightLb == 33.0 }
+        assertTrue(45.0 !in shown, "the step's typed weight was loaded: $shown")
+    }
+
+    @Test
+    fun `a lifter whose Auto-Adjust setting is read late as OFF gets the step's own weight after the hold`() {
+        val samRead = CompletableDeferred<Unit>()
+        val shown = switchToSamWhoseSettingIsReadLate(samOn = false, samRead = samRead)
+        samRead.complete(Unit)
+        awaitTrue("the step's own weight") { telemetry().targetWeightLb == 45.0 }
+        assertTrue(33.0 !in shown, "$shown")
+    }
+
+    @Test
+    fun `a lifter's Auto-Adjust setting read late with the weight on loads nothing, and the lifter is told`() {
+        val samRead = CompletableDeferred<Unit>()
+        val shown = switchToSamWhoseSettingIsReadLate(samOn = true, samRead = samRead)
+        frame(on = true, lb = lowestLb())
+        samRead.complete(Unit)
+        awaitTrue("read") { repo.autoAdjustKnownForTest("u-sam") == true }
+        awaitTrue("told") { AUTO_WEIGHT_READ_NOT_LOADED in messages }
+        Thread.sleep(300)
+        assertEquals(lowestLb(), telemetry().targetWeightLb)
+        assertTrue(33.0 !in shown && 45.0 !in shown, "$shown")
+    }
+
     @Test
     fun `the adjustment toast names the lifter when another lifter took over while the set saved`() {
         autoAdjust(true)

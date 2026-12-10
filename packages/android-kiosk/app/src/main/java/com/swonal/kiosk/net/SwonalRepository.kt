@@ -334,22 +334,23 @@ const val ATTACHMENT_CHANGE_NEEDS_MOTOR = "Can't reach the motor to change the a
 /** A routine set was logged, but the next step's attachment or weight couldn't reach the motor. */
 const val SET_LOGGED_MOTOR_UNREACHABLE = "Set logged. Can't reach the motor. Check the connection, then tap Next."
 /**
- * An AUTO routine step for a lifter with Auto-Adjust ON, before the kiosk has read the lifters' saved AUTO
- * weights: it starts at the lowest weight, not a guess, and its own loads once they are read.
+ * An AUTO routine step before the kiosk has read what its weight depends on (the lifter's Auto-Adjust setting, or,
+ * with it ON, the lifters' saved AUTO weights): it starts at the lowest weight, not a guess, and its own loads once
+ * they are read.
  */
 const val AUTO_WEIGHT_STILL_READING =
-    "Still reading saved AUTO weights, so this step starts at the lowest weight. " +
+    "Still reading AUTO settings, so this step starts at the lowest weight. " +
         "Its own loads in a moment: don't lift until it does."
 /**
- * The saved AUTO weights were read, but the weight the step waited for didn't load: the weight on, reps counted,
+ * The AUTO settings were read, but the weight the step waited for didn't load: the weight on, reps counted,
  * the kiosk locked or no motor link.
  */
 const val AUTO_WEIGHT_READ_NOT_LOADED =
-    "Saved AUTO weights are read, but this step's weight didn't load. " +
+    "AUTO settings are read, but this step's weight didn't load. " +
         "Turn the weight off and go to the step again, or set it yourself."
-/** The kiosk's retries to read the saved AUTO weights all failed: the step stays at the lowest weight. */
+/** The kiosk's retries to read the AUTO settings a step waited for all failed: it stays at the lowest weight. */
 const val AUTO_WEIGHT_UNREADABLE =
-    "Couldn't read saved AUTO weights, so this step stayed at the lowest weight. " +
+    "Couldn't read AUTO settings, so this step stayed at the lowest weight. " +
         "Set the weight yourself before lifting."
 /** The daemon held a handle / bar button engage: the attachment declared for the step hasn't landed yet. */
 const val ACCESSORY_PENDING_MESSAGE = "Attachment still syncing, press the button again."
@@ -1387,10 +1388,13 @@ class SwonalRepository(
         val read = runCatchingCancellable { localEngine.getAutoAdjustWeights(userId) }
         afterAutoAdjustReadForTest?.invoke()
         val stored = read.getOrElse { return false }
-        synchronized(autoAdjustKnown) {
+        val known = synchronized(autoAdjustKnown) {
             if (autoAdjustSavedVersion[userId] == savedAtRead) autoAdjustKnown[userId] = stored
-            return autoAdjustKnownFor(userId)
+            autoAdjustKnownFor(userId)
         }
+        // Outside autoAdjustKnown's lock: an AUTO step held for this setting loads now
+        loadAutoWeightHeldFor(userId)
+        return known
     }
 
     /** Test hook: runs after [autoAdjustFor]'s database read, before it updates [autoAdjustKnown]. */
@@ -6172,13 +6176,15 @@ class SwonalRepository(
      * Under [telemetryLock] (in memory, so step loads can call it where they send): the weight a
      * routine [step] loads for [userId]. A fixed step loads its typed weight; an AUTO step for a lifter with
      * Auto-Adjust ON their remembered weight at its rep goal, else a first-time weight from their PRs ([prs],
-     * else the active lifter's shown). See [ExerciseSettingsPolicy.routineStepWeightLb]. Before the saved weights
-     * are read, an AUTO step with nothing remembered in memory loads the lowest weight and is held until a read
-     * lands ([autoWeightUnreadLocked]).
+     * else the active lifter's shown). See [ExerciseSettingsPolicy.routineStepWeightLb]. Before the lifter's
+     * Auto-Adjust setting is known, or (with it ON) the saved weights are read with nothing remembered in memory,
+     * an AUTO step loads the lowest weight and is held until they are ([autoWeightUnreadLocked]).
      */
     private fun routineStepWeightLocked(userId: String?, step: RoutineStep, prs: List<PersonalRecord>? = null): Double {
         if (userId == null || !step.autoWeight) return step.targetWeightLb
-        val on = autoAdjustKnownFor(userId)
+        // Their Auto-Adjust setting not read yet: neither their AUTO weight nor the step's own (which can be heavier
+        // than their saved one) is known to be the one
+        val on = autoAdjustKnownOrNull(userId) ?: return autoWeightUnreadLocked(userId, step)
         val remembered = rememberedCache.routineAuto(userId, step.exerciseId, step.targetReps)
         // Saved weights not read yet: none here doesn't mean none is saved, and a first-time weight can be heavier
         if (on && remembered == null && !rememberedCache.isRead()) return autoWeightUnreadLocked(userId, step)
@@ -6408,12 +6414,13 @@ class SwonalRepository(
     private var rememberedReadRetry: Job? = null
 
     /**
-     * Under [telemetryLock]: what [routineStepWeightLocked] loads on an AUTO [step] for [userId] (Auto-Adjust ON,
-     * nothing remembered at its rep goal in memory) while the saved weights haven't been read
-     * ([RememberedSettingsCache.isRead]): the lowest weight. Their saved weight may be lighter than a first-time
-     * weight from their records, and than the weight now (the step before may be another exercise), so none of
-     * those is loaded. The lifter is told (once for each lifter, exercise and rep goal held), the read is retried,
-     * and their weight loads once it lands ([loadAutoWeightHeldLocked]).
+     * Under [telemetryLock]: what [routineStepWeightLocked] loads on an AUTO [step] for [userId] while their
+     * Auto-Adjust setting isn't known, or (ON, nothing remembered at its rep goal in memory) the saved weights
+     * haven't been read ([RememberedSettingsCache.isRead]): the lowest weight. Their saved weight may be lighter
+     * than a first-time weight from their records, than the step's own, and than the weight now (the step before
+     * may be another exercise), so none of those is loaded. The lifter is told (once for each lifter, exercise and
+     * rep goal held), the reads are retried, and their weight loads once both are known
+     * ([loadAutoWeightHeldLocked]).
      */
     private fun autoWeightUnreadLocked(userId: String, step: RoutineStep): Double {
         val held = autoWeightHeld
@@ -6430,9 +6437,25 @@ class SwonalRepository(
     }
 
     /**
+     * Under [telemetryLock]: whether [routineStepWeightLocked] still can't work out [userId]'s weight on the AUTO
+     * step for [exerciseId] at [targetReps]: their Auto-Adjust setting unknown, or ON with the saved weights unread
+     * and nothing remembered there in memory.
+     */
+    private fun autoWeightUnknownLocked(userId: String, exerciseId: String, targetReps: Int): Boolean {
+        val on = autoAdjustKnownOrNull(userId) ?: return true
+        return on && !rememberedCache.isRead() && rememberedCache.routineAuto(userId, exerciseId, targetReps) == null
+    }
+
+    /** [userId]'s Auto-Adjust setting is known now: an AUTO step held for them loads ([loadAutoWeightHeldLocked]). */
+    private fun loadAutoWeightHeldFor(userId: String) = synchronized(telemetryLock) {
+        if (autoWeightHeld?.userId == userId) loadAutoWeightHeldLocked()
+    }
+
+    /**
      * Under [telemetryLock]: reads the saved remembered settings again, a few times further apart each, until one
      * read lands ([RememberedSettingsCache.isRead]): a failed read, or one that gave up waiting for queued saves,
-     * isn't left for the next refresh alone. One run at a time. Each read can also wait up to
+     * isn't left for the next refresh alone; and a held lifter's Auto-Adjust setting until it is known
+     * ([autoAdjustFor]). One run at a time. Each read can also wait up to
      * [REMEMBERED_RELOAD_WAIT_MS] for queued saves. If none lands, an AUTO weight still held is let go (the lifter
      * told to set it, if its step is still shown): a refresh's read much later doesn't load it under them.
      */
@@ -6441,12 +6464,25 @@ class SwonalRepository(
         rememberedReadRetry = scope.launch {
             repeat(RememberedSettingsCache.READ_RETRIES) { attempt ->
                 delay(RememberedSettingsCache.READ_RETRY_MS shl attempt)
-                if (synchronized(telemetryLock) { rememberedCache.isRead() }) return@launch
-                loadRememberedSettings()
+                val (cacheUnread, settingUnknownFor) = synchronized(telemetryLock) {
+                    // A hold made just after what it waited for became known (nothing came to load it): loaded here
+                    val held = autoWeightHeld
+                    if (held != null && !autoWeightUnknownLocked(held.userId, held.exerciseId, held.targetReps)) {
+                        loadAutoWeightHeldLocked()
+                    }
+                    !rememberedCache.isRead() to autoWeightHeld?.userId?.takeIf { autoAdjustKnownOrNull(it) == null }
+                }
+                if (!cacheUnread && settingUnknownFor == null) return@launch
+                if (cacheUnread) loadRememberedSettings()
+                // A read that lands loads the held step itself
+                if (settingUnknownFor != null) autoAdjustFor(settingUnknownFor)
             }
             synchronized(telemetryLock) {
-                val held = autoWeightHeld
-                if (rememberedCache.isRead() || held == null) return@launch
+                val held = autoWeightHeld ?: return@launch
+                if (!autoWeightUnknownLocked(held.userId, held.exerciseId, held.targetReps)) {
+                    loadAutoWeightHeldLocked()
+                    return@launch
+                }
                 autoWeightHeld = null
                 // Only while that step is still shown (one left since loaded its own weight): its set may then be
                 // lifted at the lowest weight, and adjusts nothing even if a refresh reads the weights before its log
@@ -6461,17 +6497,20 @@ class SwonalRepository(
     }
 
     /**
-     * Under [telemetryLock], once a read of the saved remembered settings lands: loads the AUTO weight
-     * [autoWeightUnreadLocked] held at the lowest, if that step is still the one shown, for the same lifter, and
-     * they haven't set a weight by hand since. As a step's own load, never owed by the kiosk itself: refused
-     * while the weight reads on ([isWeightCurrentlyEngaged]), the lifter told and the set marked
-     * ([autoSetLiftedUnread]). With engagement unknown (no fresh frame reading it on) it goes out flagged
+     * Under [telemetryLock], once a read of the saved remembered settings lands or the lifter's Auto-Adjust setting
+     * is known, and nothing else the step waits for is unknown: loads the weight [autoWeightUnreadLocked] held at
+     * the lowest (their AUTO weight, or the step's own with Auto-Adjust OFF), if that step is still the one shown,
+     * for the same lifter, and they haven't set a weight by hand since. As a step's own load, never owed by the
+     * kiosk itself: refused while the weight reads on ([isWeightCurrentlyEngaged]), the lifter told and the set
+     * marked ([autoSetLiftedUnread]). With engagement unknown (no fresh frame reading it on) it goes out flagged
      * `require_disengaged`: a daemon that finds the weight engaged refuses it, and that refusal owes it as any
      * step load's ([handleLoadRefusal]), to go out once fresh telemetry reads the weight off. Not once reps are
      * counted on the set shown: it would be logged at a weight not lifted. The lifter is told when it doesn't load.
      */
     private fun loadAutoWeightHeldLocked() {
         val held = autoWeightHeld ?: return
+        // Still waiting on the other read (the setting known but the saved weights unread, or the reverse): kept
+        if (autoWeightUnknownLocked(held.userId, held.exerciseId, held.targetReps)) return
         autoWeightHeld = null
         val ui = _uiStateFlow.value
         val step = ui.routineSteps.getOrNull(ui.currentStepIdx) ?: return
@@ -7268,6 +7307,8 @@ class SwonalRepository(
         if (_uiStateFlow.value.authRequired) return
         val uid = _uiStateFlow.value.activeUser?.id ?: return
         autoAdjustDesired[uid] = PendingAutoAdjust(autoAdjustToggleVersion.incrementAndGet(), enabled)
+        // Known now: an AUTO step held until it was loads by it
+        loadAutoWeightHeldFor(uid)
         // Only on the screen of the lifter who tapped: a Work-In rotation meanwhile must not show their toggle as
         // the next lifter's (the save still goes to [uid])
         _uiStateFlow.update { if (it.activeUser?.id == uid) it.copy(autoAdjustWeights = enabled) else it }
