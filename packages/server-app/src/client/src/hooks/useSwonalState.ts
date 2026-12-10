@@ -65,6 +65,7 @@ import {
   stepLoadMessage,
   stepLoadAnswerEffect,
   stepLoadsWithSwitchLoad,
+  switchWeightStillDue,
   WeightLoad,
 } from '../utils/motorCommands';
 import {
@@ -976,10 +977,13 @@ export function useSwonalState() {
 
   // Keep latest callbacks/IDs in refs so WebSocket stays connected without tearing down on user switch
   const activeUserIdRef = useRef<string | undefined>(activeUser?.id);
+  // Changes of the active lifter seen (switchWeightStillDue): a switch's weight tells a lifter changed and back.
+  const activeUserChangesRef = useRef(0);
   const activeProviderIdRef = useRef<string>(activeProviderId);
   const refreshBootstrapRef = useRef(refreshBootstrap);
   const refreshMusicRef = useRef(refreshMusic);
   const refreshUserHistoryRef = useRef(refreshUserHistory);
+  if (activeUserIdRef.current !== activeUser?.id) activeUserChangesRef.current += 1;
   activeUserIdRef.current = activeUser?.id;
   activeProviderIdRef.current = activeProviderId;
   refreshBootstrapRef.current = refreshBootstrap;
@@ -1291,6 +1295,9 @@ export function useSwonalState() {
         showMotorNotice(NOT_CONNECTED);
         return;
       }
+      // The lifter the server reports active as the switch goes out: one it reports later, other than this one,
+      // another client picked, and the weight is theirs (switchWeightStillDue).
+      const activeAtSwitch = { userId: activeUserIdRef.current, changes: activeUserChangesRef.current };
       sendWs({ type: 'set_active_user', userId });
       // A step, exercise or workout change made while the records load moves this on: its weight is for an
       // exercise no longer shown, and as a step load it would replace that change's newer one.
@@ -1313,7 +1320,15 @@ export function useSwonalState() {
             load = { weightLb: suggested, mode: telemetry.profile_mode, modifierPct: telemetry.modifier_pct };
           }
         }
-        if (load && seq === workoutStartSeqRef.current && switchSeq === switchUserSeqRef.current) {
+        if (
+          load &&
+          seq === workoutStartSeqRef.current &&
+          switchSeq === switchUserSeqRef.current &&
+          switchWeightStillDue(userId, activeAtSwitch, {
+            userId: activeUserIdRef.current,
+            changes: activeUserChangesRef.current,
+          })
+        ) {
           const sameStepLoads = stepLoadsForStepRef.current;
           // For this lifter only: a kiosk drops it if another lifter is active by the time it arrives.
           const asked = sendStepIntent(null, load, userId);

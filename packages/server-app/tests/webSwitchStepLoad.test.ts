@@ -7,6 +7,7 @@ import {
   stepLoadAnswerEffect,
   stepLoadMessage,
   stepLoadsWithSwitchLoad,
+  switchWeightStillDue,
 } from '../src/client/src/utils/motorCommands';
 import type { RoutineStep } from '../src/client/src/types';
 
@@ -98,5 +99,44 @@ describe('a lifter switch during a routine', () => {
     expect(effect.indexOf('(load) => load.seq > appLoadSeqAtStepChangeRef.current')).toBeLessThan(
       effect.indexOf('appLoadSeqAtStepChangeRef.current = appLoadSeqRef.current;')
     );
+  });
+
+  // Alex was active (no change seen yet) when the switch picked Bea.
+  const atSwitch = { userId: 'u-alex', changes: 0 };
+
+  it('sends its weight while the server reports the lifter picked, or the switch not reported yet', () => {
+    expect(switchWeightStillDue('u-bea', atSwitch, { userId: 'u-alex', changes: 0 })).toBe(true);
+    expect(switchWeightStillDue('u-bea', atSwitch, { userId: 'u-bea', changes: 1 })).toBe(true);
+    // Switching to the lifter already active.
+    expect(switchWeightStillDue('u-bea', { userId: 'u-bea', changes: 3 }, { userId: 'u-bea', changes: 3 })).toBe(true);
+  });
+
+  it('sends no weight once the server reports a lifter another client picked since, also one changed back', () => {
+    // On server-app the weight is a set_weight with no lifter: nothing else would turn it away.
+    expect(switchWeightStillDue('u-bea', atSwitch, { userId: 'u-sam', changes: 1 })).toBe(false);
+    expect(switchWeightStillDue('u-bea', atSwitch, { userId: undefined, changes: 1 })).toBe(false);
+    // Another client picked Sam and then Alex again during the records read: Alex's weight isn't this switch's.
+    expect(switchWeightStillDue('u-bea', atSwitch, { userId: 'u-alex', changes: 2 })).toBe(false);
+  });
+
+  it('checks the lifter the server reports as the switch goes out and again before its weight, a skip saying nothing', () => {
+    const body = callback('switchUser');
+    const captured = body.indexOf(
+      'const activeAtSwitch = { userId: activeUserIdRef.current, changes: activeUserChangesRef.current };'
+    );
+    expect(captured).toBeGreaterThan(-1);
+    expect(captured).toBeLessThan(body.indexOf("sendWs({ type: 'set_active_user', userId });"));
+    // In the send's own condition, after the records read: a skipped weight never reaches LOAD_NOT_SENT.
+    const sendIf = body.indexOf('if (\n          load &&');
+    expect(sendIf).toBeGreaterThan(body.indexOf('await refreshUserHistory(userId);'));
+    const condition = body.slice(sendIf, body.indexOf('const sameStepLoads', sendIf));
+    expect(condition).toMatch(
+      /switchWeightStillDue\(userId, activeAtSwitch, \{\s*userId: activeUserIdRef\.current,\s*changes: activeUserChangesRef\.current,\s*\}\)/
+    );
+    expect(body.indexOf('if (!asked) showMotorNotice(LOAD_NOT_SENT);')).toBeGreaterThan(
+      body.indexOf('const asked = sendStepIntent(null, load, userId);')
+    );
+    // Each change of the active lifter seen is counted, as it renders.
+    expect(hook).toContain('if (activeUserIdRef.current !== activeUser?.id) activeUserChangesRef.current += 1;');
   });
 });

@@ -103,6 +103,24 @@ export interface SentStepLoad {
  * AUTO_UNKNOWN refusal of it then clears with the next step change (stepChangeClearsStepLoadRefusal), and a step change
  * that sends no load (a partner rotation's) drops it with the rest.
  */
+/** The lifter the server reports active, and how many changes of it this client has seen (it only grows). */
+export interface ActiveLifterReport {
+  userId: string | null | undefined;
+  changes: number;
+}
+
+/**
+ * Whether a lifter switch's weight for [userId] is still theirs to send, from the active lifter the server reported
+ * when the switch was sent ([atSwitch]) and reports now ([now]). Yes while it reports the lifter picked, or still the
+ * one before with no change reported since (the switch not reported yet). No once it reported another lifter, also
+ * one changed back to the lifter before: another client picked them since, and that pick owns the weight. On
+ * server-app the weight is a `set_weight` with no lifter, so nothing else turns it away (a kiosk's step load names
+ * the lifter, and the kiosk drops it for another).
+ */
+export function switchWeightStillDue(userId: string, atSwitch: ActiveLifterReport, now: ActiveLifterReport): boolean {
+  return now.userId === userId || (now.userId === atSwitch.userId && now.changes === atSwitch.changes);
+}
+
 export function stepLoadsWithSwitchLoad(
   switchLoads: readonly SentStepLoad[],
   sameStepLoads: readonly SentStepLoad[],
