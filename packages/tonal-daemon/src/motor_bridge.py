@@ -828,10 +828,15 @@ class MotorBridge:
 
     @state.setter
     def state(self, value: str) -> None:
+        was = getattr(self, "_state", None)
         # Every entry into FAULT, from any path, is a fault event: a bring-up during which one
         # happened doesn't clear FAULT (see _bring_up_link_unlocked()).
-        if value == "FAULT" and getattr(self, "_state", None) != "FAULT":
+        if value == "FAULT" and was != "FAULT":
             self._fault_events += 1
+        elif was == "FAULT" and value != "FAULT":
+            # This FAULT is over (only a re-init or reconnect that confirmed the board off ends
+            # it): a later one gets its own telemetry-loop alert (see _telemetry_loop_failsafe()).
+            self._fault_alerted = False
         self._state = value
 
     def __init__(
@@ -856,7 +861,12 @@ class MotorBridge:
         self._loop_errors = 0
         self._loop_errors_unlogged = 0
         self._loop_errors_logged_at: Optional[float] = None
+        # This streak reached the fail-safe's threshold. On a read-only link it scopes the alert;
+        # on a writable one only the log line (see _telemetry_loop_failsafe()).
         self._loop_fault_reported = False
+        # The current FAULT got its TELEMETRY_LOOP_FAULT alert (writable links). Cleared only when
+        # the bridge leaves FAULT (the state setter), not by a good tick.
+        self._fault_alerted = False
         self._loop_fault_disengage_at: Optional[float] = None
 
         safety_cfg = config.get("safety", {})
@@ -2989,10 +2999,15 @@ class MotorBridge:
         latch that reads on or unknown, or no sample received after the latest disengage write
         reading off). It is sent again at most every TELEMETRY_LOOP_FAULT_RETRY_SEC, counted from
         when the previous write started; after a re-init took the bridge out of FAULT, at once.
-        Nothing is sent while a bring-up that sends its own disengage runs (it owns it). The
-        safety_event and the CRITICAL line go out on each transition into FAULT: once per streak,
-        and again whenever a re-init or reconnect took the bridge out of FAULT and a failed tick
-        enters it again. Repeated failures and retries within one FAULT stay quiet.
+        Nothing is sent while a bring-up that sends its own disengage runs (it owns it).
+
+        The safety_event and the CRITICAL line go out once per FAULT. A good tick ends the error
+        streak but not FAULT, so failures that resume afterwards are the same FAULT: they get a
+        WARNING line, and the disengage retries, but no new event (no second banner or cutout
+        cue on the kiosk). Only a re-init or reconnect that confirmed the board off ends a FAULT
+        (the state setter re-arms the alert), so a failed tick after it alerts again, whether or
+        not a good tick came in between. A read-only link changes no state, so its alert is once
+        per streak.
 
         The disengage is the write only (disable_resistance(report_off=False)): it changes no
         reported state. weight_enabled stays as it was, and FAULT is not cleared when ticks
@@ -3010,22 +3025,37 @@ class MotorBridge:
         read_only = self._read_only_link()
         possibly_on = not self._board_disengage_confirmed()
         detail = f"{type(exc).__name__}: {exc}"
-        first = not self._loop_fault_reported
+        first = not self._loop_fault_reported  # this streak's first tick past the threshold
+        self._loop_fault_reported = True
         if read_only:
             action = "Read-only link: nothing can be sent."
-        elif possibly_on:
-            action = "FAULT; sending WEIGHT OFF (disengagement unconfirmed)."
+            alert = first  # it changes no state: one alert per streak
         else:
-            action = "FAULT; the board confirms the weight off, so nothing is sent."
-        if first:
-            self._loop_fault_reported = True
-            logger.critical(
-                "Hardware telemetry loop has failed for %.1f s (%s): its safety checks after the "
-                "failing step (uncommanded engage, bar tilt, inactivity) may not be running. %s",
-                now - since,
-                detail,
-                action,
-            )
+            if possibly_on:
+                action = "FAULT; sending WEIGHT OFF (disengagement unconfirmed)."
+            else:
+                action = "FAULT; the board confirms the weight off, so nothing is sent."
+            # One alert per FAULT (banner, cue, cutout bookkeeping on the kiosk), re-armed only
+            # when the bridge leaves FAULT (the state setter), not by a good tick.
+            alert = not self._fault_alerted
+            self._fault_alerted = True
+        if alert:
+            if first:
+                logger.critical(
+                    "Hardware telemetry loop has failed for %.1f s (%s): its safety checks after "
+                    "the failing step (uncommanded engage, bar tilt, inactivity) may not be "
+                    "running. %s",
+                    now - since,
+                    detail,
+                    action,
+                )
+            else:
+                logger.critical(
+                    "Hardware telemetry loop still failing (%s): a new FAULT since the last "
+                    "re-init. %s",
+                    detail,
+                    action,
+                )
             self._emit_event(
                 {
                     "type": "safety_event",
@@ -3034,26 +3064,17 @@ class MotorBridge:
                     "timestamp": time.time(),
                 }
             )
+        elif first:
+            logger.warning(
+                "Hardware telemetry loop failing again for %.1f s (%s), in the FAULT already "
+                "reported. %s",
+                now - since,
+                detail,
+                action,
+            )
         if read_only:
             return
         if self.state != "FAULT":
-            if not first:
-                # A new transition into FAULT: only a re-init or reconnect that confirmed the board
-                # off takes the bridge out of it, so the kiosk gets a new event for it (banner, cue,
-                # cutout bookkeeping), whether or not a good tick ended the streak in between.
-                logger.critical(
-                    "Hardware telemetry loop still failing (%s): entering FAULT again. %s",
-                    detail,
-                    action,
-                )
-                self._emit_event(
-                    {
-                        "type": "safety_event",
-                        "reason": "TELEMETRY_LOOP_FAULT",
-                        "detail": detail,
-                        "timestamp": time.time(),
-                    }
-                )
             # Before the disengage: one that succeeds must not publish IDLE_WEIGHT_OFF.
             self.state = "FAULT"
             # Something took the bridge out of FAULT since the last disengage, so whatever is on

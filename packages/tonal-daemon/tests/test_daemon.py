@@ -2466,6 +2466,62 @@ async def test_an_enable_after_a_reinit_is_refused_once_a_failed_tick_faults_aga
         await _stop_loop(bridge)
 
 
+async def test_a_good_tick_in_fault_does_not_rearm_the_loop_fault_alert(monkeypatch, caplog):
+    """A good tick ends the error streak but not FAULT, so failures that resume afterwards are the
+    same FAULT: the fail-safe sends its disengage again (the weight may be on) and logs a
+    WARNING, but sends the kiosk no second TELEMETRY_LOOP_FAULT event (no second banner or cutout
+    cue). A re-init that confirms the board off ends that FAULT; the failed tick after it enters
+    a new one, which gets one new event."""
+    bridge, ctrl, log, events = await _failing_frames_bridge(monkeypatch)
+    try:
+        await bridge.enable_resistance()
+        with caplog.at_level("WARNING", logger="tonal-daemon"):
+            ctrl._new_sample(left_cable_position=None)
+            assert await _wait_for(lambda: _loop_fault_events(events))
+            ctrl._new_sample(left_cable_position=10.0)  # a good tick ends the streak...
+            assert await _wait_for(lambda: bridge._loop_errors_since is None)
+            assert bridge.state == "FAULT"  # ...but not FAULT
+            mark = len(log)
+            ctrl._new_sample(left_cable_position=None)  # failures resume past the threshold
+            assert await _wait_for(lambda: ("ctrl", "disable_resistance") in log[mark:])
+            await asyncio.sleep(0.5)
+            assert bridge.state == "FAULT"
+            assert len(_loop_fault_events(events)) == 1  # the same FAULT: no second alert
+            assert _loop_log_counts(caplog)[1] == 1  # one CRITICAL line
+            assert any(
+                "in the FAULT already reported" in r.getMessage() for r in caplog.records
+            )
+
+        await bridge.initialize()  # confirms the board off: this FAULT is over
+        assert await _wait_for(lambda: len(_loop_fault_events(events)) == 2)  # a new FAULT
+        assert bridge.state == "FAULT"
+        await asyncio.sleep(0.5)
+        assert len(_loop_fault_events(events)) == 2  # once for it
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_read_only_loop_fault_alerts_stay_scoped_to_their_streaks(monkeypatch):
+    """A read-only link sends nothing and changes no state, so its alert is once per error
+    streak: a good tick ends one, and failures after it alert again (once)."""
+    bridge, ctrl, log, events = await _failing_frames_bridge(monkeypatch, read_only=True)
+    try:
+        state = bridge.state
+        mark = len(log)
+        ctrl._new_sample(left_cable_position=None)
+        assert await _wait_for(lambda: len(_loop_fault_events(events)) == 1)
+        ctrl._new_sample(left_cable_position=10.0)  # a good tick ends the streak
+        assert await _wait_for(lambda: bridge._loop_errors_since is None)
+        ctrl._new_sample(left_cable_position=None)
+        assert await _wait_for(lambda: len(_loop_fault_events(events)) == 2)
+        await asyncio.sleep(0.5)
+        assert len(_loop_fault_events(events)) == 2  # once per streak
+        assert bridge.state == state  # unchanged
+        assert log[mark:] == []  # nothing sent
+    finally:
+        await _stop_loop(bridge)
+
+
 async def test_telemetry_loop_failsafe_retries_until_a_reinit_confirms_off(monkeypatch):
     """A returned disengage write is no proof, and swolectl keeps its last sample when frames
     stop: with the weight possibly on, the fail-safe sends its disengage again at its bounded
