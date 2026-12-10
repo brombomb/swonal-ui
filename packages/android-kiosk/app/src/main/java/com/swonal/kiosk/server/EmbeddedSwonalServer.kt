@@ -836,8 +836,9 @@ class EmbeddedSwonalServer(
 
         /**
          * A step_load: the next step's attachment and weight from a Companion that only asks. Checked
-         * here (a usable id; a known attachment; a weight in range and a mode the kiosk may send, as a
-         * set_weight's); then the repository sends it now or owes it until the weight is off
+         * here (a usable id; a known attachment; a weight in range, as a set_weight's); then the
+         * repository drops it (another lifter's), refuses it (a locked kiosk, no motor link, or an
+         * experimental mode while they are off), sends it now or owes it until the weight is off
          * ([SwonalRepository.applyRemoteStepLoad]). This client alone hears back, with step_load_status.
          */
         private fun handleStepLoad(obj: JsonObject) {
@@ -876,10 +877,6 @@ class EmbeddedSwonalServer(
                 // As set_weight: validated in upper case, sent lower case.
                 profile = rawProfile?.uppercase(Locale.US)?.takeIf { it in VALID_WEIGHT_PROFILES }?.lowercase(Locale.US)
                 if (rawProfile != null && profile == null) return invalid("Invalid weight profile")
-                // Refused whole, attachment too, as an invalid profile is. Taken, its weight would be owed and never go
-                // out (setWeight refuses an experimental mode while they are off), and the lifter told it loads once the
-                // weight is off. A locked kiosk is still answered LOCKED (by applyRemoteStepLoad).
-                if (experimentalModeRefused(profile)) return invalid(STEP_LOAD_EXPERIMENTAL_MODES_OFF)
                 // Given but not a whole number: refused, never taken as the current modifier.
                 mod = obj["modifier_pct"]?.takeIf { it !is JsonNull }?.let { raw ->
                     ((raw as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull ?: return invalid("Invalid modifier_pct"))
@@ -984,11 +981,6 @@ class EmbeddedSwonalServer(
          */
         const val EXPERIMENTAL_MODES_OFF =
             "Experimental resistance modes are off on the kiosk: pick another mode, or turn them on under Settings > Admin & System"
-
-        /** A step load refused, attachment and weight, because its mode is experimental and they are off. */
-        const val STEP_LOAD_EXPERIMENTAL_MODES_OFF =
-            "Experimental resistance modes are off on the kiosk, so this step's attachment and weight were not loaded. " +
-                "Set another mode for this step, or turn them on under Settings > Admin & System."
 
         private val VALID_WEIGHT_PROFILES = setOf(
             "STANDARD",

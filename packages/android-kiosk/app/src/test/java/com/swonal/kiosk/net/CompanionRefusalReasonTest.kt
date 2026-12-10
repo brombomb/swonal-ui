@@ -75,7 +75,10 @@ class CompanionRefusalReasonTest {
 
     private val seedJson = """
         {
-          "users": [ { "id": "u-alex", "name": "Alex", "avatarColor": "#3B82F6", "weightUnit": "LB" } ],
+          "users": [
+            { "id": "u-alex", "name": "Alex", "avatarColor": "#3B82F6", "weightUnit": "LB" },
+            { "id": "u-bea", "name": "Bea", "avatarColor": "#10B981", "weightUnit": "LB" }
+          ],
           "exercises": []
         }
     """.trimIndent()
@@ -130,9 +133,13 @@ class CompanionRefusalReasonTest {
             (field.get(repo) as MutableStateFlow<KioskUiState>).update { it.copy(authRequired = locked) }
         }
 
-        /** The daemon reports the weight off on [mode] at [modifierPct]. */
-        fun daemonReports(mode: String, modifierPct: Int = 25) =
-            repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false, profileMode = mode, modifierPct = modifierPct))
+        /** The daemon reports the weight off (or on: [weightOn]) on [mode] at [modifierPct]. */
+        fun daemonReports(mode: String, modifierPct: Int = 25, weightOn: Boolean = false) =
+            repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = weightOn, profileMode = mode, modifierPct = modifierPct))
+
+        /** The weights the daemon received, in pounds. */
+        fun weightsSent(): List<Double> = motorChanges().filter { it.str("type") == "set_weight" }
+            .map { it["weight_lb"]!!.jsonPrimitive.content.toDouble() }
     }
 
     /** Runs [body] with a fake daemon linked over its WebSocket and the kiosk's embedded server up. */
@@ -275,7 +282,7 @@ class CompanionRefusalReasonTest {
             assertEquals("s1", status.str("id"))
             assertEquals(StepLoadStatus.REFUSED, status.str("state"))
             assertEquals(StepLoadStatus.REASON_INVALID, status.str("reason"))
-            assertEquals(EmbeddedSwonalServer.STEP_LOAD_EXPERIMENTAL_MODES_OFF, status.str("message"))
+            assertEquals(StepLoadStatus.MESSAGE_EXPERIMENTAL_MODES_OFF, status.str("message"))
             delay(200)
             assertEquals(emptyList<JsonObject>(), motorChanges())
         }
@@ -289,7 +296,7 @@ class CompanionRefusalReasonTest {
             val status = stepLoad(ws, received, """{"type":"step_load","id":"s1","weight_lb":50}""")
             assertEquals(StepLoadStatus.REFUSED, status.str("state"))
             assertEquals(StepLoadStatus.REASON_INVALID, status.str("reason"))
-            assertEquals(EmbeddedSwonalServer.STEP_LOAD_EXPERIMENTAL_MODES_OFF, status.str("message"))
+            assertEquals(StepLoadStatus.MESSAGE_EXPERIMENTAL_MODES_OFF, status.str("message"))
             delay(200)
             assertEquals(emptyList<JsonObject>(), motorChanges())
         }
@@ -305,6 +312,43 @@ class CompanionRefusalReasonTest {
                 status.str("state") in setOf(StepLoadStatus.SENT, StepLoadStatus.OWED),
                 "an attachment alone has no mode to refuse: $status"
             )
+        }
+
+    @Test
+    fun `a stale experimental step load for a lifter no longer shown is dropped, and the shown lifter's owed step load stays`() =
+        withKiosk {
+            repo.prefs.experimentalModesEnabled = false
+            val shown = repo.uiStateFlow.value.activeUser!!.id
+            val other = repo.uiStateFlow.value.users.first { it.id != shown }.id
+            // The weight is on: the shown lifter's step load is owed until it is off.
+            daemonReports("standard", modifierPct = 0, weightOn = true)
+            val (ws, received) = companion()
+            val owed = stepLoad(ws, received, """{"type":"step_load","id":"s1","weight_lb":50,"userId":"$shown"}""")
+            assertEquals(StepLoadStatus.OWED, owed.str("state"), "$owed")
+            received.clear()
+
+            // A Companion that hasn't seen the switch yet still asks for the other lifter's experimental step.
+            val stale = stepLoad(
+                ws, received,
+                """{"type":"step_load","id":"s2","weight_lb":80,"profile":"PERTURBATION","modifier_pct":25,"userId":"$other"}"""
+            )
+            assertEquals("s2", stale.str("id"))
+            assertEquals(StepLoadStatus.DROPPED, stale.str("state"), "$stale")
+            assertEquals(StepLoadStatus.REASON_USER_CHANGED, stale.str("reason"))
+            delay(200)
+            assertTrue(
+                received.ofType("step_load_status").none { it.str("id") == "s1" },
+                "the shown lifter's owed step load was settled: ${received.ofType("step_load_status")}"
+            )
+
+            // s1 is still the step load held: the shown lifter's next one is what supersedes it.
+            ws.send("""{"type":"step_load","id":"s3","weight_lb":60,"userId":"$shown"}""")
+            val superseded = withTimeout(5_000) {
+                while (received.ofType("step_load_status").none { it.str("id") == "s1" }) delay(20)
+                received.ofType("step_load_status").single { it.str("id") == "s1" }
+            }
+            assertEquals(StepLoadStatus.SUPERSEDED, superseded.str("state"), "$superseded")
+            assertEquals(emptyList<Double>(), weightsSent(), "nothing goes out while the weight is on")
         }
 
     @Test

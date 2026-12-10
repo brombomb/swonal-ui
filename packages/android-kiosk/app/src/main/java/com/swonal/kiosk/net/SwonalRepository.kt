@@ -4260,8 +4260,8 @@ class SwonalRepository(
         userId: String?,
         reply: (StepLoadStatus) -> Unit
     ) {
-        fun refuse(reason: String) =
-            refuseRemoteStepLoad(StepLoadStatus(id, StepLoadStatus.REFUSED, reason, StepLoadStatus.reasonMessage(reason)), reply)
+        fun refuse(reason: String, message: String = StepLoadStatus.reasonMessage(reason)) =
+            refuseRemoteStepLoad(StepLoadStatus(id, StepLoadStatus.REFUSED, reason, message), reply)
         if (_uiStateFlow.value.authRequired) return refuse(StepLoadStatus.REASON_LOCKED)
         // Never owed with no link to the daemon: nothing might ever deliver it, so the Companion is told plainly.
         if (localDaemon.currentSocket() == null && !canSendMotorViaServer()) return refuse(StepLoadStatus.REASON_NO_MOTOR)
@@ -4272,6 +4272,14 @@ class SwonalRepository(
                 reply(StepLoadStatus(id, StepLoadStatus.DROPPED, reason, StepLoadStatus.reasonMessage(reason)))
                 return
             }
+            // A weight in an experimental mode while they are off ([profileMode], else the mode shown, which setWeight
+            // sends then) is refused whole, attachment too, as an invalid profile is: taken, the weight would be owed
+            // and never go out (setWeight refuses it every time), and the Companion told it loads once the weight is
+            // off. Only after the lifter check, under the lock a lifter switch commits under, so a load for a lifter no
+            // longer shown is still only dropped and never supersedes the step load of the lifter shown.
+            if (weightLb != null && Units.isExperimentalMode(profileMode ?: _telemetryFlow.value.profileMode) &&
+                !prefs.experimentalModesEnabled
+            ) return refuse(StepLoadStatus.REASON_INVALID, StepLoadStatus.MESSAGE_EXPERIMENTAL_MODES_OFF)
             // The lifter's own step from a Companion, as its pick and weight were before step loads: a launch
             // restore still waiting never loads over it, nor does a lifter switch's remembered or suggested
             // weight ([lifterWeightChangeSeq]). Here, not under [weightSendLock] ([markLaunchRestoreTakenOver]).
