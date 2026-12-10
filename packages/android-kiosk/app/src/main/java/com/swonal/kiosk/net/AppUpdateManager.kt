@@ -511,6 +511,18 @@ object AppUpdateManager {
         }
     }
 
+    /** The most one lock request of the handoff's lock keeper may take in all ([keeperLock]). */
+    internal const val KEEPER_LOCK_CALL_TIMEOUT_MS = 10_000L
+
+    /**
+     * The daemon handoff's lock keeper's request: takes the maintenance lock within
+     * [KEEPER_LOCK_CALL_TIMEOUT_MS], and is closed at once when the keeper is cancelled
+     * ([setDaemonMaintenanceLockWithin]), so stopping the keeper at the handoff's deadline doesn't
+     * wait for a request in flight.
+     */
+    internal suspend fun keeperLock(localDaemonUrl: String, client: OkHttpClient = getDaemonHttpClient()): Boolean =
+        setDaemonMaintenanceLockWithin(localDaemonUrl, locked = true, budgetMs = KEEPER_LOCK_CALL_TIMEOUT_MS, client = client)
+
     suspend fun checkForUpdate(
         currentVersion: String = BuildConfig.VERSION_NAME,
         releaseApiUrl: String = DEFAULT_LATEST_RELEASE_URL
@@ -1723,7 +1735,8 @@ object AppUpdateManager {
             val keeper = launch {
                 com.swonal.kiosk.util.MaintenanceLockKeeper.keep(
                     active = { daemonHandoffInProgress.get() },
-                    lock = { setDaemonMaintenanceLock(daemonUrl, locked = true) },
+                    // Closed at once when the keeper is stopped, also at the handoff's deadline.
+                    lock = { keeperLock(daemonUrl) },
                     daemonConnected = connected
                 )
             }
@@ -1757,16 +1770,23 @@ object AppUpdateManager {
             val store = PendingInstall.store(appContext)
             if (!confirmed) {
                 Log.e(TAG, "The new tonal-daemon wasn't confirmed running; keeping the motor locked until reboot")
-                power.actionInProgress.set(true)
-                power.lockedUntilReboot.set(true)
-                keeper.cancelAndJoin()
-                power.keepLockedUntilReboot(daemonUrl, connected)
-                daemonHandoffInProgress.set(false)
-                // Marked handed over once the marker is on disk (a later process then clears it); left
-                // as it was otherwise, so a later process retries the handoff.
-                val marked = withContext(Dispatchers.IO) {
-                    PendingInstall.handOverToRebootLock(store) { power.markLockedUntilReboot(appContext) }
-                }
+                val marked = PendingInstall.lockUntilRebootAfterHandoff(
+                    holdLocked = {
+                        power.actionInProgress.set(true)
+                        power.lockedUntilReboot.set(true)
+                        // Both keepers lock; the handoff's stops below.
+                        power.keepLockedUntilReboot(daemonUrl, connected)
+                    },
+                    // Marked handed over once the marker is on disk (a later process then clears it);
+                    // left as it was otherwise, so a later process retries the handoff.
+                    saveMarker = {
+                        withContext(Dispatchers.IO) {
+                            PendingInstall.handOverToRebootLock(store) { power.markLockedUntilReboot(appContext) }
+                        }
+                    },
+                    stopKeeper = { keeper.cancelAndJoin() },
+                    finished = { daemonHandoffInProgress.set(false) }
+                )
                 if (!marked) Log.e(TAG, "Couldn't save the locked-until-reboot marker; keeping the pending-install record")
                 return@launch
             }
