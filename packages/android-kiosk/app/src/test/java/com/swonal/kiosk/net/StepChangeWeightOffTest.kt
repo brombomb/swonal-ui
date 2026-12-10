@@ -5802,6 +5802,13 @@ class StepChangeWeightOffTest {
             }
             // Frames read the weight on (a stream, so no "off" frame still on its way can land after it).
             whileDaemonStreams(weightOn = true) {
+                // The connection was reconciled by the stream before, so wait for a weight-on frame to be seen.
+                withTimeout(5_000) {
+                    while (
+                        !repo.telemetryFlow.value.weightEnabled ||
+                        repo.localDaemon.lastLocalTelemetry.value?.weightEnabled != true
+                    ) delay(20)
+                }
                 clearCommands()
                 ws.send(autoStepLoad("w1", 45.0, bench.id, 8, userId("Bea")))
                 assertEquals("ENGAGED", received.awaitStepLoad("w1", "owed").str("reason"))
