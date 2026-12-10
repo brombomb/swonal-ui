@@ -587,7 +587,9 @@ class LoopStallWatchdog:
         reported as unexpected: the release runs its loop stop and port close in a pause(), so a
         close stuck behind a hung write (swolectl's close sends its own disable under its write
         lock) still ends in the stall exit once that pause has run out. disarm() once the port is
-        closed."""
+        closed. A release that raises or is cancelled before that leaves the watchdog armed with no
+        loop task: with no cutoffs running, a supervised daemon then exits once the timeout passes
+        (intended, as for a loop task that ends without release_port())."""
         with self._lock:
             if self._fired:
                 return False
