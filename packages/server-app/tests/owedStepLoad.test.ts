@@ -119,21 +119,31 @@ describe('OwedStepLoad: a refused step load becomes owed', () => {
     expect(picked.refused('set_accessory', 'ENGAGED', STEP, 0, next())).toBe(false);
   });
 
-  it('a step that keeps the weight: the attachment is owed, the unchanged weight is applied', () => {
+  it('a step that keeps the weight: the attachment is owed, the unchanged weight applied, no frame between', () => {
     const owed = new OwedStepLoad();
+    // The last frame before the load: refused, the load changed nothing, so it still shows what is on the motor.
     owed.frame(frame({ target_weight_lb: 60 }), STEP, true, 0, next());
     owed.sent('BAR', LOAD, STEP, 0);
-    owed.frame(frame({ target_weight_lb: 60 }), STEP, true, 10, next());
     expect(owed.refused('set_accessory', 'ENGAGED', STEP, 20, next())).toBe('owed');
     expect(owed.refused('set_weight', 'ENGAGED', STEP, 20, next())).toBe('applied');
     expect(owed.current).toEqual({ accessory: 'BAR', load: null });
   });
 
-  it('forgets a load sent longer ago than a refusal can answer', () => {
+  it('takes nothing as applied from the snapshot, a link_lost frame, or a frame before a link loss', () => {
     const owed = new OwedStepLoad();
-    owed.sent('BAR', null, STEP, 0);
-    owed.frame(off({ accessory: 'BAR' }), STEP, true, OWED_LOAD_REFUSAL_MATCH_MS + 1, next());
-    expect(owed.refused('set_accessory', 'ENGAGED', STEP, OWED_LOAD_REFUSAL_MATCH_MS + 1, next())).toBe(false);
+    owed.frame(frame({ accessory: 'BAR', target_weight_lb: 60, snapshot: true }), STEP, true, 0, next());
+    owed.sent('BAR', LOAD, STEP, 0);
+    expect(owed.refused('set_accessory', 'ENGAGED', STEP, 0, next())).toBe('owed');
+    const lost = new OwedStepLoad();
+    lost.frame(frame({ accessory: 'BAR', target_weight_lb: 60 }), STEP, true, 0, next());
+    lost.frame(frame({ link_lost: true }), STEP, true, 0, next());
+    lost.sent('BAR', LOAD, STEP, 0);
+    expect(lost.refused('set_accessory', 'ENGAGED', STEP, 0, next())).toBe('owed');
+    const cleared = new OwedStepLoad();
+    cleared.frame(frame({ accessory: 'BAR', target_weight_lb: 60 }), STEP, true, 0, next());
+    cleared.clear();
+    cleared.sent('BAR', LOAD, STEP, 0);
+    expect(cleared.refused('set_weight', 'ENGAGED', STEP, 0, next())).toBe('owed');
   });
 
   it("still owes a part the frames don't show: not the snapshot, not another mode", () => {
@@ -339,7 +349,7 @@ describe('OwedStepLoad: a refused delivery is owed again, backing off, and given
 describe('OwedStepLoad: superseded and cancelled', () => {
   it('a newer step drops everything the previous one owed, even parts the new one does not send', () => {
     const owed = owedBoth();
-    expect(owed.sent(null, null, STEP + 1, 0)).toBe(true);
+    expect(owed.sent(null, null, STEP + 1, 0)).toBe('clean');
     expect(new OwedStepLoad().sent('BAR', null, STEP, 0)).toBe(false);
     expect(owed.current).toBeNull();
     expect(owed.frame(off(), STEP + 1, true, 0, next())).toBeNull();
@@ -359,7 +369,7 @@ describe('OwedStepLoad: superseded and cancelled', () => {
     const weightOnly = new OwedStepLoad();
     weightOnly.sent(null, LOAD, STEP, 0);
     weightOnly.refused('set_weight', 'ENGAGED', STEP, 0, next());
-    expect(weightOnly.sent(null, OTHER_LOAD, STEP, 0)).toBe(true);
+    expect(weightOnly.sent(null, OTHER_LOAD, STEP, 0)).toBe('clean');
     owed.refused('set_weight', 'ENGAGED', STEP, 0, next());
     expect(settle(owed, 1)).toEqual({ deliver: { accessory: 'BAR', load: OTHER_LOAD }, partial: false });
   });
@@ -368,7 +378,7 @@ describe('OwedStepLoad: superseded and cancelled', () => {
     const owed = owedBoth();
     expect(owed.lifterPicked('set_weight')).toBe(false);
     expect(owed.current).toEqual({ accessory: 'BAR', load: null });
-    expect(owed.lifterPicked('set_accessory')).toBe(true);
+    expect(owed.lifterPicked('set_accessory')).toBe('clean');
     expect(owed.current).toBeNull();
     const fresh = new OwedStepLoad();
     fresh.sent('BAR', LOAD, STEP, 0);
@@ -379,6 +389,17 @@ describe('OwedStepLoad: superseded and cancelled', () => {
     expect(settle(fresh, 1)).toEqual({ deliver: { accessory: 'BAR', load: null }, partial: false });
   });
 
+  it("a pick that empties it says so when a part was dropped first (the step's weight didn't load)", () => {
+    const owed = owedBoth();
+    owed.lifterChanged();
+    expect(owed.lifterPicked('set_accessory')).toBe('partial');
+    // The lifter set the dropped part themselves: nothing is missing.
+    const set = owedBoth();
+    set.lifterChanged();
+    expect(set.lifterPicked('set_weight')).toBe(false);
+    expect(set.lifterPicked('set_accessory')).toBe('clean');
+  });
+
   it("another lifter drops the owed weight (the previous lifter's), not the attachment, and says it's partial", () => {
     const owed = owedBoth();
     expect(owed.lifterChanged()).toBe(false);
@@ -386,11 +407,29 @@ describe('OwedStepLoad: superseded and cancelled', () => {
     expect(settle(owed, 1)).toEqual({ deliver: { accessory: 'BAR', load: null }, partial: true });
   });
 
+  it("the new lifter's weight, owed in turn, makes the delivery whole again", () => {
+    const owed = owedBoth();
+    owed.lifterChanged();
+    expect(owed.sent(null, OTHER_LOAD, STEP, 0)).toBe(false);
+    expect(owed.refused('set_weight', 'ENGAGED', STEP, 0, next())).toBe('owed');
+    expect(settle(owed, 1)).toEqual({ deliver: { accessory: 'BAR', load: OTHER_LOAD }, partial: false });
+    // Or loaded straight away: what's left goes out whole too.
+    const loaded = owedBoth();
+    loaded.lifterChanged();
+    loaded.sent(null, OTHER_LOAD, STEP, 0);
+    expect(settle(loaded, 1)).toEqual({ deliver: { accessory: 'BAR', load: null }, partial: false });
+    // A newer load that empties it after a part was dropped says so.
+    const replaced = owedBoth();
+    replaced.frame(frame(), STEP, true, 0, next());
+    replaced.frame(frame({ accessory: 'ROPE' }), STEP, true, 0, next());
+    expect(replaced.sent(null, OTHER_LOAD, STEP, 0)).toBe('partial');
+  });
+
   it('another lifter drops an owed weight alone, and a later refusal of that weight is not owed', () => {
     const owed = new OwedStepLoad();
     owed.sent(null, LOAD, STEP, 0);
     owed.refused('set_weight', 'ENGAGED', STEP, 0, next());
-    expect(owed.lifterChanged()).toBe(true);
+    expect(owed.lifterChanged()).toBe('partial');
     expect(owed.current).toBeNull();
     const fresh = new OwedStepLoad();
     fresh.sent('BAR', LOAD, STEP, 0);

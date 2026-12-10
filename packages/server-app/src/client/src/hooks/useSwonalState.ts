@@ -77,7 +77,7 @@ import {
   stepLoadAnswerEffect,
   WeightLoad,
 } from '../utils/motorCommands';
-import { flaggedStepLoadMessages, OwedStepLoad, type StepLoadParts } from '../utils/owedStepLoad';
+import { flaggedStepLoadMessages, OwedStepLoad, type OwedEmptied, type StepLoadParts } from '../utils/owedStepLoad';
 import {
   autoLogReps,
   decideRepsToLog,
@@ -452,6 +452,17 @@ export function useSwonalState() {
     // A passing notice shown over it is left to its own timer.
     if (!motorNoticeTimerRef.current) setMotorNotice(null);
   }, []);
+  /**
+   * Nothing is owed any more ([how]): all of it went, was replaced or was set by the lifter ('clean': its notice
+   * goes), or a part of it had been dropped first ('partial': the lifter is told it wasn't all loaded).
+   */
+  const owedLoadEmptied = useCallback(
+    (how: OwedEmptied) => {
+      if (how === 'partial') owedLoadDropped(true, false);
+      else if (how === 'clean') clearOwedNotice();
+    },
+    [owedLoadDropped, clearOwedNotice]
+  );
   // Whether the server that served this page holds step loads (its daemon_status says stepLoads): a kiosk does.
   // server-app (and an older kiosk) doesn't: the app's loads then go to it as flagged set_accessory and set_weight,
   // refused while the weight is on; a refused part is owed until the weight is off ([owedStepLoad]).
@@ -644,8 +655,8 @@ export function useSwonalState() {
   useEffect(() => {
     if (sessionLifterRef.current === sessionLifter) return;
     sessionLifterRef.current = sessionLifter;
-    owedLoadDropped(owedStepLoad.lifterChanged(), false);
-  }, [sessionLifter, owedStepLoad, owedLoadDropped]);
+    owedLoadEmptied(owedStepLoad.lifterChanged());
+  }, [sessionLifter, owedStepLoad, owedLoadEmptied]);
   // The shared session as last reported by the server (bootstrap or `session_state`).
   const sharedSessionIdRef = useRef<string | null>(null);
   /**
@@ -902,12 +913,12 @@ export function useSwonalState() {
       // For the step shown (workoutStartSeqRef, bumped before a step change sends its load): a part refused because
       // the weight is on is owed for it. It replaces what this step owed of those parts, or all another step owed.
       // What it replaced was owed and isn't now: its "loads once the weight is off" notice goes with it.
-      if (owedStepLoad.sent(accessory, load, workoutStartSeqRef.current, performance.now())) clearOwedNotice();
+      owedLoadEmptied(owedStepLoad.sent(accessory, load, workoutStartSeqRef.current, performance.now()));
       appLoadSeqRef.current += 1;
       sendFlaggedStepLoad(ws, { accessory, load });
       return true;
     },
-    [owedStepLoad, sendFlaggedStepLoad, clearOwedNotice]
+    [owedStepLoad, sendFlaggedStepLoad, owedLoadEmptied]
   );
 
   const refreshBootstrap = useCallback(async () => {
@@ -1403,7 +1414,7 @@ export function useSwonalState() {
             const nextLifter = (msg.state as SharedSessionState | undefined)?.activeUserId;
             if (typeof nextLifter === 'string' && nextLifter !== sessionLifterRef.current) {
               sessionLifterRef.current = nextLifter;
-              owedLoadDropped(owedStepLoad.lifterChanged(), false);
+              owedLoadEmptied(owedStepLoad.lifterChanged());
             }
             applySharedSessionId((msg.state as SharedSessionState | undefined)?.activeSessionId);
             setSessionState(msg.state);
@@ -1497,11 +1508,11 @@ export function useSwonalState() {
   const setWeight = useCallback(
     (weightLb: number, profile: DynamicMode = telemetry.profile_mode, modifierPct = telemetry.modifier_pct) => {
       lastLoadWasAppRef.current.set_weight = false;
-      // The lifter's own weight cancels a step weight owed since the weight was on (nothing left owed: no notice).
-      if (owedStepLoad.lifterPicked('set_weight')) clearOwedNotice();
+      // The lifter's own weight cancels a step weight owed since the weight was on.
+      owedLoadEmptied(owedStepLoad.lifterPicked('set_weight'));
       sendWs(setWeightMessage(weightLb, profile, modifierPct));
     },
-    [sendWs, owedStepLoad, clearOwedNotice, telemetry.profile_mode, telemetry.modifier_pct]
+    [sendWs, owedStepLoad, owedLoadEmptied, telemetry.profile_mode, telemetry.modifier_pct]
   );
 
   const toggleWeight = useCallback(() => {
@@ -1529,13 +1540,13 @@ export function useSwonalState() {
       lastLoadWasAppRef.current.set_accessory = false;
       // The lifter's choice: a declaration this client holds is cleared once the pick is on the motor.
       accessoryDeclaration.lifterPicked(accessory);
-      // It cancels a step attachment owed since the weight was on (nothing left owed: no notice).
-      if (owedStepLoad.lifterPicked('set_accessory')) clearOwedNotice();
+      // It cancels a step attachment owed since the weight was on.
+      owedLoadEmptied(owedStepLoad.lifterPicked('set_accessory'));
       // Flagged: a remote pick changes the attachment only while the weight is off, and is refused under load
       // instead of turning the weight off (only the kiosk touchscreen's own pick does that).
       sendWs(setAccessoryMessage(accessory, true));
     },
-    [sendWs, accessoryDeclaration, owedStepLoad, clearOwedNotice]
+    [sendWs, accessoryDeclaration, owedStepLoad, owedLoadEmptied]
   );
 
   const alignMockArmsToExercise = useCallback(

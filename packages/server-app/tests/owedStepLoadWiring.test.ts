@@ -38,7 +38,7 @@ describe('the web client owes a step load refused while the weight is on (server
     expect(flagged).toBeGreaterThanOrEqual(0);
     const body = send.slice(flagged);
     const recorded = body.indexOf(
-      'if (owedStepLoad.sent(accessory, load, workoutStartSeqRef.current, performance.now())) clearOwedNotice();'
+      'owedLoadEmptied(owedStepLoad.sent(accessory, load, workoutStartSeqRef.current, performance.now()));'
     );
     expect(recorded).toBeGreaterThanOrEqual(0);
     expect(body.indexOf('sendFlaggedStepLoad(ws, { accessory, load });')).toBeGreaterThan(recorded);
@@ -137,6 +137,10 @@ describe('the web client owes a step load refused while the weight is on (server
   });
 
   it("clears the owed notice once nothing is owed and nothing went wrong, keeping a passing notice's timer", () => {
+    // Emptied: cleanly (its notice goes) or after a part was dropped (the lifter is told not all of it loaded).
+    const emptied = callback('owedLoadEmptied');
+    expect(emptied).toContain("if (how === 'partial') owedLoadDropped(true, false);");
+    expect(emptied).toContain("else if (how === 'clean') clearOwedNotice();");
     const clear = callback('clearOwedNotice');
     expect(clear).toContain('if (motorNoticeStickyRef.current !== STEP_LOAD_OWED_WEIGHT_ON) return;');
     expect(clear).toContain('motorNoticeStickyRef.current = null;');
@@ -145,11 +149,11 @@ describe('the web client owes a step load refused while the weight is on (server
 
   it('cancels the part the lifter picks themselves before it goes out, and its notice once nothing is owed', () => {
     const weight = callback('setWeight');
-    const pickedWeight = weight.indexOf("if (owedStepLoad.lifterPicked('set_weight')) clearOwedNotice();");
+    const pickedWeight = weight.indexOf("owedLoadEmptied(owedStepLoad.lifterPicked('set_weight'));");
     expect(pickedWeight).toBeGreaterThanOrEqual(0);
     expect(pickedWeight).toBeLessThan(weight.indexOf('sendWs(setWeightMessage('));
     const accessory = callback('setAccessory');
-    const picked = accessory.indexOf("if (owedStepLoad.lifterPicked('set_accessory')) clearOwedNotice();");
+    const picked = accessory.indexOf("owedLoadEmptied(owedStepLoad.lifterPicked('set_accessory'));");
     expect(picked).toBeGreaterThanOrEqual(0);
     expect(picked).toBeLessThan(accessory.indexOf('sendWs(setAccessoryMessage(accessory, true));'));
   });
@@ -168,15 +172,15 @@ describe('the web client owes a step load refused while the weight is on (server
     expect(changed).toBeGreaterThanOrEqual(0);
     const body = session.slice(changed, session.indexOf('}', changed));
     expect(body).toContain('sessionLifterRef.current = nextLifter;');
-    expect(body).toContain('owedLoadDropped(owedStepLoad.lifterChanged(), false);');
+    expect(body).toContain('owedLoadEmptied(owedStepLoad.lifterChanged());');
     expect(session).not.toContain('activeUserIdRef');
     // Any other change of the named lifter (a bootstrap, say), once.
     const effect = hook.indexOf('if (sessionLifterRef.current === sessionLifter) return;');
     expect(effect).toBeGreaterThanOrEqual(0);
     const effectBody = hook.slice(effect, hook.indexOf('}, [', effect));
     expect(effectBody).toContain('sessionLifterRef.current = sessionLifter;');
-    expect(effectBody).toContain('owedLoadDropped(owedStepLoad.lifterChanged(), false);');
-    expect(hook).toContain('}, [sessionLifter, owedStepLoad, owedLoadDropped]);');
+    expect(effectBody).toContain('owedLoadEmptied(owedStepLoad.lifterChanged());');
+    expect(hook).toContain('}, [sessionLifter, owedStepLoad, owedLoadEmptied]);');
     expect(hook).toContain('const sessionLifter = sessionState.activeUserId;');
   });
 

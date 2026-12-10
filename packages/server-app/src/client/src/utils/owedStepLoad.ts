@@ -90,6 +90,7 @@ export function flaggedStepLoadMessages({ accessory, load }: StepLoadParts): Rec
   return messages;
 }
 
+
 interface SentLoad extends StepLoadParts {
   /** The step it was sent for (the hook's workoutStartSeqRef). */
   stepSeq: number;
@@ -97,9 +98,10 @@ interface SentLoad extends StepLoadParts {
   atMs: number;
   /** Whether it was a delivery of an owed load (its refusal then backs off). */
   delivery: boolean;
-  /** The parts a live frame showed on the motor since (their refusal is [OwedRefusal] 'applied', once). */
-  applied: { accessory: boolean; load: boolean };
 }
+
+/** An owed part's key in [StepLoadParts]. */
+type PartKey = 'accessory' | 'load';
 
 interface Owed extends StepLoadParts {
   stepSeq: number;
@@ -117,13 +119,19 @@ interface Owed extends StepLoadParts {
    * messages over in the order they arrived, so this holds by construction; the check keeps it so.
    */
   refusedAtMessage: number;
-  /** Whether a part was dropped since this was owed, other than by the lifter's own pick ([OwedFrameResult]). */
-  partDropped: boolean;
+  /**
+   * The parts dropped since they were owed (a lifter change, a change someone else made), and not owed, sent or
+   * picked by the lifter since: what goes out then is only part of it ([OwedFrameResult], [OwedEmptied]).
+   */
+  dropped: Record<PartKey, boolean>;
 }
 
-function noneApplied(): SentLoad['applied'] {
-  return { accessory: false, load: false };
-}
+/**
+ * Whether a change left nothing owed of what was owed ([OwedStepLoad.sent], [OwedStepLoad.lifterPicked]): 'clean'
+ * when all of it went, was replaced or was set by the lifter, 'partial' when a part of it had been dropped first (a
+ * lifter change, a change someone else made) and nothing took its place, so not all of it loaded.
+ */
+export type OwedEmptied = 'clean' | 'partial' | false;
 
 /** The weight fields of [frame] as one comparable value, or null when any is missing. */
 function weightOf(frame: OwedLoadFrame): string | null {
@@ -155,6 +163,8 @@ export class OwedStepLoad {
   private owed: Owed | null = null;
   /** Deliveries of the owed load refused in a row since this client last sent a step load ([owedLoadBackoffMs]). */
   private refusedDeliveries = 0;
+  /** What the last live frame with the board link up showed on the motor, or null when none has since a link loss. */
+  private onMotor: { accessory: string | null; weight: string | null } | null = null;
 
   /** What is owed now, or null. */
   get current(): StepLoadParts | null {
@@ -164,30 +174,32 @@ export class OwedStepLoad {
   /**
    * A step load went out flagged ([accessory], [load]) for step [stepSeq] at [nowMs]. Owed parts of another step are
    * dropped; for the same step (a lifter switch's weight) only the parts it carries are replaced. A refusal coming
-   * back now answers this one. Returns whether that left nothing owed of what was owed before.
+   * back now answers this one. Returns whether that left nothing owed of what was owed ([OwedEmptied]; another
+   * step's is 'clean': that step is no longer shown).
    */
-  sent(accessory: AccessoryType | null, load: WeightLoad | null, stepSeq: number, nowMs: number): boolean {
-    let dropped = false;
+  sent(accessory: AccessoryType | null, load: WeightLoad | null, stepSeq: number, nowMs: number): OwedEmptied {
+    let emptied: OwedEmptied = false;
     if (this.owed !== null) {
       if (this.owed.stepSeq !== stepSeq) {
         this.owed = null;
-        dropped = true;
+        emptied = 'clean';
       } else {
-        if (accessory !== null) this.owed.accessory = null;
-        if (load !== null) this.owed.load = null;
-        dropped = this.dropIfEmpty();
+        if (accessory !== null) this.replacePart(this.owed, 'accessory');
+        if (load !== null) this.replacePart(this.owed, 'load');
+        emptied = this.emptied();
       }
     }
-    this.lastSent = { accessory, load, stepSeq, atMs: nowMs, delivery: false, applied: noneApplied() };
+    this.lastSent = { accessory, load, stepSeq, atMs: nowMs, delivery: false };
     this.refusedDeliveries = 0;
-    return dropped;
+    return emptied;
   }
 
   /**
    * The daemon (or the server for it) refused this client's last [part] with [code], while step [stepSeq] is shown;
    * [messageSeq]: the count of messages received on the socket, this one included. ENGAGED: the part this client
-   * sent last is owed, if it was sent for the step still shown, within [OWED_LOAD_REFUSAL_MATCH_MS], and no live
-   * frame has shown it on the motor since ('applied' when one has: nothing to load). A delivery refused that way is
+   * sent last is owed, if it was sent for the step still shown and within [OWED_LOAD_REFUSAL_MATCH_MS], unless the
+   * last live frame shows it on the motor already ('applied': a step that keeps the weight, refused anyway because
+   * the weight is on; refused, the load changed nothing, so that frame still holds). A delivery refused that way is
    * owed again, after [owedLoadBackoffMs], until [OWED_LOAD_MAX_REFUSED_DELIVERIES] of them were refused in a row:
    * then everything owed is given up. LINK_LOST: nothing is owed across a link loss, so everything owed is dropped.
    */
@@ -202,10 +214,12 @@ export class OwedStepLoad {
     const age = nowMs - sent.atMs;
     if (age < 0 || age > OWED_LOAD_REFUSAL_MATCH_MS) return false;
     // Each part sent answers one refusal: a second refusal of the same part names nothing of this client's.
-    const key = part === 'set_accessory' ? 'accessory' : 'load';
-    if (sent[key] === null) {
-      if (!sent.applied[key]) return false;
-      sent.applied[key] = false;
+    const key: PartKey = part === 'set_accessory' ? 'accessory' : 'load';
+    if (sent.accessory === null && key === 'accessory') return false;
+    if (sent.load === null && key === 'load') return false;
+    if (this.isOnMotor(sent, key)) {
+      if (key === 'accessory') sent.accessory = null;
+      else sent.load = null;
       return 'applied';
     }
     if (sent.delivery) {
@@ -229,12 +243,12 @@ export class OwedStepLoad {
         notBeforeMs: 0,
         offSinceMs: null,
         refusedAtMessage: messageSeq,
-        partDropped: false,
+        dropped: { accessory: false, load: false },
       };
     }
     this.owed.refusedAtMessage = Math.max(this.owed.refusedAtMessage, messageSeq);
     this.owed.offSinceMs = null;
-    if (part === 'set_accessory') {
+    if (key === 'accessory') {
       this.owed.accessory = sent.accessory;
       this.owed.accessoryBaseline = null;
       sent.accessory = null;
@@ -251,15 +265,15 @@ export class OwedStepLoad {
    * A telemetry frame arrived while step [stepSeq] is shown. [linkUp]: this client's socket is open and the server
    * says its daemon link is up. [messageSeq]: the count of messages received on the socket, this frame included.
    * Only a live frame (never the server's cached snapshot) counts. One showing the motor board link down drops
-   * everything owed and forgets the load sent, as a LINK_LOST refusal does. A live frame with the board link up that
-   * shows a part this client sent on the motor means it needn't be owed ([refused]: 'applied').
+   * everything owed and forgets the load sent, as a LINK_LOST refusal does. What a live frame with the board link up
+   * shows on the motor is kept: a refused part it shows needn't be owed ([refused]: 'applied').
    *
    * For the owed load, only a frame received after the newest refusal owed here counts: one received before it is
    * ignored, whatever it reads. It drops the owed load when the step changed, or when it shows an owed part's
-   * attachment or weight changed since the first such frame (that part only).
-   * It sends the owed load once such frames have read the weight off (false, not missing), outside Stock mode, with
-   * the link up, for [OWED_LOAD_SETTLE_MS] (any other frame starts that again), and the backoff passed. Sent once:
-   * what goes out is owed again only if it is refused again ([refused]).
+   * attachment or weight changed since the first such frame (that part only). It sends the owed load once such
+   * frames have read the weight off (false, not missing), outside Stock mode, with the link up, for
+   * [OWED_LOAD_SETTLE_MS] (any other frame starts that again), and the backoff passed. Sent once: what goes out is
+   * owed again only if it is refused again ([refused]).
    */
   frame(
     frame: OwedLoadFrame,
@@ -272,7 +286,7 @@ export class OwedStepLoad {
     if (frame.link_lost === true) return this.clear() ? { dropped: 'link' } : null;
     const accessory = typeof frame.accessory === 'string' ? frame.accessory : null;
     const weight = weightOf(frame);
-    this.forgetApplied(accessory, weight, nowMs);
+    this.onMotor = { accessory, weight };
     const owed = this.owed;
     if (owed === null) return null;
     if (owed.stepSeq !== stepSeq) {
@@ -285,7 +299,7 @@ export class OwedStepLoad {
         owed.accessoryBaseline = accessory;
       } else if (accessory !== owed.accessoryBaseline) {
         owed.accessory = null;
-        owed.partDropped = true;
+        owed.dropped.accessory = true;
       }
     }
     if (owed.load !== null) {
@@ -293,10 +307,10 @@ export class OwedStepLoad {
         owed.weightBaseline = weight;
       } else if (weight !== owed.weightBaseline) {
         owed.load = null;
-        owed.partDropped = true;
+        owed.dropped.load = true;
       }
     }
-    if (this.dropIfEmpty()) return { dropped: 'changed' };
+    if (this.emptied()) return { dropped: 'changed' };
     if (!linkUp || frame.weight_enabled !== false || frame.mode === 'STOCK') {
       owed.offSinceMs = null;
       return null;
@@ -305,30 +319,35 @@ export class OwedStepLoad {
     if (nowMs - owed.offSinceMs < OWED_LOAD_SETTLE_MS || nowMs < owed.notBeforeMs) return null;
     const deliver: StepLoadParts = { accessory: owed.accessory, load: owed.load };
     this.owed = null;
-    this.lastSent = { ...deliver, stepSeq, atMs: nowMs, delivery: true, applied: noneApplied() };
-    return { deliver, partial: owed.partDropped };
+    this.lastSent = { ...deliver, stepSeq, atMs: nowMs, delivery: true };
+    return { deliver, partial: owed.dropped.accessory || owed.dropped.load };
   }
 
-  /** The lifter picked [part] themselves: an owed one is cancelled. Returns whether that left nothing owed. */
-  lifterPicked(part: OwedPart): boolean {
+  /**
+   * The lifter picked [part] themselves: an owed one is cancelled (and one dropped before stands set). Returns
+   * whether that left nothing owed ([OwedEmptied]).
+   */
+  lifterPicked(part: OwedPart): OwedEmptied {
     // A refusal of that part coming back now is the pick's, not the step load's.
     if (this.lastSent !== null) {
       if (part === 'set_accessory') this.lastSent.accessory = null;
       else this.lastSent.load = null;
     }
     if (this.owed === null) return false;
-    if (part === 'set_accessory') this.owed.accessory = null;
-    else this.owed.load = null;
-    return this.dropIfEmpty();
+    this.replacePart(this.owed, part === 'set_accessory' ? 'accessory' : 'load');
+    return this.emptied();
   }
 
-  /** Another lifter is active: an owed weight was for the one before. Returns whether that left nothing owed. */
-  lifterChanged(): boolean {
+  /**
+   * Another lifter is active: an owed weight was for the one before, so it is dropped. Returns whether that left
+   * nothing owed (then always 'partial': the step's weight didn't load).
+   */
+  lifterChanged(): OwedEmptied {
     if (this.lastSent !== null) this.lastSent.load = null;
     if (this.owed === null || this.owed.load === null) return false;
     this.owed.load = null;
-    this.owed.partDropped = true;
-    return this.dropIfEmpty();
+    this.owed.dropped.load = true;
+    return this.emptied();
   }
 
   /**
@@ -340,35 +359,30 @@ export class OwedStepLoad {
     this.owed = null;
     this.lastSent = null;
     this.refusedDeliveries = 0;
+    this.onMotor = null;
     return had;
   }
 
-  /**
-   * A live frame at [nowMs] shows [accessory] and [weight] on the motor: a part sent that they match is in, so not
-   * owed. A load sent longer ago than [OWED_LOAD_REFUSAL_MATCH_MS] answers no refusal now, so it is forgotten.
-   */
-  private forgetApplied(accessory: string | null, weight: string | null, nowMs: number): void {
-    const sent = this.lastSent;
-    if (sent === null) return;
-    if (nowMs - sent.atMs > OWED_LOAD_REFUSAL_MATCH_MS) {
-      this.lastSent = null;
-      return;
-    }
-    if (sent.accessory !== null && accessory === sent.accessory) {
-      sent.accessory = null;
-      sent.applied.accessory = true;
-    }
-    if (sent.load !== null && weight !== null && weight === weightOfLoad(sent.load)) {
-      sent.load = null;
-      sent.applied.load = true;
-    }
+  /** Whether the last live frame showed [key] of [sent] on the motor. */
+  private isOnMotor(sent: SentLoad, key: PartKey): boolean {
+    if (this.onMotor === null) return false;
+    if (key === 'accessory') return sent.accessory !== null && this.onMotor.accessory === sent.accessory;
+    if (sent.load === null || this.onMotor.weight === null) return false;
+    return this.onMotor.weight === weightOfLoad(sent.load);
   }
 
-  private dropIfEmpty(): boolean {
-    if (this.owed !== null && this.owed.accessory === null && this.owed.load === null) {
-      this.owed = null;
-      return true;
-    }
-    return false;
+  /** [key] of [owed] is no longer owed, and not dropped either: something newer (or the lifter) took its place. */
+  private replacePart(owed: Owed, key: PartKey): void {
+    if (key === 'accessory') owed.accessory = null;
+    else owed.load = null;
+    owed.dropped[key] = false;
+  }
+
+  /** If nothing is left owed, the slot is emptied and says how ([OwedEmptied]). */
+  private emptied(): OwedEmptied {
+    const owed = this.owed;
+    if (owed === null || owed.accessory !== null || owed.load !== null) return false;
+    this.owed = null;
+    return owed.dropped.accessory || owed.dropped.load ? 'partial' : 'clean';
   }
 }
