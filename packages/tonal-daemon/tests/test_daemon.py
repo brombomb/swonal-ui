@@ -2695,12 +2695,18 @@ async def test_failsafe_retries_after_a_failed_write_despite_an_off_sample_durin
     off, they end."""
     bridge, ctrl, log, events = await _failing_frames_bridge(monkeypatch)
     original_disable = ctrl.disable_resistance
+    writes = {"fail": True, "in_flight": 0}
 
     def off_sample_then_raise():
-        original_disable()  # the latch reads off in a sample decoded during the write...
-        with ctrl._sample_lock:  # ...the last one...
-            ctrl.sends_samples = False
-        raise ControllerError("write timed out")  # ...and the write reports a failure
+        writes["in_flight"] += 1
+        try:
+            original_disable()  # the latch reads off in a sample decoded during the write...
+            if writes["fail"]:
+                with ctrl._sample_lock:  # ...the last one...
+                    ctrl.sends_samples = False
+                raise ControllerError("write timed out")  # ...and the write reports a failure
+        finally:
+            writes["in_flight"] -= 1
 
     ctrl.disable_resistance = off_sample_then_raise
     try:
@@ -2711,13 +2717,77 @@ async def test_failsafe_retries_after_a_failed_write_despite_an_off_sample_durin
         assert bridge.state == "FAULT"
         assert bridge.weight_enabled is False  # the fail-safe changes no reported state
 
-        ctrl.disable_resistance = original_disable
+        writes["fail"] = False  # from the next write on, it returns
+        assert await _wait_for(lambda: writes["in_flight"] == 0)  # no failing write still running
         with ctrl._sample_lock:
             ctrl.sends_samples = True
         assert await _wait_for(bridge._board_disengage_confirmed)  # a write returned, then off
         mark = len(log)
         await asyncio.sleep(0.8)  # more than two retry intervals
         assert ("ctrl", "disable_resistance") not in log[mark:]
+    finally:
+        await _stop_loop(bridge)
+
+
+@pytest.mark.parametrize(
+    "meanwhile", ["reinit_confirms_off", "reinit_then_a_failed_weight_off", "nothing"]
+)
+async def test_a_failsafe_disengage_that_waited_for_the_lock_is_rechecked(monkeypatch, meanwhile):
+    """The fail-safe decides to disengage, then waits for _cmd_lock. If a re-init holds it and
+    confirms the board off meanwhile, the stop is no longer needed and isn't sent (it could only
+    fail into a FAULT without a failed tick after that confirmation). If a WEIGHT OFF whose
+    write failed ran after that re-init, the board is no longer confirmed off: it is sent. With
+    no re-init, it is sent."""
+    bridge, ctrl, log, events = await _failing_frames_bridge(monkeypatch)
+    real_build = bridge._build_frame_from_swolectl
+    frames_fail = {"on": False}
+    queued = []
+    real_disable = bridge.disable_resistance
+
+    def build():
+        if frames_fail["on"]:
+            raise TypeError("frame build failed")
+        return real_build()
+
+    async def disable_resistance(report_off=True):
+        if not report_off:
+            queued.append(True)  # the fail-safe decided to send it
+        await real_disable(report_off)
+
+    monkeypatch.setattr(bridge, "_build_frame_from_swolectl", build)
+    monkeypatch.setattr(bridge, "disable_resistance", disable_resistance)
+    try:
+        await bridge.enable_resistance()
+        async with bridge._cmd_lock:  # e.g. a re-init that can't be preempted yet
+            frames_fail["on"] = True
+            assert await _wait_for(lambda: len(queued) >= 1)  # waiting for the lock
+            await asyncio.sleep(0.05)
+            frames_fail["on"] = False  # (the loop is blocked on the stop anyway)
+            mark = len(log)
+            if meanwhile != "nothing":
+                await bridge._bring_up_link_unlocked()
+                assert log[mark:].count(("ctrl", "disable_resistance")) == 1  # its own
+                assert bridge.weight_enabled is False
+            if meanwhile == "reinit_then_a_failed_weight_off":
+                real_ctrl_disable = ctrl.disable_resistance
+
+                def write_fails():
+                    raise ControllerError("write timed out")
+
+                ctrl.disable_resistance = write_fails
+                with pytest.raises(ControllerError):  # a WEIGHT OFF queued behind the re-init
+                    await bridge._disable_resistance_unlocked()
+                ctrl.disable_resistance = real_ctrl_disable
+                assert bridge.state == "FAULT"
+                assert not bridge._board_disengage_confirmed()
+            mark = len(log)
+        assert await _wait_for(lambda: bridge._loop_errors_since is None)  # the stop has run
+        if meanwhile == "reinit_confirms_off":
+            assert ("ctrl", "disable_resistance") not in log[mark:]
+            assert bridge.state == "IDLE_WEIGHT_OFF"
+        else:
+            assert ("ctrl", "disable_resistance") in log[mark:]
+            assert bridge.state == "FAULT"
     finally:
         await _stop_loop(bridge)
 

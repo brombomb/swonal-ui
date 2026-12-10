@@ -934,6 +934,9 @@ class MotorBridge:
         # _board_disengage_confirmed()) until a later write returns or a bring-up or reconnect
         # confirms the board off.
         self._disengage_write_failed = False
+        # Bring-ups and reconnects that confirmed the board off (_mark_disengaged()): a fail-safe
+        # disengage that waited for _cmd_lock meanwhile is no longer needed (disable_resistance()).
+        self._confirmed_offs = 0
         self._bring_up_offs: list = []
         self._off_epoch = 0
         self._telemetry_callbacks: list[Callable[[dict], Any]] = []
@@ -2031,7 +2034,23 @@ class MotorBridge:
         # is then sent on the new link and confirmed instead of refused: the old link is dead, and
         # the board may keep its last resistance until a disengage reaches it. If the link is
         # still down once we hold the lock, _disable_resistance_unlocked() raises.
+        confirmed_offs = self._confirmed_offs
         async with self._cmd_lock:
+            if (
+                not report_off
+                and self._confirmed_offs != confirmed_offs
+                and self._board_disengage_confirmed()
+            ):
+                # The telemetry-loop fail-safe's decision is stale: a bring-up or reconnect held
+                # the lock meanwhile and confirmed the board off, and nothing since (e.g. a
+                # WEIGHT OFF whose write failed) has undone that confirmation. Main never sent
+                # this write, and if it failed it would set FAULT again without a failed tick
+                # after that confirmation. A failed tick from here on decides again.
+                logger.info(
+                    "Telemetry-loop fail-safe disengage not sent: the board was confirmed off "
+                    "while it waited for the command lock."
+                )
+                return
             await self._disable_resistance_unlocked(report_off)
 
     def _can_preempt_bring_up(self) -> bool:
@@ -2669,6 +2688,7 @@ class MotorBridge:
 
     def _mark_disengaged(self) -> None:
         """After bring_up(disable_first=True) succeeded: weight off, safety timers restarted."""
+        self._confirmed_offs += 1
         self.weight_enabled = False
         self._disengage_needs_confirmation = False
         self._disengage_write_failed = False
