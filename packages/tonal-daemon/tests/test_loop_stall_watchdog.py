@@ -255,6 +255,8 @@ async def test_a_failsafe_weight_off_waiting_for_the_write_lock_never_fires(
     keeps ticking, so the watchdog sees no stall however long the wait. Awaited inline, the loop
     would stop ticking."""
     monkeypatch.setattr(motor_bridge_mod, "TELEMETRY_LOOP_FAULT_SEC", 0.1)
+    # Real time, not the injected clock: a slow run must not cancel the WEIGHT OFF as stuck.
+    monkeypatch.setattr(motor_bridge_mod, "LOOP_STOP_STUCK_SEC", 1000.0)
     clock = _Clock()
     log: list = []
     board = _Board(log)
@@ -290,6 +292,8 @@ async def test_a_weight_off_in_flight_never_hides_a_stalled_loop(manual_checks, 
     """A cutoff's WEIGHT OFF waiting for _cmd_lock beside the loop is no tick: a loop that stops
     ticking meanwhile is a stall, and the last-resort WEIGHT OFF goes out without that lock."""
     monkeypatch.setattr(motor_bridge_mod, "TELEMETRY_LOOP_FAULT_SEC", 0.1)
+    # Real time, not the injected clock: a slow run must not cancel the WEIGHT OFF as stuck.
+    monkeypatch.setattr(motor_bridge_mod, "LOOP_STOP_STUCK_SEC", 1000.0)
     clock = _Clock()
     log: list = []
     board = _Board(log)
@@ -747,6 +751,7 @@ async def test_a_loop_weight_off_waiting_behind_a_bring_up_never_stops_the_ticks
     board = _Board([])
     bridge = await _live_bridge(board, clock)
     watchdog = bridge._loop_stall
+    monkeypatch.setattr(motor_bridge_mod, "LOOP_STOP_STUCK_SEC", 1000.0)  # real time (see above)
     board.hold_bring_up = threading.Event()
     reinit = asyncio.ensure_future(bridge.initialize())
     try:
@@ -757,8 +762,10 @@ async def test_a_loop_weight_off_waiting_behind_a_bring_up_never_stops_the_ticks
         # The loop's next tick sends that WEIGHT OFF, which waits for _cmd_lock.
         assert await _wait_for(lambda: bool(bridge._cmd_lock._waiters))
         assert _loop_stop_waiting(bridge)
-        for _ in range(60):  # 30 s of clock with the WEIGHT OFF waiting
-            clock.now += 0.5
+        # 80 s of clock, past the pause's limit and the 70 s bound: check() would fire unless
+        # the loop ticked.
+        for _ in range(40):
+            clock.now += 2.0
             now = clock.now
             assert await _wait_for(lambda now=now: watchdog._last_real_tick == now)  # ticked
             assert watchdog.check() is False
