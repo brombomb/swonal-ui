@@ -249,9 +249,38 @@ object AppUpdateManager {
 
     /**
      * True while this process finishes an install a new APK came back from ([startDaemonHandoff]):
-     * it holds the motor maintenance lock until the daemon runs from the new tree.
+     * it owns the motor maintenance lock until the daemon runs from the new tree and the lock's
+     * release is settled (acknowledged, left to a Restart / Shut Down, or handed to the reboot
+     * lock). Meanwhile an update is refused, and a Restart / Shut Down that ends doesn't release
+     * the lock or kiosk engaging: the handoff does.
      */
     val daemonHandoffInProgress = AtomicBoolean(false)
+
+    /** The handoff's release of the maintenance lock ([awaitDaemonHandoffRelease]). */
+    private val handoffRelease = PendingInstall.ReleaseGate()
+
+    /**
+     * Waits for a handoff that is releasing the motor maintenance lock to finish. A Restart / Shut
+     * Down calls it after claiming `DevicePower.actionInProgress` and before taking the lock: the
+     * handoff checks that flag before it starts releasing (both on the main thread), so either it
+     * leaves the lock to the power action, or the power action waits here, and the handoff's unlock
+     * can never land after the power action's lock.
+     */
+    suspend fun awaitDaemonHandoffRelease() {
+        handoffRelease.await()
+    }
+
+    /** The startup recovery of a pending install while it runs ([recoverPendingInstall]). */
+    @Volatile
+    private var pendingInstallRecovery: Job? = null
+
+    /** True until [recoverPendingInstall] has settled an earlier process's install. Main thread. */
+    fun pendingInstallRecoveryRunning(): Boolean = pendingInstallRecovery?.isActive == true
+
+    /** Waits for [recoverPendingInstall]; an update waits for it before it starts. */
+    suspend fun awaitPendingInstallRecovery() {
+        pendingInstallRecovery?.join()
+    }
 
     /**
      * Set once an install in this process couldn't be settled: it may still commit and stop this
@@ -1082,6 +1111,8 @@ object AppUpdateManager {
         if (!isAllowedDownloadUrl(update.apkDownloadUrl)) {
             return@withContext UpdateInstallResult.Failed("Untrusted download URL")
         }
+        // An earlier process's install must be settled first (its pm install may still be running).
+        awaitPendingInstallRecovery()
         if (!isUpdateInProgress.compareAndSet(false, true)) {
             return@withContext UpdateInstallResult.Failed("An update is already in progress")
         }
@@ -1547,41 +1578,71 @@ object AppUpdateManager {
     }
 
     /**
-     * Call at startup, before anything may release the motor maintenance lock and before
-     * [com.swonal.kiosk.util.DevicePower.restoreLockedUntilReboot], outside an update of this
-     * process. Settles an install a previous process left pending ([PendingInstall]):
-     * - from an earlier boot: forgotten;
+     * Call at startup on the main thread, before anything may release the motor maintenance lock.
+     * Settles an install a previous process left pending ([PendingInstall]), reading and writing
+     * its records on [Dispatchers.IO], then acting on the main thread:
+     * - none, or one from an earlier boot (forgotten): nothing pending;
      * - the new APK runs: [startDaemonHandoff], which keeps the lock until the daemon runs from the
      *   new tree;
      * - the old APK (or an unreadable one) runs, in the same boot: `pm install` may still be
      *   running, so the motor is locked until reboot here, and the record is replaced by the
-     *   persisted marker that `restoreLockedUntilReboot` reads; if the marker can't be saved, the
-     *   record stays.
-     * Main thread only.
+     *   persisted marker that `restoreLockedUntilReboot` reads (if the marker can't be saved, the
+     *   record stays). That install may still replace this process, so the relaunch fallback alarm
+     *   is kept armed, as for an unsettled install in this process.
+     * On a [freshStart] (no saved activity state), the relaunch alarm is cancelled once this shows no
+     * install can still replace the process, and no update in this process may. Returns the job;
+     * the startup release joins it, an update waits for it ([awaitPendingInstallRecovery]), and a
+     * Restart / Shut Down is refused while it runs ([pendingInstallRecoveryRunning]).
      */
-    fun restorePendingInstall(context: Context, daemonUrl: String) {
+    fun recoverPendingInstall(context: Context, daemonUrl: String, freshStart: Boolean): Job {
+        val appContext = context.applicationContext
+        return backgroundScope.launch { restorePendingInstall(appContext, daemonUrl, freshStart) }
+            .also { pendingInstallRecovery = it }
+    }
+
+    private suspend fun restorePendingInstall(context: Context, daemonUrl: String, freshStart: Boolean) {
         if (isUpdateInProgress.get() || daemonHandoffInProgress.get()) return
         val store = PendingInstall.store(context)
-        val record = PendingInstall.decode(runCatching { store.read() }.getOrNull()) ?: return
-        val sameBoot = PendingInstall.sameBoot(record, PendingInstall.currentBootId(), PendingInstall.currentElapsedMs())
-        val installed = compareApkStamps(record.stampBefore, installedApkStamp(context))
-        when (PendingInstall.decideAtStartup(record, sameBoot, installed)) {
+        val (record, decision) = withContext(Dispatchers.IO) {
+            val record = PendingInstall.decode(runCatching { store.read() }.getOrNull())
+            val sameBoot = record != null &&
+                PendingInstall.sameBoot(record, PendingInstall.currentBootId(), PendingInstall.currentElapsedMs())
+            val installed = record?.let { compareApkStamps(it.stampBefore, installedApkStamp(context)) } ?: InstalledApk.UNKNOWN
+            record to PendingInstall.decideAtStartup(record, sameBoot, installed)
+        }
+        if (decision != PendingInstall.Startup.LOCK_UNTIL_REBOOT && freshStart &&
+            !isUpdateInProgress.get() && !unsettledInstallMayCommit.get()
+        ) {
+            // The app relaunched and no install can still replace it: the fallback alarm isn't needed.
+            cancelRelaunchWithoutRoot(context)
+        }
+        when (decision) {
             PendingInstall.Startup.NONE -> Unit
-            PendingInstall.Startup.CLEAR -> runCatching { store.clear() }
+            PendingInstall.Startup.CLEAR -> withContext(Dispatchers.IO) { runCatching { store.clear() } }
             PendingInstall.Startup.LOCK_UNTIL_REBOOT -> {
                 Log.e(TAG, "An earlier kiosk process didn't settle its update; keeping the motor locked until reboot")
                 val power = com.swonal.kiosk.util.DevicePower
                 power.actionInProgress.set(true)
-                if (!PendingInstall.handOverToRebootLock(store) { power.markLockedUntilReboot(context) }) {
-                    Log.e(TAG, "Couldn't save the locked-until-reboot marker; keeping the pending-install record")
+                // That install may still commit and replace this process: keep the relaunch armed
+                // (once per process, also if a recreated activity finds the record again).
+                if (unsettledInstallMayCommit.compareAndSet(false, true)) {
+                    backgroundScope.launch {
+                        keepRelaunchArmed(UNSETTLED_RELAUNCH_WINDOW_MS) { armRelaunchWithoutRoot(context, it) }
+                    }
                 }
-                // Held in this process even if the marker didn't reach the disk (then
+                // Held in this process even if the marker doesn't reach the disk (then
                 // restoreLockedUntilReboot finds nothing, and the record stays for the next process).
                 val repository = (context.applicationContext as? com.swonal.kiosk.SwonalApp)?.repository
                 repository?.holdEngageBlockForPowerAction()
+                // Set before the keeper starts: it runs only while this is set (the marker sets it too).
+                power.lockedUntilReboot.set(true)
                 power.keepLockedUntilReboot(daemonUrl, repository?.localDaemon?.connected)
+                val marked = withContext(Dispatchers.IO) {
+                    PendingInstall.handOverToRebootLock(store) { power.markLockedUntilReboot(context) }
+                }
+                if (!marked) Log.e(TAG, "Couldn't save the locked-until-reboot marker; keeping the pending-install record")
             }
-            PendingInstall.Startup.HANDOFF -> startDaemonHandoff(context, daemonUrl, record.restartDaemon)
+            PendingInstall.Startup.HANDOFF -> startDaemonHandoff(context, daemonUrl, record?.restartDaemon ?: true)
         }
     }
 
@@ -1589,9 +1650,17 @@ object AppUpdateManager {
      * After a committed install: keeps the motor maintenance lock (taken again at once whenever
      * the daemon reconnects) and kiosk engaging blocked, requests the daemon restart the root
      * relaunch would have made (once per install), and waits for the daemon to run from the new
-     * tree ([PendingInstall.confirmDaemonHandoff]). Then it clears the pending-install record and
-     * releases the lock, unless a Restart / Shut Down or an update owns it by then. If the daemon
-     * isn't confirmed in time, the motor stays locked until reboot. Runs once per process.
+     * tree ([PendingInstall.confirmDaemonHandoff], one 2-minute deadline). Runs once per process.
+     *
+     * The handoff owns the lock ([daemonHandoffInProgress]) until its release is settled:
+     * - not confirmed: the motor stays locked until reboot;
+     * - confirmed, and a Restart / Shut Down claimed the lock first: the lock and the engage block
+     *   are left to it;
+     * - confirmed otherwise: the lock is released (retried), and only once
+     *   the daemon acknowledges is kiosk engaging allowed again and the pending-install record
+     *   cleared. If it never acknowledges, the motor stays locked until reboot (fail-closed: the
+     *   kiosk never shows "ready" over a locked daemon), and engaging says to restart the Tonal.
+     * A power action that claims the lock during the release waits for it ([awaitDaemonHandoffRelease]).
      */
     fun startDaemonHandoff(context: Context, daemonUrl: String, restartDaemon: Boolean) {
         if (!daemonHandoffInProgress.compareAndSet(false, true)) return
@@ -1607,38 +1676,75 @@ object AppUpdateManager {
                     daemonConnected = connected
                 )
             }
-            val confirmed = PendingInstall.confirmDaemonHandoff(
-                restartDaemon = restartDaemon,
-                requestRestart = {
-                    RootShell.runWithTimeout(PendingInstall.buildDaemonRestartOnceCommand(), PendingInstall.RESTART_REQUEST_TIMEOUT_MS)
-                },
-                daemonTree = {
-                    PendingInstall.parseDaemonTree(
-                        RootShell.runWithTimeout(PendingInstall.buildDaemonTreeCommand(), PendingInstall.RESTART_REQUEST_TIMEOUT_MS)
-                            ?.takeIf { it.isSuccess }?.stdout
-                    )
-                },
-                daemonLocked = { setDaemonMaintenanceLock(daemonUrl, locked = true) }
-            )
+            val confirmed = try {
+                PendingInstall.confirmDaemonHandoff(
+                    restartDaemon = restartDaemon,
+                    requestRestart = { budgetMs ->
+                        RootShell.runWithTimeout(
+                            PendingInstall.buildDaemonRestartOnceCommand(),
+                            minOf(budgetMs, PendingInstall.RESTART_REQUEST_TIMEOUT_MS)
+                        )
+                    },
+                    daemonTree = { budgetMs ->
+                        PendingInstall.parseDaemonTree(
+                            RootShell.runWithTimeout(
+                                PendingInstall.buildDaemonTreeCommand(),
+                                minOf(budgetMs, PendingInstall.RESTART_REQUEST_TIMEOUT_MS)
+                            )?.takeIf { it.isSuccess }?.stdout
+                        )
+                    },
+                    // Bounded by the daemon client's own timeouts too (5 s connect, 10 s read).
+                    daemonLocked = { setDaemonMaintenanceLock(daemonUrl, locked = true) }
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "The daemon handoff failed", e)
+                false
+            }
             val power = com.swonal.kiosk.util.DevicePower
             val store = PendingInstall.store(appContext)
             if (!confirmed) {
                 Log.e(TAG, "The new tonal-daemon wasn't confirmed running; keeping the motor locked until reboot")
                 power.actionInProgress.set(true)
-                // The record stays unless the marker is on disk: a later process then retries the handoff.
-                if (!PendingInstall.handOverToRebootLock(store) { power.markLockedUntilReboot(appContext) }) {
-                    Log.e(TAG, "Couldn't save the locked-until-reboot marker; keeping the pending-install record")
-                }
-            } else {
-                runCatching { store.clear() }
-            }
-            daemonHandoffInProgress.set(false)
-            keeper.cancelAndJoin()
-            if (!confirmed) {
+                power.lockedUntilReboot.set(true)
+                keeper.cancelAndJoin()
                 power.keepLockedUntilReboot(daemonUrl, connected)
-            } else if (!power.actionInProgress.get() && !isUpdateInProgress.get()) {
-                setDaemonMaintenanceLock(daemonUrl, locked = false)
-                repository?.clearPowerActionEngageBlock()
+                daemonHandoffInProgress.set(false)
+                // The record stays unless the marker is on disk: a later process then retries the handoff.
+                val marked = withContext(Dispatchers.IO) {
+                    PendingInstall.handOverToRebootLock(store) { power.markLockedUntilReboot(appContext) }
+                }
+                if (!marked) Log.e(TAG, "Couldn't save the locked-until-reboot marker; keeping the pending-install record")
+                return@launch
+            }
+            // Confirmed: release the lock under the handoff's ownership ([PendingInstall.ReleaseGate]).
+            handoffRelease.release(
+                prepare = { keeper.cancelAndJoin() },
+                powerActionOwns = { power.actionInProgress.get() },
+                unlock = { setDaemonMaintenanceLock(daemonUrl, locked = false) },
+                finished = { daemonHandoffInProgress.set(false) }
+            ) { outcome ->
+                when (outcome) {
+                    // The power action takes the lock itself, and releases it and kiosk engaging.
+                    PendingInstall.Release.LEFT_TO_POWER_ACTION -> withContext(Dispatchers.IO) { runCatching { store.clear() } }
+                    PendingInstall.Release.RELEASED -> {
+                        // A power action claimed during the release holds its own engage block.
+                        if (!power.actionInProgress.get()) repository?.clearPowerActionEngageBlock()
+                        withContext(Dispatchers.IO) { runCatching { store.clear() } }
+                    }
+                    PendingInstall.Release.NOT_ACKNOWLEDGED -> {
+                        Log.e(TAG, "The daemon didn't acknowledge the maintenance unlock; keeping the motor locked until reboot")
+                        power.actionInProgress.set(true)
+                        repository?.holdEngageBlockForPowerAction()
+                        power.lockedUntilReboot.set(true)
+                        power.keepLockedUntilReboot(daemonUrl, connected)
+                        val marked = withContext(Dispatchers.IO) {
+                            PendingInstall.handOverToRebootLock(store) { power.markLockedUntilReboot(appContext) }
+                        }
+                        if (!marked) Log.e(TAG, "Couldn't save the locked-until-reboot marker; keeping the pending-install record")
+                    }
+                }
             }
         }
     }

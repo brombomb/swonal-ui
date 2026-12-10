@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.nio.file.Path
+import java.util.concurrent.TimeUnit
 
 class PendingInstallTest {
 
@@ -166,7 +167,8 @@ class PendingInstallTest {
             restartDaemon = true,
             requestRestart = { calls += "restart" },
             daemonTree = { calls += "tree?"; trees[tree++] },
-            daemonLocked = { calls += "lock"; locks[lock++] }
+            daemonLocked = { calls += "lock"; locks[lock++] },
+            nowMs = { testScheduler.currentTime }
         )
 
         assertTrue(confirmed)
@@ -181,7 +183,8 @@ class PendingInstallTest {
             restartDaemon = true,
             requestRestart = { restarts++; throw IllegalStateException("su died") },
             daemonTree = { DaemonTree.OTHER },
-            daemonLocked = { true }
+            daemonLocked = { true },
+            nowMs = { testScheduler.currentTime }
         )
         assertFalse(notConfirmed)
         assertEquals(1, restarts, "the restart is requested once")
@@ -192,11 +195,115 @@ class PendingInstallTest {
             restartDaemon = false,
             requestRestart = { restarts++ },
             daemonTree = { DaemonTree.OTHER },
-            daemonLocked = { false }
+            daemonLocked = { false },
+            nowMs = { testScheduler.currentTime }
         )
         assertTrue(noDaemonUpdate)
         assertEquals(1, restarts)
         assertEquals(start, testScheduler.currentTime)
+    }
+
+    @Test
+    fun `one deadline covers the restart request, the probes and the lock requests`() = runVirtual {
+        val budgets = mutableListOf<Pair<String, Long>>()
+        // Every root command and lock request hangs until it is cancelled.
+        val notConfirmed = PendingInstall.confirmDaemonHandoff(
+            restartDaemon = true,
+            requestRestart = { budgets += "restart" to it; delay(PendingInstall.RESTART_REQUEST_TIMEOUT_MS) },
+            daemonTree = { budgets += "tree?" to it; delay(PendingInstall.RESTART_REQUEST_TIMEOUT_MS); DaemonTree.CURRENT },
+            daemonLocked = { budgets += "lock" to it; delay(Long.MAX_VALUE); true },
+            nowMs = { testScheduler.currentTime }
+        )
+        assertFalse(notConfirmed)
+        assertEquals(PendingInstall.HANDOFF_TIMEOUT_MS, testScheduler.currentTime, "not a moment past the deadline")
+        // Each call got what was left of the one budget.
+        assertEquals("restart" to PendingInstall.HANDOFF_TIMEOUT_MS, budgets.first())
+        assertEquals("tree?" to PendingInstall.HANDOFF_TIMEOUT_MS - PendingInstall.RESTART_REQUEST_TIMEOUT_MS, budgets[1])
+        assertEquals("lock" to PendingInstall.HANDOFF_TIMEOUT_MS - 2 * PendingInstall.RESTART_REQUEST_TIMEOUT_MS, budgets[2])
+        assertEquals(3, budgets.size, "the hanging lock request used up the rest")
+
+        // A tree probe that hangs past the deadline is cut off at it.
+        val start = testScheduler.currentTime
+        val probeHangs = PendingInstall.confirmDaemonHandoff(
+            restartDaemon = true,
+            requestRestart = { },
+            daemonTree = { delay(Long.MAX_VALUE); DaemonTree.CURRENT },
+            daemonLocked = { true },
+            nowMs = { testScheduler.currentTime }
+        )
+        assertFalse(probeHangs)
+        assertEquals(start + PendingInstall.HANDOFF_TIMEOUT_MS, testScheduler.currentTime)
+    }
+
+    @Test
+    fun `a handoff leaves the lock to a power action that claimed it first, and unlocks with retries otherwise`() = runVirtual {
+        val gate = PendingInstall.ReleaseGate()
+        val events = mutableListOf<String>()
+
+        // A Restart claimed the lock before the release: no unlock at all.
+        val left = gate.release(
+            prepare = { events += "keeper stopped" },
+            powerActionOwns = { true },
+            unlock = { events += "unlock"; true },
+            finished = { events += "finished" }
+        ) { events += "settle $it" }
+        assertEquals(PendingInstall.Release.LEFT_TO_POWER_ACTION, left)
+        assertEquals(listOf("keeper stopped", "settle LEFT_TO_POWER_ACTION", "finished"), events)
+
+        // Two unlocks lost (one throws), the third acknowledged.
+        events.clear()
+        var tries = 0
+        val start = testScheduler.currentTime
+        val released = gate.release(
+            prepare = { },
+            powerActionOwns = { false },
+            unlock = { tries++; if (tries == 1) throw java.io.IOException("refused"); tries == 3 },
+            finished = { events += "finished" }
+        ) { events += "settle $it" }
+        assertEquals(PendingInstall.Release.RELEASED, released)
+        assertEquals(3, tries)
+        assertEquals(start + 2 * PendingInstall.UNLOCK_RETRY_MS, testScheduler.currentTime)
+        assertEquals(listOf("settle RELEASED", "finished"), events)
+
+        // Never acknowledged: the caller keeps the motor locked.
+        tries = 0
+        val notAcked = gate.release(
+            prepare = { },
+            powerActionOwns = { false },
+            unlock = { tries++; false },
+            finished = { }
+        ) { }
+        assertEquals(PendingInstall.Release.NOT_ACKNOWLEDGED, notAcked)
+        assertEquals(PendingInstall.UNLOCK_ATTEMPTS, tries)
+    }
+
+    @Test
+    fun `a power action that claims the lock during the release locks only after it is settled`() = runVirtual {
+        val gate = PendingInstall.ReleaseGate()
+        val events = mutableListOf<String>()
+        var powerActionClaimed = false
+        coroutineScope {
+            launch {
+                gate.release(
+                    prepare = { },
+                    powerActionOwns = { powerActionClaimed },
+                    // The unlock is in flight when the power action claims the lock.
+                    unlock = { delay(500); events += "unlock acknowledged"; true },
+                    finished = { events += "handoff done" }
+                ) { events += "settled" }
+            }
+            launch {
+                delay(100)
+                powerActionClaimed = true
+                gate.await()
+                events += "power action locks"
+            }
+        }
+        assertEquals(listOf("unlock acknowledged", "settled", "handoff done", "power action locks"), events)
+        // With no release running, nothing waits.
+        val before = testScheduler.currentTime
+        gate.await()
+        assertEquals(before, testScheduler.currentTime)
     }
 
     @Test
@@ -251,21 +358,40 @@ class PendingInstallTest {
     fun `the daemon restart runs once per install, whichever way the kiosk came back`(@TempDir tmpDir: Path) {
         val dir = tmpDir.toFile().absolutePath.replace('\\', '/')
         val once = "$dir/relaunch.once"
-        val restarted = "$dir/restarted"
-        val restart = PendingInstall.buildDaemonRestartOnceCommand()
+        val restarted = File(tmpDir.toFile(), "restarted")
+        val stub = "echo x >> '${unix(restarted)}'"
+        // The two ways the daemon is restarted after an install, sharing one marker: the root relaunch
+        // (which restarts it in the background, then starts the kiosk) and the handoff's request.
+        val relaunch = AppUpdateManager.buildRelaunchCommand(restartDaemon = true)
             .replace(AppUpdateManager.RELAUNCH_ONCE_DIR, once)
-            .replace(DaemonBundleInstaller.POST_INSTALL_RESTART_SNIPPET, "echo x >> '$restarted'")
-        assertTrue(PendingInstall.buildDaemonRestartOnceCommand().contains(DaemonBundleInstaller.POST_INSTALL_RESTART_SNIPPET))
+            .replace(DaemonBundleInstaller.POST_INSTALL_RESTART_SNIPPET, stub)
+        val recovery = PendingInstall.buildDaemonRestartOnceCommand()
+            .replace(AppUpdateManager.RELAUNCH_ONCE_DIR, once)
+            .replace(DaemonBundleInstaller.POST_INSTALL_RESTART_SNIPPET, stub)
+        assertTrue(relaunch.contains(stub) && recovery.contains(stub), "both commands run the stub restart")
+        assertFalse(relaunch.contains(AppUpdateManager.RELAUNCH_ONCE_DIR) || recovery.contains(AppUpdateManager.RELAUNCH_ONCE_DIR))
 
-        val first = TestShell.run(tmpDir.toFile(), "$restart; $restart", waitSec = 30)
-        assertEquals(0, first.first, first.second)
-        assertEquals(1, File(restarted).readLines().size, "the second request (the other path's) does nothing")
+        /** Restarts so far, once the relaunch's background restart (if any) has had time to run. */
+        fun restartsAfterSettling(expected: Int): Int {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+            while (System.nanoTime() < deadline && (if (restarted.isFile) restarted.readLines().size else 0) < expected) Thread.sleep(100)
+            Thread.sleep(1_500) // a second restart would show up by now
+            return if (restarted.isFile) restarted.readLines().size else 0
+        }
 
-        // The root relaunch already ran for this install: nothing more.
-        File(restarted).delete()
-        val afterRelaunch = TestShell.run(tmpDir.toFile(), restart, waitSec = 30)
-        assertEquals(0, afterRelaunch.first, afterRelaunch.second)
-        assertFalse(File(restarted).exists())
+        fun runEach(firstCmd: String, secondCmd: String): Int {
+            File(once).delete()
+            restarted.delete()
+            val first = TestShell.run(tmpDir.toFile(), firstCmd, waitSec = 30)
+            assertEquals(0, first.first, first.second)
+            assertEquals(1, restartsAfterSettling(1), "the first path restarts the daemon")
+            val second = TestShell.run(tmpDir.toFile(), secondCmd, waitSec = 30)
+            assertEquals(0, second.first, second.second)
+            return restartsAfterSettling(1)
+        }
+
+        assertEquals(1, runEach(relaunch, recovery), "after the root relaunch, the handoff's request does nothing")
+        assertEquals(1, runEach(recovery, relaunch), "after the handoff's request, the root relaunch doesn't restart it again")
     }
 
     @Test

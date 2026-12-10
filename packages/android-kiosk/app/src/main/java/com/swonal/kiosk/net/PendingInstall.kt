@@ -2,7 +2,10 @@ package com.swonal.kiosk.net
 
 import android.content.Context
 import android.os.SystemClock
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Which tree the running tonal-daemon was started from ([PendingInstall.buildDaemonTreeCommand]). */
 internal enum class DaemonTree {
@@ -35,7 +38,7 @@ internal object PendingInstall {
     /** How often it checks meanwhile. */
     const val HANDOFF_POLL_MS = 2_000L
 
-    /** Longest wait for the root daemon restart request. */
+    /** Longest wait for one root command of the handoff (the restart request, a tree probe), within what is left of [HANDOFF_TIMEOUT_MS]. */
     const val RESTART_REQUEST_TIMEOUT_MS = 30_000L
 
     /**
@@ -125,29 +128,131 @@ internal object PendingInstall {
      * Requests the daemon restart the root relaunch would have made ([requestRestart], at most once
      * per install on the device) if [restartDaemon], then waits until the daemon runs from the
      * current tree ([daemonTree]) and has taken the maintenance lock ([daemonLocked]). True once
-     * both are seen; false if not within [timeoutMs]. Without a new daemon tree there is nothing
-     * to hand off.
+     * both are seen. Without a new daemon tree there is nothing to hand off: true at once.
+     *
+     * One deadline, [timeoutMs] from the start by [nowMs], covers all of it: the restart request,
+     * every probe and lock request, and the waits between them. Each call gets the budget left as
+     * its own limit (the callers pass it on to `su` and HTTP), and is cancelled when that runs out.
+     * False once the budget is spent without both being seen.
      */
     suspend fun confirmDaemonHandoff(
         restartDaemon: Boolean,
-        requestRestart: suspend () -> Unit,
-        daemonTree: suspend () -> DaemonTree,
-        daemonLocked: suspend () -> Boolean,
+        requestRestart: suspend (budgetMs: Long) -> Unit,
+        daemonTree: suspend (budgetMs: Long) -> DaemonTree,
+        daemonLocked: suspend (budgetMs: Long) -> Boolean,
         timeoutMs: Long = HANDOFF_TIMEOUT_MS,
-        pollMs: Long = HANDOFF_POLL_MS
+        pollMs: Long = HANDOFF_POLL_MS,
+        nowMs: () -> Long = { System.nanoTime() / 1_000_000L }
     ): Boolean {
         if (!restartDaemon) return true
-        runCatching { requestRestart() }
+        val deadline = nowMs() + timeoutMs
+        fun left() = deadline - nowMs()
+        within(left(), Unit) { requestRestart(it) }
         val poll = pollMs.coerceAtLeast(1)
-        var waited = 0L
         while (true) {
-            val tree = runCatching { daemonTree() }.getOrDefault(DaemonTree.UNKNOWN)
-            if (tree == DaemonTree.CURRENT && runCatching { daemonLocked() }.getOrDefault(false)) return true
-            if (waited >= timeoutMs) return false
-            delay(poll)
-            waited += poll
+            val tree = within(left(), DaemonTree.UNKNOWN) { daemonTree(it) }
+            if (tree == DaemonTree.CURRENT && within(left(), false) { daemonLocked(it) }) return true
+            val wait = minOf(poll, left())
+            if (wait <= 0) return false
+            delay(wait)
         }
     }
+
+    /**
+     * Runs [block] with [budgetMs] as its limit, cancelling it when that runs out; [fallback] if the
+     * budget is already spent, runs out, or [block] fails. The caller's own cancellation propagates.
+     */
+    private suspend fun <T : Any> within(budgetMs: Long, fallback: T, block: suspend (Long) -> T): T {
+        if (budgetMs <= 0) return fallback
+        return try {
+            withTimeoutOrNull(budgetMs) { block(budgetMs) } ?: fallback
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            fallback
+        }
+    }
+
+    /** How a confirmed handoff's release of the maintenance lock ended ([ReleaseGate.release]). */
+    enum class Release {
+        /** A Restart / Shut Down claimed the lock first: the lock and kiosk engaging are left to it. */
+        LEFT_TO_POWER_ACTION,
+
+        /** The daemon acknowledged the unlock. */
+        RELEASED,
+
+        /** No unlock was acknowledged: the daemon may still be locked. */
+        NOT_ACKNOWLEDGED
+    }
+
+    /**
+     * The handoff's release of the motor maintenance lock, which a Restart / Shut Down waits for
+     * ([await]) before it takes the lock. All on the main thread.
+     */
+    class ReleaseGate {
+        @Volatile
+        private var running: Job? = null
+
+        /** Returns once no release is running. */
+        suspend fun await() {
+            running?.join()
+        }
+
+        /**
+         * Publishes the release first, so a power action that claims the lock from then on waits for
+         * it, then runs [prepare] (stopping the handoff's own re-locking) and checks [powerActionOwns]:
+         * a power action that claimed the lock before that is left the lock. Otherwise [unlock] is
+         * tried up to [attempts] times, [retryMs] apart. [settle] then acts on the outcome, and
+         * [finished] runs, both before a waiting power action goes on.
+         */
+        suspend fun release(
+            prepare: suspend () -> Unit,
+            powerActionOwns: () -> Boolean,
+            unlock: suspend () -> Boolean,
+            finished: () -> Unit,
+            attempts: Int = UNLOCK_ATTEMPTS,
+            retryMs: Long = UNLOCK_RETRY_MS,
+            settle: suspend (Release) -> Unit
+        ): Release {
+            val job = Job()
+            running = job
+            try {
+                prepare()
+                val outcome = when {
+                    powerActionOwns() -> Release.LEFT_TO_POWER_ACTION
+                    unlockWithRetries(unlock, attempts, retryMs) -> Release.RELEASED
+                    else -> Release.NOT_ACKNOWLEDGED
+                }
+                settle(outcome)
+                return outcome
+            } finally {
+                finished()
+                running = null
+                job.complete()
+            }
+        }
+
+        private suspend fun unlockWithRetries(unlock: suspend () -> Boolean, attempts: Int, retryMs: Long): Boolean {
+            repeat(attempts) { attempt ->
+                val acknowledged = try {
+                    unlock()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    false
+                }
+                if (acknowledged) return true
+                if (attempt < attempts - 1) delay(retryMs)
+            }
+            return false
+        }
+    }
+
+    /** How many times the handoff asks the daemon to release the maintenance lock. */
+    const val UNLOCK_ATTEMPTS = 3
+
+    /** Wait between those requests. */
+    const val UNLOCK_RETRY_MS = 1_000L
 
     /**
      * Root command that runs the daemon restart of [AppUpdateManager.buildRelaunchCommand] unless a

@@ -93,6 +93,7 @@ internal object TestShell {
         val process = start(builder)
         var finished = false
         var interrupt: InterruptedException? = null
+        var cleanupProblem: String? = null
         try {
             finished = try {
                 process.waitFor(waitSec, TimeUnit.SECONDS)
@@ -102,10 +103,18 @@ internal object TestShell {
                 false
             }
         } finally {
-            if (!finished) cleanUp(base, pidFile, process, interrupted = interrupt != null)
+            if (!finished) cleanupProblem = cleanUp(base, pidFile, process, interrupted = interrupt != null)
         }
-        interrupt?.let { throw it }
-        if (!finished) throw AssertionError("shell command did not finish in $waitSec s: ${out.readText()}")
+        // A cleanup that couldn't confirm everything is gone is reported with the original error, not instead of it.
+        interrupt?.let { e ->
+            cleanupProblem?.let { e.addSuppressed(AssertionError("cleanup: $it")) }
+            throw e
+        }
+        if (!finished) {
+            throw AssertionError(
+                "shell command did not finish in $waitSec s: ${out.readText()}" + (cleanupProblem?.let { "\ncleanup: $it" } ?: "")
+            )
+        }
         return process.exitValue() to out.readText()
     }
 
@@ -115,8 +124,11 @@ internal object TestShell {
      * finish in time is killed too. An interrupt (the one that stopped [run]'s wait, if
      * [interrupted], or one before or during cleanup) doesn't cut any wait short; the thread's
      * interrupt status is set again afterwards.
+     *
+     * Returns null once [KILL_TREE] (or, failing that, [KILL_GROUP]) confirmed everything gone and
+     * the shell was reaped; otherwise what couldn't be confirmed, with the helpers' output.
      */
-    private fun cleanUp(base: File, pidFile: File, process: Process, interrupted: Boolean) {
+    private fun cleanUp(base: File, pidFile: File, process: Process, interrupted: Boolean): String? {
         var wasInterrupted = Thread.interrupted() || interrupted
 
         /** Waits for [p] until [sec] from now, whatever interrupts arrive; true if it exited. */
@@ -133,32 +145,46 @@ internal object TestShell {
             }
         }
 
+        /**
+         * Runs [script] on [pid], its output in a file; null if it confirmed (exit 0) within [sec],
+         * else why not. One that doesn't finish is destroyed and given [reapSec] to go.
+         */
+        fun runHelper(name: String, script: String, pid: String, sec: Long, reapSec: Long): String? {
+            val scriptFile = File(base.path + "-$name.sh")
+            val outFile = File(base.path + "-$name.out")
+            val helper = runCatching {
+                scriptFile.writeText(script + "\n")
+                start(ProcessBuilder("sh", scriptFile.absolutePath, pid).redirectErrorStream(true).redirectOutput(outFile))
+            }.getOrElse { return "$name didn't start: $it" }
+            if (!waitQuietly(helper, sec)) {
+                helper.destroyForcibly()
+                waitQuietly(helper, reapSec)
+                return "$name didn't finish in $sec s: ${runCatching { outFile.readText().trim() }.getOrDefault("")}"
+            }
+            val exit = helper.exitValue()
+            return if (exit == 0) null else "$name exited $exit: ${runCatching { outFile.readText().trim() }.getOrDefault("")}"
+        }
+
+        val problems = mutableListOf<String>()
         try {
             val pid = runCatching { pidFile.takeIf { it.isFile }?.readText()?.trim() }.getOrNull().orEmpty()
             if (pid.matches(Regex("[0-9]+"))) {
-                val killerScript = File(base.path + "-kill.sh")
-                val killerOut = File(base.path + "-kill.out")
-                val killer = runCatching {
-                    killerScript.writeText(KILL_TREE + "\n")
-                    start(ProcessBuilder("sh", killerScript.absolutePath, pid).redirectErrorStream(true).redirectOutput(killerOut))
-                }.getOrNull()
-                if (killer != null && !waitQuietly(killer, KILLER_WAIT_SEC)) {
-                    killer.destroyForcibly()
-                    waitQuietly(killer, REAP_WAIT_SEC)
-                    // It may have been destroyed mid-scan, or after killing the shell but before
-                    // the rest was gone: kill the group at least.
-                    val groupScript = File(base.path + "-killgroup.sh")
-                    runCatching {
-                        groupScript.writeText(KILL_GROUP + "\n")
-                        start(ProcessBuilder("sh", groupScript.absolutePath, pid).redirectErrorStream(true).redirectOutput(killerOut))
-                    }.getOrNull()?.let { if (!waitQuietly(it, REAP_WAIT_SEC)) it.destroyForcibly() }
+                runHelper("kill", KILL_TREE, pid, KILLER_WAIT_SEC, reapSec = REAP_WAIT_SEC)?.let { treeProblem ->
+                    problems += treeProblem
+                    // It may have been destroyed mid-scan, killed the shell before the rest was gone, or
+                    // still seen something running: kill the group at least.
+                    problems += runHelper("killgroup", KILL_GROUP, pid, REAP_WAIT_SEC, reapSec = 0)
+                        ?: "the group fallback confirmed the shell's group gone"
                 }
+            } else {
+                problems += "the shell's pid wasn't recorded, so only the shell itself was killed"
             }
             process.destroyForcibly()
-            waitQuietly(process, REAP_WAIT_SEC)
+            if (!waitQuietly(process, REAP_WAIT_SEC)) problems += "the shell was still running $REAP_WAIT_SEC s after it was destroyed"
         } finally {
             if (wasInterrupted) Thread.currentThread().interrupt()
         }
+        return problems.takeIf { it.isNotEmpty() }?.joinToString("; ")
     }
 
     private fun unixPath(file: File) = file.absolutePath.replace('\\', '/')
