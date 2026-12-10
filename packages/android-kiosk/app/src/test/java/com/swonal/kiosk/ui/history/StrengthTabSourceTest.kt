@@ -39,12 +39,13 @@ class StrengthTabSourceTest {
     }
 
     @Test
-    fun `the body builder adds the score card, then the region cards, on consecutive lines`() {
+    fun `the body builder adds the score card before the region cards`() {
+        // Order only: other sections hook in with one call after each of these without editing this test.
         val builder = tab.substringAfter("private fun render(").substringBefore("\n    }\n")
-        assertTrue(
-            Regex("""\n {8}addScoreCard\(card\)\n {8}addRegionCards\(report\.current\)\n""").containsMatchIn(builder),
-            "the chart hooks in right after addScoreCard and the what-counts list right after addRegionCards"
-        )
+        val score = builder.indexOf("addScoreCard(card)")
+        val regions = builder.indexOf("addRegionCards(report.current)")
+        assertTrue(score >= 0, "render() adds the score card")
+        assertTrue(regions > score, "render() adds the region cards after the score card")
         assertEquals(1, Regex("""addScoreCard\(""").findAll(tab).count() - 1, "one call besides the definition")
         assertEquals(1, Regex("""addRegionCards\(""").findAll(tab).count() - 1, "one call besides the definition")
     }
