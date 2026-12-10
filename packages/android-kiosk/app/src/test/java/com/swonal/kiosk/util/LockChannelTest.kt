@@ -98,7 +98,108 @@ class LockChannelTest {
         runCurrent()
         assertEquals(listOf(true, false), wire.sent)
         wire.answer(LockAnswer.ACKNOWLEDGED)
+        runCurrent()
+        // The acquisition was abandoned, so the daemon answering reconciles: the release once more.
+        assertEquals(listOf(true, false, false), wire.sent)
+        wire.answer(LockAnswer.ACKNOWLEDGED)
         assertEquals(LockAnswer.ACKNOWLEDGED, release.await())
+    }
+
+    @Test
+    fun `a waiter superseded while the first request is pending never sends, in either direction`() = runTest {
+        for (first in listOf(true, false)) {
+            val wire = FakeWire()
+            val pending = async { wire.channel.request(url, locked = first) }
+            runCurrent()
+            // first, then the other state, then first again, all while the first request is out.
+            val middle = async { wire.channel.request(url, locked = !first) }
+            runCurrent()
+            val last = async { wire.channel.request(url, locked = first) }
+            runCurrent()
+            wire.answer(LockAnswer.ACKNOWLEDGED)
+            runCurrent()
+            assertEquals(LockAnswer.NO_ANSWER, middle.await(), "$first -> ${!first} -> $first")
+            wire.answer(LockAnswer.ACKNOWLEDGED)
+            assertEquals(LockAnswer.ACKNOWLEDGED, last.await())
+            assertEquals(LockAnswer.ACKNOWLEDGED, pending.await())
+            runCurrent()
+            // The superseded state never reached the wire, before or after the newer one.
+            assertEquals(listOf(first, first), wire.sent, "$first -> ${!first} -> $first")
+        }
+    }
+
+    /**
+     * A daemon whose handlers survive the kiosk giving up: a request that hangs is applied later,
+     * when the daemon recovers, after the newer request that it overtook ([_cmd_lock] order).
+     */
+    private class SurvivingDaemon {
+        var locked = false
+        val history = ArrayList<Boolean>()
+        var sends = 0
+        private val stale = ArrayList<Boolean>()
+        var hangNext = 0
+
+        val channel = LockChannel { _, wanted ->
+            sends++
+            if (hangNext > 0) {
+                hangNext--
+                stale += wanted
+                LockChannel.Sent(LockAnswer.NO_ANSWER, abandoned = true)
+            } else {
+                apply(wanted)
+                // The surviving stale handlers run now, after the newer one.
+                stale.forEach { apply(it) }
+                stale.clear()
+                LockChannel.Sent(LockAnswer.ACKNOWLEDGED, abandoned = false)
+            }
+        }
+
+        private fun apply(state: Boolean) {
+            locked = state
+            history += state
+        }
+    }
+
+    @Test
+    fun `a stale acquisition landing after a newer release is reconciled to the release`() = runTest {
+        val daemon = SurvivingDaemon()
+        daemon.hangNext = 1
+        assertEquals(LockAnswer.NO_ANSWER, daemon.channel.request(url, locked = true))
+        assertTrue(daemon.channel.abandonedAcquisitionUnreleased())
+        assertEquals(LockAnswer.ACKNOWLEDGED, daemon.channel.request(url, locked = false))
+        // The release, then the stale acquisition landing late, then the reconciliation.
+        assertEquals(listOf(false, true, false), daemon.history)
+        assertFalse(daemon.locked)
+        assertFalse(daemon.channel.abandonedAcquisitionUnreleased())
+        assertEquals(3, daemon.sends)
+    }
+
+    @Test
+    fun `a stale release landing after a newer acquisition is reconciled to the acquisition`() = runTest {
+        val daemon = SurvivingDaemon()
+        daemon.hangNext = 1
+        assertEquals(LockAnswer.NO_ANSWER, daemon.channel.request(url, locked = false))
+        assertEquals(LockAnswer.ACKNOWLEDGED, daemon.channel.request(url, locked = true))
+        assertEquals(listOf(true, false, true), daemon.history)
+        assertTrue(daemon.locked)
+        assertEquals(3, daemon.sends)
+    }
+
+    @Test
+    fun `reconciliation happens once, only after something was abandoned`() = runTest {
+        val daemon = SurvivingDaemon()
+        daemon.channel.request(url, locked = true)
+        daemon.channel.request(url, locked = false)
+        assertEquals(2, daemon.sends, "nothing abandoned: nothing re-sent")
+        daemon.hangNext = 2
+        daemon.channel.request(url, locked = true)
+        daemon.channel.request(url, locked = false)
+        daemon.channel.request(url, locked = true)
+        // Two abandoned, then one answer and one reconciliation; later answers don't re-send.
+        assertEquals(6, daemon.sends)
+        daemon.channel.request(url, locked = false)
+        assertEquals(7, daemon.sends)
+        assertFalse(daemon.locked)
     }
 
     @Test
@@ -129,6 +230,10 @@ class LockChannelTest {
         assertFalse(wire.channel.isOwned)
         runCurrent()
         assertEquals(3, wire.sent.size)
+        wire.answer(LockAnswer.ACKNOWLEDGED)
+        runCurrent()
+        // The owner's request was abandoned: the daemon answering reconciles once.
+        assertEquals(4, wire.sent.size)
         wire.answer(LockAnswer.ACKNOWLEDGED)
         assertEquals(LockAnswer.ACKNOWLEDGED, other.await())
     }
@@ -161,12 +266,17 @@ class LockChannelTest {
         runCurrent()
         wire.answer(LockAnswer.NO_ANSWER, abandoned = true)
         acquire.await()
+        assertTrue(wire.channel.abandonedAcquisitionUnreleased())
         // Even a release the daemon acknowledges afterwards doesn't retire it.
         val release = async { wire.channel.request(url, locked = false) }
         runCurrent()
         wire.answer(LockAnswer.ACKNOWLEDGED)
+        runCurrent()
+        wire.answer(LockAnswer.ACKNOWLEDGED) // the reconciliation
         assertEquals(LockAnswer.ACKNOWLEDGED, release.await())
         assertTrue(wire.channel.acquisitionAbandonedSince(mark))
+        // But it is no longer newer than the last acknowledged release.
+        assertFalse(wire.channel.abandonedAcquisitionUnreleased())
         assertFalse(wire.channel.acquisitionAbandonedSince(wire.channel.mark()))
         // Answered or refused requests aren't abandoned, and neither is an abandoned release.
         val later = wire.channel.mark()
