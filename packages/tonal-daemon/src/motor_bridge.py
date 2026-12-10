@@ -3180,11 +3180,12 @@ class MotorBridge:
           stuck inside swolectl (holding its write lock), that close, which sends its own
           disable first, blocks behind it, and only process exit releases the port (the close
           is deliberately not abandoned). The reconnect, and with it the telemetry loop, then
-          stays blocked until the daemon is restarted (by hand: the supervisor restarts it only
-          once it exits): the bridge stays in FAULT with weight_enabled True, enables are
-          refused, and WEIGHT OFF waits for _cmd_lock. Before it blocks, the recovery step
-          sends one link-lost frame (link_lost true; like every link-lost frame it shows
-          weight_enabled false and 0 lb, which confirms nothing); then no frames are sent.
+          stays blocked until the daemon exits: the loop-stall watchdog ends a supervised daemon
+          once the reconnect's pause has run out (see LoopStallWatchdog), and an unsupervised one
+          must be restarted by hand. Meanwhile the bridge stays in FAULT with weight_enabled
+          True, enables are refused, and WEIGHT OFF waits for _cmd_lock. Before it blocks, the
+          recovery step sends one link-lost frame (link_lost true; like every link-lost frame it
+          shows weight_enabled false and 0 lb, which confirms nothing); then no frames are sent.
         - LINK_LOST_IO_ERRORS failed loop stops in a row on this link (counted apart from the
           frame-error streak; only a disengage write that returns resets them) declare the link
           lost: the reconnect closes it, reopens it and disengages first."""
