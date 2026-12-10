@@ -189,7 +189,8 @@ live in `com.swonal.kiosk.strength` (`StrengthMoves`, `StrengthEngine`).
 - Between the score and the parts, "Over time" charts the score after each workout that had a scored set
   (the exercise chart's view): Overall or one trained part (a workout without that part is skipped), over
   3 months / 1 year / All (opens on the shortest range with two workouts). A ringed dot beat every earlier
-  score of that line, over all history; tapping one shows "Mar 3, 2026 · 512". Hidden until the lifter
+  score of that line, over all history; tapping one shows "Mar 3, 2026 · 512" (plus "New high" when it
+  is ringed). The chips only change the view, and start over when the tab reloads. Hidden until the lifter
   has two scored workouts; a range or part with fewer than two says so instead of drawing.
 - With no scored set yet it says "No Strength Score yet" and "Do any workout to get your first Strength
   Score." A failed read shows an error with Try again, never zeros.

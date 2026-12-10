@@ -110,6 +110,29 @@ class StrengthChartModelTest {
     }
 
     @Test
+    fun `a workout exactly at the range start is in the range`() {
+        val history = listOf(pt("edge", ms(2026, 3, 1), 300), pt("later", ms(2026, 5, 1), 310))
+        val chart = StrengthChartModel.chart(history, StrengthChartModel.OVERALL, Range.THREE_MONTHS, now, tz)!!
+        assertEquals(listOf("edge", "later"), chart.points.map { it.sessionId })
+    }
+
+    @Test
+    fun `a region series in a short range keeps its gaps and its whole-history highs`() {
+        val history = listOf(
+            pt("a", ms(2025, 6, 5), 400, UPPER to 400),
+            pt("b", ms(2026, 4, 1), 300, UPPER to 300, LOWER to 300),
+            pt("c", ms(2026, 4, 15), 250, LOWER to 250),
+            pt("d", ms(2026, 5, 1), 360, UPPER to 380, LOWER to 340),
+            pt("e", ms(2026, 5, 20), 420, UPPER to 410, LOWER to 430)
+        )
+        val chart = StrengthChartModel.chart(history, upper, Range.THREE_MONTHS, now, tz)!!
+        // c has no Upper score; a (Upper 400, out of range) still counts as the high to beat.
+        assertEquals(listOf("b", "d", "e"), chart.points.map { it.sessionId })
+        assertEquals(listOf(300, 380, 410), chart.points.map { it.value })
+        assertEquals(listOf(false, false, true), chart.points.map { it.newHigh })
+    }
+
+    @Test
     fun `the chart ends at the latest workout when it is after now`() {
         val history = listOf(pt("a", ms(2026, 5, 1), 300), pt("b", ms(2026, 6, 2), 310))
         assertEquals(ms(2026, 6, 2), StrengthChartModel.chart(history, StrengthChartModel.OVERALL, Range.ALL, now, tz)!!.endMs)
@@ -122,6 +145,7 @@ class StrengthChartModelTest {
         assertNull(StrengthChartModel.chart(history, StrengthChartModel.OVERALL, Range.ONE_YEAR, now, tz))
         assertNotNull(StrengthChartModel.chart(history, StrengthChartModel.OVERALL, Range.ALL, now, tz))
         assertEquals("Not enough workouts in the last 3 months to chart.", StrengthChartModel.emptyText(Range.THREE_MONTHS))
+        assertEquals("Not enough workouts in the last year to chart.", StrengthChartModel.emptyText(Range.ONE_YEAR))
         assertEquals("Not enough workouts to chart yet.", StrengthChartModel.emptyText(Range.ALL))
 
         // One workout in all: the section stays hidden.
@@ -149,8 +173,8 @@ class StrengthChartModelTest {
         assertEquals("Mar 3, 2026 · 512", StrengthChartModel.caption(plain, "Mar 3, 2026"))
         assertEquals("Mar 3, 2026 · 512 · New high", StrengthChartModel.caption(high, "Mar 3, 2026"))
         assertEquals(
-            "Strength Score over time, Lower body. Selected: Mar 3, 2026 · 512",
-            StrengthChartModel.description(lower, "Mar 3, 2026 · 512")
+            "Strength Score over time, Lower body, 1 year. Selected: Mar 3, 2026 · 512",
+            StrengthChartModel.description(lower, Range.ONE_YEAR, "Mar 3, 2026 · 512")
         )
     }
 }

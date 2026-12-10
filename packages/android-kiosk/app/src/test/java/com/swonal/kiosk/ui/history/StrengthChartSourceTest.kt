@@ -26,6 +26,8 @@ class StrengthChartSourceTest {
     fun `the section draws with ExerciseChartView and declares no chart view of its own`() {
         val section = source("StrengthChartSection.kt")
         assertEquals(1, Regex("""ExerciseChartView\(ctx, p\)""").findAll(section).count())
-        assertFalse(section.contains(": View("), "no new View subclass")
+        // A class declaration line ("class X", "private class X", "inner class X", ...), not the word in a comment.
+        val classDecl = Regex("""^\s*(\w+\s+)*class\s+\w""", RegexOption.MULTILINE)
+        assertFalse(classDecl.containsMatchIn(section), "no class of its own, so no View subclass")
     }
 }

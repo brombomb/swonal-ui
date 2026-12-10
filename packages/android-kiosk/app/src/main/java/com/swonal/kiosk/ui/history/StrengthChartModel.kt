@@ -20,7 +20,10 @@ internal object StrengthChartModel {
 
     val OVERALL = Series(null)
 
-    /** One workout on the chart: its score in the series, and whether it beat every earlier score in that series. */
+    /**
+     * One workout on the chart (identified by [sessionId]): its score in the series, and whether it beat every
+     * earlier score in that series.
+     */
     data class Point(val sessionId: String, val startedMs: Long, val value: Int, val newHigh: Boolean)
 
     /** What the chart draws for one series and range: [points] oldest first, over [startMs]..[endMs]. */
@@ -69,15 +72,17 @@ internal object StrengthChartModel {
             ?: ExerciseChartRules.Range.ALL
 
     /** The line shown in place of the chart when [chart] is null for the chosen range. */
-    fun emptyText(range: ExerciseChartRules.Range): String =
-        if (range == ExerciseChartRules.Range.ALL) "Not enough workouts to chart yet."
-        else "Not enough workouts in the last ${range.label} to chart."
+    fun emptyText(range: ExerciseChartRules.Range): String = when (range) {
+        ExerciseChartRules.Range.THREE_MONTHS -> "Not enough workouts in the last 3 months to chart."
+        ExerciseChartRules.Range.ONE_YEAR -> "Not enough workouts in the last year to chart."
+        ExerciseChartRules.Range.ALL -> "Not enough workouts to chart yet."
+    }
 
     /** The caption for a selected workout: "Mar 3, 2026 · 512", plus "New high" when it is ringed. [date] is formatted. */
     fun caption(point: Point, date: String): String =
         "$date · ${point.value}" + if (point.newHigh) " · New high" else ""
 
-    /** What TalkBack reads for the chart: the series, then the selected workout's caption. */
-    fun description(series: Series, caption: String): String =
-        "Strength Score over time, ${series.label}. Selected: $caption"
+    /** What TalkBack reads for the chart: the series and range, then the selected workout's caption. */
+    fun description(series: Series, range: ExerciseChartRules.Range, caption: String): String =
+        "Strength Score over time, ${series.label}, ${range.label}. Selected: $caption"
 }
