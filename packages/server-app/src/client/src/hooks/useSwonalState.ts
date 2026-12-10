@@ -1298,27 +1298,31 @@ export function useSwonalState() {
       await refreshUserHistory(userId);
       const target = users.find((u) => u.id === userId);
       if (target && activeExercise) {
-        const prsResp = await fetch(`/api/prs/${encodeURIComponent(userId)}`);
-        if (prsResp.ok) {
-          const prs = (await prsResp.json()) as PersonalRecord[];
+        // In a routine, the step's own load for this lifter, as Next and Prev load it (its weight, mode and %, or
+        // their AUTO weight on a kiosk); in a free lift, 85% of their best on the exercise, in the mode shown.
+        let load: WeightLoad | null = null;
+        if (currentStep) {
+          load = routineStepLoad(currentStep);
+        } else {
+          const prsResp = await fetch(`/api/prs/${encodeURIComponent(userId)}`);
+          const prs = prsResp.ok ? ((await prsResp.json()) as PersonalRecord[]) : [];
           const matchedPr = prs.find((p) => p.exerciseId === activeExercise.id);
-          if (matchedPr && seq === workoutStartSeqRef.current && switchSeq === switchUserSeqRef.current) {
+          if (matchedPr) {
             const suggested = Math.max(5, Math.min(200, Math.round((matchedPr.maxWeightLb * 0.85) / 5) * 5));
-            const sameStepLoads = stepLoadsForStepRef.current;
-            // For this lifter only: a kiosk drops it if another lifter is active by the time it arrives.
-            const asked = sendStepIntent(
-              null,
-              { weightLb: suggested, mode: telemetry.profile_mode, modifierPct: telemetry.modifier_pct },
-              userId
-            );
-            // The same step: a refusal of a load it followed still speaks for this step. Only when a step load went
-            // out (it started the list again): a flagged load or a Sync Hub's no-op leaves the list as it was.
-            if (asked && stepLoadsForStepRef.current !== sameStepLoads) {
-              stepLoadsForStepRef.current = [...stepLoadsForStepRef.current, ...sameStepLoads];
-            }
-            // The socket closed while the lifter's records were fetched: the switch went, its weight didn't.
-            if (!asked) showMotorNotice(LOAD_NOT_SENT);
+            load = { weightLb: suggested, mode: telemetry.profile_mode, modifierPct: telemetry.modifier_pct };
           }
+        }
+        if (load && seq === workoutStartSeqRef.current && switchSeq === switchUserSeqRef.current) {
+          const sameStepLoads = stepLoadsForStepRef.current;
+          // For this lifter only: a kiosk drops it if another lifter is active by the time it arrives.
+          const asked = sendStepIntent(null, load, userId);
+          // The same step: a refusal of a load it followed still speaks for this step. Only when a step load went
+          // out (it started the list again): a flagged load or a Sync Hub's no-op leaves the list as it was.
+          if (asked && stepLoadsForStepRef.current !== sameStepLoads) {
+            stepLoadsForStepRef.current = [...stepLoadsForStepRef.current, ...sameStepLoads];
+          }
+          // The socket closed while the lifter's records were fetched: the switch went, its weight didn't.
+          if (!asked) showMotorNotice(LOAD_NOT_SENT);
         }
       }
     },
@@ -1327,6 +1331,7 @@ export function useSwonalState() {
       refreshUserHistory,
       users,
       activeExercise,
+      currentStep,
       sendStepIntent,
       showMotorNotice,
       telemetry.profile_mode,
