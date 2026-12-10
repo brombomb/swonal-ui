@@ -352,6 +352,28 @@ class CoachSuggestionTest {
     }
 
     @Test
+    fun `a lifter shown only by fallback, under a server state naming no one known, sends nothing for the engine's`() =
+        withCoachRepo {
+            // The engine has Blake (not started: the screen isn't told), the screen Alex.
+            repo.localEngine.activateUser(repo.localEngine.findUser("u-blake")!!)
+            // A server state naming a lifter this kiosk doesn't know: the screen falls back to its first lifter.
+            repo.handleServerMessageForTest(
+                WsInboundMessage.SessionStateUpdate(repo.uiStateFlow.value.sessionState.copy(activeUserId = "u-unknown"))
+            )
+            assertEquals("u-alex", repo.uiStateFlow.value.activeUser?.id)
+            assertEquals("u-blake", repo.localEngine.getSessionState().activeUserId)
+            repo.askCoach("set weight to 50 pounds")
+            awaitCoachReply()
+            val action = repo.uiStateFlow.value.coachAction!!
+            clear()
+
+            repo.executeCoachAction(action)
+            awaitMessage(SwonalRepository.COACH_ACTION_OTHER_LIFTER)
+            settle()
+            assertEquals(emptyList<String>(), motorCommands())
+        }
+
+    @Test
     fun `a load no link carried keeps its button and the load the motor has`() = withCoachRepo {
         repo.setWeight(45.0)
         awaitCommand("set_weight")

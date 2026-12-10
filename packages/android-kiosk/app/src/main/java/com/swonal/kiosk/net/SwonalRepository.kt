@@ -4108,8 +4108,8 @@ class SwonalRepository(
 
     /**
      * A weight sent for one lifter alone (a Work-In partner's weight, [applyWorkInWeight]; one
-     * through [sendLifterWeight], such as a switch's remembered weight; or a coach load the engine's
-     * own lifter tapped, [executeCoachAction]) while it is the newest weight
+     * through [sendLifterWeight], such as a switch's remembered weight; or a coach load, unless it
+     * was another lifter's suggestion a server showed, [executeCoachAction]) while it is the newest weight
      * ([weightIntentSeq] = [lifterWeightSeq]), sent or owed, and the lifter it is for. Another
      * lifter picked meanwhile makes it stale ([endLifterWeightIntent]): it is never put on them,
      * neither when a refusal comes back nor when it would be delivered. Guarded by [weightSendLock].
@@ -4118,7 +4118,7 @@ class SwonalRepository(
     private var lifterWeightUserId: String? = null
     private var lifterWeightPairRevision: Long? = null
 
-    /** [userId] is the lifter now: a weight sent for someone else alone (a Work-In partner's, a coach load the engine's lifter tapped) no longer goes out ([lifterWeightSeq]). */
+    /** [userId] is the lifter now: a weight sent for someone else alone (a Work-In partner's, a coach load scoped to them) no longer goes out ([lifterWeightSeq]). */
     private fun endLifterWeightIntent(userId: String) {
         synchronized(weightSendLock) {
             val forUser = lifterWeightUserId ?: return
@@ -4135,7 +4135,7 @@ class SwonalRepository(
 
     /**
      * Under [weightSendLock], as [owed] is about to go out: drops it if it is a weight sent for one
-     * lifter alone ([lifterWeightSeq]: a Work-In partner's, a coach load the engine's lifter tapped) for a lifter who is no longer the active one (a rotation the
+     * lifter alone ([lifterWeightSeq]: a Work-In partner's, a coach load scoped to them) for a lifter who is no longer the active one (a rotation the
      * engine made itself, such as a local Work-In log's, ends no intent: [endLifterWeightIntent]
      * runs only on [switchUser]), so it never goes out for the next lifter. True if dropped.
      */
@@ -9935,8 +9935,8 @@ class SwonalRepository(
      * if its load is no longer one the dial can send as shown ([coachWeightLimits]: the daemon's
      * range, the mode or the modifier changed since). A load no link carried to an expected motor
      * keeps it, and the load shown; so does a target while the motor reports its board link down (a
-     * step is held for the link instead, as before, for the engine's lifter only when they tapped it:
-     * another lifter taking over drops it; a lifter only a server shows gets it unscoped, as before).
+     * step is held for the link instead, as before, for the engine's lifter only: another lifter
+     * taking over drops it; a lifter only a server shows over the engine's gets it unscoped, as before).
      */
     fun executeCoachAction(action: CoachSuggestedAction) {
         val ui = _uiStateFlow.value
@@ -9983,10 +9983,11 @@ class SwonalRepository(
                 // step held for the link, or a load the daemon refuses, never goes out for the next lifter.
                 // The lifter shown may be a server's (another client picked them) over the engine's
                 // ([serverLifterOverlay]): their own load goes out, unscoped, as before; the engine
-                // moving on without such a server state (a Work-In rotation) refuses it. The overlay is
-                // matched by the lifter it shows, not the instance (a queued workout copies the state
-                // shown and keeps that lifter), and by the engine's own state, which any change of its
-                // lifter replaces.
+                // moving on without such a server state (a Work-In rotation) refuses it. The overlay must
+                // name the lifter who tapped (not only match the state shown, whose lifter may be a
+                // fallback), and still sit on the engine's state as it is: any engine change replaces
+                // that instance. Matched by lifter, not by the state shown's instance, which a queued
+                // workout copies.
                 val send = synchronized(telemetryLock) {
                     val engine = localEngine.getSessionState()
                     val lifter = engine.activeUserId.takeIf { it.isNotBlank() }.orEmpty()
@@ -9995,7 +9996,7 @@ class SwonalRepository(
                         if (shown.activeUser?.id != answeredFor) return@synchronized null
                         if (lifter.isNotBlank() && lifter != answeredFor &&
                             serverLifterOverlay?.let { (overlay, underlying) ->
-                                overlay.activeUserId == shown.sessionState.activeUserId && underlying === engine
+                                overlay.activeUserId == answeredFor && underlying === engine
                             } != true
                         ) return@synchronized null
                     }
