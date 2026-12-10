@@ -66,6 +66,7 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.round
 
@@ -9769,8 +9770,9 @@ class SwonalRepository(
      * the dial's WEIGHT OFF does, even while the kiosk is locked or no lifter is active ([disableWeight]
      * is always allowed), and the kiosk says it was requested ([COACH_WEIGHT_OFF_REPLY]); a coach answer
      * still on its way is dropped. Any other prompt, "weight on" included, goes to the coach, which
-     * never engages the motor ([sanitizeCoachAction]); it is ignored while the kiosk is locked or no
-     * lifter is active.
+     * never engages the motor: what it suggests ([sanitizeCoachAction], in the lifter's unit) waits for
+     * a tap ([executeCoachAction]). Such a prompt is ignored while the kiosk is locked or no lifter is
+     * active.
      */
     fun askCoach(prompt: String) {
         val trimmed = prompt.trim()
@@ -9806,10 +9808,11 @@ class SwonalRepository(
                     currentWeightLb = telemetry.targetWeightLb,
                     repCount = telemetry.repCount,
                     meanVelocity = vbt.currentVelocityCmSec,
-                    velocityDropPct = vbt.velocityDropPct
+                    velocityDropPct = vbt.velocityDropPct,
+                    weightLimits = ui.weightLimits
                 )
             }.onSuccess { resp ->
-                publishCoachAnswer(request, resp.reply, sanitizeCoachAction(resp.suggestedAction))
+                publishCoachAnswer(request, resp.reply, sanitizeCoachAction(resp.suggestedAction, ui.activeUnit, ui.weightLimits))
             }.onFailure { err ->
                 publishCoachAnswer(request, "Coach unavailable: ${err.message}", null)
             }
@@ -9825,39 +9828,41 @@ class SwonalRepository(
         }
     }
 
+    /**
+     * Applies [action], the coach suggestion the lifter tapped: a weight step or weight target (refused
+     * while the weight is on, like every load the kiosk sends for the lifter off the dial; the
+     * suggestion then stays, to tap once the weight is off) or a rest skip. Then clears [action] from
+     * the screen, unless a newer answer has already replaced it there.
+     */
     fun executeCoachAction(action: CoachSuggestedAction) {
-        if (_uiStateFlow.value.authRequired) return
-        val safe = sanitizeCoachAction(action) ?: run {
-            _uiStateFlow.update { it.copy(coachAction = null) }
-            return
-        }
-        when (safe.type) {
-            "set_weight_delta" -> {
+        val ui = _uiStateFlow.value
+        if (ui.authRequired) return
+        val safe = sanitizeCoachAction(action, ui.activeUnit, ui.weightLimits)
+        when (safe?.type) {
+            "set_weight_delta", "set_weight_target" -> {
                 if (isWeightCurrentlyEngaged()) {
                     _effectsFlow.tryEmit(KioskEffect.ShowMessage("Disengage weight before applying Coach load change"))
-                } else {
-                    val delta = safe.deltaLb ?: 5.0
-                    setWeight(_telemetryFlow.value.targetWeightLb + delta, allowWhileEngaged = false, byLifter = true)
+                    return
                 }
+                // sanitizeCoachAction keeps a step only with its deltaLb and a target only with its weightLb.
+                val targetLb = safe.weightLb ?: (_telemetryFlow.value.targetWeightLb + (safe.deltaLb ?: 0.0))
+                setWeight(targetLb, allowWhileEngaged = false, byLifter = true)
             }
             "skip_rest" -> skipRestTimer()
         }
-        _uiStateFlow.update { it.copy(coachAction = null) }
+        _uiStateFlow.update { if (it.coachAction === action) it.copy(coachAction = null) else it }
     }
 
-    fun saveCoachConfig(provider: String, model: String, apiKey: String?, baseUrl: String?) {
-        if (_uiStateFlow.value.authRequired) return
-        scope.launch {
-            runCatching { localAiCoach.setConfig(provider = provider, model = model, apiKey = apiKey, baseUrl = baseUrl) }
-                .onSuccess { cfg ->
-                    _uiStateFlow.update { it.copy(coachConfig = cfg) }
-                    notifyDirtySync()
-                    _effectsFlow.tryEmit(KioskEffect.ShowMessage("AI Coach settings saved"))
-                }
-                .onFailure { err ->
-                    _effectsFlow.tryEmit(KioskEffect.ShowMessage(err.message ?: "Save failed"))
-                }
-        }
+    /**
+     * Saves the AI Coach settings and shows them ([KioskUiState.coachConfig], which decides whether
+     * the coach row is on screen). Throws, saving nothing, while the kiosk is locked.
+     */
+    suspend fun saveCoachConfig(provider: String, model: String, apiKey: String?, baseUrl: String?): CoachConfig {
+        check(!_uiStateFlow.value.authRequired) { "Unlock the kiosk to change AI Coach settings" }
+        val cfg = localAiCoach.setConfig(provider = provider, model = model, apiKey = apiKey, baseUrl = baseUrl)
+        _uiStateFlow.update { it.copy(coachConfig = cfg) }
+        notifyDirtySync()
+        return cfg
     }
 
     fun triggerMockBle(action: String) {
@@ -10070,16 +10075,32 @@ class SwonalRepository(
         /**
          * Validates & clamps LLM-suggested actions and ignores untrusted LLM label text
          * so a prompt-injected or hallucinated response can never spoof a button label or spike load.
+         * Keeps a weight step (at most [MAX_COACH_DELTA_LB] either way), a weight target (inside
+         * [limits]) and a rest skip, labeled in the lifter's [unit]; a step or target that isn't a
+         * finite number is dropped.
          */
-        fun sanitizeCoachAction(raw: CoachSuggestedAction?): CoachSuggestedAction? {
+        fun sanitizeCoachAction(
+            raw: CoachSuggestedAction?,
+            unit: String = "LB",
+            limits: WeightLimits = WeightLimits.DEFAULT
+        ): CoachSuggestedAction? {
             if (raw == null) return null
             return when (raw.type) {
                 "set_weight_delta" -> {
-                    val delta = (raw.deltaLb ?: return null).coerceIn(-MAX_COACH_DELTA_LB, MAX_COACH_DELTA_LB)
+                    val delta = raw.deltaLb?.takeIf { it.isFinite() }
+                        ?.coerceIn(-MAX_COACH_DELTA_LB, MAX_COACH_DELTA_LB) ?: return null
                     if (delta == 0.0) return null
-                    val sign = if (delta > 0) "+" else ""
-                    val formatted = String.format(Locale.US, "%s%.1f LB", sign, delta).replace(".0 ", " ")
-                    CoachSuggestedAction(type = "set_weight_delta", deltaLb = delta, label = "Adjust $formatted")
+                    val sign = if (delta > 0) "+" else "-"
+                    val amount = LocalAiCoachEngine.coachWeightText(abs(delta), unit)
+                    CoachSuggestedAction(type = "set_weight_delta", deltaLb = delta, label = "Adjust $sign$amount")
+                }
+                "set_weight_target" -> {
+                    val target = raw.weightLb?.takeIf { it.isFinite() }?.let(limits::clamp) ?: return null
+                    CoachSuggestedAction(
+                        type = "set_weight_target",
+                        weightLb = target,
+                        label = "Set ${LocalAiCoachEngine.coachWeightText(target, unit)}"
+                    )
                 }
                 "skip_rest" -> CoachSuggestedAction(type = "skip_rest", deltaLb = null, label = "Skip Rest Timer")
                 // Never allow LLM responses to engage/toggle physical motor resistance

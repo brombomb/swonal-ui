@@ -834,14 +834,12 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             val key = apiKeyInput.text.toString().trim().takeIf { it.isNotEmpty() }
             val baseUrl = baseUrlInput.text.toString().trim()
             viewLifecycleOwner.lifecycleScope.launch {
-                runCatching {
-                    repo.localAiCoach.setConfig(
-                        provider = prov,
-                        apiKey = key,
-                        model = model,
-                        baseUrl = baseUrl
-                    )
-                }.onSuccess {
+                // Through the repository, so the coach row follows the new settings without a restart.
+                val saved = runCatching {
+                    repo.saveCoachConfig(provider = prov, model = model, apiKey = key, baseUrl = baseUrl)
+                }
+                if (!isAdded) return@launch
+                saved.onSuccess {
                     apiKeyInput.setText("")
                     Toast.makeText(requireContext(), "AI Coach saved ($prov)", Toast.LENGTH_SHORT).show()
                 }.onFailure { err ->

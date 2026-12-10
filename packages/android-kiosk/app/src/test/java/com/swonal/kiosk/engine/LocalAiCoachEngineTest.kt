@@ -1,6 +1,8 @@
 package com.swonal.kiosk.engine
 
 import com.swonal.kiosk.db.SwonalDatabase
+import com.swonal.kiosk.model.CoachSuggestedAction
+import com.swonal.kiosk.model.WeightLimits
 import com.swonal.kiosk.util.CryptoCompat
 import com.swonal.kiosk.util.PlaintextTestCipher
 import com.swonal.kiosk.util.UrlSecurity
@@ -132,6 +134,64 @@ class LocalAiCoachEngineTest {
             }
         listOf("weight on", "engage weight", "toggle weight", "Form cue?", "track it", "drop 5 pounds", "")
             .forEach { assertFalse(LocalAiCoachEngine.isDisengageCommand(it), it) }
+    }
+
+    @Test
+    fun `ask carries a weight target and replies with what a tap does`() = runBlocking {
+        val coach = LocalAiCoachEngine(lifterDb("LB"), PlaintextTestCipher)
+        val target = coach.ask("u-1", "set weight to forty five pounds", currentWeightLb = 30.0)
+        assertEquals(CoachSuggestedAction(type = "set_weight_target", weightLb = 45.0, label = "Set Weight to 45 lb"), target.suggestedAction)
+        assertEquals("Tap to set 45 LB.", target.reply)
+
+        val add = coach.ask("u-1", "add 5 pounds", currentWeightLb = 45.0)
+        assertEquals("Tap to add 5 LB.", add.reply)
+        val drop = coach.ask("u-1", "drop 5 pounds", currentWeightLb = 45.0)
+        assertEquals("Tap to drop 5 LB.", drop.reply)
+    }
+
+    @Test
+    fun `a weight target stays inside the daemon's range`() = runBlocking {
+        val coach = LocalAiCoachEngine(lifterDb("LB"), PlaintextTestCipher)
+        val target = coach.ask("u-1", "set weight to 100", weightLimits = WeightLimits(minLb = 5.0, maxLb = 60.0))
+        assertEquals(60.0, target.suggestedAction?.weightLb)
+        assertEquals("Tap to set 60 LB.", target.reply)
+    }
+
+    @Test
+    fun `a capped voice step says so, and labels show what is sent in the lifter's unit`() = runBlocking {
+        val coach = LocalAiCoachEngine(lifterDb("LB"), PlaintextTestCipher)
+        val capped = coach.ask("u-1", "add 50 pounds", currentWeightLb = 45.0)
+        assertEquals("Voice changes are capped at 20 LB. Tap to add 20 LB.", capped.reply)
+        assertEquals("Add +20 lb", capped.suggestedAction?.label)
+        assertEquals(20.0, capped.suggestedAction?.deltaLb)
+
+        val kilos = LocalAiCoachEngine.detectVoiceCommand("add 5 kilos")
+        assertEquals("Add +11 lb", kilos?.label)
+        val kgLifter = LocalAiCoachEngine.detectVoiceCommand("drop 10 pounds", defaultUnit = "KG")
+        assertEquals("Drop -4.5 kg", kgLifter?.label)
+        val kgCapped = LocalAiCoachEngine(lifterDb("KG"), PlaintextTestCipher).ask("u-1", "add 20")
+        assertEquals("Voice changes are capped at 9.1 KG. Tap to add 9.1 KG.", kgCapped.reply)
+    }
+
+    @Test
+    fun `local replies never claim the kiosk did something it didn't`() = runBlocking {
+        val coach = LocalAiCoachEngine(lifterDb("LB"), PlaintextTestCipher)
+        val claims = listOf("Setting", "Switched", "Moving", "logged!", "engaged", "skipped", "Switching", "Going back", "Target is now")
+        for (prompt in listOf(
+            "set weight to 50", "add 5", "drop 5", "eccentric mode", "chains mode", "next exercise",
+            "previous exercise", "switch to bench press", "complete set", "skip rest", "weight on", "toggle weight"
+        )) {
+            val reply = coach.ask("u-1", prompt, currentWeightLb = 45.0).reply
+            assertTrue(claims.none { reply.contains(it) }, "$prompt -> $reply")
+            assertTrue(reply.startsWith("Tap "), "$prompt -> $reply")
+            // Heard back by Voice, a reply must never ask for a weight off or a weight on.
+            assertFalse(LocalAiCoachEngine.isDisengageCommand(reply), "$prompt -> $reply")
+            assertNotEquals("set_weight_enabled", LocalAiCoachEngine.detectVoiceCommand(reply)?.type, "$prompt -> $reply")
+        }
+    }
+
+    private suspend fun lifterDb(unit: String): SwonalDatabase = SwonalDatabase(":memory:", PlaintextTestCipher).apply {
+        seedIfEmpty("""{ "users": [ { "id": "u-1", "name": "Alex", "weightUnit": "$unit" } ] }""", includeDemoUsersAndRoutines = true)
     }
 
     @Test

@@ -623,10 +623,16 @@ data class CoachConfig(
     val supportedProviders: List<CoachProviderOption> = emptyList()
 )
 
+/**
+ * What the coach offers to do. The kiosk keeps only `set_weight_delta` (by [deltaLb]),
+ * `set_weight_target` (to [weightLb]; both canonical pounds) and `skip_rest`
+ * (SwonalRepository.sanitizeCoachAction), and applies one only when the lifter taps it.
+ */
 @Serializable
 data class CoachSuggestedAction(
     val type: String,
     val deltaLb: Double? = null,
+    val weightLb: Double? = null,
     val label: String = ""
 )
 

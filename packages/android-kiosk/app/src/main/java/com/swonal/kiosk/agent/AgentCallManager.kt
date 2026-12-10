@@ -1,6 +1,7 @@
 package com.swonal.kiosk.agent
 
 import com.swonal.kiosk.engine.LocalAiCoachEngine
+import com.swonal.kiosk.net.SwonalRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -33,7 +34,10 @@ data class AgentCallUiState(
  * Coordinates a Conduit-style live voice session over an [AgentCallTransport]:
  * - Manages lifecycle, call timer, streaming transcript, and sentence-chunked speech queue
  * - Intercepts explicit safety disengage phrases ("weight off", "rack it", etc.) locally in 0ms
- *   before sending anything over the network; remote agents can never auto-engage motor weight.
+ *   before sending anything over the network, also next to other words ("next set rack it");
+ *   remote agents can never auto-engage motor weight.
+ * - Speaks every sentence through [LocalAiCoachEngine.spokenCoachText], so its own speech never
+ *   says a weight-off phrase the hands-free microphone would act on.
  */
 class AgentCallManager(
     private val transport: AgentCallTransport,
@@ -115,20 +119,20 @@ class AgentCallManager(
         }
     }
 
-    fun sendSpokenText(rawText: String, workoutContext: String?, unit: String = "LB") {
+    fun sendSpokenText(rawText: String, workoutContext: String?) {
         val text = rawText.trim()
         if (text.isEmpty() || !callActive) return
 
-        // Motor safety fast-path: explicit disengage commands execute locally with zero network wait.
-        val localCmd = LocalAiCoachEngine.detectVoiceCommand(text, defaultUnit = unit)
-        if (localCmd != null && localCmd.type == "set_weight_enabled" && localCmd.enabled == false) {
+        // Motor safety fast-path: a weight-off phrase anywhere in what was heard executes locally with
+        // zero network wait. The reply holds no such phrase, so hearing it doesn't ask again.
+        if (LocalAiCoachEngine.isDisengageCommand(text)) {
             onLocalSafeDisengage()
             appendEntry("user", text)
-            appendEntry("assistant", "Weight off requested locally.")
+            appendEntry("assistant", "Weight release requested locally.")
             if (!acceptingTurnEvents && _uiState.value.phase == AgentCallPhase.LISTENING) {
                 resumeListeningAfterLocalSpeech = true
             }
-            enqueueSentence("Weight off requested.")
+            enqueueSentence(SwonalRepository.COACH_WEIGHT_OFF_REPLY)
             return
         }
 
@@ -355,7 +359,7 @@ class AgentCallManager(
         isSpeakingSentence = true
         onListeningStateRequested(false)
         _uiState.update { it.copy(phase = AgentCallPhase.SPEAKING) }
-        onRequestSpeak(next) {
+        onRequestSpeak(LocalAiCoachEngine.spokenCoachText(next)) {
             scope.launch {
                 isSpeakingSentence = false
                 drainSpeechQueue()

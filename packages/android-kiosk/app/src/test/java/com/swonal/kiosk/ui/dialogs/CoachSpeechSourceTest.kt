@@ -35,8 +35,8 @@ class CoachSpeechSourceTest {
         assertEquals(
             setOf(
                 "com/swonal/kiosk/ui/dialogs/CoachPromptDialog.kt",
-                // Speaks the agent call's replies as they are: the call stops inline Voice for the whole call
-                // and mutes its own microphone while it speaks.
+                // Speaks what AgentCallManager hands it, every sentence through spokenCoachText
+                // (AgentCallManagerTest); the call also stops inline Voice for the whole call.
                 "com/swonal/kiosk/ui/dialogs/AgentCallDialog.kt"
             ),
             speakers,
