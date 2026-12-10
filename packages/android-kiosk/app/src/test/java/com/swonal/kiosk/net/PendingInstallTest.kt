@@ -12,12 +12,14 @@ import kotlinx.coroutines.test.TestCoroutineScheduler
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class PendingInstallTest {
 
@@ -463,6 +465,131 @@ class PendingInstallTest {
             // Teardown: a stand-in still running (the test failed or timed out) sees this and exits.
             File(stopFile).writeText("")
         }
+    }
+
+    @Test
+    fun `a recreated activity's recovery reuses the running one and never clears a newer install's record`() = runVirtual {
+        val store = MapStore()
+        val old = PendingInstall.encode(PendingInstall.Record("boot-a", 5_000L, "10/1000", restartDaemon = true))
+        store.value = old
+        val flight = PendingInstall.SingleFlight()
+        var launches = 0
+        coroutineScope {
+            // The recovery as the kiosk runs it: it reads the record, decides (on IO), and clears only what it read.
+            val recovery = {
+                launches++
+                launch {
+                    val inspected = store.read()
+                    delay(1_000)
+                    PendingInstall.clearIfUnchanged(store, inspected)
+                }
+            }
+            val first = flight.start(recovery)
+            delay(100)
+            // The activity is recreated while it runs.
+            val second = flight.start(recovery)
+            assertSame(first, second)
+            assertEquals(1, launches)
+            // A newer install writes its record before the recovery clears the old one.
+            delay(400)
+            assertTrue(PendingInstall.write(store, "11/2000", restartDaemon = true, bootId = "boot-a", elapsedMs = 9_000L))
+        }
+        assertEquals("11/2000", PendingInstall.decode(store.value)?.stampBefore, "the newer install's record survives")
+        // Once it has ended, a new activity starts a new recovery.
+        var again = 0
+        coroutineScope { flight.start { again++; launch { } }.join() }
+        assertEquals(1, again)
+        // With nothing newer, the record it read is cleared.
+        store.value = old
+        assertTrue(PendingInstall.clearIfUnchanged(store, old))
+        assertNull(store.value)
+    }
+
+    @Test
+    fun `a Restart that waited for an unacknowledged release keeps the reboot lock the handoff set`() = runVirtual {
+        val installRebootLock = AtomicBoolean(false)
+        val gate = PendingInstall.ReleaseGate(installRebootLock)
+        var handoffInProgress = true
+        var mayClear: Boolean? = null
+        var cleanup: PendingInstall.PowerCleanup? = null
+        coroutineScope {
+            launch {
+                gate.release(
+                    prepare = { },
+                    powerActionOwns = { false },
+                    unlock = { false },
+                    finished = { handoffInProgress = false }
+                ) { }
+            }
+            launch {
+                // Tapped during the unlock retries: nothing is locked until reboot yet.
+                delay(100)
+                val retryWhileLocked = installRebootLock.get()
+                assertFalse(retryWhileLocked)
+                gate.await()
+                // Its command then fails quickly, and it ends without taking the device down.
+                mayClear = PendingInstall.powerActionMayClearRebootLock(retryWhileLocked, installRebootLock.get())
+                cleanup = PendingInstall.powerActionCleanup(
+                    ownRebootLock = false,
+                    installRebootLock = installRebootLock.get(),
+                    handoffInProgress = handoffInProgress,
+                    leftToPowerAction = gate.leftToPowerAction
+                )
+            }
+        }
+        assertTrue(installRebootLock.get(), "the unacknowledged release keeps the motor locked until reboot")
+        assertEquals(false, mayClear, "the quick failure doesn't clear the handoff's reboot lock")
+        assertEquals(PendingInstall.PowerCleanup.HOLD_UNTIL_REBOOT, cleanup)
+        // An unconfirmed handoff sets it too.
+        val expired = AtomicBoolean(false)
+        PendingInstall.lockUntilRebootAfterHandoff({ }, { true }, { }, { }, installRebootLock = expired)
+        assertTrue(expired.get())
+        // Without an install's reboot lock, a first attempt's quick failure clears its own, as before; a retry never does.
+        assertTrue(PendingInstall.powerActionMayClearRebootLock(retry = false, installRebootLock = false))
+        assertFalse(PendingInstall.powerActionMayClearRebootLock(retry = true, installRebootLock = false))
+        assertEquals(PendingInstall.PowerCleanup.RELEASE, PendingInstall.powerActionCleanup(false, false, false, false))
+        assertEquals(PendingInstall.PowerCleanup.HOLD_UNTIL_REBOOT, PendingInstall.powerActionCleanup(true, false, true, true))
+    }
+
+    @Test
+    fun `a Restart the handoff left the lock to finishes the cleanup even when it aborts`() = runVirtual {
+        val gate = PendingInstall.ReleaseGate(AtomicBoolean(false))
+        var handoffInProgress = true
+        var cleanup: PendingInstall.PowerCleanup? = null
+        coroutineScope {
+            launch {
+                gate.release(
+                    prepare = { },
+                    // The Restart claimed the lock first.
+                    powerActionOwns = { true },
+                    unlock = { error("the lock was left to the Restart") },
+                    finished = { handoffInProgress = false }
+                ) {
+                    // Still clearing the pending-install record.
+                    delay(1_000)
+                }
+            }
+            launch {
+                // Weight-off isn't confirmed: the Restart aborts while the handoff is still finishing.
+                delay(100)
+                assertTrue(handoffInProgress)
+                cleanup = PendingInstall.powerActionCleanup(
+                    ownRebootLock = false,
+                    installRebootLock = false,
+                    handoffInProgress = handoffInProgress,
+                    leftToPowerAction = gate.leftToPowerAction
+                )
+            }
+        }
+        assertEquals(PendingInstall.PowerCleanup.RELEASE, cleanup, "the Restart it was left to releases the lock and kiosk engaging")
+        // Before the handoff left it the lock, an aborting Restart leaves the cleanup to the handoff,
+        // which then finds no power action owning the lock and releases it itself.
+        val undecided = PendingInstall.ReleaseGate(AtomicBoolean(false))
+        assertFalse(undecided.leftToPowerAction)
+        assertEquals(
+            PendingInstall.PowerCleanup.LEAVE_TO_HANDOFF,
+            PendingInstall.powerActionCleanup(false, false, handoffInProgress = true, leftToPowerAction = undecided.leftToPowerAction)
+        )
     }
 
     private fun checkDaemonTree(tmpDir: Path, check: String, current: File, other: File, fakeDaemon: (File) -> String, stop: String) {
