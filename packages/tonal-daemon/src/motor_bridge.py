@@ -1692,8 +1692,8 @@ class MotorBridge:
         cold announcement saves is written after it (see _chain_record_io()).
 
         On hardware only the cold-start announcement gets here (from _bring_up_handshake() as
-        soon as swolectl's handshake ends, and again from _bring_up_finish() or
-        _verify_link_firmware(), which set the final reason): the board-info check in
+        soon as swolectl's handshake ends, and again from _bring_up_finish(),
+        _verify_link_firmware() or _write_bring_up_profile(), which set the final reason): the board-info check in
         _bring_up_handshake() needs a controller get_board_info(), which swolectl's Controller
         doesn't have."""
         self._set_firmware_status(FIRMWARE_VERIFIED_BY_NONE, None, problem)
@@ -1880,8 +1880,10 @@ class MotorBridge:
     async def _write_bring_up_profile(self) -> bool:
         """Write a standard profile at the configured minimum weight, and report it as the target.
         Returns whether it was written (False: mock, no controller, read-only, a controller
-        that takes no profile, or a board that has announced other firmware by the time of the
-        write, e.g. after a reset during the re-sent disengage).
+        that takes no profile, or a board that has announced other firmware by this check just
+        before the write, e.g. after a reset during the re-sent disengage: refused here). One
+        announced after this check, while the write goes out, is refused by the bring-up's
+        check before the link is reported ready, after the minimum was sent.
 
         The board keeps the last profile it was sent (by a daemon that crashed or was restarted,
         or by the Stock app) and a handle button it handles in firmware engages with it until the
@@ -1941,14 +1943,18 @@ class MotorBridge:
         detected_fw = getattr(getattr(ctrl, "last_announcement", None), "firmware_version", None)
         if isinstance(detected_fw, str) and detected_fw and detected_fw != expected_fw:
             # The board announced other firmware after the caller's firmware check (it reset,
-            # e.g. during the re-sent disengage above): nothing is written to it. The bring-up
-            # then refuses that announcement (see _bring_up_finish()).
+            # e.g. during the re-sent disengage above): nothing is written to it, and it is
+            # refused here for every caller (the record distrusted and deleted); a bring-up then
+            # also raises for it (see _bring_up_finish()).
             self._link_takes_minimum_profile = False
             logger.warning(
                 "Motor board announced firmware %s (expected %s) before the minimum-weight "
                 "profile: none written",
                 detected_fw,
                 expected_fw,
+            )
+            self._refuse_detected_firmware(
+                "the board announced firmware %s, expected %s" % (detected_fw, expected_fw)
             )
             return False
         # The minimum to one decimal, rounded up so it never falls below a configured minimum

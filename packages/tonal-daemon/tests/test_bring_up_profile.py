@@ -2184,7 +2184,8 @@ async def test_other_firmware_announced_during_the_re_sent_disengage_gets_no_pro
         assert _writes(log, "board") == ["disable_resistance", "disable_resistance"]
         assert bridge.state == "FAULT"
         assert bridge._link_takes_minimum_profile is False
-        assert await _wait_for(lambda: not record_path.exists())
+        assert await bridge.finish_record_writes()  # the save, then the deletion
+        assert not record_path.exists()
     finally:
         await _stop_loop(bridge)
 
@@ -2212,7 +2213,33 @@ async def test_a_reset_to_other_firmware_after_a_matching_announcement_is_refuse
         assert bridge.state == "FAULT"
         assert "announced firmware 9.9.9.9" in bridge.firmware_status()["firmware_problem"]
         assert bridge._link_takes_minimum_profile is False
-        assert await _wait_for(lambda: not record_path.exists())
+        assert await bridge.finish_record_writes()  # the save, then the deletion
+        assert not record_path.exists()
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_other_firmware_announced_before_an_experimental_revert_is_refused(
+    monkeypatch, record_path
+):
+    """A board that announced other firmware after its bring-up (it reset) gets no minimum
+    profile when experimental modes are turned off: the write refuses that firmware itself, so
+    the record (here one on disk) is deleted and the reason names the new firmware."""
+    log: list = []
+    bridge, after_stock = await _experimental_board_back_from_stock(monkeypatch, record_path, log)
+    try:
+        after_stock.profile_error = None  # the board would take a write
+        _write_record(record_path, firmware_version=FIRMWARE, verified_at=1.0)
+        after_stock.last_announcement = SimpleNamespace(firmware_version="9.9.9.9")
+        mark = len(_writes(log, "after_stock"))
+        reply = await bridge.set_experimental_modes_enabled(False)
+        assert _writes(log, "after_stock")[mark:] == []
+        assert "revert_deferred" in reply
+        assert bridge._link_takes_minimum_profile is False
+        assert "announced firmware 9.9.9.9" in bridge.firmware_status()["firmware_problem"]
+        assert await bridge.finish_record_writes()
+        assert not record_path.exists()
+        assert bridge.state == "FAULT"
     finally:
         await _stop_loop(bridge)
 
