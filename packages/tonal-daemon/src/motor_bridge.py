@@ -95,12 +95,12 @@ TELEMETRY_LOOP_ERROR_LOG_INTERVAL_SEC = 10.0
 # and uncommanded-engage checks and the link recovery all run in the hardware telemetry loop. If it
 # stops ticking (the asyncio event loop is blocked, or the loop task hangs on an await), the
 # process stays up with none of them running, and the supervisor only restarts a daemon that
-# exits. No tick for this long, in hardware mode while the daemon holds the motor port and the loop
-# isn't reconnecting, ends the process. It is a backstop behind the loop's own
-# cutoffs, so it is longer than the heartbeat watchdog's default watchdog_timeout_sec (5 s).
+# exits. No tick for this long, in hardware mode while the daemon holds the motor port and no motor
+# link reconnect is running, ends the process. It is a backstop behind the loop's own cutoffs, so
+# it is longer than the heartbeat watchdog's default watchdog_timeout_sec (5 s).
 LOOP_STALL_TIMEOUT_SEC = 10.0
 LOOP_STALL_CHECK_INTERVAL_SEC = 1.0
-# The loop's own reconnect pauses the watchdog (see _pauses_loop_stall_watchdog()): swolectl's
+# A motor link reconnect pauses the watchdog (see _pauses_loop_stall_watchdog()): swolectl's
 # handshake alone can wait 4 x 3 s for frames, plus up to 1 s per write and
 # LINK_DISENGAGE_CONFIRM_SEC. Pauses stop covering a loop that hasn't ticked once the oldest one in
 # progress has lasted this long, and no tick at all for this plus LOOP_STALL_TIMEOUT_SEC is a stall
@@ -453,9 +453,10 @@ class LoopStallWatchdog:
     again from a fresh timestamp. A loop task that ends any other way stays armed: its cutoffs no
     longer run, so that ends in a restart too. Never armed in mock mode.
 
-    pause() covers work during which the loop legitimately doesn't tick: its own reconnect, which
-    runs on the loop's task, waits for _cmd_lock (behind a bring-up, say) and holds it through
-    swolectl's handshake for seconds. Nothing else legitimately stops the ticks: the loop's cutoffs
+    pause() covers work during which the loop legitimately doesn't tick: a motor link reconnect.
+    The loop's own runs on the loop's task, waits for _cmd_lock (behind a bring-up, say) and holds
+    it through swolectl's handshake for seconds; initialize()'s during an outage holds the lock
+    while the loop's waits behind it. Nothing else legitimately stops the ticks: the loop's cutoffs
     run their WEIGHT OFF beside it (see MotorBridge._dispatch_loop_stop()), so a bring-up it
     doesn't run itself (a re-init) doesn't pause it, as a pause would only delay catching a loop
     that stalls meanwhile. While a pause is in progress the loop not ticking is no stall, until
@@ -814,8 +815,9 @@ class LoopStallWatchdog:
 
 def _pauses_loop_stall_watchdog(method: Callable[..., Any]) -> Callable[..., Any]:
     """Decorator for MotorBridge coroutines that can keep the telemetry loop from ticking for
-    seconds without a stall (see LoopStallWatchdog.pause()): the loop's own reconnect, which waits
-    for _cmd_lock and runs swolectl's handshake on the loop's task. Not a bring-up the loop doesn't
+    seconds without a stall (see LoopStallWatchdog.pause()): a motor link reconnect, the loop's own
+    (it waits for _cmd_lock and runs swolectl's handshake on the loop's task) or initialize()'s
+    during an outage (the loop's own waits behind it). Not a bring-up the loop doesn't
     run itself (a re-init, _bring_up_link_unlocked()): the loop keeps ticking through it, as its
     cutoffs never wait for its _cmd_lock (their WEIGHT OFF runs beside the loop, see
     _dispatch_loop_stop()) and every swolectl call in it runs in a worker thread. Pausing for one

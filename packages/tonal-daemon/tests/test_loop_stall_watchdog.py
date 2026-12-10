@@ -440,13 +440,14 @@ class _SteppedBoard(_Board):
 
 
 async def test_a_reinit_whose_every_step_takes_its_longest_never_fires(manual_checks, exits):
-    """With no pause, a re-init must leave the loop ticking however long its steps take: each
-    swolectl call runs in a worker thread, at its worst-case bound here (swolectl's handshake
-    waits up to 4 x 3 s for frames; every write, up to 1 s; the disengage then up to
-    LINK_DISENGAGE_CONFIRM_SEC for the board to confirm). The watchdog's clock runs on in
-    half-second ticks through each one, far past LOOP_STALL_TIMEOUT_SEC in all, and never fires."""
+    """With no pause, a re-init must leave the loop ticking however long its steps take. Each
+    swolectl call runs in a worker thread and is held here for its worst-case bound: swolectl's
+    bring_up() waits up to 4 x 3 s for frames and makes 6 writes of up to 1 s each; the disengage
+    write, up to 1 s (plus LINK_DISENGAGE_CONFIRM_SEC, though that wait for the board polls on
+    the event loop); each arm-sensor query, up to 1 s. The watchdog's clock runs on in half-second
+    ticks through each one, far past LOOP_STALL_TIMEOUT_SEC in all, and never fires."""
     longest = {
-        "bring_up": 4 * 3.0,
+        "bring_up": 4 * 3.0 + 6 * 1.0,
         "disable_resistance": 1.0 + motor_bridge_mod.LINK_DISENGAGE_CONFIRM_SEC,
         "send_raw": 1.0,
     }
