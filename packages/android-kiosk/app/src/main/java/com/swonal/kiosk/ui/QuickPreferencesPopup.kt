@@ -29,6 +29,10 @@ object KioskPopups {
         anchor: View,
         palette: SwonalPalette,
         developerMode: Boolean,
+        stockTonalDisabled: Boolean = false,
+        initialBrightnessPct: Int = com.swonal.kiosk.util.ScreenBrightnessControl.DEFAULT_PERCENT,
+        onBrightnessChanged: (Int) -> Unit = {},
+        onBrightnessCommitted: (Int) -> Unit = {},
         onOpenApplicationSettings: () -> Unit,
         onLaunchStockTonal: () -> Unit,
         onOpenBugReport: () -> Unit,
@@ -109,21 +113,83 @@ object KioskPopups {
         addIconRow("Application Settings", com.swonal.kiosk.R.drawable.ic_settings) {
             onOpenApplicationSettings()
         }
-        addIconRow("Stock Tonal UI", com.swonal.kiosk.R.drawable.ic_apps) {
-            onLaunchStockTonal()
+        if (!stockTonalDisabled) {
+            addIconRow("Stock Tonal UI", com.swonal.kiosk.R.drawable.ic_apps) {
+                onLaunchStockTonal()
+            }
         }
         addIconRow(
             "Send Bug Report",
             com.swonal.kiosk.R.drawable.ic_alert_triangle,
-            bottomMarginDp = if (developerMode) 6 else 0
+            bottomMarginDp = if (developerMode) 6 else 8
         ) {
             onOpenBugReport()
         }
         if (developerMode) {
-            addIconRow("Developer Tools", com.swonal.kiosk.R.drawable.ic_gauge, bottomMarginDp = 0) {
+            addIconRow("Developer Tools", com.swonal.kiosk.R.drawable.ic_gauge, bottomMarginDp = 8) {
                 onOpenDeveloperTools()
             }
         }
+
+        // Compact Screen Brightness slider (5%..100%)
+        val minPct = com.swonal.kiosk.util.ScreenBrightnessControl.MIN_PERCENT
+        val maxPct = com.swonal.kiosk.util.ScreenBrightnessControl.MAX_PERCENT
+        val startPct = com.swonal.kiosk.util.ScreenBrightnessControl.clampPercent(initialBrightnessPct)
+        val brightnessBox = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = palette.elevatedPillDrawable(d, 10f)
+            setPadding(dp(12), dp(8), dp(12), dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(2) }
+        }
+        val brightnessTop = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            addView(TextView(context).apply {
+                text = "Brightness"
+                textSize = 11.5f
+                typeface = SwonalFonts.interBold(context)
+                setTextColor(palette.textMuted)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+        }
+        val brightnessVal = TextView(context).apply {
+            text = "$startPct%"
+            textSize = 11.5f
+            typeface = SwonalFonts.monoBold(context)
+            setTextColor(palette.accentInk)
+        }
+        brightnessTop.addView(brightnessVal)
+        brightnessBox.addView(brightnessTop)
+        brightnessBox.addView(SeekBar(context).apply {
+            max = maxPct - minPct
+            progress = (startPct - minPct).coerceIn(0, maxPct - minPct)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(48)
+            )
+            progressTintList = android.content.res.ColorStateList.valueOf(palette.accentPrimary)
+            thumbTintList = android.content.res.ColorStateList.valueOf(palette.accentPrimary)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                    val pct = com.swonal.kiosk.util.ScreenBrightnessControl.clampPercent(progress + minPct)
+                    brightnessVal.text = "$pct%"
+                    if (fromUser) onBrightnessChanged(pct)
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) = Unit
+                override fun onStopTrackingTouch(sb: SeekBar?) {
+                    val pct = com.swonal.kiosk.util.ScreenBrightnessControl.clampPercent((sb?.progress ?: 0) + minPct)
+                    onBrightnessCommitted(pct)
+                }
+            })
+        })
+        root.addView(brightnessBox)
 
         addPowerSection(context, root, palette, d, { popup.dismiss() }, onSleep, onRestart, onShutDown)
 

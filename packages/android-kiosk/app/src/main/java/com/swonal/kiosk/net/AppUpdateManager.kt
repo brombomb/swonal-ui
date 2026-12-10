@@ -49,7 +49,9 @@ data class AppUpdateInfo(
     val deltaSizeBytes: Long = 0L,
     val deltaFromVersion: String? = null,
     val deltaAssetName: String? = null,
-    val checksumManifestUrl: String? = null
+    val checksumManifestUrl: String? = null,
+    val daemonDownloadUrl: String? = null,
+    val daemonSizeBytes: Long = 0L
 ) {
     /** True when a smaller BSDIFF40 delta patch matching the currently installed version is available. */
     val hasDeltaForCurrentVersion: Boolean
@@ -75,7 +77,9 @@ data class UpdateChecksums(
     val patchAssetName: String? = null,
     val patchSha256: String? = null,
     val patchSizeBytes: Long = 0L,
-    val deltas: List<DeltaChecksumEntry> = emptyList()
+    val deltas: List<DeltaChecksumEntry> = emptyList(),
+    val daemonSha256: String? = null,
+    val daemonSizeBytes: Long = 0L
 ) {
     /**
      * Finds the verified delta checksum entry matching [assetName], checking the multi-release
@@ -379,6 +383,16 @@ object AppUpdateManager {
         val manifestUrl = manifestAsset?.get("browser_download_url").stringOrNull()
             ?.takeIf { isAllowedDownloadUrl(it) }
 
+        // Look for optional tonal-daemon bundle so OTA updates keep the motor daemon in sync
+        val daemonAsset = assets.firstOrNull { asset ->
+            val name = asset["name"].stringOrNull()?.lowercase(Locale.US).orEmpty()
+            name == "swonal-tonal-daemon.tar.gz" ||
+                (name.startsWith("swonal-tonal-daemon-") && name.endsWith(".tar.gz"))
+        }
+        val daemonUrl = daemonAsset?.get("browser_download_url").stringOrNull()
+            ?.takeIf { isAllowedDownloadUrl(it) }
+        val daemonSize = daemonAsset?.get("size").longOrNullSafe() ?: 0L
+
         val info = AppUpdateInfo(
             versionName = cleanVersion,
             tagName = tag,
@@ -391,7 +405,9 @@ object AppUpdateManager {
             deltaSizeBytes = if (useDelta) candidateDeltaSize else 0L,
             deltaFromVersion = if (useDelta) normalizedCurrent else null,
             deltaAssetName = if (useDelta) candidateDeltaName else null,
-            checksumManifestUrl = manifestUrl
+            checksumManifestUrl = manifestUrl,
+            daemonDownloadUrl = daemonUrl,
+            daemonSizeBytes = if (daemonUrl != null) daemonSize else 0L
         )
         return UpdateCheckResult.UpdateAvailable(info)
     }
@@ -424,7 +440,9 @@ object AppUpdateManager {
                 patchAssetName = obj["patchAssetName"].stringOrNull()?.trim()?.takeIf { it.isNotEmpty() },
                 patchSha256 = obj["patchSha256"].stringOrNull()?.trim()?.takeIf { it.isNotEmpty() },
                 patchSizeBytes = obj["patchSizeBytes"].longOrNullSafe() ?: 0L,
-                deltas = deltas
+                deltas = deltas,
+                daemonSha256 = obj["daemonSha256"].stringOrNull()?.trim()?.takeIf { it.isNotEmpty() },
+                daemonSizeBytes = obj["daemonSizeBytes"].longOrNullSafe() ?: 0L
             )
         }.getOrNull()
     }
@@ -560,9 +578,13 @@ object AppUpdateManager {
         val patchFile = File(context.cacheDir, "swonal-update.bsdiff.tmp")
         val tmpFile = File(context.cacheDir, "swonal-update.apk.tmp")
         val finalFile = File(context.cacheDir, "swonal-update.apk")
+        val daemonTarFile = File(context.cacheDir, "swonal-daemon.tar.gz.tmp")
+        val daemonStageDir = File(context.cacheDir, "swonal-daemon-stage")
         runCatching { patchFile.delete() }
         runCatching { tmpFile.delete() }
         runCatching { finalFile.delete() }
+        runCatching { daemonTarFile.delete() }
+        runCatching { daemonStageDir.deleteRecursively() }
 
         var maintenanceLockAttempted = false
         var keepLockForRelaunch = false
@@ -733,12 +755,66 @@ object AppUpdateManager {
             // Step 1: Synchronously stage APK and verify exit status
             val stageRes = RootShell.run("cp \"$srcPath\" \"$stagedPath\" && chmod 644 \"$stagedPath\"")
             if (stageRes.isSuccess) {
+                // Step 1b: If the release includes a tonal-daemon bundle, update /data/swonal/packages/tonal-daemon
+                // while the motor maintenance lock is still held; restart it right after pm install succeeds.
+                var shouldRestartDaemon = false
+                val daemonUrl = update.daemonDownloadUrl
+                if (!daemonUrl.isNullOrBlank() && isAllowedDownloadUrl(daemonUrl)) {
+                    onProgress(100, "Updating tonal-daemon motor service...")
+                    try {
+                        downloadToFile(
+                            url = daemonUrl,
+                            destFile = daemonTarFile,
+                            expectedSizeBytes = update.daemonSizeBytes,
+                            onDownloadProgress = { _, _, _ -> }
+                        )
+                        val expectedDaemonSha = checksums?.daemonSha256
+                        if (!expectedDaemonSha.isNullOrBlank()) {
+                            val actualDaemonSha = ApkDeltaPatcher.computeSha256(daemonTarFile)
+                            if (!actualDaemonSha.equals(expectedDaemonSha, ignoreCase = true)) {
+                                runCatching { daemonTarFile.delete() }
+                                runCatching { RootShell.run("rm -f \"$stagedPath\"") }
+                                return@withContext UpdateInstallResult.Failed(
+                                    "Downloaded tonal-daemon bundle failed SHA-256 verification"
+                                )
+                            }
+                        }
+                        when (val deployRes = DaemonBundleInstaller.deployBundle(daemonTarFile, daemonStageDir)) {
+                            is DaemonBundleInstaller.DeployResult.StagedNeedsRestart -> {
+                                shouldRestartDaemon = true
+                            }
+                            is DaemonBundleInstaller.DeployResult.SkippedNotInstalled -> Unit
+                            is DaemonBundleInstaller.DeployResult.Failed -> {
+                                runCatching { RootShell.run("rm -f \"$stagedPath\"") }
+                                return@withContext UpdateInstallResult.Failed(
+                                    "Could not update tonal-daemon: ${deployRes.message}. Please retry."
+                                )
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        runCatching { RootShell.run("rm -f \"$stagedPath\"") }
+                        return@withContext UpdateInstallResult.Failed(
+                            "Could not download tonal-daemon bundle: ${e.message ?: "network error"}. Please retry."
+                        )
+                    } finally {
+                        runCatching { daemonTarFile.delete() }
+                        runCatching { daemonStageDir.deleteRecursively() }
+                    }
+                }
+
                 onProgress(100, "Installing Swonal v${update.versionName}...")
                 // Step 2: Run pm install synchronously so failures (e.g. signature mismatch) are surfaced;
-                // only background the post-install relaunch after pm install succeeds.
+                // only background the daemon restart + post-install relaunch after pm install succeeds.
+                val restartPrefix = if (shouldRestartDaemon) {
+                    "${DaemonBundleInstaller.POST_INSTALL_RESTART_SNIPPET}; "
+                } else {
+                    ""
+                }
                 val installCmd =
                     "pm install -r \"$stagedPath\" && rm -f \"$stagedPath\" && " +
-                        "(sleep 1 && am start -n com.swonal.kiosk/.ui.MainActivity >/dev/null 2>&1 &)"
+                        "(${restartPrefix}sleep 1 && am start -n com.swonal.kiosk/.ui.MainActivity >/dev/null 2>&1 &)"
                 val installRes = RootShell.run(installCmd)
                 if (installRes.isSuccess) {
                     // Keep maintenance lock until the newly launched MainActivity clears it in onCreate
@@ -747,6 +823,9 @@ object AppUpdateManager {
                 }
                 val errDetail = installRes.stderr.ifBlank { installRes.stdout }.ifBlank { "pm install exited ${installRes.exitCode}" }
                 Log.e(TAG, "Root pm install failed: $errDetail")
+                if (shouldRestartDaemon) {
+                    DaemonBundleInstaller.rollbackBackup()
+                }
                 runCatching { RootShell.run("rm -f \"$stagedPath\"") }
                 return@withContext UpdateInstallResult.Failed("Install failed: $errDetail")
             }
@@ -801,6 +880,8 @@ object AppUpdateManager {
             UpdateInstallResult.Failed(e.message ?: "Update failed")
         } finally {
             runCatching { patchFile.delete() }
+            runCatching { daemonTarFile.delete() }
+            runCatching { daemonStageDir.deleteRecursively() }
             if (!keepLockForRelaunch) {
                 if (maintenanceLockAttempted) {
                     withContext(NonCancellable) {

@@ -8,6 +8,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi.testclient import TestClient
 import pytest
+import serial
+from swolectl import BringUpError, SafetyError
 
 from src.ble_handles import BLEHandleManager
 import src.main as daemon_main
@@ -5503,6 +5505,293 @@ def test_startup_link_loss_during_bring_up_keeps_the_daemon_up(monkeypatch):
     with TestClient(daemon_main.app) as client:  # startup must not raise
         assert client.get("/health").json()["state"] == "FAULT"
         assert made[0]._link_lost is True
+
+
+class _FailingBringUpController(LinkFakeController):
+    """swolectl-like controller whose bring_up() fails before the link is up, as a real one does
+    when it can't open the port (pyserial's SerialException) or the board never reaches motor
+    telemetry (swolectl's BringUpError, which is also what a handshake timeout becomes)."""
+
+    def __init__(self, name: str, log: list, error: Exception):
+        super().__init__(name, log)
+        self.error = error
+
+    def bring_up(self):
+        self.log.append((self.name, "bring_up"))
+        raise self.error
+
+
+# How the daemon's first bring-up can fail before the link is up. "controller_not_created" is a
+# controller factory that raises (real swolectl opens nothing until bring_up()).
+_STARTUP_LINK_FAILURES = {
+    "port_open_error": lambda: serial.SerialException(
+        "could not open port /dev/ttyACM0: [Errno 13] Permission denied"
+    ),
+    "bring_up_error": lambda: BringUpError("bring-up did not reach motor telemetry"),
+    "controller_not_created": lambda: OSError(2, "No such file or directory: '/dev/ttyACM0'"),
+}
+
+
+def _startup_link_factory(
+    cause: str, log: list, made_ctrls: list, attempts: list, allow: dict, good=LinkFakeController
+):
+    """Controller factory that fails the way `cause` says until allow["ok"] is set, then returns
+    a working controller (`good`, a LinkFakeController by default) named "new"."""
+
+    def factory(port: str):
+        attempts.append(port)
+        if allow["ok"]:
+            ctrl = good("new", log)
+        elif cause == "controller_not_created":
+            raise _STARTUP_LINK_FAILURES[cause]()
+        else:
+            ctrl = _FailingBringUpController("failed", log, _STARTUP_LINK_FAILURES[cause]())
+        made_ctrls.append(ctrl)
+        return ctrl
+
+    return factory
+
+
+def _poll_until(pred, timeout: float = 5.0) -> bool:
+    """For TestClient tests, whose event loop runs in another thread."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if pred():
+            return True
+        time.sleep(0.02)
+    return pred()
+
+
+def _patch_daemon_startup(monkeypatch, make_bridge) -> None:
+    monkeypatch.delenv("MOCK_TONAL", raising=False)
+    monkeypatch.setattr(daemon_main, "MotorBridge", make_bridge)
+    monkeypatch.setattr(
+        daemon_main, "BLEHandleManager", lambda cfg, cb, mock_mode=False: BLEHandleManager(cfg, cb, mock_mode=True)
+    )
+    monkeypatch.setattr(daemon_main, "LibrespotBridge", lambda mock_mode=False: MagicMock(start=AsyncMock(), stop=AsyncMock()))
+
+
+@pytest.mark.parametrize("cause", sorted(_STARTUP_LINK_FAILURES))
+def test_startup_whose_link_never_comes_up_stays_up_and_reconnects_disengaging_first(
+    monkeypatch, caplog, cause
+):
+    """The daemon's first bring-up fails before the link is up (the port can't be opened, the
+    board never reaches telemetry, the controller can't be created). The daemon must not exit
+    with no disengage sent: it stays up in FAULT with the link marked lost, the reconnect keeps
+    retrying, and once the board answers the first motor command on the new link is a disengage
+    the board confirms before the bridge reports IDLE_WEIGHT_OFF."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 0.05)
+    log: list = []
+    ctrls: list = []
+    attempts: list = []
+    allow = {"ok": False}
+    factory = _startup_link_factory(cause, log, ctrls, attempts, allow)
+    made: list = []
+    events: list = []
+
+    def make_bridge(config):
+        bridge = MotorBridge(
+            make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller_factory=factory
+        )
+        bridge.register_telemetry_callback(events.append)
+        made.append(bridge)
+        return bridge
+
+    _patch_daemon_startup(monkeypatch, make_bridge)
+    with caplog.at_level("WARNING", logger="tonal-daemon"):
+        with TestClient(daemon_main.app) as client:  # startup must not raise
+            bridge = made[0]
+            health = client.get("/health").json()
+            assert health["state"] == "FAULT"
+            # Nothing confirmed the weight off: it counts as possibly on until the reconnect does.
+            assert health["weight_enabled"] is True
+            assert bridge._link_lost is True
+            assert bridge._loop_task is not None and not bridge._loop_task.done()
+            if cause != "controller_not_created":
+                assert ctrls[0].closed is True  # the half-open controller is not left holding the port
+
+            # The reconnect keeps retrying while the link stays down, and nothing engages.
+            assert _poll_until(lambda: len(attempts) >= 3), attempts
+            assert bridge._link_lost is True and bridge.state == "FAULT"
+            outage = [e for e in list(events) if e.get("type") == "telemetry"]
+            assert outage, "no telemetry during the outage"
+            assert all(e.get("link_lost") is True and e["weight_enabled"] is False for e in outage)
+            with pytest.raises(RuntimeError, match="link lost"):
+                client.portal.call(bridge.enable_resistance)
+            assert not any(what == "enable_resistance" for _n, what in log)
+
+            allow["ok"] = True
+            assert _poll_until(
+                lambda: any(
+                    e.get("type") == "motor_link" and e.get("status") == "restored" for e in list(events)
+                )
+            ), "link was not restored"
+            assert [what for name, what in log if name == "new"][:2] == ["bring_up", "disable_resistance"]
+            restored = next(e for e in list(events) if e.get("type") == "motor_link")
+            assert restored["disengaged"] is True
+            assert bridge._link_lost is False
+            assert bridge.weight_enabled is False
+            health = client.get("/health").json()
+            assert health["state"] == "IDLE_WEIGHT_OFF"
+            assert health["weight_enabled"] is False
+            assert sum(1 for e in list(events) if e.get("reason") == "MOTOR_LINK_LOST") == 1
+
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("Daemon starting with the motor link lost" in m for m in messages)
+    link_lost_logs = [m for m in messages if "serial link LOST" in m]
+    assert len(link_lost_logs) == 1
+    # #93: a board that stops hearing the host can keep its resistance (rev006 indefinitely).
+    assert "drops resistance" not in link_lost_logs[0]
+    assert "may keep its last resistance" in link_lost_logs[0]
+
+
+def test_shutdown_while_the_startup_link_is_still_down_exits_cleanly(monkeypatch):
+    """Daemon shutdown during a startup outage: no error, the reconnect loop stops and the port
+    is released (release_port(), as for a Stock handoff)."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 0.05)
+    log: list = []
+    ctrls: list = []
+    attempts: list = []
+    factory = _startup_link_factory("bring_up_error", log, ctrls, attempts, {"ok": False})
+    made: list = []
+
+    def make_bridge(config):
+        bridge = MotorBridge(
+            make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller_factory=factory
+        )
+        made.append(bridge)
+        return bridge
+
+    _patch_daemon_startup(monkeypatch, make_bridge)
+    with TestClient(daemon_main.app):
+        assert _poll_until(lambda: len(attempts) >= 2), attempts
+        assert made[0]._link_lost is True
+    bridge = made[0]
+    assert bridge._loop_task is None
+    assert bridge._controller is None
+    assert bridge._link_lost is False
+    assert bridge.state == "STOCK_MODE"
+    assert all(c.closed for c in ctrls)
+    assert not any(what == "enable_resistance" for _n, what in log)
+
+
+@pytest.mark.parametrize("cause", sorted(_STARTUP_LINK_FAILURES))
+async def test_bring_up_failure_outside_daemon_startup_still_raises(monkeypatch, cause):
+    """Stock -> Custom and re-init call initialize() without `startup`: a link that doesn't come
+    up still raises its own error there, with no link-loss state and no reconnect loop started
+    (the mode switch reports it; switching again retries)."""
+    log: list = []
+    ctrls: list = []
+    attempts: list = []
+    factory = _startup_link_factory(cause, log, ctrls, attempts, {"ok": False})
+    bridge = MotorBridge(
+        make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller_factory=factory
+    )
+    expected = type(_STARTUP_LINK_FAILURES[cause]())
+    with pytest.raises(expected):
+        await bridge.initialize()
+    assert bridge.state == "FAULT"
+    assert bridge._link_lost is False
+    assert bridge._loop_task is None
+    assert len(attempts) == 1
+
+
+@pytest.mark.parametrize("where", ["board_info", "announcement", "programming_error"])
+def test_startup_error_that_is_no_link_failure_still_stops_the_daemon(monkeypatch, where):
+    """Only link failures are handed to the reconnect loop. A firmware mismatch (the board
+    answered: a reconnect would retry the same board forever) or a programming / configuration
+    error still makes the startup bring-up raise. "board_info" fails in the handshake (before any
+    disengage), "announcement" after the disengage went out, "programming_error" while creating
+    the controller."""
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    if where == "board_info":
+        ctrl.get_board_info = lambda: SimpleNamespace(board="501-0100_rev004", firmware="9.9.9.9")
+    elif where == "announcement":
+        ctrl.last_announcement = SimpleNamespace(firmware_version="9.9.9.9")
+    made: list = []
+
+    def factory(port: str):
+        raise TypeError("SafetyPolicy() got an unexpected keyword argument")
+
+    def make_bridge(config):
+        cfg = make_test_config(mock_mode=False, watchdog_timeout_sec=60.0)
+        if where == "programming_error":
+            bridge = MotorBridge(cfg, controller_factory=factory)
+        else:
+            bridge = MotorBridge(cfg, controller=ctrl)
+        made.append(bridge)
+        return bridge
+
+    _patch_daemon_startup(monkeypatch, make_bridge)
+    expected = TypeError if where == "programming_error" else RuntimeError
+    with pytest.raises(expected, match="unexpected keyword" if expected is TypeError else "Firmware mismatch"):
+        with TestClient(daemon_main.app):
+            pass
+    bridge = made[0]
+    assert bridge.state == "FAULT"
+    assert bridge._link_lost is False
+    assert bridge._loop_task is None
+    expected_writes = ["disable_resistance"] if where == "announcement" else []
+    assert _motor_writes(log, "ctrl") == expected_writes
+
+
+class _ReadOnlyLinkFake(LinkFakeController):
+    """A read-only link: swolectl's SafetyPolicy refuses every motor command, disable included,
+    before anything is written."""
+
+    def enable_resistance(self):
+        raise SafetyError("motor commands are disabled by SafetyPolicy")
+
+    def disable_resistance(self):
+        raise SafetyError("motor commands are disabled by SafetyPolicy")
+
+
+@pytest.mark.parametrize("latch_on", [False, True])
+def test_read_only_startup_whose_link_never_comes_up_stays_up_and_reconnects(monkeypatch, latch_on):
+    """A read-only daemon (allow_motor_commands False) whose first bring-up fails also stays up
+    and reconnects. No disengage can be sent there, so the restored link claims none, and a
+    latch that doesn't read off keeps FAULT with the weight counted as possibly on."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 0.05)
+    log: list = []
+    ctrls: list = []
+    attempts: list = []
+    allow = {"ok": False}
+
+    def good(name, log_):
+        return _ReadOnlyLinkFake(name, log_, latch_on=latch_on)
+
+    factory = _startup_link_factory("bring_up_error", log, ctrls, attempts, allow, good=good)
+    made: list = []
+    events: list = []
+
+    def make_bridge(config):
+        cfg = make_test_config(mock_mode=False, watchdog_timeout_sec=60.0)
+        cfg["safety"]["allow_motor_commands"] = False
+        bridge = MotorBridge(cfg, controller_factory=factory)
+        bridge.register_telemetry_callback(events.append)
+        made.append(bridge)
+        return bridge
+
+    _patch_daemon_startup(monkeypatch, make_bridge)
+    with TestClient(daemon_main.app) as client:  # startup must not raise
+        bridge = made[0]
+        assert client.get("/health").json()["state"] == "FAULT"
+        assert bridge._link_lost is True and bridge.weight_enabled is True
+        allow["ok"] = True
+        assert _poll_until(
+            lambda: any(
+                e.get("type") == "motor_link" and e.get("status") == "restored" for e in list(events)
+            )
+        ), "link was not restored"
+        restored = next(e for e in list(events) if e.get("type") == "motor_link")
+        assert restored["disengaged"] is False
+        assert bridge._link_lost is False
+        assert not any(name == "new" and what != "bring_up" for name, what in log)  # nothing written
+        if latch_on:
+            assert bridge.state == "FAULT" and bridge.weight_enabled is True
+        else:
+            assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
 
 
 @pytest.mark.parametrize("cause", ["disengage_retried_ok", "firmware_mismatch"])

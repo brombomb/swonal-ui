@@ -302,7 +302,8 @@ class DisengageNotConfirmedError(RuntimeError):
 
 
 class LinkLostDuringBringUpError(RuntimeError):
-    """The motor link was lost (or its reader stopped) during a bring-up on that link.
+    """The motor link was lost (or its reader stopped) during a bring-up on that link, or, at
+    daemon startup, never came up (port open error, swolectl BringUpError, handshake timeout).
 
     The bridge is left in FAULT with _link_lost set, so the telemetry loop reconnects the way it
     does after any link loss (new link, disengage first and confirmed).
@@ -752,8 +753,14 @@ class MotorBridge:
         self._save_cached_arm_positions(self._hardware_arm_positions)
         return self._hardware_arm_positions
 
-    async def initialize(self) -> None:
-        """Start hardware or mock motor loop."""
+    async def initialize(self, *, startup: bool = False) -> None:
+        """Start hardware or mock motor loop.
+
+        ``startup`` marks the daemon's first bring-up (lifespan). If its link never comes up
+        (see _bring_up_link_unlocked()), the bridge is left in FAULT with the telemetry loop
+        reconnecting and LinkLostDuringBringUpError is raised, which lifespan logs and stays up.
+        Stock -> Custom and re-init leave it False and get the failure raised as before.
+        """
         self.update_heartbeat()
         self._link_io_errors = 0
         if self.mock_mode:
@@ -767,7 +774,7 @@ class MotorBridge:
         if not self._link_lost:
             async with self._cmd_lock:
                 if not self._link_lost:
-                    await self._bring_up_link_unlocked()
+                    await self._bring_up_link_unlocked(startup=startup)
                     return
             # The telemetry loop declared link loss while we waited for _cmd_lock: reconnect.
 
@@ -799,7 +806,7 @@ class MotorBridge:
             return
         raise RuntimeError("Motor board link lost: reconnect failed (see log)")
 
-    async def _bring_up_link_unlocked(self) -> None:
+    async def _bring_up_link_unlocked(self, *, startup: bool = False) -> None:
         """Open the controller if needed and bring it up (caller holds _cmd_lock, link not lost).
 
         Runs at daemon startup, on Stock -> Custom, and on re-init (/api/mode/custom while already
@@ -810,6 +817,13 @@ class MotorBridge:
         does, before saying IDLE_WEIGHT_OFF. If that fails, the link is still brought up (so
         telemetry, the watchdog and WEIGHT OFF keep working) but the bridge ends in FAULT with
         weight_enabled True and raises DisengageNotConfirmedError. A later initialize() retries.
+
+        With ``startup`` (the daemon's first bring-up), a link failure before the link has come up
+        (creating the controller or the handshake raised one, see _is_link_bring_up_error()) is
+        handed to the reconnect loop (see _hand_failed_startup_to_reconnect()) and raised as
+        LinkLostDuringBringUpError, so the daemon stays up instead of exiting with no disengage
+        sent. Without it, for other errors (e.g. a firmware mismatch: the board answered) and for
+        failures after the handshake, the error is raised as before.
         """
         was_state = self.state
         # IDLE_WEIGHT_OFF with weight_enabled False is only the daemon's record: on a live link
@@ -826,6 +840,7 @@ class MotorBridge:
         off_error: Optional[BaseException] = None
         checked = True  # False: read-only, no disengage could be sent
         confirmed_off = False  # this bring-up's own disengage was confirmed by the board
+        link_up = False  # the controller is open and its handshake has returned
         # The guard's own test of a commanded engagement (see _check_uncommanded_engage()), taken
         # before FAULT below would turn it into an uncommanded one.
         was_commanded_on = self.weight_enabled and was_state != "FAULT"
@@ -856,6 +871,7 @@ class MotorBridge:
                 if self._controller is None:
                     self._controller = self._make_controller(self.port)
                 await self._bring_up_handshake()
+                link_up = True
                 if possibly_on:
                     try:
                         checked = await self._send_disengage_after_reconnect()
@@ -911,6 +927,13 @@ class MotorBridge:
                 # the weight recorded off (e.g. from Stock) and found no latch on keeps it off,
                 # as before.
                 self.weight_enabled = True
+            if startup and not link_up and self._is_link_bring_up_error(exc):
+                detail = "%s: %s" % (type(exc).__name__, exc)
+                await self._hand_failed_startup_to_reconnect(detail)
+                raise LinkLostDuringBringUpError(
+                    "Motor board link did not come up at daemon startup (%s); reconnecting, and "
+                    "the reconnect disengages first" % detail
+                ) from exc
             raise
         except asyncio.CancelledError:
             # E.g. daemon shutdown during the bring-up. Every WEIGHT OFF sent past the lock has
@@ -960,6 +983,44 @@ class MotorBridge:
                     was_state,
                 )
 
+    @staticmethod
+    def _is_link_bring_up_error(exc: BaseException) -> bool:
+        """An error that says the motor link couldn't be brought up: the port couldn't be opened
+        or used (pyserial's SerialException and a handshake TimeoutError are OSErrors), or swolectl
+        gave up on the board (its ControllerError family, e.g. BringUpError; matched by class
+        name to avoid importing swolectl). Anything else (a firmware mismatch, a programming or
+        configuration error) is not something a reconnect can fix."""
+        return isinstance(exc, OSError) or any(
+            cls.__name__ == "ControllerError" for cls in type(exc).__mro__
+        )
+
+    async def _hand_failed_startup_to_reconnect(self, detail: str) -> None:
+        """The daemon's first bring-up failed before its link came up: no disengage has been
+        confirmed, and the board may still hold the resistance a previous daemon left on, so the
+        weight counts as possibly on (weight_enabled True) until the reconnect confirms it off.
+
+        Close the half-open controller (swolectl's bring_up() opens the port and starts its
+        reader), mark the link lost and start the telemetry loop. Its reconnect then retries
+        every LINK_RECONNECT_INTERVAL_SEC (new link, disengage first and confirmed), as after any
+        link loss. Caller holds _cmd_lock."""
+        self.weight_enabled = True
+        failed, self._controller = self._controller, None
+        if failed is not None and hasattr(failed, "close"):
+            try:
+                # In a worker thread: if cancelled (shutdown), keep the lock until it returns.
+                await _finish_even_if_cancelled(_invoke_controller(failed.close))
+            except Exception as close_exc:
+                logger.warning(
+                    "Closing the motor link that failed to come up failed (ignored): %s", close_exc
+                )
+        await self._on_link_lost("bring-up at daemon startup failed: %s" % detail)
+        self._ensure_hardware_loop()
+
+    def _ensure_hardware_loop(self) -> None:
+        """Start the hardware telemetry loop unless it is already running."""
+        if self._loop_task is None or self._loop_task.done():
+            self._loop_task = asyncio.create_task(self._hardware_telemetry_loop())
+
     def _detect_port(self) -> str:
         """Configured serial port, else the first /dev/ttyACM* (the board re-enumerates on reset)."""
         if not os.path.exists(self._configured_port):
@@ -1005,8 +1066,9 @@ class MotorBridge:
         await self._bring_up_handshake()
         confirmed = True
         if disable_first:
-            # Reconnect after a link loss: the board should have dropped resistance when it reset
-            # its link, but never assume it. The first motor command on a new link is a disengage.
+            # Reconnect after a link loss, or after a link that didn't come up at daemon startup:
+            # the board may still hold resistance (never assume it dropped it). The first motor
+            # command on a new link is a disengage.
             confirmed = await self._send_disengage_after_reconnect()
         await self._bring_up_finish()
         return confirmed
@@ -1061,8 +1123,7 @@ class MotorBridge:
 
         if publish_idle:
             self.state = "IDLE_WEIGHT_OFF"
-        if self._loop_task is None or self._loop_task.done():
-            self._loop_task = asyncio.create_task(self._hardware_telemetry_loop())
+        self._ensure_hardware_loop()
 
     async def poll_arm_sensors(self) -> None:
         """Query router component 9 (0x1005 / 0x1026) and component 1 so static arm height/rotation/angle sensors report immediately."""
@@ -1344,8 +1405,8 @@ class MotorBridge:
         self._mock_sim.clear_bar_tilt()
         self.last_interaction = time.monotonic()
         if self._link_lost and not self.mock_mode:
-            # Writes to the dead link only fail with EIO. The board drops resistance itself when
-            # it stops hearing the host, and the reconnect sends a disengage before anything else.
+            # Writes to the dead link only fail with EIO. The board may keep its last resistance
+            # meanwhile; the reconnect sends a disengage before anything else.
             raise RuntimeError(
                 "Motor board link lost: cannot send disengage until it reconnects "
                 "(the reconnect disengages first; use the power switch if in doubt)"
@@ -1387,8 +1448,8 @@ class MotorBridge:
         # fail fast on _link_lost first. If a reconnect holds the lock, waiting lets it finish
         # (bounded by bring_up()'s per-step timeouts, 3 s each, plus LINK_DISENGAGE_CONFIRM_SEC
         # while it waits for the board to report resistance off), so a disengage during an outage
-        # is then sent on the new link and confirmed instead of refused: the old link is dead and
-        # the board drops resistance by itself when it stops hearing the host. If the link is
+        # is then sent on the new link and confirmed instead of refused: the old link is dead, and
+        # the board may keep its last resistance until a disengage reaches it. If the link is
         # still down once we hold the lock, _disable_resistance_unlocked() raises.
         async with self._cmd_lock:
             await self._disable_resistance_unlocked()
@@ -1931,7 +1992,8 @@ class MotorBridge:
         self.state = "FAULT"
         logger.critical(
             "Motor board serial link LOST (%s). Board telemetry is no longer live; reconnecting. "
-            "The board drops resistance when it stops hearing the host.",
+            "The board may keep its last resistance meanwhile; the reconnect sends a disengage "
+            "first and waits for the board to confirm it (a read-only link can't send one).",
             detail,
         )
         self._emit_event(
