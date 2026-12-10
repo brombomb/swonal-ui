@@ -933,14 +933,15 @@ class MotorBridge:
         # the disengage to it meanwhile (see _telemetry_loop_failsafe()).
         self._bring_up_sends_disengage = False
         # The latest disengage write: the one record the disengage confirmation reads (see
-        # _board_disengage_confirmed()). Every disengage write but the loop-stall watchdog's
-        # last-resort one (WEIGHT OFF and the cutoffs, the telemetry-loop fail-safe's, a bring-up's
-        # or reconnect's own) goes through _write_disengage(), which sets it. _off_write_gen counts
-        # the writes started, so only the latest one's end is recorded. _off_write_outcome: None
-        # before any write (and after a
-        # read-only bring-up or reconnect, see _mark_disengaged()), "pending" while it runs,
-        # "failed" if it raised, "returned" once it returned. _off_write_baseline: the sample that
-        # was current when it returned, which confirms nothing.
+        # _board_disengage_confirmed()). Every disengage write (WEIGHT OFF and the cutoffs, the
+        # telemetry-loop fail-safe's, a bring-up's or reconnect's own) goes through
+        # _write_disengage(), which sets it, but two whose record would never be read: the
+        # loop-stall watchdog's last-resort one (the process exits next) and the one swolectl's
+        # close() sends to a controller being discarded. _off_write_gen counts the writes started,
+        # so only the latest one's end is recorded. _off_write_outcome: None before any write (and
+        # after a read-only bring-up or reconnect, see _mark_disengaged()), "pending" while it
+        # runs, "failed" if it raised, "returned" once it returned. _off_write_baseline: the
+        # sample that was current when it returned, which confirms nothing.
         self._off_write_gen = 0
         self._off_write_outcome: Optional[str] = None
         self._off_write_baseline: Any = None
@@ -1841,8 +1842,9 @@ class MotorBridge:
 
     async def _write_disengage(self, ctrl: Any, keep_lock_if_cancelled: bool = False) -> Any:
         """Send one disengage write to `ctrl` and record it as the latest one, the record
-        _board_disengage_confirmed() reads. Every disengage write but the loop-stall watchdog's
-        last-resort one goes through here.
+        _board_disengage_confirmed() reads. Every disengage write goes through here but two whose
+        record would never be read: the loop-stall watchdog's last-resort one (the process exits
+        next) and the one swolectl's close() sends to a controller being discarded.
 
         Returns the sample that was current when the write returned (the baseline): it confirms
         nothing. Nothing moves before the write has ended: while it runs the record says
