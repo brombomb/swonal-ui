@@ -2679,13 +2679,25 @@ async def test_a_loop_stop_stuck_in_its_write_declares_the_link_lost(monkeypatch
     is sent while it is young. Once it has been pending for LOOP_STOP_STUCK_SEC, the loop logs
     CRITICAL once and cancels it: it never counts as off (FAULT, enables refused, the weight
     counted as possibly on, also from ACTIVE_WEIGHT_ON). Its write is still in flight, so the
-    write path itself is hung: the link is declared lost at once, so the reconnect (close,
-    reopen, disengage first) gets _cmd_lock, and nothing more is written on the hung path."""
+    write path itself is hung (in flight past DISENGAGE_WRITE_STUCK_SEC): the link is declared
+    lost at once, _cmd_lock is free for the reconnect, and nothing more is written on the hung
+    path. Then the reconnect runs. The fake's write and close() share one write lock, as in
+    swolectl, whose close() sends its own disable: the close blocks behind the stuck write while
+    the reconnect holds _cmd_lock. The honest outcome: FAULT stays, weight_enabled stays True,
+    nothing reports off (recovery is a daemon restart). Hermetic in both branches: any attempt
+    to open a new controller is recorded (and fails) instead of touching a serial port."""
     monkeypatch.setattr(motor_bridge_mod, "LOOP_STOP_STUCK_SEC", 2.0)
+    monkeypatch.setattr(motor_bridge_mod, "DISENGAGE_WRITE_STUCK_SEC", 1.0)
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    opened: list = []
+
+    def no_new_controller(port):
+        opened.append(port)
+        raise RuntimeError("test: no replacement controller")
+
     if cutoff == "failsafe":
         bridge, ctrl, log, events = await _failing_frames_bridge(monkeypatch)
     else:
-        monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
         log = []
         ctrl = LinkFakeController("ctrl", log)
         bridge = MotorBridge(
@@ -2694,13 +2706,25 @@ async def test_a_loop_stop_stuck_in_its_write_declares_the_link_lost(monkeypatch
         events = []
         bridge.register_telemetry_callback(events.append)
         await bridge.initialize()
+    bridge._controller_factory = no_new_controller
     hang = threading.Event()
     real_disable = ctrl.disable_resistance
+    write_lock = threading.Lock()  # swolectl's _write_lock
 
     def hangs_once():
         ctrl.disable_resistance = real_disable
-        ctrl._write("disable_resistance")
-        hang.wait(20.0)  # stuck in the write
+        with write_lock:
+            ctrl._write("disable_resistance")
+            hang.wait(20.0)  # stuck in the write, holding the write lock
+
+    def close_like_swolectl():
+        log.append(("ctrl", "close"))
+        with write_lock:  # swolectl's close() sends its own disable under the write lock
+            ctrl._write("disable_resistance")
+        ctrl.closed = True
+        ctrl._stop.set()
+
+    ctrl.close = close_like_swolectl
 
     def writes() -> int:
         return log[mark:].count(("ctrl", "disable_resistance"))
@@ -2730,6 +2754,21 @@ async def test_a_loop_stop_stuck_in_its_write_declares_the_link_lost(monkeypatch
                 r for r in caplog.records if "still pending after" in r.getMessage()
             ]
             assert len(stuck_lines) == 1
+            assert opened == []  # no replacement controller was opened
+            assert bridge._controller is ctrl
+            # Now the reconnect runs: its close of the old port blocks behind the stuck write.
+            def restores():
+                return [e for e in events if e.get("status") == "restored"]
+
+            assert restores() == []
+            monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 0.05)
+            assert await _wait_for(lambda: ("ctrl", "close") in log, timeout=5.0)
+            await asyncio.sleep(0.5)
+            assert bridge._cmd_lock.locked()  # the reconnect is blocked in the close
+            assert bridge.state == "FAULT" and bridge.weight_enabled is True
+            assert bridge._link_lost and not bridge._board_disengage_confirmed()
+            assert restores() == []  # no restore
+            assert opened == [] and writes() == 1  # the close's disable never got through
     finally:
         hang.set()
         await _stop_loop(bridge)
@@ -2803,6 +2842,7 @@ async def test_a_stuck_stop_is_cancelled_on_a_plain_tick(monkeypatch, caplog, cu
     monkeypatch.setattr(
         motor_bridge_mod, "LOOP_STOP_STUCK_SEC", 60.0 if ending == "reader_dies" else 2.5
     )
+    monkeypatch.setattr(motor_bridge_mod, "DISENGAGE_WRITE_STUCK_SEC", 1.0)
     monkeypatch.setattr(MotorBridge, "UNCOMMANDED_LATCH_GRACE_SEC", 60.0)
     watchdog = cutoff == "watchdog_heartbeat_resumes"
     log: list = []
@@ -2924,10 +2964,11 @@ async def test_a_loop_stop_failure_counts_only_on_the_link_it_ran_on(link):
 
 
 async def test_a_good_frame_ends_the_frame_streak_but_keeps_failed_stop_evidence(monkeypatch):
-    """Failed loop stops are counted apart from the frame-error streak. After a watchdog-type stop
-    fails once, good frames end the frame-error streak and reset the link-error count as usual
-    (a later isolated frame error is not a sustained failure), but the failed stop still counts
-    until a disengage write returns."""
+    """Failed loop stops are counted apart from the frame-error streak. A watchdog-type stop
+    fails once, then one frame fails with an I/O error (a link error: it opens the frame-error
+    streak and counts once toward link loss). The next good frame ends that streak and resets
+    the link-error count as usual (an isolated frame error is not a sustained failure), but the
+    failed stop still counts until a disengage write returns."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     log: list = []
     ctrl = LinkFakeController("ctrl", log)
@@ -2944,12 +2985,258 @@ async def test_a_good_frame_ends_the_frame_streak_but_keeps_failed_stop_evidence
         ctrl.disable_resistance = eio_once
         bridge._dispatch_loop_stop("Test", time.monotonic(), escalates=True)
         assert await _wait_for(lambda: bridge._loop_stop_failures == 1)
-        await asyncio.sleep(0.3)  # good frames meanwhile
+
+        class EioOnce:
+            """A cable position whose first read fails like a dead serial read, then reads 10."""
+
+            def __init__(self):
+                self.failed = False
+
+            def __float__(self):
+                if not self.failed:
+                    self.failed = True
+                    raise OSError(5, "read failed: [Errno 5] I/O error")
+                return 10.0
+
         assert bridge._loop_errors_since is None and bridge._link_io_errors == 0
+        ctrl._new_sample(left_cable_position=EioOnce())
+        assert await _wait_for(lambda: bridge._link_io_errors == 1)  # the frame error counted
+        assert bridge._loop_errors_since is not None
+        # The next frames are good: both frame-error fields reset.
+        assert await _wait_for(
+            lambda: bridge._loop_errors_since is None and bridge._link_io_errors == 0
+        )
         assert bridge._loop_stop_failures == 1  # the evidence stays
         assert not bridge._link_lost
         await bridge.disable_resistance()  # a write that returns
         assert bridge._loop_stop_failures == 0
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_a_young_disengage_write_does_not_make_a_stuck_stop_a_link_loss(monkeypatch, caplog):
+    """The stop deadline counts from dispatch, including the wait for _cmd_lock; each disengage
+    write is judged by its own start. A watchdog stop waits behind a lock holder for its whole
+    LOOP_STOP_STUCK_SEC, and a disengage write starts 0.5 s before that deadline. At the deadline
+    the stop is cancelled (FAULT, weight possibly on) and sent afresh, but the young write is not
+    a hung write path: no link loss. The fresh stop writes once the lock is free."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    monkeypatch.setattr(motor_bridge_mod, "LOOP_STOP_STUCK_SEC", 2.0)
+    monkeypatch.setattr(motor_bridge_mod, "DISENGAGE_WRITE_STUCK_SEC", 5.0)
+    monkeypatch.setattr(MotorBridge, "UNCOMMANDED_LATCH_GRACE_SEC", 60.0)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    await bridge.initialize()
+    gate = threading.Event()
+    real_disable = ctrl.disable_resistance
+
+    def held_once():
+        ctrl.disable_resistance = real_disable
+        ctrl._write("disable_resistance")
+        gate.wait(10.0)
+
+    held = False
+    write = None
+    try:
+        bridge.update_heartbeat()
+        await bridge._cmd_lock.acquire()  # e.g. a WEIGHT OFF in its write
+        held = True
+        mark = len(log)
+        with caplog.at_level("CRITICAL", logger="tonal-daemon"):
+            bridge._dispatch_loop_stop("Heartbeat watchdog", time.monotonic(), escalates=True)
+            first = bridge._loop_stop_task
+            await asyncio.sleep(1.5)
+            ctrl.disable_resistance = held_once
+            write = asyncio.ensure_future(bridge._write_disengage(ctrl))
+            assert await _wait_for(lambda: bridge._off_writes_in_flight == 1)
+            assert await _wait_for(first.done, timeout=4.0)  # the stop deadline still holds
+            # The fresh stop must not reach its own deadline while this test inspects it.
+            monkeypatch.setattr(motor_bridge_mod, "LOOP_STOP_STUCK_SEC", 60.0)
+            assert bridge.state == "FAULT" and bridge.weight_enabled is True
+            assert not bridge._link_lost  # a young write is not a hung write path
+            fresh = bridge._loop_stop_task
+            assert fresh is not None and fresh is not first and not fresh.done()
+            assert bridge._loop_stop_kind == "Heartbeat watchdog"
+        gate.set()
+        await write
+        bridge._cmd_lock.release()
+        held = False
+        assert await _wait_for(fresh.done)
+        assert _motor_writes(log, "ctrl", mark).count("disable_resistance") == 2
+        assert not bridge._link_lost
+    finally:
+        gate.set()
+        if write is not None:
+            await asyncio.gather(write, return_exceptions=True)
+        if held:
+            bridge._cmd_lock.release()
+        await _stop_loop(bridge)
+
+
+async def test_a_cancelled_disengage_write_stays_on_record_until_its_thread_returns(monkeypatch):
+    """Cancelling the caller of a disengage write can't stop its worker thread. The write counts
+    as failed at once, but its start time stays on record (the hang check in
+    _supervise_loop_stop() reads it) until the thread returns, so a write path hung by an
+    orphaned write is still seen as hung."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    monkeypatch.setattr(MotorBridge, "UNCOMMANDED_LATCH_GRACE_SEC", 60.0)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    await bridge.initialize()
+    in_write, gate = threading.Event(), threading.Event()
+    real_disable = ctrl.disable_resistance
+
+    def held():
+        ctrl._write("disable_resistance")
+        in_write.set()
+        gate.wait(10.0)
+
+    try:
+        ctrl.disable_resistance = held
+        task = asyncio.ensure_future(bridge._write_disengage(ctrl))
+        assert await _wait_for(in_write.is_set)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert bridge._off_writes_in_flight == 0 and bridge._off_write_failed is True
+        assert len(bridge._off_write_started) == 1  # its thread still runs
+        await asyncio.sleep(0.2)
+        assert len(bridge._off_write_started) == 1
+        gate.set()
+        assert await _wait_for(lambda: not bridge._off_write_started)
+        assert bridge._off_write_failed is True  # a cancelled write never counts as off
+    finally:
+        gate.set()
+        ctrl.disable_resistance = real_disable
+        await _stop_loop(bridge)
+
+
+async def test_a_retired_preempting_stop_write_never_counts_the_weight_off(monkeypatch):
+    """A watchdog-type stop preempts an idle re-init (its write goes past the re-init's lock,
+    shielded). The reader dies while that write is in flight: the link loss cancels the stop and
+    counts the weight as possibly on. The shielded write then returns: it ran on the retired
+    link, so it does not clear weight_enabled or the failed-write record. The weight stays
+    counted as possibly on until the reconnect confirms off on the new link."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    monkeypatch.setattr(MotorBridge, "UNCOMMANDED_LATCH_GRACE_SEC", 60.0)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    good = LinkFakeController("good", log)
+    replacements = [good]
+    bridge = MotorBridge(
+        make_test_config(mock_mode=False, watchdog_timeout_sec=60.0),
+        controller=ctrl,
+        controller_factory=lambda port: replacements.pop(0),
+    )
+    restored: list = []
+
+    def on_event(ev):
+        if ev.get("type") == "motor_link" and ev.get("status") == "restored":
+            restored.append((ev.get("disengaged"), bridge.state, bridge.weight_enabled))
+
+    bridge.register_telemetry_callback(on_event)
+    await bridge.initialize()
+    in_write, gate = threading.Event(), threading.Event()
+    seen_by_reconnect: list = []
+    real_good_disable = good.disable_resistance
+
+    def old_write():
+        ctrl._write("disable_resistance")
+        in_write.set()
+        gate.wait(10.0)  # returns normally once released: the write "went out"
+
+    def reconnect_write():
+        seen_by_reconnect.append(bridge.weight_enabled)
+        real_good_disable()
+
+    init = None
+    try:
+        bridge.update_heartbeat()
+        _slow_handshake(ctrl, 1.0)
+        ctrl.disable_resistance = old_write
+        good.disable_resistance = reconnect_write
+        init = asyncio.ensure_future(bridge.initialize())
+        assert await _wait_for(bridge._can_preempt_bring_up)
+        bridge._dispatch_loop_stop("Heartbeat watchdog", time.monotonic(), escalates=True)
+        stop = bridge._loop_stop_task
+        assert await _wait_for(in_write.is_set)
+        ctrl.break_link()  # the reader dies mid-write
+        assert await _wait_for(lambda: bridge._link_lost)
+        assert await _wait_for(stop.done)  # cancelled by the link loss
+        assert bridge.weight_enabled is True and bridge.state == "FAULT"
+        gate.set()  # the shielded write now returns
+        assert await _wait_for(lambda: bridge._off_writes_in_flight == 0)
+        await asyncio.gather(init, return_exceptions=True)
+        assert bridge.weight_enabled is True  # not cleared by the retired write
+        assert bridge.state == "FAULT"
+        assert bridge._off_write_failed is True
+        assert not bridge._board_disengage_confirmed()
+        with pytest.raises(RuntimeError):
+            await bridge.enable_resistance()
+        # Now let the reconnect run: it confirms off on the new link.
+        monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 0.05)
+        assert await _wait_for(lambda: restored, timeout=5.0)
+        assert seen_by_reconnect == [True]  # still possibly on until then
+        assert restored == [(True, "IDLE_WEIGHT_OFF", False)]
+    finally:
+        gate.set()
+        if init is not None:
+            await asyncio.gather(init, return_exceptions=True)
+        await _stop_loop(bridge)
+
+
+async def test_a_reconnect_whose_latch_reads_on_after_the_arm_queries_stays_in_fault(
+    monkeypatch, caplog
+):
+    """A reconnect's disengage is confirmed off before its arm-sensor queries. Its commit, after
+    them, checks the latest sample again (the re-init's commit check): here the latch reads on
+    during the queries, so the reconnect keeps the new link but publishes no IDLE_WEIGHT_OFF
+    and no `disengaged: true`: FAULT, the weight counted as possibly on, enables refused. Its
+    safety timers (bar tilt, inactivity) still restart for the new link."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 0.05)
+    monkeypatch.setattr(MotorBridge, "UNCOMMANDED_LATCH_GRACE_SEC", 60.0)
+    log: list = []
+    first = LinkFakeController("old", log)
+    good = LinkFakeController("good", log)
+
+    def send_raw(*_args, **_kwargs):
+        good._write("send_raw")
+        good._new_sample(device_enabled=True)  # the latch comes back on during the queries
+
+    good.send_raw = send_raw
+    replacements = [good]
+    bridge = MotorBridge(
+        make_test_config(mock_mode=False, watchdog_timeout_sec=60.0),
+        controller=first,
+        controller_factory=lambda port: replacements.pop(0),
+    )
+    restored: list = []
+
+    def on_event(ev):
+        if ev.get("type") == "motor_link" and ev.get("status") == "restored":
+            restored.append((ev.get("disengaged"), bridge.state, bridge.weight_enabled))
+
+    bridge.register_telemetry_callback(on_event)
+    await bridge.initialize()
+    try:
+        # Safety timers from before the outage, which the new link must not inherit.
+        bridge._bar_tilt_start_time = time.monotonic() - 100.0
+        bridge._last_cable_activity_ts = 0.0
+        broke_at = time.monotonic()
+        with caplog.at_level("CRITICAL", logger="tonal-daemon"):
+            first.break_link()
+            assert await _wait_for(lambda: restored, timeout=5.0), "link was not restored"
+        assert bridge._bar_tilt_start_time is None  # restarted for the new link
+        assert bridge._last_cable_activity_ts >= broke_at
+        assert ("good", "disable_resistance") in log and ("good", "send_raw") in log
+        assert restored == [(False, "FAULT", True)]
+        assert bridge._controller is good and not bridge._link_lost  # the link is kept
+        assert bridge.state == "FAULT" and bridge.weight_enabled is True
+        assert any("not confirmed off at the end" in r.getMessage() for r in caplog.records)
+        with pytest.raises(RuntimeError):
+            await bridge.enable_resistance()
     finally:
         await _stop_loop(bridge)
 
