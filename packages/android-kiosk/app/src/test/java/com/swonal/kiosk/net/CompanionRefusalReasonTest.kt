@@ -222,6 +222,9 @@ class CompanionRefusalReasonTest {
                 repo.localDaemon.start()
                 // Generous: a loaded CI runner has taken over 5 s to open the mock daemon's socket.
                 withTimeout(15_000) { while (!repo.localDaemon.connected.value) delay(20) }
+                // The kiosk's side can be connected before the mock's onOpen has stored its side (MockWebServer
+                // answers the upgrade first), so daemonSends could find no socket yet.
+                withTimeout(15_000) { while (daemonSocket.get() == null) delay(20) }
                 server.startServer()
                 Harness(repo, wsCommands, server.listeningPort, companions, daemonSocket).body()
             }
