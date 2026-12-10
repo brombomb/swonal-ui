@@ -7,6 +7,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.SerialDescriptor
@@ -382,7 +383,14 @@ data class WorkoutSession(
 @Serializable
 data class PartnerRotation(
     val rotatedToUserId: String,
-    val targetWeightLb: Double
+    val targetWeightLb: Double,
+    /**
+     * The kiosk's own routine log only, never in the payload: the partner's weight for the routine
+     * step they lift next when it differs from the logged set (another exercise, mode or %), sent with
+     * the advance to it in that step's mode and %. [targetWeightLb] is still the one for the logged
+     * set's exercise (sent at once, as on `server-app`). Null: no such step, or a remote log.
+     */
+    @Transient val nextStepTargetLb: Double? = null
 )
 
 @Serializable

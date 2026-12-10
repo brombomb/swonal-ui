@@ -7542,4 +7542,223 @@ class StepChangeWeightOffTest {
         withTimeoutOrNull(5_000) { while (motorLog().none { it.startsWith("set_weight:70.0") }) delay(20) }
         assertTrue(motorLog().any { it.startsWith("set_weight:70.0!") }, "${motorLog()}")
     }
+
+    /** Alex and Bea, with Bea's bench (140 lb) and row ([beaRowPrLb]) PRs, for a Work-In superset of both. */
+    private fun workInSeed(beaRowPrLb: Int = 100) = """
+        {
+          "users": [
+            { "id": "u-alex", "name": "Alex", "avatarColor": "#3B82F6", "weightUnit": "LB" },
+            { "id": "u-bea", "name": "Bea", "avatarColor": "#10B981", "weightUnit": "LB" }
+          ],
+          "exercises": [
+            { "id": "ex-bench", "name": "Bench Press", "muscleGroup": "Chest", "accessory": "HANDLES", "defaultWeight": 45, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" },
+            { "id": "ex-row", "name": "Seated Row", "muscleGroup": "Back", "accessory": "HANDLES", "defaultWeight": 40, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "LOW" }
+          ],
+          "personalRecords": [
+            { "id": "pr-bea-bench", "userId": "u-bea", "exerciseId": "ex-bench", "maxWeightLb": 140, "oneRepMaxEst": 160 },
+            { "id": "pr-bea-row", "userId": "u-bea", "exerciseId": "ex-row", "maxWeightLb": $beaRowPrLb, "oneRepMaxEst": 160 }
+          ]
+        }
+    """.trimIndent()
+
+    @Test
+    fun `a Work-In partner's refused load for the logged exercise never goes out after their next step's`() =
+        withRepo(seed = workInSeed()) {
+            workInRefusedBenchThenRow(benchMode = "chains", benchPct = 25, expected = listOf("120.0/chains/25", "85.0/standard/0"))
+        }
+
+    @Test
+    fun `a Work-In partner's next-step load equal to their refused one still goes out`() = withRepo(seed = workInSeed(beaRowPrLb = 140)) {
+        // Bench and row both in standard, and Bea's row weight is her bench weight (85% of 140 lb): the dial
+        // shows it from the engine's send, but the daemon refused that one, so the row's must still go out
+        workInRefusedBenchThenRow(benchMode = "standard", benchPct = 0, expected = listOf("120.0/standard/0", "120.0/standard/0"))
+    }
+
+    /** A frame from the daemon: the weight on or off ([on]), [lb] in [mode] at [pct], the handles attached. */
+    private fun Harness.workInFrame(on: Boolean, lb: Double, mode: String, pct: Int, reps: Int = 0) =
+        repo.handleLocalTelemetryFrame(
+            TelemetryFrame(
+                weightEnabled = on, repCount = reps, accessory = "HANDLES",
+                targetWeightLb = lb, profileMode = mode, modifierPct = pct
+            )
+        )
+
+    /**
+     * Alex starts a Work-In (with Bea) superset of bench (100 lb, [benchMode] / [benchPct]) and row
+     * (60 lb, standard), two rounds, and lifts the bench at 100 lb ([reps] counted) with the weight then
+     * released; the daemon's commands are cleared before the lift.
+     */
+    private suspend fun Harness.workInBenchLifted(benchMode: String, benchPct: Int, reps: Int = 8) {
+        startRepo()
+        repo.setPartnerMode(true)
+        workInFrame(on = false, lb = 100.0, mode = benchMode, pct = benchPct)
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(
+                id = "", userId = "u-alex", name = "Work-In",
+                blocks = listOf(
+                    WorkoutBlock(
+                        blockType = "SUPERSET",
+                        items = listOf(
+                            WorkoutBlockItem("ex-bench", sets = 2, targetReps = 10, mode = benchMode, modifierPct = benchPct, targetWeightLb = 100.0),
+                            WorkoutBlockItem("ex-row", sets = 2, targetReps = 10, targetWeightLb = 60.0)
+                        )
+                    )
+                )
+            )
+        )
+        withTimeout(5_000) {
+            while (repo.uiStateFlow.value.routineSteps.size != 4 || commands("set_weight").isEmpty() || "reset_reps" !in commandTypes()) delay(20)
+        }
+        clearCommands()
+        workInFrame(on = false, lb = 100.0, mode = benchMode, pct = benchPct)
+        workInFrame(on = true, lb = 100.0, mode = benchMode, pct = benchPct)
+        workInFrame(on = true, lb = 100.0, mode = benchMode, pct = benchPct, reps = reps)
+        workInFrame(on = false, lb = 100.0, mode = benchMode, pct = benchPct)
+    }
+
+    /**
+     * As the advance after the next log sends the Work-In partner's next-step load, Next is tapped (it
+     * claims a newer change, then waits for the lock the advance holds) and a Smart Handle press turns
+     * the weight on (the daemon's frame, in as the advance ends): the advance doesn't show the next
+     * step, and the Next doesn't apply either, as the weight reads on.
+     */
+    private fun Harness.overtakeTheNextAdvance() {
+        val partnerSends = AtomicInteger(0)
+        repo.afterLifterWeightSendForTest = {
+            if (partnerSends.incrementAndGet() == 2) {
+                repo.afterLifterWeightSendForTest = null
+                val claimed = repo.exerciseChangeSeqForTest()
+                Thread { repo.stepRoutine(1) }.start()
+                val until = System.currentTimeMillis() + 5_000
+                while (repo.exerciseChangeSeqForTest() == claimed && System.currentTimeMillis() < until) Thread.sleep(5)
+                daemonSends("""{"type":"telemetry","weight_enabled":true,"accessory":"HANDLES","target_weight_lb":85.0,"profile_mode":"standard","modifier_pct":0}""")
+                // The daemon client has it before the kiosk handles it (that waits for the advance's lock)
+                while (repo.localDaemon.lastLocalTelemetry.value?.weightEnabled != true && System.currentTimeMillis() < until) Thread.sleep(5)
+            }
+        }
+    }
+
+    /** The weight reads off again (the motor on Bea's row load): the first `set_weight`s that go out. */
+    private suspend fun Harness.loadsAtTheNextWeightOff(): List<String> {
+        clearCommands()
+        val off = """{"type":"telemetry","weight_enabled":false,"accessory":"HANDLES","target_weight_lb":85.0,"profile_mode":"standard","modifier_pct":0}"""
+        withTimeoutOrNull(10_000) {
+            while (weightsSent().isEmpty()) {
+                daemonSends(off)
+                delay(50)
+            }
+        }
+        return weightsSent()
+    }
+
+    /** The `set_weight` commands the daemon received, as "weight/profile/modifier". */
+    private fun Harness.weightsSent(): List<String> = commands("set_weight").map {
+        "${it["weight_lb"]!!.jsonPrimitive.double}/${it["profile"]!!.jsonPrimitive.content}/${it["modifier_pct"]!!.jsonPrimitive.content}"
+    }
+
+    /**
+     * Alex logs bench (100 lb, [benchMode] / [benchPct]) on a Work-In bench → row (standard) superset with
+     * Bea, while the daemon refuses every load: Bea's load for the bench, then her row load, are sent
+     * ([expected]) and refused. Once loads are taken again with the weight off, her row load (the last of
+     * [expected]) goes out, and nothing else, and nothing is left owed.
+     */
+    private suspend fun Harness.workInRefusedBenchThenRow(benchMode: String, benchPct: Int, expected: List<String>) {
+        workInBenchLifted(benchMode, benchPct)
+        fun frame(on: Boolean) = workInFrame(on, lb = 100.0, mode = benchMode, pct = benchPct)
+        // From here the daemon refuses every load (as with the weight on): Bea's bench load from the log is
+        // owed, until her row load goes out with the advance and is refused in turn
+        refuseLoads.set(LOAD_REFUSED_ENGAGED)
+        repo.logCompletedSet(8)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+        assertEquals("u-bea", repo.localEngine.getSessionState().activeUserId)
+        fun weights() = weightsSent()
+        withTimeout(5_000) { while (weights().size < 2) delay(20) }
+        // 85% of Bea's bench PR in the logged bench's mode, then 85% of her row PR in the row's standard
+        assertEquals(expected, weights())
+        assertTrue(commands("set_weight").all { it.requiresDisengaged() }, "${motorLog()}")
+        val rowLoad = expected.last()
+        awaitOwedWeight(rowLoad.substringBefore('/').toDouble())
+        // The daemon takes loads again, and reports the weight off: the row's load is what goes out
+        refuseLoads.set(null)
+        withTimeoutOrNull(10_000) {
+            while (weights().size < 3) {
+                frame(on = false)
+                delay(50)
+            }
+        }
+        repeat(10) {
+            frame(on = false)
+            delay(50)
+        }
+        assertEquals(expected + rowLoad, weights())
+        assertTrue(commands("set_weight").all { it.requiresDisengaged() }, "${motorLog()}")
+        assertNull(repo.owedWeightForTest())
+    }
+
+    @Test
+    fun `an advance superseded after it loads the partner's next step owes their load for the step shown`() = withRepo(seed = workInSeed()) {
+        workInBenchLifted(benchMode = "chains", benchPct = 25)
+        overtakeTheNextAdvance()
+        val logFinished = CountDownLatch(1)
+        repo.beforeLogSetFinishForTest = { logFinished.countDown() }
+        repo.logCompletedSet(8)
+        assertTrue(logFinished.await(15, TimeUnit.SECONDS), "the log finished")
+        withTimeout(15_000) { while (WEIGHT_ON_NOT_CHANGED !in messages) delay(20) }
+        assertOnStep(0, "Bench Press")
+        assertEquals("u-bea", repo.localEngine.getSessionState().activeUserId)
+        // Bea's bench load, then her row load with the advance: the motor is on the row's load under the bench
+        assertEquals(listOf("120.0/chains/25", "85.0/standard/0"), weightsSent())
+        // Her bench load is owed again, so it goes back on before the bench is lifted
+        assertEquals(120.0, repo.owedWeightForTest())
+        assertEquals(listOf("120.0/chains/25"), loadsAtTheNextWeightOff())
+        assertTrue(commands("set_weight").all { it.requiresDisengaged() }, "${motorLog()}")
+        assertNull(repo.owedWeightForTest())
+        assertOnStep(0, "Bench Press")
+    }
+
+    @Test
+    fun `an overtaken advance owes the partner's load in the mode a No reps counted prompt recorded`() = withRepo(seed = workInSeed()) {
+        // Alex lifts the bench in chains at 25%, and taps Log Set with the weight still on and no rep
+        // counted: the weight is released, and the prompt asks for the count of that lift, as recorded
+        workInBenchLifted(benchMode = "chains", benchPct = 25, reps = 0)
+        fun bench(on: Boolean) =
+            """{"type":"telemetry","weight_enabled":$on,"accessory":"HANDLES","target_weight_lb":100.0,"profile_mode":"chains","modifier_pct":25}"""
+        daemonSends(bench(on = true))
+        // The repository's own copy: the log reads the lift from it, not from the daemon client's
+        withTimeout(5_000) { while (!repo.telemetryFlow.value.weightEnabled) delay(20) }
+        // The log reads the lift (the weight on) before it releases it: the weight reads off only from
+        // that release on, kept fresh until the prompt opens
+        val released = AtomicBoolean(false)
+        onDisable.set {
+            released.set(true)
+            daemonSends(bench(on = false))
+        }
+        repo.logCompletedSet()
+        withTimeout(10_000) {
+            while (!repo.repPromptMayStayOpen()) {
+                if (released.get()) daemonSends(bench(on = false))
+                delay(50)
+            }
+        }
+        onDisable.set(null)
+        // While the prompt is open, a Companion switches the target to standard at 0%
+        daemonSends("""{"type":"telemetry","weight_enabled":false,"accessory":"HANDLES","target_weight_lb":100.0,"profile_mode":"standard","modifier_pct":0}""")
+        withTimeout(5_000) { while (repo.telemetryFlow.value.profileMode != "standard") delay(20) }
+        assertTrue(repo.repPromptMayStayOpen(), "the prompt is still open")
+        overtakeTheNextAdvance()
+        val logFinished = CountDownLatch(1)
+        repo.beforeLogSetFinishForTest = { logFinished.countDown() }
+        repo.confirmRepCount(8)
+        assertTrue(logFinished.await(15, TimeUnit.SECONDS), "the log finished")
+        withTimeout(15_000) { while (WEIGHT_ON_NOT_CHANGED !in messages) delay(20) }
+        assertOnStep(0, "Bench Press")
+        assertEquals("u-bea", repo.localEngine.getSessionState().activeUserId)
+        // Bea's bench load goes out in chains at 25%, as the prompt recorded the set: then her row load
+        assertEquals(listOf("120.0/chains/25", "85.0/standard/0"), weightsSent(), "${motorLog()}")
+        assertEquals(120.0, repo.owedWeightForTest())
+        // And it is what goes back on, in that mode: not the standard the target shows now
+        assertEquals(listOf("120.0/chains/25"), loadsAtTheNextWeightOff())
+        assertNull(repo.owedWeightForTest())
+        assertOnStep(0, "Bench Press")
+    }
 }
