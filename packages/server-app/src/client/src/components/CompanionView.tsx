@@ -48,6 +48,7 @@ import { RepCountDialog } from './RepCountDialog';
 import { RoutineListControls, useRoutineSort } from './RoutineListControls';
 import { shouldShowBootstrapScreen } from '../utils/bootstrapState';
 import { isArchived, setRoutineArchived, visibleRoutines } from '../utils/routineList';
+import { experimentalRoutineModeOptions } from '../utils/routineModes';
 import {
   BlockType,
   CoachSuggestedAction,
@@ -61,7 +62,15 @@ import { normalizeAccessory, SELECTABLE_ACCESSORIES } from '../utils/accessories
 import { soundEngine } from '../utils/soundEngine';
 import { sidesOf, sidesRepsSuffix, sidesTag } from '../utils/sidesLabel';
 import { acceptedPositions, armsMatchExercise, formatArmTarget } from '../utils/armPositions';
-import { formatDisplayWeight, getContrastTextColor, KG_TO_LB, stepDisplayWeight } from '../utils/units';
+import {
+  formatDisplayWeight,
+  getContrastTextColor,
+  KG_TO_LB,
+  lowerRoutineModifierPct,
+  raiseRoutineModifierPct,
+  routineModifierPctForModeChange,
+  stepDisplayWeight,
+} from '../utils/units';
 import {
   executeCoachSuggestedAction,
   matchClientVoiceCommand,
@@ -81,6 +90,49 @@ const DYNAMIC_MODES: Array<{ id: DynamicMode; label: string; defaultPct: number 
   { id: 'smart_flex', label: 'Smart Flex', defaultPct: 25 },
 ];
 
+/**
+ * A routine step's modifier % in the builder: the step's saved % (0 included, as the kiosk builder shows it), and
+ * buttons that step through the mode's choices (5-60, Chains on to 100), as the kiosk's % button does.
+ */
+const RoutineModifierPctRow: React.FC<{
+  mode: DynamicMode;
+  modifierPct: number;
+  onChange: (modifierPct: number) => void;
+}> = ({ mode, modifierPct, onChange }) => {
+  const lowerPct = lowerRoutineModifierPct(mode, modifierPct);
+  const raisePct = raiseRoutineModifierPct(mode, modifierPct);
+  return (
+    <div className="mt-2 flex items-center justify-between text-[11px] elevated-pill px-2.5 py-1.5 rounded-lg">
+      <span className="opacity-75 font-bold uppercase">Modifier %</span>
+      <div className="flex items-center gap-2 font-mono font-bold">
+        <button
+          type="button"
+          disabled={lowerPct === null}
+          aria-label={lowerPct === null ? 'Lower modifier %' : `Lower modifier to ${lowerPct}%`}
+          onClick={() => {
+            if (lowerPct !== null) onChange(lowerPct);
+          }}
+          className="surface-card px-2 py-0.5 rounded disabled:opacity-40"
+        >
+          -
+        </button>
+        <span style={{ color: 'var(--accent-ink)' }}>+{Number.isFinite(modifierPct) ? modifierPct : 0}%</span>
+        <button
+          type="button"
+          disabled={raisePct === null}
+          aria-label={raisePct === null ? 'Raise modifier %' : `Raise modifier to ${raisePct}%`}
+          onClick={() => {
+            if (raisePct !== null) onChange(raisePct);
+          }}
+          className="surface-card px-2 py-0.5 rounded disabled:opacity-40"
+        >
+          +
+        </button>
+      </div>
+    </div>
+  );
+};
+
 export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) => {
   const {
     bootstrapState,
@@ -97,6 +149,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     daemonConnected,
     wsConnected,
     experimentalModesEnabled,
+    routineModes,
     activeExercise,
     activeAccessory,
     currentStep,
@@ -2388,6 +2441,11 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                         );
                         const draft = weightDraft[`${bIdx}-${iIdx}`];
                         const fieldUnit = draft?.unit ?? activeUnit;
+                        const experimentalOptions = experimentalRoutineModeOptions(
+                          experimentalModesEnabled,
+                          routineModes,
+                          item.mode
+                        );
                         return (
                           <div
                             key={iIdx}
@@ -2501,7 +2559,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                                     const m = e.target.value as DynamicMode;
                                     updateBlockItem(bIdx, iIdx, {
                                       mode: m,
-                                      modifierPct: modeSupportsModifier(m) ? 25 : 0,
+                                      modifierPct: routineModifierPctForModeChange(m, item.modifierPct),
                                     });
                                   }}
                                   className="elevated-pill px-1.5 py-1.5 rounded-lg"
@@ -2511,9 +2569,9 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                                       {m.label}
                                     </option>
                                   ))}
-                                  {experimentalModesEnabled && (
+                                  {experimentalOptions.length > 0 && (
                                     <optgroup label="Experimental (Firmware ROM)">
-                                      {EXPERIMENTAL_DYNAMIC_MODES.map((m) => (
+                                      {experimentalOptions.map((m) => (
                                         <option key={m.id} value={m.id}>
                                           [EXP] {m.label}
                                         </option>
@@ -2524,36 +2582,11 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                               </label>
                             </div>
                             {modeSupportsModifier(item.mode) && (
-                              <div className="mt-2 flex items-center justify-between text-[11px] elevated-pill px-2.5 py-1.5 rounded-lg">
-                                <span className="opacity-75 font-bold uppercase">
-                                  Modifier %
-                                </span>
-                                <div className="flex items-center gap-2 font-mono font-bold">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      const maxPct = item.mode === 'chains' ? 100 : 60;
-                                      const next = Math.max(5, Math.min(maxPct, (item.modifierPct || 25) - 5));
-                                      updateBlockItem(bIdx, iIdx, { modifierPct: next });
-                                    }}
-                                    className="surface-card px-2 py-0.5 rounded"
-                                  >
-                                    -5%
-                                  </button>
-                                  <span style={{ color: 'var(--accent-ink)' }}>+{item.modifierPct || 25}%</span>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      const maxPct = item.mode === 'chains' ? 100 : 60;
-                                      const next = Math.max(5, Math.min(maxPct, (item.modifierPct || 25) + 5));
-                                      updateBlockItem(bIdx, iIdx, { modifierPct: next });
-                                    }}
-                                    className="surface-card px-2 py-0.5 rounded"
-                                  >
-                                    +5%
-                                  </button>
-                                </div>
-                              </div>
+                              <RoutineModifierPctRow
+                                mode={item.mode}
+                                modifierPct={item.modifierPct}
+                                onChange={(modifierPct) => updateBlockItem(bIdx, iIdx, { modifierPct })}
+                              />
                             )}
                           </div>
                         );

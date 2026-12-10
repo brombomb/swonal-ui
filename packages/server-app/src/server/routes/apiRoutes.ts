@@ -16,6 +16,7 @@ import {
   updateCustomWorkoutTemplate,
   WorkoutBlockSchema,
 } from '../mcp/mcpServer';
+import { RESISTANCE_MODES } from '../mcp/resistanceModes';
 import { endDeletedActiveSession, sessionCoordinator } from '../services/sessionState';
 import {
   lastCompletedByTemplate,
@@ -276,6 +277,8 @@ const PUBLIC_USER_SELECT = {
         daemonConnected: bridge.isDaemonConnected(),
         tonalSyncConnected: bridge.isTonalSyncConnected?.() ?? false,
         experimentalModesEnabled: getExperimentalModesEnabled(),
+        // The modes a routine saved here may use (WorkoutItemSchema): the routine builder offers no others.
+        routineModes: RESISTANCE_MODES,
         users,
         exercises,
         templates: templates.map((t) => ({

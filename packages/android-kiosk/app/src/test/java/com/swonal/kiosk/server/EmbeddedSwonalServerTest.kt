@@ -201,6 +201,33 @@ class EmbeddedSwonalServerTest {
                 assertEquals(200, r.code)
                 val obj = SwonalJson.parseToJsonElement(r.body?.string().orEmpty()).jsonObject
                 assertTrue(obj["users"]?.jsonArray?.isNotEmpty() == true)
+                // The Companion's routine builder offers only the modes listed here: the kiosk saves the
+                // experimental ones too (server-app doesn't).
+                assertEquals(
+                    listOf(
+                        "standard", "eccentric", "chains", "spotter", "burnout", "smart_flex",
+                        "bell_eccentric", "reverse_chains_eccentric", "chains_eccentric", "quadratic_eccentric",
+                        "perturbation", "reverse_chains", "eccentric_reduction"
+                    ),
+                    obj["routineModes"]?.jsonArray?.map { it.jsonPrimitive.content }
+                )
+            }
+            // 3a. A routine with an experimental step (what the Companion builder sends) saves with its mode and %.
+            http.newCall(
+                Request.Builder().url("$baseUrl/api/templates")
+                    .post(
+                        (
+                            """{"userId":"u-alex","name":"Experimental","unit":"LB","blocks":[{"blockType":"STRAIGHT_SET","restSeconds":60,""" +
+                                """"items":[{"exerciseId":"ex-bench","sets":3,"targetReps":10,"mode":"bell_eccentric","modifierPct":35,"targetWeightLb":40}]}]}"""
+                            ).toRequestBody(jsonType)
+                    )
+                    .build()
+            ).execute().use { r ->
+                assertEquals(201, r.code)
+                val tpl = SwonalJson.parseToJsonElement(r.body?.string().orEmpty()).jsonObject
+                val item = tpl["blocks"]!!.jsonArray[0].jsonObject["items"]!!.jsonArray[0].jsonObject
+                assertEquals("bell_eccentric", item["mode"]!!.jsonPrimitive.content)
+                assertEquals(35, item["modifierPct"]!!.jsonPrimitive.int)
             }
             val createdUserId: String
             http.newCall(
