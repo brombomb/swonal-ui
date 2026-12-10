@@ -50,8 +50,8 @@
 # -1000, out of the kernel OOM killer's reach too.
 #
 # Logs: the daemon log is cut before each start, as before (rotate_log). While the daemon runs, the
-# daemon itself keeps its logs bounded: it is their only writer, and it rotates each one by rename
-# to LOG.1 once it reaches its cap (src/log_rotation.py). The supervisor never cuts a log while a
+# daemon itself keeps its logs bounded: it is their only writer, and it rotates each one to LOG.1
+# once it reaches its cap (src/log_rotation.py: a link and a rename, so LOG is never missing). The supervisor never cuts a log while a
 # daemon is writing it.
 #
 # The SWONAL_* variables exist for the tests; on the Tonal the defaults are used.
@@ -290,7 +290,7 @@ log_lines() {
 }
 
 # The inode of file $1 ("" if it can't be read), so came_up can tell whether the daemon rotated the
-# log during a run: a rename keeps the inode, so LOG.1 then has the one LOG had at the start. Parsed
+# log during a run: a link keeps the inode, so LOG.1 then has the one LOG had at the start. Parsed
 # with parameter expansion (some ls pad the number with blanks), not a here-document, which mksh
 # writes to a temporary file.
 file_inode() {
@@ -310,7 +310,9 @@ file_inode() {
 # never logs it, so it counts as a quick exit. The supervisor cuts the log only before a start, so
 # the run's lines follow line $2 of the file the run started in. If the daemon rotated the log once
 # during the run (src/log_rotation.py), that file is now LOG.1 (same inode $4), and the run's lines
-# are its lines after $2, then all of LOG.
+# are its lines after $2, then all of LOG. A rotation links LOG as LOG.1 before it puts the new LOG
+# in place, so LOG is never missing (a line appended here lands in one of the two); caught between
+# the two steps, LOG is still the inode $4 and is read as the file the run started in.
 #
 # Only positive evidence counts a run as a quick exit, since that grows the delay while a daemon
 # that did come up may hold weight: the supervisor's own "daemon started (pid $3)" line for this

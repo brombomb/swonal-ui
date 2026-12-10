@@ -474,15 +474,20 @@ def test_a_quick_exit_with_an_unreadable_log_keeps_the_base_delay(rig):
     assert rig.delays()[:3] == [1, 1, 1]
 
 
-def _rotate_like_the_daemon(log):
-    """What src/log_rotation.py does: create the new file first, then rename LOG to LOG.1 and the new file to LOG.
+def _link_as_the_backup(log):
+    """The first half of a rotation (src/log_rotation.py): LOG hard-linked as LOG.1, so both names are one file."""
+    os.link(str(log), str(log) + ".1.tmp")
+    os.replace(str(log) + ".1.tmp", str(log) + ".1")
 
-    Created first, as the daemon does, so the filesystem can't hand the new LOG an inode freed by the rename (ext4
-    reuses them), which would make a rotated log look unrotated.
+
+def _rotate_like_the_daemon(log):
+    """What src/log_rotation.py does: create the new file, link LOG as LOG.1, then rename the new file over LOG.
+
+    LOG never goes missing, and the old file (LOG.1 now) is never freed, so the new LOG can't get its inode.
     """
     new = Path(str(log) + ".new")
     new.touch()
-    os.replace(str(log), str(log) + ".1")
+    _link_as_the_backup(log)
     os.replace(str(new), str(log))
 
 
@@ -496,6 +501,20 @@ def test_a_quick_exit_is_still_seen_after_the_daemon_rotated_the_log_during_the_
         pid = rig.daemon_pids()[n - 1]
         rig.wait_log(f"daemon started (pid {pid})")
         _rotate_like_the_daemon(rig.log)
+        os.kill(pid, signal.SIGKILL)
+    rig.wait_log("restarting in 2 s")
+
+
+def test_a_quick_exit_is_still_seen_while_the_log_and_its_backup_are_one_file(rig):
+    # Caught between the link and the rename (the daemon died mid-rotation): LOG and LOG.1 share the start inode, so
+    # the log is still the file the run started in and is read as such.
+    rig.set_mode("hang")
+    rig.start(SWONAL_RESTART_DELAY=1)
+    for n in (1, 2):
+        rig.wait_starts(n)
+        pid = rig.daemon_pids()[n - 1]
+        rig.wait_log(f"daemon started (pid {pid})")
+        _link_as_the_backup(rig.log)
         os.kill(pid, signal.SIGKILL)
     rig.wait_log("restarting in 2 s")
 

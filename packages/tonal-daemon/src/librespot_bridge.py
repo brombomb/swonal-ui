@@ -66,14 +66,14 @@ class LibrespotBridge:
         self.binary_path = binary_path
         self.cache_dir = cache_dir
         self.log_path = log_path
-        # librespot's log is rotated by rename once it reaches this size (see _write_log_line).
+        # librespot's log is rotated once it reaches this size (see _write_log_line).
         self.log_max_bytes = log_max_bytes()
-        # After a rename that failed (a transient filesystem error), the next try waits this long, as daemon.log's
+        # After a rotation that failed (a transient filesystem error), the next try waits this long, as daemon.log's
         # checks do; a failure streak is warned about once.
         self.log_rotation_retry_after = log_rotation_interval()
         self._log_rotation_retry_at = 0.0
         self._log_rotation_failing = False
-        # Once the log can't be opened (after a rotation renamed it, or at the start), it is opened
+        # Once the log can't be opened (at the start of a pump, or again after that failed), it is opened
         # again on the first line after this time, not on every line. 0: the first launch opens it at once.
         self._log_reopen_at = 0.0
         self._log_unwritable = False
@@ -434,8 +434,9 @@ class LibrespotBridge:
 
         With no file (`log_file` None: at the start, or after the log couldn't be opened), the log is opened first; if
         that fails, the line is in recent_logs only and the next open is tried on the first line
-        log_rotation_retry_after seconds later, not on every line. If a rotation can't rename the log, it goes on in
-        the same file and the next rotation is tried the same way. Each failure streak (a log that can't be renamed,
+        log_rotation_retry_after seconds later, not on every line. A rotation opens the new file before it closes the old
+        one, so if it fails at any step (EMFILE, a full disk) the log goes on in the same, still open file and the next
+        rotation is tried the same way. Each failure streak (a log that can't be renamed,
         one that can't be opened) is warned about once, when it starts, and logged when it ends.
         """
         if log_file is None:
@@ -471,10 +472,6 @@ class LibrespotBridge:
                 elif self._log_rotation_failing:
                     self._log_rotation_failing = False
                     logger.info("%s rotated again", self.log_path)
-                if log_file is None:
-                    # No file could be opened after it (rename_and_reopen has said so): opened again later.
-                    self._log_unwritable = True
-                    self._log_reopen_at = self._clock() + self.log_rotation_retry_after
         except Exception as exc:
             # A file that opened but can't be written (a full disk): said once, until a line reaches it again.
             if not self._log_unwritable:

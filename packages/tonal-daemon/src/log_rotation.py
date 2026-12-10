@@ -2,25 +2,27 @@
 
 supervise-daemon.sh (and start-daemon.sh without it) appends the daemon's stdout and stderr to
 daemon.log, and the daemon writes librespot's log itself (LibrespotBridge). Both are written only by
-this process while it runs, so this process rotates them: once a log reaches its cap it is renamed
-to LOG.1 (replacing the previous one) and a new LOG takes its place. A rename is atomic and moves
-no data, so nothing written is lost and no logging record is split between the two files (text
-written in pieces outside logging, such as a traceback printed to stderr, can be), and nothing
-outside this process takes part: there is nothing to coordinate with the supervisor. Each log
-then takes at most about twice its cap on disk, and up to three times while a previous LOG.1 is
-left aside as LOG.1.prev (a daemon killed in the middle of a rotation, or a rotation whose rollback
-failed; the next rotation replaces it). A killed daemon can also leave an empty LOG.new, which the
-next rotation reuses.
+this process while it runs, so this process rotates them: once a log reaches its cap it becomes
+LOG.1 (replacing the previous one) and a new LOG takes its place (_rename_into_place). The new file
+is created first; the log is hard-linked as LOG.1 and the new file renamed over it, so LOG is never
+missing (a line the supervisor appends at any moment lands in one of the two files), and links and
+renames move no data, so nothing written is lost and no logging record is split between the two
+files (text written in pieces outside logging, such as a traceback printed to stderr, can be).
+Nothing outside this process takes part: there is nothing to coordinate with the supervisor. Each
+log then takes at most about twice its cap on disk, and up to three times while a previous LOG.1
+is left aside as LOG.1.prev (a daemon killed in the middle of a rotation, or a rollback that
+failed; the next successful rotation removes it). A killed daemon can also leave an empty LOG.new
+or a LOG.1.tmp, which the next rotation empties or removes.
 
 daemon.log is the daemon's stdout and stderr (file descriptors 1 and 2), which the daemon did not
 open itself. A thread (LogRotator) checks it every interval: only while fd 2 is still that file
 (same device and inode as the path), so a daemon run from a terminal, or a log replaced by
 something else, is left alone. The new file is put on fds 1 and 2 with dup2, so every writer in
 this process (logging, uvicorn, print, a traceback at exit) goes on into it. A child process that
-inherited those fds keeps writing to LOG.1 until it exits. A rotation creates the new file first
-(LOG.new), so one that can't be created moves nothing. If the log is renamed but LOG.new can't
-take its place and the log can't be renamed back either, fds 1 and 2 are left on LOG.1: each check
-first puts a new log on them once one can be opened (reattach_stdio_log).
+inherited those fds keeps writing to LOG.1 until it exits. A rotation that fails at any step leaves
+LOG where it was, so the fds stay on it. If something else renames LOG to LOG.1 (a tool, or a
+daemon from before this scheme), fds 1 and 2 are left on LOG.1: each check first puts a new log on
+them once one can be opened (reattach_stdio_log).
 
 Python 3.8 compatible. Nothing here raises into the daemon: a failure is logged once per streak
 and the daemon goes on as before.
@@ -132,10 +134,9 @@ def _move_stdio_to_new_file(
     touched (a stdout on a stalled pipe must not hold every handler's lock).
 
     With `rename` (`on_path` is then `path`), the log is rotated: the new file is created first, as
-    LOG.new, then the previous LOG.1 is set aside as LOG.1.prev, `path` renamed to LOG.1 and LOG.new
-    to `path`, and LOG.1.prev removed (_rename_into_place). So a new file that can't be created
-    moves nothing, and a rename that fails puts back what moved: LOG and the previous LOG.1 both
-    stay. Raises OSError if any of that fails.
+    LOG.new, then put in place by _rename_into_place (`path` stays present throughout). A failure at
+    any step leaves `path` where it was and the previous LOG.1 kept. Raises OSError if any of that
+    fails.
     """
     try:
         on_disk = os.stat(on_path)
@@ -167,13 +168,11 @@ def _move_stdio_to_new_file(
             except (OSError, ValueError, AttributeError):
                 pass
         new_path = replacement_path(path) if rename else path
-        # Not inherited by child processes (PEP 446), and closed below once it is on the fds. A
-        # LOG.new left by a daemon killed mid-rotation is emptied; one that is a symlink is not
-        # followed (the daemon runs as root).
-        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT
+        # Not inherited by child processes (PEP 446), and closed below once it is on the fds.
         if rename:
-            flags |= os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-        new_fd = os.open(new_path, flags, LOG_FILE_MODE)
+            new_fd = _create_new_log(new_path)
+        else:
+            new_fd = os.open(new_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, LOG_FILE_MODE)
         try:
             if rename:
                 _rename_into_place(path, new_path)
@@ -187,49 +186,66 @@ def _move_stdio_to_new_file(
     return True
 
 
-def _rename_into_place(path: str, new_path: str) -> None:
-    """Rename `path` to LOG.1 and `new_path` to `path`, keeping the previous LOG.1 until both have worked.
+def _create_new_log(new_path: str) -> int:
+    """Create LOG.new for a rotation and return its fd (non-inheritable, PEP 446). Raises OSError.
 
-    The previous LOG.1 is set aside as LOG.1.prev first (renaming `path` over it would destroy it),
-    and removed once `new_path` is in place. On a failure, what moved is put back and OSError raised.
+    One left by a daemon killed mid-rotation is emptied; one that is a symlink is not followed (the
+    daemon runs as root) but removed, as is anything else at `new_path` when the create fails, so the
+    next rotation can create it.
+    """
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        return os.open(new_path, flags, LOG_FILE_MODE)
+    except OSError:
+        _remove_quietly(new_path)
+        raise
+
+
+def _rename_into_place(path: str, new_path: str) -> None:
+    """Make `path` LOG.1 and `new_path` the new `path`, with `path` present throughout.
+
+    1. The previous LOG.1, if any, is set aside as LOG.1.prev (so a failure below can put it back).
+       A LOG.1 that is only another name for `path` (a daemon killed between 2 and 3) is unlinked
+       instead: it holds nothing `path` doesn't, and a LOG.1.prev left with it is the real previous
+       backup, which must not be replaced.
+    2. `path` is hard-linked as LOG.1 (through LOG.1.tmp, so LOG.1 is replaced atomically): for a
+       moment both names are the same file, and `path` keeps its name.
+    3. `new_path` is renamed over `path`, atomically: `path` is never missing, so a line the
+       supervisor appends (`>>`) at any moment lands in the old file (now LOG.1) or the new one.
+    4. LOG.1.prev is removed, also one a daemon killed mid-rotation left.
+    On a failure `path` hasn't moved: LOG.1's link to it is dropped, the previous LOG.1 put back and
+    `new_path` removed, and OSError raised.
     """
     backup = rotated_path(path)
     previous = previous_path(path)
+    link_tmp = backup + ".tmp"
+    _remove_quietly(link_tmp)  # left by a daemon killed mid-rotation: os.link won't replace it
     kept_previous = False
     if os.path.lexists(backup):
         try:
-            os.replace(backup, previous)
+            if _same_file(os.lstat(backup), os.stat(path)):
+                os.unlink(backup)
+            else:
+                os.replace(backup, previous)
+                kept_previous = True
         except OSError:
             _remove_quietly(new_path)
             raise
-        kept_previous = True
+    linked = False
     try:
-        os.replace(path, backup)
-    except OSError:
-        if kept_previous:
-            _replace_quietly(previous, backup)
-        _remove_quietly(new_path)
-        raise
-    try:
+        os.link(path, link_tmp)
+        os.replace(link_tmp, backup)
+        linked = True
         os.replace(new_path, path)
     except OSError:
-        # Put the old file back, so the next check finds it again instead of a log that no longer
-        # matches fd 2, then the previous LOG.1. If the old file can't go back, the fds stay on LOG.1
-        # until reattach_stdio_log can open the log again, and the previous LOG.1 stays as
-        # LOG.1.prev (putting it back would replace the file the daemon is writing).
-        restored = False
-        try:
-            if not os.path.exists(path):
-                os.replace(backup, path)
-                restored = True
-        except OSError:
-            pass
-        if restored and kept_previous:
-            _replace_quietly(previous, backup)
+        _remove_quietly(link_tmp)
+        if kept_previous:
+            _replace_quietly(previous, backup)  # over the link, if it was made
+        elif linked:
+            _remove_quietly(backup)
         _remove_quietly(new_path)
         raise
-    if kept_previous:
-        _remove_quietly(previous)
+    _remove_quietly(previous)
 
 
 def _replace_quietly(src: str, dst: str) -> None:
@@ -254,9 +270,9 @@ def rotate_stdio_log(
 ) -> bool:
     """Rotate `path` if the last of `fds` (stderr) writes to it and it has reached `cap` bytes.
 
-    Returns True if it rotated: `path` renamed to LOG.1 and a new `path` put on those of `fds` that
-    wrote to it, under every logging handler's lock (see _move_stdio_to_new_file). Raises OSError if
-    the new file can't be created (nothing moved) or a rename fails (the old file put back if it can be).
+    Returns True if it rotated: `path` made LOG.1 and a new `path` put on those of `fds` that wrote to
+    it, under every logging handler's lock (see _move_stdio_to_new_file). Raises OSError if a step
+    fails (`path` and the fds then where they were, the previous LOG.1 kept).
     """
     try:
         current = os.fstat(fds[-1])
@@ -275,10 +291,11 @@ def reattach_stdio_log(
     fds: Sequence[int] = (1, 2),
     streams: Iterable[TextIO] | None = None,
 ) -> bool:
-    """Move `fds` back to `path` if a rotation left them on LOG.1 (the last of `fds`, stderr, writes to it).
+    """Move `fds` back to `path` if they were left on LOG.1 (the last of `fds`, stderr, writes to it).
 
-    A rotation that renamed `path` but could neither rename the new file into its place nor the old
-    one back leaves stdout and stderr on LOG.1, which later checks then never rotate. This opens `path` again for append
+    Something that renamed `path` to LOG.1 without giving this process a new one (a tool, or a daemon
+    from before this rotation scheme; a rotation here never moves `path`) leaves stdout and stderr on
+    LOG.1, which later checks then never rotate. This opens `path` again for append
     (whether it is missing or the supervisor's log lines have created it since) and puts it on those
     of `fds` that write to LOG.1, the same way a rotation does (_move_stdio_to_new_file, without the
     rename). Returns True if it moved them. Raises OSError if `path` can't be opened or put on them.
@@ -291,38 +308,61 @@ def reattach_stdio_log(
         return False
     if not _same_file(current, stranded_on):
         return False
+    try:
+        if _same_file(current, os.stat(path)):
+            return False  # LOG.1 is only another name for the log the fds are on (a rotation stopped midway)
+    except OSError:
+        pass
     return _move_stdio_to_new_file(path, backup, fds, streams, rename=False)
 
 
-def rename_and_reopen(log_file: IO[str], path: str, warn: bool = True) -> tuple[IO[str] | None, bool]:
-    """rotate_open_file, also telling whether the rename worked: (file to write to, renamed)."""
+def rename_and_reopen(log_file: IO[str], path: str, warn: bool = True) -> tuple[IO[str], bool]:
+    """Rotate a log this process opened itself for append, as daemon.log is: (file to write to, rotated).
+
+    For a log with one writer (librespot's, written only by LibrespotBridge). The new file is
+    created first (LOG.new) and put in place by _rename_into_place, and only then is `log_file`
+    closed. If any step fails (EMFILE, a full disk, a read-only filesystem), nothing has moved and
+    `log_file` is returned, still open, with False: the caller goes on writing it. A log deleted while
+    open (nothing to link) is replaced by the new file, so writing doesn't go on into a deleted file.
+    A failure is logged only if `warn` (a caller retrying after a failure has already said so). Never
+    raises.
+    """
+    new_path = replacement_path(path)
     try:
-        log_file.close()
-    except OSError:
-        pass
-    renamed = False
-    try:
-        os.replace(path, rotated_path(path))
-        renamed = True
+        new_fd = _create_new_log(new_path)
+        try:
+            new_file = os.fdopen(new_fd, "a", encoding="utf-8")
+        except BaseException:
+            os.close(new_fd)
+            raise
     except OSError as exc:
         if warn:
             logger.warning("Could not rotate %s: %s", path, exc)
+        return log_file, False
     try:
-        return open(path, "a", encoding="utf-8"), renamed
+        if os.path.lexists(path):
+            _rename_into_place(path, new_path)
+        else:
+            os.replace(new_path, path)
     except OSError as exc:
-        logger.warning("Could not open %s after rotating it; it is not written until it can be opened again: %s",
-                       path, exc)
-        return None, renamed
+        _close_quietly(new_file)
+        _remove_quietly(new_path)
+        if warn:
+            logger.warning("Could not rotate %s: %s", path, exc)
+        return log_file, False
+    _close_quietly(log_file)
+    return new_file, True
 
 
-def rotate_open_file(log_file: IO[str], path: str, warn: bool = True) -> IO[str] | None:
-    """Rotate a log this process opened itself for append: close it, rename it to LOG.1, open a new one.
+def _close_quietly(f: IO[str]) -> None:
+    try:
+        f.close()
+    except OSError:
+        pass
 
-    For a log with one writer (librespot's, written only by LibrespotBridge). Returns the file to
-    write to from now on: the new one, the old path opened again if the rename failed, or None if no
-    file can be opened (the caller then opens it again later). Never raises. A failed rename is
-    logged only if `warn` (a caller retrying after a failure has already said so).
-    """
+
+def rotate_open_file(log_file: IO[str], path: str, warn: bool = True) -> IO[str]:
+    """rename_and_reopen without the flag: the file to write to from now on (`log_file` if it didn't rotate)."""
     return rename_and_reopen(log_file, path, warn)[0]
 
 
@@ -340,7 +380,7 @@ class LogRotator(threading.Thread):
         self._loop_failed = False
 
     def reattach_once(self) -> bool:
-        """Put stdout and stderr back on the log if a failed rotation left them on LOG.1; True if it did.
+        """Put stdout and stderr back on the log if they were left on LOG.1; True if it did.
 
         Tried every check until it works; warned about once per streak, never raised.
         """
@@ -349,22 +389,22 @@ class LogRotator(threading.Thread):
         except Exception as exc:  # noqa: BLE001 - must never end the daemon
             if not self._stranded:
                 self._stranded = True
-                logger.warning("The daemon's output is left in %s by a failed rotation, and can't be put back on "
-                               "%s yet (trying again every %g s): %s", rotated_path(self.path), self.path, self.every,
-                               exc)
+                logger.warning("The daemon's output is left in %s (the log was renamed), and can't be put back "
+                               "on %s yet (trying again every %g s): %s", rotated_path(self.path), self.path,
+                               self.every, exc)
             return False
         if reattached:
             self._stranded = False
             # The rotation failure that stranded it is over: a later one is a new streak, warned about again.
             self._failed = False
-            logger.info("Reattached the daemon's output to %s (a failed rotation had left it in %s)",
+            logger.info("Reattached the daemon's output to %s (it had been left in %s)",
                         self.path, rotated_path(self.path))
         return reattached
 
     def check_once(self) -> bool:
         """One check; True if it rotated. A failure is logged the first time only, never raised.
 
-        Output a failed rotation left on LOG.1 is first moved back (reattach_once).
+        Output left on LOG.1 (the log renamed away by something else) is first moved back (reattach_once).
         """
         self.reattach_once()
         try:
