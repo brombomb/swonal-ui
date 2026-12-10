@@ -241,15 +241,16 @@ async def lifespan(_: FastAPI):
     motor.register_telemetry_callback(broadcast_telemetry)
     motor.register_ble_button_callback(on_mcb_ble_button)
     try:
-        await motor.initialize()
+        await motor.initialize(startup=True)
     except DisengageNotConfirmedError as exc:
         # Link is up but the board didn't confirm resistance off: keep the daemon running in FAULT
         # (enables refused; /health, telemetry, the watchdog and WEIGHT OFF work) so it can be
         # cleared the safe way with Switch to Custom Mode, instead of exiting with the weight unknown.
         logger.critical("Daemon starting with the motor in FAULT: %s", exc)
     except LinkLostDuringBringUpError as exc:
-        # The link dropped during the first bring-up: the telemetry loop is already reconnecting
-        # (disengage first), as after any link loss. Stay up in FAULT rather than exit.
+        # The link dropped during the first bring-up, or never came up (port open error, swolectl
+        # BringUpError, handshake timeout): the telemetry loop is already reconnecting (disengage
+        # first), as after any link loss. Stay up in FAULT rather than exit.
         logger.critical("Daemon starting with the motor link lost: %s", exc)
     await ble.start()
     librespot = LibrespotBridge(mock_mode=motor.mock_mode)
@@ -391,6 +392,17 @@ async def websocket_endpoint(websocket: WebSocket):
                 except MotorLoadRefused as exc:
                     await websocket.send_text(_load_refused_reply(msg_type, exc))
                 except (ValueError, KeyError) as exc:
+                    await websocket.send_text(
+                        json.dumps({"type": "error", "message": str(exc)})
+                    )
+                except RuntimeError as exc:
+                    # swolectl refused the profile before writing it (e.g. its SafetyPolicy): the
+                    # bridge put its weight state back and the board's load is unchanged, so
+                    # answer it like a refused value. A short write (part of the frame may have
+                    # reached the board) is re-raised and a serial error (OSError) isn't caught
+                    # here: both still end this connection in the handler below, as before.
+                    if not MotorBridge.is_refused_before_write(exc):
+                        raise
                     await websocket.send_text(
                         json.dumps({"type": "error", "message": str(exc)})
                     )

@@ -60,6 +60,7 @@ import { nextFreeLiftExercise } from '../utils/freeLiftNavigation';
 import { findMissingExerciseId } from '../utils/missingExercise';
 import { endOfSetCueDelayMs, type LoggedSetMark, repCueFor, repCueTarget } from '../utils/repCues';
 import { applyCompletedSession } from '../utils/routineList';
+import { parseRoutineModes } from '../utils/routineModes';
 import { restFieldForStep, setPlanForStep } from '../utils/setPlan';
 import {
   finishFailedNotice,
@@ -378,6 +379,9 @@ export function useSwonalState() {
   }, []);
   const [experimentalModesEnabled, setExperimentalModesEnabledState] = useState(false);
   const experimentalModesSeqRef = useRef(0);
+  // The modes the server that served this page saves in a routine (its /api/state routineModes); empty until
+  // loaded or from a server that doesn't say, so the routine builder then offers only the standard modes.
+  const [routineModes, setRoutineModes] = useState<string[]>([]);
   const [wsConnected, setWsConnected] = useState(false);
   const [safetyEvent, setSafetyEvent] = useState<SafetyEvent | null>(null);
   const [lastPrBanner, setLastPrBanner] = useState<string | null>(null);
@@ -1047,6 +1051,7 @@ export function useSwonalState() {
         tonalSyncConnected?: boolean;
         heartRate?: HeartRateLive | null;
         experimentalModesEnabled?: boolean;
+        routineModes?: unknown;
       };
       if (bootstrapSeqRef.current !== seq) return;
       const nextServerMode = data.serverMode === 'sync-hub' ? 'sync-hub' : 'kiosk';
@@ -1074,6 +1079,7 @@ export function useSwonalState() {
       if (experimentalModesSeqRef.current === expSeqBefore) {
         setExperimentalModesEnabledState(Boolean(data.experimentalModesEnabled));
       }
+      setRoutineModes(parseRoutineModes(data.routineModes));
 
       if (data.exercises.length > 0) {
         setSelectedExerciseId((prev) => pickInitialExerciseId(prev, data.exercises));
@@ -2750,5 +2756,6 @@ export function useSwonalState() {
     tonalSyncConnected,
     experimentalModesEnabled,
     setExperimentalModesEnabled,
+    routineModes,
   };
 }

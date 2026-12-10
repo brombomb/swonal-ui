@@ -497,6 +497,44 @@ class LocalAiCoachEngine(
             "(?:set\\s+(?:the\\s+)?weight\\s+(?:to\\s+)?|change\\s+(?:the\\s+)?weight\\s+to\\s+|make\\s+(?:it|the\\s+weight)\\s+|weight\\s+to\\s+)($NUMBER_TOKEN)\\s*(lb|lbs|pound|pounds|kg|kilos)?\\b",
             RegexOption.IGNORE_CASE
         )
+        /**
+         * Phrases asking for the weight off: [isDisengageCommand], [detectVoiceCommand]'s `set_weight_enabled`
+         * false, and what [spokenCoachText] keeps out of coach playback.
+         */
+        private val DISENGAGE_PHRASES = listOf(
+            "weight off", "turn weight off", "turn off weight", "stop weight", "rack weight", "rack it",
+            "kill weight", "drop load", "emergency stop", "disable weight", "load off"
+        )
+        /** [DISENGAGE_PHRASES] in lowercased command text ([normalizeCommandText]), words split by whitespace. */
+        private val DISENGAGE_REGEX = Regex(
+            "\\b(?:" + DISENGAGE_PHRASES.joinToString("|") { it.split(' ').joinToString("\\s+") } + ")\\b"
+        )
+        private val TRAILING_PUNCTUATION_REGEX = Regex("[.!?]+$")
+        /**
+         * [DISENGAGE_PHRASES] in reply text ([spokenCoachText]), as a listener hears them: in any case; with
+         * any run of characters other than letters and digits, or none, between the words ("Weight-off",
+         * "weight. Off", "WeightOff", a no-break space); and with no letter right before or after the phrase
+         * (so "_rack it_" and "5weight off" match, "bodyweight off" doesn't). This rewrites more than commands
+         * on purpose ("Take the load off" too): replacing too much only changes what is said.
+         */
+        private val SPOKEN_DISENGAGE_REGEX = Regex(
+            "(?<!\\p{L})(?:" +
+                DISENGAGE_PHRASES.joinToString("|") { it.split(' ').joinToString("[^\\p{L}\\p{N}]*") } +
+                ")(?!\\p{L})",
+            RegexOption.IGNORE_CASE
+        )
+        /**
+         * Soft hyphen (U+00AD) and the zero-width space, non-joiner, word joiner and no-break space (U+200B,
+         * U+200C, U+2060, U+FEFF): text-to-speech doesn't say them, so inside a word they could hide a phrase.
+         */
+        private val SILENT_CHARACTER_REGEX = Regex("[\\u00AD\\u200B\\u200C\\u2060\\uFEFF]")
+        /**
+         * Said in place of a weight-off phrase; it refers to the motor, not to letting go of the handles.
+         * No phrase ends with its first word ("motor") or starts with its last ("off"), so it can't join a
+         * neighbouring word into a phrase. Keep that true if it changes: "weight release", say, would make
+         * "stop weight release" from "Stop, rack it".
+         */
+        private const val SPOKEN_DISENGAGE_REPLACEMENT = "motor off"
         private const val MAX_VOICE_DELTA_LB = 20.0
         private val SELECT_EX_REGEX = Regex(
             "^(?:switch\\s+(?:exercise\\s+|workout\\s+|movement\\s+)?to|change\\s+(?:exercise\\s+|workout\\s+|movement\\s+)?to|select\\s+exercise|load\\s+exercise|start\\s+exercise|do)\\s+(.+)$",
@@ -549,8 +587,32 @@ class LocalAiCoachEngine(
             return roundHalfLb(rawLb).coerceIn(Units.MIN_WEIGHT_LB, Units.MAX_WEIGHT_LB)
         }
 
+        /** [prompt] trimmed and lowercased, without trailing sentence punctuation, as the command regexes expect. */
+        private fun normalizeCommandText(prompt: String): String =
+            prompt.trim().lowercase(Locale.US).replace(TRAILING_PUNCTUATION_REGEX, "")
+
+        /**
+         * Whether [prompt] asks for the weight off anywhere in it ("weight off", "emergency stop", "rack it",
+         * "kill weight", ...), also next to another command ("next set rack it"), for which
+         * [detectVoiceCommand] may return the other command.
+         */
+        fun isDisengageCommand(prompt: String): Boolean = DISENGAGE_REGEX.containsMatchIn(normalizeCommandText(prompt))
+
+        /**
+         * [reply] as the kiosk says it aloud: each listed weight-off phrase ([DISENGAGE_PHRASES]) that isn't
+         * part of a longer word, in any case and with any non-letter, non-digit characters (or none) between
+         * its words, becomes "motor off", so coach playback doesn't say a listed phrase as written. This works
+         * on the text only: a recognizer may still hear a listed phrase in other speech (a near-homophone, or
+         * "bodyweight off"), which can only request a release. Other requests ("add 5 pounds") are spoken as
+         * written. Soft hyphens and the zero-width characters in [SILENT_CHARACTER_REGEX] are dropped first.
+         * Only what is spoken changes; the reply shown stays as it is, and nothing holds back or delays a
+         * lifter's own "weight off".
+         */
+        fun spokenCoachText(reply: String): String =
+            SPOKEN_DISENGAGE_REGEX.replace(SILENT_CHARACTER_REGEX.replace(reply, ""), SPOKEN_DISENGAGE_REPLACEMENT)
+
         fun detectVoiceCommand(prompt: String, defaultUnit: String = "LB"): ExtendedCoachSuggestedAction? {
-            val q = prompt.trim().lowercase(Locale.US).replace(Regex("[.!?]+$"), "")
+            val q = normalizeCommandText(prompt)
             ADD_REGEX.find(q)?.let { m ->
                 val rawNum = parseSpokenNumber(m.groupValues[1]) ?: return@let
                 val unit = resolveSpokenUnit(m.groupValues.getOrNull(2), defaultUnit)
@@ -628,7 +690,7 @@ class LocalAiCoachEngine(
             if (Regex("\\btoggle\\s+weight\\b").containsMatchIn(q)) {
                 return ExtendedCoachSuggestedAction("toggle_weight", label = "Toggle Weight")
             }
-            if (Regex("\\b(?:weight\\s+off|turn\\s+weight\\s+off|turn\\s+off\\s+weight|stop\\s+weight|rack\\s+weight|rack\\s+it|kill\\s+weight|drop\\s+load|emergency\\s+stop|disable\\s+weight|load\\s+off)\\b").containsMatchIn(q)) {
+            if (DISENGAGE_REGEX.containsMatchIn(q)) {
                 return ExtendedCoachSuggestedAction("set_weight_enabled", enabled = false, label = "Turn Weight Off")
             }
             if (Regex("\\b(?:weight\\s+on|turn\\s+weight\\s+on|turn\\s+on\\s+weight|start\\s+weight|engage\\s+weight|enable\\s+weight|load\\s+on)\\b").containsMatchIn(q)) {
