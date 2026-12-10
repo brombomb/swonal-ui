@@ -9,6 +9,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -210,16 +211,26 @@ class UntilCommandTest {
             assertFalse(otherSent)
             assertEquals(1, attempt.requestsSent, "only the attempt's own request went out")
         }
+        var sentByCommandEnd = 0
+        val asked = ArrayList<Boolean>()
+        val silent = attempt.daemon
+        attempt.daemon = { locked -> asked += locked; silent(locked) }
         attempt.duringDispatch = {
-            // Not even during the command: nothing slips in between the final check and it.
+            // Not even during the command: nothing slips in between the final check and it. The
+            // only request is the attempt's own re-assertion of the lock.
             runCurrent()
             assertFalse(otherSent)
-            assertEquals(1, attempt.requestsSent)
+            assertEquals(2, attempt.requestsSent, "the attempt re-asserts the lock during the command")
+            assertEquals(listOf(true, true), asked, "both requests ask for the lock")
+            sentByCommandEnd = attempt.requestsSent
         }
         assertEquals(UntilCommand.Dispatched, attempt.run())
         // Released once the command returned: it goes now.
         runCurrent()
-        assertEquals(2, attempt.requestsSent)
+        assertTrue(attempt.requestsSent > sentByCommandEnd)
+        advanceTimeBy(30_000L)
+        runCurrent()
+        assertTrue(otherSent)
     }
 
     @Test
@@ -279,5 +290,36 @@ class UntilCommandTest {
             assertThrows<IllegalStateException> { attempt.run() }
             assertFalse(attempt.channel.isOwned)
         }
+    }
+
+    @Test
+    fun `while the command runs, the attempt re-asserts the lock itself, so a daemon restart is locked again`() = runTest {
+        val attempt = Attempt(this, startWithConfirmOff = true)
+        // The daemon's in-memory lock: a restart drops it.
+        var daemonLocked = false
+        attempt.daemon = { locked ->
+            delay(10L)
+            daemonLocked = locked
+            LockChannel.Sent(LockAnswer.ACKNOWLEDGED, abandoned = false)
+        }
+        var sentDuringCommand = 0
+        var lockedAgainDuringCommand = false
+        attempt.duringDispatch = {
+            val before = attempt.requestsSent
+            delay(3_000L)
+            // The daemon restarts while the command runs: it comes back unlocked.
+            daemonLocked = false
+            delay(6_000L)
+            lockedAgainDuringCommand = daemonLocked
+            sentDuringCommand = attempt.requestsSent - before
+        }
+        assertEquals(UntilCommand.Dispatched, attempt.run())
+        assertTrue(lockedAgainDuringCommand, "re-asserted through the attempt's own ownership while the command ran")
+        assertTrue(sentDuringCommand >= 2, "sent $sentDuringCommand")
+        assertFalse(attempt.channel.isOwned, "let go once the command returned")
+        // And it stops with the command.
+        val after = attempt.requestsSent
+        delay(20_000L)
+        assertEquals(after, attempt.requestsSent)
     }
 }

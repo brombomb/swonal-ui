@@ -241,6 +241,7 @@ class LockChannelTest {
     @Test
     fun `a caller already queued for the wire when an owner takes over waits for the release`() = runTest {
         val wire = FakeWire()
+        val mark = wire.channel.mark()
         val first = async { wire.channel.request(url, locked = true) }
         runCurrent()
         val queued = async { wire.channel.request(url, locked = true) }
@@ -250,9 +251,17 @@ class LockChannelTest {
         val owner = ownerJob.await()
         runCurrent()
         assertEquals(1, wire.sent.size, "the queued caller didn't slip in ahead of the owner")
+        // The takeover cancelled the first request while it was out: recorded as possibly landing later.
+        assertEquals(1, wire.cancelled)
+        assertTrue(wire.channel.acquisitionAbandonedSince(mark), "the cancelled request is recorded as abandoned")
         owner.release()
         runCurrent()
         assertEquals(2, wire.sent.size)
+        wire.answer(LockAnswer.ACKNOWLEDGED)
+        runCurrent()
+        // The takeover cancelled the first request while it was out, so it may still land: the
+        // queued caller's answer reconciles to the newest state asked for.
+        assertEquals(listOf(true, true, true), wire.sent)
         wire.answer(LockAnswer.ACKNOWLEDGED)
         assertEquals(LockAnswer.ACKNOWLEDGED, queued.await())
     }
@@ -379,5 +388,45 @@ class LockChannelTest {
         val channel = LockChannel { _, _ -> replies.removeFirst() }
         channel.request(url, locked = false)
         assertEquals(LockAnswer.ACKNOWLEDGED, channel.request(url, locked = true))
+    }
+
+    @Test
+    fun `a caller cancelled while its request is out records it as abandoned`() = runTest {
+        val wire = FakeWire()
+        val mark = wire.channel.mark()
+        // The update dialog's cancel, or the keeper being stopped, while its acquisition is out.
+        val caller = async { wire.channel.request(url, locked = true) }
+        runCurrent()
+        assertEquals(1, wire.sent.size)
+        caller.cancel()
+        runCurrent()
+        assertEquals(1, wire.cancelled)
+        // It may have reached the daemon and still land there.
+        assertTrue(wire.channel.acquisitionAbandonedSince(mark))
+        assertTrue(wire.channel.abandonedAcquisitionUnreleased())
+        // So the next answer reconciles to the newest state asked for.
+        val release = async { wire.channel.request(url, locked = false) }
+        runCurrent()
+        wire.answer(LockAnswer.ACKNOWLEDGED)
+        runCurrent()
+        assertEquals(listOf(true, false, false), wire.sent)
+        wire.answer(LockAnswer.ACKNOWLEDGED)
+        assertEquals(LockAnswer.ACKNOWLEDGED, release.await())
+    }
+
+    @Test
+    fun `a caller cancelled while it waited for the wire isn't counted`() = runTest {
+        val wire = FakeWire()
+        val mark = wire.channel.mark()
+        val first = async { wire.channel.request(url, locked = true) }
+        runCurrent()
+        val waiting = async { wire.channel.request(url, locked = true) }
+        runCurrent()
+        waiting.cancel()
+        runCurrent()
+        wire.answer(LockAnswer.ACKNOWLEDGED)
+        assertEquals(LockAnswer.ACKNOWLEDGED, first.await())
+        assertEquals(listOf(true), wire.sent, "the cancelled waiter never sent")
+        assertFalse(wire.channel.acquisitionAbandonedSince(mark))
     }
 }

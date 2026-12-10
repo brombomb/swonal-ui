@@ -34,7 +34,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  *   acknowledged leaves the lock state unknown, which is [LockAnswer.ERROR].
  *
  * [send] returns the answer and whether the request was abandoned (sent, then neither answered nor
- * refused). It must close its connection when cancelled.
+ * refused). It must close its connection when cancelled; a request cancelled while out is recorded
+ * as abandoned too (it may have reached the daemon).
  */
 class LockChannel(private val send: suspend (url: String, locked: Boolean) -> Sent) {
 
@@ -153,7 +154,7 @@ class LockChannel(private val send: suspend (url: String, locked: Boolean) -> Se
      * once if it is due (see the class comment), returning the worse of the two answers.
      */
     private suspend fun sendNow(mine: Long, url: String, locked: Boolean, mayReconcile: Boolean): LockAnswer {
-        val sent = send(url, locked)
+        val sent = sendRecordingCancellation(mine, url, locked)
         val reconcile = synchronized(state) {
             note(mine, locked, sent)
             if (mayReconcile && !sent.abandoned && sent.answer != LockAnswer.NO_ANSWER && reconcilePending) {
@@ -165,19 +166,28 @@ class LockChannel(private val send: suspend (url: String, locked: Boolean) -> Se
         }
         if (reconcile != null) {
             val (newest, generationOfResend) = reconcile
-            try {
-                val again = send(url, newest)
-                synchronized(state) { note(generationOfResend, newest, again) }
-                // Not acknowledged (an error, bytes without a complete status, or silence): the
-                // daemon's lock state is unknown now, whatever the first answer said.
-                if (again.answer != LockAnswer.ACKNOWLEDGED) return LockAnswer.ERROR
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                synchronized(state) { reconcilePending = true }
-                throw e
-            }
+            val again = sendRecordingCancellation(generationOfResend, url, newest)
+            synchronized(state) { note(generationOfResend, newest, again) }
+            // Not acknowledged (an error, bytes without a complete status, or silence): the
+            // daemon's lock state is unknown now, whatever the first answer said.
+            if (again.answer != LockAnswer.ACKNOWLEDGED) return LockAnswer.ERROR
         }
         return sent.answer
     }
+
+    /**
+     * [send], but a caller cancelled while its request is out (the update dialog's cancel, the keeper
+     * being stopped) is recorded as abandoned before the cancellation goes on: the request may have
+     * reached the daemon and still be applied there. A caller cancelled while it waited for the wire
+     * never gets here, so it is never counted.
+     */
+    private suspend fun sendRecordingCancellation(of: Long, url: String, locked: Boolean): Sent =
+        try {
+            send(url, locked)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            synchronized(state) { note(of, locked, Sent(LockAnswer.NO_ANSWER, abandoned = true)) }
+            throw e
+        }
 
     /** Records what request [of] (asking for [locked]) did. Holds [state]. */
     private fun note(of: Long, locked: Boolean, sent: Sent) {

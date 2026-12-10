@@ -163,6 +163,12 @@ object PowerActionLockPolicy {
      * releases it, once the daemon runs again: that fails safe (the lock only blocks engaging,
      * until a release or a restart).
      *
+     * @param stopKeeper stops the lock keeper ([DevicePower.keepLockedUntilReboot], running on a retry
+     *   while locked until reboot) and waits for its request in flight, before the first request:
+     *   from then on every lock reply the kiosk gets during the attempt is the attempt's own, so an
+     *   error refuses and an acknowledgement takes the confirm-off path (a keeper reply would be
+     *   unseen). The attempt's own requests ask for the lock meanwhile; the caller restarts the
+     *   keeper when the attempt ends.
      * @param requestLock one lock request to the daemon; may be called again before an earlier
      *   call returns (after the second tap)
      * @param swonalOwnsMotor the live ownership check ([swonalOwnsMotor]); run only after no answer
@@ -178,6 +184,7 @@ object PowerActionLockPolicy {
      */
     suspend fun resolveLock(
         action: DevicePower.Action,
+        stopKeeper: suspend () -> Unit,
         requestLock: suspend () -> LockAnswer,
         swonalOwnsMotor: suspend () -> Boolean,
         weightReportedOn: () -> Boolean,
@@ -188,6 +195,7 @@ object PowerActionLockPolicy {
         onRestartConfirmed: () -> Unit,
         onWeightReadOnAfterTap: () -> Unit = {}
     ): Outcome {
+        stopKeeper()
         val outcome = resolveAnswer(
             action, requestLock, swonalOwnsMotor, weightReportedOn, ownershipUncertain, confirmation, nowMs,
             onAskToConfirmRestart, onRestartConfirmed, onWeightReadOnAfterTap
@@ -251,7 +259,7 @@ object PowerActionLockPolicy {
         REFUSE_OWNERSHIP_UNCERTAIN,
 
         /**
-         * Refuse with [RECORD_NOT_SAVED_MESSAGE]: the pending-power record isn't on disk (see
+         * Refuse with [recordNotSavedMessage]: the pending-power record isn't on disk (see
          * [AttemptRecord]); the lock is held until reboot.
          */
         REFUSE_RECORD_NOT_SAVED,
@@ -398,7 +406,9 @@ object PowerActionLockPolicy {
      * said [BeforeCommand.GO], so only after [recordDispatch] reported the record saved: the one
      * gate, on both paths ([AttemptRecord]). It runs with the channel still held, so no other lock
      * request can start between the final check and the command; it is let go once [dispatch]
-     * returns or throws (the command failed, or returned without taking the device down). Anything
+     * returns or throws (the command failed, or returned without taking the device down). While
+     * [dispatch] runs, the attempt re-asserts the lock itself through [requestLock] ([keepLocked]),
+     * so a daemon that restarts meanwhile is locked again (the keeper waits for the release). Anything
      * else runs [undo] (nothing was sent: drop the pending-power record, unless [AttemptRecord]
      * keeps holding); [BeforeCommand.CONFIRM_OFF_FIRST] (this attempt's own
      * acquisition was acknowledged) then goes round again on the confirm-off path. The channel is
@@ -455,8 +465,19 @@ object PowerActionLockPolicy {
                     )
                 }
                 if (next == BeforeCommand.GO) {
-                    // Still owned: released below, once the command returned or failed.
-                    dispatch()
+                    // Still owned: released below, once the command returned or failed. Meanwhile the
+                    // attempt keeps re-asserting the lock through its own ownership, as the keeper
+                    // does (the keeper can't send while the attempt owns the channel): a daemon that
+                    // restarts while the command runs comes back unlocked, and is locked again as
+                    // soon as it answers.
+                    coroutineScope {
+                        val keeping = launch { keepLocked { requestLock(owner) } }
+                        try {
+                            dispatch()
+                        } finally {
+                            keeping.cancel()
+                        }
+                    }
                     return UntilCommand.Dispatched
                 }
                 undo()
@@ -465,6 +486,25 @@ object PowerActionLockPolicy {
             }
         } finally {
             owner.release()
+        }
+    }
+
+    /** How soon the lock is asked for again after a request that wasn't acknowledged. */
+    const val LOCK_KEEP_RETRY_MS = 1_000L
+
+    /** How soon the lock is asked for again after an acknowledged request. */
+    const val LOCK_KEEP_ACKNOWLEDGED_MS = 5_000L
+
+    /**
+     * Re-asserts the maintenance lock (idempotent at the daemon) until cancelled: [request], then
+     * again [LOCK_KEEP_RETRY_MS] after an answer that wasn't an acknowledgement, or
+     * [LOCK_KEEP_ACKNOWLEDGED_MS] after one that was. The daemon holds the lock in memory only, so
+     * this locks a daemon that restarted again as soon as it answers.
+     */
+    suspend fun keepLocked(request: suspend () -> LockAnswer): Nothing {
+        while (true) {
+            val answer = request()
+            delay(if (answer == LockAnswer.ACKNOWLEDGED) LOCK_KEEP_ACKNOWLEDGED_MS else LOCK_KEEP_RETRY_MS)
         }
     }
 
@@ -483,7 +523,11 @@ object PowerActionLockPolicy {
      * Any record write that fails (failing storage), the preparation write or the dispatch write, on
      * either path, refuses the attempt ([BeforeCommand.REFUSE_RECORD_NOT_SAVED]; a failed
      * preparation write never reaches [recordDispatch], see [prepareCommand]). Nothing is rolled
-     * back then, and the lock is held until reboot. So on failing
+     * back then, and the lock is held until reboot by this kiosk process. That hold is
+     * process-local when only a [PendingPowerRecord.Phase.PREPARING] record is on disk (a first
+     * attempt): a later kiosk process in this boot discards it and releases the lock, which is safe
+     * because no command was sent. (A retry's earlier [PendingPowerRecord.Phase.DISPATCH_POSSIBLE]
+     * record stays on disk, so that hold survives.) So on failing
      * storage the kiosk can't restart the device and the owner must power-cycle it: fail-closed by
      * design (AGENTS.md §2.2).
      */
@@ -499,7 +543,7 @@ object PowerActionLockPolicy {
         var lockedUntilReboot = retryWhileLocked
             private set
 
-        /** A rollback couldn't remove the record from the disk (the lock is held until reboot). */
+        /** The last rollback couldn't remove the record from the disk (the lock is held until reboot). */
         var recordNotCleared = false
             private set
 
@@ -538,6 +582,8 @@ object PowerActionLockPolicy {
         suspend fun rollBack(): Boolean {
             if (clear()) {
                 lockedUntilReboot = false
+                // An earlier pass's failed clear is moot now: the record is gone.
+                recordNotCleared = false
                 return true
             }
             recordNotCleared = true
@@ -664,9 +710,14 @@ object PowerActionLockPolicy {
     const val RESTART_NOT_CONFIRMED_MESSAGE =
         "Restart cancelled: it wasn't tapped again within $WINDOW_S s."
 
-    const val RECORD_NOT_SAVED_MESSAGE =
-        "Swonal couldn't save its restart record to storage, so Tonal won't restart, and weight stays " +
-            "locked until it does. Check free storage and try again, or use the power switch on the back of the Tonal."
+    /**
+     * [BeforeCommand.REFUSE_RECORD_NOT_SAVED] for [action]: nothing was sent. The lock is held by
+     * this kiosk process (see [AttemptRecord]); a kiosk restart releases it, since nothing is pending.
+     */
+    fun recordNotSavedMessage(action: DevicePower.Action): String =
+        "Swonal couldn't save its power-action record to storage, so it didn't ${action.failureVerb} Tonal. " +
+            "Weight stays locked until Tonal or Swonal restarts. Check free storage and try again, or use " +
+            "the power switch on the back of the Tonal."
 
     const val RESTART_WEIGHT_ON_MESSAGE =
         "Swonal's motor software isn't answering and Tonal last reported the weight on, so it won't " +

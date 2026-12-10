@@ -105,6 +105,7 @@ class BootSequenceTest {
             val confirmation = com.swonal.kiosk.util.RestartConfirmation { testScheduler.currentTime }
             outcome = com.swonal.kiosk.util.PowerActionLockPolicy.resolveLock(
                 action = com.swonal.kiosk.util.DevicePower.Action.RESTART,
+                stopKeeper = {},
                 requestLock = { com.swonal.kiosk.util.PowerActionLockPolicy.LockAnswer.NO_ANSWER },
                 swonalOwnsMotor = { true },
                 weightReportedOn = { false },
@@ -202,6 +203,7 @@ class BootSequenceTest {
             kotlinx.coroutines.test.runTest {
                 outcome = com.swonal.kiosk.util.PowerActionLockPolicy.resolveLock(
                     action = com.swonal.kiosk.util.DevicePower.Action.RESTART,
+                    stopKeeper = {},
                     requestLock = { com.swonal.kiosk.util.PowerActionLockPolicy.LockAnswer.NO_ANSWER },
                     swonalOwnsMotor = { com.swonal.kiosk.util.DevicePower.swonalOwnsMotorNow(com.swonal.kiosk.net.SwonalPreferences.DEFAULT_DAEMON_URL) },
                     weightReportedOn = { false },

@@ -202,6 +202,7 @@ class OwnershipUncertaintyTest {
         val outcome = runBlocking {
             PowerActionLockPolicy.resolveLock(
                 action = DevicePower.Action.RESTART,
+                stopKeeper = {},
                 requestLock = { PowerActionLockPolicy.LockAnswer.NO_ANSWER },
                 swonalOwnsMotor = { true },
                 weightReportedOn = { false },
@@ -314,6 +315,7 @@ class OwnershipUncertaintyTest {
             val outcome = runBlocking {
                 PowerActionLockPolicy.resolveLock(
                     action = DevicePower.Action.RESTART,
+                    stopKeeper = {},
                     requestLock = { PowerActionLockPolicy.LockAnswer.NO_ANSWER },
                     swonalOwnsMotor = { true },
                     weightReportedOn = { false },
@@ -354,6 +356,7 @@ class OwnershipUncertaintyTest {
             val outcome = runBlocking {
                 PowerActionLockPolicy.resolveLock(
                     action = DevicePower.Action.RESTART,
+                    stopKeeper = {},
                     requestLock = { PowerActionLockPolicy.LockAnswer.NO_ANSWER },
                     swonalOwnsMotor = { true },
                     weightReportedOn = { false },

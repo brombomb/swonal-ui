@@ -238,15 +238,23 @@ class MainActivity : AppCompatActivity() {
         }
 
         // A Restart / Shut Down that didn't take the device down keeps the motor locked until reboot,
-        // even across a kiosk process restart.
-        if (com.swonal.kiosk.util.DevicePower.restoreLockedUntilReboot(applicationContext)) {
-            app.repository.holdEngageBlockForPowerAction()
-            // The daemon may have restarted (and dropped its in-memory lock), or not be reachable
-            // yet: keep re-taking the lock until reboot.
-            com.swonal.kiosk.util.DevicePower.keepLockedUntilReboot(app.prefs.localDaemonUrl)
-        }
-        // Release any stale daemon maintenance lock left over from a completed update on fresh launch
+        // even across a kiosk process restart. Restoring that reads the disk, so it runs off the main
+        // thread, once per process (a recreated activity awaits the same result); power actions and
+        // Stock Tonal changes are refused until it is done (MotorAdmission).
+        val powerRestore = com.swonal.kiosk.util.DevicePower.restoreAtStartup(applicationContext)
+        // Release any stale daemon maintenance lock left over from a completed update on fresh launch,
+        // but only once the restore has decided whether a pending Restart / Shut Down owns it.
         startupLockReleaseJob = lifecycleScope.launch {
+            if (powerRestore.await() && com.swonal.kiosk.util.DevicePower.lockedUntilReboot.get()) {
+                app.repository.holdEngageBlockForPowerAction()
+                // The daemon may have restarted (and dropped its in-memory lock), or not be reachable
+                // yet: keep re-taking the lock until reboot.
+                com.swonal.kiosk.util.DevicePower.keepLockedUntilReboot(app.prefs.localDaemonUrl)
+            }
+            if (com.swonal.kiosk.util.DevicePower.restoreFailed.getAndSet(false)) {
+                android.util.Log.e("SwonalPower", "Couldn't read the pending-power record; holding the motor lock")
+                Toast.makeText(applicationContext, com.swonal.kiosk.util.DevicePower.RECORD_UNREADABLE_MESSAGE, Toast.LENGTH_LONG).show()
+            }
             // A pending Restart / Shut Down (even from before this activity was recreated) owns the lock.
             if (!com.swonal.kiosk.net.AppUpdateManager.isUpdateInProgress.get() &&
                 !com.swonal.kiosk.util.DevicePower.actionInProgress.get()
@@ -2623,9 +2631,9 @@ class MainActivity : AppCompatActivity() {
                     ).show()
                     return
                 }
-                // Only Stock Tonal changes wait for the restore; listed for completeness.
+                // The startup restore (off the main thread) hasn't finished yet.
                 com.swonal.kiosk.util.MotorAdmission.Refusal.POWER_STATE_NOT_RESTORED -> {
-                    Toast.makeText(this, com.swonal.kiosk.util.POWER_STATE_NOT_RESTORED_MESSAGE, Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, com.swonal.kiosk.util.POWER_ACTION_NOT_RESTORED_MESSAGE, Toast.LENGTH_LONG).show()
                     return
                 }
             }
@@ -2684,6 +2692,10 @@ class MainActivity : AppCompatActivity() {
                 val weightOnMark = repo.weightOnMark()
                 val lockOutcome = com.swonal.kiosk.util.PowerActionLockPolicy.resolveLock(
                     action = action,
+                    // On a retry while locked the keeper is running: it stops first, so every lock
+                    // reply during the attempt is the attempt's own (an error refuses). The
+                    // attempt's own requests ask for the lock meanwhile; the keeper restarts below.
+                    stopKeeper = { power.stopLockKeeper() },
                     requestLock = { com.swonal.kiosk.net.AppUpdateManager.requestDaemonMaintenanceLock(daemonUrl, locked = true) },
                     swonalOwnsMotor = { power.swonalOwnsMotorNow(daemonUrl) },
                     weightReportedOn = { repo.isWeightCurrentlyEngaged() || repo.weightOnFrameSince(weightOnMark) },
@@ -2757,11 +2769,9 @@ class MainActivity : AppCompatActivity() {
                     undo = { record.undo() },
                     dispatch = {
                         record.dispatched()
-                        // Re-assert the lock while the command runs. The keeper's requests wait until
-                        // the attempt lets go of the lock channel (once perform() returns or fails);
-                        // the decision is final and DISPATCH_POSSIBLE is already on disk, so a keeper
-                        // reply can't change anything.
-                        power.keepLockedUntilReboot(daemonUrl)
+                        // While the command runs, the attempt re-asserts the lock through its own
+                        // ownership of the lock channel (untilCommand); the keeper restarts once it
+                        // lets go (finally, below).
                         // Taps meanwhile must not queue "still running" toasts ahead of this one.
                         power.cancelAttemptInProgressToast()
                         Toast.makeText(ctx, action.progressMessage, Toast.LENGTH_LONG).show()
@@ -2781,7 +2791,7 @@ class MainActivity : AppCompatActivity() {
                                 Toast.makeText(ctx, com.swonal.kiosk.util.StockTonalControl.OWNERSHIP_UNCERTAIN_MESSAGE, Toast.LENGTH_LONG).show()
                             // Nothing was sent; the lock is held until reboot (failing storage).
                             com.swonal.kiosk.util.PowerActionLockPolicy.BeforeCommand.REFUSE_RECORD_NOT_SAVED ->
-                                Toast.makeText(ctx, com.swonal.kiosk.util.PowerActionLockPolicy.RECORD_NOT_SAVED_MESSAGE, Toast.LENGTH_LONG).show()
+                                Toast.makeText(ctx, com.swonal.kiosk.util.PowerActionLockPolicy.recordNotSavedMessage(action), Toast.LENGTH_LONG).show()
                             com.swonal.kiosk.util.PowerActionLockPolicy.BeforeCommand.REFUSE_WEIGHT_ON ->
                                 if (untilCommand.confirmedOff) {
                                     showPowerActionNotConfirmedOff(ctx, action, com.swonal.kiosk.util.WeightOffConfirmation.Result.STILL_ENGAGED)

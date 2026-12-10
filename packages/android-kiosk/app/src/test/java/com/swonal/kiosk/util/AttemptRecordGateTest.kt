@@ -166,4 +166,23 @@ class AttemptRecordGateTest {
         assertEquals(Phase.PREPARING.name, failing.store.read()?.phase, "the failed write put the previous record back")
         assertTrue(result is UntilCommand.Dispatched)
     }
+
+    @Test
+    fun `a rollback that succeeds after an earlier pass's failed one clears the warning, and the lock is released`() = runTest {
+        var clears = 0
+        val record = AttemptRecord(
+            retryWhileLocked = false,
+            write = { true },
+            // The first clear fails (a late acknowledgement's pass), the next one succeeds.
+            clear = { ++clears > 1 }
+        )
+        assertTrue(record.prepare())
+        record.undo()
+        assertTrue(record.recordNotCleared)
+        assertTrue(record.lockedUntilReboot)
+        assertTrue(record.prepare())
+        record.undo()
+        assertFalse(record.recordNotCleared, "no 'locked until reboot' warning while the lock is released")
+        assertFalse(record.lockedUntilReboot)
+    }
 }

@@ -69,4 +69,15 @@ class MotorAdmissionTest {
             assertTrue(power[0] == null || stock[0] == null, "both refused")
         }
     }
+
+    @Test
+    fun `a Restart or Shut Down before the startup restore is done is refused`() {
+        // The restore runs off the main thread: a pending attempt from an earlier process may not be known yet.
+        MotorAdmission.powerStateRestored.set(false)
+        assertEquals(MotorAdmission.Refusal.POWER_STATE_NOT_RESTORED, MotorAdmission.tryAdmitPowerAction())
+        assertFalse(DevicePower.actionInProgress.get())
+        MotorAdmission.powerStateRestored.set(true)
+        assertNull(MotorAdmission.tryAdmitPowerAction())
+        assertTrue(DevicePower.actionInProgress.get())
+    }
 }
