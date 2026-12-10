@@ -3,6 +3,7 @@ package com.swonal.kiosk.net
 import com.swonal.kiosk.model.CoachSuggestedAction
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.WeightLimits
+import com.swonal.kiosk.model.WsInboundMessage
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.double
@@ -274,8 +275,7 @@ class CoachSuggestionTest {
 
     @Test
     fun `a step held for the board link is the lifter's own, and another lifter taking over drops it`() = withCoachRepo {
-        repo.switchUser("u-alex")
-        withTimeoutUntil { repo.uiStateFlow.value.activeUser?.id == "u-alex" }
+        assertEquals("u-alex", repo.localEngine.getSessionState().activeUserId)
         repo.askCoach("add 5 pounds")
         awaitCoachReply()
         val action = repo.uiStateFlow.value.coachAction!!
@@ -286,6 +286,7 @@ class CoachSuggestionTest {
         // Held for Alex, as before, until the link is back.
         withTimeoutUntil { repo.owedWeightForTest() != null }
         val held = repo.owedWeightForTest()
+        assertEquals(30.0, held)
         assertEquals(emptyList<String>(), motorCommands())
 
         repo.switchUser("u-blake")
@@ -293,6 +294,32 @@ class CoachSuggestionTest {
         settle()
         assertNull(repo.owedWeightForTest(), "Alex's held step ($held) would still go out for Blake")
         assertEquals(emptyList<String>(), motorCommands())
+    }
+
+    @Test
+    fun `the lifter a server shows over the engine's gets their own coach load`() = withCoachRepo {
+        // Another client picked Blake: the kiosk shows him, its engine still has Alex.
+        repo.handleServerMessageForTest(
+            WsInboundMessage.SessionStateUpdate(repo.uiStateFlow.value.sessionState.copy(activeUserId = "u-blake"))
+        )
+        assertEquals("u-blake", repo.uiStateFlow.value.activeUser?.id)
+        assertEquals("u-alex", repo.localEngine.getSessionState().activeUserId)
+        repo.askCoach("set weight to 50 pounds")
+        awaitCoachReply()
+        val action = repo.uiStateFlow.value.coachAction!!
+        clear()
+
+        repo.executeCoachAction(action)
+        val loads = {
+            commands()
+                .map { SwonalJson.parseToJsonElement(it).jsonObject }
+                .filter { it["type"]?.jsonPrimitive?.content == "set_weight" }
+                .map { it["weight_lb"]!!.jsonPrimitive.double }
+        }
+        withTimeoutUntil { loads().isNotEmpty() }
+        settle()
+        assertEquals(listOf(50.0), loads())
+        assertNull(repo.uiStateFlow.value.coachAction)
     }
 
     @Test

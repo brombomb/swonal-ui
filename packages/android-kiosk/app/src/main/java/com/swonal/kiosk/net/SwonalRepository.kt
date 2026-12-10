@@ -4107,7 +4107,9 @@ class SwonalRepository(
     private val weightIntentSeq = AtomicLong(0L)
 
     /**
-     * A Work-In partner's weight ([applyWorkInWeight]) while it is the newest weight
+     * A weight sent for one lifter alone ([sendLifterWeight]: a Work-In partner's weight
+     * ([applyWorkInWeight]), a switch's remembered weight; or a coach load the lifter tapped,
+     * [executeCoachAction]) while it is the newest weight
      * ([weightIntentSeq] = [lifterWeightSeq]), sent or owed, and the lifter it is for. Another
      * lifter picked meanwhile makes it stale ([endLifterWeightIntent]): it is never put on them,
      * neither when a refusal comes back nor when it would be delivered. Guarded by [weightSendLock].
@@ -4116,7 +4118,7 @@ class SwonalRepository(
     private var lifterWeightUserId: String? = null
     private var lifterWeightPairRevision: Long? = null
 
-    /** [userId] is the lifter now: a Work-In partner's weight for someone else no longer goes out ([lifterWeightSeq]). */
+    /** [userId] is the lifter now: a weight sent for someone else alone (a Work-In partner's, a coach load) no longer goes out ([lifterWeightSeq]). */
     private fun endLifterWeightIntent(userId: String) {
         synchronized(weightSendLock) {
             val forUser = lifterWeightUserId ?: return
@@ -4132,8 +4134,8 @@ class SwonalRepository(
     }
 
     /**
-     * Under [weightSendLock], as [owed] is about to go out: drops it if it is a Work-In partner's
-     * weight ([lifterWeightSeq]) for a lifter who is no longer the active one (a rotation the
+     * Under [weightSendLock], as [owed] is about to go out: drops it if it is a weight sent for one
+     * lifter alone ([lifterWeightSeq]: a Work-In partner's, a coach load) for a lifter who is no longer the active one (a rotation the
      * engine made itself, such as a local Work-In log's, ends no intent: [endLifterWeightIntent]
      * runs only on [switchUser]), so it never goes out for the next lifter. True if dropped.
      */
@@ -4616,7 +4618,7 @@ class SwonalRepository(
      * lifter and ends the old intent ([endLifterWeightIntent]): a switch lands either before it
      * (nothing goes out or is owed: [MotorSend.REFUSED]) or after it (the registered intent is
      * ended, so a refusal's owed copy is dropped). The intent is the one the send took itself, not
-     * [weightIntentSeq] read afterwards: another thread's weight (say a Coach delta) can go out in
+     * [weightIntentSeq] read afterwards: another thread's weight (say a +/-5 tap) can go out in
      * between, and must not be scoped to this lifter, or picking another lifter would drop it. A
      * send no link took and nothing owed registers nothing, so an older weight is never scoped to
      * this lifter. Never call it under [weightSendLock] (lock order: telemetryLock, then weightSendLock).
@@ -6622,7 +6624,7 @@ class SwonalRepository(
                         return@withLock false
                     }
                     settledSwitchSeq = seq
-                    // A Work-In partner's weight still on its way (or owed) is theirs alone: ended
+                    // A Work-In partner's weight or a coach load still on its way (or owed) is theirs alone: ended
                     // before the new lifter reaches the UI, so no frame or engage puts it on them
                     // meanwhile. (weightSendLock may be taken under telemetryLock.) Only for a lifter
                     // who is actually published: an unknown id leaves the current lifter, and their
@@ -9979,9 +9981,20 @@ class SwonalRepository(
                 // ([sendLifterWeight]): the check, the send and the registration are one step under
                 // [telemetryLock], which [switchUser] holds while it ends the old lifter's intent, so a
                 // step held for the link, or a load the daemon refuses, never goes out for the next lifter.
+                // The lifter shown may be a server's (another client picked them) over the engine's
+                // ([serverLifterOverlay]): their own load goes out, unscoped, as before; the engine
+                // moving on without such a server state (a Work-In rotation) refuses it.
                 val send = synchronized(telemetryLock) {
-                    val lifter = activeLifterKey()
-                    if (lifter.isNotBlank() && answeredFor != null && answeredFor != lifter) return@synchronized null
+                    val engine = localEngine.getSessionState()
+                    val lifter = engine.activeUserId.takeIf { it.isNotBlank() }.orEmpty()
+                    if (answeredFor != null) {
+                        val shown = _uiStateFlow.value
+                        if (shown.activeUser?.id != answeredFor) return@synchronized null
+                        if (lifter.isNotBlank() && lifter != answeredFor &&
+                            serverLifterOverlay?.let { (overlay, underlying) -> overlay === shown.sessionState && underlying === engine } != true
+                        ) return@synchronized null
+                    }
+                    val scopeTo = lifter.takeIf { it.isNotBlank() && (answeredFor == null || answeredFor == it) }
                     setWeightTracked(
                         targetLb, null, null,
                         allowWhileEngaged = false,
@@ -9990,8 +10003,8 @@ class SwonalRepository(
                         refuseIfCutDown = true
                     ).also { s ->
                         val seq = s.seq
-                        if (lifter.isNotBlank() && s.result != MotorSend.REFUSED && seq != null) {
-                            registerLifterWeightIntent(lifter, seq, null)
+                        if (scopeTo != null && s.result != MotorSend.REFUSED && seq != null) {
+                            registerLifterWeightIntent(scopeTo, seq, null)
                         }
                     }
                 }
