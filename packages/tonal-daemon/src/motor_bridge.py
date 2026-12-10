@@ -1231,11 +1231,13 @@ class MotorBridge:
 
         try:
             await _finish_even_if_cancelled(_invoke_controller(self._controller.bring_up))
-        except Exception:
+        finally:
             # swolectl keeps a cold board's version announcement as it arrives, before the rest of
-            # the handshake: one naming other firmware, or none readable, is evidence even if the
-            # handshake then failed, and the next link may be warm (see _verify_link_firmware()).
-            # A matching one neither saves nor deletes the record. The failure is still raised.
+            # the handshake: one naming other firmware, or none readable, deletes the record here
+            # already, so no failure or cancellation of the handshake or of what follows it can
+            # leave the record for a later warm link to the same board (see
+            # _verify_link_firmware(), which then refuses the link). A matching one neither saves
+            # nor deletes the record here. A handshake failure is still raised.
             announcement = getattr(self._controller, "last_announcement", None)
             announced = getattr(announcement, "firmware_version", None)
             if announcement is not None and announced != expected_fw:
@@ -1244,10 +1246,9 @@ class MotorBridge:
                 else:
                     what = "started cold without a readable firmware version"
                 await self._refuse_detected_firmware(
-                    "the board %s (and its bring-up then failed); %s"
+                    "Motor firmware not verified: the board %s; %s"
                     % (what, FIRMWARE_POWER_CYCLE_HINT)
                 )
-            raise
 
     async def _bring_up_finish(self, publish_idle: bool = True, write_profile: bool = True) -> None:
         """Frame callback, arm-sensor queries, firmware check (the board's announcement, or the
@@ -1407,20 +1408,24 @@ class MotorBridge:
         without a readable version. Report it, and delete the firmware record: it describes an
         earlier cold start, so a later warm link to this board must not be accepted from it.
 
-        On hardware only the cold-start announcement (see _bring_up_finish()) gets here: the
-        board-info check in _bring_up_handshake() needs a controller get_board_info(), which
-        swolectl's Controller doesn't have."""
+        On hardware only the cold-start announcement gets here (from _bring_up_handshake() as
+        soon as swolectl's handshake ends, and again from _bring_up_finish() or
+        _verify_link_firmware(), which set the final reason): the board-info check in
+        _bring_up_handshake() needs a controller get_board_info(), which swolectl's Controller
+        doesn't have."""
         self._set_firmware_status(FIRMWARE_VERIFIED_BY_NONE, None, problem)
         # Until this daemon sees a matching cold announcement, no warm link is accepted from the
         # record (see _verify_link_firmware()), whether or not the delete below completes: set
         # before it is awaited, so a cancelled bring-up can't skip it.
-        self._firmware_record_distrusted = "a later cold start didn't confirm it (%s)" % problem
+        self._firmware_record_distrusted = "a later cold start of the board didn't confirm it"
         path = self._firmware_record_path
         if path is None:
             return
 
         def delete_record() -> Optional[BaseException]:
             # Logged here, so a failure is reported even if the bring-up is cancelled meanwhile.
+            if not os.path.lexists(str(path)):
+                return None  # e.g. already deleted earlier in this bring-up
             try:
                 _remove_file_if_present(path)
             except Exception as exc:
@@ -1439,9 +1444,9 @@ class MotorBridge:
 
         error = await _finish_even_if_cancelled(_to_thread(delete_record))
         if error is not None:
-            self._firmware_record_distrusted = "it couldn't be deleted after %s (%s)" % (
-                problem,
-                error,
+            self._firmware_record_distrusted = (
+                "a later cold start of the board didn't confirm it, and it couldn't be deleted (%s)"
+                % error
             )
 
     def firmware_status(self) -> dict:

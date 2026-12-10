@@ -715,7 +715,7 @@ async def test_a_record_is_written_only_from_a_matching_cold_announcement(
         assert not record_path.exists()
         # The same, now warm, board after a port reopen: not accepted from any record
         bridge._controller.last_announcement = None
-        with pytest.raises(DisengageNotConfirmedError, match="power-cycle"):
+        with pytest.raises(DisengageNotConfirmedError, match="isn't trusted.*power-cycle"):
             await bridge.initialize()
     assert bridge.firmware_status()["firmware_verified_by"] == "none"
     await _stop_loop(bridge)
@@ -1060,6 +1060,36 @@ async def test_an_announcement_captured_before_a_failed_handshake(
                 assert "announced firmware 5.3.0.0" in problem
             else:
                 assert "without a readable firmware version" in problem
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_a_bring_up_cancelled_after_a_mismatched_announcement_still_deletes_the_record(
+    monkeypatch, record_path
+):
+    """E.g. the daemon shuts down during swolectl's handshake, after the board announced other
+    firmware: the next daemon start finds the board warm, so the record must be gone."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    _write_record(record_path, firmware_version=FIRMWARE, verified_at=1.0)
+    started = threading.Event()
+    release = threading.Event()
+    log: list = []
+    board = ProfileBoard("board", log, announcement=SimpleNamespace(firmware_version="5.3.0.0"))
+
+    def slow_handshake():
+        started.set()
+        release.wait(3.0)
+
+    board.bring_up = slow_handshake
+    bridge = MotorBridge(_config(), controller=board)
+    task = asyncio.ensure_future(bridge.initialize())
+    assert await asyncio.get_running_loop().run_in_executor(None, started.wait, 3.0)
+    task.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    try:
+        assert not record_path.exists()
     finally:
         await _stop_loop(bridge)
 
