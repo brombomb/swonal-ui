@@ -258,6 +258,27 @@ class LockChannelTest {
     }
 
     @Test
+    fun `an owner cancelled while waiting for the wire leaves the channel open to others`() = runTest {
+        val wire = FakeWire()
+        val first = async { wire.channel.request(url, locked = true) }
+        runCurrent()
+        // The request on the wire isn't cancellable from here, so taking the channel waits for it.
+        val taking = async { wire.channel.takeOwnership { } }
+        runCurrent()
+        assertTrue(wire.channel.isOwned)
+        taking.cancel()
+        runCurrent()
+        assertFalse(wire.channel.isOwned)
+        wire.answer(LockAnswer.ACKNOWLEDGED)
+        assertEquals(LockAnswer.ACKNOWLEDGED, first.await())
+        val next = async { wire.channel.request(url, locked = true) }
+        runCurrent()
+        assertEquals(2, wire.sent.size)
+        wire.answer(LockAnswer.ACKNOWLEDGED)
+        assertEquals(LockAnswer.ACKNOWLEDGED, next.await())
+    }
+
+    @Test
     fun `an abandoned acquisition is recorded as possibly landing later, not as retired`() = runTest {
         val wire = FakeWire()
         val mark = wire.channel.mark()

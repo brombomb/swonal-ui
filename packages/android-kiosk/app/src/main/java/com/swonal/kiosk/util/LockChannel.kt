@@ -102,8 +102,14 @@ class LockChannel(private val send: suspend (url: String, locked: Boolean) -> Se
      */
     suspend fun takeOwnership(cancelOnTheWire: () -> Unit): Owner {
         owned.value = true
-        cancelOnTheWire()
-        wire.lock()
+        try {
+            cancelOnTheWire()
+            wire.lock()
+        } catch (e: Throwable) {
+            // Cancelled (or failed) before it owned the wire: never leave everyone else shut out.
+            owned.value = false
+            throw e
+        }
         return Owner()
     }
 
