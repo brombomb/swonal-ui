@@ -1232,6 +1232,62 @@ async def test_a_release_stuck_closing_the_port_ends_in_an_exit(manual_checks, e
         await _release(bridge)
 
 
+class _HangingOffBoard(_Board):
+    """disable_resistance() blocks once `hang` is set, until `release_off` is (a write stuck inside
+    swolectl)."""
+
+    def __init__(self, log: list, name: str = "board") -> None:
+        super().__init__(log, name)
+        self.hang = threading.Event()
+        self.release_off = threading.Event()
+
+    def disable_resistance(self) -> None:
+        if self.hang.is_set():
+            self.log.append((self.name, "disable_resistance_blocked"))
+            assert self.release_off.wait(10.0), "test never released the stuck write"
+        super().disable_resistance()
+
+
+async def test_a_release_whose_own_weight_off_hangs_ends_in_an_exit(
+    manual_checks, exits, monkeypatch
+):
+    """The release's own disengage hangs while the loop still ticks: #240's supervision declares
+    the link lost once that write is DISENGAGE_WRITE_STUCK_SEC old, the loop's reconnect then
+    waits (paused) behind the release's _cmd_lock, and the watchdog ends a supervised daemon once
+    that pause has run out. The release then refuses: no Stock launch."""
+    monkeypatch.setattr(motor_bridge_mod, "DISENGAGE_WRITE_STUCK_SEC", 0.3)
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 0.05)
+    clock = _Clock()
+    log: list = []
+    board = _HangingOffBoard(log)
+    bridge = await _live_bridge(board, clock, factory=lambda port: _Board(log, "second"))
+    watchdog = bridge._loop_stall
+    board.hang.set()
+    release = asyncio.ensure_future(bridge.release_port())
+    try:
+        assert await _wait_for(lambda: ("board", "disable_resistance_blocked") in log)
+        assert await _wait_for(lambda: bridge._link_lost)  # the hung write, by its age
+        assert bridge.state == "FAULT" and bridge.weight_enabled is True
+        assert await _wait_for(lambda: bool(watchdog._pauses))  # the reconnect, behind the lock
+        assert not release.done()
+        clock.now += LOOP_STALL_PAUSE_MAX_SEC  # paused that long: still covered
+        assert watchdog.check() is False
+        clock.now += 0.1
+        assert watchdog.check() is True
+        assert exits.codes == [LOOP_STALL_EXIT_CODE]
+        board.release_off.set()
+        with pytest.raises(RuntimeError, match="motor port is not released"):
+            await asyncio.wait_for(release, timeout=5.0)
+        assert bridge.state != "STOCK_MODE"
+        assert bridge.weight_enabled is True
+    finally:
+        board.release_off.set()
+        if not release.done():
+            await asyncio.wait([release], timeout=5.0)
+        _forget(watchdog)
+        await _release(bridge)
+
+
 class _Stalls(logging.Handler):
     """Collects the watchdog's STALLED lines; with `blocked` set, emit() waits for it to clear."""
 
