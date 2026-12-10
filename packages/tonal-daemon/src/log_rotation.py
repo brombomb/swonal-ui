@@ -10,8 +10,8 @@ renames move no data, so nothing written is lost and no logging record is split 
 files (text written in pieces outside logging, such as a traceback printed to stderr, can be).
 Nothing outside this process takes part: there is nothing to coordinate with the supervisor. Each
 log then takes at most about twice its cap on disk, and up to three times while a previous LOG.1
-is left aside as LOG.1.prev (a daemon killed in the middle of a rotation, or a rollback that
-failed; the next successful rotation removes it). A killed daemon can also leave an empty LOG.new
+is left aside as LOG.1.prev (a daemon killed in the middle of a rotation, a rollback that failed,
+or a dup2 that failed; the next successful rotation removes it). A killed daemon can also leave an empty LOG.new
 or a LOG.1.tmp, which the next rotation empties or removes.
 
 daemon.log is the daemon's stdout and stderr (file descriptors 1 and 2), which the daemon did not
@@ -19,10 +19,13 @@ open itself. A thread (LogRotator) checks it every interval: only while fd 2 is 
 (same device and inode as the path), so a daemon run from a terminal, or a log replaced by
 something else, is left alone. The new file is put on fds 1 and 2 with dup2, so every writer in
 this process (logging, uvicorn, print, a traceback at exit) goes on into it. A child process that
-inherited those fds keeps writing to LOG.1 until it exits. A rotation that fails at any step leaves
-LOG where it was, so the fds stay on it. If something else renames LOG to LOG.1 (a tool, or a
-daemon from before this scheme), fds 1 and 2 are left on LOG.1: each check first puts a new log on
-them once one can be opened (reattach_stdio_log).
+inherited those fds keeps writing to LOG.1 until it exits. A rotation whose file operations fail
+(creating, linking or renaming) leaves LOG where it was, so the fds stay on it. A dup2 that fails
+once the new LOG is in place (EBADF, say) can't be undone: the fds it didn't move write to LOG.1,
+which the kiosk's bug report doesn't include, until a later check moves them. If something else
+renames LOG to LOG.1 (a tool, or a daemon from before this scheme), fds 1 and 2 are left on LOG.1
+the same way. Each check first puts the current LOG on fds left on LOG.1, once it can be opened
+(reattach_stdio_log).
 
 Python 3.8 compatible. Nothing here raises into the daemon: a failure is logged once per streak
 and the daemon goes on as before.
@@ -134,9 +137,11 @@ def _move_stdio_to_new_file(
     touched (a stdout on a stalled pipe must not hold every handler's lock).
 
     With `rename` (`on_path` is then `path`), the log is rotated: the new file is created first, as
-    LOG.new, then put in place by _rename_into_place (`path` stays present throughout). A failure at
-    any step leaves `path` where it was and the previous LOG.1 kept. Raises OSError if any of that
-    fails.
+    LOG.new, then put in place by _rename_into_place (`path` stays present throughout), and LOG.1.prev
+    is removed only once the new file is on the fds. A failure in those file operations leaves `path`
+    where it was and the previous LOG.1 kept. A dup2 that fails after the new file is in place (EBADF,
+    say) can't be undone: the fds not yet moved go on writing to LOG.1 until a later check reattaches
+    them (reattach_stdio_log), and LOG.1.prev is kept. Raises OSError if any of that fails.
     """
     try:
         on_disk = os.stat(on_path)
@@ -180,6 +185,10 @@ def _move_stdio_to_new_file(
                 os.dup2(new_fd, fd)
         finally:
             os.close(new_fd)
+        if rename:
+            # Only once the fds are on the new log: after a failed dup2 output still goes to LOG.1,
+            # so the backup before it is kept too.
+            _remove_quietly(previous_path(path))
     finally:
         for handler in reversed(handlers):
             handler.release()
@@ -212,7 +221,8 @@ def _rename_into_place(path: str, new_path: str) -> None:
        moment both names are the same file, and `path` keeps its name.
     3. `new_path` is renamed over `path`, atomically: `path` is never missing, so a line the
        supervisor appends (`>>`) at any moment lands in the old file (now LOG.1) or the new one.
-    4. LOG.1.prev is removed, also one a daemon killed mid-rotation left.
+    The caller removes LOG.1.prev (also one a daemon killed mid-rotation left) once its writers are
+    on the new file.
     On a failure `path` hasn't moved: LOG.1's link to it is dropped, the previous LOG.1 put back and
     `new_path` removed, and OSError raised.
     """
@@ -245,7 +255,6 @@ def _rename_into_place(path: str, new_path: str) -> None:
             _remove_quietly(backup)
         _remove_quietly(new_path)
         raise
-    _remove_quietly(previous)
 
 
 def _replace_quietly(src: str, dst: str) -> None:
@@ -272,7 +281,11 @@ def rotate_stdio_log(
 
     Returns True if it rotated: `path` made LOG.1 and a new `path` put on those of `fds` that wrote to
     it, under every logging handler's lock (see _move_stdio_to_new_file). Raises OSError if a step
-    fails (`path` and the fds then where they were, the previous LOG.1 kept).
+    fails. If a file operation failed (creating, linking or renaming), `path` and the fds are where
+    they were and the previous LOG.1 is kept. If only a dup2 failed, after the new `path` was in place,
+    the fds it didn't move still write to LOG.1 (the old file), which the kiosk's bug report doesn't
+    include, until a later check reattaches them to `path` (reattach_stdio_log); the previous LOG.1
+    is kept as LOG.1.prev until a rotation completes.
     """
     try:
         current = os.fstat(fds[-1])
@@ -294,8 +307,9 @@ def reattach_stdio_log(
     """Move `fds` back to `path` if they were left on LOG.1 (the last of `fds`, stderr, writes to it).
 
     Something that renamed `path` to LOG.1 without giving this process a new one (a tool, or a daemon
-    from before this rotation scheme; a rotation here never moves `path`) leaves stdout and stderr on
-    LOG.1, which later checks then never rotate. This opens `path` again for append
+    from before this rotation scheme), or a rotation here whose dup2 failed once the new `path` was
+    in place, leaves stdout and stderr on LOG.1, which later checks then never rotate. This opens
+    `path` again for append
     (whether it is missing or the supervisor's log lines have created it since) and puts it on those
     of `fds` that write to LOG.1, the same way a rotation does (_move_stdio_to_new_file, without the
     rename). Returns True if it moved them. Raises OSError if `path` can't be opened or put on them.
@@ -350,6 +364,7 @@ def rename_and_reopen(log_file: IO[str], path: str, warn: bool = True) -> tuple[
         if warn:
             logger.warning("Could not rotate %s: %s", path, exc)
         return log_file, False
+    _remove_quietly(previous_path(path))
     _close_quietly(log_file)
     return new_file, True
 
@@ -389,7 +404,7 @@ class LogRotator(threading.Thread):
         except Exception as exc:  # noqa: BLE001 - must never end the daemon
             if not self._stranded:
                 self._stranded = True
-                logger.warning("The daemon's output is left in %s (the log was renamed), and can't be put back "
+                logger.warning("The daemon's output is left in %s (the log was renamed away from it), and can't be put back "
                                "on %s yet (trying again every %g s): %s", rotated_path(self.path), self.path,
                                self.every, exc)
             return False
@@ -404,7 +419,8 @@ class LogRotator(threading.Thread):
     def check_once(self) -> bool:
         """One check; True if it rotated. A failure is logged the first time only, never raised.
 
-        Output left on LOG.1 (the log renamed away by something else) is first moved back (reattach_once).
+        Output left on LOG.1 (the log renamed away by something else, or a rotation's failed dup2) is
+        first moved back (reattach_once).
         """
         self.reattach_once()
         try:

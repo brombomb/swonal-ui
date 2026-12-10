@@ -369,6 +369,63 @@ def test_a_failed_link_into_place_keeps_the_previous_backup(log_fds, monkeypatch
     _assert_no_leftovers(log)
 
 
+def _failing_dup2(monkeypatch, fails_for):
+    """os.dup2 that fails with EBADF for the target fds in `fails_for` (as with a lowered RLIMIT_NOFILE)."""
+    real_dup2 = os.dup2
+
+    def dup2(fd, fd2, *args, **kwargs):
+        if fd2 in fails_for:
+            raise OSError(9, "Bad file descriptor")
+        return real_dup2(fd, fd2, *args, **kwargs)
+
+    monkeypatch.setattr(log_rotation.os, "dup2", dup2)
+
+
+def test_a_failed_dup2_keeps_the_previous_backup_until_the_output_is_reattached(log_fds, monkeypatch):
+    # The new log is in place before the dup2s, so a failed dup2 can't be undone: the output goes on
+    # into LOG.1 (the old file), and the backup before it is kept until a rotation completes.
+    log, out, err = log_fds
+    _with_a_previous_backup(log)
+    log_bytes = log.read_bytes()
+    old = _ino(log)
+    _failing_dup2(monkeypatch, {out, err})
+
+    with pytest.raises(OSError):
+        rotate_stdio_log(str(log), CAP, fds=(out, err), streams=[])
+    monkeypatch.undo()
+
+    previous = Path(log_rotation.previous_path(str(log)))
+    assert previous.read_bytes() == b"the previous backup\n", "kept while the output still goes to LOG.1"
+    assert _ino(out) == _ino(err) == _ino(rotated_path(str(log))) == old != _ino(log)
+    assert log.read_bytes() == b""
+
+    assert reattach_stdio_log(str(log), fds=(out, err), streams=[]) is True
+    assert _ino(out) == _ino(err) == _ino(log)
+    os.write(err, b"err\n")
+    assert log.read_bytes() == b"err\n"
+    assert Path(rotated_path(str(log))).read_bytes() == log_bytes
+
+    # The next rotation completes and drops the kept backup.
+    os.write(err, b"x" * CAP)
+    assert rotate_stdio_log(str(log), CAP, fds=(out, err), streams=[]) is True
+    assert not previous.exists()
+
+
+def test_a_dup2_that_fails_for_stderr_only_leaves_just_stderr_to_reattach(log_fds, monkeypatch):
+    log, out, err = log_fds
+    old = _ino(log)
+    _failing_dup2(monkeypatch, {err})
+
+    with pytest.raises(OSError):
+        rotate_stdio_log(str(log), CAP, fds=(out, err), streams=[])
+    monkeypatch.undo()
+
+    assert _ino(out) == _ino(log) != old
+    assert _ino(err) == _ino(rotated_path(str(log))) == old
+    assert reattach_stdio_log(str(log), fds=(out, err), streams=[]) is True
+    assert _ino(out) == _ino(err) == _ino(log)
+
+
 def test_a_previous_backup_that_cannot_be_set_aside_moves_nothing(log_fds, monkeypatch):
     log, out, err = log_fds
     backup = _with_a_previous_backup(log)
@@ -922,6 +979,22 @@ def test_a_librespot_log_deleted_while_open_is_replaced_by_the_new_file(tmp_path
         new.flush()
         assert path.read_text() == "new\n"
         assert not Path(log_rotation.replacement_path(str(path))).exists()
+    finally:
+        new.close()
+
+
+def test_a_librespot_rotation_removes_a_previous_backup_a_killed_rotation_left(tmp_path):
+    path = tmp_path / "swonal-librespot.log"
+    previous = Path(log_rotation.previous_path(str(path)))
+    previous.write_text("set aside by a killed daemon\n")
+    f = open(path, "a")  # noqa: SIM115 - the rotation closes it
+    f.write("old\n")
+
+    new, rotated = rename_and_reopen(f, str(path))
+    try:
+        assert rotated and f.closed
+        assert not previous.exists()
+        assert Path(rotated_path(str(path))).read_text() == "old\n"
     finally:
         new.close()
 
