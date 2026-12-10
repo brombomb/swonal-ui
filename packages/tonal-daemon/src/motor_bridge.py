@@ -66,9 +66,10 @@ LINK_RECONNECT_INTERVAL_SEC = 1.0
 # After the reconnect disengage, how long to wait for the board's own enable latch to read off.
 # Without that the outage continues and the link is retried.
 LINK_DISENGAGE_CONFIRM_SEC = 1.0
-# How long a bring-up waits, at its end, for the first sample after a WEIGHT OFF that went past
-# the lock after its own confirmation (see _await_latest_disengage_write_confirmed()).
-BRING_UP_LATEST_OFF_CONFIRM_SEC = 0.5
+# A telemetry-loop cutoff's disengage still pending after this long (waiting for _cmd_lock or a
+# write stuck past swolectl's timeouts) is cancelled by the next cutoff that wants one, which
+# starts a fresh one (see _loop_stop_busy()).
+LOOP_STOP_STUCK_SEC = 10.0
 # The latch must read off in every new sample seen for this long (and in at least
 # LINK_DISENGAGE_SETTLE_SAMPLES of them). swolectl's reader does read(512) with a 0.1 s timeout,
 # so frames arrive in batches up to ~100 ms old: the first sample after the write can predate the
@@ -424,9 +425,21 @@ class MotorBridge:
         # release_port()), not by a good tick.
         self._fault_alerted = False
         self._loop_fault_disengage_at: Optional[float] = None
-        # The fail-safe's disengage in flight, if any: it runs beside the telemetry loop, which
-        # keeps supervising meanwhile (see _telemetry_loop_failsafe()). One at a time.
-        self._loop_fault_off_task: Optional[asyncio.Task] = None
+        # The telemetry loop's cutoffs (heartbeat watchdog, uncommanded-engage guard, bar tilt,
+        # inactivity, the fail-safe) never await their disengage: one task at a time runs it
+        # beside the loop, which keeps polling the reader and the heartbeat meanwhile (see
+        # _dispatch_loop_stop()). A failure of a cutoff whose failure used to raise out of the
+        # tick is handed back to the loop (_loop_stop_error) and raised by its next tick.
+        self._loop_stop_task: Optional[asyncio.Task] = None
+        self._loop_stop_kind = ""
+        self._loop_stop_started = 0.0  # when that task was started (monotonic)
+        self._loop_stop_error: Optional[BaseException] = None
+        # A handed-back loop-stop failure is pending or was raised, and no disengage write has
+        # returned since: good ticks then neither end the error streak nor reset the link-error
+        # count, so failures that alternate with the ticks that retry them still escalate (link
+        # loss after LINK_LOST_IO_ERRORS, the fail-safe after TELEMETRY_LOOP_FAULT_SEC) as when the
+        # tick awaited the stop.
+        self._loop_stop_failing = False
 
         safety_cfg = config.get("safety", {})
         self.max_weight = float(safety_cfg.get("maximum_resistance_lb", 200.0))
@@ -501,17 +514,20 @@ class MotorBridge:
         # disengage and waits for the board to confirm off. The telemetry-loop fail-safe leaves
         # the disengage to it meanwhile (see _telemetry_loop_failsafe()).
         self._bring_up_sends_disengage = False
-        # The latest disengage write: the one record the disengage confirmation reads (see
-        # _board_disengage_confirmed()). Every disengage write (WEIGHT OFF and the cutoffs, the
-        # telemetry-loop fail-safe's, a bring-up's or reconnect's own) goes through
-        # _write_disengage(), which sets it. _off_write_gen counts the writes started, so only the
-        # latest one's end is recorded. _off_write_outcome: None before any write (and after a
-        # read-only bring-up or reconnect, see _mark_disengaged()), "pending" while it runs,
-        # "failed" if it raised, "returned" once it returned. _off_write_baseline: the sample that
-        # was current when it returned, which confirms nothing.
+        # The disengage-write record: the one record the disengage confirmation reads (see
+        # _latest_disengage_write_confirmed()), kept across ALL writers. Every disengage write
+        # (WEIGHT OFF and the cutoffs, the fail-safe's, a bring-up's or reconnect's own) goes
+        # through _write_disengage(), which updates it when the write starts and when it ends,
+        # whichever write that is. _off_write_gen counts the writes started (a "did one start
+        # since?" counter). _off_writes_in_flight: started, not ended. _off_write_failed: a write
+        # raised or was cancelled, and none has returned since. _off_write_boundary: the sample
+        # that was current when the most recent write RETURNED (from any writer, in completion
+        # order); only a sample after it confirms. None before any write (and after a read-only
+        # bring-up or reconnect, see _mark_disengaged()).
         self._off_write_gen = 0
-        self._off_write_outcome: Optional[str] = None
-        self._off_write_baseline: Any = None
+        self._off_writes_in_flight = 0
+        self._off_write_failed = False
+        self._off_write_boundary: Any = None
         self._bring_up_offs: list = []
         self._off_epoch = 0
         self._telemetry_callbacks: list[Callable[[dict], Any]] = []
@@ -875,11 +891,12 @@ class MotorBridge:
         idle link with weight_enabled False), the weight may be on: at startup or after the Stock
         app drove the motor nobody knows, and FAULT means a disengage or enable write failed. So
         send a disengage first and wait for the board to report resistance off, as the reconnect
-        does, before saying IDLE_WEIGHT_OFF. A WEIGHT OFF sent past the lock after this bring-up's
-        own disengage write needs a sample after ITS write reading off too: the earlier
-        confirmation says nothing about it (see _await_latest_disengage_write_confirmed()). A latch
-        that reads on after the bring-up's own confirmation, with no later write, stays the
-        uncommanded-engage guard's. If that fails, the link is still brought up (so
+        does, before saying IDLE_WEIGHT_OFF. Then, at commit, with no await left: if ANY
+        disengage write started while it ran (its own, or a WEIGHT OFF sent past the lock, idle
+        re-init included), the write record must be confirmed, by the newest sample being newer
+        than the latest write's completion and reading the latch off (see
+        _latest_disengage_write_confirmed()). Nothing waits for that while holding _cmd_lock: if
+        it isn't confirmed, the bring-up fails closed. If that fails, the link is still brought up (so
         telemetry, the watchdog and WEIGHT OFF keep working) but the bridge ends in FAULT with
         weight_enabled True and raises DisengageNotConfirmedError. A later initialize() retries.
         """
@@ -924,9 +941,9 @@ class MotorBridge:
         # _telemetry_loop_failsafe()), and one that held _cmd_lock before it started has
         # finished: none is pending unseen during its settle window. The count is a backstop.
         fault_events = self._fault_events
-        # This bring-up's own disengage write, if it sends one (the next write). A later one (a
-        # WEIGHT OFF past the lock) must be confirmed by a sample after it before IDLE_WEIGHT_OFF.
-        own_off_write = self._off_write_gen + 1
+        # Disengage writes started before this bring-up: any started after (its own, or a WEIGHT
+        # OFF past the lock) must be confirmed by the record before IDLE_WEIGHT_OFF (see below).
+        off_writes_at_start = self._off_write_gen
         self._bring_up_offs = []
         self._bring_up_sends_disengage = possibly_on
         self._bring_up_active = True  # from here WEIGHT OFF doesn't wait for _cmd_lock
@@ -968,6 +985,9 @@ class MotorBridge:
                     # the weight still read on) that has waited for the lock since must not
                     # engage it now.
                     self._off_epoch += 1
+            # The last await of the bring-up is above: from these link checks to the commit at the
+            # end nothing awaits, so a link lost or a reader that died during the bring-up is seen
+            # here, and nothing can change after the checks before the commit.
             if not self._link_lost and self._controller_link_dead():
                 # The telemetry loop would notice a dead reader, but at startup it has only just
                 # been created, and poll_arm_sensors() swallows write errors. Check the reader
@@ -1021,18 +1041,18 @@ class MotorBridge:
             disengage_error = off_error
         if (
             disengage_error is None
-            and possibly_on
             and checked
-            and self._off_write_gen != own_off_write
-            and not await self._await_latest_disengage_write_confirmed()
+            and self._off_write_gen != off_writes_at_start
+            and not self._latest_disengage_write_confirmed()
         ):
-            # This bring-up's own disengage was confirmed, but a WEIGHT OFF that went past the
-            # lock after its write wrote again, and its returned write is no latch reading:
-            # only a sample after the LATEST write confirms the board off (the same record the
-            # fail-safe reads). None came, or it read the latch on: the weight may be on.
+            # A disengage write went out while this bring-up ran (its own, or a WEIGHT OFF past
+            # the lock, also during an idle re-init), and the record isn't confirmed: the newest
+            # sample is not newer than the latest write's completion, or it reads the latch on or
+            # unknown. A returned write is no latch reading, and nothing waits for one here (that
+            # would hold _cmd_lock): fail closed. A later re-init checks again.
             logger.critical(
-                "Motor bring-up from %s: the latest disengage write (a WEIGHT OFF sent meanwhile) "
-                "was not confirmed by a later sample reading the board's latch off.",
+                "Motor bring-up from %s: the latest disengage write is not confirmed by a newer "
+                "sample reading the board's latch off.",
                 was_state,
             )
             disengage_error = RuntimeError("latest disengage write not confirmed off")
@@ -1347,42 +1367,25 @@ class MotorBridge:
             await self._set_target_weight_unlocked(weight_lb, profile, modifier_pct)
 
     def _latest_disengage_write_confirmed(self) -> bool:
-        """The board-side half of _board_disengage_confirmed(): the board's latch reads off in a
-        sample received after the latest disengage write returned (none pending or failed)."""
-        outcome = self._off_write_outcome
-        if outcome in ("pending", "failed"):
+        """The board-side half of _board_disengage_confirmed(), read from the one record all
+        disengage writers update (see _write_disengage()): no write in flight, none failed since
+        the last one returned, and the newest sample is newer than the latest write's completion
+        (the boundary) and reads the latch off. One snapshot of the sample decides."""
+        if self._off_writes_in_flight or self._off_write_failed:
             return False
         sample = getattr(self._controller, "telemetry", None)
         if getattr(sample, "device_enabled", None) is not False:
             return False
         # swolectl decodes a new MotorTelemetry object per frame: a different object is newer.
-        return not (outcome == "returned" and sample is self._off_write_baseline)
-
-    async def _await_latest_disengage_write_confirmed(self) -> bool:
-        """_latest_disengage_write_confirmed(), waiting up to BRING_UP_LATEST_OFF_CONFIRM_SEC for
-        the first sample after the latest write returned if none has arrived yet; that sample
-        decides. The returned write itself confirms nothing; silence (frames stopped), a pending
-        or failed write, or a lost link confirms nothing either: the caller stays in FAULT."""
-        deadline = time.monotonic() + BRING_UP_LATEST_OFF_CONFIRM_SEC
-        while True:
-            if self._latest_disengage_write_confirmed():
-                return True
-            sample = getattr(self._controller, "telemetry", None)
-            waiting = (
-                self._off_write_outcome == "returned"
-                and sample is self._off_write_baseline
-                and not self._link_lost
-            )
-            if not waiting or time.monotonic() >= deadline:
-                return False
-            await asyncio.sleep(0.02)
+        return sample is not self._off_write_boundary
 
     def _board_disengage_confirmed(self) -> bool:
         """True only when resistance is confirmed disengaged: weight_enabled is False and the
-        board's latch reads off in a sample received after the latest disengage write returned
-        (see _write_disengage()). Not while that write is pending or after it raised, and not on
-        the sample that was current when it returned: that one may have been decoded while it was
-        pending, and swolectl keeps its last sample when frames stop. Every caller reads this one
+        board's latch reads off in a sample received after the latest disengage write completion,
+        across all writers (see _latest_disengage_write_confirmed()). Not while a write is in
+        flight or after one failed, and not on the sample that was current when the latest one
+        returned: that one may have been decoded while it was in flight, and swolectl keeps its
+        last sample when frames stop. Every caller reads this one
         check: the telemetry-loop fail-safe (when it decides, and again once its disengage holds
         _cmd_lock), and the experimental-profile reset."""
         if self.weight_enabled:
@@ -1398,11 +1401,13 @@ class MotorBridge:
         _board_disengage_confirmed() reads. Every disengage write goes through here.
 
         Returns the sample that was current when the write returned (the baseline): it confirms
-        nothing. Nothing moves before the write has ended: while it runs the record says
-        "pending", and a write that raised (or was cancelled) is recorded as "failed", which no
-        sample confirms until a later write returns. A write that ends after a later one started
-        records nothing. With keep_lock_if_cancelled, a cancelled caller still waits for the
-        write to finish (see _finish_even_if_cancelled())."""
+        nothing. While it runs it counts as in flight. When it returns, the boundary moves to the
+        sample current then, whichever write it is: writes that overlap (two WEIGHT OFFs past a
+        bring-up's lock) are confirmed only by a sample after the LAST one to complete. A write
+        that raised (or was cancelled) marks the record failed, which no sample confirms until a
+        later write returns; the boundary moves only on a write that returns. With
+        keep_lock_if_cancelled, a cancelled caller still waits for the write to finish (see
+        _finish_even_if_cancelled())."""
         if hasattr(ctrl, "disable_resistance") and callable(ctrl.disable_resistance):
             write: Any = ctrl.disable_resistance
         elif hasattr(ctrl, "disable_power") and callable(ctrl.disable_power):
@@ -1410,9 +1415,7 @@ class MotorBridge:
         else:
             write = None
         self._off_write_gen += 1
-        gen = self._off_write_gen
-        self._off_write_outcome = "pending"
-        self._off_write_baseline = None
+        self._off_writes_in_flight += 1
         returned = False
         try:
             if write is not None:
@@ -1421,9 +1424,13 @@ class MotorBridge:
             returned = True
         finally:
             baseline = getattr(ctrl, "telemetry", None)
-            if gen == self._off_write_gen:  # a later write's end is the one that counts
-                self._off_write_outcome = "returned" if returned else "failed"
-                self._off_write_baseline = baseline if returned else None
+            self._off_writes_in_flight -= 1
+            if returned:
+                self._off_write_failed = False
+                self._off_write_boundary = baseline
+                self._loop_stop_failing = False  # the write path works again
+            else:
+                self._off_write_failed = True
         return baseline
 
     async def _enable_resistance_unlocked(self) -> None:
@@ -1616,7 +1623,8 @@ class MotorBridge:
             if (
                 not report_off
                 and self._off_write_gen != off_writes
-                and self._off_write_outcome == "returned"
+                and not self._off_writes_in_flight
+                and not self._off_write_failed
             ):
                 # Another disengage write started after this one was queued and returned (e.g.
                 # the cleanup of an enable that ended in this FAULT, which restarts the retry
@@ -2061,16 +2069,20 @@ class MotorBridge:
             if self._bar_tilt_start_time is None:
                 self._bar_tilt_start_time = now
             elif (now - self._bar_tilt_start_time) * 1000.0 >= self.bar_tilt_dwell_ms:
+                if self._loop_stop_busy(now):
+                    return False  # not handled: decided again once that stop has ended
                 logger.warning("Bar Tilt Cutout Triggered! Cable delta=%.1f", delta)
-                await self.disable_resistance()
-                self._bar_tilt_start_time = None
                 event = {
                     "type": "safety_event",
                     "reason": "BAR_TILT_CUTOUT",
                     "delta": round(delta, 1),
-                    "timestamp": time.time(),
                 }
-                self._emit_event(event)
+
+                def written() -> None:  # after the write returned, as before
+                    self._bar_tilt_start_time = None
+                    self._emit_event(dict(event, timestamp=time.time()))
+
+                self._dispatch_loop_stop("Bar tilt cutout", now, on_written=written)
                 return True
         else:
             self._bar_tilt_start_time = None
@@ -2081,15 +2093,20 @@ class MotorBridge:
         now = time.monotonic()
         if now - self.last_heartbeat > self.watchdog_timeout_sec:
             if self.weight_enabled and not self._read_only_link():
+                if self._loop_stop_busy(now):
+                    return False  # not handled: decided again once that stop has ended
                 logger.warning("Heartbeat missed! Emergency disabling resistance.")
-                await self.disable_resistance()
-                self._emit_event(
-                    {
-                        "type": "safety_event",
-                        "reason": "WATCHDOG_HEARTBEAT_TIMEOUT",
-                        "timestamp": time.time(),
-                    }
-                )
+
+                def written() -> None:  # after the write returned, as before
+                    self._emit_event(
+                        {
+                            "type": "safety_event",
+                            "reason": "WATCHDOG_HEARTBEAT_TIMEOUT",
+                            "timestamp": time.time(),
+                        }
+                    )
+
+                self._dispatch_loop_stop("Heartbeat watchdog", now, on_written=written)
                 return True
         return False
 
@@ -2120,20 +2137,26 @@ class MotorBridge:
             return False
 
         if now - self._last_cable_activity_ts >= self.inactivity_cutoff_sec:
+            if self._loop_stop_busy(now):
+                return False  # not handled: decided again once that stop has ended
             logger.warning(
                 "Inactivity Auto-Cutoff triggered after %.1fs with no cable movement!",
                 self.inactivity_cutoff_sec,
             )
-            await self.disable_resistance()
-            self._last_activity_cable_pos = None
-            self._emit_event(
-                {
-                    "type": "safety_event",
-                    "reason": "INACTIVITY_AUTO_CUTOFF",
-                    "timeout_sec": self.inactivity_cutoff_sec,
-                    "timestamp": time.time(),
-                }
-            )
+            timeout_sec = self.inactivity_cutoff_sec
+
+            def written() -> None:  # after the write returned, as before
+                self._last_activity_cable_pos = None
+                self._emit_event(
+                    {
+                        "type": "safety_event",
+                        "reason": "INACTIVITY_AUTO_CUTOFF",
+                        "timeout_sec": timeout_sec,
+                        "timestamp": time.time(),
+                    }
+                )
+
+            self._dispatch_loop_stop("Inactivity cutoff", now, on_written=written)
             return True
         return False
 
@@ -2168,6 +2191,9 @@ class MotorBridge:
         self._link_lost = True
         self._last_reconnect_attempt = 0.0
         self.state = "FAULT"
+        # The reconnect takes over (it disengages first): a pending loop-stop failure is moot.
+        self._loop_stop_error = None
+        self._loop_stop_failing = False
         logger.critical(
             "Motor board serial link LOST (%s). Board telemetry is no longer live; reconnecting. "
             "The board drops resistance when it stops hearing the host.",
@@ -2270,9 +2296,9 @@ class MotorBridge:
         reading: the record is cleared, and the caller keeps the weight counted on unless that
         latch reads off (_read_only_latch_off())."""
         self.weight_enabled = False
-        if not by_write and self._off_write_outcome != "pending":
-            self._off_write_outcome = None
-            self._off_write_baseline = None
+        if not by_write and not self._off_writes_in_flight:
+            self._off_write_failed = False
+            self._off_write_boundary = None
         self._bar_tilt_start_time = None
         self._last_cable_activity_ts = time.monotonic()
         self._last_activity_cable_pos = None
@@ -2453,6 +2479,9 @@ class MotorBridge:
             return False
         if now - self._last_uncommanded_alert_ts < 2.0:
             return False
+        if self._loop_stop_busy(now):
+            # Not handled: the rate limit starts only on a disengage that is actually sent.
+            return False
         self._last_uncommanded_alert_ts = now
         if self.state == "FAULT":
             logger.critical(
@@ -2470,11 +2499,97 @@ class MotorBridge:
                 "timestamp": time.time(),
             }
         )
-        try:
-            await self.disable_resistance()
-        except Exception as exc:
-            logger.critical("Could not disengage uncommanded resistance: %s", exc)
+        self._dispatch_loop_stop("Uncommanded-engage guard", now, raise_to_loop=False)
         return True
+
+    def _loop_stop_busy(self, now: float) -> bool:
+        """A telemetry-loop cutoff's disengage is in flight: the caller does nothing now (one at a
+        time) and decides again on a later tick, once it has ended. One pending for
+        LOOP_STOP_STUCK_SEC (every _cmd_lock holder and swolectl write is bounded, so this should
+        not happen) is cancelled instead, with a CRITICAL line: its write is recorded as failed,
+        so it never counts as off; the bridge enters FAULT with weight_enabled True, the loop gets
+        a link error for it (repeated, they escalate to link loss), and the caller sends a fresh
+        one."""
+        task = self._loop_stop_task
+        if task is None or task.done():
+            return False
+        pending_for = now - self._loop_stop_started
+        if pending_for < LOOP_STOP_STUCK_SEC:
+            return True
+        logger.critical(
+            "%s disengage still pending after %.1f s; cancelling it and sending a fresh one. The "
+            "weight is counted as possibly on (FAULT).",
+            self._loop_stop_kind,
+            pending_for,
+        )
+        task.cancel()
+        self._loop_stop_task = None
+        # Its write may still be running in a worker thread after the cancel releases _cmd_lock:
+        # the weight is possibly on, so FAULT (enables refused) with weight_enabled True. The loop
+        # gets a link error for it, so stops that keep sticking end in link loss and the
+        # reconnect (close, reopen, disengage first) after LINK_LOST_IO_ERRORS, instead of
+        # stacking more stuck writes on the executor.
+        self.state = "FAULT"
+        self.weight_enabled = True
+        if not self.mock_mode:
+            self._loop_stop_error = OSError(
+                5, "%s disengage stuck for %.1f s" % (self._loop_stop_kind, pending_for)
+            )
+            self._loop_stop_failing = True
+        return False
+
+    def _dispatch_loop_stop(
+        self,
+        kind: str,
+        now: float,
+        report_off: bool = True,
+        on_written: Optional[Callable[[], None]] = None,
+        raise_to_loop: bool = True,
+    ) -> None:
+        """Start a telemetry-loop cutoff's disengage as the one loop-stop task (the caller checked
+        _loop_stop_busy() first). It is not awaited: while it waits for _cmd_lock or the write,
+        the loop keeps polling the reader and the heartbeat. The first write goes out at once
+        (the task starts on the next event-loop pass). on_written runs once the write returned
+        (the cutoff's own event and timer reset, as before). A failure is logged, or, with
+        raise_to_loop (the cutoffs whose failure used to raise out of the tick: the watchdog,
+        bar tilt, inactivity), handed to the loop, which raises it on its next tick as before
+        (error streak, link-error accounting). Never left unretrieved on the task."""
+        self._loop_stop_kind = kind
+        self._loop_stop_started = now
+        if self._loop_errors_since is not None:
+            # The fail-safe's retry interval counts from the latest loop stop of any kind.
+            self._loop_fault_disengage_at = now
+        self._loop_stop_task = asyncio.ensure_future(
+            self._run_loop_stop(kind, report_off, on_written, raise_to_loop and not self.mock_mode)
+        )
+
+    async def _run_loop_stop(
+        self,
+        kind: str,
+        report_off: bool,
+        on_written: Optional[Callable[[], None]],
+        raise_to_loop: bool,
+    ) -> None:
+        try:
+            try:
+                await self.disable_resistance(report_off=report_off)
+            except Exception as exc:
+                if raise_to_loop:
+                    self._loop_stop_error = exc  # the loop's next tick raises it
+                    self._loop_stop_failing = True
+                else:
+                    logger.critical("%s disengage failed: %s", kind, exc)
+                return
+            if on_written is not None:
+                on_written()
+        except Exception as exc:  # never an unretrieved exception on the task
+            logger.critical("%s disengage bookkeeping failed: %s", kind, exc)
+
+    async def _settle_loop_stop(self) -> None:
+        """Wait until the loop-stop task in flight, if any, has ended (tests, teardown)."""
+        task = self._loop_stop_task
+        if task is not None and not task.done():
+            await asyncio.wait([task])
 
     def _end_loop_error_streak(self, recovered: bool) -> None:
         """The telemetry loop's error streak is over: a tick succeeded (`recovered`), the link
@@ -2539,8 +2654,9 @@ class MotorBridge:
         reading off). It is sent again at most every TELEMETRY_LOOP_FAULT_RETRY_SEC, counted from
         when the previous write started; after a re-init took the bridge out of FAULT, at once.
         Nothing is sent while a bring-up that sends its own disengage runs (it owns it). The
-        disengage runs as its own task (one at a time), so the loop keeps supervising while it
-        waits for _cmd_lock or the write.
+        disengage is the one loop-stop task shared with the other cutoffs (see
+        _dispatch_loop_stop()): the loop keeps polling meanwhile, nothing is sent while another
+        loop stop is in flight, and one stuck for LOOP_STOP_STUCK_SEC is cancelled and sent again.
 
         The safety_event and the CRITICAL line go out once per FAULT. A good tick ends the error
         streak but not FAULT, so failures that resume afterwards are the same FAULT: they get a
@@ -2553,13 +2669,13 @@ class MotorBridge:
         The disengage is the write only (disable_resistance(report_off=False)): it changes no
         reported state. weight_enabled stays as it was, and FAULT is not cleared when ticks
         succeed again: like the daemon's other FAULTs it lasts until a re-init (Custom mode) or a
-        reconnect after a link loss, both of which send a disengage and wait for the board to
-        report resistance off, or a daemon restart. A bring-up during which a fault event happened
-        (FAULT entered, or a fail-safe disengage write started) stays in FAULT; while a bring-up
-        that sends its own disengage runs, the fail-safe sends nothing. If a re-init clears FAULT
-        while ticks still fail, the next failed tick enters it again. A read-only link sends
-        nothing and keeps its state (see _read_only_link()): only the CRITICAL line and the
-        safety_event."""
+        reconnect after a link loss, both of which send a disengage and need the board to
+        confirm resistance off, a release to Stock mode (release_port()), or a daemon restart.
+        A bring-up during which a fault event happened (FAULT entered, or a fail-safe disengage
+        write started) stays in FAULT; while a bring-up that sends its own disengage runs, the
+        fail-safe sends nothing. If a re-init clears FAULT while ticks still fail, the next
+        failed tick enters it again. A read-only link sends nothing and keeps its state (see
+        _read_only_link()): only the CRITICAL line and the safety_event."""
         since = self._loop_errors_since
         if since is None or now - since < TELEMETRY_LOOP_FAULT_SEC:
             return
@@ -2629,38 +2745,24 @@ class MotorBridge:
             # only be a fault event that ends it in FAULT, retry after retry, so it could never
             # finish while ticks fail. If it fails, the retries resume after it.
             return
-        off_task = self._loop_fault_off_task
-        if off_task is not None and not off_task.done():
-            # One in flight at a time: it may still wait for _cmd_lock (e.g. behind an enable
-            # write). Its own recheck under the lock decides whether it is still needed.
+        if self._loop_stop_busy(now):
+            # One loop stop at a time (it may still wait for _cmd_lock, e.g. behind an enable
+            # write); the fail-safe's own recheck under the lock decides whether it is needed.
             return
         last = self._loop_fault_disengage_at
         if last is not None and now - last < TELEMETRY_LOOP_FAULT_RETRY_SEC:
             return
-        # Also if the disengage fails before its write starts; the write's start sets it again.
-        self._loop_fault_disengage_at = now
-        # Not awaited here: while it waits for _cmd_lock or the write, the loop keeps running its
-        # checks (heartbeat expiry, dead-reader detection, the next retry's timing).
-        self._loop_fault_off_task = asyncio.ensure_future(self._loop_failsafe_disengage())
-
-    async def _loop_failsafe_disengage(self) -> None:
-        """The telemetry-loop fail-safe's disengage, run beside the loop (one at a time). Its
-        failure is caught and logged here, so the task never ends with an unretrieved exception.
-        A failed or cancelled write is recorded as "failed" (see _write_disengage()) and changes
-        no state: it never counts as off, FAULT and weight_enabled stay, and the next failed tick
-        past the retry interval sends it again."""
-        try:
-            # The write only: weight_enabled and FAULT stay as they are (a returned write is no
-            # latch reading). FAULT clears through a re-init or reconnect, which confirm off.
-            await self.disable_resistance(report_off=False)
-        except Exception as off_exc:
-            logger.critical("Telemetry-loop fail-safe disengage failed: %s", off_exc)
-        # FAULT is not set again here: if the bridge left FAULT while the disengage waited for
-        # _cmd_lock, a re-init confirmed the board off meanwhile, and only a failed tick after it
-        # enters FAULT again.
+        # The write only: weight_enabled and FAULT stay as they are (a returned write is no latch
+        # reading). A failed or cancelled one is recorded as failed and changes no state: it never
+        # counts as off, and the next failed tick past the retry interval sends it again. FAULT is
+        # not set again after it: if the bridge left FAULT while it waited for _cmd_lock, a re-init
+        # confirmed the board off meanwhile, and only a failed tick after it enters FAULT again.
+        self._dispatch_loop_stop("Telemetry-loop fail-safe", now, report_off=False, raise_to_loop=False)
 
     async def _hardware_telemetry_loop(self) -> None:
         self._end_loop_error_streak(recovered=False)
+        self._loop_stop_error = None  # a stale loop-stop failure belongs to the old loop
+        self._loop_stop_failing = False
         while True:
             try:
                 if self._link_lost:
@@ -2671,6 +2773,11 @@ class MotorBridge:
                 if self._controller_link_dead():
                     await self._on_link_lost("serial reader stopped (device disconnected?)")
                     continue
+                stop_error, self._loop_stop_error = self._loop_stop_error, None
+                if stop_error is not None:
+                    # A cutoff's disengage failed in its task: raised here as it was when the tick
+                    # awaited it (logged, error streak, link-error accounting).
+                    raise stop_error
 
                 await self._check_watchdog()
 
@@ -2693,8 +2800,9 @@ class MotorBridge:
                     frame.right_cable.velocity,
                 )
                 self._emit_event(frame.model_dump())
-                self._link_io_errors = 0
-                self._end_loop_error_streak(recovered=True)
+                if not self._loop_stop_failing:
+                    self._link_io_errors = 0
+                    self._end_loop_error_streak(recovered=True)
                 await asyncio.sleep(0.033)  # ~30Hz
             except asyncio.CancelledError:
                 raise
@@ -2891,6 +2999,15 @@ class MotorBridge:
     async def release_port(self) -> None:
         """Disengage motor power, stop telemetry loop, and release serial port for Stock mode / shutdown."""
         async with self._cmd_lock:
+            stop = self._loop_stop_task
+            if stop is not None and not stop.done():
+                # A loop stop still waiting for the lock (none is writing: this holds it). The
+                # disengage below replaces it, and it must not run after the release (its cutoff
+                # event would come with no write behind it).
+                stop.cancel()
+            self._loop_stop_task = None
+            self._loop_stop_error = None
+            self._loop_stop_failing = False
             try:
                 await self._disable_resistance_unlocked()
             except Exception as exc:
