@@ -483,13 +483,17 @@ class MotorBridge:
         # disengage and waits for the board to confirm off. The telemetry-loop fail-safe leaves
         # the disengage to it meanwhile (see _telemetry_loop_failsafe()).
         self._bring_up_sends_disengage = False
-        # The latest disengage write raised: no sample confirms off (see
-        # _board_disengage_confirmed()) until a later write returns or a bring-up or reconnect
-        # confirms the board off.
-        self._disengage_write_failed = False
-        # Bring-ups and reconnects that confirmed the board off (_mark_disengaged()): a fail-safe
-        # disengage that waited for _cmd_lock meanwhile is no longer needed (disable_resistance()).
-        self._confirmed_offs = 0
+        # The latest disengage write: the one record the disengage confirmation reads (see
+        # _board_disengage_confirmed()). Every disengage write (WEIGHT OFF and the cutoffs, the
+        # telemetry-loop fail-safe's, a bring-up's or reconnect's own) goes through
+        # _write_disengage(), which sets it. _off_write_gen counts the writes started, so only the
+        # latest one's end is recorded. _off_write_outcome: None before any write (and after a
+        # read-only bring-up or reconnect, see _mark_disengaged()), "pending" while it runs,
+        # "failed" if it raised, "returned" once it returned. _off_write_baseline: the sample that
+        # was current when it returned, which confirms nothing.
+        self._off_write_gen = 0
+        self._off_write_outcome: Optional[str] = None
+        self._off_write_baseline: Any = None
         self._bring_up_offs: list = []
         self._off_epoch = 0
         self._telemetry_callbacks: list[Callable[[dict], Any]] = []
@@ -512,8 +516,6 @@ class MotorBridge:
         # (e.g. a handle button it handles in firmware) while weight_enabled stays False,
         # which would bypass the watchdog and inactivity cutoffs.
         self._last_enable_cmd_ts: float = 0.0
-        self._last_disable_telemetry_obj: Any = None
-        self._disengage_needs_confirmation: bool = False
         self._uncommanded_latch_since: Optional[float] = None
         self._last_uncommanded_alert_ts: float = 0.0
         self._connected_ble_accessories: dict[int, dict[str, Any]] = {}
@@ -1016,7 +1018,7 @@ class MotorBridge:
             )
         self.state = "IDLE_WEIGHT_OFF"
         if possibly_on:
-            self._mark_disengaged()
+            self._mark_disengaged(by_write=checked)
             if checked:
                 logger.warning("Motor bring-up from %s: board reports resistance off.", was_state)
             else:
@@ -1303,37 +1305,60 @@ class MotorBridge:
             await self._set_target_weight_unlocked(weight_lb, profile, modifier_pct)
 
     def _board_disengage_confirmed(self) -> bool:
-        """True only when resistance is confirmed disengaged (including a fresh board frame after disable)."""
+        """True only when resistance is confirmed disengaged: weight_enabled is False and the
+        board's latch reads off in a sample received after the latest disengage write returned
+        (see _write_disengage()). Not while that write is pending or after it raised, and not on
+        the sample that was current when it returned: that one may have been decoded while it was
+        pending, and swolectl keeps its last sample when frames stop. Every caller reads this one
+        check: the telemetry-loop fail-safe (when it decides, and again once its disengage holds
+        _cmd_lock), and the experimental-profile reset."""
         if self.weight_enabled:
             return False
         if self.mock_mode or self._controller is None:
             return True
         if self._link_lost:
             return False
-        if self._disengage_write_failed:
-            # An off sample decoded while that write was pending, before it raised, is no
-            # confirmation of a disengage that may not have reached the board.
+        outcome = self._off_write_outcome
+        if outcome in ("pending", "failed"):
             return False
         sample = getattr(self._controller, "telemetry", None)
         if getattr(sample, "device_enabled", None) is not False:
             return False
-        if self._disengage_needs_confirmation:
-            if sample is self._last_disable_telemetry_obj:
-                return False
-            self._disengage_needs_confirmation = False
-        return True
+        # swolectl decodes a new MotorTelemetry object per frame: a different object is newer.
+        return not (outcome == "returned" and sample is self._off_write_baseline)
 
-    def _confirm_disengage_from_samples_after_now(self) -> None:
-        """After a disengage write returned, only a sample received from now on confirms it (and
-        only while weight_enabled is False: see _board_disengage_confirmed()).
+    async def _write_disengage(self, ctrl: Any, keep_lock_if_cancelled: bool = False) -> Any:
+        """Send one disengage write to `ctrl` and record it as the latest one, the record
+        _board_disengage_confirmed() reads. Every disengage write goes through here.
 
-        _disable_resistance_unlocked() takes its baseline before it awaits the write, so an off
-        sample decoded while the write was pending would count, even if no frame follows it (and
-        swolectl keeps its last sample when frames stop). Called after the disengages that the
-        telemetry-loop fail-safe relies on; the reconnect path takes the same post-write baseline.
-        """
-        self._last_disable_telemetry_obj = getattr(self._controller, "telemetry", None)
-        self._disengage_needs_confirmation = True
+        Returns the sample that was current when the write returned (the baseline): it confirms
+        nothing. Nothing moves before the write has ended: while it runs the record says
+        "pending", and a write that raised (or was cancelled) is recorded as "failed", which no
+        sample confirms until a later write returns. A write that ends after a later one started
+        records nothing. With keep_lock_if_cancelled, a cancelled caller still waits for the
+        write to finish (see _finish_even_if_cancelled())."""
+        if hasattr(ctrl, "disable_resistance") and callable(ctrl.disable_resistance):
+            write: Any = ctrl.disable_resistance
+        elif hasattr(ctrl, "disable_power") and callable(ctrl.disable_power):
+            write = ctrl.disable_power
+        else:
+            write = None
+        self._off_write_gen += 1
+        gen = self._off_write_gen
+        self._off_write_outcome = "pending"
+        self._off_write_baseline = None
+        returned = False
+        try:
+            if write is not None:
+                call = _invoke_controller(write)
+                await (_finish_even_if_cancelled(call) if keep_lock_if_cancelled else call)
+            returned = True
+        finally:
+            baseline = getattr(ctrl, "telemetry", None)
+            if gen == self._off_write_gen:  # a later write's end is the one that counts
+                self._off_write_outcome = "returned" if returned else "failed"
+                self._off_write_baseline = baseline if returned else None
+        return baseline
 
     async def _enable_resistance_unlocked(self) -> None:
         if self._link_lost and not self.mock_mode:
@@ -1401,8 +1426,6 @@ class MotorBridge:
                                 "Fail-safe disengage after the failed enable also failed: %s",
                                 off_exc,
                             )
-                        else:
-                            self._confirm_disengage_from_samples_after_now()
                 raise
             if self._link_lost:
                 # Lost during the enable write. It may have reached the board, so count the weight
@@ -1455,8 +1478,8 @@ class MotorBridge:
     async def _disable_resistance_unlocked(self, report_off: bool = True) -> None:
         """Send the disengage. With report_off False (the telemetry-loop fail-safe, and its cleanup
         of an enable that ended in its FAULT), only the write: weight_enabled and the state stay
-        as they were, and the usual confirmation (_board_disengage_confirmed()) needs a sample
-        received after the write returned."""
+        as they were. Either way the board is confirmed off only by a sample received after the
+        write returned (see _write_disengage() and _board_disengage_confirmed())."""
         self._bar_tilt_start_time = None
         self._mock_sim.clear_bar_tilt()
         self.last_interaction = time.monotonic()
@@ -1468,8 +1491,6 @@ class MotorBridge:
                 "(the reconnect disengages first; use the power switch if in doubt)"
             )
         if self._controller and not self.mock_mode:
-            self._last_disable_telemetry_obj = getattr(self._controller, "telemetry", None)
-            self._disengage_needs_confirmation = True
             if not report_off:
                 # A fault event: a bring-up running now must not clear FAULT on its own settle
                 # window while this write may still be pending.
@@ -1479,25 +1500,12 @@ class MotorBridge:
                     # queued for _cmd_lock (see _telemetry_loop_failsafe()).
                     self._loop_fault_disengage_at = time.monotonic()
             try:
-                if hasattr(self._controller, "disable_resistance") and callable(
-                    self._controller.disable_resistance
-                ):
-                    await _invoke_controller(self._controller.disable_resistance)
-                elif hasattr(self._controller, "disable_power") and callable(
-                    self._controller.disable_power
-                ):
-                    await _invoke_controller(self._controller.disable_power)
+                await self._write_disengage(self._controller)
             except Exception as exc:
                 # Keep weight_enabled=True and enter FAULT so watchdogs keep retrying disengage
                 logger.critical("Hardware disable_resistance FAILED: %s", exc)
-                self._disengage_write_failed = True
                 self.state = "FAULT"
                 raise
-            self._disengage_write_failed = False
-            if not report_off:
-                # A returned write is no latch reading: only a sample received from now on
-                # confirms it.
-                self._confirm_disengage_from_samples_after_now()
         if not report_off:
             return
         self.weight_enabled = False
@@ -1525,18 +1533,14 @@ class MotorBridge:
         # is then sent on the new link and confirmed instead of refused: the old link is dead and
         # the board drops resistance by itself when it stops hearing the host. If the link is
         # still down once we hold the lock, _disable_resistance_unlocked() raises.
-        confirmed_offs = self._confirmed_offs
         async with self._cmd_lock:
-            if (
-                not report_off
-                and self._confirmed_offs != confirmed_offs
-                and self._board_disengage_confirmed()
-            ):
-                # The telemetry-loop fail-safe's decision is stale: a bring-up or reconnect held
-                # the lock meanwhile and confirmed the board off, and nothing since (e.g. a
-                # WEIGHT OFF whose write failed) has undone that confirmation. Main never sent
-                # this write, and if it failed it would set FAULT again without a failed tick
-                # after that confirmation. A failed tick from here on decides again.
+            if not report_off and self._board_disengage_confirmed():
+                # The telemetry-loop fail-safe sends only while the board is not confirmed off,
+                # and that check is made again now that its disengage holds the lock: a bring-up,
+                # reconnect or WEIGHT OFF that held the lock meanwhile may have been confirmed by
+                # a sample after its write. Then this write isn't needed (main never sent it, and
+                # if it failed it would set FAULT again without a failed tick after that
+                # confirmation). A failed tick from here on decides again.
                 logger.info(
                     "Telemetry-loop fail-safe disengage not sent: the board was confirmed off "
                     "while it waited for the command lock."
@@ -2136,10 +2140,7 @@ class MotorBridge:
         try:
             # The write runs in a worker thread: if the caller is cancelled, keep its lock until
             # the write has returned. The confirmation wait below stays cancellable.
-            if hasattr(ctrl, "disable_resistance") and callable(ctrl.disable_resistance):
-                await _finish_even_if_cancelled(_invoke_controller(ctrl.disable_resistance))
-            elif hasattr(ctrl, "disable_power") and callable(ctrl.disable_power):
-                await _finish_even_if_cancelled(_invoke_controller(ctrl.disable_power))
+            after_write = await self._write_disengage(ctrl, keep_lock_if_cancelled=True)
         except Exception as exc:
             if self._motor_commands_allowed():
                 raise
@@ -2147,9 +2148,8 @@ class MotorBridge:
             logger.warning("Read-only: no disengage sent (%s)", exc)
             return False
         # A completed write is not proof the board applied it. Wait for its own feedback, from
-        # samples received after the write returned: one that arrived while it was pending
-        # says nothing about it.
-        after_write = getattr(ctrl, "telemetry", None)
+        # samples received after the write returned (after_write, the sample current then, is
+        # the baseline): one that arrived while it was pending says nothing about it.
         if tap is not None:
             tap.start()
         try:
@@ -2176,12 +2176,19 @@ class MotorBridge:
         sample = getattr(self._controller, "telemetry", None)
         return getattr(sample, "device_enabled", None) is False
 
-    def _mark_disengaged(self) -> None:
-        """After bring_up(disable_first=True) succeeded: weight off, safety timers restarted."""
-        self._confirmed_offs += 1
+    def _mark_disengaged(self, by_write: bool = True) -> None:
+        """After bring_up(disable_first=True) succeeded: weight off, safety timers restarted.
+
+        by_write: the bring-up's own disengage write was confirmed by the board. That write (or a
+        WEIGHT OFF sent past the lock after it) is the latest on record, and stays so: only a
+        sample after it confirms (see _board_disengage_confirmed()). Without it (read-only: no
+        disengage can be sent, and the one tried was refused), the board's own latch is the only
+        reading: the record is cleared, and the caller keeps the weight counted on unless that
+        latch reads off (_read_only_latch_off())."""
         self.weight_enabled = False
-        self._disengage_needs_confirmation = False
-        self._disengage_write_failed = False
+        if not by_write and self._off_write_outcome != "pending":
+            self._off_write_outcome = None
+            self._off_write_baseline = None
         self._bar_tilt_start_time = None
         self._last_cable_activity_ts = time.monotonic()
         self._last_activity_cable_pos = None
@@ -2289,7 +2296,7 @@ class MotorBridge:
                 return False
             self._link_lost = False
             self._link_io_errors = 0
-            self._mark_disengaged()
+            self._mark_disengaged(by_write=confirmed)
             if not confirmed and not self._read_only_latch_off():
                 # Read-only: no disengage was sent, and the board's own latch doesn't read off.
                 # Keep the link (retrying it would change nothing) but don't report the weight off.
