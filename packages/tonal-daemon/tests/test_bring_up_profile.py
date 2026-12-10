@@ -687,13 +687,12 @@ async def test_a_record_is_written_only_from_a_matching_cold_announcement(
     monkeypatch, record_path, announced
 ):
     """A cold announcement that names other firmware is refused and deletes the record (see
-    test_a_restart_after_an_announced_mismatch_is_not_accepted_from_an_old_record). One with no
-    readable version (too short to decode) is refused, and the record of an earlier cold start
-    doesn't vouch for it: a reflash shows on a cold start. Neither writes a record; the next
-    announcement that matches does."""
+    test_a_restart_after_an_announced_mismatch_is_not_accepted_from_an_old_record). So does one
+    with no readable version (too short to decode): the board just started cold, so the record
+    describes an earlier start. Neither writes a record; the next announcement that matches
+    does."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     _write_record(record_path, firmware_version=FIRMWARE, verified_at=1.0)
-    before = record_path.read_bytes()
     log: list = []
     if announced == "mismatched":
         bad = SimpleNamespace(firmware_version="9.9.9.9", serial_number="87654321")
@@ -713,7 +712,11 @@ async def test_a_record_is_written_only_from_a_matching_cold_announcement(
         assert type(raised.value).__name__ == "MotorFirmwareNotVerifiedError"
         assert bridge.state == "FAULT"
         assert "power-cycle" in bridge.firmware_status()["firmware_problem"]
-        assert record_path.read_bytes() == before
+        assert not record_path.exists()
+        # The same, now warm, board after a port reopen: not accepted from any record
+        bridge._controller.last_announcement = None
+        with pytest.raises(DisengageNotConfirmedError, match="power-cycle"):
+            await bridge.initialize()
     assert bridge.firmware_status()["firmware_verified_by"] == "none"
     await _stop_loop(bridge)
 
@@ -1020,6 +1023,126 @@ async def test_a_record_that_could_not_be_deleted_after_a_mismatch_is_not_truste
         await bridge.initialize()
         assert bridge.state == "IDLE_WEIGHT_OFF"
         assert bridge.firmware_status()["firmware_verified_by"] == "last_cold_start"
+    finally:
+        await _stop_loop(bridge)
+
+
+@pytest.mark.parametrize("announced", ["5.3.0.0", None, FIRMWARE])
+async def test_an_announcement_captured_before_a_failed_handshake(
+    monkeypatch, record_path, announced
+):
+    """swolectl keeps the announcement as it arrives, before the rest of its handshake. One
+    naming other firmware, or none readable, deletes the record even if the handshake then
+    times out: the next link to the same board may be warm. A matching one neither saves nor
+    deletes it."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    _write_record(record_path, firmware_version=FIRMWARE, verified_at=1.0)
+    before = record_path.read_bytes()
+    log: list = []
+    board = ProfileBoard("board", log, announcement=SimpleNamespace(firmware_version=announced))
+
+    def handshake_times_out():
+        raise TimeoutError("no bring-up reply from the motor board")
+
+    board.bring_up = handshake_times_out
+    bridge = MotorBridge(_config(), controller=board)
+    with pytest.raises(TimeoutError):
+        await bridge.initialize()
+    try:
+        problem = bridge.firmware_status()["firmware_problem"]
+        if announced == FIRMWARE:
+            assert record_path.read_bytes() == before
+            assert problem == motor_bridge_mod.FIRMWARE_NOT_CHECKED_PROBLEM
+        else:
+            assert not record_path.exists()
+            assert "power-cycle the Tonal to verify motor firmware" in problem
+            if announced:
+                assert "announced firmware 5.3.0.0" in problem
+            else:
+                assert "without a readable firmware version" in problem
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_a_record_delete_cancelled_with_the_bring_up_still_leaves_the_record_untrusted(
+    monkeypatch, record_path, caplog
+):
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    _write_record(record_path, firmware_version=FIRMWARE, verified_at=1.0)
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_failing_remove(path):
+        started.set()
+        release.wait(3.0)
+        raise OSError(30, "Read-only file system")
+
+    monkeypatch.setattr(motor_bridge_mod, "_remove_file_if_present", slow_failing_remove)
+    log: list = []
+    board = ProfileBoard("board", log, announcement=SimpleNamespace(firmware_version="5.3.0.0"))
+    bridge = MotorBridge(_config(), controller=board, controller_factory=lambda port: board)
+    with caplog.at_level("CRITICAL", logger="tonal-daemon.motor"):
+        task = asyncio.ensure_future(bridge.initialize())
+        assert await asyncio.get_running_loop().run_in_executor(None, started.wait, 3.0)
+        task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    try:
+        assert record_path.exists()
+        assert "Could not delete the motor firmware record" in caplog.text
+        board.last_announcement = None  # the same board, now warm
+        with pytest.raises(DisengageNotConfirmedError, match="isn't trusted"):
+            await bridge.initialize()
+        assert bridge.firmware_status()["firmware_verified_by"] == "none"
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_switch_to_custom_during_an_outage_keeps_the_firmware_reason(
+    monkeypatch, record_path
+):
+    """initialize() while the link is lost reconnects; a warm board without a record is kept in
+    FAULT, and the caller gets the firmware reason and the power-cycle hint."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    first = ProfileBoard("old", log, held_lb=MIN_LB)
+    warm = ProfileBoard("warm", log, announcement=None)
+    bridge = MotorBridge(_config(), controller=first, controller_factory=lambda port: warm)
+    await bridge.initialize()
+    try:
+        record_path.unlink()
+        first.break_link()
+        assert await _wait_for(lambda: bridge._link_lost)
+        with pytest.raises(DisengageNotConfirmedError) as raised:
+            await bridge.initialize()
+        assert type(raised.value).__name__ == "MotorFirmwareNotVerifiedError"
+        assert "no record of an earlier cold start" in str(raised.value)
+        assert "power-cycle the Tonal to verify motor firmware" in str(raised.value)
+        assert bridge._controller is warm and bridge._link_lost is False
+        assert bridge.state == "FAULT"
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_an_unconfirmed_disengage_is_reported_before_a_firmware_refusal(
+    monkeypatch, record_path
+):
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.3)
+    log: list = []
+    board = ProfileBoard("warm", log, latch_on=True, announcement=None)
+    board.disable_takes_effect = False
+    bridge = MotorBridge(_config(), controller=board)
+    with pytest.raises(DisengageNotConfirmedError) as raised:
+        await bridge.initialize()
+    try:
+        assert type(raised.value) is DisengageNotConfirmedError
+        assert "did not confirm resistance off" in str(raised.value)
+        assert "power-cycle the Tonal to verify motor firmware" in str(raised.value)
+        assert bridge.state == "FAULT" and bridge.weight_enabled is True
+        assert "no record of an earlier cold start" in bridge.firmware_status()["firmware_problem"]
+        assert not any(isinstance(what, tuple) for who, what in log)  # no profile written
     finally:
         await _stop_loop(bridge)
 
