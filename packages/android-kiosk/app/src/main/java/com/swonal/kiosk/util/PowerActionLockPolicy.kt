@@ -250,7 +250,10 @@ object PowerActionLockPolicy {
         /** Refuse with [StockTonalControl.OWNERSHIP_UNCERTAIN_MESSAGE]. */
         REFUSE_OWNERSHIP_UNCERTAIN,
 
-        /** Refuse with [RECORD_NOT_SAVED_MESSAGE]: the no-answer path's pending-power record isn't on disk. */
+        /**
+         * Refuse with [RECORD_NOT_SAVED_MESSAGE]: the pending-power record isn't on disk (see
+         * [AttemptRecord]); the lock is held until reboot.
+         */
         REFUSE_RECORD_NOT_SAVED,
 
         /** The daemon acknowledged the lock after all: confirm the weight is off first, as usual. */
@@ -389,11 +392,13 @@ object PowerActionLockPolicy {
      * refuses on either path, even if it's over by the next reading ([weightEngagedNow] is checked
      * too).
      *
-     * On [BeforeCommand.GO] [dispatch] runs with the channel still held, so no other lock request
-     * can start between the final check and the command; it is let go once [dispatch] returns or
-     * throws (the command failed, or returned without taking the device down). Anything else runs
-     * [undo] (nothing was sent:
-     * drop the pending-power record); [BeforeCommand.CONFIRM_OFF_FIRST] (this attempt's own
+     * [dispatch] is the only way to the command, and it runs only once [recordDispatchAndRecheck]
+     * said [BeforeCommand.GO], so only after [recordDispatch] reported the record saved: the one
+     * gate, on both paths ([AttemptRecord]). It runs with the channel still held, so no other lock
+     * request can start between the final check and the command; it is let go once [dispatch]
+     * returns or throws (the command failed, or returned without taking the device down). Anything
+     * else runs [undo] (nothing was sent: drop the pending-power record, unless [AttemptRecord]
+     * keeps holding); [BeforeCommand.CONFIRM_OFF_FIRST] (this attempt's own
      * acquisition was acknowledged) then goes round again on the confirm-off path. The channel is
      * released on every way out.
      */
@@ -458,6 +463,86 @@ object PowerActionLockPolicy {
             }
         } finally {
             owner.release()
+        }
+    }
+
+    /**
+     * The pending-power record bookkeeping of one Restart / Shut Down attempt: [untilCommand]'s
+     * `prepare`, `recordDispatch` and `undo`, and the rollback after a quick failure (MainActivity
+     * wires these, so they are tested with [untilCommand]).
+     *
+     * The one invariant: nothing is dispatched without a confirmed, durable
+     * [PendingPowerRecord.Phase.DISPATCH_POSSIBLE] record. [recordDispatch], the record write of
+     * [untilCommand]'s one gate ([recordDispatchAndRecheck]), is true only if that write was saved,
+     * on every path: Restart and Shut Down, confirm-off and no-answer, and a retry while locked until
+     * reboot. Otherwise a later kiosk process in this boot could discard an older record and release
+     * the lock while the command may be running.
+     *
+     * Once a record write fails (failing storage), nothing is rolled back: the attempt is refused
+     * ([BeforeCommand.REFUSE_RECORD_NOT_SAVED]) and the lock is held until reboot. So on failing
+     * storage the kiosk can't restart the device and the owner must power-cycle it: fail-closed by
+     * design (AGENTS.md §2.2).
+     */
+    class AttemptRecord(
+        /** A retry from the locked-until-reboot state: an earlier command may still be pending. */
+        private val retryWhileLocked: Boolean,
+        /** Writes the record in a phase; returns whether it was saved (synced, read back, nothing left over). */
+        private val write: suspend (PendingPowerRecord.Phase) -> Boolean,
+        /** Removes the record; returns whether it is gone from the disk. */
+        private val clear: suspend () -> Boolean
+    ) {
+        /** Whether the motor lock must be held until reboot when the attempt ends. */
+        var lockedUntilReboot = retryWhileLocked
+            private set
+
+        /** A rollback couldn't remove the record from the disk (the lock is held until reboot). */
+        var recordNotCleared = false
+            private set
+
+        /** A record write failed on this attempt: nothing is rolled back. */
+        var writeFailed = false
+            private set
+
+        /**
+         * Before the command: [PendingPowerRecord.Phase.PREPARING] (a kiosk that dies before the
+         * command left nothing pending); a retry keeps an earlier command's record, so it writes
+         * [PendingPowerRecord.Phase.DISPATCH_POSSIBLE]. Returns whether it was saved.
+         */
+        suspend fun prepare(): Boolean {
+            lockedUntilReboot = true
+            val phase = if (retryWhileLocked) PendingPowerRecord.Phase.DISPATCH_POSSIBLE else PendingPowerRecord.Phase.PREPARING
+            return saved(write(phase))
+        }
+
+        /** Immediately before the command: true only if [PendingPowerRecord.Phase.DISPATCH_POSSIBLE] was saved. */
+        suspend fun recordDispatch(): Boolean = saved(write(PendingPowerRecord.Phase.DISPATCH_POSSIBLE))
+
+        /** Nothing was sent: roll back, unless this is a retry or a record write failed (then keep holding). */
+        suspend fun undo() {
+            if (!retryWhileLocked && !writeFailed) rollBack()
+        }
+
+        /** The command was issued: a refused earlier pass's record was written over by this one's. */
+        fun dispatched() {
+            recordNotCleared = false
+        }
+
+        /**
+         * Nothing is pending (nothing was sent, or the command failed quickly): removes the record,
+         * and the lock may be released only once it is gone from the disk. Returns whether it is.
+         */
+        suspend fun rollBack(): Boolean {
+            if (clear()) {
+                lockedUntilReboot = false
+                return true
+            }
+            recordNotCleared = true
+            return false
+        }
+
+        private fun saved(saved: Boolean): Boolean {
+            if (!saved) writeFailed = true
+            return saved
         }
     }
 
@@ -576,8 +661,8 @@ object PowerActionLockPolicy {
         "Restart cancelled: it wasn't tapped again within $WINDOW_S s."
 
     const val RECORD_NOT_SAVED_MESSAGE =
-        "Swonal couldn't save its restart record to storage, so Tonal won't restart. Check free storage " +
-            "and try again, or use the power switch on the back of the Tonal."
+        "Swonal couldn't save its restart record to storage, so Tonal won't restart, and weight stays " +
+            "locked until it does. Check free storage and try again, or use the power switch on the back of the Tonal."
 
     const val RESTART_WEIGHT_ON_MESSAGE =
         "Swonal's motor software isn't answering and Tonal last reported the weight on, so it won't " +
