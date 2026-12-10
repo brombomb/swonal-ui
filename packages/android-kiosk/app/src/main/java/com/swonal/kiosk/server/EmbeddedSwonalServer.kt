@@ -2,7 +2,6 @@ package com.swonal.kiosk.server
 
 import com.swonal.kiosk.model.AccessoryCatalog
 import com.swonal.kiosk.model.LOAD_REFUSED_ENGAGED
-import com.swonal.kiosk.model.SetPlan
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.UnknownExerciseException
 import com.swonal.kiosk.model.WeightLimits
@@ -895,9 +894,10 @@ class EmbeddedSwonalServer(
                 // Only an exercise the kiosk has: on any other, nothing remembered or recorded gives a weight.
                 val exerciseId = (obj["exerciseId"] as? JsonPrimitive)?.takeIf { it.isString }?.content
                     ?.takeIf { id -> repo.uiStateFlow.value.exercises.any { it.id == id } } ?: return invalid("Invalid exerciseId")
-                // A rep goal as a routine's plan takes one (SetPlan), at least 1.
+                // Any whole-number rep goal, as the kiosk's own Next takes a routine's stored one: with Auto-Adjust
+                // OFF it isn't used, and with it ON it picks the remembered weight and the first-time weight as there.
                 val targetReps = (obj["targetReps"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
-                    ?.takeIf { it in 1..SetPlan.MAX_TARGET_REPS } ?: return invalid("Invalid targetReps")
+                    ?: return invalid("Invalid targetReps")
                 autoStep = SwonalRepository.RemoteAutoStep(exerciseId, targetReps)
             }
             if (accessory == null && weightLb == null) return invalid("A step load needs an accessory or a weight_lb")
