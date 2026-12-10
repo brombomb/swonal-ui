@@ -56,6 +56,60 @@ object PendingPowerRecord {
         return false
     }
 
+    /**
+     * The bytes of a record file written atomically: [android.util.AtomicFile] in the app (whose
+     * backup is `<base>.bak`, and `<base>.new` while a write is in progress on newer Android).
+     */
+    interface RecordFile {
+        val base: java.io.File
+        /** The record, or null if there is none (a leftover backup is read, as AtomicFile does). */
+        fun read(): ByteArray?
+        /** Writes and syncs [bytes]; true once on disk. */
+        fun write(bytes: ByteArray): Boolean
+        /** Deletes the record and its backup. */
+        fun delete()
+    }
+
+    /**
+     * The record in a [RecordFile]. Unlike `SharedPreferences.commit()` on Android 6, which can
+     * report success without the file changing after an earlier failed write, [clear] checks the
+     * disk: true only once neither the record nor any backup of it is left.
+     *
+     * [legacyRead] / [legacyClear]: the record as builds before this one kept it (in preferences,
+     * without a phase), read only when there is no file, so an attempt from an older build in this
+     * boot still keeps the motor locked.
+     */
+    class FileStore(
+        private val file: RecordFile,
+        private val bootId: () -> String?,
+        private val elapsedMs: () -> Long,
+        private val legacyRead: () -> Stored? = { null },
+        private val legacyClear: () -> Unit = {}
+    ) : Store {
+        override fun read(): Stored? {
+            val bytes = file.read() ?: return legacyRead()
+            val lines = String(bytes, Charsets.UTF_8).split('\n')
+            // Unparseable: like a record from another boot (an uptime no boot can be at).
+            val elapsed = lines.getOrNull(1)?.toLongOrNull() ?: Long.MAX_VALUE
+            return Stored(lines.getOrNull(0).orEmpty(), elapsed, lines.getOrNull(2)?.takeIf { it.isNotEmpty() })
+        }
+
+        override fun write(phase: Phase): Boolean =
+            file.write("${bootId().orEmpty()}\n${elapsedMs()}\n${phase.name}".toByteArray(Charsets.UTF_8))
+
+        override fun clear(): Boolean {
+            file.delete()
+            legacyClear()
+            return leftovers(file.base).none { it.exists() }
+        }
+
+        companion object {
+            /** The files [android.util.AtomicFile] may leave for [base]. */
+            fun leftovers(base: java.io.File): List<java.io.File> =
+                listOf(base, java.io.File(base.path + ".bak"), java.io.File(base.path + ".new"))
+        }
+    }
+
     /** Tests. */
     class InMemoryStore(var bootId: String = "boot-1", var elapsedMs: Long = 1_000L) : Store {
         @Volatile var stored: Stored? = null

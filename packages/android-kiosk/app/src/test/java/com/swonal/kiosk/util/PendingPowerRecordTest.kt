@@ -82,4 +82,74 @@ class PendingPowerRecordTest {
         // The caller keeps holding; a later process in this boot would too.
         assertTrue(PendingPowerRecord.restore(store, "boot-1", 2_000L))
     }
+
+    /** A record file in a temp directory that mimics AtomicFile, with faults to inject. */
+    private class TempRecordFile(dir: java.io.File) : PendingPowerRecord.RecordFile {
+        override val base = java.io.File(dir, "pending_power_record")
+        private val backup = java.io.File(base.path + ".bak")
+        var deleteDoesNothing = false
+        var deleteLeavesBackup = false
+
+        override fun read(): ByteArray? = when {
+            backup.exists() -> backup.readBytes() // AtomicFile restores a leftover backup
+            base.exists() -> base.readBytes()
+            else -> null
+        }
+
+        override fun write(bytes: ByteArray): Boolean {
+            base.writeBytes(bytes)
+            return true
+        }
+
+        override fun delete() {
+            if (deleteDoesNothing) return
+            if (deleteLeavesBackup && base.exists()) base.copyTo(backup, overwrite = true)
+            base.delete()
+            if (!deleteLeavesBackup) backup.delete()
+        }
+    }
+
+    private fun fileStore(file: TempRecordFile, legacy: PendingPowerRecord.Stored? = null) =
+        PendingPowerRecord.FileStore(file, bootId = { "boot-1" }, elapsedMs = { 1_000L }, legacyRead = { legacy })
+
+    @Test
+    fun `the record file round-trips, and a rollback deletes it from the disk`(@org.junit.jupiter.api.io.TempDir dir: java.io.File) {
+        val file = TempRecordFile(dir)
+        val store = fileStore(file)
+        assertTrue(store.write(PendingPowerRecord.Phase.DISPATCH_POSSIBLE))
+        assertEquals(PendingPowerRecord.Stored("boot-1", 1_000L, "DISPATCH_POSSIBLE"), store.read())
+        assertTrue(PendingPowerRecord.restore(store, "boot-1", 2_000L))
+        assertTrue(PendingPowerRecord.discard(store))
+        assertFalse(file.base.exists())
+        assertFalse(PendingPowerRecord.restore(store, "boot-1", 2_000L))
+    }
+
+    @Test
+    fun `a delete that leaves the record on disk is a failed rollback, and the record still holds`(@org.junit.jupiter.api.io.TempDir dir: java.io.File) {
+        val file = TempRecordFile(dir)
+        val store = fileStore(file)
+        store.write(PendingPowerRecord.Phase.DISPATCH_POSSIBLE)
+        file.deleteDoesNothing = true
+        assertFalse(PendingPowerRecord.discard(store))
+        assertTrue(PendingPowerRecord.restore(fileStore(TempRecordFile(dir)), "boot-1", 2_000L))
+    }
+
+    @Test
+    fun `a backup file left behind is a failed rollback, and the record still holds`(@org.junit.jupiter.api.io.TempDir dir: java.io.File) {
+        val file = TempRecordFile(dir)
+        val store = fileStore(file)
+        store.write(PendingPowerRecord.Phase.DISPATCH_POSSIBLE)
+        file.deleteLeavesBackup = true
+        assertFalse(PendingPowerRecord.discard(store))
+        assertFalse(file.base.exists())
+        // A later process reads the backup, as AtomicFile does.
+        assertTrue(PendingPowerRecord.restore(fileStore(TempRecordFile(dir)), "boot-1", 2_000L))
+    }
+
+    @Test
+    fun `a record from an older build, kept in preferences without a phase, still holds the motor`(@org.junit.jupiter.api.io.TempDir dir: java.io.File) {
+        val legacy = PendingPowerRecord.Stored("boot-1", 1_000L, null)
+        assertTrue(PendingPowerRecord.restore(fileStore(TempRecordFile(dir), legacy), "boot-1", 2_000L))
+        assertFalse(PendingPowerRecord.restore(fileStore(TempRecordFile(dir), legacy.copy(bootId = "boot-0")), "boot-1", 2_000L))
+    }
 }

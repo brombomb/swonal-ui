@@ -331,4 +331,53 @@ class LockChannelTest {
         assertEquals(LockAnswer.NO_ANSWER, second.await())
         assertEquals(20_000L, testScheduler.currentTime)
     }
+
+    @Test
+    fun `no reconciliation while the channel is owned - it waits for the next answer after the release`() = runTest {
+        val daemon = SurvivingDaemon()
+        daemon.hangNext = 1
+        daemon.channel.request(url, locked = true)
+        val owner = daemon.channel.takeOwnership { }
+        // The owner's own answered request: nothing extra goes out on its behalf.
+        assertEquals(LockAnswer.ACKNOWLEDGED, owner.request(url, locked = true))
+        assertEquals(2, daemon.sends)
+        owner.release()
+        // The next answer after the release reconciles.
+        assertEquals(LockAnswer.ACKNOWLEDGED, daemon.channel.request(url, locked = false))
+        assertEquals(4, daemon.sends)
+        assertFalse(daemon.locked)
+    }
+
+    @Test
+    fun `a reconciliation that isn't acknowledged makes the answer an error - the lock state is unknown`() = runTest {
+        for (reconciled in listOf(
+            LockChannel.Sent(LockAnswer.ERROR, abandoned = false),
+            LockChannel.Sent(LockAnswer.NO_ANSWER, abandoned = true),
+            LockChannel.Sent(LockAnswer.NO_ANSWER, abandoned = false)
+        )) {
+            val replies = ArrayDeque(
+                listOf(
+                    LockChannel.Sent(LockAnswer.NO_ANSWER, abandoned = true),
+                    LockChannel.Sent(LockAnswer.ACKNOWLEDGED, abandoned = false),
+                    reconciled
+                )
+            )
+            val channel = LockChannel { _, _ -> replies.removeFirst() }
+            channel.request(url, locked = false)
+            // Acknowledged, but the reconciliation after it wasn't: ERROR, never ACKNOWLEDGED.
+            assertEquals(LockAnswer.ERROR, channel.request(url, locked = true), "$reconciled")
+            assertTrue(replies.isEmpty())
+        }
+        // An acknowledged reconciliation keeps the first answer.
+        val replies = ArrayDeque(
+            listOf(
+                LockChannel.Sent(LockAnswer.NO_ANSWER, abandoned = true),
+                LockChannel.Sent(LockAnswer.ACKNOWLEDGED, abandoned = false),
+                LockChannel.Sent(LockAnswer.ACKNOWLEDGED, abandoned = false)
+            )
+        )
+        val channel = LockChannel { _, _ -> replies.removeFirst() }
+        channel.request(url, locked = false)
+        assertEquals(LockAnswer.ACKNOWLEDGED, channel.request(url, locked = true))
+    }
 }

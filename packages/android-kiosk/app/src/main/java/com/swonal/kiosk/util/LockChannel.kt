@@ -28,7 +28,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  *   request, the newest state asked for is sent once more (to the daemon that answered). A stale
  *   acquisition or release that landed after a newer one is corrected then; one landing even later
  *   than that is the window D1 closes. A late acquisition only leaves the motor locked (weight
- *   off), the safe direction.
+ *   off), the safe direction. While a Restart / Shut Down owns the channel no reconciliation is
+ *   sent (its requests are its own decision's); it waits for the next answer after the release.
+ *   The caller whose answer triggered it gets the worse of the two: a reconciliation that wasn't
+ *   acknowledged leaves the lock state unknown, which is [LockAnswer.ERROR].
  *
  * [send] returns the answer and whether the request was abandoned (sent, then neither answered nor
  * refused). It must close its connection when cancelled.
@@ -63,7 +66,7 @@ class LockChannel(private val send: suspend (url: String, locked: Boolean) -> Se
         /** Sends [locked] at once (nobody else is on the wire). */
         suspend fun request(url: String, locked: Boolean): LockAnswer {
             check(!released.get()) { "released" }
-            return sendNow(next(locked), url, locked)
+            return sendNow(next(locked), url, locked, mayReconcile = false)
         }
 
         /** Lets everyone else back on the channel (once; later calls do nothing). */
@@ -89,7 +92,7 @@ class LockChannel(private val send: suspend (url: String, locked: Boolean) -> Se
             try {
                 // Superseded: a newer request asked for the other state. Never send a stale state.
                 if (synchronized(state) { newestLocked != locked }) return LockAnswer.NO_ANSWER
-                return sendNow(mine, url, locked)
+                return sendNow(mine, url, locked, mayReconcile = true)
             } finally {
                 wire.unlock()
             }
@@ -145,12 +148,15 @@ class LockChannel(private val send: suspend (url: String, locked: Boolean) -> Se
         ++generation
     }
 
-    /** Sends one request (holding the wire), then reconciles once if it is due (see the class comment). */
-    private suspend fun sendNow(mine: Long, url: String, locked: Boolean): LockAnswer {
+    /**
+     * Sends one request (holding the wire), then, if [mayReconcile] (not while owned), reconciles
+     * once if it is due (see the class comment), returning the worse of the two answers.
+     */
+    private suspend fun sendNow(mine: Long, url: String, locked: Boolean, mayReconcile: Boolean): LockAnswer {
         val sent = send(url, locked)
         val reconcile = synchronized(state) {
             note(mine, locked, sent)
-            if (!sent.abandoned && sent.answer != LockAnswer.NO_ANSWER && reconcilePending) {
+            if (mayReconcile && !sent.abandoned && sent.answer != LockAnswer.NO_ANSWER && reconcilePending) {
                 reconcilePending = false
                 newestLocked?.let { it to ++generation }
             } else {
@@ -162,6 +168,9 @@ class LockChannel(private val send: suspend (url: String, locked: Boolean) -> Se
             try {
                 val again = send(url, newest)
                 synchronized(state) { note(generationOfResend, newest, again) }
+                // Not acknowledged (an error, bytes without a complete status, or silence): the
+                // daemon's lock state is unknown now, whatever the first answer said.
+                if (again.answer != LockAnswer.ACKNOWLEDGED) return LockAnswer.ERROR
             } catch (e: kotlinx.coroutines.CancellationException) {
                 synchronized(state) { reconcilePending = true }
                 throw e
