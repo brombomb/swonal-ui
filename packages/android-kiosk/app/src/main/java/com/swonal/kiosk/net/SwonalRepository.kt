@@ -4642,8 +4642,16 @@ class SwonalRepository(
         }
 
     /** What [setWeightTracked] did, and the [weightIntentSeq] it took (sent, or owed), or null if none. */
-    /** [cutDown]: refused because the range or the mode would have sent less or more than asked. */
-    private class WeightSendResult(val result: MotorSend, val seq: Long?, val cutDown: Boolean = false)
+    /**
+     * [cutDown]: refused because the range or the mode would have sent less or more than asked.
+     * [heldForBoardLink]: not sent, shown or owed, because the motor reports its board link down.
+     */
+    private class WeightSendResult(
+        val result: MotorSend,
+        val seq: Long?,
+        val cutDown: Boolean = false,
+        val heldForBoardLink: Boolean = false
+    )
 
     /** Unit tests only: runs once [sendLifterWeight]'s send is done, before its weight is scoped to the lifter. */
     @Volatile
@@ -4857,7 +4865,8 @@ class SwonalRepository(
      *   itself: a step, exercise or workout change's own (see [sendAttachmentAndWeight]: the change
      *   is held, and the lifter told), the engine's Work-In partner weight (the set's log follows it
      *   up), a phone's Work-In partner weight ([applyWorkInWeight] owes it and tells the lifter
-     *   itself), and one a refusal left owed ([deliverOwedWeight]).
+     *   itself), one a refusal left owed ([deliverOwedWeight]), and a coach weight target
+     *   ([executeCoachAction]: approved for one lifter, and a held load can outlast them).
      * @param byLifter true for a weight, mode or modifier the lifter set themselves (by default, a
      *   send allowed while engaged: the kiosk's own buttons): the launch restore never replaces it
      *   ([noteLifterTookOverLaunchRestore]).
@@ -4891,6 +4900,17 @@ class SwonalRepository(
     ): WeightSendResult {
         beforeSetWeightForTest?.invoke()
         if (_uiStateFlow.value.authRequired) return WeightSendResult(MotorSend.REFUSED, null)
+        // A coach load refused before it counts as the lifter's change (below): one that sends
+        // nothing doesn't take over from a switch's or the launch's load. Checked again below, against
+        // the command that is sent.
+        if (refuseIfCutDown) {
+            if (weightCommandFor(weightLb, profileMode, modifierPct).weightLb != round(weightLb * 2.0) / 2.0) {
+                return WeightSendResult(MotorSend.REFUSED, null, cutDown = true)
+            }
+            if (!allowWhileEngaged && !owedIfLinkLost && motorBoardLinkLost()) {
+                return WeightSendResult(MotorSend.NO_LINK, null, heldForBoardLink = true)
+            }
+        }
         if (byLifter) {
             noteLifterTookOverLaunchRestore()
             noteLifterWeightChange()
@@ -4915,7 +4935,7 @@ class SwonalRepository(
         val requireDisengaged = !allowWhileEngaged
         if (requireDisengaged && motorBoardLinkLost()) {
             val owedSeq = if (owedIfLinkLost) oweWeightUntilLinkBack(command) else null
-            return WeightSendResult(MotorSend.NO_LINK, owedSeq)
+            return WeightSendResult(MotorSend.NO_LINK, owedSeq, heldForBoardLink = owedSeq == null)
         }
 
         // Optimistic target update so rapid +/-5 taps accumulate without server RTT loss
@@ -9974,8 +9994,13 @@ class SwonalRepository(
                     }
                     return
                 }
-                // No link took it, and none owes it (that one goes out once the board link is back): it
-                // never left the kiosk. Show the load the motor still has, and keep the button to retry.
+                // A target not held for the board link (nothing was shown or sent), or a load no link took
+                // while a motor is expected (shown, not sent: show the motor's load again). Either way it
+                // never left the kiosk: keep the button to retry.
+                if (send.heldForBoardLink) {
+                    _effectsFlow.tryEmit(KioskEffect.ShowMessage(MOTOR_UNREACHABLE_NOT_CHANGED))
+                    return
+                }
                 if (send.result == MotorSend.NO_LINK && send.seq == null && motorLinkExpected()) {
                     _telemetryFlow.update {
                         it.copy(targetWeightLb = before.targetWeightLb, profileMode = before.profileMode, modifierPct = before.modifierPct)

@@ -249,6 +249,26 @@ class CoachSuggestionTest {
     }
 
     @Test
+    fun `a target tapped on a stale board-link-down frame keeps its button once the daemon is gone`() = withCoachRepo {
+        repo.askCoach("set weight to 50 pounds")
+        awaitCoachReply()
+        val action = repo.uiStateFlow.value.coachAction!!
+        reportBoardLinkLost()
+        // The daemon goes away, and with it any motor the kiosk still expects.
+        repo.motorLinkGraceMs = 300L
+        repo.localDaemon.stop()
+        withTimeoutUntil { !repo.localDaemon.connected.value }
+        delay(600)
+        clear()
+
+        repo.executeCoachAction(action)
+        awaitMessage(MOTOR_UNREACHABLE_NOT_CHANGED)
+        settle()
+        assertEquals(emptyList<String>(), motorCommands())
+        assertSame(action, repo.uiStateFlow.value.coachAction)
+    }
+
+    @Test
     fun `a load no link carried keeps its button and the load the motor has`() = withCoachRepo {
         repo.setWeight(45.0)
         awaitCommand("set_weight")
