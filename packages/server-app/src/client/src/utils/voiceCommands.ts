@@ -398,6 +398,36 @@ export function voiceActionWaitsForWeightOff(action: CoachSuggestedAction): bool
   return action.type === 'set_weight_delta' || action.type === 'set_weight_target' || action.type === 'set_mode';
 }
 
+/**
+ * Whether an offer acts on the workout as it stands (the set shown, the routine step, the rest): it goes once the
+ * workout moves on, so a tap never completes or skips a later set than the one it was heard for.
+ */
+export function voiceActionFollowsWorkout(action: CoachSuggestedAction): boolean {
+  return (
+    action.type === 'complete_set' ||
+    action.type === 'next_exercise' ||
+    action.type === 'prev_exercise' ||
+    action.type === 'skip_rest'
+  );
+}
+
+/**
+ * Where the workout stands, for [voiceActionFollowsWorkout]: the session, the exercise, the routine step's set,
+ * and the set boundaries this client has seen ([setGeneration]: a set logged here or by another client, also in
+ * Free Lift, where no step changes).
+ */
+export function voiceWorkoutPosition(
+  sessionId: string | null | undefined,
+  exerciseId: string | null | undefined,
+  step: { stepIndex: number; setNumber: number } | null | undefined,
+  setGeneration: number
+): string {
+  return [sessionId ?? '', exerciseId ?? '', step?.stepIndex ?? '', step?.setNumber ?? '', setGeneration].join('|');
+}
+
+/** Shown instead of a workout offer heard before the workout moved on. */
+export const VOICE_WORKOUT_CHANGED_REPLY = 'The workout changed since. Say it again.';
+
 /** Shown when a tapped coach weight change meets the weight on (the kiosk's own message). */
 export const COACH_LOAD_WHILE_ENGAGED_REPLY = 'Disengage weight before applying Coach load change';
 

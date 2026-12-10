@@ -77,6 +77,9 @@ import {
   voiceActionNeedsEngageControl,
   voiceActionRunsAtOnce,
   voiceActionWaitsForWeightOff,
+  voiceActionFollowsWorkout,
+  voiceWorkoutPosition,
+  VOICE_WORKOUT_CHANGED_REPLY,
   voiceDialRangeReply,
 } from '../utils/voiceCommands';
 
@@ -145,6 +148,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     confirmRepCount,
     cancelRepConfirm,
     setRepCount,
+    setGeneration,
     skipRestTimer,
     skipRest,
     extendRestTimer,
@@ -492,6 +496,17 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     voiceAskSeqRef.current++;
     setPendingVoiceAction(null);
   }, [activeUser?.id]);
+  // A workout offer (a set, a step, a rest) was heard for the workout as it stood: another control moving it on,
+  // or a set logged (here or by another client), drops it.
+  const voiceWorkoutAt = voiceWorkoutPosition(
+    sessionState.activeSessionId,
+    activeExercise?.id,
+    currentStep,
+    setGeneration
+  );
+  useEffect(() => {
+    setPendingVoiceAction((current) => (current && voiceActionFollowsWorkout(current) ? null : current));
+  }, [voiceWorkoutAt]);
   const voiceMicActiveRef = useRef(false);
   const voicePauseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const voicePendingRef = useRef('');
@@ -550,6 +565,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     activeUnit,
     profileMode: telemetry.profile_mode as string,
     modifierPct: telemetry.modifier_pct,
+    workoutAt: voiceWorkoutAt,
   });
   useLayoutEffect(() => {
     executeCompanionVoiceActionRef.current = executeCompanionVoiceAction;
@@ -558,13 +574,19 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
       activeUnit,
       profileMode: telemetry.profile_mode,
       modifierPct: telemetry.modifier_pct,
+      workoutAt: voiceWorkoutAt,
     };
   });
 
-  /** Runs [action] (the latest handler: state may have changed since it was heard) and says what it did. */
-  const runVoiceAction = async (action: CoachSuggestedAction) => {
+  /**
+   * Runs [action] (the latest handler: state may have changed since it was heard) and says what it did. For a
+   * heard command ([ask]): if Voice stopped, a newer utterance or a lifter change came while it ran, what it did
+   * stands, but its reply is no longer the latest, and isn't shown or spoken. A tap's own result is always shown.
+   */
+  const runVoiceAction = async (action: CoachSuggestedAction, ask?: number) => {
     // A "complete set" reply waits for the log and says what it did.
     const confirmText = await executeCompanionVoiceActionRef.current(action);
+    if (ask !== undefined && ask !== voiceAskSeqRef.current) return;
     setVoiceCoachReply(confirmText);
     showToast(`${action.label}: ${confirmText}`);
     speakCoachAudio(spokenVoiceText(confirmText), voiceLatestRef.current.soundMuted);
@@ -574,20 +596,25 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
    * A heard command: a weight off runs at once; an engage is not offered (one tap must not engage the motor), and
    * the reply names the weight button; anything else is offered as a button and changes nothing until tapped.
    * Nothing happens if a newer utterance, Voice stopping or a lifter change ([ask] is stale) came since. The offer
-   * is shown, not spoken: the microphone would hear it, and a new utterance replaces the offer.
+   * is shown, not spoken: the microphone would hear it, and a new utterance replaces the offer. A workout offer
+   * isn't made once the workout moved on since it was heard ([workoutAt]).
    */
-  const takeHeardVoiceAction = async (action: CoachSuggestedAction, ask: number) => {
+  const takeHeardVoiceAction = async (action: CoachSuggestedAction, ask: number, workoutAt: string) => {
     if (ask !== voiceAskSeqRef.current) return;
     if (voiceActionRunsAtOnce(action)) {
       setPendingVoiceAction(null);
-      await runVoiceAction(action);
+      await runVoiceAction(action, ask);
       return;
     }
     if (voiceActionNeedsEngageControl(action)) {
       setVoiceCoachReply(VOICE_ENGAGE_REPLY);
       return;
     }
-    const { activeUnit: unit, profileMode, modifierPct } = voiceLatestRef.current;
+    const { activeUnit: unit, profileMode, modifierPct, workoutAt: workoutNow } = voiceLatestRef.current;
+    if (voiceActionFollowsWorkout(action) && workoutAt !== workoutNow) {
+      setVoiceCoachReply(VOICE_WORKOUT_CHANGED_REPLY);
+      return;
+    }
     setPendingVoiceAction(offeredVoiceAction(action, unit, profileMode, modifierPct));
     setVoiceCoachReply(VOICE_SUGGESTION_REPLY);
   };
@@ -619,10 +646,11 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     if (!trimmed) return;
     setLastVoiceHeard(trimmed);
     const ask = ++voiceAskSeqRef.current;
+    const workoutAt = voiceLatestRef.current.workoutAt;
     setPendingVoiceAction(null);
     // A weight-off phrase anywhere ("next set, rack it") runs at once, also with no lifter active.
     if (isDisengageVoiceCommand(trimmed)) {
-      await runVoiceAction(VOICE_WEIGHT_OFF_ACTION);
+      await runVoiceAction(VOICE_WEIGHT_OFF_ACTION, ask);
       return;
     }
     if (!activeUser) return;
@@ -630,7 +658,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     const fastAction = matchClientVoiceCommand(trimmed, activeUnit);
     const handledClientSide = fastAction !== null;
     if (fastAction) {
-      await takeHeardVoiceAction(fastAction, ask);
+      await takeHeardVoiceAction(fastAction, ask, workoutAt);
     }
 
     try {
@@ -662,7 +690,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
               : rawServerAction
             : null;
         if (safeServerAction && !handledClientSide) {
-          await takeHeardVoiceAction(safeServerAction, ask);
+          await takeHeardVoiceAction(safeServerAction, ask, workoutAt);
         } else if (!handledClientSide && ask === voiceAskSeqRef.current) {
           setVoiceCoachReply(data.reply);
           speakCoachAudio(spokenVoiceText(data.reply), voiceLatestRef.current.soundMuted);

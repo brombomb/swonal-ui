@@ -477,6 +477,9 @@ export function useSwonalState() {
   const setRepTrackerRef = useRef(new SetRepTracker());
   const setRepCountRef = useRef(0);
   const [setRepCount, setSetRepCount] = useState(0);
+  // The tracker's generation as of its last reset: changes at each set boundary this client sees (a set logged
+  // here or by another client, reps reset, workout started or ended, a new set key), also in Free Lift.
+  const [setGeneration, setSetGeneration] = useState(0);
   const setKey = setKeyOf({
     userId: activeUser?.id,
     stepIdx: currentStepIdx,
@@ -506,6 +509,7 @@ export function useSwonalState() {
   const resetSetReps = useCallback(() => {
     setRepTrackerRef.current.reset();
     publishSetReps(setRepTrackerRef.current.setReps);
+    setSetGeneration(setRepTrackerRef.current.generation);
   }, [publishSetReps]);
   useEffect(() => {
     // New user, routine step or exercise: a new set (the tracker also notices on the next frame).
@@ -2254,6 +2258,7 @@ export function useSwonalState() {
     logCompletedSet,
     completeSet,
     setRepCount,
+    setGeneration,
     resetReps,
     repConfirm,
     confirmRepCount,
