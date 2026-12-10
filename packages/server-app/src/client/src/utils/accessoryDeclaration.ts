@@ -119,7 +119,8 @@ export class AccessoryDeclaration {
    * An earlier mount, owner [owner], held a declaration when it went away (a reload, or a remount such as Lock Now),
    * or had cleared it with no reply settling that yet. The step that owed it isn't shown any more, so it is cleared,
    * naming [owner], once the server's daemon link reads connected ([reconnected]). [unsavedClear]: that mount's clear
-   * was answered `NOT_PERSISTED`, so it is sent again only after a daemon link drop ([linkDropped]), as before.
+   * was owed as unsaved (answered `NOT_PERSISTED`, or followed or refused by a declaration answered `persisted:
+   * false`), so it is sent again only after a daemon link drop ([linkDropped]), as before.
    * With no [owner] kept (a page from before owner ids, whose declaration named none), the clear names this mount's
    * own, as `server-app` forwards no clear naming none: the daemon then refuses it (`NOT_OWNER`) and that
    * declaration stays held until an app declares again, which fails safe.
