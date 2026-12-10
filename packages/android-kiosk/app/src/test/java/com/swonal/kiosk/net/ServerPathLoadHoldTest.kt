@@ -903,7 +903,11 @@ class ServerPathLoadHoldTest {
         holdSupport: Boolean = true,
         /** Experimental modes turned off while the step weight is owed, before the set is logged. */
         optOutWhileOwed: Boolean = false,
+        weightLb: Double = 60.0,
+        modifierPct: Int? = null,
     ) {
+        /** The direct daemon's `/health` fields besides the hold's (its weight range, say). */
+        val healthExtra = AtomicReference("")
         val fake = FakeServer()
         val motorLb = AtomicReference(25.0)
         val daemonUp = AtomicBoolean(false)
@@ -914,7 +918,8 @@ class ServerPathLoadHoldTest {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 if (daemonUp.get() && request.path == "/health") {
                     // A daemon with the hold reports it (#238); an older one has no such field.
-                    return MockResponse().setResponseCode(200).setBody(if (holdSupport) """{"step_load_hold":false}""" else "{}")
+                    val fields = listOfNotNull(""""step_load_hold":false""".takeIf { holdSupport }, healthExtra.get().ifEmpty { null })
+                    return MockResponse().setResponseCode(200).setBody(fields.joinToString(",", "{", "}"))
                 }
                 if (!daemonUp.get() || !request.getHeader("Upgrade").equals("websocket", ignoreCase = true)) {
                     return MockResponse().setResponseCode(404)
@@ -951,7 +956,7 @@ class ServerPathLoadHoldTest {
 
             // A Companion's step weight waits for that set: it holds the button (kept for the direct link, which is down).
             if (profile != null) assertTrue(repo.setExperimentalModesEnabled(true))
-            repo.applyRemoteStepLoad("s1", null, 60.0, profile, null, null) { statuses += it }
+            repo.applyRemoteStepLoad("s1", null, weightLb, profile, modifierPct, null) { statuses += it }
             assertEquals(StepLoadStatus.OWED, statuses.last().state)
             if (optOutWhileOwed) assertTrue(repo.setExperimentalModesEnabled(false))
 
@@ -1089,6 +1094,27 @@ class ServerPathLoadHoldTest {
         assertEquals("standard", resent["profile"]?.jsonPrimitive?.content)
         assertEquals(true, resent[REQUIRE_DISENGAGED]?.jsonPrimitive?.booleanOrNull)
         assertEquals(listOf<Boolean?>(true, false), held.holds())
+    }
+
+    @Test
+    fun `a held experimental step weight sent again in standard is capped for standard, not for the experimental mode`() {
+        // 100 lb in bell_eccentric at +60% (160 lb at the peak) fits a 200 lb daemon; it went through the server as is.
+        val held = HeldStepSentThroughServer(landMs = 60_000L, profile = "bell_eccentric", weightLb = 100.0, modifierPct = 60)
+        val sent = held.fake.loads("set_weight").single()
+        assertEquals(100.0, sent["weight_lb"]?.jsonPrimitive?.content?.toDouble())
+        assertEquals("bell_eccentric", sent["profile"]?.jsonPrimitive?.content)
+        // Experimental modes off, and the daemon's range now tops out at 100 lb: capped for bell_eccentric at +60% that is
+        // 62.5 lb, but the resend goes out in standard, which takes the full 100.
+        assertTrue(held.repo.setExperimentalModesEnabled(false))
+        held.healthExtra.set(""""minimum_resistance_lb":5,"maximum_resistance_lb":100""")
+        held.directLinkUp()
+        waitUntil("the daemon's new range read", timeoutMs = 5_000) { held.repo.uiStateFlow.value.weightLimits.maxLb == 100.0 }
+        held.resendOnce()
+        held.daemonTakesTheWeight(100.0)
+        val resent = held.ofType("set_weight").single()
+        assertEquals(100.0, resent["weight_lb"]?.jsonPrimitive?.content?.toDouble())
+        assertEquals("standard", resent["profile"]?.jsonPrimitive?.content)
+        assertEquals(true, resent[REQUIRE_DISENGAGED]?.jsonPrimitive?.booleanOrNull)
     }
 
     @Test

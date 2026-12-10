@@ -4904,7 +4904,7 @@ class SwonalRepository(
         if (step.userId != activeLifterKey()) return
         // Within the daemon's range as it is now, as an owed weight goes out ([carryOwedWeight]), and in standard if
         // experimental modes were turned off since ([setWeight] sends none then): the hold waits for that.
-        val c = deliverableCommand(weightCommandFor(held.weightLb, held.mode, held.modifierPct))
+        val c = deliverableCommand(held)
         synchronized(weightSendLock) {
             // Still the newest weight intent, or it isn't this step load's to send (the next settle ends it).
             if (weightIntentSeq.get() != step.seq || owedWeight?.seq == step.seq) return
@@ -5084,14 +5084,22 @@ class SwonalRepository(
     private class OwedWeightDelivery(val fromSeq: Long, val toSeq: Long, val command: WeightCommand)
 
     /**
-     * [c] as the kiosk may send it now: an experimental mode goes out in standard once experimental modes are turned
+     * [c] as the kiosk may send it now, within the daemon's range as it is now ([weightCommandFor], clamped for the
+     * profile it goes out in, so a range lowered since never caps a standard weight for the experimental mode; [c] was
+     * clamped as it was taken in, so one already capped for its experimental mode then keeps that, erring lighter): an
+     * experimental mode goes out in standard once experimental modes are turned
      * off, as the opt-out does for the motor's weight while it is off ([syncExperimentalModesToDaemon]). For a weight the
      * kiosk already took on (owed, or a held step weight sent again), which [setWeight] would otherwise refuse each
      * time, leaving it owed (and a held step load's button hold on) for good: also one owed because it was asked for in
      * an experimental mode with them already off (any "disabled" message is shown only as it came in).
      */
     private fun deliverableCommand(c: WeightCommand): WeightCommand =
-        if (Units.isExperimentalMode(c.mode) && !prefs.experimentalModesEnabled) weightCommandFor(c.weightLb, STANDARD_PROFILE, 0) else c
+        if (Units.isExperimentalMode(c.mode) && !prefs.experimentalModesEnabled) {
+            // The profile first, then the clamp: an experimental mode's own (lower) cap must not cut the standard weight.
+            weightCommandFor(c.weightLb, STANDARD_PROFILE, 0)
+        } else {
+            weightCommandFor(c.weightLb, c.mode, c.modifierPct)
+        }
 
     /**
      * The last owed weight that went out ([deliverOwedWeight], [carryOwedWeight]), so a Companion's
@@ -6097,7 +6105,7 @@ class SwonalRepository(
             // A Companion's step weight waits for its own attachment, which goes first.
             if (remoteStepLoad?.let { it.accessory != null && it.hasWeight && it.seq == owed.seq } == true) return
             // In standard if experimental modes were turned off while it was owed: setWeight would refuse it each time.
-            val c = deliverableCommand(weightCommandFor(owed.command.weightLb, owed.command.mode, owed.command.modifierPct))
+            val c = deliverableCommand(owed.command)
             // Sent: the newest weight now, whose own refusal would owe it again.
             if (setWeight(c.weightLb, c.mode, c.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false) == MotorSend.SENT) {
                 owedWeight = null
@@ -6127,7 +6135,7 @@ class SwonalRepository(
             if (remoteStepLoad?.let { it.accessory != null && it.hasWeight && it.seq == owed.seq } == true) return
             // Within the daemon's range as it is now, as setWeight sends it, and in standard if experimental modes were
             // turned off while it was owed.
-            val c = deliverableCommand(weightCommandFor(owed.command.weightLb, owed.command.mode, owed.command.modifierPct))
+            val c = deliverableCommand(owed.command)
             val atMs = monotonicNowMs()
             // Not taken: the enable can't go out on this socket either, and it is still owed.
             if (!sendWeightOn(ws, viaLocal, c, requireDisengaged = true)) return

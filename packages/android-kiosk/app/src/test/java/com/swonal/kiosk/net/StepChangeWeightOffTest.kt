@@ -63,6 +63,7 @@ import org.junit.jupiter.api.Test
 import java.io.File
 import java.nio.file.Files
 import java.util.Collections
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -5636,14 +5637,24 @@ class StepChangeWeightOffTest {
                 while (repo.localDaemon.currentSocket().let { it == null || it === socketA }) delay(20)
             }
             awaitButtonHolds(true, true)
+            // From here on, the weights of the frames the kiosk takes in, in order (one collector takes them one at a time).
+            val takenIn = CopyOnWriteArrayList<Double?>()
+            repo.afterFrameArrivedForTest = { f -> takenIn += f.targetWeightLb }
             replaced.countDown()
-            repo.afterFrameArrivedForTest = null
 
             // B's frames show another weight: A's acknowledgement says nothing about this daemon, so the button stays held.
+            // One tagged at 25.5 lb, and one after it: once that one is taken in, the held A frame and the tagged one were
+            // handled (in order, before it), so any release they caused went out before the flush below.
             repeat(8) {
                 daemonSends("""{"type":"telemetry","weight_enabled":false,"accessory":"ROPE","target_weight_lb":25.0}""")
                 delay(30)
             }
+            daemonSends("""{"type":"telemetry","weight_enabled":false,"accessory":"ROPE","target_weight_lb":25.5}""")
+            daemonSends("""{"type":"telemetry","weight_enabled":false,"accessory":"ROPE","target_weight_lb":25.0}""")
+            withTimeout(5_000) {
+                while (takenIn.indexOf(25.5).let { it < 0 || it == takenIn.lastIndex }) delay(20)
+            }
+            repo.afterFrameArrivedForTest = null
             awaitKioskSocketFlushed()
             assertEquals(listOf<Boolean?>(true, true), buttonHolds(), "released on an acknowledgement from the replaced socket")
             ws.close(1000, null)
