@@ -135,13 +135,21 @@ export const ACCESSORY_REFUSED_WEIGHT_ON = 'Turn the weight off first to change 
 export const WEIGHT_REFUSED_WEIGHT_ON = 'Turn the weight off first to change the weight.';
 export const LOAD_REFUSED_LINK_LOST = "The motor is reconnecting, so that change didn't load. Try again once it is back.";
 /**
- * An app-made load (a step's attachment or weight) refused because the weight is on: it was not loaded, and nothing
- * loads it later or offers to ask again, so the lifter sets them. The attachment and weight go out as two commands,
+ * An app-made load (a step's attachment or weight) refused because the weight is on that is not owed (OwedStepLoad
+ * dropped it, or it couldn't be owed): it was not loaded, and nothing loads it later or offers to ask again, so the
+ * lifter sets them. The attachment and weight go out as two commands,
  * each checked on its own, so the other one may have loaded: the notice doesn't say neither did. Shown until the
  * step changes.
  */
 export const STEP_LOAD_REFUSED_WEIGHT_ON =
   "The weight was on, so this step's attachment, weight or both were not loaded. Turn the weight off and set them yourself before lifting.";
+/**
+ * An app-made load refused because the weight is on, now owed on server-app (see OwedStepLoad): it goes out once a
+ * live frame reads the weight off. Shown until it goes out, the step changes, or it is dropped (then
+ * STEP_LOAD_REFUSED_WEIGHT_ON, or STEP_LOAD_REFUSED_LINK_LOST after a link loss, takes its place).
+ */
+export const STEP_LOAD_OWED_WEIGHT_ON =
+  "The weight is on, so this step's attachment, weight or both load once you turn the weight off.";
 /** As STEP_LOAD_REFUSED_WEIGHT_ON, for an app-made load refused because the motor was reconnecting. */
 export const STEP_LOAD_REFUSED_LINK_LOST =
   "The motor was reconnecting, so this step's attachment, weight or both were not loaded. Once it is back, with the weight off, set them yourself before lifting.";
@@ -155,9 +163,16 @@ export function stepChangeClearsStepLoadRefusal(noticeLoadSeq: number, loadSeqAt
   return noticeLoadSeq <= loadSeqAtLastStepChange;
 }
 
-/** Whether [notice] says a step's load was refused: nothing loads it later, so it stays until the step changes. */
+/**
+ * Whether [notice] says a step's load was refused: nothing loads it later, or (owed) it loads once the weight is
+ * off, so it stays until the step changes (or the owed load goes out).
+ */
 export function isStepLoadRefusal(notice: string): boolean {
-  return notice === STEP_LOAD_REFUSED_WEIGHT_ON || notice === STEP_LOAD_REFUSED_LINK_LOST;
+  return (
+    notice === STEP_LOAD_REFUSED_WEIGHT_ON ||
+    notice === STEP_LOAD_REFUSED_LINK_LOST ||
+    notice === STEP_LOAD_OWED_WEIGHT_ON
+  );
 }
 export const LOAD_REFUSED_LOCKED = "The kiosk is locked, so that change didn't load.";
 

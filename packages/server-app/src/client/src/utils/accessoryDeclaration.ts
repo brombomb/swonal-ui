@@ -2,12 +2,12 @@ import type { AccessoryType } from '../types';
 import { isAccessoryType } from './accessories';
 import { accessoryLabel } from './accessoryLabels';
 
-// The attachment this client declares to the daemon on server-app (the home-server setup), where nothing loads a
-// step's refused attachment later. While a declaration differs from the motor's active attachment, the daemon holds a
-// Smart Handle / Bar press that would engage (`expect_accessory`, DECISIONS section 8), so the lifter can't start the
-// step on the old attachment by button (on a HANDLES -> BAR step, with the bar-tilt cutout disarmed). A kiosk that
-// serves the page holds step loads and declares them itself, so this is used only where step loads go out as flagged
-// `set_accessory` / `set_weight`.
+// The attachment this client declares to the daemon on server-app (the home-server setup), where a step's refused
+// attachment loads only once the weight is off (OwedStepLoad), and not at all once that is dropped. While a
+// declaration differs from the motor's active attachment, the daemon holds a Smart Handle / Bar press that would
+// engage (`expect_accessory`, DECISIONS section 8), so the lifter can't start the step on the old attachment by
+// button (on a HANDLES -> BAR step, with the bar-tilt cutout disarmed). A kiosk that serves the page holds step loads
+// and declares them itself, so this is used only where step loads go out as flagged `set_accessory` / `set_weight`.
 
 /** The safety_event reason for a Smart Handle / Bar engage the daemon held for a declared attachment. */
 export const ACCESSORY_PENDING = 'ACCESSORY_PENDING';
@@ -93,8 +93,9 @@ export class AccessoryDeclaration {
   }
 
   /**
-   * The step's attachment this client sent last was refused (the weight on, or the motor link down): nothing loads
-   * it later, so it is declared until it is on the motor. Not when the last live frame already shows it there (then
+   * The step's attachment this client sent last was refused (the weight on, or the motor link down): it isn't on the
+   * motor until the weight is off (when an owed one goes out, OwedStepLoad) or someone sets it, so it is declared
+   * until it is on the motor. Not when the last live frame already shows it there (then
    * a declaration still held for it is cleared).
    */
   stepAttachmentRefused(active: AccessoryType | null): Record<string, unknown> | null {
