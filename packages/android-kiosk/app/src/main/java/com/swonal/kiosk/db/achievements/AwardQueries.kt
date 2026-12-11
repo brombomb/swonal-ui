@@ -8,6 +8,7 @@ import com.swonal.kiosk.achievements.AwardSetRow
 import com.swonal.kiosk.achievements.AwardState
 import com.swonal.kiosk.achievements.AwardWorkout
 import com.swonal.kiosk.achievements.EarnedAward
+import com.swonal.kiosk.achievements.TopSetTally
 import com.swonal.kiosk.achievements.awardWorkoutOf
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.history.PrLog
@@ -303,25 +304,36 @@ internal fun exercisesUnlocked(c: SQLiteConnection): Map<String, ExerciseInfo> =
         out
     }
 
-/** [awardWorkoutsUnlocked]'s query, one row per (workout, exercise, mode); bind the lifter as ?1. */
+/** A set's weight when it has reps ≥ 1 and a finite weight, else NULL: the sets the heaviest set and top sets are taken from. */
+private val LIFTED_LB = "CASE WHEN sl.reps_completed >= 1 AND ${finiteSql("sl.weight_lb")} THEN sl.weight_lb END"
+
+/**
+ * [awardWorkoutsUnlocked]'s query, one row per (workout, exercise, mode, [LIFTED_LB]); bind the lifter as
+ * ?1. Columns: session, start, exercise, mode, the lifted weight (NULL for sets without reps or with a
+ * non-finite weight), sets, reps, finite volume, the most reps among them, and the most reps among those
+ * with reps ≥ 1 (NULL when none has reps). Splitting by weight is what gives each exercise its top set
+ * (the most reps at its heaviest weight) in one sorted pass; most groups hold one or a few weights.
+ */
 internal val AWARD_WORKOUTS_SQL = """
     $LIVE_WORKOUTS
-    SELECT sl.session_id, ws.started, sl.exercise_id, sl.mode,
+    SELECT sl.session_id, ws.started, sl.exercise_id, sl.mode, $LIFTED_LB AS lifted_lb,
            COUNT(*), COALESCE(SUM(sl.reps_completed), 0),
            COALESCE(SUM(CASE WHEN ${finiteSql("sl.volume_lb")} THEN sl.volume_lb END), 0.0),
-           MAX(CASE WHEN sl.reps_completed >= 1 AND ${finiteSql("sl.weight_lb")} THEN sl.weight_lb END)
+           MAX(sl.reps_completed),
+           MAX(CASE WHEN sl.reps_completed >= 1 THEN sl.reps_completed END)
     FROM live_ws ws
     JOIN set_logs sl ON sl.session_id = ws.id
     WHERE COALESCE(sl.user_id, ws.user_id) = ?1 AND sl.deleted_at_ms IS NULL
-    GROUP BY sl.session_id, sl.exercise_id, sl.mode
+    GROUP BY sl.session_id, sl.exercise_id, sl.mode, lifted_lb
 """.trimIndent()
 
 /**
  * [userId]'s workouts (live sessions with at least one of their live sets and a readable start), each
  * aggregated exactly as [awardWorkoutOf] would aggregate its rows. Sets are grouped per (workout,
- * exercise, mode) in SQL, so the rows read grow with workouts × exercises, not with sets: the
- * heaviest set per group skips bodyweight exercises here ([exercises]), and modes are normalized here,
- * as [awardWorkoutOf] does both per row.
+ * exercise, mode, lifted weight) in SQL, so the rows read grow with workouts × exercises × the weights
+ * used, not with sets: the heaviest set skips bodyweight exercises here ([exercises]), modes are
+ * normalized here, and each exercise's top set is merged across its modes and weights here, as
+ * [awardWorkoutOf] does all three per row.
  */
 internal fun awardWorkoutsUnlocked(c: SQLiteConnection, userId: String, exercises: Map<String, ExerciseInfo>): List<AwardWorkout> {
     val builders = LinkedHashMap<String, WorkoutBuilder>()
@@ -332,16 +344,20 @@ internal fun awardWorkoutsUnlocked(c: SQLiteConnection, userId: String, exercise
             val w = builders.getOrPut(sessionId) { WorkoutBuilder(sessionId, IsoTime.parseUtcMs(s.getText(1))) }
             val exerciseId = s.getText(2)
             val exercise = exercises[exerciseId]
-            w.sets += s.getInt(4)
-            w.reps += s.getLong(5)
-            w.volumeLb += s.getDouble(6)
-            if (!s.isNull(7) && exercise?.bodyweight != true) {
-                val heaviest = s.getDouble(7)
-                if (w.heaviestLb.let { it == null || heaviest > it }) w.heaviestLb = heaviest
-            }
+            val lifted = if (s.isNull(4)) null else s.getDouble(4)
+            w.sets += s.getInt(5)
+            w.reps += s.getLong(6)
+            w.volumeLb += s.getDouble(7)
+            val bodyweight = exercise?.bodyweight == true
+            if (lifted != null && !bodyweight && w.heaviestLb.let { it == null || lifted > it }) w.heaviestLb = lifted
             w.exerciseIds += exerciseId
             w.catalogGroups += exercise?.muscleGroup
             explorerModeOf(if (s.isNull(3)) null else s.getText(3))?.let { w.modes += it }
+            if (!s.isNull(9)) {
+                // A lifted weight implies reps ≥ 1, so the group's most reps are the most at that weight.
+                val repsAtLifted = if (lifted == null) 0 else s.getInt(8)
+                w.topSets.getOrPut(exerciseId) { TopSetTally() }.add(lifted, repsAtLifted, s.getInt(9), bodyweight)
+            }
         }
     }
     if (builders.isEmpty()) return emptyList()
@@ -492,7 +508,10 @@ private class WorkoutBuilder(val sessionId: String, val startMs: Long) {
     val exerciseIds = HashSet<String>()
     val catalogGroups = HashSet<String?>()
     val modes = HashSet<String>()
+    val topSets = HashMap<String, TopSetTally>()
 
-    fun build(partnerJoinMs: Long?) =
-        AwardWorkout(sessionId, startMs, sets, reps, volumeLb, prs, heaviestLb, exerciseIds, catalogGroups, modes, partnerJoinMs)
+    fun build(partnerJoinMs: Long?) = AwardWorkout(
+        sessionId, startMs, sets, reps, volumeLb, prs, heaviestLb, exerciseIds, catalogGroups, modes, partnerJoinMs,
+        topSets.mapValues { it.value.topSet() }
+    )
 }

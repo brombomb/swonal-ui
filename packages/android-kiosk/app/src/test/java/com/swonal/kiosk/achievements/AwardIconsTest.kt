@@ -29,7 +29,10 @@ class AwardIconsTest {
         0x1F3AF to "direct hit",
         0x1F305 to "sunrise",
         0x1F4AA to "flexed biceps",
-        0x1F52D to "telescope"
+        0x1F52D to "telescope",
+        0x1F4C8 to "chart increasing",
+        0x1F199 to "UP! button",
+        0x1F382 to "birthday cake"
     )
 
     private fun codePoints(s: String): List<Int> = s.codePoints().toArray().toList()
@@ -66,7 +69,8 @@ class AwardIconsTest {
             AwardId.PRS_SET to "🏆", AwardId.EXERCISES_TRIED to "🌎", AwardId.REPS to "🔁",
             AwardId.HEAVY_HITTER to "🔨", AwardId.PR_HAUL to "🌟", AwardId.BIG_DAY to "🚀",
             AwardId.WORK_IN to "👥", AwardId.FULL_BODY_WEEK to "🎯", AwardId.COMEBACK to "🌅",
-            AwardId.STRONG_WEEK to "💪", AwardId.MODE_EXPLORER to "🔭"
+            AwardId.STRONG_WEEK to "💪", AwardId.MODE_EXPLORER to "🔭", AwardId.NEW_HIGH to "📈",
+            AwardId.LEVEL_UP to "🆙", AwardId.ANNIVERSARY to "🎂"
         )
         assertEquals(AwardId.entries.toSet(), picks.keys)
         for ((id, icon) in picks) assertEquals(icon, AwardIcons.of(id), "$id")

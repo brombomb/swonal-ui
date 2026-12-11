@@ -196,7 +196,7 @@ internal object AwardsCollectionModel {
             }
             AwardId.STRONG_WEEK, AwardId.FULL_BODY_WEEK ->
                 if (entry == null) BadgeStatus.DoneThisWeek else bar(entry, unit, weekly = true)?.let { BadgeStatus.Progress(it) } ?: rule
-            AwardId.PR_HAUL, AwardId.BIG_DAY, AwardId.COMEBACK -> rule
+            AwardId.PR_HAUL, AwardId.BIG_DAY, AwardId.COMEBACK, AwardId.NEW_HIGH, AwardId.LEVEL_UP, AwardId.ANNIVERSARY -> rule
             AwardId.TOTAL_WEIGHT, AwardId.WORKOUTS, AwardId.WEEKLY_STREAK, AwardId.PRS_SET,
             AwardId.EXERCISES_TRIED, AwardId.REPS, AwardId.HEAVY_HITTER -> throw IllegalArgumentException("$id is a ladder")
         }

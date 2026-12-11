@@ -3,6 +3,7 @@ package com.swonal.kiosk.db.achievements
 import androidx.sqlite.execSQL
 import com.swonal.kiosk.achievements.AwardId
 import com.swonal.kiosk.achievements.AwardState
+import com.swonal.kiosk.achievements.AwardTopSet
 import com.swonal.kiosk.achievements.awardWorkoutOf
 import com.swonal.kiosk.db.DatabaseClosedException
 import com.swonal.kiosk.db.SwonalDatabase
@@ -484,7 +485,56 @@ class AwardQueriesDbTest {
             assertEquals(setOf("eccentric", "chains", "spotter", "smart_flex", "burnout"), w1.modes)
             // Taylor's set; the empty-lifter set belongs to no one.
             assertEquals(at("2026-11-02 09:09"), w1.partnerJoinMs)
+            // Press: c7 (no lifter, so Alex's) over c1, c2 and c5's infinite weight; row: c6, as c3 has no reps.
+            assertEquals(
+                mapOf(
+                    press to AwardTopSet(130.0, 10, bodyweight = false),
+                    row to AwardTopSet(80.0, 10, bodyweight = false),
+                    pullUp to AwardTopSet(null, 5, bodyweight = true),
+                    grip to AwardTopSet(40.0, 10, bodyweight = false)
+                ),
+                w1.topSets
+            )
         }
+    }
+
+    @Test
+    fun `top sets merge an exercise's modes as awardWorkoutOf does, and the set beating the third exercise levels up`() = runBlocking {
+        val now = at("2026-11-20 12:00")
+        fun set(id: String, sessionId: String, local: String, exercise: String, weight: String, reps: Int, mode: String = "standard") =
+            rawSet(id, sessionId, IsoTime.formatUtc(at(local)), exercise, weight, reps, mode = mode)
+        session("w1", at("2026-11-02 09:00"))
+        set("p1", "w1", "2026-11-02 09:01", press, "100", 5)
+        set("r1", "w1", "2026-11-02 09:02", row, "100", 5)
+        set("u1", "w1", "2026-11-02 09:03", pullUp, "0", 8)
+        session("w2", at("2026-11-09 09:00"))
+        // Press at 100 lb in two modes: the most reps at it, 7, beats last time's 5. The heavier set has no reps.
+        set("p2", "w2", "2026-11-09 09:01", press, "100", 5)
+        set("p3", "w2", "2026-11-09 09:02", press, "100", 7, mode = "eccentric")
+        set("p4", "w2", "2026-11-09 09:03", press, "120", 0, mode = "chains")
+        set("r2", "w2", "2026-11-09 09:04", row, "100", 5)
+        // Bodyweight: more reps, whatever the load.
+        set("u2", "w2", "2026-11-09 09:05", pullUp, "20", 9, mode = "spotter")
+        // Row's tie (r2) didn't beat last time; this does, the third exercise.
+        set("r3", "w2", "2026-11-09 09:06", row, "101", 1)
+        rebuildPrLog()
+
+        db.withDb { c ->
+            val workouts = awardWorkoutsUnlocked(c, alex, exercisesUnlocked(c)).sortedBy { it.startMs }
+            for (w in workouts) assertEquals(awardWorkoutOf(w.sessionId, w.startMs, workoutSetRowsUnlocked(c, alex, w.sessionId), w.partnerJoinMs), w)
+            assertEquals(
+                mapOf(
+                    press to AwardTopSet(100.0, 7, bodyweight = false),
+                    row to AwardTopSet(101.0, 1, bodyweight = false),
+                    pullUp to AwardTopSet(null, 9, bodyweight = true)
+                ),
+                workouts.last().topSets
+            )
+        }
+        suspend fun levelUpBy(setId: String) = db.awardsEarnedBySet(setId, now, ny)!!.earned.filter { it.id == AwardId.LEVEL_UP }
+        for (setId in listOf("p2", "p3", "p4", "r2", "u2")) assertEquals(emptyList<Any>(), levelUpBy(setId), setId)
+        assertEquals(listOf(1 to "w2"), levelUpBy("r3").map { it.tier to it.sessionId })
+        assertEquals(listOf("w2"), awards(now = now).earned.filter { it.id == AwardId.LEVEL_UP }.map { it.sessionId })
     }
 
     @Test

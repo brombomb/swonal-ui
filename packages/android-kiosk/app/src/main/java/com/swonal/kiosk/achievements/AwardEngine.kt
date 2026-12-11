@@ -2,16 +2,20 @@ package com.swonal.kiosk.achievements
 
 import com.swonal.kiosk.db.history.HistoryRules
 import com.swonal.kiosk.history.HistoryCalendar
+import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
+import kotlin.math.abs
 
 /**
  * The award rules: one fold over the lifter's workouts, oldest first. Every award is earned in a
  * workout (its date is that workout's start). No DB and no Android UI; the result depends only on the
  * inputs (an out-of-range week start falls back to the device region, as History does).
  *
- * Ladders and the badges that aren't week-based count every workout, future-dated ones included (as
- * Lifetime totals do). The streak and the week-based awards (streak tiers, Strong week, Full-body week,
- * Comeback) use only workouts started at or before `nowMs` (as History's streak does), bucketed by the
- * lifter's week start in the given time zone.
+ * Ladders and the badges that aren't date-based count every workout, future-dated ones included (as
+ * Lifetime totals do). The streak and the date-based awards (streak tiers, Strong week, Full-body week,
+ * Comeback, Anniversary) use only workouts started at or before `nowMs` (as History's streak does),
+ * bucketed by local date in the given time zone (weeks by the lifter's week start).
  */
 object AwardEngine {
 
@@ -29,6 +33,11 @@ object AwardEngine {
 
     /** "No week yet", as [HistoryCalendar.weeklyStreak] marks it. */
     private const val NO_WEEK = Long.MIN_VALUE
+
+    /** "No day yet": no day key ([HistoryCalendar.dayKey], `yyyyMMdd`) is this small. */
+    private const val NO_DAY = Int.MIN_VALUE
+
+    private val UTC: TimeZone = TimeZone.getTimeZone("UTC")
 
     /** One local week's distinct workout days and full-body groups so far. */
     private class WeekTally {
@@ -63,6 +72,11 @@ object AwardEngine {
         val badgeCounts = IntArray(AwardId.entries.size)
         var workIn = false
         var explorer = false
+        var bestVolume = Double.NEGATIVE_INFINITY
+        val lastTopSets = HashMap<String, AwardTopSet>()
+        var firstDay = NO_DAY
+        var anniversaryYears = 0
+        var nextAnniversary = Int.MAX_VALUE // day key of anniversary (anniversaryYears + 1)
 
         val pastDayKeys = HashSet<Int>()
         // Per week, not just the current one: workout order is time order, but a DST fall-back across
@@ -80,7 +94,7 @@ object AwardEngine {
             inWorkout.clear()
             fun badge(id: AwardId, weekKey: Long? = null) = recordBadge(id, w, weekKey, badgeCounts, inWorkout)
 
-            // Ladders and the badges that aren't week-based: every workout, future-dated included.
+            // Ladders and the badges that aren't date-based: every workout, future-dated included.
             val workoutVolume = finite(w.volumeLb)
             volume += workoutVolume
             reps += w.reps
@@ -106,10 +120,23 @@ object AwardEngine {
                 explorer = true
                 badge(AwardId.MODE_EXPLORER)
             }
+            if (index >= AwardCatalog.NEW_HIGH_MIN_PRIOR && workoutVolume > bestVolume + AwardCatalog.EPS) badge(AwardId.NEW_HIGH)
+            if (workoutVolume > bestVolume) bestVolume = workoutVolume
+            if (beatenExercises(w.topSets, lastTopSets) >= AwardCatalog.LEVEL_UP_EXERCISES) badge(AwardId.LEVEL_UP)
+            lastTopSets.putAll(w.topSets)
 
-            // Week-based awards: workouts started by now only.
+            // Date-based awards: workouts started by now only.
             if (w.startMs <= inputs.nowMs) {
                 val day = HistoryCalendar.dayKey(w.startMs, inputs.tz)
+                if (firstDay == NO_DAY) {
+                    firstDay = day
+                    nextAnniversary = anniversaryOf(firstDay, 1)
+                } else if (day >= nextAnniversary) {
+                    // One per workout, for the full years reached: after a gap of several years, one.
+                    anniversaryYears = fullYears(firstDay, day)
+                    nextAnniversary = anniversaryOf(firstDay, anniversaryYears + 1)
+                    badge(AwardId.ANNIVERSARY)
+                }
                 val week = weekOfDay.getOrPut(day) { HistoryCalendar.weekStartEpochDay(day, weekStart) }
                 pastDayKeys += day
                 var tally = tallies[week]
@@ -184,13 +211,15 @@ object AwardEngine {
 
     /**
      * Identity across folds (e.g. before/after a set): ladders (id, tier); Strong/Full-body week
-     * (id, weekKey); PR haul/Big day/Comeback (id, sessionId); Work-in, Mode explorer (id).
+     * (id, weekKey); PR haul/Big day/Comeback/New high/Level up/Anniversary (id, sessionId);
+     * Work-in, Mode explorer (id).
      */
     fun key(a: EarnedAward): String = when (a.id) {
         AwardId.TOTAL_WEIGHT, AwardId.WORKOUTS, AwardId.WEEKLY_STREAK, AwardId.PRS_SET,
         AwardId.EXERCISES_TRIED, AwardId.REPS, AwardId.HEAVY_HITTER -> "${a.id}:${a.tier}"
         AwardId.STRONG_WEEK, AwardId.FULL_BODY_WEEK -> "${a.id}:w${a.weekKey}"
-        AwardId.PR_HAUL, AwardId.BIG_DAY, AwardId.COMEBACK -> "${a.id}:s${a.sessionId}"
+        AwardId.PR_HAUL, AwardId.BIG_DAY, AwardId.COMEBACK, AwardId.NEW_HIGH, AwardId.LEVEL_UP,
+        AwardId.ANNIVERSARY -> "${a.id}:s${a.sessionId}"
         AwardId.WORK_IN, AwardId.MODE_EXPLORER -> a.id.name
     }
 
@@ -231,6 +260,48 @@ object AwardEngine {
     private fun recordBadge(id: AwardId, w: AwardWorkout, weekKey: Long?, counts: IntArray, out: MutableList<EarnedAward>) {
         val instance = ++counts[id.ordinal]
         out += EarnedAward(id, instance, null, AwardCatalog.badgePoints(id), w.sessionId, w.startMs, weekKey)
+    }
+
+    /**
+     * How many exercises of [topSets] (this workout's) beat their top set last time ([lastTopSets]: each
+     * exercise's top set in the latest earlier workout that had one, as the in-workout Last time line
+     * picks it). An exercise with no last time doesn't count. Weighted: heavier by more than
+     * [AwardCatalog.EPS], or the same weight (within it) with more reps; bodyweight: more reps.
+     */
+    private fun beatenExercises(topSets: Map<String, AwardTopSet>, lastTopSets: Map<String, AwardTopSet>): Int {
+        var beaten = 0
+        for ((exerciseId, now) in topSets) {
+            val last = lastTopSets[exerciseId] ?: continue
+            if (beats(now, last)) beaten++
+        }
+        return beaten
+    }
+
+    private fun beats(now: AwardTopSet, last: AwardTopSet): Boolean {
+        if (now.bodyweight != last.bodyweight) return false
+        if (now.bodyweight) return now.reps > last.reps
+        val weight = now.weightLb ?: return false
+        val lastWeight = last.weightLb ?: return false
+        return weight > lastWeight + AwardCatalog.EPS || (abs(weight - lastWeight) <= AwardCatalog.EPS && now.reps > last.reps)
+    }
+
+    /**
+     * Day key (`yyyyMMdd`) of the [years]-th anniversary of day key [first]: [first] plus [years] years by
+     * [Calendar], so Feb 29 gives Feb 28 in a common year.
+     */
+    private fun anniversaryOf(first: Int, years: Int): Int {
+        val c = Calendar.getInstance(UTC, Locale.US)
+        c.clear()
+        c.set(first / 10000, first / 100 % 100 - 1, first % 100)
+        c.add(Calendar.YEAR, years)
+        return c.get(Calendar.YEAR) * 10000 + (c.get(Calendar.MONTH) + 1) * 100 + c.get(Calendar.DAY_OF_MONTH)
+    }
+
+    /** Full years from day key [first] to day key [day]: the most anniversaries ([anniversaryOf]) on or before [day]. */
+    private fun fullYears(first: Int, day: Int): Int {
+        var years = day / 10000 - first / 10000
+        if (years > 0 && day < anniversaryOf(first, years)) years--
+        return years.coerceAtLeast(0)
     }
 
     /** A non-finite workout value (corrupt data) adds nothing, so it can't poison a running total. */

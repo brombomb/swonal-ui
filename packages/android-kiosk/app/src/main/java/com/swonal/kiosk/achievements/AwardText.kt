@@ -55,6 +55,9 @@ object AwardText {
         AwardId.COMEBACK -> "Comeback"
         AwardId.STRONG_WEEK -> "Strong week"
         AwardId.MODE_EXPLORER -> "Mode explorer"
+        AwardId.NEW_HIGH -> "New high"
+        AwardId.LEVEL_UP -> "Level up"
+        AwardId.ANNIVERSARY -> "Anniversary"
     }
 
     /**
@@ -72,7 +75,8 @@ object AwardText {
             AwardId.EXERCISES_TRIED -> count(t, "exercise", "exercises")
             AwardId.REPS -> count(t, "rep", "reps")
             AwardId.PR_HAUL, AwardId.BIG_DAY, AwardId.WORK_IN, AwardId.FULL_BODY_WEEK,
-            AwardId.COMEBACK, AwardId.STRONG_WEEK, AwardId.MODE_EXPLORER -> instanceLabel(award)
+            AwardId.COMEBACK, AwardId.STRONG_WEEK, AwardId.MODE_EXPLORER, AwardId.NEW_HIGH, AwardId.LEVEL_UP,
+            AwardId.ANNIVERSARY -> instanceLabel(award)
         }
     }
 
@@ -92,7 +96,8 @@ object AwardText {
             AwardId.REPS -> count(t, "rep", "reps")
             AwardId.HEAVY_HITTER -> "${name(award.id)}: ${weightLabel(t, unit)}"
             AwardId.PR_HAUL, AwardId.BIG_DAY, AwardId.WORK_IN, AwardId.FULL_BODY_WEEK,
-            AwardId.COMEBACK, AwardId.STRONG_WEEK, AwardId.MODE_EXPLORER -> badgeTitle(award)
+            AwardId.COMEBACK, AwardId.STRONG_WEEK, AwardId.MODE_EXPLORER, AwardId.NEW_HIGH, AwardId.LEVEL_UP,
+            AwardId.ANNIVERSARY -> badgeTitle(award)
         }
     }
 
@@ -113,6 +118,12 @@ object AwardText {
         AwardId.STRONG_WEEK -> "Work out on ${AwardCatalog.STRONG_WEEK_DAYS} different days in one week"
         AwardId.MODE_EXPLORER ->
             "Do a set in each mode: ${listed(AwardCatalog.EXPLORER_MODES.map { ExerciseHistoryRules.modeLabel(it) })}"
+        AwardId.NEW_HIGH ->
+            "Lift more total weight in one workout than ever before; counts from your ${ordinal(AwardCatalog.NEW_HIGH_MIN_PRIOR + 1L)} workout"
+        AwardId.LEVEL_UP ->
+            "Beat last time on ${AwardCatalog.LEVEL_UP_EXERCISES} exercises in one workout, with more weight or more reps at " +
+                "the same weight (bodyweight exercises: more reps)"
+        AwardId.ANNIVERSARY -> "Still lifting a year after your first workout; earned again each year"
     }
 
     /** "+N pts", grouped ("+1,250 pts"). */
@@ -146,6 +157,21 @@ object AwardText {
     /** "a, b and c" (one item: just it). */
     private fun listed(items: Collection<String>): String =
         if (items.size <= 1) items.joinToString() else "${items.toList().dropLast(1).joinToString(", ")} and ${items.last()}"
+
+    /** "1st", "2nd", "3rd", "4th", "11th", "21st", ... */
+    private fun ordinal(n: Long): String {
+        val suffix = if (n % 100 in 11L..13L) {
+            "th"
+        } else {
+            when (n % 10) {
+                1L -> "st"
+                2L -> "nd"
+                3L -> "rd"
+                else -> "th"
+            }
+        }
+        return "${grouped(n)}$suffix"
+    }
 
     private fun count(n: Long, one: String, many: String): String = "${grouped(n)} ${if (n == 1L) one else many}"
 

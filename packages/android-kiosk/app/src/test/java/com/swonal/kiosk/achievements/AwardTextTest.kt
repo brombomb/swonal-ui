@@ -19,7 +19,8 @@ class AwardTextTest {
         assertEquals(
             listOf(
                 "Total weight", "Workouts", "Weekly streak", "PRs set", "Exercises tried", "Reps", "Heavy hitter",
-                "PR haul", "Big day", "Work-in", "Full-body week", "Comeback", "Strong week", "Mode explorer"
+                "PR haul", "Big day", "Work-in", "Full-body week", "Comeback", "Strong week", "Mode explorer",
+                "New high", "Level up", "Anniversary"
             ),
             AwardId.entries.map { AwardText.name(it) }
         )
@@ -94,6 +95,10 @@ class AwardTextTest {
         assertEquals("Strong week ×3", AwardText.title(badge(AwardId.STRONG_WEEK, 3), "LB"))
         assertEquals("×3", AwardText.tierLabel(badge(AwardId.STRONG_WEEK, 3), "LB"))
         assertEquals("Mode explorer", AwardText.title(badge(AwardId.MODE_EXPLORER, 1), "KG"))
+        assertEquals("New high ×2", AwardText.title(badge(AwardId.NEW_HIGH, 2), "LB"))
+        assertEquals("Level up", AwardText.title(badge(AwardId.LEVEL_UP, 1), "KG"))
+        assertEquals("×12", AwardText.tierLabel(badge(AwardId.LEVEL_UP, 12), "KG"))
+        assertEquals("Anniversary ×3", AwardText.title(badge(AwardId.ANNIVERSARY, 3), "LB"))
     }
 
     @Test
@@ -110,6 +115,16 @@ class AwardTextTest {
             "Do a set in each mode: Eccentric, Chains, Smart Flex, Spotter and Burnout",
             AwardText.rule(AwardId.MODE_EXPLORER, "LB")
         )
+        assertEquals(
+            "Lift more total weight in one workout than ever before; counts from your 6th workout",
+            AwardText.rule(AwardId.NEW_HIGH, "LB")
+        )
+        assertEquals(
+            "Beat last time on 3 exercises in one workout, with more weight or more reps at the same weight " +
+                "(bodyweight exercises: more reps)",
+            AwardText.rule(AwardId.LEVEL_UP, "KG")
+        )
+        assertEquals("Still lifting a year after your first workout; earned again each year", AwardText.rule(AwardId.ANNIVERSARY, "LB"))
     }
 
     @Test

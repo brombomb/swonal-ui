@@ -222,7 +222,8 @@ class AwardsCollectionModelTest {
         val tiles = badges(state(emptyList(), iso("2026-04-01T12:00:00-04:00")))
         val expected = listOf(
             AwardId.PR_HAUL, AwardId.BIG_DAY, AwardId.WORK_IN, AwardId.FULL_BODY_WEEK,
-            AwardId.COMEBACK, AwardId.STRONG_WEEK, AwardId.MODE_EXPLORER
+            AwardId.COMEBACK, AwardId.STRONG_WEEK, AwardId.MODE_EXPLORER, AwardId.NEW_HIGH, AwardId.LEVEL_UP,
+            AwardId.ANNIVERSARY
         )
         assertEquals(expected, tiles.map { it.id })
         assertEquals(expected, AwardsCollectionModel.BADGES)
@@ -232,7 +233,7 @@ class AwardsCollectionModelTest {
             assertNull(t.earned)
         }
         fun status(id: AwardId) = tiles.single { it.id == id }.status
-        for (id in listOf(AwardId.PR_HAUL, AwardId.BIG_DAY, AwardId.COMEBACK)) {
+        for (id in listOf(AwardId.PR_HAUL, AwardId.BIG_DAY, AwardId.COMEBACK, AwardId.NEW_HIGH, AwardId.LEVEL_UP, AwardId.ANNIVERSARY)) {
             assertEquals(BadgeStatus.Rule(AwardText.rule(id, "LB")), status(id))
         }
         assertEquals("0 / 10", (status(AwardId.WORK_IN) as BadgeStatus.Progress).bar.text)
