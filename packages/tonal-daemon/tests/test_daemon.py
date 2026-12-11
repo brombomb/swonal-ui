@@ -10266,6 +10266,7 @@ async def _cancel_and_join(task) -> None:
         "off_failed",
         "other_off_unconfirmed",
         "other_off_unconfirmed_then_fails",
+        "mid_settle",
     ],
 )
 async def test_a_cancelled_idle_reinit_with_its_disengage_unconfirmed_counts_the_weight_on(
@@ -10279,12 +10280,17 @@ async def test_a_cancelled_idle_reinit_with_its_disengage_unconfirmed_counts_the
     board confirmed it, the weight stays recorded off (FAULT, as any cancelled bring-up), unless
     the board then reads its latch on, a WEIGHT OFF sent past its lock failed, or one returned
     and no sample since confirms it (the shared record decides, not the re-init's own
-    confirmation); also when the re-init fails instead of being cancelled."""
+    confirmation); also when the re-init fails instead of being cancelled. Cancelled after a
+    sample placed after its write reads off but before its settle window completed, it is not
+    confirmed either (mid_settle)."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     log: list = []
     ctrl = LinkFakeController("ctrl", log)
     bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
     await bridge.initialize()
+    if cancelled == "mid_settle":
+        monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_SETTLE_SEC", 60.0)  # never settles
+        monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 60.0)  # nor times out
     init = None
     try:
         assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
@@ -10312,11 +10318,16 @@ async def test_a_cancelled_idle_reinit_with_its_disengage_unconfirmed_counts_the
             await proceed.wait()
             raise RuntimeError("test: arm queries failed")
 
-        if cancelled != "before_confirmation":
+        if cancelled not in ("before_confirmation", "mid_settle"):
             monkeypatch.setattr(bridge, "_bring_up_finish", held_finish)
         init = asyncio.ensure_future(bridge.initialize())
         await asyncio.wait_for(confirming.wait(), timeout=5.0)
         if cancelled == "before_confirmation":
+            assert not init.done()
+        elif cancelled == "mid_settle":
+            # A sample placed after its write reads off: the shared record confirms it, but the
+            # settle window (several samples over LINK_DISENGAGE_SETTLE_SEC) hasn't completed.
+            assert await _wait_for(bridge._latest_disengage_write_confirmed)
             assert not init.done()
         else:
             await asyncio.wait_for(finishing.wait(), timeout=5.0)
@@ -10354,13 +10365,14 @@ async def test_a_cancelled_idle_reinit_with_its_disengage_unconfirmed_counts_the
         await _stop_loop(bridge)
 
 
-@pytest.mark.parametrize("seen", ["latch_on", "off_refused"])
+@pytest.mark.parametrize("seen", ["latch_on", "off_refused", "latch_on_then_fails"])
 async def test_a_cancelled_read_only_reinit_counts_the_weight_possibly_on_from_what_it_saw(
     monkeypatch, seen
 ):
     """On a read-only link an idle re-init sends no disengage, so no write record decides.
     Cancelled while the board reads its latch on, or after a WEIGHT OFF sent past its lock was
-    refused, it stays in FAULT with the weight possibly on."""
+    refused, it stays in FAULT with the weight possibly on; so does one that fails (here its arm
+    queries) while the latch reads on, though it started idle."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     monkeypatch.setattr(MotorBridge, "UNCOMMANDED_LATCH_GRACE_SEC", 60.0)
     log: list = []
@@ -10375,14 +10387,17 @@ async def test_a_cancelled_read_only_reinit_counts_the_weight_possibly_on_from_w
         assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
         finishing = asyncio.Event()
 
+        proceed = asyncio.Event()
+
         async def held_finish(*args, **kwargs):
             finishing.set()
-            await asyncio.sleep(30.0)
+            await proceed.wait()
+            raise RuntimeError("test: arm queries failed")
 
         monkeypatch.setattr(bridge, "_bring_up_finish", held_finish)
         init = asyncio.ensure_future(bridge.initialize())
         await asyncio.wait_for(finishing.wait(), timeout=5.0)
-        if seen == "latch_on":
+        if seen.startswith("latch_on"):
             ctrl._new_sample(device_enabled=True)  # the board latched on by itself
             assert await _wait_for(bridge._hardware_reports_engaged)
         else:
@@ -10394,9 +10409,14 @@ async def test_a_cancelled_read_only_reinit_counts_the_weight_possibly_on_from_w
             with pytest.raises(RuntimeError, match="refused"):
                 await bridge._disengage_during_bring_up()
             assert bridge.weight_enabled is False  # read-only: its record is left as it was
-        init.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(init, timeout=5.0)
+        if seen == "latch_on_then_fails":
+            proceed.set()
+            with pytest.raises(RuntimeError, match="arm queries failed"):
+                await asyncio.wait_for(init, timeout=5.0)
+        else:
+            init.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(init, timeout=5.0)
         assert bridge.state == "FAULT" and bridge.weight_enabled is True
     finally:
         await _cancel_and_join(init)
@@ -10444,15 +10464,18 @@ async def test_a_weight_off_cancelled_during_its_write_counts_the_weight_possibl
 
 
 @pytest.mark.parametrize(
-    "cancelled", ["before_its_disengage", "during_its_disengage", "after_its_confirmation"]
+    "cancelled",
+    ["before_its_disengage", "during_its_disengage", "mid_settle", "after_its_confirmation"],
 )
 async def test_a_cancelled_reconnect_counts_the_weight_possibly_on_once_its_disengage_was_sent(
     monkeypatch, cancelled
 ):
     """A reconnect cancelled (e.g. at shutdown) stays in FAULT with the link lost. If its own
     disengage was already sent, nothing confirmed it: the weight counts as possibly on, also when
-    it was recorded off. Cancelled before that write, nothing new was sent, and cancelled after
-    the board confirmed it (during the arm queries) it has its proof: the record stays."""
+    it was recorded off; also after an off sample placed after it, while its settle window
+    hasn't completed (mid_settle). Cancelled before that write, nothing new was sent, and
+    cancelled after the board confirmed it (during the arm queries) it has its proof: the record
+    stays."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     monkeypatch.setattr(MotorBridge, "UNCOMMANDED_LATCH_GRACE_SEC", 60.0)
     log: list = []
@@ -10481,6 +10504,10 @@ async def test_a_cancelled_reconnect_counts_the_weight_possibly_on_once_its_dise
                 await real_handshake()
 
             monkeypatch.setattr(bridge, "_bring_up_handshake", held_handshake)
+        elif cancelled == "mid_settle":
+            monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_SETTLE_SEC", 60.0)
+            monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 60.0)
+            gate.set()  # its write returns at once; off samples follow, the window never settles
         elif cancelled == "after_its_confirmation":
             gate.set()  # its write returns at once; the board's samples confirm it
             finishing = asyncio.Event()
@@ -10496,6 +10523,9 @@ async def test_a_cancelled_reconnect_counts_the_weight_possibly_on_once_its_dise
         elif cancelled == "after_its_confirmation":
             await asyncio.wait_for(finishing.wait(), timeout=5.0)
             assert bridge._latest_disengage_write_confirmed()
+        elif cancelled == "mid_settle":
+            assert await _wait_for(lambda: in_write.is_set() and bridge._latest_disengage_write_confirmed())
+            assert not task.done()
         else:
             assert await _wait_for(in_write.is_set)
         task.cancel()
@@ -10515,7 +10545,7 @@ async def test_a_cancelled_reconnect_counts_the_weight_possibly_on_once_its_dise
             bridge._cmd_lock.release()
             other = None
         assert bridge.state == "FAULT" and bridge._link_lost is True
-        assert bridge.weight_enabled is (cancelled == "during_its_disengage")
+        assert bridge.weight_enabled is (cancelled in ("during_its_disengage", "mid_settle"))
     finally:
         gate.set()
         await _cancel_and_join(task)
@@ -10530,7 +10560,13 @@ async def test_a_cancelled_reconnect_counts_the_weight_possibly_on_once_its_dise
 
 @pytest.mark.parametrize(
     "failed",
-    ["before_its_disengage", "its_disengage", "after_its_confirmation", "latch_on_after_confirmation"],
+    [
+        "before_its_disengage",
+        "its_disengage",
+        "settle_incomplete",
+        "after_its_confirmation",
+        "latch_on_after_confirmation",
+    ],
 )
 async def test_a_failed_reconnect_judges_the_weight_by_the_latest_disengage_record(
     monkeypatch, failed
@@ -10540,7 +10576,9 @@ async def test_a_failed_reconnect_judges_the_weight_by_the_latest_disengage_reco
     recorded off; that verdict is recorded before the controller's close (which awaits). One
     that failed before sending it (here its handshake) sent nothing new, and one whose write the
     board confirmed before a later step failed (here the new reader died) has its proof: the
-    record stays, unless the board then reads its latch on."""
+    record stays, unless the board then reads its latch on. One whose write is followed by an off
+    sample but whose settle window never completes (the confirmation wait times out) has none:
+    possibly on, before the next attempt."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     monkeypatch.setattr(MotorBridge, "UNCOMMANDED_LATCH_GRACE_SEC", 60.0)
     log: list = []
@@ -10554,6 +10592,7 @@ async def test_a_failed_reconnect_judges_the_weight_by_the_latest_disengage_reco
     await bridge.initialize()
     await _stop_loop(bridge)
     bridge._loop_task = None
+    at_timeout: list = []
     try:
         await bridge._on_link_lost("test: link down")
         assert bridge.state == "FAULT" and bridge.weight_enabled is False  # recorded off
@@ -10563,6 +10602,19 @@ async def test_a_failed_reconnect_judges_the_weight_by_the_latest_disengage_reco
                 raise RuntimeError("test: handshake failed")
 
             monkeypatch.setattr(bridge, "_bring_up_handshake", handshake_fails)
+        elif failed == "settle_incomplete":
+            monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_SETTLE_SEC", 60.0)
+            monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.5)
+            real_wait = bridge._wait_for_board_resistance_off
+
+            async def timed_out_wait(*args, **kwargs):
+                try:
+                    return await real_wait(*args, **kwargs)
+                finally:
+                    # The record confirms the write by then: refused for the window alone.
+                    at_timeout.append(bridge._latest_disengage_write_confirmed())
+
+            monkeypatch.setattr(bridge, "_wait_for_board_resistance_off", timed_out_wait)
         elif failed == "its_disengage":
 
             def write_fails():
@@ -10588,7 +10640,9 @@ async def test_a_failed_reconnect_judges_the_weight_by_the_latest_disengage_reco
         good.close = recording_close
         assert await bridge._try_reconnect() is False
         assert bridge.state == "FAULT" and bridge._link_lost is True
-        possibly_on = failed in ("its_disengage", "latch_on_after_confirmation")
+        possibly_on = failed in ("its_disengage", "settle_incomplete", "latch_on_after_confirmation")
+        if failed == "settle_incomplete":
+            assert at_timeout == [True]
         assert bridge.weight_enabled is possibly_on
         assert at_close == [("FAULT", possibly_on)]  # recorded before the close
     finally:
