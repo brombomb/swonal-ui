@@ -10538,8 +10538,8 @@ class SwonalRepository(
 
     /**
      * Applies [action], the coach suggestion the lifter tapped: a weight step or weight target (refused
-     * while the weight is on, like every load the kiosk sends for the lifter off the dial; a refused
-     * suggestion stays, to tap once the weight is off) or a rest skip. Then clears the suggestion from
+     * while the weight is on, like every load the kiosk sends for the lifter off the dial, and told
+     * [coachWeightOnMessage]; a refused suggestion stays, to tap once the weight reads off) or a rest skip. Then clears the suggestion from
      * the screen, unless a different answer has already replaced it there (an equal one is cleared:
      * the screen may never have shown the newer instance). Callers pass the action their button
      * showed, not the state's current one, so a tap never applies an answer it didn't show.

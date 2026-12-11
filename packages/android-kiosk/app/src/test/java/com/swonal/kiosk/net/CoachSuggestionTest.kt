@@ -99,7 +99,12 @@ class CoachSuggestionTest {
             repo.afterCoachLoadSendForTest = {
                 repo.afterCoachLoadSendForTest = null
                 repo.motorUnansweredStartupGraceMs = 0L
-                kotlinx.coroutines.runBlocking { withTimeoutUntil { repo.isMotorSoftwareUnreachable() } }
+                kotlinx.coroutines.runBlocking {
+                    kotlinx.coroutines.withTimeoutOrNull(5_000) {
+                        while (!repo.isMotorSoftwareUnreachable()) delay(20)
+                    }
+                }
+                assertTrue(repo.isMotorSoftwareUnreachable(), "the motor software never read as not answering")
             }
 
             repo.executeCoachAction(action)
