@@ -42,6 +42,9 @@ import okhttp3.WebSocketListener
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** The daemon's `/ws` command that holds Smart Handle / Bar button engages ([LocalDaemonFailSafeClient.setButtonEngageHold]). */
+private const val HOLD_BUTTON_ENGAGE = "hold_button_engage"
+
 /**
  * Phase 3 — Local Fail-Safe Fast Path (`tonal-daemon` Direct Control on http://127.0.0.1:8765).
  *
@@ -127,8 +130,10 @@ class LocalDaemonFailSafeClient(
     fun isLastTelemetryFresh(windowMs: Long): Boolean {
         val last = lastTelemetryMonotonicMs
         if (last == Long.MIN_VALUE) return false
-        return ((System.nanoTime() / 1_000_000L) - last) in 0L..windowMs
+        return (monotonicMs() - last) in 0L..windowMs
     }
+
+    private fun monotonicMs(): Long = System.nanoTime() / 1_000_000L
 
     /**
      * Called with every telemetry frame, on the socket's reader thread in frame order, so it can't
@@ -151,6 +156,92 @@ class LocalDaemonFailSafeClient(
     var onLoadRefused: ((ws: WebSocket, command: String, code: String) -> Unit)? = null
 
     private val frameLock = Any()
+
+    /** Pings sent and pongs received on one socket: the daemon answers each ping in order, after all it read before. */
+    private class SocketPings(val ws: WebSocket) {
+        var sent = 0L
+        var ponged = 0L
+    }
+
+    /**
+     * A weight the kiosk sent on [ws], followed by a ping ([pingAfter]): [confirmed] once a frame on that socket after
+     * the ping's pong shows it ([shows]). The daemon answers the ping only once it has run the send (a refusal comes
+     * back first), so such a frame says the motor had that weight after the send, which a frame alone can't (one
+     * built before a load still on its way can show the same weight). Not the first frame after the pong, whatever
+     * it shows: the daemon sends each frame from a task of its own, so one built just before it took the weight can
+     * still be on its way behind the pong (skipping one narrows that; it doesn't rule out several held up behind a
+     * slow client). Never a `link_lost` frame, whose values aren't live. Never once the daemon answered an error
+     * for a weight on that socket before the pong ([failed]): the send may not have gone in.
+     */
+    class WeightAck internal constructor(
+        internal val ws: WebSocket,
+        internal val ping: Long,
+        internal val shows: (TelemetryFrame) -> Boolean
+    ) {
+        /** Frames on [ws] since the pong, or -1 until it. Written under [pingLock]. */
+        @Volatile
+        internal var framesAfterPong = -1
+        /** An error the daemon answered for a weight (or for no command) on [ws] before the pong. Guarded by [pingLock]. */
+        internal var failed = false
+        @Volatile
+        var confirmed = false
+            internal set
+    }
+
+    /**
+     * Guards [pings] and [pendingAck]. A leaf lock: nothing is taken under it (only a non-blocking socket send), and it
+     * is taken under [expectationLock] or the repository's telemetryLock.
+     */
+    private val pingLock = Any()
+    private var pings: SocketPings? = null
+    /** The newest [WeightAck] (one at a time: a newer send replaces it). */
+    private var pendingAck: WeightAck? = null
+
+    /** Sends a ping on [ws] if it is still the open connection, counted for [WeightAck]. Under [pingLock]. */
+    private fun sendPingLocked(ws: WebSocket): Long? {
+        val p = pings?.takeIf { it.ws === ws } ?: return null
+        if (!sendOn(ws, buildJsonObject { put("type", "ping") })) return null
+        p.sent += 1
+        return p.sent
+    }
+
+    /** Whether the main thread is alive, so a ping may feed the daemon's heartbeat ([pingAfter]). */
+    fun isUiAlive(): Boolean = uiAliveCheck()
+
+    /**
+     * Right after a `set_weight` the caller queued on [ws]: a ping behind it, whose pong means the daemon has run
+     * that send. Returns the [WeightAck] that a later frame showing the weight ([shows]) confirms, or null if [ws]
+     * is no longer the open connection, or the main thread isn't alive: a ping feeds the daemon's heartbeat, which
+     * only a live UI may do ([startPingLoop]); without one the send just isn't acknowledged. It replaces any earlier
+     * one.
+     */
+    fun pingAfter(ws: WebSocket, shows: (TelemetryFrame) -> Boolean): WeightAck? = synchronized(pingLock) {
+        if (!uiAliveCheck()) return null
+        val ping = sendPingLocked(ws) ?: return null
+        WeightAck(ws, ping, shows).also { pendingAck = it }
+    }
+
+    /** In socket order, before the frame is passed on: a [WeightAck] that frame confirms is confirmed before it is handled. */
+    private fun noteFrameForAck(ws: WebSocket, frame: TelemetryFrame) = synchronized(pingLock) {
+        val ack = pendingAck ?: return
+        if (ack.ws !== ws || ack.confirmed || ack.failed || ack.framesAfterPong < 0) return
+        ack.framesAfterPong += 1
+        if (ack.framesAfterPong >= 2 && !frame.linkLost && ack.shows(frame)) ack.confirmed = true
+    }
+
+    /** In socket order: an error for a weight (or for no command) before the pong of a [WeightAck] on [ws] fails it. */
+    private fun noteErrorForAck(ws: WebSocket, command: String?) = synchronized(pingLock) {
+        if (!command.isNullOrEmpty() && command != "set_weight") return
+        val ack = pendingAck ?: return
+        if (ack.ws === ws && ack.framesAfterPong < 0) ack.failed = true
+    }
+
+    private fun notePong(ws: WebSocket) = synchronized(pingLock) {
+        val p = pings?.takeIf { it.ws === ws } ?: return
+        p.ponged += 1
+        val ack = pendingAck ?: return
+        if (ack.ws === ws && ack.framesAfterPong < 0 && p.ponged >= ack.ping) ack.framesAfterPong = 0
+    }
     private var lastSeenAccessory: String? = null
     /** The socket whose first frame has been through [onTelemetryAccessory] (see [hasReconciledCurrentConnection]). */
     @Volatile
@@ -193,13 +284,19 @@ class LocalDaemonFailSafeClient(
 
     /**
      * The attachment last declared with [expectAccessoryDirect] (null: cleared), and whether one was
-     * declared at all. Replayed as the first command on every new socket ([openSocket]); guarded by
-     * [expectationLock], which also covers marking a new socket connected, so a declaration made
-     * while it opens is either replayed on it or sent over it, never lost.
+     * declared at all; likewise the button-engage hold last set with [setButtonEngageHold]. The
+     * declaration (once made) and a set hold are replayed as the first commands on every new socket
+     * ([socketListener]'s onOpen); a cleared hold goes out on that socket's first pong or frame
+     * (sendHoldOnce, which also sends a set one that couldn't go out while the socket opened). Guarded
+     * by [expectationLock], which also covers marking a new socket connected, so a value set while it
+     * opens is either sent on it when it opens or sent over it afterwards, never lost.
      */
     private val expectationLock = Any()
     private var declaredAccessory: String? = null
     private var accessoryDeclared = false
+    private var buttonEngageHeld = false
+    /** The socket a hold value last went out on (guarded by [expectationLock]): see [sendHoldOnce]. */
+    private var holdSentOn: WebSocket? = null
 
     private fun safeLoopbackBaseUrl(): String =
         SwonalPreferences.normalizeLoopbackDaemonUrl(daemonBaseUrlProvider())
@@ -262,6 +359,8 @@ class LocalDaemonFailSafeClient(
 
     private fun socketListener() = object : WebSocketListener() {
         private var awaitingFirstFrame = true
+        /** Marks this socket's handle events for presses the daemon held ([HandleEvent.heldByDaemon]); one per socket, so no socket is passed. */
+        private val heldPresses = HeldButtonPressMatcher()
 
         override fun onOpen(ws: WebSocket, response: Response) {
             lastFrameAtMs = System.currentTimeMillis()
@@ -270,6 +369,20 @@ class LocalDaemonFailSafeClient(
                 // _connected): the daemon may have restarted, or the kiosk changed the step
                 // while the link was down. The owed set_accessory follows later, on weight off.
                 if (accessoryDeclared) ws.send(SwonalJson.encodeToString(expectAccessoryPayload(declaredAccessory)))
+                // The button-engage hold, if set: the daemon keeps it in memory only (a daemon restart
+                // clears it), so it goes out as the first command after the declaration. A cleared one goes
+                // out once the daemon has answered a ping or sent a frame on this socket ([sendHoldOnce]):
+                // that adds no write at open, where an extra one, if the daemon closes the socket at once
+                // without reading, can make OkHttp drop the frame it had just sent (the write fails on the
+                // reset and closes the socket before that frame is read).
+                if (buttonEngageHeld && ws.send(SwonalJson.encodeToString(holdButtonEngagePayload(true)))) {
+                    holdSentOn = ws
+                }
+                // Counted afresh: pongs answer this socket's pings only.
+                synchronized(pingLock) {
+                    pings = SocketPings(ws)
+                    pendingAck = null
+                }
                 _connected.value = true
             }
             startPingLoop()
@@ -283,25 +396,51 @@ class LocalDaemonFailSafeClient(
                     // before it (isLastTelemetryFresh).
                     _lastLocalTelemetry.value = msg.frame
                     betweenTelemetryWritesForTest?.invoke(msg.frame)
-                    lastTelemetryMonotonicMs = System.nanoTime() / 1_000_000L
+                    lastTelemetryMonotonicMs = monotonicMs()
                     noteAccessory(ws, msg.frame)
+                    noteFrameForAck(ws, msg.frame)
                     frameCounter.record(msg.frame.weightEnabled)
                     _localTelemetry.tryEmit(msg.frame)
+                    sendHoldOnce(ws)
                 }
-                is WsInboundMessage.Safety -> _localSafety.tryEmit(msg.event)
-                is WsInboundMessage.Handle -> _localHandleEvents.tryEmit(msg.event)
+                is WsInboundMessage.Safety -> {
+                    heldPresses.onSafetyEvent(msg.event.reason, monotonicMs(), null)
+                    _localSafety.tryEmit(msg.event)
+                }
+                // Marked here, in socket order: the safety and handle flows are collected separately.
+                is WsInboundMessage.Handle -> _localHandleEvents.tryEmit(
+                    if (heldPresses.isHeldToggle(msg.event.action, monotonicMs(), null)) msg.event.copy(heldByDaemon = true)
+                    else msg.event
+                )
                 is WsInboundMessage.ServerError -> {
+                    noteErrorForAck(ws, msg.command)
                     val refused = onLoadRefused
                     when {
-                        // A refused declaration changes nothing on the motor: not worth a message.
-                        msg.command == "expect_accessory" -> Unit
+                        // A refused declaration or hold changes nothing on the motor: not worth a message.
+                        msg.command == "expect_accessory" || msg.command == HOLD_BUTTON_ENGAGE -> Unit
                         msg.isLoadRefusal && refused != null ->
                             runCatching { refused(ws, msg.command.orEmpty(), msg.code.orEmpty()) }
                         else -> _localErrors.tryEmit(msg.message)
                     }
                 }
-                WsInboundMessage.Pong -> Unit
+                WsInboundMessage.Pong -> {
+                    notePong(ws)
+                    sendHoldOnce(ws)
+                }
                 else -> Unit
+            }
+        }
+
+        /**
+         * On each frame (once it is passed on) and pong, until the hold has gone out on [ws]: sends it the current
+         * value. A cleared hold mostly, as a daemon that outlived a kiosk process (crash, update) may still hold for a step
+         * load this process never saw (a hold left that way only refuses button presses until then, never engages
+         * anything); a set one too if it was set while [ws] was opening, before it could be sent on it.
+         */
+        private fun sendHoldOnce(ws: WebSocket) {
+            synchronized(expectationLock) {
+                if (holdSentOn === ws) return
+                if (sendOn(ws, holdButtonEngagePayload(buttonEngageHeld))) holdSentOn = ws
             }
         }
 
@@ -352,7 +491,11 @@ class LocalDaemonFailSafeClient(
                 }
                 // Only feed daemon's 5s hardware safety watchdog when Main UI thread is alive
                 if (uiAliveCheck()) {
-                    sendIfOpen(buildJsonObject { put("type", "ping") })
+                    webSocket?.let { ws ->
+                        // Counted for WeightAck; uncounted on a socket the count isn't for (its pongs aren't counted
+                        // either), so the heartbeat never depends on that bookkeeping.
+                        synchronized(pingLock) { sendPingLocked(ws) ?: sendOn(ws, buildJsonObject { put("type", "ping") }) }
+                    }
                 }
                 delay(1500L)
             }
@@ -481,6 +624,32 @@ class LocalDaemonFailSafeClient(
     private fun expectAccessoryPayload(accessory: String?): JsonObject = buildJsonObject {
         put("type", "expect_accessory")
         put("accessory", if (accessory == null) JsonNull else JsonPrimitive(accessory))
+    }
+
+    /**
+     * Asks the daemon to hold ([held] true) or stop holding Smart Handle / Bar button engages: while
+     * held, a press that would turn the weight on is refused (the daemon broadcasts a `safety_event`
+     * STEP_LOAD_PENDING instead). A press that turns the weight off, and an app's own Weight On, are
+     * never held. Sent only when [held] differs from the last value set here. On every new socket a
+     * set hold also goes out right after the declaration, before the ping loop starts; a cleared one
+     * on the socket's first pong or frame (socketListener's sendHoldOnce), so a hold left on the daemon
+     * by an earlier connection or kiosk process is cleared as soon as this one answers (until then it
+     * stays: the daemon keeps it across a disconnect). Cheap when unchanged: called on every
+     * telemetry frame. Fire and forget: nothing waits for a reply, and a daemon without the command
+     * ignores it.
+     */
+    fun setButtonEngageHold(held: Boolean) {
+        synchronized(expectationLock) {
+            if (buttonEngageHeld == held) return
+            buttonEngageHeld = held
+            val ws = currentSocket() ?: return
+            if (sendOn(ws, holdButtonEngagePayload(held))) holdSentOn = ws
+        }
+    }
+
+    private fun holdButtonEngagePayload(held: Boolean): JsonObject = buildJsonObject {
+        put("type", HOLD_BUTTON_ENGAGE)
+        put("held", held)
     }
 
     fun resetRepsDirect(): Boolean =

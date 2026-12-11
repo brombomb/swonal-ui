@@ -44,12 +44,13 @@ class ExerciseChartQueriesDbTest {
         reps: Int,
         exercise: String = press,
         mode: String = "standard",
-        deleted: Boolean = false
+        deleted: Boolean = false,
+        volume: Double = weight * reps
     ) {
         val who = if (lifter == null) "NULL" else "'$lifter'"
         exec(
             "INSERT INTO set_logs(id, session_id, exercise_id, set_number, mode, weight_lb, reps_completed, volume_lb, timestamp, updated_at_ms, user_id, deleted_at_ms) " +
-                "VALUES ('$id', '$sessionId', '$exercise', 1, '$mode', $weight, $reps, ${weight * reps}, '${IsoTime.formatUtc(atMs)}', 0, $who, ${if (deleted) "1" else "NULL"})"
+                "VALUES ('$id', '$sessionId', '$exercise', 1, '$mode', $weight, $reps, $volume, '${IsoTime.formatUtc(atMs)}', 0, $who, ${if (deleted) "1" else "NULL"})"
         )
     }
 
@@ -175,6 +176,28 @@ class ExerciseChartQueriesDbTest {
         val points = db.exerciseChartPoints(alex, press)
         assertEquals(listOf("standard", "standard"), points.map { it.bestMode })
         assertEquals(listOf("standard", "standard"), points.map { it.estimated1RmMode })
+    }
+
+    @Test
+    fun `volume sums the lifter's live sets with a rep, never a partner's, deleted or rep-less set`() = runBlocking {
+        session("w1", alex, t0)
+        set("a1", "w1", null, t0 + min, weight = 100.0, reps = 8) // no recorded lifter: the workout's owner
+        set("a2", "w1", alex, t0 + 2 * min, weight = 100.0, reps = 6, mode = "chains", volume = 642.5) // stored volume
+        set("a3", "w1", alex, t0 + 3 * min, weight = 200.0, reps = 0, volume = 999.0) // no rep
+        set("t1", "w1", taylor, t0 + 4 * min, weight = 150.0, reps = 5) // partner
+        set("a4", "w1", alex, t0 + 5 * min, weight = 140.0, reps = 5, deleted = true) // deleted
+        set("a5", "w1", alex, t0 + 6 * min, weight = 160.0, reps = 5, exercise = squat) // another exercise
+        session("w2", alex, t0 + day, deleted = true)
+        set("b1", "w2", alex, t0 + day + min, weight = 170.0, reps = 5) // deleted workout
+
+        val p = db.exerciseChartPoints(alex, press).single()
+        assertEquals(1442.5, p.volumeLb, 1e-9)
+        assertEquals(2, p.setCount)
+        assertEquals(1442.5, ExerciseChartRules.value(p, ExerciseChartRules.Metric.VOLUME), 1e-9)
+        // The partner's set is charted for the partner only.
+        val partner = db.exerciseChartPoints(taylor, press).single()
+        assertEquals(750.0, partner.volumeLb, 1e-9)
+        assertEquals(1, partner.setCount)
     }
 
     @Test
