@@ -1578,6 +1578,24 @@ async def test_an_acquire_whose_weight_off_fails_still_keeps_the_lock(monkeypatc
     assert MotorBridge(_config()).maintenance_locked is True
 
 
+async def test_an_acquire_whose_weight_off_write_fails_keeps_the_lock_and_the_weight_on():
+    """A live link whose disengage write fails: the acquire is not acknowledged, the weight is
+    counted as possibly on (FAULT), and the lock is still kept for a restarted daemon."""
+    board = _Board([])
+    bridge = await _live_bridge(board)
+    try:
+        bridge.weight_enabled = False  # recorded off: the acquire's WEIGHT OFF still goes out
+        board.broken = True
+        with pytest.raises(OSError, match="I/O error"):
+            await bridge.set_maintenance_lock(True)
+        assert bridge.weight_enabled is True and bridge.state == "FAULT"
+        assert bridge.maintenance_locked is True and bridge._maintenance_lock_path.exists()
+        assert MotorBridge(_config()).maintenance_locked is True
+    finally:
+        board.broken = False
+        await _release(bridge)
+
+
 async def test_a_lock_file_that_cannot_be_written_reports_not_persisted(tmp_path):
     config = _config()
     blocker = tmp_path / "not-a-dir"
