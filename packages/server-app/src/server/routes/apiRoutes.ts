@@ -1200,6 +1200,8 @@ const PUBLIC_USER_SELECT = {
             partnerMaxLbs.set(exerciseId, await workingMaxWeightLb(prisma, nextUserId, exerciseId));
           } catch (err) {
             if (!optional) throw err;
+            // Seen, not thrown: the rotation still loads the partner (the logged set's load if it was the next step's).
+            console.warn(`[Work-In] Partner best-weight lookup failed for exercise ${exerciseId}:`, err);
             failedLookups.set(exerciseId, err);
           }
         };
