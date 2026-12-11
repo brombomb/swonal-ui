@@ -39,6 +39,7 @@ class BootReceiver : BroadcastReceiver() {
             CoroutineScope(Dispatchers.IO).launch {
                 BootMotorGate.shared.runBootWork {
                     try {
+                        deployBundledDaemon(appContext)
                         BootSequence(AndroidHost(appContext)).run()
                     } catch (e: Exception) {
                         Log.e(TAG, "Failed to initialize Swonal on boot", e)
@@ -83,6 +84,43 @@ class BootReceiver : BroadcastReceiver() {
 
     companion object {
         private const val TAG = "BootReceiver"
+
+        /**
+         * Copies the daemon this APK ships (assets/daemon) to the Tonal when the installed copy is
+         * missing or different. Runs before [BootSequence], so its daemon probe finds a fresh install.
+         * Never throws: a failed deploy must not stop the boot hook.
+         */
+        private fun deployBundledDaemon(context: Context) {
+            try {
+                val assets = context.assets
+                val hash = assets.open("${DaemonDeployer.ASSET_DIR}/${DaemonDeployer.BUNDLE_HASH_FILE}")
+                    .bufferedReader().use { it.readText().trim() }
+                val stage = java.io.File(context.filesDir, "daemon-stage")
+                stage.deleteRecursively()
+                copyAssetDir(context, DaemonDeployer.ASSET_DIR, stage)
+                val takeOver = SwonalPreferences(context).takeOverMotorOnBoot
+                val result = BoundedShell.su(
+                    DaemonDeployer.deployCommand(stage.absolutePath, hash, restartDaemon = takeOver),
+                    BootPlanner.ROOT_COMMAND_TIMEOUT_MS * 2
+                )
+                val outcome = DaemonDeployer.parseOutcome(result.exitCode, result.stdout, result.timedOut)
+                Log.i(TAG, "Bundled daemon deploy: $outcome (exit=${result.exitCode}, stdout='${result.stdout}', stderr='${result.stderr}')")
+                stage.deleteRecursively()
+            } catch (e: Exception) {
+                Log.e(TAG, "Bundled daemon deploy failed", e)
+            }
+        }
+
+        private fun copyAssetDir(context: Context, assetPath: String, dest: java.io.File) {
+            val children = context.assets.list(assetPath).orEmpty()
+            if (children.isEmpty()) {
+                dest.parentFile?.mkdirs()
+                context.assets.open(assetPath).use { input -> dest.outputStream().use { input.copyTo(it) } }
+                return
+            }
+            dest.mkdirs()
+            for (child in children) copyAssetDir(context, "$assetPath/$child", java.io.File(dest, child))
+        }
 
         private fun launchKiosk(context: Context) {
             try {
