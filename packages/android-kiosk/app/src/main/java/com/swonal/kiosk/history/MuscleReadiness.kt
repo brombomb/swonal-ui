@@ -3,6 +3,9 @@ package com.swonal.kiosk.history
 import com.swonal.kiosk.model.ExerciseFields
 import com.swonal.kiosk.db.ExerciseCatalog
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 object MuscleReadiness {
     const val VERSION = 3
@@ -59,4 +62,21 @@ object MuscleReadiness {
         }
         return Estimate(VERSION, muscles.values.sortedBy { it.group }, volumeLb)
     }
+}
+
+internal fun MuscleReadiness.Estimate.toJson() = buildJsonObject {
+    put("modelVersion", modelVersion)
+    put("volumeLb", volumeLb)
+    put("muscles", buildJsonArray {
+        muscles.forEach { muscle ->
+            add(buildJsonObject {
+                put("group", muscle.group)
+                put("weightedSets", muscle.weightedSets)
+                put("recentWeightedSets", muscle.recentWeightedSets)
+                put("recentExposure", muscle.recentExposure)
+                put("lastTrainedMs", muscle.lastTrainedMs)
+                put("inferredSets", muscle.inferredSets)
+            })
+        }
+    })
 }

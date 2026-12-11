@@ -433,6 +433,9 @@ class SwonalRepository(
 
     private val secretCipher: SecretCipher = secretCipherOverride ?: runCatching { prefs.secretCipher }.getOrElse { PlaintextTestCipher }
 
+    /** Shared by native and HTTP readiness readers, including the HTTPS server. */
+    internal val readinessReadMutex = Mutex()
+
     val localDb: SwonalDatabase = SwonalDatabase(
         dbPath = localDbPath ?: ":memory:",
         cipher = secretCipher,

@@ -76,13 +76,10 @@ comparisons, and the exercise chart.
 - Muscle groups: Chest, Back, Shoulders, Arms, Core, Legs (squat), Legs (hinge), Other (any custom
   group). "Legs (squat)"/"Legs (hinge)" are display labels for the catalog's "Legs" and
   "Legs / Posterior".
-- **Body map** (above the muscle-group bars): front and back figures with each muscle shaded in 4
-  levels by its weighted sets in the period, relative to the period's most-worked muscle, with a
-  "Lighter → More" legend. It counts the same sets as the bars. A catalog exercise counts each
-  primary muscle of its muscle profile as 1 set and each secondary one as 0.5. An exercise without a
-  profile counts its own muscle tags (the first as primary); broad tags such as "Chest" aren't drawn.
-  The figures and muscle names are the web History page's muscle map. Display-only (the regions are
-  too small to tap); the bars keep the numbers.
+- **Muscle Recovery & Readiness** opens by default in the Tonal's **History → Summary**.
+  It renders the same dashboard as Companion, with 72-hour muscle load, a seven-day summary,
+  and selectable front and back heatmaps. It reads on-device workout data for the selected
+  lifter and works offline. Use **Period totals** for the date filters and set-count bars.
 
 ## 7. Workout detail
 

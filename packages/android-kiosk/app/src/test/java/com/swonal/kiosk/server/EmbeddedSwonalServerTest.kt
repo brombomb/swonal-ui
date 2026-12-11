@@ -39,6 +39,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -120,7 +121,10 @@ class EmbeddedSwonalServerTest {
             repo.localEngine.configureAuth(enabled = true, passcode = "2468", trustLocalhost = false)
             val token = repo.localEngine.getOrCreateLocalApiToken()
             val cookie = "${EmbeddedSwonalServer.COOKIE_NAME}=${server.issueAuthSessionCookie()}"
+            assertNull(server.runningWebPort)
             server.startServer()
+            assertTrue(server.listeningPort > 0)
+            assertEquals(server.listeningPort, server.runningWebPort)
             fun readiness(userId: String, bearer: String? = null, sessionCookie: String? = null) = http.newCall(
                 Request.Builder().url("http://127.0.0.1:${server.listeningPort}/api/readiness/$userId")
                     .apply {
@@ -172,12 +176,26 @@ class EmbeddedSwonalServerTest {
                 assertEquals(0, response["muscles"]!!.jsonArray.size)
             }
 
+            // The native dashboard takes the same permit before launching its database read.
+            assertTrue(repo.readinessReadMutex.tryLock())
+            try {
+                readiness("second-lifter", sessionCookie = cookie).use { busy ->
+                    assertEquals(503, busy.code)
+                    assertEquals("1", busy.header("Retry-After"))
+                }
+            } finally {
+                repo.readinessReadMutex.unlock()
+            }
+            readiness("second-lifter", sessionCookie = cookie).use { assertEquals(200, it.code) }
+
             // The in-memory policy must reflect committed credential and passcode changes.
             repo.localDb.setSetting(LocalWorkoutEngine.SETTING_LOCAL_API_TOKEN, "replacement-test-token")
             readiness("second-lifter", bearer = token).use { assertEquals(401, it.code) }
             readiness("second-lifter", bearer = "replacement-test-token").use { assertEquals(200, it.code) }
             assertTrue(repo.localEngine.configureAuth(enabled = false).authenticated)
             readiness("second-lifter").use { assertEquals(200, it.code) }
+            server.stopServer()
+            assertNull(server.runningWebPort)
         } finally {
             server.stopServer()
             testScope.cancel()

@@ -30,9 +30,10 @@ Run the clean-room local CI suite before opening a PR (isolates SQLite and never
 ./scripts/ci-local.sh
 ```
 
-If you changed Android UI/serialization code and have the Android SDK installed, also verify API 23 Lint and the release R8 build:
+If you changed Android UI/serialization code and have the Android SDK installed, build the web client before packaging so the APK contains the readiness dashboard, then verify API 23 Lint and the release R8 build:
 
 ```bash
+(cd packages/server-app && npm ci && npm run build:client)
 cd packages/android-kiosk
 ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleRelease --console=plain
 ```

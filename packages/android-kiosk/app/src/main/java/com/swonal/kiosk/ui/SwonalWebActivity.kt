@@ -25,7 +25,13 @@ import com.swonal.kiosk.SwonalApp
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalThemeTokens
 import com.swonal.kiosk.util.LocalBackupExporter
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.GeckoSession
@@ -47,57 +53,53 @@ class SwonalWebActivity : AppCompatActivity() {
         @Volatile
         private var sharedRuntime: GeckoRuntime? = null
 
+        private val runtimeMutex = Mutex()
+
         fun warmup(appContext: Context) {
             if (sharedRuntime != null) return
-            android.os.Handler(android.os.Looper.getMainLooper()).post {
+            val applicationContext = appContext.applicationContext
+            CoroutineScope(Dispatchers.Main.immediate).launch {
                 try {
-                    getOrCreateRuntime(appContext.applicationContext, isDark = true)
-                } catch (e: Exception) {
-                    android.util.Log.w("SwonalWeb", "Gecko runtime warmup ignored: ${e.message}")
+                    getOrCreateRuntime(applicationContext, isDark = true)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    android.util.Log.w("SwonalWeb", "Gecko runtime warmup ignored", error)
                 }
             }
         }
 
-        private fun getOrCreateRuntime(appContext: Context, isDark: Boolean): GeckoRuntime {
-            val existing = sharedRuntime
-            if (existing != null) {
-                existing.settings.preferredColorScheme = if (isDark) {
-                    GeckoRuntimeSettings.COLOR_SCHEME_DARK
-                } else {
-                    GeckoRuntimeSettings.COLOR_SCHEME_LIGHT
-                }
-                return existing
-            }
-            synchronized(this) {
-                sharedRuntime?.let { return it }
-
-                // Safe fallback configuration for MediaTek MT8173 / Mali-T860 on Android 6.0 (API 23)
-                // Disabling isolated GPU process avoids SIGSEGV in GeckoChildProcessServices$gpu on legacy GLES drivers
-                val configFile = java.io.File(appContext.filesDir, "geckoview-config.yaml")
-                runCatching {
-                    configFile.writeText(
-                        """
-                        prefs:
-                          layers.gpu-process.enabled: false
-                          gfx.webrender.software: true
-                          media.rdd-process.enabled: false
-                        """.trimIndent()
-                    )
-                }
-
-                val settings = GeckoRuntimeSettings.Builder()
-                    .preferredColorScheme(
-                        if (isDark) GeckoRuntimeSettings.COLOR_SCHEME_DARK
+        internal suspend fun getOrCreateRuntime(appContext: Context, isDark: Boolean): GeckoRuntime =
+            withContext(Dispatchers.Main.immediate) {
+                runtimeMutex.withLock {
+                    val colorScheme = if (isDark) GeckoRuntimeSettings.COLOR_SCHEME_DARK
                         else GeckoRuntimeSettings.COLOR_SCHEME_LIGHT
-                    )
-                    .consoleOutput(false)
-                    .configFilePath(configFile.absolutePath)
-                    .build()
-                return GeckoRuntime.create(appContext.applicationContext, settings).also {
-                    sharedRuntime = it
+                    sharedRuntime?.let { runtime ->
+                        runtime.settings.preferredColorScheme = colorScheme
+                        return@withLock runtime
+                    }
+
+                    // Software rendering avoids GPU child process crashes on the Tonal V1.
+                    val configFile = withContext(Dispatchers.IO) {
+                        java.io.File(appContext.filesDir, "geckoview-config.yaml").apply {
+                            writeText(
+                                """
+                                prefs:
+                                  layers.gpu-process.enabled: false
+                                  gfx.webrender.software: true
+                                  media.rdd-process.enabled: false
+                                """.trimIndent()
+                            )
+                        }
+                    }
+                    val settings = GeckoRuntimeSettings.Builder()
+                        .preferredColorScheme(colorScheme)
+                        .consoleOutput(false)
+                        .configFilePath(configFile.absolutePath)
+                        .build()
+                    GeckoRuntime.create(appContext, settings).also { sharedRuntime = it }
                 }
             }
-        }
     }
 
     private lateinit var geckoView: GeckoView
@@ -241,7 +243,30 @@ class SwonalWebActivity : AppCompatActivity() {
         root.addView(viewContainer)
         setContentView(root)
 
-        val runtime = getOrCreateRuntime(applicationContext, palette.isDark)
+        lifecycleScope.launch {
+            val runtime = try {
+                getOrCreateRuntime(applicationContext, palette.isDark)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                android.util.Log.w("SwonalWeb", "Could not open the embedded browser", error)
+                loadingLabel.text = "Couldn’t open $pageTitle."
+                return@launch
+            }
+            if (!isFinishing && !isDestroyed) {
+                openSession(app, runtime, targetUrl, progressBar, loadingOverlay, loadingLabel)
+            }
+        }
+    }
+
+    private fun openSession(
+        app: SwonalApp,
+        runtime: GeckoRuntime,
+        targetUrl: String,
+        progressBar: ProgressBar,
+        loadingOverlay: LinearLayout,
+        loadingLabel: TextView
+    ) {
         val session = GeckoSession().apply {
             settings.useTrackingProtection = false
             settings.displayMode = GeckoSessionSettings.DISPLAY_MODE_STANDALONE
@@ -441,8 +466,10 @@ class SwonalWebActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        geckoView.releaseSession()
-        geckoSession?.close()
+        geckoSession?.let { session ->
+            geckoView.releaseSession()
+            session.close()
+        }
         geckoSession = null
         super.onDestroy()
     }

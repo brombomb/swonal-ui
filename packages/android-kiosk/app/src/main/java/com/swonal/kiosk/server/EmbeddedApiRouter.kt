@@ -6,6 +6,7 @@ import com.swonal.kiosk.db.applyPulledSync
 import com.swonal.kiosk.db.exportRestoreBundle
 import com.swonal.kiosk.db.getFriendActivityByEventId
 import com.swonal.kiosk.db.history.muscleReadiness
+import com.swonal.kiosk.history.toJson
 import com.swonal.kiosk.engine.LocalWorkoutEngine
 import com.swonal.kiosk.heartrate.HeartRateLiveSnapshot
 import com.swonal.kiosk.heartrate.HeartRateZones
@@ -35,7 +36,6 @@ import fi.iki.elonen.NanoHTTPD.Method
 import fi.iki.elonen.NanoHTTPD.Response
 import fi.iki.elonen.NanoHTTPD.Response.Status
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
@@ -67,7 +67,6 @@ class EmbeddedApiRouter(
     private val repo: SwonalRepository
 ) {
     private val engine: LocalWorkoutEngine get() = repo.localEngine
-    private val readinessMutex = Mutex()
 
     fun dispatch(
         session: IHTTPSession,
@@ -78,14 +77,14 @@ class EmbeddedApiRouter(
             ?: return@runBlocking server.jsonError(Status.UNAUTHORIZED, "Passcode authentication required")
         val segs = path.trim('/').split('/').map { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
         val isReadiness = session.method == Method.GET && segs.size == 3 && segs[0] == "api" && segs[1] == "readiness"
-        if (isReadiness && !readinessMutex.tryLock()) {
+        if (isReadiness && !repo.readinessReadMutex.tryLock()) {
             return@runBlocking server.jsonError(Status.SERVICE_UNAVAILABLE, "Muscle readiness is busy")
                 .apply { addHeader("Retry-After", "1") }
         }
         try {
             dispatchAuthorized(session, path, segs, auth)
         } finally {
-            if (isReadiness) readinessMutex.unlock()
+            if (isReadiness) repo.readinessReadMutex.unlock()
         }
     }
 
@@ -785,22 +784,7 @@ class EmbeddedApiRouter(
     private suspend fun handleReadiness(m: Method, segs: List<String>): Response {
         if (m != Method.GET || segs.size != 3) return server.jsonError(Status.NOT_FOUND, "Not found")
         val readiness = engine.db.muscleReadiness(segs[2], System.currentTimeMillis())
-        return jsonOk(buildJsonObject {
-            put("modelVersion", readiness.modelVersion)
-            put("volumeLb", readiness.volumeLb)
-            put("muscles", buildJsonArray {
-                readiness.muscles.forEach { muscle ->
-                    add(buildJsonObject {
-                        put("group", muscle.group)
-                        put("weightedSets", muscle.weightedSets)
-                        put("recentWeightedSets", muscle.recentWeightedSets)
-                        put("recentExposure", muscle.recentExposure)
-                        put("lastTrainedMs", muscle.lastTrainedMs)
-                        put("inferredSets", muscle.inferredSets)
-                    })
-                }
-            })
-        }.toString())
+        return jsonOk(readiness.toJson().toString())
     }
 
     private suspend fun handleOverload(m: Method, segs: List<String>): Response {
