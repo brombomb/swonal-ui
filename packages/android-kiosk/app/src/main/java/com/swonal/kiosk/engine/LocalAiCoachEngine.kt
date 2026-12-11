@@ -587,11 +587,13 @@ class LocalAiCoachEngine(
         const val COACH_DIAL_TOGGLE_REPLY =
             "When the kiosk's dial reads TARGET under the number, tap it away from the number to engage; when it reads APPLIED, tap it to release."
         /**
-         * A weight change: the step buttons, or the number, which opens the keypad only while the dial reads
-         * TARGET (a tap just off it engages). Reached only for a weight target with no weight.
+         * A weight change: the weight step buttons or the number (the keypad), both only while the dial reads
+         * TARGET: the steppers, and the EXTRA LOAD buttons beside them, change the load live while it reads
+         * APPLIED, and a tap just off the number engages. No button labels ("+5" read aloud would be heard as
+         * a weight step). Reached only for a weight target with no weight.
          */
         const val COACH_DIAL_CHANGE_REPLY =
-            "Use the plus and minus buttons, or when the kiosk's dial reads TARGET under the number, tap the number to change the weight."
+            "When the kiosk's dial reads TARGET under the number, change the weight with the weight step buttons or by tapping the number."
         /** The most one coach weight step changes the load, either way (the kiosk's cap too). */
         const val MAX_VOICE_DELTA_LB = 20.0
         private val SELECT_EX_REGEX = Regex(

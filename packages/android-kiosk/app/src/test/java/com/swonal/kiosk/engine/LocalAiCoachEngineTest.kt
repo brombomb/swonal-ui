@@ -237,7 +237,9 @@ class LocalAiCoachEngineTest {
         assertFalse("TARGET" in release, release)
         // Toggle: both halves, each with its own label; a weight change: the step buttons, or the number on TARGET.
         assertTrue(toggle.startsWith(off) && "away from the number to engage" in toggle && "when it reads APPLIED, tap it to release" in toggle, toggle)
-        assertTrue(change.startsWith("Use the plus and minus buttons, or ") && "$off, tap the number" in change.replaceFirst("when the", "When the"), change)
+        // A weight change, step buttons included (they change the load live while APPLIED), only on TARGET.
+        assertTrue(change.startsWith("$off, ") && "tapping the number" in change, change)
+        assertFalse(Regex("plus|minus|\\+|-\\d").containsMatchIn(change), change)
         // None suggests an engage tap for a dial with no status, nor puts "weight" by "on" or "off" (one dropped
         // word from a phrase Voice acts on).
         val nearOnOff = Regex("\\bweight\\W+(?:\\w+\\W+)?(?:on|off)\\b", RegexOption.IGNORE_CASE)
