@@ -508,8 +508,11 @@ class SwonalPreferences(context: Context) {
     /** Stores [userId]'s Silent Mode choice; Off removes the key so the default applies. */
     fun setSilentMode(userId: String, enabled: Boolean) {
         val key = "$KEY_SILENT_MODE_PREFIX$userId"
-        if (enabled) prefs.edit().putBoolean(key, true).apply()
-        else prefs.edit().remove(key).apply()
+        if (enabled) {
+            prefs.edit().putBoolean(key, true).apply()
+        } else {
+            prefs.edit().remove(key).apply()
+        }
     }
 
     companion object {

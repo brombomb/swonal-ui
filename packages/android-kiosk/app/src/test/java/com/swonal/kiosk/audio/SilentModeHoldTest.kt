@@ -1,5 +1,6 @@
 package com.swonal.kiosk.audio
 
+import android.media.AudioManager
 import com.swonal.kiosk.model.SharedSessionState
 import com.swonal.kiosk.model.User
 import com.swonal.kiosk.net.KioskUiState
@@ -9,9 +10,14 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
-/** [followSilentMode]: the hold follows the lifter (and Work-In partners), once per change. */
+/**
+ * [followSilentMode]: the hold follows the lifter (and Work-In partners), once per change; [raisesHeldVolume]:
+ * which volume changes are undone while held.
+ */
 class SilentModeHoldTest {
 
     private val users = listOf(User(id = "alex", name = "Alex"), User(id = "sam", name = "Sam"))
@@ -54,5 +60,17 @@ class SilentModeHoldTest {
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test
+    fun `a raise of the music or system stream is undone while held, and only then`() {
+        assertTrue(raisesHeldVolume(held = true, streamType = AudioManager.STREAM_MUSIC, index = 5))
+        assertTrue(raisesHeldVolume(held = true, streamType = AudioManager.STREAM_SYSTEM, index = 1))
+        assertFalse(raisesHeldVolume(held = false, streamType = AudioManager.STREAM_MUSIC, index = 5), "not held")
+        assertFalse(
+            raisesHeldVolume(held = true, streamType = AudioManager.STREAM_MUSIC, index = 0),
+            "Silent Mode's own 0: nothing to undo, so it never loops"
+        )
+        assertFalse(raisesHeldVolume(held = true, streamType = AudioManager.STREAM_RING, index = 5), "other streams")
     }
 }

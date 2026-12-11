@@ -1,5 +1,11 @@
 package com.swonal.kiosk.audio
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioManager
+import androidx.core.content.ContextCompat
 import com.swonal.kiosk.net.KioskUiState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -23,3 +29,44 @@ internal fun CoroutineScope.followSilentMode(states: Flow<KioskUiState>, setHold
             .distinctUntilChanged()
             .collect { setHold(it) }
     }
+
+/** Android's broadcast after a stream's volume changes (hidden in [AudioManager], unchanged since API 9). */
+internal const val VOLUME_CHANGED_ACTION = "android.media.VOLUME_CHANGED_ACTION"
+internal const val EXTRA_VOLUME_STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE"
+internal const val EXTRA_VOLUME_STREAM_VALUE = "android.media.EXTRA_VOLUME_STREAM_VALUE"
+
+/**
+ * Whether a volume change must be undone: Silent Mode holds the Tonal silent ([held]) and the music or system
+ * stream went above 0. Silent Mode's own write sets 0, which needs nothing, so undoing never loops.
+ */
+internal fun raisesHeldVolume(held: Boolean, streamType: Int, index: Int): Boolean =
+    held && index > 0 && (streamType == AudioManager.STREAM_MUSIC || streamType == AudioManager.STREAM_SYSTEM)
+
+/**
+ * Puts Silent Mode's 0 back whenever something raises the Tonal's volume while it holds: a volume key in a
+ * window the kiosk doesn't intercept (a popup, a plain alert dialog, the web view, the stock Tonal UI) or
+ * another app. The kiosk screen and Swonal dialogs consume the keys first; this covers everything else.
+ *
+ * Exported on purpose: the sender is the system's audio service, and a forged broadcast can only make
+ * [DeviceVolumeController.adoptCurrentLevel] re-apply the hold, which reads the real stream.
+ * The receiver runs on the main thread (no handler given), as the controller requires.
+ */
+internal fun Context.undoVolumeRaisesWhileHeld(controller: DeviceVolumeController): BroadcastReceiver {
+    val receiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val stream = intent.getIntExtra(EXTRA_VOLUME_STREAM_TYPE, -1)
+            val index = intent.getIntExtra(EXTRA_VOLUME_STREAM_VALUE, 0)
+            if (raisesHeldVolume(controller.state.value.silentHold, stream, index)) {
+                // While held this only puts 0 back on the streams; nothing is saved.
+                controller.adoptCurrentLevel()
+            }
+        }
+    }
+    ContextCompat.registerReceiver(
+        this,
+        receiver,
+        IntentFilter(VOLUME_CHANGED_ACTION),
+        ContextCompat.RECEIVER_EXPORTED
+    )
+    return receiver
+}

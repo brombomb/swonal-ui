@@ -22,8 +22,17 @@ class DeviceVolumeSilentHoldTest {
     private class FakeStreams(var music: Int = 9) : StreamVolumes {
         var system: Int = 0
         val musicWrites = mutableListOf<Int>()
+        /** How many of the next music reads fail (Android refusing). */
+        var failingReads = 0
         override fun maxIndex(stream: Int): Int = if (stream == AudioManager.STREAM_MUSIC) MUSIC_MAX else SYSTEM_MAX
-        override fun index(stream: Int): Int = if (stream == AudioManager.STREAM_MUSIC) music else system
+        override fun index(stream: Int): Int {
+            if (stream != AudioManager.STREAM_MUSIC) return system
+            if (failingReads > 0) {
+                failingReads--
+                throw IllegalStateException("refused")
+            }
+            return music
+        }
         override fun setIndex(stream: Int, index: Int) {
             if (stream == AudioManager.STREAM_MUSIC) {
                 music = index
@@ -34,7 +43,8 @@ class DeviceVolumeSilentHoldTest {
         }
     }
 
-    private val prefs = SwonalPreferences(testContext(Files.createTempDirectory("swonal-silent-hold-test-").toFile()))
+    private val memory = InMemorySharedPreferences()
+    private val prefs = SwonalPreferences(testContext(Files.createTempDirectory("swonal-silent-hold-test-").toFile(), memory))
     private val streams = FakeStreams()
     private val controller = DeviceVolumeController(streams, prefs).apply { restore() }
 
@@ -167,10 +177,26 @@ class DeviceVolumeSilentHoldTest {
     }
 
     @Test
-    fun `a restore drops an unsaved drag, so a later hold saves nothing`() {
+    fun `a first run that adopts the level under the hold keeps the stream at 0`() {
+        val firstRunPrefs = SwonalPreferences(testContext(Files.createTempDirectory("swonal-silent-first-run-").toFile()))
+        val fresh = FakeStreams(music = 9).apply { failingReads = 1 }
+        val first = DeviceVolumeController(fresh, firstRunPrefs).apply { restore() } // read refused: still pending
+        first.setSilentHold(true)
+        fresh.music = 6 // something raised the stream before the next restore()
+        first.restore()
+        assertEquals(6, firstRunPrefs.deviceVolumeIndex, "the stream's level is adopted as the lifter's")
+        assertEquals(0, fresh.music, "but the hold keeps the Tonal silent")
+        first.setSilentHold(false)
+        assertEquals(6, fresh.music)
+    }
+
+    @Test
+    fun `a restore drops an unsaved drag, so a later hold writes no preferences`() {
         controller.setLevel(4, persist = false)
-        controller.restore() // back on screen: the saved 9 is put back
+        controller.restore() // back on screen: the saved 9 is put back, the drag is gone
+        val writesBefore = memory.writes
         controller.setSilentHold(true)
+        assertEquals(writesBefore, memory.writes, "the hold saved nothing")
         assertEquals(9, prefs.deviceVolumeIndex)
         controller.setSilentHold(false)
         assertEquals(9, streams.music)
@@ -184,7 +210,10 @@ class DeviceVolumeSilentHoldTest {
         assertTrue(streams.musicWrites.isEmpty())
     }
 
+    /** In-memory preferences that count committed edits ([writes]). */
     private class InMemorySharedPreferences : SharedPreferences {
+        var writes = 0
+            private set
         private val data = mutableMapOf<String, Any?>()
         override fun getAll(): MutableMap<String, *> = HashMap(data)
         override fun getString(key: String?, defValue: String?): String? = data[key] as? String ?: defValue
@@ -209,14 +238,14 @@ class DeviceVolumeSilentHoldTest {
             override fun clear() = apply { clearAll = true }
             override fun commit(): Boolean { apply(); return true }
             override fun apply() {
+                writes++
                 if (clearAll) data.clear()
                 pending.forEach { (k, v) -> if (v == null) data.remove(k) else data[k] = v }
             }
         }
     }
 
-    private fun testContext(dir: File): Context {
-        val prefs = InMemorySharedPreferences()
+    private fun testContext(dir: File, prefs: SharedPreferences = InMemorySharedPreferences()): Context {
         return object : android.content.ContextWrapper(null) {
             override fun getFilesDir(): File = dir
             override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefs

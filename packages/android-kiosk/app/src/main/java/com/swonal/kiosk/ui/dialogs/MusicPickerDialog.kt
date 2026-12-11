@@ -65,6 +65,8 @@ class MusicPickerDialog : BaseSwonalDialog() {
     private var deviceVolIcon: ImageView? = null
     private var deviceVolPctTv: TextView? = null
     private var deviceVolSilentNote: TextView? = null
+    /** The speaker the picker shows (null: not drawn yet), so a drag doesn't reload the drawable every step. */
+    private var deviceVolIconSilent: Boolean? = null
     /** A drag of the device volume bar is under way: it is saved once, when the finger lifts. */
     private var deviceVolDragging = false
 
@@ -130,6 +132,7 @@ class MusicPickerDialog : BaseSwonalDialog() {
         deviceVolIcon = null
         deviceVolPctTv = null
         deviceVolSilentNote = null
+        deviceVolIconSilent = null
         super.onDestroyView()
     }
 
@@ -157,6 +160,8 @@ class MusicPickerDialog : BaseSwonalDialog() {
     /** Same speaker as the bottom bar: crossed out while the Tonal is silent (muted, held silent or at 0). */
     private fun renderDeviceVolumeIcon(silent: Boolean) {
         val icon = deviceVolIcon ?: return
+        if (deviceVolIconSilent == silent) return
+        deviceVolIconSilent = silent
         val p = palette
         icon.setImageResource(if (silent) R.drawable.ic_volume_x else R.drawable.ic_volume)
         icon.setColorFilter(if (silent) p.textMuted else p.accentInk)
@@ -229,6 +234,7 @@ class MusicPickerDialog : BaseSwonalDialog() {
             layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
         }
         deviceVolIcon = devVolIcon
+        deviceVolIconSilent = null
         deviceVolDragging = false
         val devSeek = SeekBar(requireContext()).apply {
             max = maxVol

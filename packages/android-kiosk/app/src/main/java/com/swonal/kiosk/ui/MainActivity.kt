@@ -269,8 +269,8 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         applyImmersiveFullscreen()
         com.swonal.kiosk.util.ScreenBrightnessControl.applyToWindow(window, app.prefs.screenBrightnessPct)
-        // Put the lifter's DEVICE volume (and mute) back: something outside Swonal (stock Tonal, the
-        // system) may have changed it while the kiosk was away.
+        // Put the lifter's DEVICE volume (and mute, or Silent Mode's 0) back: something outside Swonal
+        // (stock Tonal, the system) may have changed it while the kiosk was away.
         app.deviceVolume.restore()
         renderBootMotorNotice()
         // If the user returned after cancelling or dismissing the fallback system installer,
@@ -340,6 +340,8 @@ class MainActivity : AppCompatActivity() {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (SilentModeNotice.isVolumeKey(event.keyCode) && app.deviceVolume.state.value.silentHold) {
             // Silent Mode: the key never reaches the system, so the stream doesn't rise even for a moment.
+            // Still counts as activity, as super.dispatchKeyEvent would have (screen-sleep idle timer).
+            onUserInteraction()
             SilentModeNotice.showForKey(this, event)
             return true
         }

@@ -167,10 +167,6 @@ data class KioskUiState(
     val restTimerPrefs: RestTimerPrefs
         get() = activeUser?.id?.let { restTimerPrefsByUser[it] } ?: RestTimerPrefs()
 
-    /** The active lifter's own Silent Mode setting (Off when never set); a Work-In partner's doesn't count here. */
-    val silentMode: Boolean
-        get() = activeUser?.id?.let { silentModeByUser[it] } ?: false
-
     /** Whether the Tonal must be silent now: [SilentMode.isActive] for the active lifter and any Work-In partner. */
     val silentModeActive: Boolean
         get() = SilentMode.isActive(activeUser?.id, sessionState, silentModeByUser)

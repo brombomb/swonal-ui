@@ -22,9 +22,9 @@ import com.swonal.kiosk.history.HistoryCalendar
 import com.swonal.kiosk.model.AccessoryCatalog
 import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.AutoCompleteSetTimer
+import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.model.RestTimerSettings
 import com.swonal.kiosk.model.SilentMode
-import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.net.AppUpdateManager
 import com.swonal.kiosk.net.BugReportContext
 import com.swonal.kiosk.net.BugReportSender
@@ -562,10 +562,10 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             if (repo.setSilentMode(!silentModeShown(repo.uiStateFlow.value), cardUserId)) {
                 silentValTv.text = SilentMode.label(silentModeShown(repo.uiStateFlow.value))
             } else if (!repo.uiStateFlow.value.authRequired) {
-                val reason = if (repo.uiStateFlow.value.activeUser == null) {
-                    "no lifter is active"
-                } else {
-                    "another lifter is active now"
+                val reason = when {
+                    repo.uiStateFlow.value.activeUser == null -> "no lifter is active"
+                    cardUserId == null -> "no lifter was active when Settings opened"
+                    else -> "another lifter is active now"
                 }
                 Toast.makeText(requireContext(), "Silent Mode wasn't changed: $reason", Toast.LENGTH_SHORT).show()
             }

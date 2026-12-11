@@ -72,17 +72,17 @@ class SilentModeRepositoryTest {
 
     @Test
     fun `turning it on and off is stored for the active lifter and shown at once`() {
-        assertFalse(repo.uiStateFlow.value.silentMode, "Off before anything is set")
+        assertFalse(shown("u-alex"), "Off before anything is set")
         assertFalse(repo.uiStateFlow.value.silentModeActive)
 
         assertTrue(repo.setSilentMode(true, forUserId = "u-alex"))
         assertTrue(prefs.isSilentMode("u-alex"), "stored")
-        assertTrue(repo.uiStateFlow.value.silentMode, "shown")
+        assertTrue(shown("u-alex"), "shown")
         assertTrue(repo.uiStateFlow.value.silentModeActive, "applies")
 
         assertTrue(repo.setSilentMode(false, forUserId = "u-alex"))
         assertFalse(prefs.isSilentMode("u-alex"))
-        assertFalse(repo.uiStateFlow.value.silentMode)
+        assertFalse(shown("u-alex"))
         assertFalse(repo.uiStateFlow.value.silentModeActive)
     }
 
@@ -91,7 +91,7 @@ class SilentModeRepositoryTest {
         setLocked(true)
         assertFalse(repo.setSilentMode(true, forUserId = "u-alex"))
         assertFalse(prefs.isSilentMode("u-alex"), "nothing stored")
-        assertFalse(repo.uiStateFlow.value.silentMode, "nothing shown")
+        assertFalse(shown("u-alex"), "nothing shown")
     }
 
     @Test
@@ -145,6 +145,9 @@ class SilentModeRepositoryTest {
 
     /** Locks the kiosk (passcode required), as the startup lock check does. */
     private fun setLocked(locked: Boolean) = updateState { it.copy(authRequired = locked) }
+
+    /** What the kiosk shows as [userId]'s Silent Mode setting (the Settings row reads this map). */
+    private fun shown(userId: String): Boolean = repo.uiStateFlow.value.silentModeByUser[userId] == true
 
     private fun updateState(change: (KioskUiState) -> KioskUiState) {
         val field = SwonalRepository::class.java.getDeclaredField("_uiStateFlow").apply { isAccessible = true }

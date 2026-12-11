@@ -50,19 +50,16 @@ class SilentModeTest {
     }
 
     @Test
-    fun `KioskUiState shows the active lifter's setting and applies the rule`() {
+    fun `KioskUiState applies the rule to the active lifter and any Work-In partner`() {
         val users = listOf(User(id = "alex", name = "Alex"), User(id = "sam", name = "Sam"))
         val alexOnly = KioskUiState(users = users, sessionState = solo, silentModeByUser = mapOf("sam" to true))
-        assertFalse(alexOnly.silentMode)
         assertFalse(alexOnly.silentModeActive)
 
         val samActive = alexOnly.copy(sessionState = SharedSessionState(activeUserId = "sam"))
-        assertTrue(samActive.silentMode)
         assertTrue(samActive.silentModeActive)
 
         val together = alexOnly.copy(sessionState = workIn("alex", "sam"))
-        assertFalse(together.silentMode, "Alex's own row stays Off")
-        assertTrue(together.silentModeActive, "but the Work-In is silent")
+        assertTrue(together.silentModeActive, "the Work-In is silent though Alex's own setting is Off")
 
         assertFalse(KioskUiState().silentModeActive, "default state: no lifters, nothing set")
     }

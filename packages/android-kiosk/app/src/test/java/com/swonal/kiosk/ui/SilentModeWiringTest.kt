@@ -30,13 +30,16 @@ class SilentModeWiringTest {
 
     @Test
     fun `the hold follows the kiosk state app-wide, not under an activity's lifecycle`() {
-        assertTrue(app.contains("private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)"))
+        assertTrue(app.contains("private val appScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main) }"))
         val create = member(app, "override fun onCreate()")
         val restore = create.indexOf(".apply { restore() }")
         val repository = create.indexOf("repository = SwonalRepository(")
         val follow = create.indexOf("appScope.followSilentMode(repository.uiStateFlow) { deviceVolume.setSilentHold(it) }")
         assertTrue(restore in 0 until repository && repository < follow, "after restore() and the repository")
         assertTrue(create.indexOf("if (!isMainProcess())") in 0 until follow, "main process only")
+        // And a raise from anywhere the kiosk can't intercept is undone while held.
+        val undo = create.indexOf("undoVolumeRaisesWhileHeld(deviceVolume)")
+        assertTrue(follow in 0 until undo, "after the hold starts following, main process only")
         // Nothing lifecycle-bound drives it: a STARTED collector would stop while another screen is in front.
         assertFalse(main.contains("setSilentHold"), "MainActivity doesn't drive the hold")
         assertFalse(main.contains("silentModeActive"))
@@ -67,6 +70,10 @@ class SilentModeWiringTest {
             val sup = keys.indexOf("super.dispatchKeyEvent(event)")
             assertTrue(held in 0 until consumed && consumed < sup, "$name consumes the key before super")
         }
+        // A consumed key still counts as activity on the kiosk screen (the dialog notes it before the check).
+        val keys = member(main, "override fun dispatchKeyEvent(event: KeyEvent)")
+        val held = keys.indexOf("silentHold")
+        assertTrue(keys.indexOf("onUserInteraction()", held) in held until keys.indexOf("return true", held))
     }
 
     @Test

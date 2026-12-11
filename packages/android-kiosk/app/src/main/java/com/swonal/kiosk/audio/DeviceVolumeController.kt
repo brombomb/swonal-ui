@@ -35,8 +35,8 @@ class AndroidStreamVolumes(private val audioManager: AudioManager) : StreamVolum
  * While Silent Mode is on ([setSilentHold]) the stream is held at 0 and the volume controls do nothing;
  * the saved level and mute are kept for when it ends.
  *
- * Main thread only: callers are UI listeners, lifecycle callbacks and the app's main-thread Silent Mode
- * collector ([followSilentMode]).
+ * Main thread only: callers are UI listeners, lifecycle callbacks, and the app's main-thread Silent Mode
+ * collector ([followSilentMode]) and volume-change receiver ([undoVolumeRaisesWhileHeld]).
  */
 @MainThread
 class DeviceVolumeController(
