@@ -56,10 +56,10 @@ describe('the web client owes a step load refused while the weight is on (server
     expect(flagged).toBeGreaterThanOrEqual(0);
     const body = send.slice(flagged);
     const recorded = body.indexOf(
-      'owedLoadEmptied(owedStepLoad.sent(accessory, load, workoutStartSeqRef.current, performance.now()));'
+      'owedLoadEmptied(owedStepLoad.sent(accessory, sentLoad, workoutStartSeqRef.current, performance.now()));'
     );
     expect(recorded).toBeGreaterThanOrEqual(0);
-    expect(body.indexOf('sendFlaggedStepLoad(ws, { accessory, load });')).toBeGreaterThan(recorded);
+    expect(body.indexOf('sendFlaggedStepLoad(ws, { accessory, load: sentLoad });')).toBeGreaterThan(recorded);
     // A kiosk's step_load never reaches the owed slot: the kiosk owes it itself.
     expect(send.slice(0, flagged)).not.toContain('owedStepLoad');
   });
@@ -279,7 +279,8 @@ describe('the web client owes a step load refused while the weight is on (server
     expect(session.indexOf('sessionLifterSeen(')).toBeLessThan(session.indexOf('setSessionState(msg.state);'));
     expect(session).not.toContain('activeUserIdRef');
     const seen = callback('sessionLifterSeen');
-    const changed = seen.indexOf("if (typeof next !== 'string' || next === sessionLifterRef.current) return;");
+    expect(seen).toContain("if (typeof next !== 'string') return;");
+    const changed = seen.indexOf('if (next === sessionLifterRef.current) return;');
     expect(changed).toBeGreaterThanOrEqual(0);
     const body = seen.slice(changed);
     expect(body.indexOf('sessionLifterRef.current = next;')).toBeGreaterThan(0);
@@ -297,8 +298,45 @@ describe('the web client owes a step load refused while the weight is on (server
     const effectBody = hook.slice(effect, hook.indexOf('}, [', effect));
     expect(effectBody).toContain('sessionLifterRef.current = sessionLifter;');
     expect(effectBody).toContain('owedLoadEmptied(owedStepLoad.lifterChanged());');
-    expect(hook).toContain('}, [sessionLifter, owedStepLoad, owedLoadEmptied]);');
+    expect(hook).toContain('}, [sessionLifter, owedStepLoad, owedLoadEmptied, lifterChosen]);');
     expect(hook).toContain('const sessionLifter = sessionState.activeUserId;');
+  });
+
+  it("never owes a set log's next-step weight for a lifter chosen while the log was out", () => {
+    // Every lifter change counts: one the server names (as it comes in, or in the effect) and this client's own
+    // switch, chosen before the server reports it.
+    const seen = callback('sessionLifterSeen');
+    // Chosen again even when the server names the lifter it last named (a switch here that never reached it).
+    expect(seen.indexOf('lifterChosen(next);')).toBeGreaterThan(0);
+    expect(seen.indexOf('lifterChosen(next);')).toBeLessThan(seen.indexOf('if (next === sessionLifterRef.current) return;'));
+    const effect = hook.slice(hook.indexOf('if (sessionLifterRef.current === sessionLifter) return;'));
+    expect(effect.slice(0, effect.indexOf('}, ['))).toContain("if (typeof sessionLifter === 'string') lifterChosen(sessionLifter);");
+    const chosen = callback('lifterChosen');
+    expect(chosen).toContain("if (next === '' || chosenLifterRef.current === next) return;");
+    expect(chosen).toContain('lifterChangeSeqRef.current += 1;');
+    const switchUser = callback('switchUser');
+    expect(switchUser.indexOf('lifterChosen(userId);')).toBeGreaterThan(0);
+    expect(switchUser.indexOf('lifterChosen(userId);')).toBeLessThan(switchUser.indexOf("sendWs({ type: 'set_active_user', userId });"));
+    // The set log takes the count before its first await (already moved on if another lifter is chosen than the one
+    // it logs for), and only its next-step load carries it.
+    const log = callback('logCompletedSet');
+    const taken = log.indexOf(
+      'const lifterSeq = chosen === null || chosen === lifterId ? lifterChangeSeqRef.current : -1;'
+    );
+    expect(taken).toBeGreaterThan(0);
+    expect(taken).toBeLessThan(log.indexOf('await '));
+    expect(log.replace(/\s+/g, ' ')).toContain('routineStepLoad(nextStep), lifterId, lifterSeq );');
+    expect(hook.match(/sendStepIntent\([^;]*lifterSeq/g)).toHaveLength(1);
+    // A switch's own weight for the lifter it picks names no count, so it is owed as before.
+    expect(switchUser.replace(/\s+/g, ' ')).toContain('modifierPct: telemetry.modifier_pct }, userId );');
+    // On server-app the weight is left out of both the record and the send (weightForChosenLifter).
+    const send = callback('sendStepIntent');
+    const flagged = send.slice(send.indexOf('// server-app or an older kiosk'));
+    const gate = flagged.indexOf('const sentLoad = weightForChosenLifter(load, lifterSeq, lifterChangeSeqRef.current);');
+    expect(gate).toBeGreaterThan(0);
+    expect(flagged.indexOf('owedStepLoad.sent(accessory, sentLoad, workoutStartSeqRef.current, performance.now())')).toBeGreaterThan(gate);
+    expect(flagged).toContain('sendFlaggedStepLoad(ws, { accessory, load: sentLoad });');
+    expect(flagged).not.toMatch(/owedStepLoad\.sent\(accessory, load,|sendFlaggedStepLoad\(ws, \{ accessory, load \}\)/);
   });
 
   it('bumps workoutStartSeqRef before every step change sends its load, and not on a lifter switch', () => {

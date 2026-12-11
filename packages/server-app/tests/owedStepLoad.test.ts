@@ -14,6 +14,7 @@ import {
   OwedStepLoad,
   owedLoadBackoffMs,
   sessionChangeDropsOwedLoad,
+  weightForChosenLifter,
   type OwedFrameResult,
   type OwedLoadFrame,
   type StepLoadParts,
@@ -441,6 +442,29 @@ describe('OwedStepLoad: superseded and cancelled', () => {
     set.lifterChanged();
     expect(set.lifterPicked('set_weight')).toBe(false);
     expect(set.lifterPicked('set_accessory')).toBe('clean');
+  });
+
+  it("a set log's next step after another lifter was chosen: its weight is neither sent nor owed, its attachment is", () => {
+    // Lifter A's set log took count 3 before it was posted; B was chosen while it was out (count 4).
+    const sentLoad = weightForChosenLifter(LOAD, 3, 4);
+    expect(sentLoad).toBeNull();
+    expect(flaggedStepLoadMessages({ accessory: 'BAR', load: sentLoad }).map((m) => m.type)).toEqual(['set_accessory']);
+    const owed = new OwedStepLoad();
+    owed.sent('BAR', sentLoad, STEP, 0);
+    expect(owed.refused('set_accessory', 'ENGAGED', STEP, 0, next())).toBe('owed');
+    // A weight refusal now is nothing of this client's: nothing of A's goes out for B.
+    expect(owed.refused('set_weight', 'ENGAGED', STEP, 0, next())).toBe(false);
+    expect(owed.current).toEqual({ accessory: 'BAR', load: null });
+    expect(settle(owed, 1)).toEqual({ deliver: { accessory: 'BAR', load: null }, partial: false, requests: NO_REQUESTS });
+    // Another lifter already chosen when the log began (-1): left out too.
+    expect(weightForChosenLifter(LOAD, -1, 0)).toBeNull();
+  });
+
+  it('keeps the weight of a set log with no lifter chosen meanwhile, and of a send that takes no count', () => {
+    expect(weightForChosenLifter(LOAD, 4, 4)).toBe(LOAD);
+    // A step change, or a lifter switch's own weight for the lifter it picks: no count, sent and owed as usual.
+    expect(weightForChosenLifter(LOAD, undefined, 9)).toBe(LOAD);
+    expect(weightForChosenLifter(null, 4, 4)).toBeNull();
   });
 
   it("another lifter drops the owed weight (the previous lifter's), not the attachment, and says it's partial", () => {

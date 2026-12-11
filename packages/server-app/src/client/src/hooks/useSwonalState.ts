@@ -95,6 +95,7 @@ import {
   OwedLoadSession,
   OwedStepLoad,
   isCommandDaemonReading,
+  weightForChosenLifter,
   type OwedEmptied,
   type OwedFrameResult,
   type OwedLoadFrame,
@@ -759,12 +760,28 @@ export function useSwonalState() {
   // last named: wherever a new one comes in (a session_state, the bootstrap's snapshot) it is dropped there, before
   // the render (sessionLifterSeen); this effect covers the rest.
   const sessionLifterRef = useRef(sessionState.activeUserId);
+  /**
+   * The lifter last chosen, by this client's own switch (before the server reports it) or named by the server, and
+   * how many times that changed. A set log takes both before it is posted: a step load it records after another
+   * lifter was chosen meanwhile is not that lifter's to owe ([sendStepIntent]'s lifterSeq).
+   */
+  const chosenLifterRef = useRef<string | null>(
+    typeof sessionState.activeUserId === 'string' && sessionState.activeUserId !== '' ? sessionState.activeUserId : null
+  );
+  const lifterChangeSeqRef = useRef(0);
+  const lifterChosen = useCallback((next: string) => {
+    // None named yet ('' until the bootstrap): nothing chosen.
+    if (next === '' || chosenLifterRef.current === next) return;
+    chosenLifterRef.current = next;
+    lifterChangeSeqRef.current += 1;
+  }, []);
   const sessionLifter = sessionState.activeUserId;
   useEffect(() => {
     if (sessionLifterRef.current === sessionLifter) return;
     sessionLifterRef.current = sessionLifter;
+    if (typeof sessionLifter === 'string') lifterChosen(sessionLifter);
     owedLoadEmptied(owedStepLoad.lifterChanged());
-  }, [sessionLifter, owedStepLoad, owedLoadEmptied]);
+  }, [sessionLifter, owedStepLoad, owedLoadEmptied, lifterChosen]);
   /**
    * The server named [next] as the active lifter (a session_state, or the bootstrap's snapshot applied): another one
    * than it last named drops the owed step weight at once, before a weight-off frame handled ahead of the render (and
@@ -772,11 +789,15 @@ export function useSwonalState() {
    */
   const sessionLifterSeen = useCallback(
     (next: unknown) => {
-      if (typeof next !== 'string' || next === sessionLifterRef.current) return;
+      if (typeof next !== 'string') return;
+      // Chosen again even when the server names the lifter it last named: a switch made here that never reached it
+      // (the socket dropped, say) leaves this lifter the chosen one, so their own set logs' weights still load.
+      lifterChosen(next);
+      if (next === sessionLifterRef.current) return;
       sessionLifterRef.current = next;
       owedLoadEmptied(owedStepLoad.lifterChanged());
     },
-    [owedStepLoad, owedLoadEmptied]
+    [owedStepLoad, owedLoadEmptied, lifterChosen]
   );
   // The shared session as last reported by the server (bootstrap or `session_state`).
   const sharedSessionIdRef = useRef<string | null>(null);
@@ -1029,7 +1050,7 @@ export function useSwonalState() {
    * re-sends only a held attachment declaration. False when the socket is closed (nothing was sent).
    */
   const sendStepIntent = useCallback(
-    (accessory: AccessoryType | null, load: WeightLoad | null, userId?: string): boolean => {
+    (accessory: AccessoryType | null, load: WeightLoad | null, userId?: string, lifterSeq?: number): boolean => {
       const ws = wsRef.current;
       if (!ws || ws.readyState !== WebSocket.OPEN) return false;
       // A Docker Sync Hub has no local motor daemon; workouts are queued for the Tonal kiosk instead,
@@ -1053,9 +1074,13 @@ export function useSwonalState() {
       // For the step shown (workoutStartSeqRef, bumped before a step change sends its load): a part refused because
       // the weight is on is owed for it. It replaces what this step owed of those parts, or all another step owed.
       // What it replaced was owed and isn't now: its "loads once the weight is off" notice goes with it.
-      owedLoadEmptied(owedStepLoad.sent(accessory, load, workoutStartSeqRef.current, performance.now()));
+      // A set log's next-step weight with another lifter chosen since the log began (lifterSeq) is left out: never
+      // sent, nor owed, for a lifter who didn't choose it. The step's attachment still goes.
+      const sentLoad = weightForChosenLifter(load, lifterSeq, lifterChangeSeqRef.current);
+      owedLoadEmptied(owedStepLoad.sent(accessory, sentLoad, workoutStartSeqRef.current, performance.now()));
+      if (!accessory && !sentLoad) return true;
       appLoadSeqRef.current += 1;
-      sendFlaggedStepLoad(ws, { accessory, load });
+      sendFlaggedStepLoad(ws, { accessory, load: sentLoad });
       return true;
     },
     [owedStepLoad, sendFlaggedStepLoad, owedLoadEmptied]
@@ -1798,6 +1823,8 @@ export function useSwonalState() {
         showMotorNotice(NOT_CONNECTED);
         return;
       }
+      // Chosen here before the server says so: a set log still out for the previous lifter owes nothing for this one.
+      lifterChosen(userId);
       sendWs({ type: 'set_active_user', userId });
       // A step, exercise or workout change made while the records load moves this on: its weight is for an
       // exercise no longer shown, and as a step load it would replace that change's newer one.
@@ -1839,6 +1866,7 @@ export function useSwonalState() {
       showMotorNotice,
       telemetry.profile_mode,
       telemetry.modifier_pct,
+      lifterChosen,
     ]
   );
 
@@ -2122,6 +2150,11 @@ export function useSwonalState() {
       if (finishesInFlightRef.current > 0) return 'not_logged';
       // Who lifted it, taken before any await: the next step's load is for them only.
       const lifterId = activeUser.id;
+      // Lifter changes counted so far: one before the next step's load is recorded means it isn't owed for whoever
+      // is chosen then. Already one if another lifter was chosen than the one this set is logged for (a switch
+      // here, or one the server named, not rendered yet).
+      const chosen = chosenLifterRef.current;
+      const lifterSeq = chosen === null || chosen === lifterId ? lifterChangeSeqRef.current : -1;
       // The set this log is for: the prompt's, or the current one now (taken before any await, and in
       // the same tick as completeSet's single-flight key). If it ends while a request runs (another
       // client logs it, a routine starts, the exercise changes), this log applies nothing.
@@ -2257,11 +2290,13 @@ export function useSwonalState() {
             // For the lifter who logged the set: if another lifter became active while it was logged (a switch
             // keeps the session), a kiosk drops it instead of loading this lifter's next step for them. On
             // server-app (or a kiosk without step loads) the two flagged loads name no lifter and go to whoever is
-            // active, only with the weight off on a daemon at v2.10.0 or later (known limit 19).
+            // active, only with the weight off on a daemon at v2.10.0 or later (known limit 19); with another lifter
+            // chosen since this log began (lifterSeq), the weight is left out, never sent or owed for them.
             const asked = sendStepIntent(
               ex ? resolveAccessory(ex.accessory, nextStep.accessory) : null,
               routineStepLoad(nextStep),
-              lifterId
+              lifterId,
+              lifterSeq
             );
             if (!asked) showMotorNotice(NEXT_LOAD_NOT_SENT);
           }

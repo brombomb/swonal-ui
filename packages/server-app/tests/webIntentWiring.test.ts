@@ -63,7 +63,7 @@ describe('the web client asks for step loads and never turns the weight off to m
     expect(supported).toBeGreaterThanOrEqual(0);
     expect(body.indexOf('stepLoadMessage(', supported)).toBeGreaterThan(supported);
     // The flagged pair goes out through sendFlaggedStepLoad (an owed step load's delivery uses it too).
-    expect(body.indexOf('sendFlaggedStepLoad(ws, { accessory, load });')).toBeGreaterThan(supported);
+    expect(body.indexOf('sendFlaggedStepLoad(ws, { accessory, load: sentLoad });')).toBeGreaterThan(supported);
     // Both flagged (flaggedStepLoadMessages, tests/owedStepLoad.test.ts).
     const flagged = callback('sendFlaggedStepLoad');
     expect(flagged).toContain('flaggedStepLoadMessages({ accessory, load }, requests)');
@@ -80,7 +80,8 @@ describe('the web client asks for step loads and never turns the weight off to m
   });
 
   it('names the lifter of every step load made for a lifter, so the kiosk drops it after a switch', () => {
-    expect(callback('logCompletedSet')).toMatch(/const lifterId = activeUser\.id;[\s\S]*await [\s\S]*sendStepIntent\([\s\S]*?,\s*lifterId\s*\)/);
+    // Its count of lifter changes too, so server-app never owes its weight for a lifter chosen meanwhile.
+    expect(callback('logCompletedSet')).toMatch(/const lifterId = activeUser\.id;[\s\S]*await [\s\S]*sendStepIntent\([\s\S]*?,\s*lifterId,\s*lifterSeq\s*\)/);
     expect(callback('startWorkoutTemplate')).toMatch(/sendStepIntent\([\s\S]*?,\s*targetUserId\s*\)/);
     const step = callback('stepRoutine');
     expect(step.match(/sendStepIntent\(/g)).toHaveLength(2);
@@ -145,7 +146,7 @@ describe('the web client asks for step loads and never turns the weight off to m
     // Each flagged app load is counted before it goes out, so its refusal is tagged with it.
     // A delivery of an owed load (tests/owedStepLoadWiring.test.ts) is not counted: its refusal is the step's again.
     const send = callback('sendStepIntent');
-    const flagged = send.indexOf('sendFlaggedStepLoad(ws, { accessory, load });');
+    const flagged = send.indexOf('sendFlaggedStepLoad(ws, { accessory, load: sentLoad });');
     expect(flagged).toBeGreaterThanOrEqual(0);
     const bump = send.lastIndexOf('appLoadSeqRef.current += 1;', flagged);
     expect(bump).toBeGreaterThan(send.indexOf('// server-app or an older kiosk'));
