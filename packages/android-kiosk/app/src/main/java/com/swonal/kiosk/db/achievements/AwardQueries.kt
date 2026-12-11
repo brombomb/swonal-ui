@@ -31,7 +31,7 @@ import java.util.TimeZone
 //  - a workout whose start can't be normalized (or is before 1970) is left out everywhere.
 // Each public read takes the database lock once, reads everything it needs, and folds after the lock
 // on Dispatchers.Default.
-// The rows read grow with workouts × exercises, not with sets: sets are grouped in SQL, and the
+// The rows read grow with workouts × exercises × weights used, not with sets: sets are grouped in SQL, and the
 // per-set joins (exercise, PR event) are replaced by one read of each.
 
 /** [column] (a stored ISO timestamp) normalized to UTC `yyyy-MM-ddTHH:mm:ss.SSSZ`, as History's queries do; NULL if unparseable. */
