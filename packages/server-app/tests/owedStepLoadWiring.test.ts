@@ -39,6 +39,13 @@ function reading(): string {
   return hook.slice(start, hook.indexOf('\n      };\n', start));
 }
 
+/** The WebSocket effect's owedLoadEnded: what a reading's or a load_applied's result does to the lifter's notice. */
+function ended(): string {
+  const start = hook.indexOf('const owedLoadEnded = (owed: OwedFrameResult) => {');
+  expect(start, 'no owedLoadEnded').toBeGreaterThanOrEqual(0);
+  return hook.slice(start, hook.indexOf('\n      };\n', start));
+}
+
 describe('the web client owes a step load refused while the weight is on (server-app)', () => {
   it('records each flagged step load for the step shown, and sends it through the shared flagged sender', () => {
     const send = callback('sendStepIntent');
@@ -58,7 +65,7 @@ describe('the web client owes a step load refused while the weight is on (server
     const sender = callback('sendFlaggedStepLoad');
     const declared = sender.indexOf('accessoryDeclaration.stepAttachmentSent(accessory)');
     const loads = sender.indexOf(
-      'for (const message of flaggedStepLoadMessages({ accessory, load })) ws.send(JSON.stringify(message));'
+      'for (const message of flaggedStepLoadMessages({ accessory, load }, requests)) ws.send(JSON.stringify(message));'
     );
     expect(declared).toBeGreaterThanOrEqual(0);
     expect(loads).toBeGreaterThan(declared);
@@ -73,8 +80,9 @@ describe('the web client owes a step load refused while the weight is on (server
     // The delivery goes out through it and nothing else.
     const owedReading = reading();
     const delivered = owedReading.slice(owedReading.indexOf("if (owed && 'deliver' in owed) {"));
-    const body = delivered.slice(0, delivered.indexOf('} else if (owed'));
-    expect(body).toContain('sendFlaggedStepLoad(ws, owed.deliver);');
+    const body = delivered.slice(0, delivered.indexOf('return;'));
+    // Each part names its request, which the daemon's load_applied echoes.
+    expect(body).toContain('sendFlaggedStepLoad(ws, owed.deliver, owed.requests);');
     expect(body).not.toMatch(/ws\.send\(|sendWs\(|enable_weight|toggle_weight/);
   });
 
@@ -162,18 +170,29 @@ describe('the web client owes a step load refused while the weight is on (server
     );
     const delivered = telemetry.indexOf("if (owed && 'deliver' in owed) {");
     expect(delivered).toBeGreaterThan(frame);
-    const deliverBody = telemetry.slice(delivered, telemetry.indexOf('} else if (owed', delivered));
-    expect(deliverBody).toContain('sendFlaggedStepLoad(ws, owed.deliver);');
+    const deliverEnd = telemetry.indexOf('return;', delivered);
+    expect(deliverEnd).toBeGreaterThan(delivered);
+    const deliverBody = telemetry.slice(delivered, deliverEnd);
+    expect(deliverBody).toContain('sendFlaggedStepLoad(ws, owed.deliver, owed.requests);');
     // Part of it was dropped since (a lifter change, someone set it): the lifter is told not all of it loads.
     expect(deliverBody).toContain('if (owed.partial) owedLoadDropped(true, false);');
-    // Sent, not loaded yet: the "loads once the weight is off" notice stays until a live frame shows it on the
-    // motor (the daemon may still refuse it), and only then goes.
+    // Sent, not loaded yet: the "loads once the weight is off" notice stays until it loaded (the daemon may still
+    // refuse it), and only then goes.
     expect(deliverBody).not.toContain('clearOwedNotice();');
-    const shown = telemetry.indexOf("} else if (owed && 'delivered' in owed) {", delivered);
-    expect(shown).toBeGreaterThan(delivered);
-    expect(telemetry.slice(shown, telemetry.indexOf('} else if (owed', shown + 1))).toContain('clearOwedNotice();');
+    expect(telemetry.slice(deliverEnd)).toContain('owedLoadEnded(owed);');
+    const end = ended();
+    const shown = end.indexOf("if (owed && 'delivered' in owed) {");
+    expect(shown).toBeGreaterThanOrEqual(0);
+    expect(end.slice(shown, end.indexOf('} else if (owed', shown + 1))).toContain('clearOwedNotice();');
     // A drop says it won't load.
-    expect(telemetry.slice(delivered)).toContain("owedLoadDropped(true, owed.dropped === 'link');");
+    expect(end).toContain("} else if (owed && 'dropped' in owed) {");
+    expect(end).toContain("owedLoadDropped(true, owed.dropped === 'link');");
+  });
+
+  it("takes the daemon's load_applied as a delivery's part loading, and nothing else does", () => {
+    const applied = between('load_applied', 'daemon_decision');
+    expect(applied).toContain('owedLoadEnded(owedStepLoad.applied(msg.command, msg.request));');
+    expect(hook.match(/owedStepLoad\.applied\(/g)).toHaveLength(1);
   });
 
   it("drops it when the server's daemon link is down or dropped unseen, and when this socket closes", () => {
@@ -322,10 +341,12 @@ describe('the web client owes a step load refused while the weight is on (server
   });
 
   it('clears the owed notice when someone else set all of what was owed', () => {
-    const frame = reading();
-    const satisfied = frame.indexOf("} else if (owed && 'satisfied' in owed) {");
+    const end = ended();
+    const satisfied = end.indexOf("} else if (owed && 'satisfied' in owed) {");
     expect(satisfied).toBeGreaterThanOrEqual(0);
-    expect(frame.slice(satisfied, frame.indexOf('} else if (owed) {', satisfied))).toContain('clearOwedNotice();');
+    expect(end.slice(satisfied, end.indexOf("} else if (owed && 'dropped' in owed) {", satisfied))).toContain(
+      'clearOwedNotice();'
+    );
   });
 
   it("replaces only the owed notice when what was owed is dropped, keeping a passing notice's timer", () => {

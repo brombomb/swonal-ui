@@ -29,6 +29,8 @@ export interface OwedLoadFrame {
   target_weight_lb?: unknown;
   profile_mode?: unknown;
   modifier_pct?: unknown;
+  /** True when the daemon answers a flagged load with `load_applied` once its write returned. */
+  load_acks?: unknown;
 }
 
 /** A socket message that may be a live reading of the command daemon ([isCommandDaemonReading]). */
@@ -74,7 +76,7 @@ export class OwedLoadSession {
  * ([delivered]: it loaded, with nothing owed), or nothing.
  */
 export type OwedFrameResult =
-  | { deliver: StepLoadParts; partial: boolean }
+  | { deliver: StepLoadParts; partial: boolean; requests: StepLoadRequests }
   | { dropped: 'link' | 'changed' | 'step' }
   | { satisfied: true }
   | { delivered: true }
@@ -141,11 +143,32 @@ export const OWED_LOAD_FRESH_MS = 500;
  * then the weight, each flagged require_disengaged, so the daemon refuses them while the weight is on. Nothing else:
  * never an enable, toggle or disable.
  */
-export function flaggedStepLoadMessages({ accessory, load }: StepLoadParts): Record<string, unknown>[] {
+export function flaggedStepLoadMessages(
+  { accessory, load }: StepLoadParts,
+  requests: StepLoadRequests = NO_REQUESTS
+): Record<string, unknown>[] {
   const messages: Record<string, unknown>[] = [];
-  if (accessory) messages.push(setAccessoryMessage(accessory, true));
-  if (load) messages.push(setWeightMessage(load.weightLb, load.mode, load.modifierPct, true));
+  if (accessory) messages.push(withRequest(setAccessoryMessage(accessory, true), requests.accessory));
+  if (load) {
+    messages.push(withRequest(setWeightMessage(load.weightLb, load.mode, load.modifierPct, true), requests.load));
+  }
   return messages;
+}
+
+/**
+ * The request id each part of a delivery names (null: none), which the daemon's `load_applied` for that part echoes
+ * ([OwedStepLoad.applied]).
+ */
+export interface StepLoadRequests {
+  accessory: string | null;
+  load: string | null;
+}
+
+const NO_REQUESTS: StepLoadRequests = { accessory: null, load: null };
+
+/** [message] naming [request], when there is one. */
+function withRequest(message: Record<string, unknown>, request: string | null): Record<string, unknown> {
+  return request === null ? message : { ...message, request };
 }
 
 /** The session changes this client made itself ([sessionChangeDropsOwedLoad]). */
@@ -210,8 +233,40 @@ interface SentLoad extends StepLoadParts {
   awaiting: Record<PartKey, boolean>;
   /** What the motor held for each part when a delivery went out (null: not known, or not a delivery). */
   prior: Record<PartKey, string | null>;
-  /** Whether a part of a delivery stopped being awaited because a frame showed someone else's value land instead. */
-  superseded: boolean;
+  /**
+   * How a delivery's part ended without loading, kept apart from [awaiting]: 'changed' when a frame showed someone
+   * else's value land for it instead, 'failed' when an error answered it ([OwedStepLoad.deliveryFailed]). A part the
+   * lifter set themselves has none. What the end of the wait reports follows it ([waitEnd]).
+   */
+  outcome: Record<PartKey, PartOutcome>;
+  /**
+   * The request id a delivery's part named, when the daemon answers a flagged load with `load_applied` once its
+   * write returned (its frames said `load_acks`): that part then loads only on that answer ([OwedStepLoad.applied]),
+   * never on a frame, as the daemon shows a weight's target while its write is still in flight and puts the previous
+   * one back if the write fails. Null: a frame showing it on the motor ends the wait (an older daemon).
+   */
+  request: Record<PartKey, string | null>;
+}
+
+/** How a delivery's part ended without loading ([SentLoad.outcome]); null when it didn't. */
+type PartOutcome = 'changed' | 'failed' | null;
+
+/**
+ * What a delivery's wait ended in: 'failed' when an error answered a part (the lifter was told already, and nothing
+ * may say it loaded), 'changed' when someone else's value landed for a part (not all of it loaded), else 'loaded'.
+ */
+function waitEnd(sent: SentLoad): 'failed' | 'changed' | 'loaded' {
+  const outcomes = [sent.outcome.accessory, sent.outcome.load];
+  if (outcomes.includes('failed')) return 'failed';
+  if (outcomes.includes('changed')) return 'changed';
+  return 'loaded';
+}
+
+/** What a delivery's wait ending (a pick, a lifter change, a newer load) leaves nothing owed as ([OwedEmptied]). */
+function emptiedByWaitEnd(sent: SentLoad): OwedEmptied {
+  const end = waitEnd(sent);
+  if (end === 'failed') return false;
+  return end === 'changed' ? 'partial' : 'clean';
 }
 
 /** An owed part's key in [StepLoadParts]. */
@@ -313,6 +368,11 @@ export class OwedStepLoad {
   private onMotor: OnMotor | null = null;
   /** When that frame came (the client's clock): see [OWED_LOAD_FRESH_MS]. */
   private onMotorAtMs = 0;
+  /** Whether the last live frame said its daemon answers a flagged load with `load_applied` ([OwedLoadFrame]). */
+  private loadAcks = false;
+  /** The ids a delivery's parts name ([SentLoad.request]): this client's, never repeated. */
+  private readonly requestPrefix = `owed-${Math.random().toString(36).slice(2, 10)}`;
+  private requestCount = 0;
 
   /** What is owed now, or null. */
   get current(): StepLoadParts | null {
@@ -353,7 +413,8 @@ export class OwedStepLoad {
       differed: differsOnMotor({ accessory, load }, freshOnMotor ? this.onMotor : null),
       awaiting: neither(),
       prior: unknown(),
-      superseded: false,
+      outcome: { accessory: null, load: null },
+      request: { accessory: null, load: null },
     };
     if (before !== null) {
       // A part this one doesn't carry is still the earlier send's (a lifter switch's weight leaves the step's
@@ -363,8 +424,9 @@ export class OwedStepLoad {
     }
     this.lastSent = sent;
     this.refusedDeliveries = 0;
-    // A delivery still to show on the motor, all of it replaced now, with nothing owed: its notice goes too.
-    if (emptied === false && this.owed === null && wasAwaiting && !isAwaiting(sent)) emptied = 'clean';
+    // A delivery still to show on the motor, all of it replaced now, with nothing owed: its notice goes too, unless a
+    // part this one doesn't carry ended without loading.
+    if (emptied === false && this.owed === null && wasAwaiting && !isAwaiting(sent)) emptied = emptiedByWaitEnd(sent);
     return emptied;
   }
 
@@ -479,12 +541,16 @@ export class OwedStepLoad {
     const weight = weightOf(frame);
     this.onMotor = { accessory, weight };
     this.onMotorAtMs = nowMs;
+    this.loadAcks = frame.load_acks === true;
     const sent = this.lastSent;
     let waitEnded = false;
     if (sent !== null) {
       const awaited = isAwaiting(sent);
       for (const key of ['accessory', 'load'] as const) {
         if (this.isOnMotor(sent, key)) {
+          // A part that names a request lands only on its load_applied ([applied]): the daemon shows a weight's
+          // target while its write is still in flight, and puts the previous one back if the write fails.
+          if (sent.request[key] !== null && sent.awaiting[key]) continue;
           // Shown after something else: it landed. Shown with nothing else seen since the send, it may be what the
           // motor held before the daemon took it, so a refusal coming later can still be this send's.
           if (sent.differed[key]) sent.seen[key] = true;
@@ -495,15 +561,18 @@ export class OwedStepLoad {
         if (shown !== null) sent.differed[key] = true;
         if (sent.awaiting[key] && sent.prior[key] !== null && shown !== null && shown !== sent.prior[key]) {
           sent.awaiting[key] = false;
-          sent.superseded = true;
+          sent.outcome[key] = 'changed';
         }
       }
       waitEnded = awaited && !isAwaiting(sent);
     }
     const owed = this.owed;
     if (owed === null) {
-      if (!waitEnded) return null;
-      return sent !== null && sent.superseded ? { dropped: 'changed' } : { delivered: true };
+      if (!waitEnded || sent === null) return null;
+      const end = waitEnd(sent);
+      // A part an error answered: the lifter was told it didn't load, and nothing says otherwise now.
+      if (end === 'failed') return null;
+      return end === 'changed' ? { dropped: 'changed' } : { delivered: true };
     }
     if (owed.stepSeq !== stepSeq) {
       this.owed = null;
@@ -551,6 +620,11 @@ export class OwedStepLoad {
     const prior = { accessory, load: weight };
     // This frame is live: a part it shows holding something other than what goes out is seen to differ already.
     const differed = differsOnMotor(deliver, this.onMotor);
+    // With a daemon that answers it, each part names a request its load_applied echoes.
+    const requests: StepLoadRequests = {
+      accessory: this.loadAcks && deliver.accessory !== null ? this.nextRequest() : null,
+      load: this.loadAcks && deliver.load !== null ? this.nextRequest() : null,
+    };
     const delivery: SentLoad = {
       ...deliver,
       stepSeq,
@@ -561,7 +635,8 @@ export class OwedStepLoad {
       differed,
       awaiting,
       prior,
-      superseded: false,
+      outcome: { accessory: null, load: null },
+      request: { ...requests },
     };
     // A part this delivery doesn't carry, sent for the same step and not answered yet (a lifter switch's weight sent
     // while the attachment was owed), is still that send's: its refusal coming back after this still answers it.
@@ -570,8 +645,30 @@ export class OwedStepLoad {
       this.keepPart(before, delivery, 'accessory');
     }
     if (before !== null && deliver.load === null && before.load !== null) this.keepPart(before, delivery, 'load');
+    // How a part it doesn't carry ended for the same step still stands (it didn't load).
+    if (before !== null && deliver.accessory === null) delivery.outcome.accessory = before.outcome.accessory;
+    if (before !== null && deliver.load === null) delivery.outcome.load = before.outcome.load;
     this.lastSent = delivery;
-    return { deliver, partial: owed.dropped.accessory || owed.dropped.load };
+    return { deliver, partial: owed.dropped.accessory || owed.dropped.load, requests };
+  }
+
+  /**
+   * The daemon answered a flagged [command] naming [request] with `load_applied`: its write returned, so it is on the
+   * motor. If that is a part of the delivery this client awaits, it loaded (and a refusal of it coming later is
+   * someone else's). With all of it answered or shown and nothing owed, says how the wait ended, as [frame] does.
+   */
+  applied(command: unknown, request: unknown): OwedFrameResult {
+    const sent = this.lastSent;
+    if (sent === null || typeof request !== 'string') return null;
+    if (command !== 'set_accessory' && command !== 'set_weight') return null;
+    const key: PartKey = command === 'set_accessory' ? 'accessory' : 'load';
+    if (sent.request[key] !== request || !sent.awaiting[key]) return null;
+    sent.awaiting[key] = false;
+    sent.seen[key] = true;
+    if (isAwaiting(sent) || this.owed !== null) return null;
+    const end = waitEnd(sent);
+    if (end === 'failed') return null;
+    return end === 'changed' ? { dropped: 'changed' } : { delivered: true };
   }
 
   /**
@@ -586,15 +683,21 @@ export class OwedStepLoad {
       if (key === 'accessory') this.lastSent.accessory = null;
       else this.lastSent.load = null;
       this.lastSent.awaiting[key] = false;
+      // Set by the lifter: however it ended before, it is set now.
+      this.lastSent.outcome[key] = null;
     }
-    if (this.owed === null) return wasAwaiting && !isAwaiting(this.lastSent) ? 'clean' : false;
+    if (this.owed === null) {
+      const sent = this.lastSent;
+      return wasAwaiting && sent !== null && !isAwaiting(sent) ? emptiedByWaitEnd(sent) : false;
+    }
     this.replacePart(this.owed, key);
     return this.emptied();
   }
 
   /**
    * Another lifter is active: an owed weight was for the one before, so it is dropped. Returns whether that left
-   * nothing owed ('partial': the step's weight didn't load; 'clean' when it only ends a delivery's wait for it).
+   * nothing owed ('partial': the step's weight didn't load, or, when it only ends a delivery's wait for it, the
+   * delivery's attachment didn't; 'clean' when the rest of that delivery loaded).
    */
   lifterChanged(): OwedEmptied {
     const wasAwaiting = isAwaiting(this.lastSent);
@@ -603,8 +706,11 @@ export class OwedStepLoad {
       this.lastSent.awaiting.load = false;
     }
     // A delivered weight not shown on the motor yet is no longer awaited (it was the previous lifter's): its notice
-    // goes, as it would have once it showed.
-    if (this.owed === null) return wasAwaiting && !isAwaiting(this.lastSent) ? 'clean' : false;
+    // goes, as it would have once it showed, unless the delivery's attachment ended without loading.
+    if (this.owed === null) {
+      const sent = this.lastSent;
+      return wasAwaiting && sent !== null && !isAwaiting(sent) ? emptiedByWaitEnd(sent) : false;
+    }
     if (this.owed.load === null) return false;
     this.owed.load = null;
     this.owed.dropped.load = true;
@@ -628,6 +734,7 @@ export class OwedStepLoad {
       const age = nowMs - sent.atMs[key];
       if (age < 0 || age > OWED_LOAD_REFUSAL_MATCH_MS) continue;
       sent.awaiting[key] = false;
+      sent.outcome[key] = 'failed';
       if (key === 'accessory') sent.accessory = null;
       else sent.load = null;
       failed = true;
@@ -666,7 +773,8 @@ export class OwedStepLoad {
     sent.dropped[key] = before.dropped[key];
     sent.awaiting[key] = before.awaiting[key];
     sent.prior[key] = before.prior[key];
-    sent.superseded = sent.superseded || (before.superseded && before.awaiting[key]);
+    sent.outcome[key] = before.outcome[key];
+    sent.request[key] = before.request[key];
   }
 
   /** [key] of [owed] is no longer owed, and not dropped either: something newer (or the lifter) took its place. */
@@ -674,6 +782,12 @@ export class OwedStepLoad {
     if (key === 'accessory') owed.accessory = null;
     else owed.load = null;
     owed.dropped[key] = false;
+  }
+
+  /** A request id for a delivery's part ([SentLoad.request]). */
+  private nextRequest(): string {
+    this.requestCount += 1;
+    return `${this.requestPrefix}-${this.requestCount}`;
   }
 
   /** If nothing is left owed, the slot is emptied and says how ([OwedEmptied]). */

@@ -66,7 +66,7 @@ describe('the web client asks for step loads and never turns the weight off to m
     expect(body.indexOf('sendFlaggedStepLoad(ws, { accessory, load });')).toBeGreaterThan(supported);
     // Both flagged (flaggedStepLoadMessages, tests/owedStepLoad.test.ts).
     const flagged = callback('sendFlaggedStepLoad');
-    expect(flagged).toContain('flaggedStepLoadMessages({ accessory, load })');
+    expect(flagged).toContain('flaggedStepLoadMessages({ accessory, load }, requests)');
     expect(hook).toContain('stepLoadsSupportedRef.current = msg.stepLoads === true;');
     // A refusal of the flagged loads says the step's load was not loaded; the lifter's own pick resets that.
     // Per command: the lifter's own tap of one kind doesn't take the refusal of the step's other load.

@@ -224,6 +224,10 @@ async def lifespan(_: FastAPI):
     def broadcast_telemetry(data: dict) -> None:
         if not active_websockets:
             return
+        if data.get("type") == "telemetry":
+            # Says this daemon answers a flagged load with load_applied once its write returned (see
+            # _load_applied_reply), so an app knows to wait for that rather than take a frame for it.
+            data = dict(data, load_acks=True)
         payload = json.dumps(data)
         try:
             loop = asyncio.get_running_loop()
@@ -342,6 +346,8 @@ async def get_health():
         "minimum_resistance_lb": motor.min_weight,
         "maximum_resistance_lb": motor.max_weight,
         "experimental_modes_enabled": motor.experimental_modes_enabled,
+        # Answers a flagged set_weight / set_accessory with load_applied once it went to the motor.
+        "load_acks": True,
     }
 
 
@@ -356,6 +362,29 @@ def _requires_disengaged(data: dict) -> bool:
 def _load_refused_reply(command: str, exc: MotorLoadRefused) -> str:
     return json.dumps(
         {"type": "error", "code": exc.code, "command": command, "message": str(exc)}
+    )
+
+
+def _load_applied_reply(command: str, data: dict) -> str:
+    """The answer to a flagged set_weight / set_accessory that went to the motor.
+
+    Sent only after the command returned: for set_weight, after the controller write returned, so
+    never for one whose write failed and put the previous target back (that one raises instead).
+    Telemetry shows a set_weight's target while its write is still in flight, so an app that must
+    know a load landed waits for this, not for a frame. Names the request it answers (None when the
+    message named none or an invalid one), as an accessory_expectation reply does.
+    """
+    request = data.get("request")
+    return json.dumps(
+        {
+            "type": "load_applied",
+            "command": command,
+            "request": (
+                request
+                if isinstance(request, str) and 0 < len(request) <= MAX_DECLARATION_OWNER_LEN
+                else None
+            ),
+        }
     )
 
 
@@ -406,6 +435,9 @@ async def websocket_endpoint(websocket: WebSocket):
                     await websocket.send_text(
                         json.dumps({"type": "error", "message": str(exc)})
                     )
+                else:
+                    if _requires_disengaged(data):
+                        await websocket.send_text(_load_applied_reply(msg_type, data))
             elif msg_type == "toggle_weight":
                 try:
                     await motor.toggle_resistance()
@@ -439,6 +471,9 @@ async def websocket_endpoint(websocket: WebSocket):
                     await websocket.send_text(
                         json.dumps({"type": "error", "message": str(exc)})
                     )
+                else:
+                    if _requires_disengaged(data):
+                        await websocket.send_text(_load_applied_reply(msg_type, data))
             elif msg_type == "expect_accessory":
                 # Opt-in: the attachment of the step this app shows (null clears it). While it
                 # differs from the active one, handle / bar button presses can't engage.

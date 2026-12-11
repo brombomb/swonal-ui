@@ -105,6 +105,30 @@ describe('remote set_weight while the weight is engaged', () => {
   });
 
   // Last: it takes the daemon link down for good.
+  it('refuses an engage during a safety event naming the command, so it is never taken for a load failure', async () => {
+    daemonSocket!.send(
+      JSON.stringify({ type: 'telemetry', weight_enabled: false, target_weight_lb: 40, safety_event: 'TILT' })
+    );
+    await until('the safety frame relayed', () =>
+      received.some((m) => m.type === 'telemetry' && m.safety_event === 'TILT' && m.snapshot !== true)
+    );
+    for (const type of ['enable_weight', 'toggle_weight']) {
+      received.length = 0;
+      client.send(JSON.stringify({ type }));
+      await until(`the ${type} refusal`, () => received.some((m) => m.type === 'error'));
+      expect(received.filter((m) => m.type === 'error')).toEqual([
+        expect.objectContaining({ command: type, message: expect.stringContaining('active safety event: TILT') }),
+      ]);
+    }
+    await new Promise((r) => setTimeout(r, 100));
+    expect(toDaemon.filter((m) => m.type === 'enable_weight' || m.type === 'toggle_weight')).toHaveLength(0);
+    // Back to the engaged frame the other tests read.
+    daemonSocket!.send(JSON.stringify({ type: 'telemetry', weight_enabled: true, target_weight_lb: 40 }));
+    await until('the engaged frame relayed', () =>
+      received.some((m) => m.type === 'telemetry' && m.weight_enabled === true && m.snapshot !== true)
+    );
+  });
+
   it('answers a flagged one LINK_LOST, not ENGAGED, once the daemon link is gone', async () => {
     daemonDown = true;
     daemonSocket!.terminate();

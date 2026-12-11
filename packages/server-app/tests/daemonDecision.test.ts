@@ -75,6 +75,11 @@ describe('DaemonDecisionRelay', () => {
     });
     const { timestamp: _timestamp, ...untimed } = DAEMON_FRAME;
     expect(new DaemonDecisionRelay().next(untimed, 'link-1', 0)).not.toHaveProperty('timestamp');
+    // Whether the daemon answers a flagged load with load_applied: the browser waits for that, not a frame.
+    expect(new DaemonDecisionRelay().next({ ...DAEMON_FRAME, load_acks: true }, 'link-1', 0)).toMatchObject({
+      load_acks: true,
+    });
+    expect(new DaemonDecisionRelay().next(DAEMON_FRAME, 'link-1', 0)?.load_acks).toBeUndefined();
   });
 
   it('sends nothing without a daemon link', () => {

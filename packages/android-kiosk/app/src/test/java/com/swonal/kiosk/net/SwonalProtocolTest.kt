@@ -45,6 +45,20 @@ class SwonalProtocolTest {
     }
 
     @Test
+    fun `a daemon's load_applied answer and its load_acks frame field change nothing the kiosk reads`() {
+        // The daemon answers a flagged set_weight / set_accessory whose write returned with load_applied (the web
+        // client waits for it); the kiosk sends flagged loads on its local link too, and ignores the answer.
+        val applied = WsMessageParser.parse("""{"type":"load_applied","command":"set_weight","request":null}""")
+        assertEquals(WsInboundMessage.Unknown("load_applied"), applied)
+        val frame = WsMessageParser.parse(
+            """{"type":"telemetry","weight_enabled":false,"accessory":"BAR","target_weight_lb":60.0,"load_acks":true}"""
+        ) as WsInboundMessage.Telemetry
+        assertFalse(frame.frame.weightEnabled)
+        assertEquals("BAR", frame.frame.accessory)
+        assertEquals(60.0, frame.frame.targetWeightLb, 0.001)
+    }
+
+    @Test
     fun `WsMessageParser parses all server event types and handles malformed input gracefully`() {
         assertInstanceOf(WsInboundMessage.Pong::class.java, WsMessageParser.parse("""{"type":"pong"}"""))
         assertInstanceOf(WsInboundMessage.DaemonStatus::class.java, WsMessageParser.parse("""{"type":"daemon_status","connected":true}"""))

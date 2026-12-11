@@ -88,6 +88,13 @@ export interface SwonalServerHandle {
 export const CLIENT_REFUSAL_MATCH_MS = 10_000;
 
 /**
+ * How long a forwarded load's request id is kept to route the daemon's load_applied to its sender: well past the
+ * client's own wait (OWED_LOAD_REFUSAL_MATCH_MS), so a slow write's answer still finds it, and bounded so ids the
+ * daemon never answers don't pile up.
+ */
+export const LOAD_ACK_ROUTE_MS = 60_000;
+
+/**
  * safety_event reasons for a Smart Handle / Bar engage the daemon held instead of a cutout: ACCESSORY_PENDING (an
  * app's declared attachment isn't active, `expect_accessory`) and STEP_LOAD_PENDING (a kiosk holds button engages
  * while a step load waits). The weight stays off and nothing is cut.
@@ -348,6 +355,10 @@ export async function createSwonalServer(
   let lastSetAccessorySender: { client: WebSocket; atMs: number } | null = null;
   // When the server last forwarded each /ws client's set_accessory to the daemon (see relayUnattributedRefusal).
   const lastSetAccessoryForwardAt = new Map<WebSocket, number>();
+  // The /ws client whose flagged set_weight / set_accessory named each request id, and when it was forwarded: the
+  // daemon's load_applied names that request and goes to that client only. Kept LOAD_ACK_ROUTE_MS, and dropped
+  // with the daemon link.
+  const loadAckRoutes = new Map<string, { client: WebSocket; atMs: number }>();
   // The clock these are read on: monotonic, so an NTP sync or a manual clock set between a forward and
   // its refusal can't move the refusal out of its window and send it to its own sender marked as another client's.
   const monoNowMs = () => performance.now();
@@ -635,6 +646,20 @@ export async function createSwonalServer(
               }
               return;
             }
+          } else if (msg.type === 'load_applied') {
+            // A flagged load went to the motor (the daemon's write returned): only the client whose load named that
+            // request is told, as it came. One naming no request, or one this server didn't forward (its own
+            // rotation weight, an older client's), goes to no one.
+            const request = typeof msg.request === 'string' ? msg.request : '';
+            const route = request ? loadAckRoutes.get(request) : undefined;
+            if (route) {
+              loadAckRoutes.delete(request);
+              const age = monoNowMs() - route.atMs;
+              if (age >= 0 && age <= LOAD_ACK_ROUTE_MS && route.client.readyState === WebSocket.OPEN) {
+                route.client.send(JSON.stringify(msg));
+              }
+            }
+            return;
           } else if (msg.type === 'safety_event') {
             // A Smart Handle / Bar engage the daemon held (HELD_BUTTON_ENGAGE_REASONS) is no cutout: nothing engaged
             // and nothing was cut, so no safety fault or cutout goes to Home Assistant (the kiosk reports none
@@ -679,6 +704,8 @@ export async function createSwonalServer(
         daemonLinkId = null;
         commandDaemon.reset();
         daemonWs = null;
+        // A load forwarded on that link is never answered on the next one.
+        loadAckRoutes.clear();
         // A rotation weight held for this link never goes out on the next one (see daemonDisconnected).
         rotationWeightHold.daemonDisconnected();
         broadcastToClients({ type: 'daemon_status', connected: false, daemonLinkId: null });
@@ -891,9 +918,11 @@ export async function createSwonalServer(
             (type === 'enable_weight' || (type === 'toggle_weight' && !latestTelemetry.weight_enabled)) &&
             latestTelemetry.safety_event
           ) {
+            // Named by its command, so a client never takes it for a load's terminal error (one naming no command).
             client.send(
               JSON.stringify({
                 type: 'error',
+                command: type,
                 message: `Cannot engage weight during active safety event: ${latestTelemetry.safety_event}`,
               })
             );
@@ -919,6 +948,16 @@ export async function createSwonalServer(
           if (sent && type === 'set_accessory' && clientFlagged) {
             lastSetAccessorySender = { client, atMs: monoNowMs() };
             lastSetAccessoryForwardAt.set(client, lastSetAccessorySender.atMs);
+          }
+          // The daemon answers a flagged load that went to the motor with load_applied, naming its request: only
+          // the client that sent it is told (see the daemon message handler).
+          const loadRequest = clientFlagged ? declarationRequestOf(msg) : '';
+          if (sent && loadRequest) {
+            const nowMs = monoNowMs();
+            for (const [request, route] of loadAckRoutes) {
+              if (nowMs - route.atMs > LOAD_ACK_ROUTE_MS) loadAckRoutes.delete(request);
+            }
+            loadAckRoutes.set(loadRequest, { client, atMs: nowMs });
           }
           if (sent && type === 'set_weight') {
             rotationWeightHold.otherSetWeightSent();

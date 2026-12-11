@@ -17,6 +17,8 @@ const DECISION_FIELDS = [
   'target_weight_lb',
   'profile_mode',
   'modifier_pct',
+  // Whether this daemon answers a flagged load with load_applied (the browser then waits for that, not a frame).
+  'load_acks',
 ] as const;
 
 /** A frame relayed from the daemon on link [daemonLinkId]: `source: 'daemon'` and that link's id. */
@@ -45,7 +47,7 @@ export function tagKioskFrame(frame: Record<string, unknown>): Record<string, un
 /**
  * The `daemon_decision` messages sent in place of the daemon's frames while a paired kiosk's are shown:
  * `{"type": "daemon_decision", "daemonLinkId", "weight_enabled", "link_lost", "mode", "accessory", "target_weight_lb",
- * "profile_mode", "modifier_pct", "timestamp"?}`, from the daemon's own frame. One goes out at once when any of those
+ * "profile_mode", "modifier_pct", "load_acks", "timestamp"?}`, from the daemon's own frame. One goes out at once when any of those
  * fields (or the link) changed, and otherwise at most every [DAEMON_DECISION_INTERVAL_MS].
  */
 export class DaemonDecisionRelay {

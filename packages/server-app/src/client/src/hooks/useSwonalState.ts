@@ -93,9 +93,11 @@ import {
   OwedStepLoad,
   isCommandDaemonReading,
   type OwedEmptied,
+  type OwedFrameResult,
   type OwedLoadFrame,
   type OwnSessionChanges,
   type StepLoadParts,
+  type StepLoadRequests,
 } from '../utils/owedStepLoad';
 import {
   autoLogReps,
@@ -945,7 +947,7 @@ export function useSwonalState() {
    * the next step change clears that notice.
    */
   const sendFlaggedStepLoad = useCallback(
-    (ws: WebSocket, { accessory, load }: StepLoadParts) => {
+    (ws: WebSocket, { accessory, load }: StepLoadParts, requests?: StepLoadRequests) => {
       if (accessory) lastLoadWasAppRef.current.set_accessory = true;
       if (load) lastLoadWasAppRef.current.set_weight = true;
       if (accessory) {
@@ -954,7 +956,7 @@ export function useSwonalState() {
         if (declaration) ws.send(JSON.stringify(declaration));
       }
       // The attachment, then the weight, each flagged: never an enable (flaggedStepLoadMessages).
-      for (const message of flaggedStepLoadMessages({ accessory, load })) ws.send(JSON.stringify(message));
+      for (const message of flaggedStepLoadMessages({ accessory, load }, requests)) ws.send(JSON.stringify(message));
     },
     [accessoryDeclaration]
   );
@@ -1294,17 +1296,29 @@ export function useSwonalState() {
           messageSeq
         );
         if (owed && 'deliver' in owed) {
-          sendFlaggedStepLoad(ws, owed.deliver);
+          // Each part names the request the daemon's load_applied for it echoes, if it sends one (load_acks).
+          sendFlaggedStepLoad(ws, owed.deliver, owed.requests);
           // Part of it was dropped since (a lifter change, or someone set it): not all of it loads. Otherwise its
-          // notice stays until a live frame shows it on the motor (delivered below): the daemon may still refuse it.
+          // notice stays until it loaded (delivered below): the daemon may still refuse it.
           if (owed.partial) owedLoadDropped(true, false);
-        } else if (owed && 'delivered' in owed) {
-          // A live frame shows the delivery on the motor: it loaded, so its notice goes.
+          return;
+        }
+        owedLoadEnded(owed);
+      };
+
+      /**
+       * What a reading or a load_applied did to a delivery's wait ([result]): it loaded (its notice goes), all that
+       * was owed was set by someone else, or it was dropped.
+       */
+      const owedLoadEnded = (owed: OwedFrameResult) => {
+        if (owed && 'delivered' in owed) {
+          // The daemon answered it load_applied (or, from an older daemon, a live frame shows it on the motor): it
+          // loaded, so its notice goes.
           clearOwedNotice();
         } else if (owed && 'satisfied' in owed) {
           // Someone else set what it asks for: nothing is left to load, and nothing is wrong.
           clearOwedNotice();
-        } else if (owed) {
+        } else if (owed && 'dropped' in owed) {
           // Dropped. Also on a tapped Start or Finish (it moves the step on before its request goes out): if
           // that fails and the step stays, the lifter is told it won't load. A real step change clears it.
           owedLoadDropped(true, owed.dropped === 'link');
@@ -1417,6 +1431,10 @@ export function useSwonalState() {
               lastTelemetryCommitMsRef.current = now;
               setTelemetry(frame);
             }
+          } else if (msg.type === 'load_applied') {
+            // The daemon's write of this client's flagged load returned (server-app sends it to its sender only):
+            // a delivery's part it names loaded. A frame showing it first doesn't say so (OwedStepLoad.applied).
+            owedLoadEnded(owedStepLoad.applied(msg.command, msg.request));
           } else if (msg.type === 'daemon_decision') {
             // The command daemon's own reading while a paired kiosk's frames are shown (server-app's daemonDecision).
             if (isCommandDaemonReading(msg, daemonLinkIdRef.current)) owedLoadReading(msg, messageSeq);
