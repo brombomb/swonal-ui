@@ -2,8 +2,8 @@ package com.swonal.kiosk.server
 
 import com.swonal.kiosk.model.AccessoryCatalog
 import com.swonal.kiosk.model.LOAD_REFUSED_ENGAGED
-import com.swonal.kiosk.model.SetPlan
 import com.swonal.kiosk.model.SwonalJson
+import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.UnknownExerciseException
 import com.swonal.kiosk.model.WeightLimits
 import com.swonal.kiosk.net.MotorSend
@@ -189,11 +189,9 @@ class EmbeddedSwonalServer(
             path == "/api/spotify/callback" ||
             path == "/api/tls/ca.crt"
 
-        val auth = runBlocking { checkRequestAuth(session) }
-        if (!publicApiPath && !auth.authenticated) {
-            return jsonError(Response.Status.UNAUTHORIZED, "Passcode authentication required")
+        return router.dispatch(session, path) {
+            checkRequestAuth(session).takeIf { publicApiPath || it.authenticated }
         }
-        return router.dispatch(session, path, auth)
     }
 
     private fun handleMediaRequest(rawPath: String): Response {
@@ -425,12 +423,10 @@ class EmbeddedSwonalServer(
                 authSessions.remove(sessionId)
             }
         }
-        val bearer = extractBearerToken(session)
-        val validToken = if (!bearer.isNullOrBlank()) repo.localEngine.verifyApiToken(bearer) else false
-        val hasCredentials = validCookie || validToken
-        val status = repo.localEngine.getAuthStatus(
+        val (status, hasCredentials) = repo.localEngine.authenticateRequest(
             isLoopbackClient = isLoop,
-            isSessionAuthenticated = hasCredentials
+            hasValidCookie = validCookie,
+            bearerToken = extractBearerToken(session)
         )
         return RequestAuthContext(
             isLoopback = isLoop,
@@ -774,15 +770,13 @@ class EmbeddedSwonalServer(
                         runCatching { send("""{"type":"error","message":"Invalid weight profile"}""") }
                         return
                     }
-                    if (profile != null && com.swonal.kiosk.model.Units.isExperimentalMode(profile) && !repo.prefs.experimentalModesEnabled) {
-                        runCatching {
-                            send("""{"type":"error","message":"Experimental resistance modes are disabled; opt in from Admin settings first"}""")
-                        }
-                        return
-                    }
+                    // Checked here too with no profile (the repository then sends the mode the kiosk shows),
+                    // so the reply says why. A locked kiosk is refused as locked by setWeight.
+                    if (experimentalModeRefused(profile)) return sendExperimentalModesOff("set_weight")
                     val mod = obj["modifier_pct"]?.jsonPrimitive?.intOrNull?.coerceIn(0, 100)
                     if (repo.setWeight(w, profile, mod, allowWhileEngaged = false, byLifter = true) == MotorSend.REFUSED) {
-                        sendRefusal("set_weight")
+                        // Experimental modes turned off since the check above are why the repository refused it, if so.
+                        if (experimentalModeRefused(profile)) sendExperimentalModesOff("set_weight") else sendRefusal("set_weight")
                     }
                 }
                 "disable_weight" -> repo.disableWeight()
@@ -839,7 +833,8 @@ class EmbeddedSwonalServer(
         /**
          * A step_load: the next step's attachment and weight from a Companion that only asks. Checked
          * here (a usable id; a known attachment; a weight in range, as a set_weight's); then the
-         * repository sends it now or owes it until the weight is off
+         * repository drops it (another lifter's), refuses it (a locked kiosk, no motor link, or an
+         * experimental mode while they are off), sends it now or owes it until the weight is off
          * ([SwonalRepository.applyRemoteStepLoad]). This client alone hears back, with step_load_status.
          * An AUTO step's weight is the lifter's, as the kiosk's own Next loads it, or nothing is sent
          * ([SwonalRepository.applyRemoteAutoStepLoad]).
@@ -895,9 +890,10 @@ class EmbeddedSwonalServer(
                 // Only an exercise the kiosk has: on any other, nothing remembered or recorded gives a weight.
                 val exerciseId = (obj["exerciseId"] as? JsonPrimitive)?.takeIf { it.isString }?.content
                     ?.takeIf { id -> repo.uiStateFlow.value.exercises.any { it.id == id } } ?: return invalid("Invalid exerciseId")
-                // A rep goal as a routine's plan takes one (SetPlan), at least 1.
+                // Any whole-number rep goal, as the kiosk's own Next takes a routine's stored one: with Auto-Adjust
+                // OFF it isn't used, and with it ON it picks the remembered weight and the first-time weight as there.
                 val targetReps = (obj["targetReps"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
-                    ?.takeIf { it in 1..SetPlan.MAX_TARGET_REPS } ?: return invalid("Invalid targetReps")
+                    ?: return invalid("Invalid targetReps")
                 autoStep = SwonalRepository.RemoteAutoStep(exerciseId, targetReps)
             }
             if (accessory == null && weightLb == null) return invalid("A step load needs an accessory or a weight_lb")
@@ -945,13 +941,35 @@ class EmbeddedSwonalServer(
          * weight may be on (code ENGAGED, as the daemon's own refusal). Only this client is told.
          */
         private fun sendRefusal(command: String) {
-            val locked = repo.uiStateFlow.value.authRequired
+            if (repo.uiStateFlow.value.authRequired) sendError(command, REFUSED_LOCKED, "Kiosk is locked")
+            else sendError(command, LOAD_REFUSED_ENGAGED, "Refused: weight is engaged")
+        }
+
+        /**
+         * Whether a weight in [profile] is refused because its mode is experimental and experimental
+         * modes are off, on a kiosk that isn't locked (a locked one is refused as locked). With no
+         * [profile], the mode the kiosk shows ([SwonalRepository.telemetryFlow]), which setWeight then
+         * sends: the motor can still be on an experimental mode after they are turned off, until its
+         * next Weight On. Checked before engaged: turning the weight off wouldn't let it go out.
+         */
+        private fun experimentalModeRefused(profile: String?): Boolean =
+            !repo.uiStateFlow.value.authRequired &&
+                Units.isExperimentalMode(profile ?: repo.telemetryFlow.value.profileMode) &&
+                !repo.prefs.experimentalModesEnabled
+
+        /**
+         * [command] refused because its mode is experimental and experimental modes are off. No code:
+         * it isn't a motor refusal, and nothing the lifter does on the motor makes it go out.
+         */
+        private fun sendExperimentalModesOff(command: String) = sendError(command, null, EXPERIMENTAL_MODES_OFF)
+
+        private fun sendError(command: String, code: String?, message: String) {
             runCatching {
                 send(SwonalJson.encodeToString(buildJsonObject {
                     put("type", "error")
                     put("command", command)
-                    put("code", if (locked) REFUSED_LOCKED else LOAD_REFUSED_ENGAGED)
-                    put("message", if (locked) "Kiosk is locked" else "Refused: weight is engaged")
+                    code?.let { put("code", it) }
+                    put("message", message)
                 }))
             }
         }
@@ -974,6 +992,13 @@ class EmbeddedSwonalServer(
 
         /** Error code of a /ws command refused because the kiosk is locked. */
         const val REFUSED_LOCKED = "LOCKED"
+
+        /**
+         * A /ws set_weight refused because its mode (the one it names, or with none the kiosk's) is
+         * experimental and experimental modes are off.
+         */
+        const val EXPERIMENTAL_MODES_OFF =
+            "Experimental resistance modes are off on the kiosk: pick another mode, or turn them on under Settings > Admin & System"
 
         /** The weight profiles a client may name, in upper case (the daemon takes them in lower case). */
         internal val VALID_WEIGHT_PROFILES = setOf(

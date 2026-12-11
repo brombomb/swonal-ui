@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -55,6 +56,7 @@ class WorkInNextStepWeightTest {
     private lateinit var mockDaemon: NanoHTTPD
     private lateinit var localDaemon: LocalDaemonFailSafeClient
     private lateinit var repo: SwonalRepository
+    private lateinit var tempDir: File
 
     @BeforeEach
     fun setUp() {
@@ -73,7 +75,7 @@ class WorkInNextStepWeightTest {
             scope = scope,
             uiAliveCheck = { true }
         )
-        val tempDir = Files.createTempDirectory("swonal-workin-next-step-test-").toFile()
+        tempDir = Files.createTempDirectory("swonal-workin-next-step-test-").toFile()
         val prefs = SwonalPreferences(testContext(tempDir))
         prefs.localDaemonUrl = "http://127.0.0.1:${mockDaemon.listeningPort}"
         repo = SwonalRepository(
@@ -101,9 +103,15 @@ class WorkInNextStepWeightTest {
 
     @AfterEach
     fun tearDown() {
-        localDaemon.stop()
-        scope.cancel()
-        mockDaemon.stop()
+        try {
+            localDaemon.stop()
+            // Closes its database connection
+            runCatching { repo.stop() }
+            scope.cancel()
+            mockDaemon.stop()
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 
     private fun frame(on: Boolean, reps: Int = 0, lb: Double, mode: String, pct: Int) =

@@ -16,6 +16,7 @@ import {
   updateCustomWorkoutTemplate,
   WorkoutBlockSchema,
 } from '../mcp/mcpServer';
+import { RESISTANCE_MODES } from '../mcp/resistanceModes';
 import { endDeletedActiveSession, sessionCoordinator } from '../services/sessionState';
 import {
   lastCompletedByTemplate,
@@ -25,6 +26,7 @@ import {
   setTemplateArchived,
 } from '../services/routineList';
 import { aiCoachService } from '../services/aiCoach';
+import { loadMuscleReadiness } from '../services/muscleReadiness';
 import { computeOverloadSuggestion, OVERLOAD_RECENT_SET_COUNT } from '../services/overloadSuggestion';
 import {
   DEFAULT_MAX_HR_BPM,
@@ -346,6 +348,9 @@ const PUBLIC_USER_SELECT = {
         daemonConnected: bridge.isDaemonConnected(),
         tonalSyncConnected: bridge.isTonalSyncConnected?.() ?? false,
         experimentalModesEnabled: getExperimentalModesEnabled(),
+        // The modes a routine saved here may use (WorkoutItemSchema): the routine builder offers an experimental
+        // mode only if it is listed.
+        routineModes: RESISTANCE_MODES,
         users,
         exercises,
         templates: templates.map((t) => ({
@@ -1186,28 +1191,40 @@ const PUBLIC_USER_SELECT = {
         // A daemon socket close during the lookup: the weight was made for a link that's gone.
         const daemonLinkAtRotation = rotationWeightHold.daemonLinkRevision();
         // The partner's best on an exercise, from their live sets, so an edited or deleted set (History, sync) can't
-        // raise it. Each exercise is looked up once.
+        // raise it. Each exercise is looked up once. An [optional] lookup that fails is noted instead of thrown.
         const partnerMaxLbs = new Map<string, number | null>();
-        const lookUpPartnerMax = async (exerciseId: string): Promise<number | null> => {
-          if (!partnerMaxLbs.has(exerciseId)) {
+        const failedLookups = new Map<string, unknown>();
+        const lookUpPartnerMax = async (exerciseId: string, optional: boolean): Promise<void> => {
+          if (partnerMaxLbs.has(exerciseId) || failedLookups.has(exerciseId)) return;
+          try {
             partnerMaxLbs.set(exerciseId, await workingMaxWeightLb(prisma, nextUserId, exerciseId));
+          } catch (err) {
+            if (!optional) throw err;
+            // Seen, not thrown: the rotation still loads the partner (the logged set's load if it was the next step's).
+            console.warn(`[Work-In] Partner best-weight lookup failed for exercise ${exerciseId}:`, err);
+            failedLookups.set(exerciseId, err);
           }
-          return partnerMaxLbs.get(exerciseId) ?? null;
         };
         // For the routine step the partner lifts next when it differs from this set, else for this set.
         const loggedStep = loggedLoadStep(parsed);
-        await lookUpPartnerMax(partnerLoadStep(parsed).exerciseId);
         // An experimental next step goes out only while the owner is opted in, which they can turn on or off during
         // any lookup (the daemon would refuse an experimental mode they've opted out of, and the previous lifter's
         // weight would stay on). So both it and the logged set are looked up, and the step is chosen only once they
-        // are in, with nothing awaited between that choice and the send below.
+        // are in, with nothing awaited between that choice and the send below. Either lookup may be the one not
+        // needed, so neither one's failure fails the log on its own: only one for the step that goes out does.
         const next = parsed.nextStep;
-        if (next && isExperimentalSetMode(next.mode)) {
-          await lookUpPartnerMax(next.exerciseId);
-          await lookUpPartnerMax(loggedStep.exerciseId);
+        const experimentalNext = next != null && isExperimentalSetMode(next.mode);
+        await lookUpPartnerMax(partnerLoadStep(parsed).exerciseId, experimentalNext);
+        if (next && experimentalNext) {
+          await lookUpPartnerMax(next.exerciseId, true);
+          await lookUpPartnerMax(loggedStep.exerciseId, true);
         }
-        // Looked up above: a next step that isn't experimental is chosen (or not) whatever the opt-in.
-        const partnerStep = partnerLoadStep(parsed);
+        // Looked up above: a next step that isn't experimental is chosen (or not) whatever the opt-in. An experimental
+        // one whose lookup failed gives way to the logged set; a failed lookup for the step that goes out fails the
+        // log, as before (the set is saved and the partner rotated by then).
+        let partnerStep = partnerLoadStep(parsed);
+        if (failedLookups.has(partnerStep.exerciseId)) partnerStep = loggedStep;
+        if (failedLookups.has(partnerStep.exerciseId)) throw failedLookups.get(partnerStep.exerciseId);
         const partnerMaxLb = partnerMaxLbs.get(partnerStep.exerciseId) ?? null;
         // A refused rotation weight is held and resent once the daemon's telemetry reads the weight off (see
         // RotationWeightHold).
@@ -1216,16 +1233,19 @@ const PUBLIC_USER_SELECT = {
         // If the owner opts out of experimental modes while an experimental weight is held, the hold resends the
         // logged set's load instead (the daemon would refuse the held one, and the previous lifter's weight would stay
         // on); with no load that isn't experimental, it drops the held one.
-        const heldFallback = isExperimentalSetMode(partnerStep.mode) && !isExperimentalSetMode(loggedStep.mode)
-          ? rotationLoad(loggedStep, partnerMaxLbs.get(loggedStep.exerciseId) ?? null)
-          : undefined;
-        const announceRotation = () =>
+        // (Not if the logged set's lookup failed: then the held weight is dropped.)
+        const heldFallback =
+          isExperimentalSetMode(partnerStep.mode) && !isExperimentalSetMode(loggedStep.mode) &&
+          partnerMaxLbs.has(loggedStep.exerciseId)
+            ? rotationLoad(loggedStep, partnerMaxLbs.get(loggedStep.exerciseId) ?? null)
+            : undefined;
+        // [exerciseId]: the exercise the weight is for, the step the partner lifts next when it was loaded for that.
+        const announceRotation = (exerciseId: string) =>
           bridge.broadcastToClients({
             type: 'partner_rotated',
             userId: nextUserId,
             targetWeightLb: partnerTargetLb,
-            // The exercise the weight is for: the step the partner lifts next, when it was loaded for that.
-            exerciseId: partnerStep.exerciseId,
+            exerciseId,
           });
         const stateNow = sessionCoordinator.getState();
         const stillThisRotation =
@@ -1249,8 +1269,10 @@ const PUBLIC_USER_SELECT = {
             // history, the kiosk its app state); none loads or shows its targetWeightLb, which here is the weight
             // this rotation would have made, not the client's that is on the motor. A changed lifter or session
             // announces itself (state_changed), and a newer rotation announces its own, so an older broadcast
-            // after it would name a stale lifter out of order: those stay silent.
-            announceRotation();
+            // after it would name a stale lifter out of order: those stay silent. It names the logged exercise, as
+            // before next steps: no load was made for the next one, and a kiosk showing that one in Free Lift would
+            // load the partner's remembered weight on it over the client's newer one.
+            announceRotation(parsed.exerciseId);
           }
         } else {
           if (rotationWeightHold.daemonLinkRevision() !== daemonLinkAtRotation) {
@@ -1269,7 +1291,7 @@ const PUBLIC_USER_SELECT = {
             rotatedToUserId: nextUserId,
             targetWeightLb: partnerTargetLb,
           };
-          announceRotation();
+          announceRotation(partnerStep.exerciseId);
         }
       } else {
         const handoff = sessionCoordinator.workInHandoffSince(activeState);
@@ -1462,6 +1484,15 @@ const PUBLIC_USER_SELECT = {
         note: typeof req.body?.note === 'string' ? req.body.note : 'Manual Home Assistant test trigger',
       });
       res.json({ status: 'published', event: record, bus: homeAssistantBus.getStatus() });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/readiness/:userId', async (req, res, next) => {
+    try {
+      res.set('Cache-Control', 'no-store');
+      res.json(await loadMuscleReadiness(prisma, req.params.userId, Date.now()));
     } catch (err) {
       next(err);
     }

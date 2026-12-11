@@ -104,7 +104,8 @@ export interface SentStepLoad {
  * something else (a refused manual load) stays.
  *
  * `untilStepChanges`: an AUTO step refused because the kiosk can't tell its weight yet (AUTO_UNKNOWN). Nothing was
- * loaded and nothing loads it later, while the motor is ready to engage on the previous step's load, so the lifter
+ * loaded and nothing loads its AUTO weight later (a lifter switch can still load a weight, DECISIONS.md limit 6),
+ * while the motor is ready to engage on the previous step's load, so the lifter
  * is told until the step changes, as for a refused step load on server-app (isStepLoadRefusal). A `'clear'` leaves
  * that kept notice: a newer load for the same step (a lifter switch's weight) doesn't load what the refused one didn't.
  * For the same reason an AUTO_UNKNOWN refusal of an older load for the step shown ([stepLoads]: the step loads sent for
@@ -176,10 +177,12 @@ export interface LastLoadWasApp {
  * refusal that answers someone else's command (its own rotation load, another client's load) with an `origin`, so
  * only an unmarked one with a motor code (ENGAGED, LINK_LOST, LOCKED) is reported. [appLoad]: the last load this
  * client sent was an app-made one (a step's), so a weight-on or link-lost refusal says the step's load was not loaded;
- * per command ([LastLoadWasApp]), the last load of the refused command's kind.
+ * per command ([LastLoadWasApp]), the last load of the refused command's kind. An unmarked set_weight refusal with no
+ * code is a kiosk's own, not the motor's (experimental modes turned off on the kiosk), and its message, the reason, is
+ * shown as it came.
  */
 export function refusalNotice(
-  msg: { type?: unknown; command?: unknown; code?: unknown; origin?: unknown },
+  msg: { type?: unknown; command?: unknown; code?: unknown; origin?: unknown; message?: unknown },
   lastLoadWasApp: boolean | LastLoadWasApp = false
 ): string | null {
   if (msg.type !== 'error' || msg.origin !== undefined) return null;
@@ -191,6 +194,9 @@ export function refusalNotice(
   }
   if (msg.code === 'LINK_LOST') return appLoad ? STEP_LOAD_REFUSED_LINK_LOST : LOAD_REFUSED_LINK_LOST;
   if (msg.code === 'LOCKED') return LOAD_REFUSED_LOCKED;
+  if (msg.code === undefined && msg.command === 'set_weight' && typeof msg.message === 'string' && msg.message) {
+    return msg.message;
+  }
   return null;
 }
 

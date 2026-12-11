@@ -16,12 +16,15 @@ import { invalidateRuntimeSettingsCache, setExperimentalModesEnabled } from '../
 // The partner's best is read with the real lookup; a test can queue something to run as each of the next ones returns
 // (another client's change during the rotation's await).
 const lookupHooks: Array<() => void> = [];
+/** Exercises whose lookup throws (a database error), as for a test that needs one to fail. */
+const failingLookups = new Set<string>();
 vi.mock('../src/server/services/historyEdits', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/server/services/historyEdits')>();
   return {
     ...actual,
     workingMaxWeightLb: async (...args: Parameters<typeof actual.workingMaxWeightLb>) => {
       const hook = lookupHooks.shift();
+      if (failingLookups.has(args[2])) throw new Error('lookup failed');
       const result = await actual.workingMaxWeightLb(...args);
       hook?.();
       return result;
@@ -288,6 +291,43 @@ describe('Partner Work-In rotation weight for the routine step lifted next', () 
       expect(rotatedBroadcast()?.exerciseId).toBe(loggedExerciseId);
     } finally {
       lookupHooks.length = 0;
+      setExperimentalModesEnabled(false);
+    }
+  });
+
+  it("names the logged exercise when a client's weight during the lookup means no load for the next step", async () => {
+    const nextStep = { exerciseId: nextExerciseId, mode: 'standard', modifierPct: 0, targetWeightLb: 40, targetReps: 8 };
+    // A client's set_weight reaches the daemon while the partner's best is read: theirs is newer.
+    lookupHooks.push(() => rotationWeightHold.otherSetWeightSent());
+    try {
+      const { body } = await logSet({ nextStep });
+      expect(rotationWeights()).toEqual([]);
+      expect(body.partnerRotation).toBeNull();
+      expect(body.partnerRotationSuperseded).toBe(true);
+      // Still announced for the partner, for the logged exercise: no load was made for the next step's.
+      expect(rotatedBroadcast()?.exerciseId).toBe(loggedExerciseId);
+    } finally {
+      lookupHooks.length = 0;
+    }
+  });
+
+  it.each([
+    ['opted out', false],
+    ['opted in', true],
+  ])("loads the logged set's load when an experimental next step's lookup fails (%s)", async (_label, optedIn) => {
+    const nextStep = { exerciseId: nextExerciseId, mode: 'perturbation', modifierPct: 20, targetWeightLb: 40, targetReps: 8 };
+    setExperimentalModesEnabled(optedIn);
+    failingLookups.add(nextExerciseId);
+    try {
+      // The set is saved and the partner gets the logged set's load: the failed lookup was for a step not loaded.
+      const { status } = await logSet({ nextStep });
+      expect(status).toBe(201);
+      expect(rotationWeights()).toEqual([
+        { type: 'set_weight', weight_lb: 60, profile: 'standard', modifier_pct: 0, require_disengaged: true },
+      ]);
+      expect(rotatedBroadcast()?.exerciseId).toBe(loggedExerciseId);
+    } finally {
+      failingLookups.clear();
       setExperimentalModesEnabled(false);
     }
   });
