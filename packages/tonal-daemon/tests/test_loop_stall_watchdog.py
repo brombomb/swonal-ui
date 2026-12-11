@@ -1177,6 +1177,26 @@ async def test_a_release_refused_after_a_failed_weight_off_leaves_the_weight_pos
         await _release(bridge)
 
 
+async def test_a_release_refused_on_a_lost_link_leaves_the_weight_possibly_on(manual_checks, exits):
+    """The release's disengage is refused before any write (the link is lost), so only the
+    release's own rule counts the weight possibly on: a refused release applies it too."""
+    clock = _Clock()
+    board = _Board([])
+    bridge = await _live_bridge(board, clock)
+    try:
+        clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
+        assert bridge._loop_stall.check() is True
+        bridge.weight_enabled = False
+        bridge._link_lost = True
+        with pytest.raises(RuntimeError, match="motor port is not released"):
+            await bridge.release_port()
+        assert bridge.weight_enabled is True
+        assert bridge.state == "FAULT"
+    finally:
+        bridge._link_lost = False
+        await _release(bridge)
+
+
 async def test_once_the_exit_is_committed_the_switch_to_stock_stops(
     manual_checks, exits, monkeypatch
 ):
