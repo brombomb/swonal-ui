@@ -7869,37 +7869,61 @@ async def test_read_only_reinit_with_the_latch_on_does_not_report_off(monkeypatc
         await _stop_loop(bridge)
 
 
-async def test_read_only_idle_reinit_whose_latch_turns_on_meanwhile_does_not_report_off(
-    monkeypatch,
-):
-    """An idle read-only re-init starts with the board's latch reading off, so it sends nothing
-    and has no write to confirm. The latch turns on during the arm-sensor queries (e.g. a
-    firmware-handled button): the commit rechecks it and keeps FAULT with the weight counted
-    as possibly on, never IDLE_WEIGHT_OFF."""
+@pytest.mark.parametrize("link", ["read_only", "writable", "writable_guard_queued"])
+async def test_idle_reinit_whose_latch_turns_on_meanwhile_does_not_report_off(monkeypatch, link):
+    """An idle re-init starts with the board's latch reading off, so it sends nothing and has no
+    write to confirm. The latch turns on during the arm-sensor queries (e.g. a firmware-handled
+    button): the commit rechecks the newest sample and keeps FAULT with the weight counted as
+    possibly on, never IDLE_WEIGHT_OFF. On a writable link the uncommanded-engage guard's stop
+    may still be queued then (no write on record yet), so the record check can't see it: the
+    latch check applies on every link. An idle re-init whose latch stays off still succeeds,
+    sending nothing. writable_guard_queued: the guard's stop is queued as the latch turns on (no
+    write on record at the commit); the re-init still fails closed, and the stop then sends its
+    WEIGHT OFF once the lock is free, with the bridge staying in FAULT."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    monkeypatch.setattr(MotorBridge, "UNCOMMANDED_LATCH_GRACE_SEC", 60.0)  # the guard waits
     log: list = []
     ctrl = LinkFakeController("ctrl", log)
     cfg = make_test_config(mock_mode=False, watchdog_timeout_sec=60.0)
-    cfg["safety"]["allow_motor_commands"] = False
+    if link == "read_only":
+        cfg["safety"]["allow_motor_commands"] = False
     bridge = MotorBridge(cfg, controller=ctrl)
     await bridge.initialize()
     try:
         ctrl._new_sample(device_enabled=False)
         assert await _wait_for(lambda: bridge.state == "IDLE_WEIGHT_OFF")
         assert bridge.weight_enabled is False
+        if link != "read_only":
+            assert await _wait_for(bridge._board_disengage_confirmed)
+            mark = len(log)
+            await bridge.initialize()  # idle, latch off throughout: succeeds, sends nothing
+            assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
+            assert ("ctrl", "disable_resistance") not in log[mark:]
         real_finish = bridge._bring_up_finish
 
         async def latch_turns_on_during_the_arm_queries(*args, **kwargs):
             ctrl._new_sample(device_enabled=True)
             await real_finish(*args, **kwargs)
+            if link == "writable_guard_queued":
+                # The guard sees the latch on: its stop is a task, not yet a write on record.
+                bridge._dispatch_loop_stop(
+                    "Uncommanded-engage guard", time.monotonic(), escalates=False
+                )
 
         monkeypatch.setattr(bridge, "_bring_up_finish", latch_turns_on_during_the_arm_queries)
         mark = len(log)
-        with pytest.raises(motor_bridge_mod.DisengageNotConfirmedError, match="read-only"):
+        with pytest.raises(
+            motor_bridge_mod.DisengageNotConfirmedError, match="latch not reported off"
+        ) as raised:
             await bridge.initialize()
+        assert ("read-only" in str(raised.value)) is (link == "read_only")
         assert bridge.state == "FAULT"
         assert bridge.weight_enabled is True
-        assert ("ctrl", "disable_resistance") not in log[mark:]  # nothing sent
+        assert ("ctrl", "disable_resistance") not in log[mark:]  # the re-init sent nothing
+        if link == "writable_guard_queued":
+            await bridge._settle_loop_stop()
+            assert ("ctrl", "disable_resistance") in log[mark:]  # the guard's WEIGHT OFF
+            assert bridge.state == "FAULT"
     finally:
         await _stop_loop(bridge)
 
