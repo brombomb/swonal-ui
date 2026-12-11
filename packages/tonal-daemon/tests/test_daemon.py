@@ -2224,6 +2224,19 @@ class LinkFakeController:
             self._rx_read()
             self._publish(**changes)
 
+    def release_upstream(self, quiet_reads: int = 3, **changes) -> None:
+        """A frame the board sent before a write that waited upstream of the kernel's receive
+        buffer (in the tty flip buffer, the driver, on the bus or in the board), where in_waiting
+        can't see it: reads issued with nothing visibly pending come first, then it arrives in a
+        later read and is decoded as a new sample."""
+        with self._sample_lock:
+            rx = self.swonal_rx_order
+            for _ in range(quiet_reads):
+                _rx_read(rx, 0, 600)
+                rx.on_frame(_RX_OTHER_FRAME)
+            _rx_read(rx, 0, 600)
+            self._publish(**changes)
+
     def decode_late(self, **changes) -> None:
         """A frame from the read that already returned, decoded only now (swolectl decodes a
         chunk's frames one after another): no new read is issued."""
@@ -2432,7 +2445,8 @@ async def test_failing_telemetry_frames_turn_the_weight_off_once_and_fault(monke
 
 
 async def test_failing_telemetry_frames_with_the_weight_off_fault_until_reinit(monkeypatch, caplog):
-    """With the weight off nothing is sent, but enables are refused while the checks can't run.
+    """With the weight off WEIGHT OFF is still sent (a redundant one is harmless), and enables
+    are refused while the checks can't run.
     A good tick ends the streak without clearing FAULT; a re-init (disengage first, board confirms
     off) does. A later streak is reported again."""
     bridge, ctrl, log, events = await _failing_frames_bridge(monkeypatch)
@@ -2441,7 +2455,8 @@ async def test_failing_telemetry_frames_with_the_weight_off_fault_until_reinit(m
         ctrl._new_sample(left_cable_position=None)
         assert await _wait_for(lambda: bridge.state == "FAULT")
         assert len(_loop_fault_events(events)) == 1
-        assert log[mark:] == []
+        assert await _wait_for(lambda: ("ctrl", "disable_resistance") in log[mark:])
+        assert set(log[mark:]) == {("ctrl", "disable_resistance")}
         with pytest.raises(RuntimeError, match="FAULT"):
             await bridge.enable_resistance()
 
@@ -2587,8 +2602,9 @@ async def test_telemetry_loop_failsafe_turns_off_an_engage_after_a_reinit_at_onc
 async def test_an_enable_after_a_reinit_is_refused_once_a_failed_tick_faults_again(monkeypatch):
     """A re-init while ticks still fail clears FAULT, but the next failed tick enters FAULT again
     before an enable: the enable is refused before any write. That is a new transition into
-    FAULT, so the kiosk gets a new event; nothing was engaged since the re-init confirmed the
-    board off, so nothing is sent."""
+    FAULT, so the kiosk gets a new event. Nothing was engaged since the re-init confirmed the
+    board off, but the fail-safe sends WEIGHT OFF anyway (confirmation changes only what is
+    reported)."""
     bridge, ctrl, log, events = await _failing_frames_bridge(monkeypatch, retry_sec=60.0)
     try:
         await bridge.enable_resistance()
@@ -2604,7 +2620,7 @@ async def test_an_enable_after_a_reinit_is_refused_once_a_failed_tick_faults_aga
             await bridge.enable_resistance()
         await asyncio.sleep(0.3)
         assert ("ctrl", "enable_resistance") not in log[mark:]
-        assert ("ctrl", "disable_resistance") not in log[mark:]
+        assert ("ctrl", "disable_resistance") in log[mark:]  # sent anyway
         assert bridge.weight_enabled is False
         assert len(_loop_fault_events(events)) == 2  # one per transition into FAULT
     finally:
@@ -3989,11 +4005,12 @@ async def test_telemetry_loop_failsafe_retries_until_a_reinit_confirms_off(monke
 
         await bridge.initialize()  # disengages and waits for the board to confirm off
         assert bridge.weight_enabled is False
-        # Ticks still fail: FAULT again, but the board confirms the weight off, so nothing more.
+        # Ticks still fail: FAULT again. The board confirms the weight off, which changes only
+        # what is reported: WEIGHT OFF is still sent at the retry rate.
         assert await _wait_for(lambda: bridge.state == "FAULT")
         mark = len(log)
         await asyncio.sleep(0.8)  # more than two retry intervals
-        assert ("ctrl", "disable_resistance") not in log[mark:]
+        assert ("ctrl", "disable_resistance") in log[mark:]  # sent anyway (DECISIONS section 9)
     finally:
         await _stop_loop(bridge)
 
@@ -4052,7 +4069,7 @@ async def test_a_self_latched_failsafe_write_needs_a_sample_after_it_returns(mon
         assert await _wait_for(bridge._board_disengage_confirmed)
         mark = len(log)
         await asyncio.sleep(0.8)  # more than two retry intervals
-        assert ("ctrl", "disable_resistance") not in log[mark:]
+        assert ("ctrl", "disable_resistance") in log[mark:]  # sent anyway (DECISIONS section 9)
     finally:
         await _stop_loop(bridge)
 
@@ -4200,11 +4217,12 @@ async def test_failsafe_disengage_leaves_the_heartbeat_watchdog_as_on_main(monke
         await _stop_loop(bridge)
 
 
-@pytest.mark.parametrize("failsafe", ["sends_a_disengage", "sends_nothing"])
+@pytest.mark.parametrize("failsafe", ["latched_on", "reads_off"])
 async def test_an_idle_reinit_during_which_fault_is_entered_stays_in_fault(monkeypatch, failsafe):
-    """A re-init that started idle with the weight off sends no disengage of its own. If FAULT is
-    entered during its handshake (here by the telemetry-loop fail-safe, whether the board latched
-    on by itself and it sends a disengage, or the board still reads off and it sends nothing),
+    """A re-init that started idle with the weight off doesn't own the disengage (its own extra
+    one comes after the handshake). If FAULT is entered during its handshake (here by the
+    telemetry-loop fail-safe, which sends a disengage whether the board latched on by itself or
+    still reads off),
     the re-init doesn't clear it, even once the board reads off: FAULT, the weight possibly on.
     The next re-init starts in FAULT, so it disengages and waits for the board to confirm off."""
     bridge, ctrl, log, events = await _failing_frames_bridge(monkeypatch)
@@ -4240,11 +4258,11 @@ async def test_an_idle_reinit_during_which_fault_is_entered_stays_in_fault(monke
         init = asyncio.ensure_future(bridge.initialize())
         assert await _wait_for(entered.is_set)
         mark = len(log)
-        if failsafe == "sends_a_disengage":
+        if failsafe == "latched_on":
             ctrl._new_sample(device_enabled=True)  # the board latches on by itself...
         frames_fail["on"] = True  # ...while frames stop building
         assert await _wait_for(lambda: bridge.state == "FAULT")
-        if failsafe == "sends_a_disengage":
+        if failsafe == "latched_on":
             # Past the re-init's lock; the fake's write leaves the latch reading off. Once the
             # bridge has recorded the write's end, a later sample reads off.
             assert await _wait_for(lambda: len(post_write) >= 1)
@@ -4254,7 +4272,7 @@ async def test_an_idle_reinit_during_which_fault_is_entered_stays_in_fault(monke
                 and getattr(ctrl.telemetry, "device_enabled", None) is False
             )
         else:
-            assert ("ctrl", "disable_resistance") not in log[mark:]
+            assert await _wait_for(lambda: ("ctrl", "disable_resistance") in log[mark:])
         assert not init.done()
         frames_fail["on"] = False
         release.set()
@@ -4307,11 +4325,12 @@ async def test_a_reinit_from_fault_completes_while_the_failsafe_would_retry(monk
         await init  # no "fault event during the bring-up": it published IDLE_WEIGHT_OFF
         assert log[mark:].count(("ctrl", "disable_resistance")) == 1  # the re-init's own
         assert bridge.weight_enabled is False  # (the next failed tick may already be FAULT)
-        # Ticks still fail: FAULT again, and the board confirms the weight off, so nothing more.
+        # Ticks still fail: FAULT again. The board confirms the weight off, which changes only
+        # what is reported: WEIGHT OFF is still sent.
         assert await _wait_for(lambda: bridge.state == "FAULT")
         mark = len(log)
         await asyncio.sleep(0.8)
-        assert ("ctrl", "disable_resistance") not in log[mark:]
+        assert ("ctrl", "disable_resistance") in log[mark:]  # sent anyway (DECISIONS section 9)
     finally:
         release.set()
         await _stop_loop(bridge)
@@ -4357,7 +4376,7 @@ async def test_failsafe_retries_after_a_failed_write_despite_an_off_sample_durin
         assert await _wait_for(bridge._board_disengage_confirmed)  # a write returned, then off
         mark = len(log)
         await asyncio.sleep(0.8)  # more than two retry intervals
-        assert ("ctrl", "disable_resistance") not in log[mark:]
+        assert ("ctrl", "disable_resistance") in log[mark:]  # sent anyway (DECISIONS section 9)
     finally:
         await _stop_loop(bridge)
 
@@ -4437,7 +4456,7 @@ async def test_an_off_sample_during_a_later_weight_off_write_confirms_nothing(mo
         assert await _wait_for(bridge._board_disengage_confirmed)  # a write returned, then off
         mark = len(log)
         await asyncio.sleep(0.8)  # more than two retry intervals
-        assert ("ctrl", "disable_resistance") not in log[mark:]
+        assert ("ctrl", "disable_resistance") in log[mark:]  # sent anyway (DECISIONS section 9)
     finally:
         await _stop_loop(bridge)
 
@@ -4499,7 +4518,8 @@ async def test_a_failsafe_disengage_that_waited_for_the_lock_is_rechecked(monkey
         # The stop runs beside the loop: wait for it, not for the streak to end.
         assert await _wait_for(lambda: bridge._loop_stop_task.done())
         if meanwhile == "reinit_confirms_off":
-            assert ("ctrl", "disable_resistance") not in log[mark:]
+            # Sent though the re-init confirmed the board off: the write only, no state change.
+            assert ("ctrl", "disable_resistance") in log[mark:]
             assert bridge.state == "IDLE_WEIGHT_OFF"
         else:
             assert ("ctrl", "disable_resistance") in log[mark:]
@@ -6910,7 +6930,7 @@ async def test_switch_to_custom_finishes_the_handoff_when_the_link_is_lost_durin
 
 
 @pytest.mark.parametrize("link", ["writable", "read_only_latch_on", "read_only_no_sample"])
-async def test_idle_reinit_checks_the_boards_latch_before_skipping_the_disengage(
+async def test_idle_reinit_checks_the_boards_latch_before_counting_the_weight_off(
     monkeypatch, link
 ):
     """IDLE_WEIGHT_OFF with weight_enabled False is the daemon's own record; the board can still
@@ -6953,8 +6973,9 @@ async def test_idle_reinit_checks_the_boards_latch_before_skipping_the_disengage
         await _stop_loop(bridge)
 
 
-async def test_reinit_with_weight_off_sends_no_motor_command(monkeypatch):
-    """Normal re-init (IDLE, weight off) behaves as before: no disengage, no other motor write."""
+async def test_reinit_with_weight_off_sends_only_a_disengage(monkeypatch):
+    """Normal re-init (IDLE, weight off): a disengage (redundant, harmless: no reading proves the
+    board's newest state), no other motor write, and it stays idle."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     log: list = []
     ctrl = LinkFakeController("ctrl", log)
@@ -6963,7 +6984,7 @@ async def test_reinit_with_weight_off_sends_no_motor_command(monkeypatch):
     try:
         mark = len(log)
         await bridge.initialize()
-        assert log[mark:] == [("ctrl", "bring_up")]
+        assert log[mark:] == [("ctrl", "bring_up"), ("ctrl", "disable_resistance")]
         assert bridge.state == "IDLE_WEIGHT_OFF"
     finally:
         await _stop_loop(bridge)
@@ -7048,7 +7069,11 @@ async def test_enable_queued_behind_a_reinit_is_dropped_by_a_weight_off(monkeypa
         with pytest.raises(RuntimeError, match="turned off"):
             await queued_enable
         await later_enable
-        assert _motor_writes(log, "ctrl", mark) == ["disable_resistance", "enable_resistance"]
+        # The WEIGHT OFF past the lock, then the re-init's own (sent though idle), then the
+        # later enable.
+        assert _motor_writes(log, "ctrl", mark) == [
+            "disable_resistance", "disable_resistance", "enable_resistance"
+        ]
         assert bridge.state == "ACTIVE_WEIGHT_ON"
     finally:
         await _stop_loop(bridge)
@@ -7159,8 +7184,8 @@ async def test_reinit_whose_confirmation_failed_stays_in_fault_while_a_weight_of
 
 
 async def test_latch_on_during_an_idle_reinit_is_disengaged_by_the_guard(monkeypatch):
-    """A re-init of an idle link whose latch reads off sends no disengage of its own. If the board
-    latches on during its handshake (e.g. a handle button the firmware handles), the
+    """A re-init of an idle link whose latch reads off doesn't own the disengage (on a writable
+    link it sends its own only after the handshake). If the board latches on during its handshake (e.g. a handle button the firmware handles), the
     uncommanded-engage guard must not wait for the bring-up to end: it disengages within its
     grace time, as outside a bring-up."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
@@ -7986,10 +8011,9 @@ async def test_read_only_reinit_with_the_latch_on_does_not_report_off(monkeypatc
 async def test_idle_reinit_right_after_a_weight_off_faults_until_a_newer_sample(monkeypatch):
     """A WEIGHT OFF write returns while the bridge is idle; no frame arrives after it, so the
     write record is unconfirmed (the newest sample is the one retained at its completion, and it
-    reads off, but nothing places it after the write). An idle re-init then starts: it sends no disengage, so no write starts during it,
-    and the latch check alone would accept that retained sample. On a writable link the commit
-    requires the record confirmed anyway: FAULT with the weight counted as possibly on, never
-    IDLE_WEIGHT_OFF. Once frames arrive again, the next re-init (from FAULT: it disengages and
+    reads off, but nothing places it after the write). An idle re-init then starts and sends its
+    own disengage; with no frame after it, the board never confirms it: FAULT with the weight
+    counted as possibly on, never IDLE_WEIGHT_OFF. Once frames arrive again, the next re-init (from FAULT: it disengages and
     waits for the board) succeeds."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.5)
@@ -8010,10 +8034,10 @@ async def test_idle_reinit_right_after_a_weight_off_faults_until_a_newer_sample(
         assert bridge._read_only_latch_off()  # the retained sample reads off
         mark = len(log)
         with pytest.raises(
-            motor_bridge_mod.DisengageNotConfirmedError, match="latest disengage write not confirmed"
+            motor_bridge_mod.DisengageNotConfirmedError, match="did not confirm resistance off"
         ):
             await bridge.initialize()
-        assert ("ctrl", "disable_resistance") not in log[mark:]  # an idle re-init sends none
+        assert ("ctrl", "disable_resistance") in log[mark:]  # its own, sent though idle
         assert bridge.state == "FAULT"
         assert bridge.weight_enabled is True
         ctrl.sends_samples = True  # frames again
@@ -8027,15 +8051,16 @@ async def test_idle_reinit_right_after_a_weight_off_faults_until_a_newer_sample(
 
 @pytest.mark.parametrize("link", ["read_only", "writable", "writable_guard_queued"])
 async def test_idle_reinit_whose_latch_turns_on_meanwhile_does_not_report_off(monkeypatch, link):
-    """An idle re-init starts with the board's latch reading off, so it sends nothing and has no
-    write to confirm. The latch turns on during the arm-sensor queries (e.g. a firmware-handled
-    button): the commit rechecks the newest sample and keeps FAULT with the weight counted as
-    possibly on, never IDLE_WEIGHT_OFF. On a writable link the uncommanded-engage guard's stop
-    may still be queued then (no write on record yet), so the record check can't see it: the
-    latch check applies on every link. An idle re-init whose latch stays off still succeeds,
-    sending nothing. writable_guard_queued: the guard's stop is queued as the latch turns on (no
-    write on record at the commit); the re-init still fails closed, and the stop then sends its
-    WEIGHT OFF once the lock is free, with the bridge staying in FAULT."""
+    """An idle re-init starts with the board's latch reading off. On a writable link it still
+    sends a disengage (a redundant one is harmless), right after the handshake; read-only, it
+    sends nothing. The latch turns on during the arm-sensor queries after that (e.g. a
+    firmware-handled button): the commit rechecks the newest sample and keeps FAULT with the
+    weight counted as possibly on, never IDLE_WEIGHT_OFF. On a writable link the
+    uncommanded-engage guard's stop may still be queued then (not yet a write on record), so the
+    latch check applies on every link. An idle re-init whose latch stays off still succeeds.
+    writable_guard_queued: the guard's stop is queued as the latch turns on; the re-init still
+    fails closed, and the stop then sends its WEIGHT OFF once the lock is free, with the bridge
+    staying in FAULT."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     monkeypatch.setattr(MotorBridge, "UNCOMMANDED_LATCH_GRACE_SEC", 60.0)  # the guard waits
     log: list = []
@@ -8052,9 +8077,9 @@ async def test_idle_reinit_whose_latch_turns_on_meanwhile_does_not_report_off(mo
         if link != "read_only":
             assert await _wait_for(bridge._board_disengage_confirmed)
             mark = len(log)
-            await bridge.initialize()  # idle, latch off throughout: succeeds, sends nothing
+            await bridge.initialize()  # idle, latch off throughout: succeeds
             assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
-            assert ("ctrl", "disable_resistance") not in log[mark:]
+            assert log[mark:].count(("ctrl", "disable_resistance")) == 1  # sent anyway
         real_finish = bridge._bring_up_finish
 
         async def latch_turns_on_during_the_arm_queries(*args, **kwargs):
@@ -8075,10 +8100,11 @@ async def test_idle_reinit_whose_latch_turns_on_meanwhile_does_not_report_off(mo
         assert ("read-only" in str(raised.value)) is (link == "read_only")
         assert bridge.state == "FAULT"
         assert bridge.weight_enabled is True
-        assert ("ctrl", "disable_resistance") not in log[mark:]  # the re-init sent nothing
+        own = 0 if link == "read_only" else 1  # the re-init's, before the latch turned on
+        assert log[mark:].count(("ctrl", "disable_resistance")) == own
         if link == "writable_guard_queued":
             await bridge._settle_loop_stop()
-            assert ("ctrl", "disable_resistance") in log[mark:]  # the guard's WEIGHT OFF
+            assert log[mark:].count(("ctrl", "disable_resistance")) == 2  # the guard's too
             assert bridge.state == "FAULT"
     finally:
         await _stop_loop(bridge)
@@ -9859,3 +9885,217 @@ async def test_an_automatic_disengage_queued_before_a_stuck_stop_is_cancelled_is
         if held:
             bridge._cmd_lock.release()
         await bridge._settle_loop_stop()
+
+
+async def test_a_pre_write_off_frame_released_from_upstream_never_stops_a_weight_off(monkeypatch):
+    """CodeRabbit's case (DECISIONS section 9, the known limit): ticks start failing, and a
+    WEIGHT OFF returns without taking effect (the board stays on). Off frames the board sent
+    before that write waited upstream of in_waiting (e.g. after a reader backlog) and arrive
+    after quiet reads: no host-side reading can tell them from frames sent after the write, so
+    the write record reads confirmed. That changes only what is reported: the fail-safe still
+    enters FAULT and sends WEIGHT OFF, at its retry rate, and once the board's newer frames
+    (latch on) arrive and ticks build again, the uncommanded-engage guard sends it too."""
+    bridge, ctrl, log, events = await _failing_frames_bridge(monkeypatch, fault_sec=1.0)
+    try:
+        await bridge.enable_resistance()
+        ctrl.disable_takes_effect = False  # the board stays on whatever is written
+        ctrl._new_sample(left_cable_position=None)  # every frame build now raises TypeError
+        ctrl.sends_samples = False  # the board's newer frames (latch on) are still on their way
+        await bridge.disable_resistance()  # returns: recorded off, though the board is on
+        assert bridge.weight_enabled is False
+        ctrl.release_upstream(
+            device_enabled=False, applied_resistance_lb=0.0, left_cable_position=None
+        )
+        assert bridge._board_disengage_confirmed()  # the known limit: it can't be told apart
+        released = len(log)
+        assert await _wait_for(lambda: ("ctrl", "disable_resistance") in log[released:])
+        assert bridge.state == "FAULT"  # the fail-safe's, whatever the record says
+        await asyncio.sleep(0.7)  # more than two retry intervals
+        assert log[released:].count(("ctrl", "disable_resistance")) >= 2
+
+        await bridge._settle_loop_stop()
+        newer = len(log)
+        ctrl.resume_samples(device_enabled=True, left_cable_position=10.0)  # ticks build again
+        assert await _wait_for(
+            lambda: ("ctrl", "disable_resistance") in log[newer:], timeout=4.0
+        )  # the guard
+        assert bridge.state == "FAULT"
+        assert not bridge._board_disengage_confirmed()  # the newer frames read the latch on
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_an_idle_reinit_sends_its_disengage_though_the_latch_reads_off():
+    """An idle re-init with the weight recorded off and the latch reading off still sends a
+    disengage (a redundant one is harmless; no reading proves the board's newest state), and
+    stays idle once the board confirms it."""
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = MotorBridge(make_test_config(mock_mode=False), controller=ctrl)
+    try:
+        await bridge.initialize()
+        assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
+        mark = len(log)
+        await bridge.initialize()
+        assert ("ctrl", "disable_resistance") in log[mark:]
+        assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
+    finally:
+        await _stop_loop(bridge)
+        ctrl.close()
+
+
+def test_the_kiosk_websocket_closing_sends_weight_off_with_the_weight_recorded_off(monkeypatch):
+    """The kiosk's WebSocket going away sends WEIGHT OFF whatever the weight is recorded as:
+    a redundant one is harmless, and no reading proves the board's newest state. In Stock mode
+    nothing is sent (the daemon doesn't own the port)."""
+    monkeypatch.setenv("MOCK_TONAL", "true")
+    monkeypatch.setattr(daemon_main, "_cli_mock_override", True)
+
+    with TestClient(daemon_main.app) as client:
+        bridge = daemon_main.motor
+        disengaged = threading.Event()
+        disables = AsyncMock(side_effect=lambda *args, **kwargs: disengaged.set())
+        monkeypatch.setattr(bridge, "disable_resistance", disables)
+        assert bridge.weight_enabled is False
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "ping"})
+            _next_of(ws, "pong")
+        assert disengaged.wait(5.0)
+        disables.assert_awaited_once()
+
+        disengaged.clear()
+        state = bridge.state
+        bridge.state = "STOCK_MODE"
+        try:
+            with client.websocket_connect("/ws") as ws:
+                ws.send_json({"type": "ping"})
+                _next_of(ws, "pong")
+            assert not disengaged.wait(0.5)
+        finally:
+            bridge.state = state
+        disables.assert_awaited_once()
+
+
+@pytest.mark.parametrize("latch", ["off", "on", "unknown"])
+async def test_an_automatic_weight_off_during_a_bring_up_waits_unless_the_latch_reads_on(
+    monkeypatch, latch
+):
+    """With the weight recorded off, an automatic WEIGHT OFF during a bring-up (the kiosk's
+    WebSocket closing, e.g. its background socket reconnecting during Stock -> Custom) is never
+    dropped. Latch off: it waits for the bring-up's lock and goes out after the commit, so the
+    bring-up still ends idle (past the lock it would leave the commit unconfirmed). Latch on, or
+    unknown (no reading): it goes past the lock at once, as any WEIGHT OFF does."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    monkeypatch.setattr(MotorBridge, "UNCOMMANDED_LATCH_GRACE_SEC", 60.0)  # the guard waits
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    await bridge.initialize()
+    _slow_handshake(ctrl, 0.5)
+    try:
+        assert bridge.weight_enabled is False
+        mark = len(log)
+        init = asyncio.ensure_future(bridge.initialize())
+        assert await _wait_for(lambda: bridge._bring_up_active)
+        assert bridge.automatic_disengage_wanted()
+        if latch == "on":
+            ctrl._new_sample(device_enabled=True)  # e.g. a firmware-handled button
+        elif latch == "unknown":
+            ctrl.sends_samples = False
+            with ctrl._sample_lock:
+                ctrl._publish(device_enabled=None)  # e.g. a fresh link with no reading yet
+        auto = asyncio.ensure_future(bridge.disengage_automatically())
+        if latch != "off":
+            assert await _wait_for(lambda: auto.done())  # past the lock, during the handshake
+            assert not init.done()
+            assert ("ctrl", "disable_resistance") in log[mark:]
+            # The fake board turns off on it, so the bring-up may confirm off or not: only when
+            # the WEIGHT OFF went out is the point here.
+            ctrl.sends_samples = True
+            await asyncio.gather(init, return_exceptions=True)
+        else:
+            await asyncio.sleep(0.1)
+            assert not auto.done()  # waits for the bring-up's lock
+            await init
+            assert bridge.state == "IDLE_WEIGHT_OFF"
+            await auto
+            # The re-init's own, then the automatic one after its commit.
+            assert log[mark:].count(("ctrl", "disable_resistance")) == 2
+            assert log[mark:].index(("ctrl", "disable_resistance")) < len(log[mark:]) - 1
+            assert bridge.weight_enabled is False
+    finally:
+        await _stop_loop(bridge)
+
+async def test_a_maintenance_lock_acquire_sends_weight_off_with_the_weight_recorded_off():
+    """A maintenance-lock acquire sends WEIGHT OFF whatever the weight is recorded as (no reading
+    proves the board's newest state; a redundant disengage is harmless), and stays idle."""
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    await bridge.initialize()
+    try:
+        assert bridge.weight_enabled is False
+        mark = len(log)
+        result = await bridge.set_maintenance_lock(True)
+        assert ("ctrl", "disable_resistance") in log[mark:]
+        assert result["maintenance_locked"] is True and result["weight_enabled"] is False
+        mark = len(log)
+        await bridge.set_maintenance_lock(False)
+        assert ("ctrl", "disable_resistance") not in log[mark:]  # a release sends nothing
+    finally:
+        await _stop_loop(bridge)
+
+
+@pytest.mark.parametrize("link", ["writable", "read_only"])
+async def test_a_release_whose_disengage_fails_never_reports_the_weight_off(link):
+    """A release to Stock mode whose own disengage fails on a live link (a write timeout here: not
+    a link error, so the link isn't lost, and no earlier write is running) counts the weight as
+    possibly on: nothing
+    confirms the board is off. A read-only link can't send one: its record is left as it was."""
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    cfg = make_test_config(mock_mode=False, watchdog_timeout_sec=60.0)
+    if link == "read_only":
+        cfg["safety"]["allow_motor_commands"] = False
+    bridge = MotorBridge(cfg, controller=ctrl)
+    await bridge.initialize()
+    try:
+        if link == "writable":
+            await bridge.enable_resistance()
+            assert bridge.weight_enabled is True
+
+            def disable_times_out():
+                log.append(("ctrl", "disable_resistance"))
+                raise TimeoutError("write timed out")
+
+            ctrl.disable_resistance = disable_times_out
+        else:
+            bridge.weight_enabled = True  # possibly on, e.g. after a FAULT
+
+            def refused():
+                raise RuntimeError("motor commands are disabled by SafetyPolicy")
+
+            ctrl.disable_resistance = refused
+        assert not bridge._link_lost
+        await bridge.release_port()
+        assert bridge.state == "STOCK_MODE"
+        assert bridge.weight_enabled is True  # never reported off without a disengage
+    finally:
+        await _stop_loop(bridge)
+
+
+def test_rx_order_drops_open_marks_no_one_holds():
+    """While reads never settle (the pending count unknown, or never quiet twice), marks wait.
+    One that no caller or write record holds any more is dropped, so failed WEIGHT OFF attempts
+    don't pile up marks; one still held keeps waiting and gets its threshold."""
+    rx = motor_bridge_mod._RxOrder()
+    kept = rx.mark()
+    for _ in range(1000):
+        rx.mark()  # e.g. a failed write's mark that no caller receives
+        rx.on_read_pending(rx.on_read_issue(), None)
+    assert len(rx._open_marks) == 1
+    assert kept.threshold is None
+    rx.on_read_pending(rx.on_read_issue(), 0)
+    rx.on_read_pending(rx.on_read_issue(), 0)
+    assert kept.threshold is not None
+    assert rx._open_marks == []
