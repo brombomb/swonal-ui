@@ -6856,9 +6856,7 @@ class StepChangeWeightOffTest {
                     "m2" to """"exerciseId":"$bench","targetReps":"8"""",
                     "m4" to """"exerciseId":"","targetReps":8""",
                     "m6" to """"exerciseId":"$bench","targetReps":8.5""",
-                    "m7" to """"exerciseId":5,"targetReps":8""",
-                    // An exercise the kiosk doesn't have: nothing to work a weight out from.
-                    "m8" to """"exerciseId":"ex-unknown","targetReps":8"""
+                    "m7" to """"exerciseId":5,"targetReps":8"""
                 )
                 malformed.forEach { (id, fields) -> ws.send(load(id, fields)) }
                 // No lifter named: an AUTO weight can't be worked out, and the step's own is a placeholder.
@@ -6898,32 +6896,52 @@ class StepChangeWeightOffTest {
     }
 
     @Test
-    fun `a Companion's AUTO step with a rep goal over 1000 loads the kiosk's own weight for it with Auto-Adjust on`() = withRepo {
+    fun `a Companion's AUTO step with a rep goal over 1000 loads its AUTO weight at that goal with Auto-Adjust on`() = withRepo {
         startRepo()
         val bench = repo.uiStateFlow.value.exercises.first { it.name == "Bench Press" }
-        // Bea lifted Bench before (100 lb x 5), with nothing remembered for an AUTO step: a first-time weight.
-        val beaSession = repo.localEngine.createSession(userId("Bea"), null)
-        repo.localEngine.logSet(beaSession.id, userId("Bea"), bench.id, setNumber = 1, weightLb = 100.0, repsCompleted = 5)
+        // Bea remembers 72.5 lb at 1001 reps and 60 lb at 1000: the goal itself picks the weight, as on the kiosk's
+        // own Next (a goal capped at 1000 would load 60 lb)
         repo.localEngine.setAutoAdjustWeights(userId("Bea"), true)
+        for ((reps, lb) in listOf(1001 to 72.5, 1000 to 60.0)) {
+            repo.localEngine.saveExercisePref(
+                ExercisePref(
+                    userId("Bea"), bench.id, lb, lastReps = reps, lastTargetReps = reps,
+                    scope = ExercisePref.routineScope(reps)
+                )
+            )
+        }
         val tpl = autoBenchRoutine("Bea", targetReps = 1001)
         repo.refreshAppState()
-        val pr = repo.localEngine.getPrs(userId("Bea")).first { it.exerciseId == bench.id }
-        // What the kiosk's own Next works out for that step (routineStepWeightLocked), capped as any step load's
-        val expected = repo.uiStateFlow.value.weightLimits.clamp(
-            AutoAdjust.firstTimeWeightLb(45.0, true, true, pr.maxWeightLb, pr.oneRepMaxEst, 1001)
-        )
-        // Neither the step's own weight, nor one from no records, nor one with no rep-goal estimate: the goal was used
-        val noGoalEstimate = AutoAdjust.firstTimeWeightLb(45.0, true, true, pr.maxWeightLb, null, null)
-        assertTrue(
-            expected != 45.0 && expected != AutoAdjust.AUTO_FIRST_TIME_WEIGHT_LB && expected != noGoalEstimate,
-            "$expected"
-        )
         withEmbeddedServer { port ->
             val (ws, received) = companion(port)
             whileDaemonStreams(weightOn = false) {
                 assertEquals(201, postSession(port, """{"userId":"${userId("Bea")}","templateId":"${tpl.id}"}""").first)
                 val sent = stepLoadWeight(ws, received, "g1", autoStepLoad("g1", 45.0, bench.id, 1001, userId("Bea")))
-                assertEquals(expected, sent["weight_lb"]!!.jsonPrimitive.double, "${motorLog()}")
+                assertEquals(72.5, sent["weight_lb"]!!.jsonPrimitive.double, "${motorLog()}")
+            }
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a Companion's AUTO step for an exercise the kiosk doesn't have loads as the kiosk's Next would`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            val alex = userId("Alex")
+            whileDaemonStreams(weightOn = false) {
+                // As a running routine's step whose exercise was deleted since the start: with Auto-Adjust off the
+                // step's own weight loads, as on the kiosk's Next.
+                assertFalse(repo.localEngine.getAutoAdjustWeights(alex))
+                val off = stepLoadWeight(ws, received, "d1", autoStepLoad("d1", 55.0, "ex-deleted", 8, alex))
+                assertEquals(55.0, off["weight_lb"]!!.jsonPrimitive.double, "${motorLog()}")
+                // With it on: nothing remembered and no records for it, so the first-time weight, as the kiosk's Next
+                repo.setAutoAdjustWeights(true)
+                assertEquals(alex, repo.uiStateFlow.value.prsUserId)
+                val on = stepLoadWeight(ws, received, "d2", autoStepLoad("d2", 55.0, "ex-deleted", 8, alex))
+                val onLb = on["weight_lb"]!!.jsonPrimitive.double
+                assertEquals(AutoAdjust.AUTO_FIRST_TIME_WEIGHT_LB, onLb, "${motorLog()}")
             }
             ws.close(1000, null)
         }
@@ -7029,11 +7047,13 @@ class StepChangeWeightOffTest {
                 setLocked(true)
                 // Unlocked after the AUTO path's checks found it locked: a second look at the lock (as a load handed
                 // on with no weight got) would pass and load the attachment alone, answered `sent` on the old weight.
-                repo.afterRemoteAutoStepCheckForTest = { setLocked(false) }
+                val unlocked = AtomicBoolean(false)
+                repo.afterRemoteAutoStepCheckForTest = { setLocked(false); unlocked.set(true) }
                 try {
                     ws.send(autoStepLoad("k1", 45.0, bench.id, 8, userId("Alex"), accessory = "ROPE"))
                     val refused = received.awaitStepLoad("k1", "refused")
                     assertEquals(StepLoadStatus.REASON_LOCKED, refused.str("reason"))
+                    assertTrue(unlocked.get(), "the kiosk wasn't unlocked between the checks and the answer")
                 } finally {
                     repo.afterRemoteAutoStepCheckForTest = null
                 }
