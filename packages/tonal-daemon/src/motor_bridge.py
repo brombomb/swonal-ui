@@ -1314,6 +1314,11 @@ class MotorBridge:
         # (see _RxOrder). None before any write (and after a read-only bring-up or reconnect, see
         # _mark_disengaged()).
         self._off_write_gen = 0
+        # The count of the latest disengage write whose settle window completed (see
+        # _send_disengage_after_reconnect()): a bring-up, re-init or reconnect that fails or is
+        # cancelled keeps an off verdict only if its own write's window completed (see
+        # _disengage_unconfirmed_since()).
+        self._off_write_settled_gen = -1
         self._off_writes_in_flight = 0
         self._off_write_failed = False
         self._off_write_boundary: Any = None
@@ -1824,19 +1829,18 @@ class MotorBridge:
             self.state = "FAULT"
             if (
                 off_error is not None
-                or (
-                    possibly_on
-                    and ((counted_on and not confirmed_off) or self._hardware_reports_engaged())
-                )
+                or (possibly_on and counted_on and not confirmed_off)
+                or self._hardware_reports_engaged()
                 or self._disengage_unconfirmed_since(off_writes_at_start)
             ):
                 # Possibly on: a WEIGHT OFF sent meanwhile failed; or the weight counted as on
                 # when this bring-up started and it didn't confirm it off (a WEIGHT OFF whose
                 # write returned meanwhile cleared weight_enabled, but a returned write is no
-                # latch reading); or the board reads the latch on. A bring-up that started with
-                # the weight recorded off (e.g. from Stock) and found no latch on keeps it off,
-                # as before, unless a disengage write started meanwhile and the latest one isn't
-                # confirmed (see _disengage_unconfirmed_since()).
+                # latch reading); or the board reads the latch on, whatever it started as (also
+                # an idle read-only re-init, as on cancellation); or a disengage write started
+                # meanwhile and its own wasn't settled or the latest isn't confirmed (see
+                # _disengage_unconfirmed_since()). Otherwise a bring-up that started with the
+                # weight recorded off keeps it off.
                 self.weight_enabled = True
             if startup and not link_up and self._is_link_bring_up_error(exc):
                 detail = "%s: %s" % (type(exc).__name__, exc)
@@ -2317,15 +2321,23 @@ class MotorBridge:
         return rx is not None and rx.after(sample, boundary)
 
     def _disengage_unconfirmed_since(self, off_writes: int) -> bool:
-        """A disengage write started since the write count was `off_writes` (any writer: its own,
-        a WEIGHT OFF past a bring-up's lock, the fail-safe) on a link that can send one, and the
-        shared record doesn't confirm the latest one (see _latest_disengage_write_confirmed()).
-        A bring-up or reconnect that fails or is cancelled then counts the weight as possibly on.
-        No write since: the verdict it started with stands."""
+        """The off verdict of a bring-up, re-init or reconnect that fails or is cancelled, the
+        same as its commit's: if a disengage write started since the write count was
+        `off_writes` (any writer: its own, a WEIGHT OFF past a bring-up's lock, the fail-safe) on
+        a link that can send one, its own disengage must have completed its settle window
+        (LINK_DISENGAGE_SETTLE_SAMPLES samples reading the latch off over
+        LINK_DISENGAGE_SETTLE_SEC, see _send_disengage_after_reconnect()) and the shared record
+        must still confirm the latest write (see _latest_disengage_write_confirmed()). One off
+        sample placed after its own write, without the completed window, is not enough. If not,
+        this returns True and the weight counts as possibly on. No write since: the verdict it
+        started with stands."""
         return (
             self._off_write_gen != off_writes
             and not self._read_only_link()
-            and not self._latest_disengage_write_confirmed()
+            and not (
+                self._off_write_settled_gen > off_writes
+                and self._latest_disengage_write_confirmed()
+            )
         )
 
     def _off_writes_running_on(self, ctrl: Any) -> bool:
@@ -3613,6 +3625,7 @@ class MotorBridge:
         """
         ctrl = self._controller
         tap = self._latch_tap_for(ctrl)
+        own = self._off_write_gen + 1  # _write_disengage() counts it before its first await
         try:
             # The write runs in a worker thread: if the caller is cancelled, keep its lock until
             # the write has returned. The confirmation wait below stays cancellable.
@@ -3633,6 +3646,9 @@ class MotorBridge:
         finally:
             if tap is not None:
                 tap.stop()
+        # The settle window completed for this write (counted as this write's, whatever started
+        # meanwhile: the shared record still has to confirm the latest one).
+        self._off_write_settled_gen = own
         return True
 
     def _motor_commands_allowed(self) -> bool:
