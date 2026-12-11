@@ -1429,22 +1429,25 @@ object AppUpdateManager {
                 if (!daemonUrl.isNullOrBlank() && isAllowedDownloadUrl(daemonUrl)) {
                     onProgress(100, "Updating tonal-daemon motor service...")
                     try {
+                        // No digest to check the bundle against: refused before it is downloaded (fail closed).
+                        val expectedDaemonSha = checksums?.daemonSha256
+                        DaemonBundleInstaller.missingDigestRefusal(expectedDaemonSha)?.let { refusal ->
+                            runCatching { RootShell.run("rm -f \"$stagedPath\"") }
+                            return@withContext UpdateInstallResult.Failed(refusal, retryable = true)
+                        }
                         downloadToFile(
                             url = daemonUrl,
                             destFile = daemonTarFile,
                             expectedSizeBytes = update.daemonSizeBytes,
                             onDownloadProgress = { _, _, _ -> }
                         )
-                        val expectedDaemonSha = checksums?.daemonSha256
-                        if (!expectedDaemonSha.isNullOrBlank()) {
-                            val actualDaemonSha = ApkDeltaPatcher.computeSha256(daemonTarFile)
-                            if (!actualDaemonSha.equals(expectedDaemonSha, ignoreCase = true)) {
-                                runCatching { daemonTarFile.delete() }
-                                runCatching { RootShell.run("rm -f \"$stagedPath\"") }
-                                return@withContext UpdateInstallResult.Failed(
-                                    "Downloaded tonal-daemon bundle failed SHA-256 verification"
-                                )
-                            }
+                        val actualDaemonSha = ApkDeltaPatcher.computeSha256(daemonTarFile)
+                        if (!actualDaemonSha.equals(expectedDaemonSha, ignoreCase = true)) {
+                            runCatching { daemonTarFile.delete() }
+                            runCatching { RootShell.run("rm -f \"$stagedPath\"") }
+                            return@withContext UpdateInstallResult.Failed(
+                                "Downloaded tonal-daemon bundle failed SHA-256 verification"
+                            )
                         }
                         when (val deployRes = DaemonBundleInstaller.deployBundle(daemonTarFile, daemonStageDir)) {
                             is DaemonBundleInstaller.DeployResult.StagedNeedsRestart -> {
