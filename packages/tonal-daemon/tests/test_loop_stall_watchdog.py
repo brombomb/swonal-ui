@@ -2045,3 +2045,28 @@ async def test_the_daemons_own_bridge_reads_the_kept_lock_in_the_background():
     assert bridge._maintenance_lock_restoring and bridge.maintenance_locked is True
     await asyncio.wait_for(bridge._maintenance_lock_restored.wait(), timeout=10.0)
     assert bridge.maintenance_locked is False and not bridge._maintenance_lock_restoring
+
+
+async def test_the_daemons_startup_builds_its_bridge_with_the_background_lock_read(monkeypatch):
+    """main.py's lifespan, as the daemon runs it in hardware mode: the bridge it builds reads the
+    kept lock in the background (startup stops right after, before any motor I/O)."""
+    import src.main as daemon_main
+
+    class Built(Exception):
+        pass
+
+    real = daemon_main.MotorBridge
+    built = []
+
+    def recording(*args, **kwargs):
+        bridge = real(*args, **kwargs)
+        built.append((bridge.mock_mode, bridge._maintenance_lock_restoring))
+        raise Built()
+
+    monkeypatch.delenv("MOCK_TONAL", raising=False)
+    monkeypatch.setattr(daemon_main, "_cli_mock_override", None)
+    monkeypatch.setattr(daemon_main, "MotorBridge", recording)
+    with pytest.raises(Built):
+        async with daemon_main.lifespan(daemon_main.app):
+            pass
+    assert built == [(False, True)]

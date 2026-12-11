@@ -1119,7 +1119,16 @@ def _pauses_loop_stall_watchdog(method: Callable[..., Any]) -> Callable[..., Any
 
 
 class MotorBridge:
-    """Manages communication with Tonal V1 Luminary Micro controller or offline mock."""
+    """Manages communication with Tonal V1 Luminary Micro controller or offline mock.
+
+    The kept maintenance lock (a lock held across a daemon restart, see _load_maintenance_lock())
+    is read in one of two ways. The daemon's own bridge, the one main.py's lifespan builds
+    (MotorBridge(config) on the running event loop, with no controller or controller_factory
+    handed in), reads it in a worker thread: it starts locked, and engages are refused until the
+    read answers (see _restore_maintenance_lock()), so a stalled /data never delays the startup
+    WEIGHT OFF. Every other bridge (one handed a controller or factory, as the tests' are, or one
+    built with no running loop) reads it in the constructor, as before.
+    read_lock_in_background=True/False overrides that choice."""
 
     @property
     def state(self) -> str:
