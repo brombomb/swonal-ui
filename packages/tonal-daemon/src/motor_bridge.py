@@ -1719,7 +1719,6 @@ class MotorBridge:
         off_error: Optional[BaseException] = None
         checked = True  # False: read-only, no disengage could be sent
         confirmed_off = False  # this bring-up's own disengage was confirmed by the board
-        own_off_started = False  # this bring-up's own disengage was sent (or is being sent)
         link_up = False  # the controller is open and its handshake has returned
         # The guard's own test of a commanded engagement (see _check_uncommanded_engage()), taken
         # before FAULT below would turn it into an uncommanded one.
@@ -1771,7 +1770,6 @@ class MotorBridge:
                 await self._bring_up_handshake()
                 link_up = True
                 if sends_off:
-                    own_off_started = True
                     try:
                         checked = await self._send_disengage_after_reconnect()
                         confirmed_off = checked
@@ -1818,16 +1816,21 @@ class MotorBridge:
         except Exception as exc:
             logger.error("Failed to bind motor controller hardware: %s", exc)
             self.state = "FAULT"
-            if off_error is not None or (
-                possibly_on
-                and ((counted_on and not confirmed_off) or self._hardware_reports_engaged())
+            if (
+                off_error is not None
+                or (
+                    possibly_on
+                    and ((counted_on and not confirmed_off) or self._hardware_reports_engaged())
+                )
+                or self._disengage_unconfirmed_since(off_writes_at_start)
             ):
                 # Possibly on: a WEIGHT OFF sent meanwhile failed; or the weight counted as on
                 # when this bring-up started and it didn't confirm it off (a WEIGHT OFF whose
                 # write returned meanwhile cleared weight_enabled, but a returned write is no
                 # latch reading); or the board reads the latch on. A bring-up that started with
                 # the weight recorded off (e.g. from Stock) and found no latch on keeps it off,
-                # as before.
+                # as before, unless a disengage write started meanwhile and the latest one isn't
+                # confirmed (see _disengage_unconfirmed_since()).
                 self.weight_enabled = True
             if startup and not link_up and self._is_link_bring_up_error(exc):
                 detail = "%s: %s" % (type(exc).__name__, exc)
@@ -1845,14 +1848,15 @@ class MotorBridge:
             self.state = "FAULT"
             if (
                 possibly_on
-                or (own_off_started and not confirmed_off)
                 or off_error is not None
                 or self._hardware_reports_engaged()
+                or self._disengage_unconfirmed_since(off_writes_at_start)
             ):
-                # Also an idle re-init (the weight recorded off, the latch reading off) whose own
-                # disengage was sent but not confirmed: an unconfirmed write is not proof the
-                # board is off, so don't keep reporting it off. Likewise if a WEIGHT OFF sent
-                # past its lock failed, or the board reads its latch on (as the commit checks).
+                # Also an idle re-init (the weight recorded off, the latch reading off) during
+                # which any disengage write started (its own, or a WEIGHT OFF past its lock) and
+                # the latest one isn't confirmed: an unconfirmed write is not proof the board is
+                # off, so don't keep reporting it off. Likewise if a WEIGHT OFF sent past its lock
+                # failed, or the board reads its latch on (as the commit checks).
                 self.weight_enabled = True
             raise
         if disengage_error is None and self._fault_events != fault_events:
@@ -2305,6 +2309,18 @@ class MotorBridge:
         # write's return counts (see _RxOrder).
         rx = _rx_order_of(self._controller)
         return rx is not None and rx.after(sample, boundary)
+
+    def _disengage_unconfirmed_since(self, off_writes: int) -> bool:
+        """A disengage write started since the write count was `off_writes` (any writer: its own,
+        a WEIGHT OFF past a bring-up's lock, the fail-safe) on a link that can send one, and the
+        shared record doesn't confirm the latest one (see _latest_disengage_write_confirmed()).
+        A bring-up or reconnect that fails or is cancelled then counts the weight as possibly on.
+        No write since: the verdict it started with stands."""
+        return (
+            self._off_write_gen != off_writes
+            and not self._read_only_link()
+            and not self._latest_disengage_write_confirmed()
+        )
 
     def _off_writes_running_on(self, ctrl: Any) -> bool:
         """A disengage write to `ctrl` is still running: in flight, or in a worker thread whose
@@ -3735,26 +3751,29 @@ class MotorBridge:
                     raise RuntimeError("serial reader stopped during reconnect bring-up")
             except Exception as exc:
                 logger.warning("Motor link reconnect on %s failed: %s", port, exc)
+                # Recorded before the close below (it awaits, and may be cancelled): its
+                # disengage was sent and the reconnect failed after it (the write failed, it
+                # wasn't confirmed, or a later step failed) with the latest write unconfirmed:
+                # possibly on (as a cancelled reconnect, below). The link stays lost, so the next
+                # one disengages first.
+                self.state = "FAULT"
+                if self._disengage_unconfirmed_since(off_writes):
+                    self.weight_enabled = True
                 failed, self._controller = self._controller, None
                 if failed is not None and hasattr(failed, "close"):
                     try:
                         await _invoke_controller(failed.close)
                     except Exception:
                         pass
-                self.state = "FAULT"
-                if self._off_write_gen != off_writes and not self._read_only_link():
-                    # Its disengage was sent but failed or wasn't confirmed: possibly on (as a
-                    # cancelled reconnect, below).
-                    self.weight_enabled = True
                 return False
             except asyncio.CancelledError:
                 # E.g. daemon shutdown during the reconnect. The link stays lost (the next start
-                # disengages first). If its disengage was sent, it was not confirmed: an
-                # unconfirmed write is no proof the board is off, so the weight counts as
-                # possibly on (as a cancelled re-init's, see _bring_up_link_unlocked()).
+                # disengages first). If its disengage was sent and the latest write isn't
+                # confirmed, that is no proof the board is off: the weight counts as possibly on
+                # (as a cancelled re-init's, see _bring_up_link_unlocked()).
                 logger.error("Motor link reconnect on %s cancelled; staying in FAULT", port)
                 self.state = "FAULT"
-                if self._off_write_gen != off_writes and not self._read_only_link():
+                if self._disengage_unconfirmed_since(off_writes):
                     self.weight_enabled = True
                 raise
             self._link_lost = False
