@@ -78,6 +78,14 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 
+-keep,includedescriptorclasses class com.swonal.kiosk.history.**$$serializer { *; }
+-keepclassmembers class com.swonal.kiosk.history.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.swonal.kiosk.history.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+
 # Keep Bundled SQLite JNI bindings
 -keep class androidx.sqlite.** { *; }
 -keep class androidx.sqlite.driver.bundled.** { *; }

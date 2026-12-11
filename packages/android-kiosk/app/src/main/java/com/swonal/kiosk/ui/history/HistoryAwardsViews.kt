@@ -1,17 +1,103 @@
 package com.swonal.kiosk.ui.history
 
+import android.content.Context
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
+import android.graphics.drawable.StateListDrawable
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
+import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.TextView
+import com.swonal.kiosk.theme.SwonalFonts
+import com.swonal.kiosk.theme.SwonalPalette
+import com.swonal.kiosk.ui.PressFeedback
 
 /*
- * View helpers shared by the awards shown in History's pages (workout detail's card, the Lifetime line).
+ * View helpers shared by the awards shown in History's pages (workout detail's card, the Lifetime line,
+ * the Awards tab and its award panel).
  */
+
+/** Height of the thin progress bars on the Awards tab's ladder rows and badge tiles and in the award panel. */
+internal const val THIN_BAR_HEIGHT_DP = 6
+
+/** Corner radius of the thin progress bars: half their height, so the ends are round. */
+internal const val THIN_BAR_RADIUS_DP = THIN_BAR_HEIGHT_DP / 2f
+
+/** The width of the ring drawn around a focused tappable award card ([tappableCard]). */
+private const val FOCUS_RING_DP = 3
+
+/**
+ * A progress bar: a track with its filled share, the fill weighted by [fraction] (0..1) and the rest
+ * empty, both with [radiusDp] corners. The caller sizes it (its height is the bar's).
+ */
+internal fun awardProgressBar(ctx: Context, p: SwonalPalette, density: Float, fraction: Float, radiusDp: Float): View =
+    LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL
+        background = p.elevatedPillDrawable(density, radiusDp, interactive = false)
+        if (fraction > 0f) {
+            addView(View(ctx).apply { background = p.accentPillDrawable(density, radiusDp, interactive = false) },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, fraction))
+        }
+        if (fraction < 1f) addView(View(ctx), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f - fraction))
+    }
+
+/**
+ * [bar] as a thin [awardProgressBar] with its numbers at the end, in monospace bold at [textSp] in [color],
+ * [gapPx] after the bar. The numbers are never cut: the bar gives way to them.
+ */
+internal fun awardBarRow(
+    ctx: Context,
+    p: SwonalPalette,
+    density: Float,
+    bar: AwardsCollectionModel.Bar,
+    textSp: Float,
+    color: Int,
+    gapPx: Int
+): View = LinearLayout(ctx).apply {
+    orientation = LinearLayout.HORIZONTAL
+    gravity = Gravity.CENTER_VERTICAL
+    addView(awardProgressBar(ctx, p, density, bar.fraction, THIN_BAR_RADIUS_DP),
+        LinearLayout.LayoutParams(0, (THIN_BAR_HEIGHT_DP * density).toInt(), 1f))
+    addView(TextView(ctx).apply {
+        text = bar.text
+        textSize = textSp
+        typeface = SwonalFonts.monoBold(ctx)
+        setTextColor(color)
+        maxLines = 1
+        setPadding(gapPx, 0, 0, 0)
+    })
+}
+
+/**
+ * Makes [view] a tappable card that runs [onClick]: clickable and D-pad focusable, drawn with [base] and,
+ * while focused, a [FOCUS_RING_DP] ring in the text color around it (light on dark, dark on light, so it
+ * shows on any accent), with [PressFeedback] as History's other tappable cards. [base] makes a new
+ * drawable on each call (the focused and normal states each need their own); an interactive palette
+ * drawable shows the pressed tint too.
+ */
+internal fun tappableCard(view: View, p: SwonalPalette, density: Float, radiusDp: Float, base: () -> Drawable, onClick: () -> Unit) {
+    val ring = GradientDrawable().apply {
+        cornerRadius = radiusDp * density
+        setStroke((FOCUS_RING_DP * density).toInt().coerceAtLeast(1), p.textPrimary)
+    }
+    view.background = StateListDrawable().apply {
+        addState(intArrayOf(android.R.attr.state_focused), LayerDrawable(arrayOf(base(), ring)))
+        addState(intArrayOf(), base())
+    }
+    view.isClickable = true
+    view.isFocusable = true
+    view.setOnClickListener { onClick() }
+    PressFeedback.attachSingle(view)
+}
 
 /**
  * Makes [view] one TalkBack stop that reads [sentence]. A group's children are hidden from accessibility,
- * so their pieces aren't read again one by one. Nothing is made focusable: neither view is tappable.
+ * so their pieces aren't read again one by one. It doesn't change whether [view] is clickable or
+ * focusable: a tappable caller makes it so itself ([tappableCard]).
  */
 internal fun readAsOneStop(view: View, sentence: String) {
     view.contentDescription = sentence
