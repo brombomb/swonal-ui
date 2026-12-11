@@ -4,6 +4,7 @@ import com.swonal.kiosk.db.history.ExerciseChartPoint
 import com.swonal.kiosk.db.history.ExerciseChartRules
 import com.swonal.kiosk.db.history.ExerciseChartRules.Metric
 import com.swonal.kiosk.db.history.PrRule
+import com.swonal.kiosk.model.Units
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -95,6 +96,8 @@ class ExerciseChartMathTest {
         estimated1RmSet = PrRule.Best(90.0, 15),
         estimated1RmMode = "standard",
         maxReps = 15,
+        volumeLb = 3450.0,
+        setCount = 4,
         hadPr = true
     )
 
@@ -113,6 +116,42 @@ class ExerciseChartMathTest {
     }
 
     @Test
+    fun `volume caption groups thousands in lb and kg, counts sets and never names a mode`() {
+        val plain = point.copy(hadPr = false)
+        assertEquals("Nov 28, 2026 · 3,450 lb · 4 sets", ExerciseChartMath.caption(plain, Metric.VOLUME, "LB", "Nov 28, 2026"))
+        // 3,450 lb is 1,564.9 kg.
+        assertEquals("Nov 28, 2026 · 1,565 kg · 4 sets", ExerciseChartMath.caption(plain, Metric.VOLUME, "KG", "Nov 28, 2026"))
+        assertEquals(
+            "Nov 28 · 800 lb · 1 set · PR",
+            ExerciseChartMath.caption(point.copy(volumeLb = 800.0, setCount = 1), Metric.VOLUME, "LB", "Nov 28")
+        )
+    }
+
+    @Test
+    fun `volume axes from 1k to 50k have grouped, whole, distinct labels in lb and kg`() {
+        val series = listOf(
+            1000.0 to 1200.0, 1000.0 to 5000.0, 3200.0 to 3450.0, 3450.0 to 3450.0,
+            8000.0 to 12500.0, 12000.0 to 50000.0, 1000.0 to 50000.0, 49000.0 to 50000.0
+        )
+        for ((lo, hi) in series) {
+            for (factor in listOf(1.0, Units.LB_TO_KG)) {
+                val s = ExerciseChartMath.scale(lo * factor, hi * factor, wholeNumbers = true)
+                assertTrue(s.lo <= lo * factor && s.hi >= hi * factor, "covers $lo..$hi × $factor: $s")
+                val labels = s.ticks.map { ExerciseChartMath.tickLabel(it, s.step) }
+                assertEquals(labels.size, labels.toSet().size, "distinct: $labels")
+                labels.forEach { label ->
+                    assertTrue(Regex("""\d{1,3}(,\d{3})*""").matches(label), "whole and grouped: $label in $labels")
+                }
+            }
+        }
+        val s = ExerciseChartMath.scale(1000.0, 50000.0, wholeNumbers = true)
+        assertEquals(listOf("0", "20,000", "40,000", "60,000"), s.ticks.map { ExerciseChartMath.tickLabel(it, s.step) })
+        val close = ExerciseChartMath.scale(3200.0, 3450.0, wholeNumbers = true)
+        assertEquals(listOf("3,200", "3,300", "3,400", "3,500"), close.ticks.map { ExerciseChartMath.tickLabel(it, close.step) })
+        assertEquals("12,500.5", ExerciseChartMath.tickLabel(12500.5, 0.5))
+    }
+
+    @Test
     fun `initial chart state keeps saved choices, else picks the default range and Best set`() {
         val utc = TimeZone.getTimeZone("UTC")
         val now = 1_796_396_400_000L
@@ -127,5 +166,9 @@ class ExerciseChartMathTest {
         assertEquals(saved, ExerciseChartSection.initialState(listOf(old), bodyweight = false, saved = saved, nowMs = now, tz = utc))
         // Bodyweight always charts reps.
         assertEquals(Metric.REPS, ExerciseChartSection.initialState(listOf(old), bodyweight = true, saved = saved, nowMs = now, tz = utc).metric)
+        // A saved Volume choice comes back, except on a bodyweight exercise.
+        val volume = saved.copy(metric = Metric.VOLUME)
+        assertEquals(volume, ExerciseChartSection.initialState(listOf(old), bodyweight = false, saved = volume, nowMs = now, tz = utc))
+        assertEquals(Metric.REPS, ExerciseChartSection.initialState(listOf(old), bodyweight = true, saved = volume, nowMs = now, tz = utc).metric)
     }
 }

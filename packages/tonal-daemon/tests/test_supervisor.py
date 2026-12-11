@@ -8,7 +8,9 @@ mode, BusyBox ash) with a fake daemon, short delays and temporary paths. On the 
 mksh / Magisk BusyBox / Termux dash.
 """
 
+import inspect
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -24,6 +26,7 @@ START_DAEMON = DAEMON_DIR / "start-daemon.sh"
 FAKE_DAEMON = """\
 echo "start $$" >> "$FAKE_STARTS"
 mode=$(cat "$FAKE_MODE" 2>/dev/null || echo exit)
+echo "mode $$ $mode" >> "$FAKE_STARTS"
 case "$mode" in
     exit)
         exit 3
@@ -31,6 +34,20 @@ case "$mode" in
     hang)
         trap 'echo "term $$" >> "$FAKE_STARTS"; exit 0' TERM
         while :; do sleep 0.05; done
+        ;;
+    up)
+        # Serving, as uvicorn logs it (stderr goes to the daemon log).
+        echo "INFO:     Application startup complete." >&2
+        echo "INFO:     Uvicorn running on http://127.0.0.1:8765 (Press CTRL+C to quit)" >&2
+        echo "up $$" >> "$FAKE_STARTS"
+        while :; do sleep 0.05; done
+        ;;
+    bind-fail)
+        # The app's startup finished, but the port is taken: uvicorn exits before it serves.
+        echo "INFO:     Application startup complete." >&2
+        echo "ERROR:    [Errno 98] error while attempting to bind on address: address already in use" >&2
+        echo "INFO:     Application shutdown complete." >&2
+        exit 1
         ;;
     ignore-term)
         trap '' TERM
@@ -41,7 +58,9 @@ esac
 
 
 # Stands in for Android's `pm list packages -e`: prints $FAKE_PM_OUT, or fails if $FAKE_PM_FAIL exists.
+# Each call is recorded in $FAKE_PM_CALLS.
 FAKE_PM = """\
+echo call >> "$FAKE_PM_CALLS"
 [ -e "$FAKE_PM_FAIL" ] && exit 1
 cat "$FAKE_PM_OUT" 2>/dev/null
 exit 0
@@ -99,6 +118,7 @@ class Rig:
         fake_pm.chmod(0o755)
         self.pm_out = tmp_path / "pm_out"
         self.pm_fail = tmp_path / "pm_fail"
+        self.pm_calls = tmp_path / "pm_calls"
         # Swonal (Custom) mode: the stock motor service is disabled, so it is not in the enabled list.
         self.pm_out.write_text("package:com.swonal.kiosk\npackage:com.termux\n")
         self.env = dict(
@@ -108,8 +128,8 @@ class Rig:
             SWONAL_SUPERVISOR_PIDFILE=str(self.pidfile),
             SWONAL_SUPERVISOR_STOPFILE=str(self.stopfile),
             SWONAL_DAEMON_CMD="sh " + str(fake),
-            SWONAL_RESTART_DELAY="0.2",
-            SWONAL_RESTART_MAX="5",
+            SWONAL_RESTART_DELAY="0",
+            SWONAL_RESTART_DELAY_MAX="60",
             SWONAL_RESTART_WINDOW="60",
             SWONAL_STOP_TIMEOUT="5",
             FAKE_STARTS=str(self.starts),
@@ -117,6 +137,7 @@ class Rig:
             SWONAL_PM=str(fake_pm),
             FAKE_PM_OUT=str(self.pm_out),
             FAKE_PM_FAIL=str(self.pm_fail),
+            FAKE_PM_CALLS=str(self.pm_calls),
         )
         self.procs = []
 
@@ -153,8 +174,21 @@ class Rig:
     def log_text(self):
         return self.log.read_text() if self.log.exists() else ""
 
+    def delays(self):
+        """The restart delays the supervisor logged, in order."""
+        return [int(d) for d in re.findall(r"; restarting in (\d+) s", self.log_text())]
+
+    def wait_log(self, text, timeout=10.0):
+        _wait_for(lambda: text in self.log_text(), timeout, repr(text) + " in the log")
+
     def wait_starts(self, n, timeout=10.0):
         _wait_for(lambda: len(self.daemon_pids()) >= n, timeout, "%d daemon start(s)" % n)
+
+    def wait_mode(self, pid, mode, timeout=10.0):
+        """Wait until daemon `pid` has read its mode, and check it read `mode`."""
+        line = re.compile(rf"^mode {pid} (\S+)$", re.MULTILINE)
+        _wait_for(lambda: line.search(self.starts.read_text()), timeout, f"daemon {pid} to read its mode")
+        assert line.search(self.starts.read_text()).group(1) == mode
 
     def cleanup(self):
         for p in self.procs:
@@ -186,7 +220,10 @@ def test_restarts_the_daemon_after_it_is_killed(rig):
     os.kill(first, signal.SIGKILL)
     rig.wait_starts(2, timeout=5)
 
-    assert "daemon exited (status 137, signal 9); restarting in 0.2 s (restart 1 of 5" in rig.log_text()
+    assert re.search(r"\[WARNING\] tonal-daemon\.supervisor: daemon exited \(status 137, signal 9\) after \d+ s; "
+                     r"restarting in 0 s\n", rig.log_text())
+    # A single crash asks the package manager once (it is slow on the Tonal), before the delay.
+    assert rig.pm_calls.read_text().splitlines() == ["call"]
     second = rig.daemon_pids()[1]
     assert second != first and _alive(second)
     assert sup.poll() is None
@@ -226,25 +263,159 @@ def test_stop_sends_sigkill_when_the_daemon_ignores_sigterm(rig):
     assert "status 137, signal 9" in rig.log_text()
 
 
-def test_gives_up_after_the_crash_loop_limit(rig):
+def test_a_daemon_that_cannot_start_is_retried_forever_with_a_growing_capped_delay(rig):
+    # Before, the supervisor gave up for good after 5 restarts within 60 s.
     rig.set_mode("exit")
-    sup = rig.start(SWONAL_RESTART_MAX=3, SWONAL_RESTART_DELAY=0)
+    sup = rig.start(SWONAL_RESTART_DELAY=0, SWONAL_RESTART_DELAY_MAX=2)
 
-    assert sup.wait(timeout=15) == 1
-    assert len(rig.daemon_pids()) == 4, "first start + 3 restarts"
+    rig.wait_starts(7, timeout=20)
+
+    assert sup.poll() is None, "still supervising"
+    assert rig.pidfile.read_text().strip() == str(sup.pid)
+    # A 0 s base still backs off: the first quick exit restarts at once, then 1 s, doubling up to the cap.
+    assert rig.delays()[:6] == [0, 1, 2, 2, 2, 2]
     log = rig.log_text()
-    assert "[CRITICAL] tonal-daemon.supervisor: daemon exited (status 3) 4 times within 60 s; giving up" in log
+    assert log.count("[CRITICAL]") == 1, "the cap is logged once, not on every restart"
+    critical = ("[CRITICAL] tonal-daemon.supervisor: daemon keeps exiting before it comes up (3 times in a row); "
+                "restarting it every 2 s until it stays up")
+    assert critical in log
+    assert log.index("restarting in 2 s (3 quick exits in a row)\n") < log.index(critical), "logged after its exit"
+    assert "restarting in 2 s (5 quick exits in a row)" in log
+    assert "giving up" not in log
+
+
+def test_a_run_that_lasts_the_window_resets_the_delay(rig):
+    rig.set_mode("hang")
+    sup = rig.start(SWONAL_RESTART_DELAY=0, SWONAL_RESTART_DELAY_MAX=8, SWONAL_RESTART_WINDOW=4)
+
+    # Three quick exits: the delay grows 0, 1, 2.
+    for n in range(1, 4):
+        rig.wait_starts(n)
+        os.kill(rig.daemon_pids()[n - 1], signal.SIGKILL)
+    rig.wait_starts(4, timeout=5)
+    # The fourth daemon stays up longer than the window, so its exit starts again at the base delay...
+    time.sleep(5)
+    os.kill(rig.daemon_pids()[3], signal.SIGKILL)
+    rig.wait_starts(5, timeout=5)
+    # ...and the next quick exit doubles from there.
+    os.kill(rig.daemon_pids()[4], signal.SIGKILL)
+    rig.wait_starts(6, timeout=5)
+
+    assert rig.delays() == [0, 1, 2, 0, 1]
+    log = rig.log_text()
+    # The exit that ended the long run is not a quick one, so the count starts again with the next exit.
+    assert re.findall(r"\((\d+) quick exits in a row\)", log) == ["2", "3"]
+    assert "[CRITICAL]" not in log
+    assert sup.poll() is None
+
+
+def test_a_daemon_that_came_up_restarts_after_the_base_delay_however_short_its_run(rig):
+    # uvicorn logs "Uvicorn running on ..." once the motor bring-up (resistance off first) is done and its port is
+    # open, so from then on apps can connect and the daemon may hold an engaged weight: no grown delay.
+    rig.set_mode("hang")
+    sup = rig.start(SWONAL_RESTART_DELAY=0, SWONAL_RESTART_DELAY_MAX=8)
+
+    # Two daemons that never come up: the delay grows 0, 1.
+    rig.wait_starts(1)
+    os.kill(rig.daemon_pids()[0], signal.SIGKILL)
+    rig.wait_starts(2, timeout=5)
+    # Switch only once the second has read "hang", or it could come up itself.
+    rig.wait_mode(rig.daemon_pids()[1], "hang")
+    rig.set_mode("up")
+    os.kill(rig.daemon_pids()[1], signal.SIGKILL)
+    # The third comes up and dies well inside the 60 s window: back to the base delay.
+    rig.wait_starts(3, timeout=5)
+    third = rig.daemon_pids()[2]
+    _wait_for(lambda: f"up {third}" in rig.starts.read_text(), what="the third daemon's startup")
+    rig.set_mode("hang")
+    os.kill(third, signal.SIGKILL)
+    # The fourth doesn't come up (the third's startup line before it doesn't count): it doubles from there.
+    rig.wait_starts(4, timeout=5)
+    os.kill(rig.daemon_pids()[3], signal.SIGKILL)
+    rig.wait_starts(5, timeout=5)
+
+    assert rig.delays() == [0, 1, 0, 1]
+    assert re.findall(r"\((\d+) quick exits in a row\)", rig.log_text()) == ["2"]
+    assert sup.poll() is None
+
+
+def test_a_daemon_that_cannot_bind_its_port_still_backs_off(rig):
+    # Its app startup finished ("Application startup complete."), but it never served: not "came up".
+    rig.set_mode("bind-fail")
+    sup = rig.start(SWONAL_RESTART_DELAY=0, SWONAL_RESTART_DELAY_MAX=2)
+
+    rig.wait_starts(4, timeout=10)
+    rig.wait_log("restarting in 2 s")
+
+    assert rig.delays()[:3] == [0, 1, 2]
+    assert "[CRITICAL] tonal-daemon.supervisor: daemon keeps exiting before it comes up" in rig.log_text()
+    assert sup.poll() is None
+
+
+def test_the_started_line_the_supervisor_looks_for_is_what_uvicorn_logs():
+    uvicorn_server = pytest.importorskip("uvicorn.server")
+    marker = re.search(r'^STARTED_LINE="([^"]+)"$', SUPERVISOR.read_text(), re.MULTILINE).group(1)
+    assert marker == "Uvicorn running on "
+    assert '"' + marker in inspect.getsource(uvicorn_server), "uvicorn logs it once it serves"
+
+
+def test_stop_during_a_long_restart_delay_is_handled_at_once(rig):
+    rig.set_mode("exit")
+    sup = rig.start(SWONAL_RESTART_DELAY=30)
+    rig.wait_log("restarting in 30 s")
+
+    started = time.monotonic()
+    assert rig.command("stop").returncode == 0
+    assert sup.wait(timeout=5) == 0
+
+    assert time.monotonic() - started < 5, "the stop must not wait for the delay to run out"
+    assert f"supervisor pid {sup.pid} stopped; the daemon will not be restarted" in rig.log_text()
+    assert len(rig.daemon_pids()) == 1
     assert not rig.pidfile.exists()
 
 
-def test_crashes_spread_out_over_time_do_not_count_as_a_crash_loop(rig):
+def test_stop_file_created_during_the_restart_delay_prevents_the_restart(rig):
     rig.set_mode("exit")
-    # Each exit comes >= 1 s after the last counted one, so the window resets every time.
-    sup = rig.start(SWONAL_RESTART_MAX=1, SWONAL_RESTART_WINDOW=1, SWONAL_RESTART_DELAY=1.2)
+    sup = rig.start(SWONAL_RESTART_DELAY=2)
+    rig.wait_log("restarting in 2 s")
 
-    rig.wait_starts(3, timeout=10)
+    rig.stopfile.write_text("")
+
+    assert sup.wait(timeout=5) == 0
+    assert len(rig.daemon_pids()) == 1
+    assert f"stop file {rig.stopfile} present, not restarting" in rig.log_text()
+    assert not rig.pidfile.exists()
+
+
+def test_stock_tonal_taking_the_motor_during_a_backoff_prevents_the_restart(rig):
+    rig.set_mode("exit")
+    sup = rig.start(SWONAL_RESTART_DELAY=1, SWONAL_RESTART_DELAY_MAX=4)
+    # The second quick exit waits longer than the base delay; Stock Tonal is enabled meanwhile.
+    rig.wait_log("restarting in 2 s")
+    rig.pm_out.write_text("package:com.swonal.kiosk\npackage:com.riptlabs.mcb.service\n")
+
+    assert sup.wait(timeout=6) == 0
+    assert len(rig.daemon_pids()) == 2
+    assert "not restarting it: com.riptlabs.mcb.service is enabled, so Stock Tonal owns the motor" in rig.log_text()
+    assert not rig.pidfile.exists()
+
+
+def test_bad_delay_settings_fall_back_to_the_defaults(rig):
+    # Shell arithmetic is integer-only: a fractional or malformed value must not stop the supervisor.
+    rig.set_mode("hang")
+    sup = rig.start(SWONAL_RESTART_DELAY="0.5", SWONAL_RESTART_DELAY_MAX="x", SWONAL_RESTART_WINDOW="08")
+    rig.wait_starts(1)
+    rig.wait_log("daemon started")
+
+    assert ("(restart after 2 s, doubled after each further exit before the daemon came up, up to 60 s)"
+            in rig.log_text())
+    os.kill(rig.daemon_pids()[0], signal.SIGKILL)
+    rig.wait_starts(2, timeout=6)
+    # A second quick exit doubles the delay: had 0.5 been kept, $(( )) would have ended the supervisor under dash.
+    os.kill(rig.daemon_pids()[1], signal.SIGKILL)
+    rig.wait_log("restarting in 4 s")
+    assert rig.delays() == [2, 4]
     assert sup.poll() is None
-    assert "giving up" not in rig.log_text()
 
 
 def test_stop_file_lets_the_daemon_exit_without_a_restart(rig):
