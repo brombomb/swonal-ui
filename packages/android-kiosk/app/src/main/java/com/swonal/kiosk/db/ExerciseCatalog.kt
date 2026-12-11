@@ -1,5 +1,6 @@
 package com.swonal.kiosk.db
 
+import com.swonal.kiosk.history.MuscleReadiness
 import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.Exercise
 import com.swonal.kiosk.model.ExerciseFields
@@ -40,7 +41,8 @@ data class CatalogExercise(
     /** reps or time. */
     val tracking: String = "",
     val notes: String,
-    val mediaUrl: String
+    val mediaUrl: String,
+    val muscleProfile: MuscleReadiness.MuscleProfile? = null
 ) {
     fun toExercise(): Exercise = Exercise(
         id = id,

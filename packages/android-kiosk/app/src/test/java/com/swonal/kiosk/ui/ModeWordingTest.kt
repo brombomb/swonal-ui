@@ -1,0 +1,71 @@
+package com.swonal.kiosk.ui
+
+import com.swonal.kiosk.model.Units
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+/** The mode panel's wording: what each mode does to the load, and nothing the kiosk doesn't know. */
+class ModeWordingTest {
+
+    @Test
+    fun `Eccentric Reduction's modifier row says it takes load away`() {
+        assertEquals("ECCENTRIC REDUCTION LESS LOAD", ModeWording.modifierLabel("eccentric_reduction"))
+        assertEquals("-25% (-10 lb)", ModeWording.modifierValue("eccentric_reduction", 25, "10", "lb"))
+        assertEquals(
+            "Experimental: Eccentric Reduction — Reduces resistance during the lowering phase (-25%)",
+            ModeWording.description("eccentric_reduction", 25)
+        )
+    }
+
+    @Test
+    fun `every other modifier mode's row says it adds load`() {
+        val labels = mapOf(
+            "eccentric" to "ECCENTRIC EXTRA LOAD",
+            "chains" to "CHAINS EXTRA LOAD",
+            "smart_flex" to "SMART FLEX EXTRA LOAD",
+            "bell_eccentric" to "BELL ECCENTRIC EXTRA LOAD",
+            "reverse_chains_eccentric" to "REVERSE CHAINS ECCENTRIC EXTRA LOAD",
+            "chains_eccentric" to "CHAINS ECCENTRIC EXTRA LOAD",
+            "quadratic_eccentric" to "QUADRATIC ECCENTRIC EXTRA LOAD",
+            "perturbation" to "PERTURBATION EXTRA LOAD",
+            "reverse_chains" to "REVERSE CHAINS EXTRA LOAD"
+        )
+        // Every mode with a modifier row but the one that reduces.
+        assertEquals(
+            (setOf("eccentric", "chains", "smart_flex") + Units.EXPERIMENTAL_DYNAMIC_MODES) - "eccentric_reduction",
+            labels.keys
+        )
+        labels.forEach { (mode, label) ->
+            assertTrue(Units.modeSupportsModifier(mode), mode)
+            assertEquals(label, ModeWording.modifierLabel(mode))
+            assertEquals("+30% (+12 kg)", ModeWording.modifierValue(mode, 30, "12", "kg"))
+        }
+    }
+
+    @Test
+    fun `a 0% modifier shows no sign`() {
+        assertEquals("0% (0 lb)", ModeWording.modifierValue("eccentric_reduction", 0, "0", "lb"))
+        assertEquals("0% (0 lb)", ModeWording.modifierValue("chains", 0, "0", "lb"))
+        assertEquals(
+            "Experimental: Eccentric Reduction — Reduces resistance during the lowering phase (0%)",
+            ModeWording.description("eccentric_reduction", 0)
+        )
+    }
+
+    @Test
+    fun `Smart Flex says how much it adds, not where in the rep`() {
+        val text = ModeWording.description("smart_flex", 40)
+        assertEquals("Smart Flex — Adds up to +40% extra load through the rep", text)
+        assertFalse("strongest" in text.lowercase())
+    }
+
+    @Test
+    fun `the other modes keep their descriptions`() {
+        assertEquals("Eccentric — Adds +25% extra load during the lowering phase", ModeWording.description("eccentric", 25))
+        assertEquals("Chains — Progressively adds up to +80% as you extend the cables", ModeWording.description("chains", 80))
+        assertEquals("Standard — Constant resistance through the full range of motion", ModeWording.description("standard", 0))
+        assertEquals("Standard — Constant resistance through the full range of motion", ModeWording.description("unknown", 0))
+    }
+}
