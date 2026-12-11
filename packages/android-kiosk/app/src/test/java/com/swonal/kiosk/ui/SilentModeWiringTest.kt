@@ -62,7 +62,7 @@ class SilentModeWiringTest {
     }
 
     @Test
-    fun `the agent checks Silent Mode and the mutes again right before a reply plays`() {
+    fun `the agent (with its mutes) and the coach check Silent Mode again right before a reply plays`() {
         val agent = source("ui/dialogs/AgentCallDialog.kt")
         val play = member(agent, "private suspend fun playMp3Bytes(")
         val onMain = play.indexOf("withContext(Dispatchers.Main)")
@@ -84,6 +84,12 @@ class SilentModeWiringTest {
         val at = policy!!.range.first
         assertTrue(at < tts.indexOf("app.deviceVolume.ensureAudibleForSpeech()"), "before the controller's speech check")
         assertTrue(at < tts.indexOf("engine.speak("), "before speaking")
+        // The coach dialog too: Silent Mode per the kiosk state before the controller's speech check.
+        val coach = member(source("ui/dialogs/CoachPromptDialog.kt"), "private fun speakOnTonalSpeaker(")
+        val coachPolicy = coach.indexOf("if (repo.uiStateFlow.value.silentModeActive) return")
+        assertTrue(coachPolicy >= 0, "the coach refuses under Silent Mode")
+        assertTrue(coachPolicy < coach.indexOf("app.deviceVolume.ensureAudibleForSpeech()"), "before the controller's speech check")
+        assertTrue(coachPolicy < coach.indexOf("tts?.speak("), "before speaking")
     }
 
     @Test
