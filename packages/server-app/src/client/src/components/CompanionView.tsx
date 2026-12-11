@@ -93,6 +93,9 @@ import {
   voiceWorkoutPosition,
   VOICE_WORKOUT_CHANGED_REPLY,
   voiceActionRangeReply,
+  VOICE_NOT_SENT_REPLY,
+  VOICE_NOT_SENT_TAP_AGAIN_REPLY,
+  voiceQueryOnRecognizerEnd,
   VOICE_OVER_OWN_SPEECH_REPLY,
   type VoiceHeardAt,
 } from '../utils/voiceCommands';
@@ -584,6 +587,10 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
   const voicePendingRef = useRef('');
   // Where the pending utterance's first words were heard ([VoiceHeardAt]), kept until the pause after it ends.
   const voicePendingHeardAtRef = useRef<VoiceHeardAt | null>(null);
+  // The part of the pending utterance the browser has confirmed (final results), as against its interim guess.
+  const voicePendingConfirmedRef = useRef('');
+  // The heard text shown with the current reply: put back when an utterance is dropped unheard.
+  const voiceShownHeardRef = useRef<string | null>(null);
   const voiceRecognitionRef = useRef<{ stop: () => void } | null>(null);
   // The restart of a recognizer that ended while Voice is on, cleared when Voice stops or starts again.
   const voiceRelaunchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -646,6 +653,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     profileMode: telemetry.profile_mode as string,
     modifierPct: telemetry.modifier_pct,
     targetWeightLb: telemetry.target_weight_lb,
+    lifterId: activeUser?.id ?? null,
     workoutAt: voiceWorkoutAt,
     restAt: voiceRestAt,
   });
@@ -657,6 +665,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
       profileMode: telemetry.profile_mode,
       modifierPct: telemetry.modifier_pct,
       targetWeightLb: telemetry.target_weight_lb,
+      lifterId: activeUser?.id ?? null,
       workoutAt: voiceWorkoutAt,
       restAt: voiceRestAt,
     };
@@ -670,6 +679,12 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
    * Work-In rotation its own set log makes, doesn't count), and its result still shows as a toast, so "Could not
    * log the set." reaches the lifter.
    */
+  /** Shows [words] as what the current reply answers, and keeps them to put back when later words are dropped. */
+  const showHeardVoice = (words: string | null) => {
+    setLastVoiceHeard(words);
+    voiceShownHeardRef.current = words;
+  };
+
   const runVoiceAction = async (action: CoachSuggestedAction, ask?: number) => {
     const tappedAt = voiceHeardSeqRef.current;
     // A "complete set" reply waits for the log and says what it did.
@@ -677,11 +692,12 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     const stale = ask !== undefined ? ask !== voiceAskSeqRef.current : tappedAt !== voiceHeardSeqRef.current;
     if (stale) {
       if (ask === undefined) showToast(`${action.label}: ${confirmText}`);
-      return;
+      return confirmText;
     }
     setVoiceCoachReply(confirmText);
     showToast(`${action.label}: ${confirmText}`);
     speakCoachAudio(spokenVoiceText(confirmText), voiceLatestRef.current.soundMuted);
+    return confirmText;
   };
 
   /**
@@ -761,7 +777,11 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
       return;
     }
     setPendingVoiceAction((current) => (current === action ? null : current));
-    await runVoiceAction(action);
+    // Nothing was sent (the connection to the Tonal is down): the offer comes back, to tap again once it is.
+    if ((await runVoiceAction(action)) === VOICE_NOT_SENT_REPLY) {
+      setPendingVoiceAction((current) => current ?? action);
+      setVoiceCoachReply(VOICE_NOT_SENT_TAP_AGAIN_REPLY);
+    }
   };
 
   /**
@@ -773,13 +793,23 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     const trimmed = promptText.trim();
     if (!trimmed) return;
     const weightOff = isDisengageVoiceCommand(trimmed);
-    if (heardAt.overOwnSpeech && !weightOff) {
+    // Words heard for another lifter (the active one changed since they began) are that lifter's: only a weight
+    // off in them runs.
+    const otherLifter = heardAt.lifterId !== (activeUser?.id ?? null);
+    // With no lifter active, only a weight off is acted on: nothing else is shown as heard either.
+    if ((heardAt.overOwnSpeech || otherLifter || !activeUser) && !weightOff) {
+      // The heard line goes back to what its reply answered.
+      setLastVoiceHeard(voiceShownHeardRef.current);
       // Its own words are what it most likely heard: with a lifter active, a command in them is noted in a toast,
       // so the reply they came from stays on screen; plain speech heard back changes nothing.
-      if (activeUser && matchClientVoiceCommand(trimmed, activeUnit)) showToast(VOICE_OVER_OWN_SPEECH_REPLY);
+      if (heardAt.overOwnSpeech && !otherLifter && activeUser && matchClientVoiceCommand(trimmed, activeUnit)) {
+        showToast(VOICE_OVER_OWN_SPEECH_REPLY);
+      }
       return;
     }
-    setLastVoiceHeard(trimmed);
+    // What the line showed before, put back if no reply comes for these words (the coach can't be reached).
+    const shownBefore = voiceShownHeardRef.current;
+    showHeardVoice(trimmed);
     const ask = ++voiceAskSeqRef.current;
     voiceHeardSeqRef.current++;
     const { workoutAt, restAt } = heardAt;
@@ -831,9 +861,13 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
           setVoiceCoachReply(data.reply);
           speakCoachAudio(spokenVoiceText(data.reply), voiceLatestRef.current.soundMuted);
         }
+      } else if (!handledClientSide && ask === voiceAskSeqRef.current) {
+        showHeardVoice(shownBefore);
       }
     } catch {
-      // ignore offline coach fetch error if client action already ran
+      // An unreachable coach shows no reply: the heard line goes back to what the current reply answers (a
+      // command handled here already has its own reply).
+      if (!handledClientSide && ask === voiceAskSeqRef.current) showHeardVoice(shownBefore);
     }
   };
 
@@ -858,9 +892,16 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
       clearTimeout(voiceRelaunchTimerRef.current);
       voiceRelaunchTimerRef.current = null;
     }
-    // A weight off said just before Voice went off is still sent; anything else it was hearing is dropped.
-    if (isDisengageVoiceCommand(voicePendingRef.current)) void runVoiceAction(VOICE_WEIGHT_OFF_ACTION);
+    // A weight off said just before Voice went off is still sent; anything else it was hearing is dropped, and the
+    // heard line goes back to what its reply answered.
+    if (isDisengageVoiceCommand(voicePendingRef.current)) {
+      showHeardVoice(voicePendingRef.current.trim());
+      void runVoiceAction(VOICE_WEIGHT_OFF_ACTION);
+    } else if (voicePendingRef.current) {
+      setLastVoiceHeard(voiceShownHeardRef.current);
+    }
     voicePendingRef.current = '';
+    voicePendingConfirmedRef.current = '';
     voicePendingHeardAtRef.current = null;
     try {
       voiceRecognitionRef.current?.stop();
@@ -913,32 +954,46 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
       // a sentence that was acted on already.
       let submittedIdx = 0;
       voicePendingRef.current = '';
+      voicePendingConfirmedRef.current = '';
       voicePendingHeardAtRef.current = null;
       voiceRecognitionRef.current = recognition;
 
       recognition.onresult = (event) => {
         let segment = '';
+        let confirmed = '';
         for (let i = submittedIdx; i < event.results.length; i += 1) {
-          segment += event.results[i]?.[0]?.transcript ?? '';
+          const words = event.results[i]?.[0]?.transcript ?? '';
+          segment += words;
+          if (event.results[i]?.isFinal) confirmed += words;
         }
         const trimmed = segment.trim();
         // stop() can still deliver a result, as can a recognizer since replaced: Voice is off for it, so only a
         // weight off in it is still sent (always allowed; said just before Voice went off).
         if (!voiceMicActiveRef.current || voiceRecognitionRef.current !== recognition) {
-          if (isDisengageVoiceCommand(trimmed)) void runVoiceAction(VOICE_WEIGHT_OFF_ACTION);
+          if (isDisengageVoiceCommand(trimmed)) {
+            showHeardVoice(trimmed);
+            void runVoiceAction(VOICE_WEIGHT_OFF_ACTION);
+          }
           return;
         }
         if (trimmed) {
           const pendingHeardAt = voicePendingHeardAtRef.current;
           if (!voicePendingRef.current || !pendingHeardAt) {
-            const { workoutAt, restAt } = voiceLatestRef.current;
-            voicePendingHeardAtRef.current = { workoutAt, restAt, overOwnSpeech: companionSpeechMayBeHeard() };
+            const { workoutAt, restAt, lifterId } = voiceLatestRef.current;
+            voicePendingHeardAtRef.current = {
+              workoutAt,
+              restAt,
+              lifterId,
+              overOwnSpeech: companionSpeechMayBeHeard(),
+            };
           } else if (!pendingHeardAt.overOwnSpeech && companionSpeechMayBeHeard()) {
             // The Companion started speaking during the utterance: its words may be in it too.
             voicePendingHeardAtRef.current = { ...pendingHeardAt, overOwnSpeech: true };
           }
           voicePendingRef.current = trimmed;
-          setLastVoiceHeard(trimmed);
+          voicePendingConfirmedRef.current = confirmed.trim();
+          // What may be its own speech isn't shown as heard.
+          if (!voicePendingHeardAtRef.current?.overOwnSpeech) setLastVoiceHeard(trimmed);
         }
         if (voicePauseTimerRef.current) clearTimeout(voicePauseTimerRef.current);
         voicePauseTimerRef.current = setTimeout(() => {
@@ -947,6 +1002,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
           if (query && heardAt) {
             submittedIdx = event.results.length;
             voicePendingRef.current = '';
+            voicePendingConfirmedRef.current = '';
             voicePendingHeardAtRef.current = null;
             void askCompanionCoachRef.current(query, heardAt);
           }
@@ -972,11 +1028,16 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
           clearTimeout(voicePauseTimerRef.current);
           voicePauseTimerRef.current = null;
         }
-        const query = voicePendingRef.current.trim();
+        const pending = voicePendingRef.current.trim();
+        const confirmed = voicePendingConfirmedRef.current.trim();
         const heardAt = voicePendingHeardAtRef.current;
         voicePendingRef.current = '';
+        voicePendingConfirmedRef.current = '';
         voicePendingHeardAtRef.current = null;
+        const query = voiceQueryOnRecognizerEnd(pending, confirmed);
         if (query && heardAt) void askCompanionCoachRef.current(query, heardAt);
+        // Words never confirmed aren't shown as heard.
+        else if (pending) setLastVoiceHeard(voiceShownHeardRef.current);
         voiceRelaunchTimerRef.current = setTimeout(launchRecognition, 150);
       };
 

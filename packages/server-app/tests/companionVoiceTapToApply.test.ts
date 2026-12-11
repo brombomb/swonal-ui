@@ -29,6 +29,11 @@ import {
   voiceActionRangeReply,
   VOICE_OVER_OWN_SPEECH_REPLY,
   VOICE_WEIGHT_CHANGED_REPLY,
+  VOICE_NOT_SENT_REPLY,
+  VOICE_NOT_SENT_TAP_AGAIN_REPLY,
+  voiceQueryOnRecognizerEnd,
+  VOICE_STEP_UNCHANGED_REPLY,
+  VOICE_WEIGHT_OFF_NOT_SENT_REPLY,
 } from '../src/client/src/utils/voiceCommands';
 
 const handlers = (): VoiceActionHandlers => ({
@@ -312,7 +317,7 @@ describe('Companion Voice: tap to apply', () => {
     const apply = body('applyPendingVoiceAction');
     const engaged = apply.indexOf('if (telemetry.weight_enabled && voiceActionWaitsForWeightOff(action)) {');
     expect(engaged).toBeGreaterThanOrEqual(0);
-    const applied = apply.indexOf('await runVoiceAction(action);');
+    const applied = apply.indexOf('await runVoiceAction(action)');
     expect(applied).toBeGreaterThan(apply.indexOf('return;', engaged));
     expect(apply.indexOf('setPendingVoiceAction((current)')).toBeGreaterThan(apply.indexOf('return;', engaged));
     // A load the dial no longer sends as shown sends nothing.
@@ -367,18 +372,18 @@ describe('Companion Voice: tap to apply', () => {
     )).toBeGreaterThan(done);
     const stale = run.indexOf('if (stale) {');
     expect(stale).toBeGreaterThan(done);
-    const staleBody = run.slice(stale, run.indexOf('return;', stale));
+    const staleBody = run.slice(stale, run.indexOf('return confirmText;', stale));
     // A stale command is never spoken and never replaces the newer reply line; a tap's result is still a toast.
     expect(staleBody).toContain('if (ask === undefined) showToast(`${action.label}: ${confirmText}`);');
     expect(staleBody).not.toContain('speakCoachAudio');
     expect(staleBody).not.toContain('setVoiceCoachReply');
-    const fresh = run.indexOf('return;', stale);
+    const fresh = run.indexOf('return confirmText;', stale);
     for (const shown of ['setVoiceCoachReply(', 'showToast(`${action.label}: ${confirmText}`);', 'speakCoachAudio(']) {
       expect(run.indexOf(shown, fresh), shown).toBeGreaterThan(fresh);
     }
     // A tap passes no ask: "Could not log the set." still shows after Voice stops or another utterance.
     const apply = body('applyPendingVoiceAction');
-    expect(apply).toContain('await runVoiceAction(action);');
+    expect(apply).toContain('await runVoiceAction(action)');
     expect(apply).not.toContain('runVoiceAction(action, ');
   });
 
@@ -451,7 +456,7 @@ describe('Companion Voice: tap to apply', () => {
     const recheckBody = apply.slice(recheck, apply.indexOf('return;', recheck));
     expect(recheckBody).toContain('setVoiceCoachReply(VOICE_WORKOUT_CHANGED_REPLY);');
     expect(recheckBody).not.toContain('runVoiceAction');
-    expect(apply.indexOf('await runVoiceAction(action);')).toBeGreaterThan(apply.indexOf('return;', recheck));
+    expect(apply.indexOf('await runVoiceAction(action)')).toBeGreaterThan(apply.indexOf('return;', recheck));
   });
 
   // The recognizer's result handler, from its assignment to the end of its pause timer.
@@ -468,9 +473,9 @@ describe('Companion Voice: tap to apply', () => {
     const capture = result.indexOf('if (!voicePendingRef.current || !pendingHeardAt) {');
     expect(capture).toBeGreaterThanOrEqual(0);
     const captureBody = result.slice(capture, result.indexOf('} else if', capture));
-    expect(captureBody).toContain('const { workoutAt, restAt } = voiceLatestRef.current;');
-    expect(captureBody).toContain(
-      'voicePendingHeardAtRef.current = { workoutAt, restAt, overOwnSpeech: companionSpeechMayBeHeard() };'
+    expect(captureBody).toContain('const { workoutAt, restAt, lifterId } = voiceLatestRef.current;');
+    expect(captureBody.replace(/\s+/g, ' ')).toContain(
+      'voicePendingHeardAtRef.current = { workoutAt, restAt, lifterId, overOwnSpeech: companionSpeechMayBeHeard(), };'
     );
     expect(capture).toBeLessThan(result.indexOf('voicePendingRef.current = trimmed;'));
     // ...and the pause hands it on with the words.
@@ -490,7 +495,9 @@ describe('Companion Voice: tap to apply', () => {
     // Before anything is recorded, shown or timed: only a weight off in it is still sent.
     expect(guard).toBeLessThan(result.indexOf('if (trimmed) {'));
     const guardBody = result.slice(guard, result.indexOf('return;', guard));
-    expect(guardBody).toContain('if (isDisengageVoiceCommand(trimmed)) void runVoiceAction(VOICE_WEIGHT_OFF_ACTION);');
+    expect(guardBody.replace(/\s+/g, ' ')).toContain(
+      'if (isDisengageVoiceCommand(trimmed)) { showHeardVoice(trimmed); void runVoiceAction(VOICE_WEIGHT_OFF_ACTION); }'
+    );
     for (const acts of ['askCompanionCoachRef', 'setTimeout', 'setLastVoiceHeard', 'voicePendingRef']) {
       expect(guardBody).not.toContain(acts);
     }
@@ -498,7 +505,7 @@ describe('Companion Voice: tap to apply', () => {
     const stopBody = view.slice(stop, view.indexOf('\n  };\n', stop));
     // A weight off said just before Voice went off is still sent; the rest is dropped.
     const weightOff = stopBody.indexOf(
-      'if (isDisengageVoiceCommand(voicePendingRef.current)) void runVoiceAction(VOICE_WEIGHT_OFF_ACTION);'
+      'if (isDisengageVoiceCommand(voicePendingRef.current)) {'
     );
     expect(weightOff).toBeGreaterThanOrEqual(0);
     expect(weightOff).toBeLessThan(stopBody.indexOf("voicePendingRef.current = '';"));
@@ -575,16 +582,16 @@ describe('Companion Voice: tap to apply', () => {
     expect(ownSpeechLimitMs('a'.repeat(300))).toBeGreaterThan(ownSpeechLimitMs('a'.repeat(30)));
     // Such an utterance changes nothing, unless it holds a weight off, which the Companion never says.
     const ask = body('askCompanionCoach');
-    const gate = ask.indexOf('if (heardAt.overOwnSpeech && !weightOff) {');
+    const gate = ask.indexOf('if ((heardAt.overOwnSpeech || otherLifter || !activeUser) && !weightOff) {');
     expect(gate).toBeGreaterThan(ask.indexOf('const weightOff = isDisengageVoiceCommand(trimmed);'));
-    expect(gate).toBeLessThan(ask.indexOf('setLastVoiceHeard(trimmed);'));
+    expect(gate).toBeLessThan(ask.indexOf('showHeardVoice(trimmed);'));
     expect(gate).toBeLessThan(ask.indexOf('const ask = ++voiceAskSeqRef.current;'));
     expect(gate).toBeLessThan(ask.indexOf('setPendingVoiceAction(null);'));
     // A command in it is noted in a toast (not spoken), so the reply it came from stays on screen.
     const gateBody = ask.slice(gate, ask.indexOf('\n    }\n', gate));
     // Only with a lifter active, as only then would saying it again do anything.
-    expect(gateBody).toContain(
-      'if (activeUser && matchClientVoiceCommand(trimmed, activeUnit)) showToast(VOICE_OVER_OWN_SPEECH_REPLY);'
+    expect(gateBody.replace(/\s+/g, ' ')).toContain(
+      'if (heardAt.overOwnSpeech && !otherLifter && activeUser && matchClientVoiceCommand(trimmed, activeUnit)) { showToast(VOICE_OVER_OWN_SPEECH_REPLY); }'
     );
     expect(gateBody).toContain('return;');
     for (const acts of ['runVoiceAction', 'setPendingVoiceAction', 'setVoiceCoachReply', 'speakCoachAudio', 'fetch(']) {
@@ -631,6 +638,162 @@ describe('Companion Voice: tap to apply', () => {
     const speak = voice.slice(voice.indexOf('export function speakCoachAudio('));
     expect(speak.slice(0, speak.indexOf('window.speechSynthesis.speak(utter);'))).toContain(
       'utter.onend = utter.onerror = () => {\n      ownSpeechEndedAtMs = monotonicNowMs();'
+    );
+  });
+
+  it('says nothing was sent when the connection to the Tonal is down, and Next or Prev when nothing moved', async () => {
+    const down = (): VoiceActionHandlers => ({
+      ...handlers(),
+      setTargetWeight: () => false,
+      setWeightEnabled: () => false,
+      toggleWeight: () => false,
+      setWeightMode: () => false,
+      stepRoutine: () => 'not_connected',
+      selectExercise: () => false,
+      skipRest: () => false,
+    });
+    const run = (action: Partial<CoachSuggestedAction>, h: VoiceActionHandlers) =>
+      Promise.resolve(executeCoachSuggestedAction({ label: 'x', ...action } as CoachSuggestedAction, h));
+    // A weight off that went nowhere says so, and names the Tonal's own controls.
+    expect(await run({ type: 'set_weight_enabled', enabled: false }, down())).toBe(VOICE_WEIGHT_OFF_NOT_SENT_REPLY);
+    for (const action of [
+      { type: 'set_weight_delta', deltaLb: 5 },
+      { type: 'set_weight_target', targetLb: 50 },
+      { type: 'set_mode', mode: 'eccentric' },
+      { type: 'next_exercise' },
+      { type: 'prev_exercise' },
+      { type: 'select_exercise', exerciseQuery: 'bench' },
+      { type: 'skip_rest' },
+      { type: 'set_weight_enabled', enabled: true },
+      { type: 'toggle_weight' },
+    ] as Partial<CoachSuggestedAction>[]) {
+      expect(await run(action, down()), action.type).toBe(VOICE_NOT_SENT_REPLY);
+    }
+    // Next or Prev with nothing to move to says nothing changed.
+    const stuck = { ...handlers(), stepRoutine: () => 'unchanged' as const };
+    expect(await run({ type: 'next_exercise' }, stuck)).toBe(VOICE_STEP_UNCHANGED_REPLY);
+    expect(await run({ type: 'prev_exercise' }, stuck)).toBe(VOICE_STEP_UNCHANGED_REPLY);
+    // Sent (or a handler that can't tell): the usual replies.
+    expect(await run({ type: 'set_weight_enabled', enabled: false }, handlers())).toBe('Weight release requested.');
+    expect(await run({ type: 'next_exercise' }, { ...handlers(), stepRoutine: () => 'moved' })).toBe('Moving on.');
+    // None of them reads as a command or a weight off to a microphone hearing it, as written too: the web kiosk
+    // view speaks these replies without spokenVoiceText.
+    for (const reply of [
+      VOICE_NOT_SENT_REPLY,
+      VOICE_NOT_SENT_TAP_AGAIN_REPLY,
+      VOICE_WEIGHT_OFF_NOT_SENT_REPLY,
+      VOICE_STEP_UNCHANGED_REPLY,
+    ]) {
+      for (const heard of [reply, spokenVoiceText(reply)]) {
+        expect(matchClientVoiceCommand(heard, 'LB'), heard).toBeNull();
+        expect(isDisengageVoiceCommand(heard), heard).toBe(false);
+      }
+    }
+    // The hook says whether a frame went out: the socket send, and the senders a voice command uses.
+    const hook = fs
+      .readFileSync(path.resolve(__dirname, '../src/client/src/hooks/useSwonalState.ts'), 'utf8')
+      .replace(/\r\n/g, '\n');
+    const sendWs = hook.slice(hook.indexOf('const sendWs = useCallback('), hook.indexOf('}, []);', hook.indexOf('const sendWs = useCallback(')));
+    expect(sendWs).toContain('return true;');
+    expect(sendWs).toContain('return false;');
+    expect(hook).toContain('return sendWs(setWeightMessage(weightLb, profile, modifierPct, true));');
+    expect(hook).toContain('return sendWs(setWeightMessage(weightLb, profile, modifierPct));');
+    expect(hook.replace(/\s+/g, ' ')).toContain(
+      '(mode: DynamicMode, modifierPct?: number): boolean => setWeight(telemetry.target_weight_lb, mode,'
+    );
+    expect(hook).toContain("const sent = sendWs({ type: enabled ? 'enable_weight' : 'disable_weight' });");
+    expect(hook).toContain("const sent = sendWs({ type: 'toggle_weight' });");
+    // A safety notice is cleared only once its request went out.
+    expect(hook.match(/if \(sent\) setSafetyEvent\(null\);\n\s*return sent;/g)?.length).toBe(2);
+    expect(hook).not.toMatch(/setSafetyEvent\(null\);\n\s*(?:return )?sendWs\(/);
+    expect(hook).toContain("skipRest: () => sendWs({ type: 'skip_rest_timer' }),");
+    const step = hook.slice(hook.indexOf('const stepRoutine = useCallback('), hook.indexOf('const toggleSoundMuted'));
+    expect(step.match(/return 'not_connected';/g)?.length).toBe(2);
+    expect(step.match(/return 'moved';/g)?.length).toBe(2);
+    expect(step.match(/return 'unchanged';/g)?.length).toBe(3);
+    const select = hook.slice(hook.indexOf('const selectFreeExercise = useCallback('));
+    expect(select.slice(0, select.indexOf('[activeUser?.id, personalRecords'))).toContain('return false;');
+    // A tap that sent nothing keeps its offer, to tap again once the connection is back.
+    const apply = body('applyPendingVoiceAction');
+    expect(apply).toContain('if ((await runVoiceAction(action)) === VOICE_NOT_SENT_REPLY) {');
+    expect(apply).toContain('setPendingVoiceAction((current) => current ?? action);');
+    expect(apply).toContain('setVoiceCoachReply(VOICE_NOT_SENT_TAP_AGAIN_REPLY);');
+    expect(body('runVoiceAction').match(/return confirmText;/g)?.length).toBe(2);
+    // The Companion's and the web kiosk's handlers hand each sender's result straight back (no wrapper that
+    // drops it).
+    expect(view.replace(/\s+/g, ' ')).toContain(
+      'setTargetWeight: setCoachWeight, setWeightEnabled, toggleWeight, setWeightMode: (mode, modifierPct) => setCoachWeight(telemetry.target_weight_lb, mode, modifierPct), stepRoutine, selectExercise, skipRest, completeSet, });'
+    );
+    const kiosk = fs
+      .readFileSync(path.resolve(__dirname, '../src/client/src/components/KioskView.tsx'), 'utf8')
+      .replace(/\s+/g, ' ');
+    expect(kiosk).toContain(
+      'setTargetWeight, setWeightEnabled, toggleWeight, setWeightMode, stepRoutine, selectExercise, skipRest, completeSet, });'
+    );
+  });
+
+  it('judges pending words for the lifter they were heard for: another lifter gets only a weight off', () => {
+    // The lifter is taken with the first words, as the workout position is.
+    expect(onResult()).toContain('const { workoutAt, restAt, lifterId } = voiceLatestRef.current;');
+    expect(view).toContain('lifterId: activeUser?.id ?? null,');
+    const ask = body('askCompanionCoach');
+    const other = ask.indexOf('const otherLifter = heardAt.lifterId !== (activeUser?.id ?? null);');
+    expect(other).toBeGreaterThan(ask.indexOf('const weightOff = isDisengageVoiceCommand(trimmed);'));
+    const gate = ask.indexOf('if ((heardAt.overOwnSpeech || otherLifter || !activeUser) && !weightOff) {');
+    expect(gate).toBeGreaterThan(other);
+    // Before anything is shown, asked or offered; a weight off passes the gate and runs.
+    for (const later of ['showHeardVoice(trimmed);', 'const ask = ++voiceAskSeqRef.current;', 'await runVoiceAction(VOICE_WEIGHT_OFF_ACTION, ask);', "fetch('/api/coach/ask'"]) {
+      expect(ask.indexOf(later), later).toBeGreaterThan(gate);
+    }
+  });
+
+  it('acts on unconfirmed words when a recognizer ends only for a weight off', () => {
+    // The browser's confirmed (final) words are kept apart from its interim guess.
+    const result = onResult();
+    expect(result).toContain('if (event.results[i]?.isFinal) confirmed += words;');
+    expect(result).toContain('voicePendingConfirmedRef.current = confirmed.trim();');
+    const start = view.indexOf('recognition.onend = () => {');
+    const end = view.slice(start, view.indexOf('voiceRelaunchTimerRef.current = setTimeout(launchRecognition, 150);', start));
+    const query = end.indexOf('const query = voiceQueryOnRecognizerEnd(pending, confirmed);');
+    expect(query).toBeGreaterThanOrEqual(0);
+    // A weight off goes, confirmed or not; anything else only if the browser confirmed all of it.
+    expect(voiceQueryOnRecognizerEnd(' next set, rack it ', '')).toBe('next set, rack it');
+    expect(voiceQueryOnRecognizerEnd('weight off', 'weight off')).toBe('weight off');
+    expect(voiceQueryOnRecognizerEnd('complete set', '')).toBe('');
+    expect(voiceQueryOnRecognizerEnd('set weight to one eighty', 'set weight to')).toBe('');
+    expect(voiceQueryOnRecognizerEnd('complete set ', 'complete set')).toBe('complete set');
+    expect(voiceQueryOnRecognizerEnd('', '')).toBe('');
+    expect(end.indexOf('if (query && heardAt) void askCompanionCoachRef.current(query, heardAt);')).toBeGreaterThan(query);
+    // Words dropped unconfirmed don't stay on the heard line.
+    expect(end).toContain('else if (pending) setLastVoiceHeard(voiceShownHeardRef.current);');
+    // Every place that takes or drops the pending words takes or drops the confirmed ones with them.
+    expect(view.match(/voicePendingConfirmedRef\.current = '';/g)?.length).toBe(4);
+  });
+
+  it("doesn't show what may be its own speech as heard, and puts the heard line back when it drops words", () => {
+    // Shown live only while the utterance isn't marked as heard over its own speech.
+    expect(onResult()).toContain('if (!voicePendingHeardAtRef.current?.overOwnSpeech) setLastVoiceHeard(trimmed);');
+    expect(onResult()).not.toMatch(/\n\s*setLastVoiceHeard\(trimmed\);/);
+    // Dropped words (its own speech, another lifter's) put back the heard line its reply answered.
+    const ask = body('askCompanionCoach');
+    const gate = ask.indexOf('if ((heardAt.overOwnSpeech || otherLifter || !activeUser) && !weightOff) {');
+    expect(ask.slice(gate, ask.indexOf('\n    }\n', gate))).toContain('setLastVoiceHeard(voiceShownHeardRef.current);');
+    // Shown words become the ones put back later; a coach that can't be reached puts back the earlier ones.
+    expect(view).toContain('const showHeardVoice = (words: string | null) => {');
+    const shown = ask.indexOf('showHeardVoice(trimmed);');
+    expect(shown).toBeGreaterThan(ask.indexOf('const shownBefore = voiceShownHeardRef.current;'));
+    expect(ask).not.toContain('setLastVoiceHeard(trimmed);');
+    expect(ask.match(/showHeardVoice\(shownBefore\);/g)?.length).toBe(2);
+    // With no lifter active, words that aren't a weight off are dropped at the gate, never shown.
+    expect(ask.indexOf('if (!activeUser) return;')).toBeGreaterThan(shown);
+    // As do words Voice stopping drops; a weight off Voice stopping still sends is shown as heard.
+    const stop = view.indexOf('\n  const stopCompanionVoice = () => {');
+    const stopBody = view.slice(stop, view.indexOf('\n  };\n', stop)).replace(/\s+/g, ' ');
+    expect(stopBody).toContain(
+      'showHeardVoice(voicePendingRef.current.trim()); void runVoiceAction(VOICE_WEIGHT_OFF_ACTION); } else if (voicePendingRef.current) { setLastVoiceHeard(voiceShownHeardRef.current); }'
+    );
+    expect(onResult().replace(/\s+/g, ' ')).toContain(
+      'if (isDisengageVoiceCommand(trimmed)) { showHeardVoice(trimmed); void runVoiceAction(VOICE_WEIGHT_OFF_ACTION); }'
     );
   });
 

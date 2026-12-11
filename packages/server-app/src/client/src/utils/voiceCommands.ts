@@ -500,11 +500,28 @@ export function voiceOfferMovedOn(
 export const VOICE_WORKOUT_CHANGED_REPLY = 'The workout changed since. Say it again.';
 
 /**
- * Where an utterance was heard: the workout position ([voiceWorkoutPosition]) and rest timer when its first words
- * came, not when the pause after it ends, and whether the Companion's own speech may be what was heard
- * ([heardOverOwnSpeech]).
+ * What to act on when a recognizer ends with words still [pending] (interim and confirmed) of which the browser
+ * confirmed [confirmed]: a weight-off phrase anywhere in them (a weight off is always allowed, confirmed or not);
+ * otherwise the words only if the browser confirmed all of them, so a half-confirmed "set weight to" never goes
+ * out without its number; else nothing.
  */
-export type VoiceHeardAt = { workoutAt: string; restAt: number | null; overOwnSpeech: boolean };
+export function voiceQueryOnRecognizerEnd(pending: string, confirmed: string): string {
+  const all = pending.trim();
+  if (isDisengageVoiceCommand(all)) return all;
+  return all && confirmed.trim() === all ? all : '';
+}
+
+/**
+ * Where an utterance was heard: the workout position ([voiceWorkoutPosition]), rest timer and active lifter when
+ * its first words came, not when the pause after it ends, and whether the Companion's own speech may be what was
+ * heard ([heardOverOwnSpeech]).
+ */
+export type VoiceHeardAt = {
+  workoutAt: string;
+  restAt: number | null;
+  lifterId: string | null;
+  overOwnSpeech: boolean;
+};
 
 /** Shown (not spoken) for a command heard while the Companion's own speech may be playing ([heardOverOwnSpeech]). */
 export const VOICE_OVER_OWN_SPEECH_REPLY = 'Not acted on while the Companion was speaking. Say it again.';
@@ -554,13 +571,17 @@ export interface VoiceActionHandlers {
   currentWeightLb: number;
   activeUnit: WeightUnit;
   exercises: Exercise[];
-  setTargetWeight: (weightLb: number, mode?: DynamicMode, modifierPct?: number) => void;
-  setWeightEnabled: (enabled: boolean) => void;
-  toggleWeight: () => void;
-  setWeightMode: (mode: DynamicMode, modifierPct?: number) => void;
-  stepRoutine: (delta: number) => void;
-  selectExercise: (exercise: Exercise) => void;
-  skipRest: () => void;
+  /**
+   * The senders below return false when nothing was sent (the connection to the Tonal is down); anything else
+   * (true, or nothing, for a handler that can't tell) is taken as sent.
+   */
+  setTargetWeight: (weightLb: number, mode?: DynamicMode, modifierPct?: number) => boolean | void;
+  setWeightEnabled: (enabled: boolean) => boolean | void;
+  toggleWeight: () => boolean | void;
+  setWeightMode: (mode: DynamicMode, modifierPct?: number) => boolean | void;
+  stepRoutine: (delta: number) => StepRoutineResult | void;
+  selectExercise: (exercise: Exercise) => boolean | void;
+  skipRest: () => boolean | void;
   /** Logs the set, or opens the rep prompt when nothing was counted; says which. */
   completeSet: () => LogSetResult | Promise<LogSetResult>;
 }
@@ -592,6 +613,35 @@ export const COMPLETE_SET_UNCONFIRMED_REPLY =
   "Couldn't confirm the set was logged. Check your history before logging it again.";
 
 /**
+ * What a command says when nothing was sent because the connection to the Tonal is down. Shared with the web
+ * kiosk view, where there is no button to tap again: a Companion tap adds that ([VOICE_NOT_SENT_TAP_AGAIN_REPLY]).
+ */
+export const VOICE_NOT_SENT_REPLY = 'Not connected to the Tonal, so nothing was sent.';
+
+/** A tapped Companion offer that sent nothing: the button stays. */
+export const VOICE_NOT_SENT_TAP_AGAIN_REPLY = `${VOICE_NOT_SENT_REPLY} Tap again once it reconnects.`;
+
+/**
+ * What a weight off says when nothing was sent because the connection to the Tonal is down: the lifter must use
+ * the Tonal's own controls. Holds no weight-off phrase, also as written: the web kiosk view speaks its replies as
+ * they are, and a microphone hearing one would send another weight off.
+ */
+export const VOICE_WEIGHT_OFF_NOT_SENT_REPLY =
+  "Not connected to the Tonal, so nothing was sent. Release the weight with the Tonal's own controls, or its power switch.";
+
+/** What Next or Prev says when there is no step or exercise to move to (or a workout finish or start is out). */
+export const VOICE_STEP_UNCHANGED_REPLY = 'Nothing to move to right now, so nothing changed.';
+
+/** What Next or Prev did ([VoiceActionHandlers.stepRoutine]): moved, sent nothing (not connected), or stayed. */
+export type StepRoutineResult = 'moved' | 'not_connected' | 'unchanged';
+
+function stepReply(result: StepRoutineResult | void, moved: string): string {
+  if (result === 'not_connected') return VOICE_NOT_SENT_REPLY;
+  if (result === 'unchanged') return VOICE_STEP_UNCHANGED_REPLY;
+  return moved;
+}
+
+/**
  * Executes a CoachSuggestedAction immediately against UI state and returns a crisp spoken confirmation string,
  * worded so a microphone hearing it doesn't read it as a command again.
  */
@@ -606,7 +656,7 @@ export function executeCoachSuggestedAction(
       // deltaLb is ALWAYS canonical pounds from matchClientVoiceCommand / AI coach endpoints
       const deltaLbCanonical = Math.max(-20, Math.min(20, action.deltaLb ?? 0));
       const nextLb = Math.max(5, Math.min(200, handlers.currentWeightLb + deltaLbCanonical));
-      handlers.setTargetWeight(nextLb);
+      if (handlers.setTargetWeight(nextLb) === false) return VOICE_NOT_SENT_REPLY;
       // To the tenth, as the button showed it ("Add +2.3 kg").
       const dispDelta = formatDisplayWeight(Math.abs(deltaLbCanonical), handlers.activeUnit, true);
       const dispTarget = formatDisplayWeight(nextLb, handlers.activeUnit);
@@ -617,36 +667,34 @@ export function executeCoachSuggestedAction(
       // targetLb is ALWAYS canonical pounds
       const targetLbCanonical = action.targetLb ?? handlers.currentWeightLb;
       const clampedLb = Math.max(5, Math.min(200, targetLbCanonical));
-      handlers.setTargetWeight(clampedLb);
+      if (handlers.setTargetWeight(clampedLb) === false) return VOICE_NOT_SENT_REPLY;
       const dispTarget = formatDisplayWeight(clampedLb, handlers.activeUnit);
       return `Target set to ${dispTarget} ${unitLabel}.`;
     }
     case 'set_mode': {
       const { mode: rawMode, modifierPct } = voiceMode(action.mode);
-      handlers.setWeightMode(rawMode, modifierPct);
+      if (handlers.setWeightMode(rawMode, modifierPct) === false) return VOICE_NOT_SENT_REPLY;
       const modeName = rawMode.charAt(0).toUpperCase() + rawMode.slice(1);
       return `Now in ${modeName}.`;
     }
     case 'next_exercise': {
-      handlers.stepRoutine(1);
-      return 'Moving on.';
+      return stepReply(handlers.stepRoutine(1), 'Moving on.');
     }
     case 'prev_exercise': {
-      handlers.stepRoutine(-1);
-      return 'Going back one.';
+      return stepReply(handlers.stepRoutine(-1), 'Going back one.');
     }
     case 'select_exercise': {
       const query = action.exerciseQuery ?? '';
       const matched = findMatchingExercise(handlers.exercises, query);
       if (matched) {
-        handlers.selectExercise(matched);
+        if (handlers.selectExercise(matched) === false) return VOICE_NOT_SENT_REPLY;
         return `Switching to ${matched.name}.`;
       }
       // Not the lifter's words: a microphone hearing them back could read a command in them.
       return 'Could not find that exercise.';
     }
     case 'skip_rest': {
-      handlers.skipRest();
+      if (handlers.skipRest() === false) return VOICE_NOT_SENT_REPLY;
       return "Rest timer skipped. Let's work!";
     }
     case 'complete_set': {
@@ -662,13 +710,15 @@ export function executeCoachSuggestedAction(
     }
     case 'set_weight_enabled': {
       const enable = Boolean(action.enabled);
-      handlers.setWeightEnabled(enable);
+      if (handlers.setWeightEnabled(enable) === false) {
+        return enable ? VOICE_NOT_SENT_REPLY : VOICE_WEIGHT_OFF_NOT_SENT_REPLY;
+      }
       return enable
         ? "Weight engaged. Let's work!"
         : 'Weight release requested.';
     }
     case 'toggle_weight': {
-      handlers.toggleWeight();
+      if (handlers.toggleWeight() === false) return VOICE_NOT_SENT_REPLY;
       return 'Toggling weight.';
     }
     default:
