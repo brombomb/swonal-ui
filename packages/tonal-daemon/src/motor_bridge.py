@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import glob
 import inspect
 import json
@@ -430,6 +431,15 @@ class _LatchSampleTap:
             samples, self._samples = self._samples, []
         return samples
 
+    def finish(self) -> tuple:
+        """Stop capturing, in one step with the last drain and a read of the newest sample, so no
+        frame the tap records is dropped between them (a frame whose callback runs after this
+        belongs after it). Returns (the drained samples, as drain(), the newest sample)."""
+        with self._lock:
+            samples, self._samples = self._samples, []
+            self._capturing = False
+            return samples, getattr(self._controller, "telemetry", None)
+
 
 class MotorBridge:
     """Manages communication with Tonal V1 Luminary Micro controller or offline mock."""
@@ -518,6 +528,9 @@ class MotorBridge:
         # when it gets it instead of undoing the off. A refused button press's disengage
         # (_disengage_after_held_press_unlocked()) sets it the same way while it waits for the
         # board to confirm off.
+        # WEIGHT OFFs waiting for _cmd_lock, woken when the bypass opens (see
+        # _cmd_lock_or_weight_off_bypass()). Set before _bring_up_active, whose setter wakes them.
+        self._weight_off_bypass_waiters: list = []
         self._bring_up_active = False
         # True while a refused button press waits for the board to confirm its disengage: then
         # only that confirmation clears weight_enabled, not a WEIGHT OFF sent past the lock.
@@ -1555,8 +1568,72 @@ class MotorBridge:
         # is then sent on the new link and confirmed instead of refused: the old link is dead, and
         # the board may keep its last resistance until a disengage reaches it. If the link is
         # still down once we hold the lock, _disable_resistance_unlocked() raises.
-        async with self._cmd_lock:
+        async with self._cmd_lock_or_weight_off_bypass() as bypass:
+            if bypass:
+                # The bypass opened while this waited for the lock (a refused button press
+                # confirming its disengage, or a bring-up, took it): don't wait behind it.
+                await self._disengage_during_bring_up()
+                return
             await self._disable_resistance_unlocked()
+
+    @property
+    def _bring_up_active(self) -> bool:
+        return self._bring_up_active_value
+
+    @_bring_up_active.setter
+    def _bring_up_active(self, active: bool) -> None:
+        self._bring_up_active_value = active
+        if active:
+            # The WEIGHT OFF bypass opened: a WEIGHT OFF already waiting for _cmd_lock checks it
+            # again (_cmd_lock_or_weight_off_bypass()).
+            waiters, self._weight_off_bypass_waiters = self._weight_off_bypass_waiters, []
+            for waiter in waiters:
+                if not waiter.done():
+                    waiter.set_result(None)
+
+    @contextlib.asynccontextmanager
+    async def _cmd_lock_or_weight_off_bypass(self):
+        """Hold _cmd_lock for a WEIGHT OFF, or yield True instead once the WEIGHT OFF bypass is
+        usable (_can_preempt_bring_up()) while it waits for the lock.
+
+        Refused button presses queued for the lock each hold it while they confirm their own
+        disengage (up to HELD_PRESS_CONFIRM_CAP_SEC each), and a WEIGHT OFF queued behind them
+        checked the bypass only before it started waiting. Now it checks again each time the
+        bypass opens, so it goes out as soon as the first of those presses takes the lock, not
+        after all of them. Yields False while holding the lock (released on exit)."""
+        acquire = asyncio.ensure_future(self._cmd_lock.acquire())
+        bypass = False
+        try:
+            while not acquire.done():
+                waiter = asyncio.get_event_loop().create_future()
+                self._weight_off_bypass_waiters.append(waiter)
+                try:
+                    await asyncio.wait({acquire, waiter}, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    if waiter in self._weight_off_bypass_waiters:
+                        self._weight_off_bypass_waiters.remove(waiter)
+                if not acquire.done() and self._can_preempt_bring_up():
+                    # Leave the queue: Lock.acquire() gives up its place (and wakes the next
+                    # waiter if it had just been handed the lock). If it got the lock anyway, the
+                    # write goes out under it.
+                    acquire.cancel()
+                    await asyncio.gather(acquire, return_exceptions=True)
+                    bypass = acquire.cancelled()
+                    break
+        except BaseException:
+            if acquire.done() and not acquire.cancelled() and acquire.exception() is None:
+                self._cmd_lock.release()
+            else:
+                acquire.cancel()
+            raise
+        if bypass:
+            yield True
+            return
+        acquire.result()
+        try:
+            yield False
+        finally:
+            self._cmd_lock.release()
 
     def _can_preempt_bring_up(self) -> bool:
         """True while _bring_up_link_unlocked() (or a refused button press confirming its
@@ -1944,11 +2021,15 @@ class MotorBridge:
         before the watch started: a frame received between the confirmation's own tap and this
         one would otherwise be missed, and a latch that read on stays on until a disengage."""
         ctrl, tap = watch
-        latches = []
-        if tap is not None:
-            latches = [latch for _t, latch, _sample in tap.drain()]
-            tap.stop()
-        latches.append(getattr(getattr(ctrl, "telemetry", None), "device_enabled", None))
+        if tap is None:
+            newest = getattr(ctrl, "telemetry", None)
+            latches = []
+        else:
+            # One step: drain, newest sample and stop, so an on frame can't be recorded after the
+            # drain and then dropped by the stop.
+            samples, newest = tap.finish()
+            latches = [latch for _t, latch, _sample in samples]
+        latches.append(getattr(newest, "device_enabled", None))
         return any(latch is not False for latch in latches)
 
     async def _wait_for_offs_past_the_lock(self) -> None:

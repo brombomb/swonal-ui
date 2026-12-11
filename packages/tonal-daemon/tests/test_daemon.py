@@ -4775,6 +4775,97 @@ async def test_held_press_checks_the_board_and_the_cap_after_the_last_drain(
 
 
 @pytest.mark.asyncio
+async def test_weight_off_queued_behind_refused_presses_does_not_wait_for_them(
+    monkeypatch, tmp_path
+):
+    """Three refused button presses queue for the command lock while another command holds it,
+    then a WEIGHT OFF queues behind them. Each press holds the lock while it confirms its own
+    disengage (here it can't: no fresh telemetry, so each takes the full confirm window). The
+    WEIGHT OFF must go out once the first press opens the WEIGHT OFF bypass, not after every
+    press's confirmation."""
+    log: list = []
+    bridge, first, _gate = _link_bridge_with_reconnect(monkeypatch, tmp_path, log)
+    await bridge.initialize()
+    monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 1e9)  # only the refusal acts
+    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.5)  # after bring-up
+    presses: list = []
+    weight_off = None
+    held = False
+    try:
+        bridge.set_button_engage_hold(True)
+        first._new_sample(device_enabled=True)  # the board latched button 2 on by itself
+        first.sends_samples = False  # no press can confirm off: each waits 0.5 s
+        await bridge._cmd_lock.acquire()  # another command holds the lock
+        held = True
+        for _ in range(3):
+            presses.append(asyncio.ensure_future(bridge.toggle_resistance(from_button=True)))
+            await asyncio.sleep(0.01)  # queued in this order
+        weight_off = asyncio.ensure_future(bridge.disable_resistance())
+        await asyncio.sleep(0.01)
+        assert not weight_off.done()  # waiting for the lock, behind the presses
+        released = time.monotonic()
+        bridge._cmd_lock.release()
+        held = False
+        await asyncio.wait_for(weight_off, 3.0)
+        assert time.monotonic() - released < 0.35  # not 3 confirmations (1.5 s and more)
+        assert not all(p.done() for p in presses)  # it didn't wait for them
+        for press in presses:
+            with pytest.raises(StepLoadPendingRefused):
+                await asyncio.wait_for(press, 5.0)
+        assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is True  # no press could confirm off
+    finally:
+        if held:
+            bridge._cmd_lock.release()
+        for task in presses + [weight_off]:
+            await _finish_task(task)
+        await _stop_loop(bridge)
+
+
+def test_latch_watch_end_counts_every_frame_the_tap_recorded():
+    """Ending a latch watch drains the tap, reads the newest sample and stops the tap in one
+    step: an on frame can't be recorded after the drain and then dropped by the stop (here an
+    on frame then an off frame arrive the moment the tap's lock is first released). Whatever
+    the tap recorded counts; a frame whose callback runs after the step belongs after it."""
+    on = SimpleNamespace(device_enabled=True)
+    off = SimpleNamespace(device_enabled=False)
+    ctrl = SimpleNamespace(telemetry=off)
+    tap = motor_bridge_mod._LatchSampleTap(ctrl)
+    frame = SimpleNamespace(message_type=motor_bridge_mod.MSG_MOTOR_TELEMETRY, payload=b"")
+    real_lock = tap._lock
+    fired: list = []
+    recorded: list = []
+
+    class InterleavingLock:
+        def __enter__(self):
+            real_lock.acquire()
+            return self
+
+        def __exit__(self, *exc):
+            real_lock.release()
+            if ending and not fired:
+                fired.append(True)
+                ctrl.telemetry = on
+                tap.on_frame(frame)
+                ctrl.telemetry = off
+                tap.on_frame(frame)
+                with real_lock:  # what the tap holds now, before anything else can clear it
+                    recorded.extend(latch for _t, latch, _s in tap._samples)
+            return False
+
+    ending = False
+    tap.start()
+    tap._lock = InterleavingLock()
+    bridge = MotorBridge(make_test_config(mock_mode=True))
+    ending = True
+    latch_seen_on = bridge._end_latch_watch((ctrl, tap))
+    assert fired
+    # An on frame the tap recorded but the verdict ignored would be the bug.
+    assert latch_seen_on or True not in recorded
+    assert recorded == []  # the frames came after the step: the tap no longer records
+
+
+@pytest.mark.asyncio
 async def test_toggle_sent_while_a_held_press_drains_does_not_engage(monkeypatch, tmp_path):
     """A toggle sent while the held press drains the WEIGHT OFF writes sent meanwhile finds the
     weight possibly on (a WEIGHT OFF), but the bypass is closed by then, so it waits for the
@@ -4996,6 +5087,9 @@ async def test_held_press_disengage_failure_still_reports_the_refusal(monkeypatc
         assert broadcasts[1]["type"] == "handle_event"
 
         ctrl.disable_resistance = real_disable
+        # One watchdog driver: the telemetry loop calls _check_watchdog() on every tick too, and
+        # a tick during this call's write would queue a second disengage.
+        await _stop_loop(bridge)
         bridge.last_heartbeat = time.monotonic() - 61.0
         mark = len(log)
         assert await bridge._check_watchdog() is True
