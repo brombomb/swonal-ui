@@ -6705,6 +6705,41 @@ class StepChangeWeightOffTest {
         }
     }
 
+    @Test
+    fun `a refused held AUTO weight isn't sent over reps added by hand, and that set never replaces the saved one`() {
+        val readsFail = AtomicBoolean(true)
+        val failingReads: suspend () -> Unit = { if (readsFail.get()) throw java.io.IOException("read failed") }
+        withRepo(beforeFirstRefresh = { it.beforeRememberedReadForTest = failingReads }) {
+            val tpl = kioskAutoStepStartsAtTheLowestWeight()
+            val bench = tpl.blocks.single().items.single().exerciseId
+            // As above: the saved weight goes out flagged on the daemon's socket, and the daemon refuses it
+            withTimeout(5_000) { while (!repo.motorFramesStaleForTest()) delay(20) }
+            clearCommands()
+            refuseLoads.set("ENGAGED")
+            readsFail.set(false)
+            withTimeout(10_000) { while (!repo.rememberedReadForTest()) delay(20) }
+            withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) }
+            assertEquals(listOf("set_weight:30.0!"), motorLog())
+            awaitOwedWeight(30.0)
+            refuseLoads.set(null)
+            // The lifter lifts the set at the lowest weight; the board counts nothing, and they add a rep by hand
+            assertTrue(repo.adjustSetReps(1))
+            // Fresh weight-off frames: the owed AUTO weight isn't sent under that set, and the lifter is told
+            clearCommands()
+            streamFrames(weightOn = false, forMs = 5_000) { commands("set_weight").isNotEmpty() }
+            assertTrue(motorLog().none { it.startsWith("set_weight") }, "${motorLog()}")
+            assertNull(repo.owedWeightForTest())
+            assertTrue(AUTO_WEIGHT_READ_NOT_LOADED in messages, "$messages")
+            // That set, logged, adjusts nothing: the saved weight stays
+            repo.logCompletedSet(8)
+            withTimeout(5_000) { repo.awaitRememberedSavesForTest() }
+            delay(300)
+            withTimeout(5_000) { repo.awaitRememberedSavesForTest() }
+            val saved = repo.localEngine.getExercisePref(userId("Alex"), bench, ExercisePref.routineScope(8))
+            assertEquals(30.0, saved?.weightLb)
+        }
+    }
+
     /**
      * Alex (Auto-Adjust ON, 30 lb saved for Bench at 8 reps, a 100 lb x 5 best) starts a one-step AUTO Bench
      * routine on the kiosk, weight off, while the saved weights can't be read: the lowest weight goes out and the

@@ -5270,8 +5270,31 @@ class SwonalRepository(
      */
     private var otherLoadSinceShown = false
 
-    /** A weight the daemon refused, owed while it is still the newest ([seq] = [weightIntentSeq]). */
-    private class OwedWeight(val seq: Long, val command: WeightCommand)
+    /**
+     * A weight the daemon refused, owed while it is still the newest ([seq] = [weightIntentSeq]). [heldAuto]: a held
+     * AUTO step's weight ([loadAutoWeightHeldLocked]), which, unlike the kiosk's other owed weights, never goes out
+     * once reps are on the set shown, counted by hand too ([heldAutoOwedOverHandRepsLocked]).
+     */
+    private class OwedWeight(val seq: Long, val command: WeightCommand, val heldAuto: Boolean = false)
+
+    /**
+     * The [weightIntentSeq] a held AUTO step's weight last went out under ([loadAutoWeightHeldLocked], or again as
+     * owed): a refusal of that send owes it as [OwedWeight.heldAuto]. Guarded by [weightSendLock].
+     */
+    private var heldAutoWeightSeq = -1L
+
+    /**
+     * Under [weightSendLock]: whether [owed] is a held AUTO step's weight and reps are on the set shown, counted by
+     * the board or added by hand. Then it is dropped, and the lifter told, as its first load would have been: that
+     * set was lifted at the lowest weight, and is logged at the weight shown, so it must not change under it. Only
+     * for that weight: the kiosk's other owed weights go by the board's count alone, so a tap never holds one back.
+     */
+    private fun heldAutoOwedOverHandRepsLocked(owed: OwedWeight): Boolean {
+        if (!owed.heldAuto || setRepTracker.setReps <= 0) return false
+        owedWeight = null
+        if (!_uiStateFlow.value.authRequired) _effectsFlow.tryEmit(KioskEffect.ShowMessage(AUTO_WEIGHT_READ_NOT_LOADED))
+        return true
+    }
 
     /**
      * The weight of what is shown that the daemon refused (require_disengaged: ENGAGED or
@@ -6249,7 +6272,7 @@ class SwonalRepository(
         val c = sent.command
         val reportCurrent = !otherLoadSinceShown
         if (reportCurrent && reported != null && c.isShownBy(reported)) return false
-        owedWeight = OwedWeight(sent.seq, c)
+        owedWeight = OwedWeight(sent.seq, c, heldAuto = sent.seq == heldAutoWeightSeq)
         true
     }
 
@@ -6292,6 +6315,7 @@ class SwonalRepository(
                 return
             }
             if (dropOwedWeightForAnotherLifterLocked(owed)) return
+            if (heldAutoOwedOverHandRepsLocked(owed)) return
             // The board's count, by design: a +1 / −1 correction never changes what the motor is
             // sent. So a set counted only by hand (the board counted nothing) doesn't hold an owed
             // weight back: it goes out at the next weight-off frame, and that set, if logged after,
@@ -6314,6 +6338,8 @@ class SwonalRepository(
             if (setWeight(c.weightLb, c.mode, c.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false) == MotorSend.SENT) {
                 owedWeight = null
                 owedWeightDelivered = OwedWeightDelivery(owed.seq, weightIntentSeq.get(), c)
+                // Refused again, still a held AUTO step's weight
+                if (owed.heldAuto) heldAutoWeightSeq = weightIntentSeq.get()
                 // Still the same lifter's weight, if it was one ([lifterWeightSeq]).
                 if (owed.seq == lifterWeightSeq) lifterWeightSeq = weightIntentSeq.get()
             }
@@ -6334,6 +6360,7 @@ class SwonalRepository(
             // doesn't hold the owed weight back, and is logged at it if logged after).
             if (owed.seq != weightIntentSeq.get() || setRepTracker.countedReps > 0 || motorBoardLinkLost()) return
             if (dropOwedWeightForAnotherLifterLocked(owed)) return
+            if (heldAutoOwedOverHandRepsLocked(owed)) return
             // Not a Companion's step weight ahead of its attachment, which only a frame sends
             // ([deliverOwedRemoteAttachment]): the set would start at the new weight on the old attachment.
             if (remoteStepLoad?.let { it.accessory != null && it.hasWeight && it.seq == owed.seq } == true) return
@@ -6344,7 +6371,9 @@ class SwonalRepository(
             // Not taken: the enable can't go out on this socket either, and it is still owed.
             if (!sendWeightOn(ws, viaLocal, c, requireDisengaged = true)) return
             owedWeight = null
-            owedWeightDelivered = OwedWeightDelivery(owed.seq, noteWeightSent(ws, atMs, c, requireDisengaged = true), c)
+            val sentSeq = noteWeightSent(ws, atMs, c, requireDisengaged = true)
+            owedWeightDelivered = OwedWeightDelivery(owed.seq, sentSeq, c)
+            if (owed.heldAuto) heldAutoWeightSeq = sentSeq
             if (owed.seq == lifterWeightSeq) lifterWeightSeq = weightIntentSeq.get()
             c
         }
@@ -6514,6 +6543,13 @@ class SwonalRepository(
     private val lifterWeightChangeSeq = AtomicLong(0L)
 
     private fun noteLifterWeightChange() = synchronized(telemetryLock) { lifterWeightChangeSeq.incrementAndGet() }
+
+    /**
+     * Bumped when a held AUTO step's weight goes to the motor ([loadAutoWeightHeldLocked]): a lifter switch's
+     * suggested weight, worked out before it, never goes out over it. Not [lifterWeightChangeSeq]: that is the
+     * lifter's own weight, which a held load never replaces.
+     */
+    private val heldAutoLoadSeq = AtomicLong(0L)
 
     private fun noteLifterTookOverLaunchRestore() {
         markLaunchRestoreTakenOver()
@@ -7205,10 +7241,12 @@ class SwonalRepository(
         if (ui.authRequired) return
         autoWeightHolds.remove(held)
         val step = ui.routineSteps.getOrNull(ui.currentStepIdx) ?: return
-        if (lifterWeightChangeSeq.get() != held.lifterChangeSeq) return
         val weightLb = routineStepWeightLocked(held.userId, step)
-        // Its weight is the lowest: lifted there, the set was lifted at its own weight
+        // Its weight is the lowest: lifted there, the set was lifted at its own weight. Marked also when the lifter
+        // set a weight by hand on it (kept, below): a tap that left it at the lowest (a -5 there) must not let a set
+        // lifted at the lowest replace the saved weight, and one lifted at a weight they chose above it adjusts as any.
         if (weightLb > ui.weightLimits.minLb) autoSetLiftedUnread[held.userId] = held.mark(ui.weightLimits.minLb)
+        if (lifterWeightChangeSeq.get() != held.lifterChangeSeq) return
         // A step change no frame has seen yet: the set shown's count, not the step before's
         syncSetRepKey(ui)
         // Reps on the set (counted or added by hand), the weight on, or an engage not yet resolved: not loaded
@@ -7217,9 +7255,13 @@ class SwonalRepository(
             return
         }
         val before = _telemetryFlow.value
-        val sent = sentUnlessMotorExpected(
-            setWeight(weightLb, step.mode, step.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false)
-        )
+        heldAutoLoadSeq.incrementAndGet()
+        val tracked =
+            setWeightTracked(weightLb, step.mode, step.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false)
+        // A refusal of this send owes it as a held AUTO weight. Noted before any refusal is handled: that takes
+        // telemetryLock, held here.
+        tracked.seq?.let { seq -> synchronized(weightSendLock) { heldAutoWeightSeq = seq } }
+        val sent = sentUnlessMotorExpected(tracked.result)
         if (sent == MotorSend.SENT) return
         if (sent == MotorSend.NO_LINK) {
             _telemetryFlow.update {
@@ -7600,6 +7642,7 @@ class SwonalRepository(
             // The lifter's latest hand weight change as they are published: one after it (a tap while
             // the refresh below waits on the network) is theirs, and no automatic load replaces it.
             var lifterChangeAtPublish = -1L
+            var heldAutoLoadAtPublish = -1L
             val current = try { switchUserMutex.withLock {
                 if (switchUserSeq.get() != seq) return@withLock false
                 // The new lifter's default can change the current exercise's attachment. Loaded
@@ -7649,6 +7692,7 @@ class SwonalRepository(
                     remoteStepLoad?.takeIf { it.userId != nextState.activeUserId.takeIf { id -> id.isNotBlank() }.orEmpty() }
                         ?.let { settleRemoteStepLoad(_telemetryFlow.value, live = false) }
                     lifterChangeAtPublish = lifterWeightChangeSeq.get()
+                    heldAutoLoadAtPublish = heldAutoLoadSeq.get()
                 }
                 afterSwitchPublishedForTest?.invoke()
                 // The held count belongs to the previous user: drop it now, not on the next telemetry frame.
@@ -7720,8 +7764,14 @@ class SwonalRepository(
                         .coerceIn(Units.MIN_WEIGHT_LB, Units.MAX_WEIGHT_LB)
                     // For this lifter only: owed while the board link is down, it doesn't go out
                     // once another lifter is picked ([sendLifterWeight]).
-                    // Not over a weight they set by hand since they were shown ([lifterWeightChangeSeq]).
-                    sendLifterWeight(userId, stillValid = { lifterWeightChangeSeq.get() == lifterChangeAtPublish }) {
+                    // Not over a weight they set by hand since they were shown ([lifterWeightChangeSeq]), nor over a
+                    // held AUTO step's weight that loaded since ([heldAutoLoadSeq]: their records, read by this
+                    // switch's refresh, let it load).
+                    val stillValid = {
+                        lifterWeightChangeSeq.get() == lifterChangeAtPublish &&
+                            heldAutoLoadSeq.get() == heldAutoLoadAtPublish
+                    }
+                    sendLifterWeight(userId, stillValid = stillValid) {
                         setWeightTracked(suggested, null, null, allowWhileEngaged = false)
                     }
                 }
