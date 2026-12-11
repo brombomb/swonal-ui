@@ -145,7 +145,8 @@ object DaemonBundleInstaller {
     /** What the update screen says when a release's daemon bundle has no digest to check it against. */
     internal const val MISSING_DIGEST_MESSAGE =
         "Could not verify the tonal-daemon bundle: the release's checksum manifest, or the daemonSha256 digest in it, " +
-            "is missing. Nothing was installed. Please retry"
+            "is missing. Nothing was installed. You can retry if its download failed; a release that doesn't ship " +
+            "that digest is always refused"
 
     /**
      * Why a release's daemon bundle is refused before it is downloaded: without an expected SHA-256
