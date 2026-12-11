@@ -2,6 +2,8 @@ package com.swonal.kiosk.net
 
 import android.os.Build
 import android.os.Process
+import android.system.ErrnoException
+import android.system.Os
 import com.swonal.kiosk.BuildConfig
 import com.swonal.kiosk.receiver.BootPlanner
 import com.swonal.kiosk.util.BugReportSanitizer
@@ -53,8 +55,10 @@ object BugReportSender {
     private const val ROOT_CHECK_TIMEOUT_MS = 3_000L
     private const val ROOT_DIAG_TIMEOUT_MS = 3_500L
     private const val DAEMON_LOG_PATH = "/data/swonal/daemon.log"
-    // Where the daemon's log rotation keeps the previous log (tonal-daemon/src/log_rotation.py).
+    // Where the daemon's log rotation keeps the previous log (tonal-daemon/src/log_rotation.py), and where a rotation
+    // sets the one before it aside until it completes.
     private const val DAEMON_LOG_BACKUP_PATH = "$DAEMON_LOG_PATH.1"
+    private const val DAEMON_LOG_PREVIOUS_PATH = "$DAEMON_LOG_PATH.1.prev"
     internal const val DAEMON_LOG_TAIL_LINES = 120
 
     private val daemonProbeClient: OkHttpClient by lazy {
@@ -376,19 +380,15 @@ object BugReportSender {
     }
 
     private suspend fun readDaemonLogTail(rootStatus: RootShell.RootAccessStatus): String {
-        val direct = readRotatedLogTail(File(DAEMON_LOG_PATH), File(DAEMON_LOG_BACKUP_PATH)).orEmpty()
+        val direct = readRotatedLogTail(
+            File(DAEMON_LOG_PATH),
+            File(DAEMON_LOG_BACKUP_PATH),
+            File(DAEMON_LOG_PREVIOUS_PATH)
+        ).orEmpty()
         if (direct.isNotBlank()) return direct
 
         if (rootStatus.isGranted) {
-            val n = DAEMON_LOG_TAIL_LINES
-            val log = DAEMON_LOG_PATH
-            val backup = DAEMON_LOG_BACKUP_PATH
-            val rootRes = RootShell.runWithTimeout(
-                "if [ -f '$log' ] || [ -f '$backup' ]; then " +
-                    "{ if [ -f '$backup' ]; then tail -n $n '$backup'; fi; if [ -f '$log' ]; then tail -n $n '$log'; fi; } " +
-                    "| tail -n $n; else echo '(daemon.log not found)'; fi",
-                ROOT_CHECK_TIMEOUT_MS
-            )
+            val rootRes = RootShell.runWithTimeout(daemonLogTailCommand(), ROOT_CHECK_TIMEOUT_MS)
             if (rootRes != null && rootRes.isSuccess && rootRes.stdout.isNotBlank()) {
                 return rootRes.stdout
             }
@@ -397,17 +397,67 @@ object BugReportSender {
     }
 
     /**
-     * The last [limit] lines of the daemon's log across a rotation: [backup] (daemon.log.1, the older lines), then
+     * The last [limit] lines of the daemon's log across a rotation: the older log (see [olderDaemonLog]), then
      * [current] (daemon.log). The daemon renames its log to daemon.log.1 once it reaches 2.5 MiB, so right after a
-     * rotation daemon.log holds only a few lines and what led up to the report is in daemon.log.1. [backup] is read
-     * only when [current] has fewer than [limit] lines, and a missing one is normal (no rotation yet). Null if neither
-     * can be read. Scrubbing is left to the caller (the whole report goes through [BugReportSanitizer]).
+     * rotation daemon.log holds only a few lines and what led up to the report is in the older log. That is read only
+     * when [current] has fewer than [limit] lines, and a missing one is normal (no rotation yet). Null if neither can be
+     * read. Scrubbing is left to the caller (the whole report goes through [BugReportSanitizer]).
      */
-    internal fun readRotatedLogTail(current: File, backup: File, limit: Int = DAEMON_LOG_TAIL_LINES): String? {
+    internal fun readRotatedLogTail(
+        current: File,
+        backup: File,
+        previous: File,
+        limit: Int = DAEMON_LOG_TAIL_LINES,
+        sameFile: (File, File) -> Boolean = { a, b -> isSameFileOnDevice(a, b) }
+    ): String? {
         val currentLines = readLastLines(current, limit)
-        val backupLines = if (currentLines != null && currentLines.size >= limit) null else readLastLines(backup, limit)
-        if (currentLines == null && backupLines == null) return null
-        return (backupLines.orEmpty() + currentLines.orEmpty()).takeLast(limit).joinToString("\n")
+        val olderLines = if (currentLines != null && currentLines.size >= limit) {
+            null
+        } else {
+            olderDaemonLog(current, backup, previous, sameFile)?.let { readLastLines(it, limit) }
+        }
+        if (currentLines == null && olderLines == null) return null
+        return (olderLines.orEmpty() + currentLines.orEmpty()).takeLast(limit).joinToString("\n")
+    }
+
+    /**
+     * The log holding the lines before [current]'s: [backup] (daemon.log.1), unless a rotation stopped midway left it
+     * missing or as a hard link to [current] (the same file, so reading it would repeat [current]'s lines). Then it is
+     * [previous] (daemon.log.1.prev), where that rotation set the real previous backup aside, if there is one.
+     */
+    internal fun olderDaemonLog(
+        current: File,
+        backup: File,
+        previous: File,
+        sameFile: (File, File) -> Boolean
+    ): File? = when {
+        backup.isFile && !(current.exists() && sameFile(backup, current)) -> backup
+        previous.isFile -> previous
+        else -> null
+    }
+
+    private fun isSameFileOnDevice(a: File, b: File): Boolean = try {
+        val sa = Os.stat(a.path)
+        val sb = Os.stat(b.path)
+        sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino
+    } catch (e: ErrnoException) {
+        false
+    }
+
+    /**
+     * The root fallback of [readDaemonLogTail], as a shell command: the same choice of older log as [olderDaemonLog]
+     * (`-ef` is "same file" in mksh, Android's `sh`, and in BusyBox and toybox), then the last [lines] lines across it
+     * and [log]. Prints `(daemon.log not found)` only when neither exists.
+     */
+    internal fun daemonLogTailCommand(log: String = DAEMON_LOG_PATH, lines: Int = DAEMON_LOG_TAIL_LINES): String {
+        val backup = "$log.1"
+        val previous = "$log.1.prev"
+        return "b=''; " +
+            "if [ -f '$backup' ] && [ ! '$backup' -ef '$log' ]; then b='$backup'; " +
+            "elif [ -f '$previous' ]; then b='$previous'; fi; " +
+            "if [ -f '$log' ] || [ -n \"\$b\" ]; then " +
+            "{ if [ -n \"\$b\" ]; then tail -n $lines \"\$b\"; fi; if [ -f '$log' ]; then tail -n $lines '$log'; fi; } " +
+            "| tail -n $lines; else echo '(daemon.log not found)'; fi"
     }
 
     /** The last [limit] lines of [file], holding no more than that many at a time; null if it can't be read. */

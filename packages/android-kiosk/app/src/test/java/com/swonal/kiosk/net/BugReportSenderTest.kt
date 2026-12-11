@@ -11,8 +11,11 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import com.swonal.kiosk.util.BoundedShell
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
+import java.nio.file.Files
 
 class BugReportSenderTest {
 
@@ -178,7 +181,7 @@ class BugReportSenderTest {
             writeText((1..200).joinToString("\n", postfix = "\n") { "old $it" })
         }
 
-        val tail = BugReportSender.readRotatedLogTail(log, backup)!!.lines()
+        val tail = readTail(log, backup)!!.lines()
 
         assertEquals(BugReportSender.DAEMON_LOG_TAIL_LINES, tail.size)
         assertEquals("old 84", tail.first())
@@ -189,7 +192,7 @@ class BugReportSenderTest {
     fun `daemon log tail without a backup is just the log`(@TempDir dir: File) {
         val log = File(dir, "daemon.log").apply { writeText("line 1\nline 2\n") }
 
-        assertEquals("line 1\nline 2", BugReportSender.readRotatedLogTail(log, File(dir, "daemon.log.1")))
+        assertEquals("line 1\nline 2", readTail(log, File(dir, "daemon.log.1")))
     }
 
     @Test
@@ -199,7 +202,7 @@ class BugReportSenderTest {
         }
         val backup = File(dir, "daemon.log.1").apply { writeText("old\n") }
 
-        val tail = BugReportSender.readRotatedLogTail(log, backup)!!.lines()
+        val tail = readTail(log, backup)!!.lines()
 
         assertEquals((31..150).map { "new $it" }, tail)
     }
@@ -210,10 +213,10 @@ class BugReportSenderTest {
     ) {
         val log = File(dir, "daemon.log")
         val backup = File(dir, "daemon.log.1")
-        assertNull(BugReportSender.readRotatedLogTail(log, backup))
+        assertNull(readTail(log, backup))
 
         backup.writeText("old 1\nold 2\n")
-        assertEquals("old 1\nold 2", BugReportSender.readRotatedLogTail(log, backup))
+        assertEquals("old 1\nold 2", readTail(log, backup))
     }
 
     @Test
@@ -227,7 +230,7 @@ class BugReportSenderTest {
             daemonHealthLabel = "HTTP 200 OK",
             lastBootLabel = "taken_over",
             rootSystemSnapshot = "uid=0",
-            daemonLogTail = BugReportSender.readRotatedLogTail(log, backup)!!
+            daemonLogTail = readTail(log, backup)!!
         )
         val raw = BugReportSender.collectDiagnosticsText(
             versionDisplay = "v2.31.0",
@@ -251,5 +254,84 @@ class BugReportSenderTest {
         assertFalse(sanitized.contains("Jordan"))
         assertFalse(sanitized.contains("jordan@example.com"))
         assertFalse(sanitized.contains("192.168.1.50"))
+    }
+
+    // android.system.Os isn't available to JVM unit tests; the device check compares st_dev and st_ino the same way.
+    private val jvmSameFile: (File, File) -> Boolean = { a, b -> Files.isSameFile(a.toPath(), b.toPath()) }
+
+    private fun readTail(log: File, backup: File): String? =
+        BugReportSender.readRotatedLogTail(log, backup, File(backup.path + ".prev"), sameFile = jvmSameFile)
+
+    private fun lines(prefix: String, count: Int) = (1..count).joinToString("\n", postfix = "\n") { "$prefix $it" }
+
+    @Test
+    fun `daemon log tail after a rotation stopped at the link reads the set-aside backup, not the log twice`(
+        @TempDir dir: File
+    ) {
+        // A daemon killed between linking daemon.log as daemon.log.1 and renaming the new file over it: both names
+        // are one file, and the real previous backup is daemon.log.1.prev.
+        val log = File(dir, "daemon.log").apply { writeText(lines("cur", 3)) }
+        val backup = File(dir, "daemon.log.1")
+        Files.createLink(backup.toPath(), log.toPath())
+        File(dir, "daemon.log.1.prev").writeText(lines("prev", 5))
+
+        assertEquals((1..5).map { "prev $it" } + (1..3).map { "cur $it" }, readTail(log, backup)!!.lines())
+    }
+
+    @Test
+    fun `daemon log tail with only a leftover link reads the log once`(@TempDir dir: File) {
+        val log = File(dir, "daemon.log").apply { writeText(lines("cur", 3)) }
+        val backup = File(dir, "daemon.log.1")
+        Files.createLink(backup.toPath(), log.toPath())
+
+        assertEquals((1..3).map { "cur $it" }, readTail(log, backup)!!.lines())
+    }
+
+    @Test
+    fun `daemon log tail with the backup set aside and not yet linked reads the set-aside one`(@TempDir dir: File) {
+        val log = File(dir, "daemon.log").apply { writeText(lines("cur", 2)) }
+        File(dir, "daemon.log.1.prev").writeText(lines("prev", 2))
+
+        assertEquals(
+            listOf("prev 1", "prev 2", "cur 1", "cur 2"),
+            readTail(log, File(dir, "daemon.log.1"))!!.lines()
+        )
+    }
+
+    @Test
+    fun `daemon log tail of a normal pair reads daemon log 1 even next to a kept older backup`(@TempDir dir: File) {
+        // A rotation whose dup2 failed: daemon.log.1 is the file still being written, daemon.log.1.prev older still.
+        val log = File(dir, "daemon.log").apply { writeText(lines("cur", 2)) }
+        val backup = File(dir, "daemon.log.1").apply { writeText(lines("old", 2)) }
+        File(dir, "daemon.log.1.prev").writeText(lines("prev", 2))
+
+        assertEquals(listOf("old 1", "old 2", "cur 1", "cur 2"), readTail(log, backup)!!.lines())
+    }
+
+    @Test
+    fun `root fallback command picks the same files`(@TempDir dir: File) {
+        assumeTrue(File("/bin/sh").canExecute(), "needs a POSIX sh")
+        val log = File(dir, "daemon.log")
+        val backup = File(dir, "daemon.log.1")
+        val previous = File(dir, "daemon.log.1.prev")
+        fun run() = BoundedShell.run(
+            arrayOf("sh", "-c", BugReportSender.daemonLogTailCommand(log.path, 4)),
+            10_000
+        ).stdout.trim().lines()
+
+        assertEquals(listOf("(daemon.log not found)"), run())
+
+        log.writeText(lines("cur", 3))
+        assertEquals((1..3).map { "cur $it" }, run(), "no backup")
+
+        backup.writeText(lines("old", 3))
+        assertEquals(listOf("old 3", "cur 1", "cur 2", "cur 3"), run(), "normal pair")
+
+        backup.delete()
+        Files.createLink(backup.toPath(), log.toPath())
+        assertEquals((1..3).map { "cur $it" }, run(), "a leftover link is not read twice")
+
+        previous.writeText(lines("prev", 3))
+        assertEquals(listOf("prev 3", "cur 1", "cur 2", "cur 3"), run(), "the set-aside backup instead")
     }
 }
