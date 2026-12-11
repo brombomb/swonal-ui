@@ -1479,3 +1479,101 @@ async def test_an_unsupervised_watchdog_thread_keeps_watching(monkeypatch, exits
         assert bridge._loop_stall._thread.is_alive()
     finally:
         await bridge.release_port()
+
+
+# The maintenance lock across a daemon restart. The kiosk's app updater acquires it once, so a
+# supervised stall exit (or any restart) mid-update must not hand it a daemon that starts unlocked.
+
+
+async def test_a_maintenance_lock_held_through_a_stall_exit_holds_in_the_restarted_daemon(
+    manual_checks, exits
+):
+    clock = _Clock()
+    bridge = await _live_bridge(_Board([]), clock)
+    try:
+        lock = await bridge.set_maintenance_lock(True)
+        assert lock["maintenance_locked"] is True and lock["persisted"] is True
+        clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
+        assert bridge._loop_stall.check() is True
+        assert await _wait_for(exits.fired.is_set)
+        assert exits.codes == [LOOP_STALL_EXIT_CODE]
+    finally:
+        await _release(bridge)
+    successor = MotorBridge(_config())  # the supervisor's restart: same lock file
+    assert successor.maintenance_locked is True
+    with pytest.raises(RuntimeError, match="maintenance lock active"):
+        await successor._enable_resistance_unlocked()
+
+
+async def test_releasing_the_maintenance_lock_removes_the_kept_one():
+    await MotorBridge(_config()).set_maintenance_lock(True)
+    successor = MotorBridge(_config())
+    path = successor._maintenance_lock_path
+    assert successor.maintenance_locked is True and path.exists()
+    released = await successor.set_maintenance_lock(False)
+    assert released["maintenance_locked"] is False and released["persisted"] is True
+    assert not path.exists()
+    assert MotorBridge(_config()).maintenance_locked is False
+
+
+async def test_a_kept_maintenance_lock_lapses_but_a_live_one_does_not(monkeypatch):
+    monkeypatch.setattr(motor_bridge_mod, "MAINTENANCE_LOCK_KEEP_SEC", 0.5)
+    live = MotorBridge(_config())
+    await live.set_maintenance_lock(True)
+    successor = MotorBridge(_config())
+    path = successor._maintenance_lock_path
+    assert successor._maintenance_lock_active()
+    await asyncio.sleep(0.6)
+    assert live._maintenance_lock_active()  # acquired in its own process: held until released
+    assert not successor._maintenance_lock_active()  # kept: lapsed, and released
+    assert successor.maintenance_locked is False and not path.exists()
+
+
+async def test_a_daemon_started_after_the_kept_lock_lapsed_starts_unlocked(monkeypatch):
+    monkeypatch.setattr(motor_bridge_mod, "MAINTENANCE_LOCK_KEEP_SEC", 0.2)
+    await MotorBridge(_config()).set_maintenance_lock(True)
+    await asyncio.sleep(0.3)
+    later = MotorBridge(_config())
+    assert later.maintenance_locked is False
+    assert not later._maintenance_lock_path.exists()
+
+
+async def test_a_kept_maintenance_lock_never_outlives_a_reboot(monkeypatch):
+    monkeypatch.setattr(motor_bridge_mod, "_boot_id", lambda: "boot-a")
+    await MotorBridge(_config()).set_maintenance_lock(True)
+    assert MotorBridge(_config()).maintenance_locked is True  # same boot
+    monkeypatch.setattr(motor_bridge_mod, "_boot_id", lambda: None)
+    assert MotorBridge(_config()).maintenance_locked is True  # can't tell: stays locked
+    monkeypatch.setattr(motor_bridge_mod, "_boot_id", lambda: "boot-b")
+    after_reboot = MotorBridge(_config())
+    assert after_reboot.maintenance_locked is False
+    assert not after_reboot._maintenance_lock_path.exists()
+
+
+async def test_an_unreadable_kept_maintenance_lock_holds_for_the_keep_period():
+    bridge = MotorBridge(_config())
+    bridge._maintenance_lock_path.write_text("{not json", encoding="utf-8")
+    successor = MotorBridge(_config())
+    assert successor.maintenance_locked is True
+    left = successor._maintenance_lock_until - time.monotonic()
+    assert 0 < left <= motor_bridge_mod.MAINTENANCE_LOCK_KEEP_SEC
+    acquired = await successor.set_maintenance_lock(True)  # a client takes it over: no deadline
+    assert acquired["persisted"] is True and successor._maintenance_lock_until is None
+
+
+def test_a_kept_deadline_far_ahead_is_capped_at_the_keep_period(monkeypatch):
+    """time.monotonic() restarts at a reboot: a deadline from an earlier boot whose id can't be
+    told may lie far ahead. It never holds more than MAINTENANCE_LOCK_KEEP_SEC from startup."""
+    monkeypatch.setattr(motor_bridge_mod, "_boot_id", lambda: None)
+    path = MotorBridge(_config())._maintenance_lock_path
+    path.write_text(
+        '{"boot_id": null, "until_monotonic": %r}' % (time.monotonic() + 1e6), encoding="utf-8"
+    )
+    successor = MotorBridge(_config())
+    assert successor.maintenance_locked is True
+    left = successor._maintenance_lock_until - time.monotonic()
+    assert 0 < left <= motor_bridge_mod.MAINTENANCE_LOCK_KEEP_SEC
+
+
+def test_mock_mode_keeps_no_maintenance_lock_file():
+    assert MotorBridge(_config(mock_mode=True))._maintenance_lock_path is None

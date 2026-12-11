@@ -339,6 +339,24 @@ UNKNOWN_ACCESSORY = "UNKNOWN"
 # The longest owner an expect_accessory may name (an app's id for its declaration; see
 # MotorBridge.set_expected_accessory).
 MAX_DECLARATION_OWNER_LEN = 64
+# The maintenance lock (the kiosk's app updater and Restart / Shut Down, see set_maintenance_lock())
+# is kept on disk while held, so a daemon restarted meanwhile (the loop-stall watchdog's exit, a
+# crash the supervisor restarts, the updater's own daemon restart) comes up locked. A kept lock
+# holds at most this long after the last acquire, and never past a reboot: it can't keep a
+# motor locked for good if nothing comes back to release it. A live client re-acquires to extend
+# it (the Restart / Shut Down keeper does every 5 s); a single acquire covers an app update.
+MAINTENANCE_LOCK_KEEP_SEC = 15 * 60.0
+DEFAULT_MAINTENANCE_LOCK_PATH = "/data/local/swonal-maintenance-lock.json"
+BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id"
+
+
+def _boot_id() -> Optional[str]:
+    """This boot's id (Linux), or None if it can't be read."""
+    try:
+        with open(BOOT_ID_PATH, encoding="ascii") as f:
+            return f.read().strip() or None
+    except Exception:
+        return None
 
 
 class ButtonEngageRefused(RuntimeError):
@@ -1230,6 +1248,15 @@ class MotorBridge:
         else:
             self._expected_persisted = self.expected_accessory != UNKNOWN_ACCESSORY
         self._expected_seq = 0
+        lock_path = daemon_cfg.get("maintenance_lock_path")
+        if lock_path is None and not self.mock_mode:
+            lock_path = DEFAULT_MAINTENANCE_LOCK_PATH
+        self._maintenance_lock_path: Optional[Path] = Path(lock_path) if lock_path else None
+        # Set only for a lock kept from before a restart (see _load_maintenance_lock()): the
+        # time.monotonic() at which it lapses unless a client acquires it again. A lock a client
+        # acquired in this process holds until it is released.
+        self._maintenance_lock_until: Optional[float] = None
+        self.maintenance_locked = self._load_maintenance_lock()
         self.cable_zero_offsets = {"left": 0.0, "right": 0.0}
         self.last_calibrated_at: Optional[float] = None
 
@@ -2372,7 +2399,7 @@ class MotorBridge:
     async def _enable_resistance_unlocked(self) -> None:
         if self._link_lost and not self.mock_mode:
             raise RuntimeError("Cannot enable resistance: motor board link lost (reconnecting)")
-        if self.maintenance_locked:
+        if self._maintenance_lock_active():
             raise RuntimeError("Cannot enable resistance: system update maintenance lock active")
         if self.state == "FAULT":
             raise RuntimeError("Cannot enable resistance: Motor controller in FAULT state")
@@ -2699,24 +2726,130 @@ class MotorBridge:
             )
 
     async def set_maintenance_lock(self, locked: bool) -> dict:
-        """Engage/release maintenance lock (immediately disengages weight and blocks all engagement paths)."""
+        """Engage/release maintenance lock (immediately disengages weight and blocks all engagement paths).
+
+        Kept on disk while held, so a restarted daemon comes up locked (see
+        _load_maintenance_lock()); the reply's "persisted" says whether that worked (None with no
+        file configured, as in mock mode)."""
         async with self._cmd_lock:
             self.maintenance_locked = bool(locked)
-            if self.maintenance_locked and self.weight_enabled:
-                try:
-                    await self._disable_resistance_unlocked()
-                except MotorPortReleasedError as exc:
-                    # Stock mode: nothing can be sent. The lock still holds (it blocks the next
-                    # engage), and the weight stays counted as possibly on, but the acquire is
-                    # not acknowledged (REST 503): a caller (the kiosk's app updater) takes any
-                    # success for "the weight is off and stays off".
-                    logger.warning("Maintenance lock set without a WEIGHT OFF: %s", exc)
-                    raise
+            # An acquire or a release replaces a lock kept from before a restart.
+            self._maintenance_lock_until = None
+            try:
+                if self.maintenance_locked and self.weight_enabled:
+                    try:
+                        await self._disable_resistance_unlocked()
+                    except MotorPortReleasedError as exc:
+                        # Stock mode: nothing can be sent. The lock still holds (it blocks the
+                        # next engage), and the weight stays counted as possibly on, but the
+                        # acquire is not acknowledged (REST 503): a caller (the kiosk's app
+                        # updater) takes any success for "the weight is off and stays off".
+                        logger.warning("Maintenance lock set without a WEIGHT OFF: %s", exc)
+                        raise
+            finally:
+                # After the WEIGHT OFF, so the file write never delays it; even when it failed,
+                # as the lock still holds.
+                persisted = self._save_maintenance_lock()
             return {
                 "maintenance_locked": self.maintenance_locked,
                 "weight_enabled": self.weight_enabled,
                 "state": self.state,
+                "persisted": persisted,
             }
+
+    def _maintenance_lock_active(self) -> bool:
+        """The maintenance lock blocks engages: held, and if kept from before a restart, not
+        lapsed (see _load_maintenance_lock()). A lapsed kept lock is released here."""
+        if not self.maintenance_locked:
+            return False
+        until = self._maintenance_lock_until
+        if until is None or time.monotonic() < until:
+            return True
+        logger.warning(
+            "The maintenance lock kept from before the daemon restart lapsed with no client "
+            "releasing it: engages are allowed again."
+        )
+        self.maintenance_locked = False
+        self._maintenance_lock_until = None
+        self._save_maintenance_lock()
+        return False
+
+    def _load_maintenance_lock(self) -> bool:
+        """Whether a maintenance lock kept from before a daemon restart still holds (the kiosk's
+        app updater takes it once, so a daemon that restarts mid-update must not come up
+        unlocked). It holds until a client releases or acquires it, or until it lapses: at most
+        MAINTENANCE_LOCK_KEEP_SEC after the last acquire, and never past a reboot. A file that
+        can't be read could only have been written while locked, so it holds for a full
+        MAINTENANCE_LOCK_KEEP_SEC from now."""
+        path = self._maintenance_lock_path
+        if path is None:
+            return False
+        now = time.monotonic()
+        try:
+            # No exists() check first: on Python 3.8 it raises (PermissionError) for a parent
+            # directory the daemon can't enter, which would abort construction.
+            kept = json.loads(path.read_text(encoding="utf-8"))
+            kept_boot = kept.get("boot_id")
+            until = float(kept["until_monotonic"])
+            if not math.isfinite(until):
+                raise ValueError("deadline %r" % until)
+        except FileNotFoundError:
+            return False
+        except Exception as exc:
+            logger.warning(
+                "Unreadable kept maintenance lock %s (%s): engages stay refused for %.0f s, "
+                "until a client releases it",
+                path,
+                exc,
+                MAINTENANCE_LOCK_KEEP_SEC,
+            )
+            self._maintenance_lock_until = now + MAINTENANCE_LOCK_KEEP_SEC
+            return True
+        boot = _boot_id()
+        if (kept_boot and boot and kept_boot != boot) or until <= now:
+            # Taken before a reboot, or lapsed: drop it.
+            try:
+                path.unlink()
+            except Exception as exc:
+                logger.warning("Could not remove the lapsed maintenance lock %s: %s", path, exc)
+            return False
+        # Same boot, or the boot can't be told: time.monotonic() counts from boot, so a deadline
+        # from an earlier boot can lie far ahead; never more than a full keep period from now.
+        self._maintenance_lock_until = min(until, now + MAINTENANCE_LOCK_KEEP_SEC)
+        logger.warning(
+            "Maintenance lock kept from before the daemon restart: engages stay refused until a "
+            "client releases it, or for at most %.0f s",
+            self._maintenance_lock_until - now,
+        )
+        return True
+
+    def _save_maintenance_lock(self) -> Optional[bool]:
+        """Keep the maintenance lock for after a restart, or remove the kept one once released:
+        True if that worked, False if not, None when no file is configured (mock mode). A failure
+        leaves the lock in memory as it is; only a restart would lose it (or, for a failed
+        removal, come up locked until it lapses)."""
+        path = self._maintenance_lock_path
+        if path is None:
+            return None
+        try:
+            if not self.maintenance_locked:
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    pass
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                kept = {
+                    "boot_id": _boot_id(),
+                    "until_monotonic": time.monotonic() + MAINTENANCE_LOCK_KEEP_SEC,
+                }
+                tmp = path.with_name(path.name + ".tmp")
+                tmp.write_text(json.dumps(kept), encoding="utf-8")
+                os.replace(str(tmp), str(path))
+        except Exception as exc:
+            logger.warning("Could not keep the maintenance lock in %s: %s", path, exc)
+            return False
+        return True
 
     def _toggle_turns_off(self) -> bool:
         """A toggle turns the weight off while it is on, and in FAULT (where enables are refused

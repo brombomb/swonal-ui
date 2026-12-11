@@ -26,6 +26,16 @@ def use_example_config(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def keep_the_maintenance_lock_in_tmp(monkeypatch, tmp_path):
+    """A hardware-mode MotorBridge keeps a held maintenance lock on disk (see
+    MotorBridge._load_maintenance_lock()). Point its default file into this test's tmp_path, so no
+    test writes the device's /data/local or comes up locked by another test's lock."""
+    monkeypatch.setattr(
+        motor_bridge, "DEFAULT_MAINTENANCE_LOCK_PATH", str(tmp_path / "maintenance-lock.json")
+    )
+
+
+@pytest.fixture(autouse=True)
 def never_end_the_test_run(monkeypatch):
     """The daemon's loop-stall watchdog (src.motor_bridge.LoopStallWatchdog) ends the process
     with os._exit. If it fires during a test, report an error in that test's teardown instead of

@@ -10,6 +10,9 @@ daemon:
   server_url: "http://192.168.1.100:3000"
   # Where the kiosk's declared attachment (expect_accessory) is kept across daemon restarts.
   # expected_accessory_path: "/data/local/swonal-expected-accessory.json"
+  # Where a held motor maintenance lock (app updates, Restart / Shut Down) is kept, so a restarted
+  # daemon comes up locked (it lapses 15 min after the last acquire, and at a reboot).
+  # maintenance_lock_path: "/data/local/swonal-maintenance-lock.json"
 
 serial:
   port: "/dev/ttyACM0"
