@@ -739,6 +739,26 @@ class PendingInstallTest {
     }
 
     @Test
+    fun `a stored value that reads like the read-failure sentinel is malformed, not a failed read`() {
+        // The same text as PendingInstall.UNREADABLE, read back from the store: a different instance.
+        val store = MapStore().apply { value = String("unreadable".toCharArray()) }
+        assertTrue(PendingInstall.isMalformed(store.value))
+        assertFalse(PendingInstall.isMalformed(PendingInstall.UNREADABLE), "an actual failed read is not rewritten")
+        // Not marked handed over (it would become a valid record that locks every boot)...
+        assertTrue(PendingInstall.handOverToRebootLock(store) { true })
+        assertEquals("unreadable", store.value)
+        // ...but re-stamped at startup: locked in this boot, cleared in the next.
+        fun startupAt(bootId: String, elapsedMs: Long): PendingInstall.Startup {
+            val raw = PendingInstall.restampMalformed(store, store.read(), bootId, elapsedMs)
+            val record = PendingInstall.decode(raw)
+            val sameBoot = record != null && PendingInstall.sameBoot(record, bootId, elapsedMs)
+            return PendingInstall.decideAtStartup(record, sameBoot, record?.let { AppUpdateManager.compareApkStamps(it.stampBefore, "10/1000") } ?: InstalledApk.UNKNOWN)
+        }
+        assertEquals(PendingInstall.Startup.LOCK_UNTIL_REBOOT, startupAt("boot-b", 4_000L))
+        assertEquals(PendingInstall.Startup.CLEAR, startupAt("boot-c", 3_000L))
+    }
+
+    @Test
     fun `with the motor already locked until reboot, a committed install doesn't restart the daemon`() {
         val record = PendingInstall.Record("boot-a", 5_000L, "10/1000", restartDaemon = true)
         // The process was replaced after saving the reboot marker but before marking the record handed over.
