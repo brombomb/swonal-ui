@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AccessoryType,
   DynamicMode,
@@ -609,7 +609,10 @@ export function useSwonalState() {
   }, [setKey, resetSetReps]);
   // The step shown, without the lifter: a lifter switch leaves the step, and a refused load of it, as they were.
   const stepKey = `${currentStepIdx}:${activeExercise?.id ?? 'none'}`;
-  useEffect(() => {
+  // A layout effect, so it runs in the commit that shows the step: a Next pressed after that commit, whose load goes
+  // out before a passive effect would have run, can't have its load counted as this step change's
+  // (appLoadSeqAtStepChangeRef), which would drop that load from the next step's list and lose its AUTO_UNKNOWN notice.
+  useLayoutEffect(() => {
     // New routine step or exercise, or a workout started or ended (new routineSteps, even on the same step index and
     // exercise): a notice that the previous step's load was refused no longer holds (not one about this step's own
     // loads, refused before this effect ran).
@@ -870,7 +873,9 @@ export function useSwonalState() {
         // Counted as a flagged load is: a refusal kept until the step changes (AUTO_UNKNOWN) can come back before
         // the step change that sent it is handled, and must outlast it.
         appLoadSeqRef.current += 1;
-        stepLoadsForStepRef.current = [{ id, seq: appLoadSeqRef.current }];
+        stepLoadsForStepRef.current = [
+          { id, seq: appLoadSeqRef.current, ...(load?.auto?.oneStepRoutine ? { oneStepRoutine: true as const } : {}) },
+        ];
         ws.send(JSON.stringify(stepLoadMessage(id, userId, accessory, load)));
         return true;
       }
@@ -1688,7 +1693,7 @@ export function useSwonalState() {
         // For the lifter the workout was started for: dropped if another lifter is active by the time it arrives.
         const asked = sendStepIntent(
           ex ? resolveAccessory(ex.accessory, firstStep.accessory) : null,
-          routineStepLoad(firstStep),
+          routineStepLoad(firstStep, steps.length),
           targetUserId
         );
         // The socket closed while the server started it: the workout stands, its first load wasn't asked for.
@@ -1957,7 +1962,7 @@ export function useSwonalState() {
             // active, only with the weight off on a daemon at v2.10.0 or later (known limit 19).
             const asked = sendStepIntent(
               ex ? resolveAccessory(ex.accessory, nextStep.accessory) : null,
-              routineStepLoad(nextStep),
+              routineStepLoad(nextStep, routineSteps.length),
               lifterId
             );
             if (!asked) showMotorNotice(NEXT_LOAD_NOT_SENT);
@@ -2220,7 +2225,7 @@ export function useSwonalState() {
         const ex = exercises.find((e) => e.id === step.exerciseId);
         sendStepIntent(
           ex ? resolveAccessory(ex.accessory, step.accessory) : null,
-          routineStepLoad(step),
+          routineStepLoad(step, routineSteps.length),
           activeUser?.id
         );
         return;
