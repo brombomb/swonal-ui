@@ -54,7 +54,7 @@ comparisons, and the exercise chart.
 
 - Replaces today's History screen.
 - Lifter pills at the top choose whose history you see; they apply to every tab.
-- Tabs: **Summary · Calendar · Exercises · PRs · Lifetime · Awards**.
+- Tabs: **Summary · Calendar · Exercises · PRs · Strength · Lifetime · Awards**.
 - Partner workouts show only the selected lifter's sets, labelled "Partner workout with …".
 
 ## 5. Calendar
@@ -178,11 +178,29 @@ live in `com.swonal.kiosk.strength` (`StrengthMoves`, `StrengthEngine`).
   pins every catalog key to one. A custom exercise counts when its muscle group is one of the seven
   standard ones (any case), with a generic type for that group; a library move edited into another
   region's group scores as that group's generic type.
+- **Which sets count.** `strengthReportFor` (`db/history/StrengthQueries.kt`) reads the lifter's live sets:
+  a set belongs to its own lifter, or to the workout's owner when it names none. Deleted sets and deleted
+  workouts never count, nor do workouts whose start can't be read or is before 1970. A set needs at least one
+  completed rep and a weight from 0 to 200 lb (heavier rows are bad data).
 - **What doesn't count:** bodyweight moves (Push-Up), off-Tonal moves, time-tracked moves, exercises
   whose group is "Full Body" or other text, sets whose exercise row is missing (an exercise deleted from
   the library keeps counting), and sets at 0 lb. Each move that doesn't count is still listed in the
   report with its reason and never changes a number. A move with only 0 lb sets is listed as no weight
   (`NO_WEIGHT`); a move with any heavier set scores normally and just skips its 0 lb sets.
+
+### Strength tab
+
+- History's Strength tab (between PRs and Lifetime; the tab labels stay on one line) shows the
+  selected lifter's Strength Score: the big overall number, "Average of the parts you train", and the
+  change since the previous workout that had a scored set ("▲ 8 since Mar 3" / "▼ 3 since …"; nothing
+  when it is unchanged or the first score). Below it, Upper body, Lower body and Core, each with its
+  muscle groups; a part the lifter hasn't trained reads "Not counted yet".
+- With no scored set yet it says "No Strength Score yet" and "Do any workout to get your first Strength
+  Score." A failed read shows an error with Try again, never zeros.
+- It reads `strengthReportFor` off the main thread and reloads while shown when a set is logged, edited or
+  undone, when the lifter's weight unit changes, or when an exercise is edited (a changed group,
+  accessory, place, sides or tracking can change what counts). Like the rest of History it stays viewable
+  while the kiosk is locked; it has no controls that change data or weights.
 
 ## PR plan
 
