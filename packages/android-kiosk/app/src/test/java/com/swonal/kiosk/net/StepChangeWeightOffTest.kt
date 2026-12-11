@@ -7665,9 +7665,13 @@ class StepChangeWeightOffTest {
         lift(on = true)
         lift(on = true, reps = 8)
         lift(on = false)
-        // Turned off before Log: the opt-out moves the motor to standard
+        // Turned off before Log: the opt-out moves the motor to standard (its own set_weight, waited for
+        // so it isn't taken for the partner's)
+        clearCommands()
         assertTrue(repo.setExperimentalModesEnabled(false))
-        withTimeout(5_000) { while (repo.latestTelemetryFrame().profileMode != "standard") delay(20) }
+        withTimeout(5_000) {
+            while (commands("set_weight").none { it["profile"]?.jsonPrimitive?.content == "standard" }) delay(20)
+        }
         lift(on = false, mode = "standard", pct = 0)
         clearCommands()
         val finished = CompletableDeferred<Unit>()

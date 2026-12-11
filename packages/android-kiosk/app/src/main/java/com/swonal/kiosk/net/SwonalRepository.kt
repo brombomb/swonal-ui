@@ -8817,9 +8817,17 @@ class SwonalRepository(
             // Synced to this set first, so a user, step or exercise change since the last frame reads 0.
             // Read together with the lift released with that count and the load shown: if a later
             // engagement's rep has replaced the count since the snapshot, the set is logged at that
-            // lift's load, not the snapshot's ([liftAtLog] is from before that count).
-            val (current, countedAtRead, frameAtRead) = synchronized(telemetryLock) {
-                Triple(syncSetRepKey(ui), countedLiftLocked(), _telemetryFlow.value)
+            // lift's load, not the snapshot's ([liftAtLog] is from before that count), and remembered as
+            // that lift ([liftAtRead]).
+            var countedAtRead = CountedLift(null)
+            var frameAtRead = telemetry
+            var liftAtRead = liftAtLog
+            val current = synchronized(telemetryLock) {
+                syncSetRepKey(ui).also {
+                    countedAtRead = countedLiftLocked()
+                    frameAtRead = _telemetryFlow.value
+                    liftAtRead = liftAtLogLocked(frameAtRead, ui, liftAtLog.accessory)
+                }
             }
             if (claim != null &&
                 (current.claim.generation != claim.generation ||
@@ -9044,8 +9052,10 @@ class SwonalRepository(
             synchronized(telemetryLock) {
                 // The lift this log recorded, and no other: a released lift it didn't log (another
                 // set's) is not remembered with this set's reps
+                // A count started after the snapshot: that lift, as read with the count
+                val liftLogged = if (countSinceSnapshot) liftAtRead else liftAtLog
                 notedLift = rememberLoggedLocked(
-                    user.id, exercise, step, telemetry, liftAtLog.accessory, reps, liftAtLog.withoutReleased(), lifted, genAtLog
+                    user.id, exercise, step, loadShown, liftAtLog.accessory, reps, liftLogged.withoutReleased(), lifted, genAtLog
                 )
                 // A Work-In rotation loads the partner: the launch restore never moves the screen after it.
                 if (resp.partnerRotation != null) markLaunchRestoreTakenOver()

@@ -277,7 +277,9 @@ class LoggedLiftWeightTest {
         val set = logSet()
         assertEquals(1, set["repsCompleted"]!!.jsonPrimitive.int)
         assertEquals(70.0, set.weightLb())
-        assertEquals(8, savedBench()?.lastReps)
+        // Memory has the lift in hand with its rep, as history does
+        assertEquals(70.0, savedBench()?.weightLb)
+        assertEquals(1, savedBench()?.lastReps)
     }
 
     @Test
@@ -294,6 +296,30 @@ class LoggedLiftWeightTest {
         val set = logSet()
         assertEquals(1, set["repsCompleted"]!!.jsonPrimitive.int)
         assertEquals(70.0, set.weightLb())
+        // Memory has the lift in hand with its rep, as history does
+        assertEquals(70.0, savedBench()?.weightLb)
+        assertEquals(1, savedBench()?.lastReps)
+    }
+
+    @Test
+    fun `a lift started after a snapshot taken mid-lift is logged and remembered at its own load`() {
+        // The log reads the lift in hand at 50 with 8 reps; right after, it is released, the dial goes to 70,
+        // and the next lift counts its first rep before the log reads the count (that lift's)
+        frame(on = false, lb = 50.0)
+        frame(on = true, lb = 50.0)
+        frame(on = true, reps = 8, lb = 50.0)
+        repo.afterLogSnapshotForTest = {
+            repo.afterLogSnapshotForTest = null
+            frame(on = false, lb = 50.0)
+            turnDial(70.0)
+            frame(on = true, lb = 70.0)
+            frame(on = true, reps = 1, lb = 70.0)
+        }
+        val set = logSet()
+        assertEquals(1, set["repsCompleted"]!!.jsonPrimitive.int)
+        assertEquals(70.0, set.weightLb())
+        assertEquals(70.0, savedBench()?.weightLb)
+        assertEquals(1, savedBench()?.lastReps)
     }
 
     @Test
