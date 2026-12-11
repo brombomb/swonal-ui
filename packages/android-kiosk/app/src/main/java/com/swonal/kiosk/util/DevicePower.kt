@@ -191,6 +191,25 @@ object DevicePower {
         return true
     }
 
+    /**
+     * Whether this boot's locked-until-reboot marker is on disk, read as [restoreLockedUntilReboot]
+     * reads it but changing nothing. Not [lockedUntilReboot]: that is set in memory before the marker
+     * is written, also when writing it then fails.
+     */
+    fun markedLockedUntilReboot(context: Context): Boolean =
+        markedThisBoot(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE), bootId(), SystemClock.elapsedRealtime())
+
+    /** [markedLockedUntilReboot] on [prefs], with this boot's [currentBootId] and uptime [nowElapsedMs]. */
+    internal fun markedThisBoot(prefs: android.content.SharedPreferences, currentBootId: String?, nowElapsedMs: Long): Boolean {
+        if (!prefs.contains(KEY_ELAPSED)) return false
+        val storedBootId = prefs.getString(KEY_BOOT_ID, "").orEmpty()
+        return if (storedBootId.isNotEmpty() && currentBootId != null) {
+            storedBootId == currentBootId
+        } else {
+            nowElapsedMs >= prefs.getLong(KEY_ELAPSED, Long.MAX_VALUE)
+        }
+    }
+
     const val LOCKED_UNTIL_REBOOT_MESSAGE =
         "Weight is locked until Tonal restarts. Tap Restart in Settings, or hold the power button."
 

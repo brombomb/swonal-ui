@@ -652,6 +652,52 @@ class DaemonBundleInstallerTest {
     }
 
     @Test
+    fun `a failed swap that couldn't put the previous tree back stops the update and keeps every tree`(@TempDir tmpDir: Path) = runBlocking {
+        val host = RecordingDeployHost(
+            swapResult = RootShell.CommandResult(DaemonBundleInstaller.RESTORE_FAILED_EXIT_STATUS, "", "mv: cannot move")
+        )
+
+        val result = deploy(writeDaemonBundle(tmpDir), tmpDir.resolve("stage").toFile(), host)
+
+        assertEquals(
+            DaemonBundleInstaller.DeployResult.Failed(DaemonBundleInstaller.NEEDS_RESTORE_MESSAGE, retryable = false, needsRestore = true),
+            result
+        )
+        assertTrue(host.commands.last().contains("mv \"$DAEMON_DIR\" \"$BACKUP_DIR\""), "nothing runs after the swap: ${host.commands}")
+        assertTrue(host.commands.none { it == "rm -rf \"$STAGING_DIR\"" }, "the staged tree is kept: ${host.commands}")
+    }
+
+    @Test
+    fun `swap command exits RESTORE_FAILED when it can't put the previous tree back, and deletes nothing`(@TempDir tmpDir: Path) {
+        val chown = "chown 0:0 \"$BOOT_SCRIPT_STAGED\""
+        val swap = DaemonBundleInstaller.buildSwapCommand()
+
+        // The new tree can't be moved in, and the previous one can't be moved back.
+        val noMoveIn = FakeDevice(tmpDir.resolve("a"))
+        val first = noMoveIn.run(failMv("*/tonal-daemon.new", "*/tonal-daemon.bak") + swap.replace(chown, "true"))
+        assertEquals(DaemonBundleInstaller.RESTORE_FAILED_EXIT_STATUS, first.exitCode, first.output)
+        assertFalse(noMoveIn.file(DAEMON_DIR).exists())
+        assertEquals("old", noMoveIn.read(BACKUP_DIR, "marker"))
+        assertEquals("new", noMoveIn.read(STAGING_DIR, "marker"))
+        assertEquals("old boot", noMoveIn.read(BOOT_SCRIPT))
+
+        // The boot script can't be prepared, and the previous tree can't be moved back.
+        val noBootScript = FakeDevice(tmpDir.resolve("b"))
+        val second = noBootScript.run(failMv("*/tonal-daemon.bak") + swap.replace(chown, "false"))
+        assertEquals(DaemonBundleInstaller.RESTORE_FAILED_EXIT_STATUS, second.exitCode, second.output)
+        assertFalse(noBootScript.file(DAEMON_DIR).exists())
+        assertEquals("old", noBootScript.read(BACKUP_DIR, "marker"))
+        assertEquals("new", noBootScript.read(STAGING_DIR, "marker"))
+        assertEquals("old boot", noBootScript.read(BOOT_SCRIPT))
+
+        // A failure whose undo worked is the usual retryable failure.
+        val undone = FakeDevice(tmpDir.resolve("c"))
+        val third = undone.runSwap(failBootScriptPrep = true)
+        assertEquals(1, third.exitCode, third.output)
+        assertEquals("old", undone.read(DAEMON_DIR, "marker"))
+    }
+
+    @Test
     fun `the staged tree includes the bundle's check script`() {
         val build = DaemonBundleInstaller.buildStagingCommand("/stage")
         assertTrue(
@@ -1296,7 +1342,21 @@ class DaemonBundleInstallerTest {
         )
 
         assertEquals(DaemonBundleInstaller.DeployResult.SkippedNotInstalled, result)
-        assertEquals(1, host.commands.size, host.commands.toString())
+        assertEquals(listOf("[ -d \"$DAEMON_DIR\" ]", "[ -d \"$BACKUP_DIR\" ]"), host.commands)
+    }
+
+    @Test
+    fun `deployBundle refuses while the live tree is missing and its backup is there`(@TempDir tmpDir: Path) = runBlocking {
+        // An earlier swap couldn't put the previous tree back: installing the APK alone would leave no daemon.
+        val host = RecordingDeployHost(daemonInstalled = false, backupPresent = true)
+
+        val result = deploy(writeDaemonBundle(tmpDir), tmpDir.resolve("stage").toFile(), host)
+
+        assertEquals(
+            DaemonBundleInstaller.DeployResult.Failed(DaemonBundleInstaller.NEEDS_RESTORE_MESSAGE, retryable = false, needsRestore = true),
+            result
+        )
+        assertEquals(2, host.commands.size, "nothing is touched: ${host.commands}")
     }
 
     @Test
@@ -1329,6 +1389,7 @@ class DaemonBundleInstallerTest {
      */
     private class RecordingDeployHost(
         private val daemonInstalled: Boolean = true,
+        private val backupPresent: Boolean = false,
         private val buildResult: RootShell.CommandResult = ok(),
         private val checkResult: RootShell.CommandResult? = ok(),
         private val swapResult: RootShell.CommandResult = ok(),
@@ -1346,6 +1407,7 @@ class DaemonBundleInstallerTest {
             commands += command
             when {
                 commands.size == 1 -> if (daemonInstalled) ok() else RootShell.CommandResult(1, "", "")
+                command == "[ -d \"$BACKUP_DIR\" ]" -> if (backupPresent) ok() else RootShell.CommandResult(1, "", "")
                 command.contains("cp -R ") -> buildResult
                 command == DaemonBundleInstaller.buildSwapCommand() -> {
                     onSwap()
@@ -1434,11 +1496,17 @@ class DaemonBundleInstallerTest {
 
         fun writeStaged(child: String, text: String) = write(STAGING_DIR, child, text)
 
-        /** Whether the process [pid] (as the shell names it) is still there. */
+        /**
+         * Whether the process [pid] (as the shell names it) is still running: there and not a zombie
+         * (a zombie has terminated and only waits to be reaped, which the host may do late).
+         */
         fun isRunning(pid: String): Boolean {
             val id = pid.trim()
             assertTrue(id.matches(Regex("[0-9]+")), "not a pid: `$pid`")
-            return run("kill -0 $id 2>/dev/null").exitCode == 0
+            return run(
+                "st=; { read -r st < /proc/$id/stat; } 2>/dev/null; " +
+                    "if [ -n \"\$st\" ]; then set -- \${st##*) }; [ \"\$1\" != Z ]; else kill -0 $id 2>/dev/null; fi"
+            ).exitCode == 0
         }
 
         /** The start check sessions recorded in the state directory. */

@@ -281,10 +281,13 @@ object AppUpdateManager {
     fun handoffLeftCleanupToPowerAction(): Boolean = handoffRelease.leftToPowerAction
 
     /** The startup recovery of a pending install, one per process at a time ([recoverPendingInstall]). */
-    private val pendingInstallRecovery = PendingInstall.SingleFlight()
+    internal val pendingInstallRecovery = PendingInstall.SingleFlight()
 
     /** True until [recoverPendingInstall] has settled an earlier process's install. Main thread. */
     fun pendingInstallRecoveryRunning(): Boolean = pendingInstallRecovery.current?.isActive == true
+
+    /** What a kiosk engage says while [pendingInstallRecoveryRunning]. */
+    const val PENDING_INSTALL_RECOVERY_MESSAGE = "Finishing the startup update check, so weight stays off. Try again in a moment."
 
     /** Waits for [recoverPendingInstall]; an update waits for it before it starts. */
     suspend fun awaitPendingInstallRecovery() {
@@ -1441,6 +1444,13 @@ object AppUpdateManager {
                             is DaemonBundleInstaller.DeployResult.SkippedNotInstalled -> Unit
                             is DaemonBundleInstaller.DeployResult.Failed -> {
                                 runCatching { RootShell.run("rm -f \"$stagedPath\"") }
+                                if (deployRes.needsRestore) {
+                                    // The previous daemon tree needs restoring by hand: no APK alone, no
+                                    // other update in this process, and the motor locked until reboot.
+                                    blockUpdatesUntilRestart("the previous tonal-daemon needs restoring first (see the README)")
+                                    keepLockUntilRestart = true
+                                    withContext(NonCancellable) { keepMotorLockedUntilReboot(context, localDaemonUrl, null) }
+                                }
                                 val retry = if (deployRes.retryable) " Please retry." else ""
                                 return@withContext UpdateInstallResult.Failed(
                                     "Could not update tonal-daemon: ${deployRes.message}.$retry",
@@ -1523,11 +1533,16 @@ object AppUpdateManager {
                         // disk): a later kiosk process in this boot still finds it, keeps the motor locked
                         // and keeps the relaunch armed while this install may still commit.
                         keepPendingInstall = true
-                        keepMotorLockedUntilReboot(context, localDaemonUrl, pendingStore.takeIf { pendingRecorded })
-                        unsettledInstallMayCommit.set(true)
-                        backgroundScope.launch {
-                            keepRelaunchArmed(UNSETTLED_RELAUNCH_WINDOW_MS) { armRelaunchWithoutRoot(context, it) }
-                        }
+                        // One settlement the update screen's cancel can't cut short (see settleUnsettledInstall).
+                        PendingInstall.settleUnsettledInstall(
+                            handOver = { keepMotorLockedUntilReboot(context, localDaemonUrl, pendingStore.takeIf { pendingRecorded }) },
+                            keepArmed = {
+                                unsettledInstallMayCommit.set(true)
+                                backgroundScope.launch {
+                                    keepRelaunchArmed(UNSETTLED_RELAUNCH_WINDOW_MS) { armRelaunchWithoutRoot(context, it) }
+                                }
+                            }
+                        )
                         return@withContext UpdateInstallResult.Failed(
                             "Could not confirm whether Swonal v${update.versionName} was installed (${outcome.detail}). " +
                                 "${com.swonal.kiosk.util.DevicePower.LOCKED_UNTIL_REBOOT_MESSAGE} " +
@@ -1684,7 +1699,9 @@ object AppUpdateManager {
             val sameBoot = record != null &&
                 PendingInstall.sameBoot(record, PendingInstall.currentBootId(), PendingInstall.currentElapsedMs())
             val installed = record?.let { compareApkStamps(it.stampBefore, installedApkStamp(context)) } ?: InstalledApk.UNKNOWN
-            Triple(store, raw, PendingInstall.decideAtStartup(record, sameBoot, installed))
+            // This boot's reboot marker as it is on disk (not the in-memory flag, set also when writing it failed).
+            val rebootLocked = com.swonal.kiosk.util.DevicePower.markedLockedUntilReboot(context)
+            Triple(store, raw, PendingInstall.decideAtStartup(record, sameBoot, installed, rebootLocked))
         }
         val record = PendingInstall.decode(raw)
         if (freshStart &&

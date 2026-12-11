@@ -244,7 +244,7 @@ Once installed, Swonal Kiosk automatically boots on the Tonal wall display:
 
 #### Recovering tonal-daemon after a failed update
 
-If the kiosk reports that it couldn't put the previous `tonal-daemon` back, it has stopped without deleting anything. Recover by hand before you try another update. Turn the weight off first, and keep every file listed below until the Tonal works again. Run these as root (`su`) on the Tonal, over `adb shell` or Termux.
+If the kiosk reports that it couldn't put the previous `tonal-daemon` back, it has stopped. It deletes nothing you need to recover: at most the update's own tree, once the previous one is back in place. If the swap itself failed and couldn't put the previous tree back, the kiosk also keeps the motor locked until the Tonal restarts. While `tonal-daemon` is missing and `tonal-daemon.bak` exists, it refuses every update. Recover by hand before you try another update. Turn the weight off first, and keep every file listed below until the Tonal works again. Run these as root (`su`) on the Tonal, over `adb shell` or Termux.
 
 1. **See what is there:**
    ```sh
@@ -255,7 +255,8 @@ If the kiosk reports that it couldn't put the previous `tonal-daemon` back, it h
 2. **Put the previous daemon tree back:**
    - If `tonal-daemon` and `tonal-daemon.bak` both exist (the rollback stopped before moving anything), move the update's tree aside: `cd /data/swonal/packages && mv tonal-daemon tonal-daemon.failed && mv tonal-daemon.bak tonal-daemon`.
    - If `tonal-daemon` is missing and `tonal-daemon.bak` exists (a rollback stopped halfway, or a failed swap couldn't put the previous tree back): `cd /data/swonal/packages && mv tonal-daemon.bak tonal-daemon`. If `tonal-daemon.new` is there too, leave it where it is.
-   - If there is no `tonal-daemon.bak`, there is no previous daemon to restore. If `tonal-daemon` is missing, put the update's tree back with `cd /data/swonal/packages && mv tonal-daemon.new tonal-daemon`, or reinstall with the installer (Step 1).
+   - If `tonal-daemon` exists and there is no `tonal-daemon.bak`, the rollback already put the previous daemon back, and only its boot script is left. Leave `tonal-daemon` where it is and go on to Step 3.
+   - With neither `tonal-daemon` nor `tonal-daemon.bak`, there is no previous daemon to restore. Put the update's tree back with `cd /data/swonal/packages && mv tonal-daemon.new tonal-daemon`, or reinstall with the installer (Step 1).
 3. **Put the previous boot script back:**
    - If `/data/adb/98-swonal-daemon.sh.bak` exists: `mv /data/adb/98-swonal-daemon.sh.bak /data/adb/service.d/98-swonal-daemon.sh && chmod 0700 /data/adb/service.d/98-swonal-daemon.sh`.
    - If instead `/data/adb/98-swonal-daemon.sh.created` exists, there was no boot script before the update. Move the update's out of `service.d` (Magisk runs every executable file there at boot): `mv /data/adb/service.d/98-swonal-daemon.sh /data/adb/98-swonal-daemon.sh.update && rm /data/adb/98-swonal-daemon.sh.created`.

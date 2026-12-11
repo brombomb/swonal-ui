@@ -3680,6 +3680,12 @@ class SwonalRepository(
             _effectsFlow.tryEmit(KioskEffect.ShowMessage(message))
             return
         }
+        // An earlier process's update is still being settled at startup: it may lock the motor until
+        // reboot or hand off to a new daemon, so nothing engages until it has decided.
+        if (AppUpdateManager.pendingInstallRecoveryRunning()) {
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage(AppUpdateManager.PENDING_INSTALL_RECOVERY_MESSAGE))
+            return
+        }
         if (engageBlockedWhileAsleep) {
             _effectsFlow.tryEmit(KioskEffect.ShowMessage("Tonal is asleep. Tap the screen to wake it, then engage weight."))
             return

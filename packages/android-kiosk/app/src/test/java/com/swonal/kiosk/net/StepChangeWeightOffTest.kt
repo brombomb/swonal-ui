@@ -2507,6 +2507,37 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `Weight On while the startup update check runs is refused, and Weight Off still goes out`() = withRepo {
+        startRepo()
+        // An earlier process's install is still being settled ([AppUpdateManager.recoverPendingInstall]).
+        val recovery = kotlinx.coroutines.Job()
+        AppUpdateManager.pendingInstallRecovery.start { recovery }
+        try {
+            whileDaemonStreams(weightOn = false) {
+                clearCommands()
+                assertEquals(listOf(AppUpdateManager.PENDING_INSTALL_RECOVERY_MESSAGE), messagesFrom(1) { repo.toggleWeight() })
+                assertTrue("enable_weight" !in motorLog(), "no enable: ${commandTypes()}")
+            }
+            whileDaemonStreams(weightOn = true) {
+                withTimeout(5_000) { while (!repo.isWeightCurrentlyEngaged()) delay(10) }
+                clearCommands()
+                val before = disableRequests()
+                repo.toggleWeight()
+                withTimeout(5_000) { while (disableRequests() == before && "disable_weight" !in commandTypes()) delay(20) }
+            }
+        } finally {
+            recovery.cancel()
+        }
+        // Settled: the same tap engages.
+        whileDaemonStreams(weightOn = false) {
+            clearCommands()
+            delay(400) // past the tap's bounce filter
+            repo.toggleWeight()
+            withTimeout(5_000) { while ("enable_weight" !in motorLog()) delay(20) }
+        }
+    }
+
+    @Test
     fun `Weight On right after a Smart Handle press no frame has shown turns the weight off instead`() = withRepo {
         startRepo()
         startRoutine()

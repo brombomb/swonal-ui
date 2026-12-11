@@ -130,11 +130,23 @@ object DaemonBundleInstaller {
     /** The check could not record its session (or had no boot id to record), so it was not run. */
     internal const val NO_RECORD_EXIT_STATUS = 123
 
+    /**
+     * Exit status of the swap ([buildSwapCommand]) when it failed and could not put the previous tree
+     * back: [DAEMON_DIR] may be missing. Every tree is kept for manual recovery.
+     */
+    internal const val RESTORE_FAILED_EXIT_STATUS = 119
+
     /** Exit status of a check ended by SIGTERM: the deadline's, also if its marker couldn't be written. */
     private const val TERMINATED_EXIT_STATUS = 143
 
     /** Exit status of a Python script that ended with an uncaught exception (SyntaxError, ImportError, …). */
     private const val PYTHON_ERROR_EXIT_STATUS = 1
+
+    /** What the update screen says when the previous daemon tree needs restoring by hand. */
+    internal const val NEEDS_RESTORE_MESSAGE =
+        "the previous tonal-daemon couldn't be put back, so the update stopped before installing the app; " +
+            "the motor stays locked until the Tonal restarts. Restore it first: its files are kept under " +
+            "/data/swonal/packages and /data/adb (see \"Recovering tonal-daemon after a failed update\" in the README)"
 
     /** Longest failure detail passed on to the update screen. */
     private const val MAX_FAILURE_DETAIL_CHARS = 200
@@ -357,9 +369,11 @@ object DaemonBundleInstaller {
         data object SkippedNotInstalled : DeployResult()
         /**
          * [retryable] is false when trying the same update again can't help: the bundle itself failed
-         * its start check, or the device can't run the check in a session of its own.
+         * its start check, or the device can't run the check in a session of its own. [needsRestore]:
+         * the previous daemon tree couldn't be put back ([RESTORE_FAILED_EXIT_STATUS], or found missing
+         * with its backup present), so the APK must not be installed alone and the motor stays locked.
          */
-        data class Failed(val message: String, val retryable: Boolean = true) : DeployResult()
+        data class Failed(val message: String, val retryable: Boolean = true, val needsRestore: Boolean = false) : DeployResult()
     }
 
     /**
@@ -502,6 +516,12 @@ object DaemonBundleInstaller {
     ): DeployResult {
         val existsRes = host.run("[ -d \"$DAEMON_DIR\" ]")
         if (!existsRes.isSuccess) {
+            // No live tree, but a rollback backup: an earlier swap couldn't put it back. Installing the
+            // APK alone would leave no daemon after the next restart, so refuse until it is restored.
+            if (host.run("[ -d \"$DAEMON_BACKUP_DIR\" ]").isSuccess) {
+                host.logError("$DAEMON_DIR is missing but $DAEMON_BACKUP_DIR is there: refusing the update until it is restored")
+                return DeployResult.Failed(NEEDS_RESTORE_MESSAGE, retryable = false, needsRestore = true)
+            }
             return DeployResult.SkippedNotInstalled
         }
 
@@ -567,6 +587,16 @@ object DaemonBundleInstaller {
             // cancellable half-way: the root command runs to the end either way, and a swap that
             // completed is rolled back below if the update was cancelled meanwhile.
             val swapRes = withContext(NonCancellable) { host.run(buildSwapCommand()) }
+            if (swapRes.exitCode == RESTORE_FAILED_EXIT_STATUS) {
+                // The previous tree couldn't be put back: keep every tree (live, staging, backup) for
+                // manual recovery, and stop the update (no APK alone, the motor stays locked).
+                ownsStaging = false
+                host.logError(
+                    "Root deploy of tonal-daemon failed and the previous tree couldn't be put back; left $DAEMON_DIR, " +
+                        "$DAEMON_STAGING_DIR and $DAEMON_BACKUP_DIR as they are: ${describeFailure(swapRes)}"
+                )
+                return DeployResult.Failed(NEEDS_RESTORE_MESSAGE, retryable = false, needsRestore = true)
+            }
             if (!swapRes.isSuccess) {
                 return failDeploy(host, "Daemon deploy failed: ${describeFailure(swapRes)}")
             }
@@ -658,21 +688,23 @@ object DaemonBundleInstaller {
      *
      * The boot script is prepared as [BOOT_SCRIPT_STAGED] and renamed onto [BOOT_SCRIPT] last, so
      * [BOOT_SCRIPT] is either the old or the complete new one. If preparing it fails, the daemon tree
-     * swap is undone too, so a failed swap leaves the old tree live (unless a rename in that undo
-     * fails as well, which the command can't recover from).
+     * swap is undone too, so a failed swap leaves the old tree live. If a rename in that undo fails as
+     * well (or putting the old tree back after the new one couldn't be moved in), it exits
+     * [RESTORE_FAILED_EXIT_STATUS]: the live tree may be missing, and no daemon tree is deleted
+     * (only the boot-script files it staged; the live boot script was never replaced).
      */
     internal fun buildSwapCommand(): String = buildString {
         append("rm -rf \"$DAEMON_BACKUP_DIR\" \"$BOOT_SCRIPT_BACKUP\" \"$BOOT_SCRIPT_CREATED\" \"$LEGACY_BOOT_SCRIPT_BACKUP\" \"$BOOT_SCRIPT_STAGED\" && ")
         append("mkdir -p /data/adb/service.d && ")
         append("mv \"$DAEMON_DIR\" \"$DAEMON_BACKUP_DIR\" && ")
-        append("(mv \"$DAEMON_STAGING_DIR\" \"$DAEMON_DIR\" || (mv \"$DAEMON_BACKUP_DIR\" \"$DAEMON_DIR\"; exit 1)) && ")
+        append("(mv \"$DAEMON_STAGING_DIR\" \"$DAEMON_DIR\" || (mv \"$DAEMON_BACKUP_DIR\" \"$DAEMON_DIR\" && exit 1; exit $RESTORE_FAILED_EXIT_STATUS)) && ")
         append("([ ! -f \"$DAEMON_DIR/start-daemon.sh\" ] || ")
         append("(cp \"$DAEMON_DIR/start-daemon.sh\" \"$BOOT_SCRIPT_STAGED\" && chown 0:0 \"$BOOT_SCRIPT_STAGED\" && ")
         append("chmod 0700 \"$BOOT_SCRIPT_STAGED\" && ")
         append("(if [ -f \"$BOOT_SCRIPT\" ]; then cp \"$BOOT_SCRIPT\" \"$BOOT_SCRIPT_BACKUP\"; else echo > \"$BOOT_SCRIPT_CREATED\"; fi) && ")
         append("mv \"$BOOT_SCRIPT_STAGED\" \"$BOOT_SCRIPT\") || ")
         append("(rm -f \"$BOOT_SCRIPT_STAGED\" \"$BOOT_SCRIPT_BACKUP\" \"$BOOT_SCRIPT_CREATED\"; ")
-        append("mv \"$DAEMON_DIR\" \"$DAEMON_STAGING_DIR\" && mv \"$DAEMON_BACKUP_DIR\" \"$DAEMON_DIR\"; exit 1))")
+        append("mv \"$DAEMON_DIR\" \"$DAEMON_STAGING_DIR\" && mv \"$DAEMON_BACKUP_DIR\" \"$DAEMON_DIR\" && exit 1; exit $RESTORE_FAILED_EXIT_STATUS))")
     }
 
     /**

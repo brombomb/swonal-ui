@@ -4,7 +4,9 @@ import android.content.Context
 import android.os.SystemClock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -156,13 +158,33 @@ internal object PendingInstall {
     /**
      * A handed-over record ([Record.handedOver]) with the new APK running is settled: the install
      * committed, and the persisted marker keeps the motor locked until reboot, so there is no handoff.
-     * With the old or an unreadable APK, it stays locked until reboot, and the install may still commit.
+     * The same when the motor is already [rebootLocked] (`DevicePower`'s marker for this boot was
+     * restored): a process replaced after saving that marker but before marking the record handed
+     * over must not restart the daemon (its replacement would run unlocked until the lock is taken
+     * again); it only waits for the reboot. With the old or an unreadable APK, it stays locked until
+     * reboot, and the install may still commit.
      */
-    fun decideAtStartup(record: Record?, sameBoot: Boolean, installed: InstalledApk): Startup = when {
+    fun decideAtStartup(record: Record?, sameBoot: Boolean, installed: InstalledApk, rebootLocked: Boolean = false): Startup = when {
         record == null -> Startup.NONE
         !sameBoot -> Startup.CLEAR
-        installed == InstalledApk.NEW -> if (record.handedOver) Startup.CLEAR else Startup.HANDOFF
+        installed == InstalledApk.NEW -> if (record.handedOver || rebootLocked) Startup.CLEAR else Startup.HANDOFF
         else -> Startup.LOCK_UNTIL_REBOOT
+    }
+
+    /**
+     * Settles an install whose result was lost: [handOver] moves the motor lock to the reboot lock,
+     * then [keepArmed] starts re-arming the relaunch fallback. Both run to the end even if the caller
+     * is cancelled meanwhile (the update screen can cancel during `pm install`): a hand-over that
+     * switches threads would otherwise resume into the cancelled caller and throw before the
+     * re-arming starts, leaving only the one-shot alarm while the install may still commit.
+     * [keepArmed] runs even if [handOver] throws.
+     */
+    suspend fun settleUnsettledInstall(handOver: suspend () -> Unit, keepArmed: () -> Unit) = withContext(NonCancellable) {
+        try {
+            handOver()
+        } finally {
+            keepArmed()
+        }
     }
 
     /** Stands for a record that couldn't be read at all ([readForStartup]); decodes as one with nothing known. */
@@ -211,7 +233,7 @@ internal object PendingInstall {
      * kiosk process in this boot keeps the relaunch fallback alarm armed ([decideAtStartup]). If the
      * marker didn't reach the disk (false, or it threw), the record stays as it was, so a later kiosk
      * process in this boot still finds one of the two and keeps the motor locked. Null [store]:
-     * nothing recorded, only the marker is written.
+     * nothing recorded, only the marker is written. A malformed record isn't marked (see below).
      */
     fun handOverToRebootLock(store: Store?, markLocked: () -> Boolean): Boolean {
         val marked = try {
@@ -222,7 +244,11 @@ internal object PendingInstall {
         if (marked && store != null) {
             synchronized(storeLock) {
                 runCatching {
-                    val record = decode(store.read())
+                    val raw = store.read()
+                    // Not a malformed value: it decodes as a record with nothing known, and saving that
+                    // would make it a valid record that reads as every later boot's, so it is left as it
+                    // is, for startup to re-stamp ([restampMalformed]).
+                    val record = if (isMalformed(raw)) null else decode(raw)
                     if (record != null && !record.handedOver) store.write(encode(record.copy(handedOver = true)))
                 }
             }
