@@ -835,6 +835,28 @@ export async function createSwonalServer(
           // its board link down. An unflagged one is the kiosk touchscreen's own pick or engage handoff, sent here
           // while the kiosk's local daemon link is down: the daemon turns the weight off first and runs the enable
           // behind it on the attachment shown, as it does over the kiosk's local link.
+          // A flagged weight names the lifter it is for: refused, before anything reaches the motor, if another
+          // lifter is active here by now (a switch committed while it was on its way), so it never loads for them.
+          // Its request is never routed, so no load_applied can report it loaded. Not passed on to the daemon.
+          const forUserId = msg.forUserId;
+          delete msg.forUserId;
+          if (
+            type === 'set_weight' &&
+            clientFlagged &&
+            typeof forUserId === 'string' &&
+            forUserId !== sessionCoordinator.getState().activeUserId
+          ) {
+            console.warn('[ws] refused a step weight for a lifter who is no longer active');
+            client.send(
+              JSON.stringify({
+                type: 'error',
+                code: 'LIFTER_CHANGED',
+                command: 'set_weight',
+                message: 'Refused: another lifter is active',
+              })
+            );
+            return;
+          }
           if (type === 'set_accessory' && clientFlagged && daemonConnected) {
             const refusal = commandDaemon.loadRefusal(monoNowMs());
             if (refusal) {

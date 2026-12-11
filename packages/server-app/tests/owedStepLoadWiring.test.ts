@@ -320,6 +320,12 @@ describe('the web client owes a step load refused while the weight is on (server
       chosen.indexOf('lifterChangeSeqRef.current += 1;')
     );
     expect(chosen).not.toMatch(/await |setTimeout|requestAnimationFrame/);
+    // Every weight sent or owed here names its lifter, so server-app refuses it if it made another lifter active
+    // first (a switch committed there while the weight, or an owed one's delivery, was on its way).
+    const intent = callback('sendStepIntent');
+    expect(intent).toContain('const lifter = userId || chosenLifterRef.current;');
+    expect(intent).toContain('const sentLoad = forLifter && lifter ? { ...forLifter, forUserId: lifter } : forLifter;');
+    expect(intent.indexOf('owedStepLoad.sent(accessory, sentLoad,')).toBeGreaterThan(intent.indexOf('const sentLoad ='));
     // Nothing but comments between the count and the drop: no return or guard can skip it.
     const afterCount = chosen.slice(chosen.indexOf('lifterChangeSeqRef.current += 1;') + 'lifterChangeSeqRef.current += 1;'.length);
     const between = afterCount.slice(0, afterCount.indexOf('owedLoadEmptied(owedStepLoad.lifterChanged());'));
@@ -358,7 +364,7 @@ describe('the web client owes a step load refused while the weight is on (server
     const gate = flagged
       .replace(/\s+/g, ' ')
       .indexOf(
-        'const sentLoad = weightForChosenLifter( load, userId, lifterSeq, lifterChangeSeqRef.current, chosenLifterRef.current );'
+        'const forLifter = weightForChosenLifter(load, userId, lifterSeq, lifterChangeSeqRef.current, chosenLifterRef.current);'
       );
     expect(gate).toBeGreaterThan(0);
     expect(

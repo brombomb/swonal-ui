@@ -3,6 +3,7 @@ import WebSocket, { WebSocketServer } from 'ws';
 import type { AddressInfo } from 'net';
 import { prisma } from '../src/server/db';
 import { createSwonalServer, LOAD_ACK_ROUTE_MS, SwonalServerHandle } from '../src/server/index';
+import { DEFAULT_USERS } from '../prisma/seed';
 
 // The daemon answers a flagged set_weight / set_accessory that went to the motor with load_applied, naming the
 // request the load named. The server forwards the load under an id of its own and sends the answer to the client whose
@@ -223,5 +224,52 @@ describe("the daemon's load_applied goes to the client whose load it answers", (
     await until('the daemon link back', () => daemonSocket !== null, 8000);
     await answer('set_weight', dropped.request);
     expect(appliedTo(gotA)).toEqual([]);
+  });
+
+  it("refuses a weight named for a lifter a committed switch replaced: nothing reaches the motor, none is routed", async () => {
+    const liftersA = DEFAULT_USERS.USER_ONE_ID;
+    const liftersB = DEFAULT_USERS.USER_TWO_ID;
+    const activeIs = async (userId: string) =>
+      until(`${userId} active`, () =>
+        gotA.some((m) => m.type === 'session_state' && (m.state as { activeUserId?: string }).activeUserId === userId)
+      );
+    gotA.length = 0;
+    gotB.length = 0;
+    b.send(JSON.stringify({ type: 'set_active_user', userId: liftersA }));
+    await activeIs(liftersA);
+    await weightOff();
+    const before = toDaemon.length;
+    // The order found in review: B's switch is committed here, then A's owed weight arrives (sent before this client
+    // heard of the switch). Refused to its sender, and nothing goes to the motor.
+    b.send(JSON.stringify({ type: 'set_active_user', userId: liftersB }));
+    a.send(
+      JSON.stringify({ type: 'set_weight', weight_lb: 60, require_disengaged: true, request: 'owed-a-x', forUserId: liftersA })
+    );
+    await until('the refusal', () => gotA.some((m) => m.code === 'LIFTER_CHANGED'));
+    expect(gotA.filter((m) => m.type === 'error')).toEqual([
+      { type: 'error', code: 'LIFTER_CHANGED', command: 'set_weight', message: 'Refused: another lifter is active' },
+    ]);
+    // To its sender only: the other client switched, and its own loads were never refused.
+    expect(gotB.some((m) => m.type === 'error')).toBe(false);
+    // The same order on one socket: the switch first, then the stale weight.
+    gotA.length = 0;
+    a.send(JSON.stringify({ type: 'set_active_user', userId: liftersA }));
+    a.send(
+      JSON.stringify({ type: 'set_weight', weight_lb: 70, require_disengaged: true, request: 'owed-a-y', forUserId: liftersB })
+    );
+    await until('the second refusal', () => gotA.some((m) => m.code === 'LIFTER_CHANGED'));
+    // A weight for the lifter now active goes, without the lifter's name, and only its answer reaches its sender.
+    const current = await load(a, {
+      type: 'set_weight',
+      weight_lb: 45,
+      require_disengaged: true,
+      request: 'owed-a-z',
+      forUserId: liftersA,
+    });
+    expect(toDaemon.slice(before).filter((m) => m.type === 'set_weight')).toEqual([current]);
+    expect(current.weight_lb).toBe(45);
+    expect(current).not.toHaveProperty('forUserId');
+    await answer('set_weight', current.request);
+    expect(appliedTo(gotA)).toEqual([{ type: 'load_applied', command: 'set_weight', request: 'owed-a-z' }]);
   });
 });

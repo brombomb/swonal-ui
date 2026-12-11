@@ -153,8 +153,9 @@ export const OWED_LOAD_FRESH_MS = 500;
  * awaited something ([takenSeq]: a set log before it was posted, -1 when another lifter than the set's was chosen
  * already; a workout start before its request; a lifter switch after choosing the lifter, before loading their
  * records), the count has moved since ([nowSeq]), and the lifter chosen now ([chosenNow]) isn't the one the weight is
- * for ([forLifter]). Server-app's flagged loads name no lifter, so sent now (or owed until the weight is off) it would
- * load for one who never chose it: left out, as a kiosk drops a step load for a lifter no longer active. The lifter it
+ * for ([forLifter]). Sent now (or owed until the weight is off) it would be for one who never chose it: left out, as a
+ * kiosk drops a step load for a lifter no longer active (server-app refuses one naming a lifter it no longer has active,
+ * but one this client has chosen already may not be the server's yet). The lifter it
  * is for chosen again (a workout start's own switch to its lifter, a switch confirmed after a stale report) keeps it.
  * A send that takes no count (a step change) keeps its weight.
  */
@@ -181,7 +182,10 @@ export function flaggedStepLoadMessages(
   const messages: Record<string, unknown>[] = [];
   if (accessory) messages.push(withRequest(setAccessoryMessage(accessory, true), requests.accessory));
   if (load) {
-    messages.push(withRequest(setWeightMessage(load.weightLb, load.mode, load.modifierPct, true), requests.load));
+    const weight = setWeightMessage(load.weightLb, load.mode, load.modifierPct, true);
+    // The lifter it is for: server-app refuses it if another lifter is active by the time it arrives.
+    if (load.forUserId) weight.forUserId = load.forUserId;
+    messages.push(withRequest(weight, requests.load));
   }
   return messages;
 }

@@ -17,6 +17,11 @@ export interface WeightLoad {
    * than load [weightLb]. server-app has no Auto-Adjust, so its flagged set_weight carries the step's own weight.
    */
   auto?: { exerciseId: string; targetReps: number };
+  /**
+   * The lifter this weight is for: server-app refuses it (LIFTER_CHANGED) if another lifter is active there by the
+   * time it arrives, so a load on its way when a switch is committed never loads for the next lifter.
+   */
+  forUserId?: string;
 }
 
 /** The load a routine [step] asks for: its weight, mode and modifier, and for an AUTO step what picks the lifter's. */
@@ -201,10 +206,14 @@ export function isStepLoadRefusal(notice: string): boolean {
     notice === STEP_LOAD_REFUSED_WEIGHT_ON ||
     notice === STEP_LOAD_REFUSED_LINK_LOST ||
     notice === STEP_LOAD_OWED_WEIGHT_ON ||
-    notice === STEP_LOAD_NOT_LOADED
+    notice === STEP_LOAD_NOT_LOADED ||
+    notice === STEP_LOAD_REFUSED_LIFTER_CHANGED
   );
 }
 export const LOAD_REFUSED_LOCKED = "The kiosk is locked, so that change didn't load.";
+/** server-app refused a step's weight meant for a lifter who is no longer the active one (LIFTER_CHANGED). */
+export const STEP_LOAD_REFUSED_LIFTER_CHANGED =
+  "Another lifter was picked before this step's weight reached the motor, so it was not loaded. Set the weight for the lifter now lifting.";
 
 /**
  * Whether this client's last set_weight and last set_accessory were each app-made (a step's), kept apart so a
@@ -238,6 +247,7 @@ export function refusalNotice(
   }
   if (msg.code === 'LINK_LOST') return appLoad ? STEP_LOAD_REFUSED_LINK_LOST : LOAD_REFUSED_LINK_LOST;
   if (msg.code === 'LOCKED') return LOAD_REFUSED_LOCKED;
+  if (msg.code === 'LIFTER_CHANGED') return STEP_LOAD_REFUSED_LIFTER_CHANGED;
   if (msg.code === undefined && msg.command === 'set_weight' && typeof msg.message === 'string' && msg.message) {
     return msg.message;
   }

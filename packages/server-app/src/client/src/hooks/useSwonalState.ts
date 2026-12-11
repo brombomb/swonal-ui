@@ -756,7 +756,7 @@ export function useSwonalState() {
     appLoadSeqAtStepChangeRef.current = appLoadSeqRef.current;
   }, [stepKey, routineSteps]);
   // Another lifter is active: a step weight owed since the weight was on was the previous lifter's, so it is
-  // dropped (server-app's flagged loads name no lifter). The step's owed attachment stays. The lifter the server
+  // dropped (server-app would refuse it too, as its weight names that lifter). The step's owed attachment stays. The lifter the server
   // last named: wherever a new one comes in (a session_state, the bootstrap's snapshot) it is dropped there, before
   // the render (sessionLifterSeen); this effect covers the rest.
   const sessionLifterRef = useRef(sessionState.activeUserId);
@@ -1085,13 +1085,12 @@ export function useSwonalState() {
       // A weight asked for across an await (a set log's next step, a workout start's first, a switch's suggested
       // weight: lifterSeq) with another lifter chosen since is left out: never sent, nor owed, for a lifter who
       // didn't choose it. The step's attachment still goes.
-      const sentLoad = weightForChosenLifter(
-        load,
-        userId,
-        lifterSeq,
-        lifterChangeSeqRef.current,
-        chosenLifterRef.current
-      );
+      const forLifter = weightForChosenLifter(load, userId, lifterSeq, lifterChangeSeqRef.current, chosenLifterRef.current);
+      // Named for its lifter (the one asked for, else the one chosen here), owed or not: server-app refuses it
+      // (LIFTER_CHANGED) if it has made another lifter active by the time it arrives, so a delivery on its way when
+      // a switch is committed there never loads for the next lifter.
+      const lifter = userId || chosenLifterRef.current;
+      const sentLoad = forLifter && lifter ? { ...forLifter, forUserId: lifter } : forLifter;
       owedLoadEmptied(owedStepLoad.sent(accessory, sentLoad, workoutStartSeqRef.current, performance.now()));
       if (!accessory && !sentLoad) return true;
       appLoadSeqRef.current += 1;
@@ -2312,8 +2311,8 @@ export function useSwonalState() {
             const ex = exercises.find((e) => e.id === nextStep.exerciseId);
             // For the lifter who logged the set: if another lifter became active while it was logged (a switch
             // keeps the session), a kiosk drops it instead of loading this lifter's next step for them. On
-            // server-app (or a kiosk without step loads) the two flagged loads name no lifter and go to whoever is
-            // active, only with the weight off on a daemon at v2.10.0 or later (known limit 19); with another lifter
+            // server-app the flagged weight names this lifter and is refused there if another lifter is active by
+            // the time it arrives; a kiosk without step loads doesn't check it (known limit 19). With another lifter
             // chosen since this log began (lifterSeq), the weight is left out, never sent or owed for them.
             const asked = sendStepIntent(
               ex ? resolveAccessory(ex.accessory, nextStep.accessory) : null,

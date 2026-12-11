@@ -1457,6 +1457,25 @@ describe('flaggedStepLoadMessages: what a step load or a delivery sends', () => 
     expect(sent[1]).toMatchObject({ type: 'set_weight', weight_lb: 60, profile: 'standard' });
   });
 
+  it('names the lifter a weight is for, on the weight only, also when an owed one is delivered', () => {
+    const forA: WeightLoad = { ...LOAD, forUserId: 'lifter-a' };
+    const sent = flaggedStepLoadMessages({ accessory: 'BAR', load: forA });
+    expect(sent[0]).toEqual({ type: 'set_accessory', accessory: 'BAR', require_disengaged: true });
+    expect(sent[1]).toMatchObject({ type: 'set_weight', weight_lb: 60, require_disengaged: true, forUserId: 'lifter-a' });
+    expect(flaggedStepLoadMessages({ accessory: null, load: LOAD })[0]).not.toHaveProperty('forUserId');
+    // Owed while the weight was on, then delivered: still named for its lifter, so server-app can refuse it if
+    // another lifter is active there by the time it arrives.
+    const owed = new OwedStepLoad();
+    owed.sent(null, forA, STEP, 0);
+    expect(owed.refused('set_weight', 'ENGAGED', STEP, 0, next())).toBe('owed');
+    expect(owed.frame(off(), STEP, true, 0, next())).toBeNull();
+    const delivery = owed.frame(off(), STEP, true, SETTLE, next());
+    expect(delivery && 'deliver' in delivery ? flaggedStepLoadMessages(delivery.deliver)[0] : null).toMatchObject({
+      type: 'set_weight',
+      forUserId: 'lifter-a',
+    });
+  });
+
   it('sends nothing for a part not owed, and never an enable, toggle or disable', () => {
     expect(flaggedStepLoadMessages({ accessory: null, load: null })).toEqual([]);
     expect(flaggedStepLoadMessages({ accessory: null, load: LOAD }).map((m) => m.type)).toEqual(['set_weight']);
