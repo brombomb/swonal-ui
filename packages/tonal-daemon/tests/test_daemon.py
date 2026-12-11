@@ -1350,7 +1350,8 @@ async def test_a_custom_switch_that_leaves_the_port_closed_turns_a_live_controll
             )
         else:
             assert bridge.state == "FAULT"
-            assert bridge.weight_enabled is (off == "fails")
+            # Possibly on, also when only the latch read on: the write failed.
+            assert bridge.weight_enabled is True
             assert "WEIGHT OFF failed too" in res["message"]
             assert "the weight may be on" in res["message"]
     finally:
@@ -4242,7 +4243,7 @@ async def test_an_idle_reinit_during_which_fault_is_entered_stays_in_fault(monke
             raise TypeError("frame build failed")
         return real_build()
 
-    post_write: list = []  # the baselines the bridge recorded once a disengage write returned
+    post_write: list = []  # the receive-stream marks the bridge recorded once a write returned
     real_write_disengage = bridge._write_disengage
 
     async def write_disengage(ctrl_, *args, **kwargs):
@@ -4264,13 +4265,18 @@ async def test_an_idle_reinit_during_which_fault_is_entered_stays_in_fault(monke
         assert await _wait_for(lambda: bridge.state == "FAULT")
         if failsafe == "latched_on":
             # Past the re-init's lock; the fake's write leaves the latch reading off. Once the
-            # bridge has recorded the write's end, a later sample reads off.
+            # bridge has recorded the write's end, a sample sent after it reads off.
             assert await _wait_for(lambda: len(post_write) >= 1)
-            baseline = post_write[-1]
-            assert await _wait_for(
-                lambda: ctrl.telemetry is not baseline
-                and getattr(ctrl.telemetry, "device_enabled", None) is False
-            )
+            mark_ = post_write[-1]
+            assert mark_.rx is not None
+
+            def qualifying_off():
+                sample = ctrl.telemetry  # one sample for both checks
+                return getattr(sample, "device_enabled", None) is False and mark_.rx.after(
+                    sample, mark_
+                )
+
+            assert await _wait_for(qualifying_off)
         else:
             assert await _wait_for(lambda: ("ctrl", "disable_resistance") in log[mark:])
         assert not init.done()
@@ -10135,5 +10141,100 @@ async def test_disabling_experimental_modes_writes_no_profile_until_the_next_ena
         assert writes[:2] == ["configure_resistance", "enable_resistance"]
         assert ctrl.configured_profile == ResistanceProfile.for_mode(40.0, ResistanceMode.BASIC)
         assert bridge._pending_experimental_revert is False
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_a_profile_chosen_after_an_experimental_opt_out_is_kept_at_the_next_enable():
+    """Opting out of experimental modes with the weight off defers the revert to the next
+    enable. A supported profile the lifter then chooses (Chains here), once written, ends that
+    pending revert: the next enable engages Chains, not Standard. A profile write that fails
+    leaves the revert pending."""
+    from swolectl.messages import ResistanceMode, ResistanceProfile
+
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    fail = {"on": False}
+
+    def configure(profile):
+        log.append(("ctrl", "configure_resistance"))
+        if fail["on"]:
+            raise OSError(5, "write failed: [Errno 5] I/O error")
+        ctrl.configured_profile = profile
+
+    ctrl.configure_resistance = configure
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    await bridge.initialize()
+    try:
+        await bridge.set_experimental_modes_enabled(True)
+        await bridge.set_target_weight(40.0, "perturbation", 25)
+        assert await _wait_for(bridge._board_disengage_confirmed)
+        await bridge.set_experimental_modes_enabled(False)
+        assert bridge._pending_experimental_revert is True
+        fail["on"] = True
+        with pytest.raises(OSError):
+            await bridge.set_target_weight(40.0, "chains", 30)
+        assert bridge._pending_experimental_revert is True  # nothing replaced it
+        fail["on"] = False
+        await bridge.set_target_weight(40.0, "chains", 30)
+        assert bridge._pending_experimental_revert is False
+        chains = ctrl.configured_profile
+        await bridge.enable_resistance()
+        assert bridge.profile_mode == "chains"
+        assert ctrl.configured_profile is chains  # not rewritten as Standard
+        assert ctrl.configured_profile != ResistanceProfile.for_mode(40.0, ResistanceMode.BASIC)
+    finally:
+        await _stop_loop(bridge)
+
+
+@pytest.mark.parametrize("link", ["writable", "read_only"])
+async def test_a_failed_weight_off_with_the_weight_recorded_off_counts_it_possibly_on(link):
+    """An automatic WEIGHT OFF with the weight recorded off (e.g. the kiosk's WebSocket closing)
+    whose write fails on a link that can send one leaves the weight possibly on, not just FAULT:
+    /health must not report it off, and the watchdogs keep retrying the disengage. A read-only
+    link can't send one: its record is left as it was."""
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    cfg = make_test_config(mock_mode=False, watchdog_timeout_sec=60.0)
+    if link == "read_only":
+        cfg["safety"]["allow_motor_commands"] = False
+    bridge = MotorBridge(cfg, controller=ctrl)
+    await bridge.initialize()
+    try:
+        assert bridge.weight_enabled is False
+
+        def disable_times_out():
+            log.append(("ctrl", "disable_resistance"))
+            raise TimeoutError("write timed out")  # not a link error: the link stays up
+
+        ctrl.disable_resistance = disable_times_out
+        with pytest.raises(Exception):
+            await bridge._disable_resistance_unlocked()
+        assert bridge.state == "FAULT"
+        assert not bridge._link_lost
+        assert bridge.weight_enabled is (link == "writable")
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_a_maintenance_acquire_after_a_stuck_stop_keeps_the_weight_possibly_on():
+    """After a stuck stop's FAULT (the weight counted possibly on), a maintenance-lock acquire
+    still sends WEIGHT OFF, but like the cutoffs it reports nothing off: a returned write is not
+    proof the board disengaged."""
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    await bridge.initialize()
+    try:
+        bridge._stuck_stop_kinds = {"watchdog"}  # as _supervise_loop_stop() leaves it
+        bridge.state = "FAULT"
+        bridge.weight_enabled = True
+        assert bridge._cutoff_stop_held()
+        mark = len(log)
+        await bridge.set_maintenance_lock(True)
+        assert ("ctrl", "disable_resistance") in log[mark:]
+        assert bridge.maintenance_locked is True
+        assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is True
     finally:
         await _stop_loop(bridge)

@@ -292,7 +292,10 @@ class ModeSwitcher:
             # Safely zero load and disable power stage.
             # If the serial FD is already stale/disconnected (Errno 5 I/O error) and weight is
             # not engaged, log and proceed to release_port() so Stock handoff isn't bricked.
-            # "Not engaged" includes the board's own latch reading (_weight_possibly_on()).
+            # "Not engaged" includes the board's own latch reading (_weight_possibly_on()). A
+            # WEIGHT OFF that failed on a link that could send it counts the weight possibly on
+            # (see MotorBridge._disable_resistance_unlocked()), this one included, so after one
+            # the switch is refused until a re-init or reconnect confirms the board off.
             nonlocal off_failed
             try:
                 await self.motor_bridge.disable_resistance()

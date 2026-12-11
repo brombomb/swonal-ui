@@ -1650,6 +1650,7 @@ class MotorBridge:
         self.modifier_pct = int(effective_mod if profile in MODIFIER_PROFILES else modifier_pct)
         self.last_interaction = time.monotonic()
 
+        written = self.mock_mode
         if self._controller and not self.mock_mode:
             try:
                 if hasattr(self._controller, "configure_resistance") and callable(
@@ -1686,7 +1687,9 @@ class MotorBridge:
                         await _finish_even_if_cancelled(
                             _invoke_controller(self._controller.configure_resistance, profile_obj)
                         )
+                        written = True
                     except ImportError:
+                        # A weight only, no mode: it doesn't replace the board's profile.
                         await _finish_even_if_cancelled(
                             _invoke_controller(
                                 self._controller.configure_resistance, self.target_weight_lb
@@ -1701,9 +1704,15 @@ class MotorBridge:
                             modifier_pct=self.modifier_pct,
                         )
                     )
+                    written = True
             except Exception:
                 self.target_weight_lb, self.profile_mode, self.modifier_pct = previous_state
                 raise
+        if written:
+            # The motor now holds the profile just chosen (mock: models it). With experimental
+            # modes off that is a supported one (experimental profiles are refused above), so a
+            # pending revert to standard is done: the next enable must not overwrite it.
+            self._pending_experimental_revert = False
 
     def _check_disengaged_for_load(self) -> None:
         """Raise MotorLoadRefused unless a ``require_disengaged`` load may go to the motor now."""
@@ -2022,7 +2031,7 @@ class MotorBridge:
     ) -> None:
         """Send the disengage. With report_off False (the telemetry-loop fail-safe, and its cleanup
         of an enable that ended in its FAULT), only the write: weight_enabled and the state stay
-        as they were. hold_on (a cutoff's stop after a stuck stop's FAULT, see _run_loop_stop())
+        as they were if it returns (a failure still sets FAULT). hold_on (a cutoff's stop after a stuck stop's FAULT, see _run_loop_stop())
         does the same, without the fail-safe's own bookkeeping; None (an automatic disengage, see
         disengage_automatically()) decides it here: under the command lock, or at once when it goes
         past a bring-up's lock. Either way the board
@@ -2067,9 +2076,17 @@ class MotorBridge:
             try:
                 await self._write_disengage(self._controller, held=hold_on)
             except Exception as exc:
-                # Keep weight_enabled=True and enter FAULT so watchdogs keep retrying disengage
+                # FAULT. A WEIGHT OFF that would have reported the weight off (a client's, a
+                # cutoff's, an automatic one, also sent with the weight recorded off) leaves it
+                # possibly on instead on a link that can send one, so /health doesn't report it
+                # off and the watchdogs keep retrying the disengage. A read-only link can't send
+                # one: its record is left as it was. The fail-safe's own write (report_off False)
+                # leaves weight_enabled as it was (a failure still sets FAULT): it retries at its
+                # own rate whatever the record says.
                 logger.critical("Hardware disable_resistance FAILED: %s", exc)
                 self.state = "FAULT"
+                if report_off and not self._read_only_link():
+                    self.weight_enabled = True
                 raise
         if not report_off or hold_on:
             return
@@ -2253,7 +2270,9 @@ class MotorBridge:
             # board's newest state (see automatic_disengage_wanted()).
             if self.maintenance_locked and self.automatic_disengage_wanted():
                 try:
-                    await self._disable_resistance_unlocked()
+                    # hold_on None: after a stuck stop's FAULT it reports nothing off, like the
+                    # cutoffs and the other automatic disengages (see _run_loop_stop()).
+                    await self._disable_resistance_unlocked(hold_on=None)
                 except MotorPortReleasedError as exc:
                     # Stock mode: nothing can be sent. The lock still holds (it blocks the next
                     # engage), and the weight stays counted as possibly on, but the acquire is
