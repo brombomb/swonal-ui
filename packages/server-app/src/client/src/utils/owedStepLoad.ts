@@ -73,23 +73,27 @@ export class OwedLoadSession {
  * What a frame (or a load_applied, or a refusal: [takeRefusalEnd]) did to the owed load: sent it ([partial]: a part
  * of it was dropped since it was owed, by a lifter change or a change someone else made, so not all of it loads),
  * dropped it (and why), its load_applied answered all of a sent delivery ([delivered]: it loaded, with nothing owed),
- * or nothing. [unconfirmed]: nothing is left to send, but a part of it only a frame showed on the motor (from a daemon
- * that doesn't answer loads, or a value someone else set after this client's was refused: either may be a write still
- * in flight, which can fail), so whether it is on the motor isn't known.
+ * a frame showed all that was owed set by someone else and that is known to be on the motor ([satisfied]: only an
+ * attachment, [shownIsSet]: nothing left to send, and nothing wrong), or nothing. [unconfirmed]: nothing is left to
+ * send, but a weight of it only a frame showed on the motor (from a daemon that doesn't answer loads, or a value
+ * someone else set after this client's was refused: either may be a write still in flight, which can fail), so
+ * whether it is on the motor isn't known.
  */
 export type OwedFrameResult =
   | { deliver: StepLoadParts; partial: boolean; requests: StepLoadRequests }
   | { dropped: 'link' | 'changed' | 'step' }
+  | { satisfied: true }
   | { delivered: true }
   | { unconfirmed: true }
   | null;
 
 /**
  * What a refusal of this client's step load meant ([OwedStepLoad.refused]): the part is owed; nothing is owed, as a
- * live frame shows its value on the motor, but only that frame does ('unconfirmed': this client's write never ran, so
+ * live frame shows its weight on the motor, but only that frame does ('unconfirmed': this client's write never ran, so
  * the value is what the motor held, or someone else's write, perhaps still in flight, and nothing tells which: the
- * lifter is told to check the weight); nothing more to tell now ('applied': a part its own load_applied answered, one
- * the motor shows another value for since it landed, a delivery's part still awaiting its load_applied
+ * lifter is told to check the weight); nothing more to tell now ('applied': an attachment a fresh frame shows, which
+ * is set ([shownIsSet]), a part its own load_applied answered, one the motor shows another value for since it landed,
+ * a delivery's part still awaiting its load_applied
  * ([OwedStepLoad.takeRefusalEnd] says how that wait ended), or an unconfirmed one while the rest of the step's load is
  * still owed or awaited, whose end then says it); or it is nothing of this client's step load to owe.
  */
@@ -242,10 +246,11 @@ interface SentLoad extends StepLoadParts {
   /**
    * How a delivery's part ended without loading for sure, kept apart from [awaiting]: 'changed' when a frame showed
    * someone else's value land for it instead, 'failed' when an error answered it ([OwedStepLoad.deliveryFailed]),
-   * 'unconfirmed' when only a frame showed it: from a daemon that doesn't answer loads (its frames show a weight's
-   * target while the write is still in flight, and the write can still fail), or, from any daemon, a value someone
-   * else set after this client's part was refused ([OwedStepLoad.refused], [OwedStepLoad.frame]). A part its
-   * load_applied answered, or that the lifter set themselves, has none. What the end of the wait reports follows it
+   * 'unconfirmed' when only a frame showed a weight: from a daemon that doesn't answer loads (its frames show a
+   * weight's target while the write is still in flight, and the write can still fail), or, from any daemon, a value
+   * someone else set after this client's part was refused ([OwedStepLoad.refused], [OwedStepLoad.frame]). Never an
+   * attachment a frame showed: that is set ([shownIsSet]). A part its load_applied answered, or that the lifter set
+   * themselves, has none. What the end of the wait reports follows it
    * ([waitEnd]).
    */
   outcome: Record<PartKey, PartOutcome>;
@@ -297,6 +302,16 @@ function emptiedByWaitEnd(sent: SentLoad): OwedEmptied {
 
 /** An owed part's key in [StepLoadParts]. */
 type PartKey = 'accessory' | 'load';
+
+/**
+ * Whether a live frame showing [key]'s value means it is on the motor. The attachment, yes: the daemon only records it
+ * (`set_accessory` writes nothing to the motor board), and only once it is set, so its frames show what it holds and no
+ * write of it is ever in flight. A weight, no: the daemon shows a weight's target before its write returns, and that
+ * write can still fail and put the previous one back, so only its own load_applied confirms it.
+ */
+function shownIsSet(key: PartKey): boolean {
+  return key === 'accessory';
+}
 
 /** Neither part. */
 function neither(): Record<PartKey, boolean> {
@@ -495,21 +510,23 @@ export class OwedStepLoad {
       // Still awaited: a part that waits for its load_applied, which no frame lands ([frame]). With it on the motor
       // and this refusal its answer, nothing is left to wait for. (A frame showing it ended any other's wait.)
       const awaited = sent.awaiting[key];
+      // Seen land, but the motor shows something else now: someone else changed it since, which stands.
+      const showsNow = this.isOnMotor(sent, key);
+      // An attachment a frame shows is on the motor ([shownIsSet]): nothing is unconfirmed about it.
+      const shownSet = showsNow && shownIsSet(key);
       if (awaited) {
         sent.awaiting[key] = false;
         // Refused, so this request's own write never ran: only the frame shows the value (someone else's write, which
         // may still be in flight and fail), so it isn't known to have loaded, and no load_applied will say it did.
-        sent.outcome[key] = 'unconfirmed';
+        if (!shownSet) sent.outcome[key] = 'unconfirmed';
         // That ended the wait with nothing owed: said at once ([takeRefusalEnd]), as [frame] says it for a part shown.
         if (!isAwaiting(sent) && this.owed === null) this.refusalEnd = endOfWait(sent);
       }
       // Its own load_applied answered it already: this refusal can't be that request's, and it loaded.
       const confirmed = !awaited && sent.request[key] !== null && sent.seen[key] && sent.outcome[key] === null;
-      // Seen land, but the motor shows something else now: someone else changed it since, which stands.
-      const showsNow = this.isOnMotor(sent, key);
       if (key === 'accessory') sent.accessory = null;
       else sent.load = null;
-      if (awaited || confirmed || !showsNow) return 'applied';
+      if (awaited || confirmed || shownSet || !showsNow) return 'applied';
       // Otherwise (a step load, not a delivery, or a delivery's part only a frame showed) nothing is owed, as the
       // motor shows the value, but only a frame shows it: what the motor held before this send, or someone else's
       // write still in flight that can fail. Frames don't tell them apart (a daemon shows a write's target before the
@@ -610,9 +627,9 @@ export class OwedStepLoad {
           if (sent.request[key] !== null && sent.awaiting[key]) continue;
           // Shown after something else: it landed. Shown with nothing else seen since the send, it may be what the
           // motor held before the daemon took it, so a refusal coming later can still be this send's. Either way only
-          // a frame showed it (no load_applied): not confirmed.
+          // a frame showed it (no load_applied): a weight isn't confirmed; an attachment is set ([shownIsSet]).
           if (sent.differed[key]) sent.seen[key] = true;
-          if (sent.awaiting[key]) sent.outcome[key] = 'unconfirmed';
+          if (sent.awaiting[key] && !shownIsSet(key)) sent.outcome[key] = 'unconfirmed';
           sent.awaiting[key] = false;
           continue;
         }
@@ -662,8 +679,9 @@ export class OwedStepLoad {
     const emptied = this.emptied();
     if (emptied === 'partial') return { dropped: 'changed' };
     if (emptied === 'unconfirmed') return { unconfirmed: true };
-    // A part a frame settled is 'unconfirmed' ([shownOnly]), never clean. Nothing owed now otherwise means a delivery's
-    // part is still awaited: the end of its wait says how it ended.
+    // Only an attachment a frame settled can leave it clean ([shownOnly]): someone else set it, nothing is wrong.
+    if (emptied === 'clean') return { satisfied: true };
+    // Nothing owed now otherwise means a delivery's part is still awaited: the end of its wait says how it ended.
     if (this.owed === null) return null;
     if (!linkUp || frame.weight_enabled !== false || frame.mode === 'STOCK') {
       owed.offSinceMs = null;
@@ -854,12 +872,14 @@ export class OwedStepLoad {
 
   /**
    * A frame showed owed [key] on the motor, which settled it: this client's part was refused, so that is someone
-   * else's value, and perhaps a target whose write is still in flight and can fail (from any daemon: a load_applied
-   * answers only its own sender). So the last send's part isn't known to be on the motor ([SentLoad.outcome]), however
-   * the rest of its wait then ends. Leaves one that failed or someone else changed as it was.
+   * else's value. An attachment is then set ([shownIsSet]): nothing to note. A weight may be a target whose write is
+   * still in flight and can fail (from any daemon: a load_applied answers only its own sender), so the last send's
+   * part isn't known to be on the motor ([SentLoad.outcome]), however the rest of its wait then ends. Leaves one that
+   * failed or someone else changed as it was.
    */
   private shownOnly(key: PartKey): void {
     const sent = this.lastSent;
+    if (shownIsSet(key)) return;
     if (sent !== null && sent.outcome[key] === null) sent.outcome[key] = 'unconfirmed';
   }
 

@@ -1378,6 +1378,9 @@ export function useSwonalState() {
           // Only frames showed it (an older daemon's, or someone else's value after this client's was refused): not
           // known to be on the motor, and the lifter is told to check the weight. A frame never clears the notice.
           owedLoadUnconfirmed();
+        } else if (owed && 'satisfied' in owed) {
+          // Someone else set the owed attachment, which a frame shows for sure: nothing left to load, nothing wrong.
+          clearOwedNotice();
         } else if (owed && 'dropped' in owed) {
           // Dropped. Also on a tapped Start or Finish (it moves the step on before its request goes out): if
           // that fails and the step stays, the lifter is told it won't load. A real step change clears it.
@@ -1587,7 +1590,8 @@ export function useSwonalState() {
             // A step's load refused because the weight is on is owed for the step shown: it goes out once the
             // weight is off (OwedStepLoad), and the lifter is told so. A part a live frame already shows on the
             // motor (a step that keeps the weight, refused anyway under load, or someone else's write) has nothing
-            // to load, but only that frame shows it: the lifter is told to check the weight. Only with
+            // to load: an attachment it shows is set, but for a weight only that frame shows it, so the lifter is told
+            // to check the weight. Only with
             // a daemon link id (server-app's daemon_status): an older kiosk serving this page sends none, and its
             // readings never count (isCommandDaemonReading), so the lifter is told to set it instead.
             if (notice === STEP_LOAD_REFUSED_WEIGHT_ON && daemonLinkIdRef.current !== null) {

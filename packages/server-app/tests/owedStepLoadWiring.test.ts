@@ -447,10 +447,14 @@ describe('the web client owes a step load refused while the weight is on (server
     }
   });
 
-  it('never clears the owed notice because someone else set what was owed: that is only ever unconfirmed', () => {
-    // OwedStepLoad has no result for it any more: a frame settling what was owed ends unconfirmed.
-    expect(ended()).not.toContain('satisfied');
-    expect(reading()).not.toContain('satisfied');
+  it('clears only the owed notice when someone else set the owed attachment (satisfied): nothing wrong', () => {
+    // Only an attachment a frame shows settles it satisfied; a weight a frame shows is only ever unconfirmed.
+    const end = ended();
+    const satisfied = end.indexOf("} else if (owed && 'satisfied' in owed) {");
+    expect(satisfied).toBeGreaterThanOrEqual(0);
+    expect(end.slice(satisfied, end.indexOf("} else if (owed && 'dropped' in owed) {", satisfied))).toContain(
+      'clearOwedNotice();'
+    );
   });
 
   it("replaces only the owed notice when what was owed is dropped, keeping a passing notice's timer", () => {
