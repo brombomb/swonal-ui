@@ -149,19 +149,24 @@ export const OWED_LOAD_REFUSAL_MATCH_MS = 10_000;
 export const OWED_LOAD_FRESH_MS = 500;
 
 /**
- * The weight a step load sends on server-app: [load], unless the caller took a count of lifter changes before it began
- * ([takenSeq]: a set log, before it was posted; -1 when another lifter than the set's was chosen already) and the
- * count has moved since ([nowSeq]). That weight was for the lifter who logged the set, and server-app's flagged loads
- * name no lifter, so sent now (or owed until the weight is off) it would load for one who never chose it: left out,
- * as a kiosk drops a step load for a lifter no longer active. A send that takes no count (a step change, a lifter
- * switch's own weight for the lifter it picks) keeps its weight.
+ * The weight a step load sends on server-app: [load], unless the caller took a count of lifter changes before it
+ * awaited something ([takenSeq]: a set log before it was posted, -1 when another lifter than the set's was chosen
+ * already; a workout start before its request; a lifter switch after choosing the lifter, before loading their
+ * records), the count has moved since ([nowSeq]), and the lifter chosen now ([chosenNow]) isn't the one the weight is
+ * for ([forLifter]). Server-app's flagged loads name no lifter, so sent now (or owed until the weight is off) it would
+ * load for one who never chose it: left out, as a kiosk drops a step load for a lifter no longer active. The lifter it
+ * is for chosen again (a workout start's own switch to its lifter, a switch confirmed after a stale report) keeps it.
+ * A send that takes no count (a step change) keeps its weight.
  */
 export function weightForChosenLifter(
   load: WeightLoad | null,
+  forLifter: string | undefined,
   takenSeq: number | undefined,
-  nowSeq: number
+  nowSeq: number,
+  chosenNow: string | null
 ): WeightLoad | null {
-  return takenSeq === undefined || takenSeq === nowSeq ? load : null;
+  if (takenSeq === undefined || takenSeq === nowSeq) return load;
+  return forLifter !== undefined && forLifter !== '' && forLifter === chosenNow ? load : null;
 }
 
 /**

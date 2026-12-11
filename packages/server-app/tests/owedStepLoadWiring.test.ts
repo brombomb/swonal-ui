@@ -326,15 +326,29 @@ describe('the web client owes a step load refused while the weight is on (server
     expect(taken).toBeGreaterThan(0);
     expect(taken).toBeLessThan(log.indexOf('await '));
     expect(log.replace(/\s+/g, ' ')).toContain('routineStepLoad(nextStep), lifterId, lifterSeq );');
-    expect(hook.match(/sendStepIntent\([^;]*lifterSeq/g)).toHaveLength(1);
-    // A switch's own weight for the lifter it picks names no count, so it is owed as before.
-    expect(switchUser.replace(/\s+/g, ' ')).toContain('modifierPct: telemetry.modifier_pct }, userId );');
+    // So do a workout start's first step (count taken before its request) and a switch's suggested weight (taken
+    // right after its own lifterChosen, so only a later change drops it); nothing else does.
+    expect(hook.match(/sendStepIntent\([^;]*lifterSeq/g)).toHaveLength(3);
+    const takenPlain = 'const lifterSeq = lifterChangeSeqRef.current;';
+    const start = callback('startWorkoutTemplate');
+    expect(start.indexOf(takenPlain)).toBeGreaterThan(start.indexOf('const seq = ++workoutStartSeqRef.current;'));
+    expect(start.indexOf(takenPlain)).toBeLessThan(start.indexOf('await '));
+    expect(start.replace(/\s+/g, ' ')).toContain('routineStepLoad(firstStep), targetUserId, lifterSeq );');
+    expect(switchUser.indexOf(takenPlain)).toBeGreaterThan(switchUser.indexOf('lifterChosen(userId);'));
+    expect(switchUser.indexOf(takenPlain)).toBeLessThan(switchUser.indexOf('await '));
+    expect(switchUser.replace(/\s+/g, ' ')).toContain('modifierPct: telemetry.modifier_pct }, userId, lifterSeq );');
     // On server-app the weight is left out of both the record and the send (weightForChosenLifter).
     const send = callback('sendStepIntent');
     const flagged = send.slice(send.indexOf('// server-app or an older kiosk'));
-    const gate = flagged.indexOf('const sentLoad = weightForChosenLifter(load, lifterSeq, lifterChangeSeqRef.current);');
+    const gate = flagged
+      .replace(/\s+/g, ' ')
+      .indexOf(
+        'const sentLoad = weightForChosenLifter( load, userId, lifterSeq, lifterChangeSeqRef.current, chosenLifterRef.current );'
+      );
     expect(gate).toBeGreaterThan(0);
-    expect(flagged.indexOf('owedStepLoad.sent(accessory, sentLoad, workoutStartSeqRef.current, performance.now())')).toBeGreaterThan(gate);
+    expect(
+      flagged.replace(/\s+/g, ' ').indexOf('owedStepLoad.sent(accessory, sentLoad, workoutStartSeqRef.current, performance.now())')
+    ).toBeGreaterThan(gate);
     expect(flagged).toContain('sendFlaggedStepLoad(ws, { accessory, load: sentLoad });');
     expect(flagged).not.toMatch(/owedStepLoad\.sent\(accessory, load,|sendFlaggedStepLoad\(ws, \{ accessory, load \}\)/);
   });

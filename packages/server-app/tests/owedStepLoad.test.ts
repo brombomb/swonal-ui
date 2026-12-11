@@ -446,7 +446,7 @@ describe('OwedStepLoad: superseded and cancelled', () => {
 
   it("a set log's next step after another lifter was chosen: its weight is neither sent nor owed, its attachment is", () => {
     // Lifter A's set log took count 3 before it was posted; B was chosen while it was out (count 4).
-    const sentLoad = weightForChosenLifter(LOAD, 3, 4);
+    const sentLoad = weightForChosenLifter(LOAD, 'A', 3, 4, 'B');
     expect(sentLoad).toBeNull();
     expect(flaggedStepLoadMessages({ accessory: 'BAR', load: sentLoad }).map((m) => m.type)).toEqual(['set_accessory']);
     const owed = new OwedStepLoad();
@@ -457,14 +457,42 @@ describe('OwedStepLoad: superseded and cancelled', () => {
     expect(owed.current).toEqual({ accessory: 'BAR', load: null });
     expect(settle(owed, 1)).toEqual({ deliver: { accessory: 'BAR', load: null }, partial: false, requests: NO_REQUESTS });
     // Another lifter already chosen when the log began (-1): left out too.
-    expect(weightForChosenLifter(LOAD, -1, 0)).toBeNull();
+    expect(weightForChosenLifter(LOAD, 'A', -1, 0, 'B')).toBeNull();
+    // A chosen again by the time it goes out (A, B, then A): A's own next step, kept; also when B was already chosen
+    // as the log began (-1) and A is chosen again since.
+    expect(weightForChosenLifter(LOAD, 'A', 3, 5, 'A')).toBe(LOAD);
+    expect(weightForChosenLifter(LOAD, 'A', -1, 5, 'A')).toBe(LOAD);
   });
 
   it('keeps the weight of a set log with no lifter chosen meanwhile, and of a send that takes no count', () => {
-    expect(weightForChosenLifter(LOAD, 4, 4)).toBe(LOAD);
-    // A step change, or a lifter switch's own weight for the lifter it picks: no count, sent and owed as usual.
-    expect(weightForChosenLifter(LOAD, undefined, 9)).toBe(LOAD);
-    expect(weightForChosenLifter(null, 4, 4)).toBeNull();
+    expect(weightForChosenLifter(LOAD, 'A', 4, 4, 'B')).toBe(LOAD);
+    // A step change: no count, sent and owed as usual.
+    expect(weightForChosenLifter(LOAD, 'A', undefined, 9, 'B')).toBe(LOAD);
+    expect(weightForChosenLifter(null, 'A', 4, 4, 'A')).toBeNull();
+    // A count that moved, for no lifter named: left out.
+    expect(weightForChosenLifter(LOAD, undefined, 3, 4, 'B')).toBeNull();
+    expect(weightForChosenLifter(LOAD, '', 3, 4, '')).toBeNull();
+  });
+
+  it("a workout start's first-step weight: kept for the lifter it starts for, left out for one chosen meanwhile", () => {
+    // A starts a workout for X (count 3 taken before the request). The server makes X active: count 4, X chosen.
+    expect(weightForChosenLifter(LOAD, 'X', 3, 4, 'X')).toBe(LOAD);
+    // Nothing reported yet when the reply comes: kept.
+    expect(weightForChosenLifter(LOAD, 'X', 3, 3, 'A')).toBe(LOAD);
+    // Another client switches to B while the start is out (before or after the server's switch to X): left out.
+    expect(weightForChosenLifter(LOAD, 'X', 3, 4, 'B')).toBeNull();
+    expect(weightForChosenLifter(LOAD, 'X', 3, 5, 'B')).toBeNull();
+  });
+
+  it("a lifter switch's suggested weight: kept for the lifter it picks, left out if another is chosen meanwhile", () => {
+    // Switching to B bumps the count to 5 first; the count is taken after that.
+    expect(weightForChosenLifter(LOAD, 'B', 5, 5, 'B')).toBe(LOAD);
+    // Another client switches to C while B's records load: left out.
+    expect(weightForChosenLifter(LOAD, 'B', 5, 6, 'C')).toBeNull();
+    // A stale report of A lands before the server confirms B, and the records come back then: left out (fail-safe,
+    // the lifter sets it). Once B is confirmed again it would be kept.
+    expect(weightForChosenLifter(LOAD, 'B', 5, 6, 'A')).toBeNull();
+    expect(weightForChosenLifter(LOAD, 'B', 5, 7, 'B')).toBe(LOAD);
   });
 
   it("another lifter drops the owed weight (the previous lifter's), not the attachment, and says it's partial", () => {

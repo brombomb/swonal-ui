@@ -1074,9 +1074,16 @@ export function useSwonalState() {
       // For the step shown (workoutStartSeqRef, bumped before a step change sends its load): a part refused because
       // the weight is on is owed for it. It replaces what this step owed of those parts, or all another step owed.
       // What it replaced was owed and isn't now: its "loads once the weight is off" notice goes with it.
-      // A set log's next-step weight with another lifter chosen since the log began (lifterSeq) is left out: never
-      // sent, nor owed, for a lifter who didn't choose it. The step's attachment still goes.
-      const sentLoad = weightForChosenLifter(load, lifterSeq, lifterChangeSeqRef.current);
+      // A weight asked for across an await (a set log's next step, a workout start's first, a switch's suggested
+      // weight: lifterSeq) with another lifter chosen since is left out: never sent, nor owed, for a lifter who
+      // didn't choose it. The step's attachment still goes.
+      const sentLoad = weightForChosenLifter(
+        load,
+        userId,
+        lifterSeq,
+        lifterChangeSeqRef.current,
+        chosenLifterRef.current
+      );
       owedLoadEmptied(owedStepLoad.sent(accessory, sentLoad, workoutStartSeqRef.current, performance.now()));
       if (!accessory && !sentLoad) return true;
       appLoadSeqRef.current += 1;
@@ -1825,6 +1832,9 @@ export function useSwonalState() {
       }
       // Chosen here before the server says so: a set log still out for the previous lifter owes nothing for this one.
       lifterChosen(userId);
+      // Taken after that, so only a later change drops this lifter's suggested weight: another lifter chosen while the
+      // records load, or a stale report of the previous one that the server's confirmation hasn't followed yet.
+      const lifterSeq = lifterChangeSeqRef.current;
       sendWs({ type: 'set_active_user', userId });
       // A step, exercise or workout change made while the records load moves this on: its weight is for an
       // exercise no longer shown, and as a step load it would replace that change's newer one.
@@ -1844,7 +1854,8 @@ export function useSwonalState() {
             const asked = sendStepIntent(
               null,
               { weightLb: suggested, mode: telemetry.profile_mode, modifierPct: telemetry.modifier_pct },
-              userId
+              userId,
+              lifterSeq
             );
             // The same step: a refusal of a load it followed still speaks for this step. Only when a step load went
             // out (it started the list again): a flagged load or a Sync Hub's no-op leaves the list as it was.
@@ -1955,6 +1966,9 @@ export function useSwonalState() {
       // Moved on before anything is awaited, as main did: a pick made while the start is out (the exercise library,
       // a voice change) is newer, and the start then leaves it alone; a set log already waiting doesn't advance.
       const seq = ++workoutStartSeqRef.current;
+      // Lifter changes counted before the start is out: another lifter chosen while it is (not the one it starts for,
+      // which the server makes active) means its first step's weight is never loaded or owed for them.
+      const lifterSeq = lifterChangeSeqRef.current;
       // The queued workout shown when the start was tapped: cleared once the start is accepted, by its queuedAt, so a
       // workout queued while the start was out (by another client or the coach) stays queued.
       const queuedWhenTapped = sessionState.queuedWorkout;
@@ -2017,7 +2031,8 @@ export function useSwonalState() {
         const asked = sendStepIntent(
           ex ? resolveAccessory(ex.accessory, firstStep.accessory) : null,
           routineStepLoad(firstStep),
-          targetUserId
+          targetUserId,
+          lifterSeq
         );
         // The socket closed while the server started it: the workout stands, its first load wasn't asked for.
         if (!asked) showMotorNotice(LOAD_NOT_SENT);
