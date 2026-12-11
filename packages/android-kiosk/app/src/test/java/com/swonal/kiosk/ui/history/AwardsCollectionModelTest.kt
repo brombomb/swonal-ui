@@ -117,14 +117,15 @@ class AwardsCollectionModelTest {
     }
 
     @Test
-    fun `a ladder past its listed tiers aims at the next repeat, worth the endless points`() {
+    fun `a ladder past its listed tiers aims at the next repeat, worth the ladder's repeat points`() {
         val l = ladder(AwardId.WORKOUTS)
         val listed = (1..l.tierCount).map { tier(AwardId.WORKOUTS, it, "s$it", iso("2026-01-0${it}T12:00:00Z")) }
         val progress = listOf(AwardProgress(AwardId.WORKOUTS, 512.0, 600.0))
         val row = AwardsCollectionModel.ladders(listed, progress, "LB", ny).single { it.id == AwardId.WORKOUTS }
         assertEquals("512 / 600", row.bar!!.text)
-        assertEquals("next ${AwardText.pointsText(AwardCatalog.ENDLESS_POINTS)}", row.nextPointsText)
-        assertEquals("Workouts, 6 of 6 tiers earned. 512 of 600, next tier 250 points.", row.description)
+        assertEquals("next ${AwardText.pointsText(l.repeatPoints!!)}", row.nextPointsText)
+        assertEquals("next +100 pts", row.nextPointsText)
+        assertEquals("Workouts, 6 of 6 tiers earned. 512 of 600, next tier 100 points.", row.description)
     }
 
     @Test
@@ -143,7 +144,7 @@ class AwardsCollectionModelTest {
         assertEquals("Feb 13, 2026", endless.date)
         assertTrue(row.pips.all { it.earned })
         assertEquals(
-            "Total weight, 6 of 6 tiers earned, top tier repeated 3 times. 8,500,000 of 9,000,000 lb, next tier 250 points.",
+            "Total weight, 6 of 6 tiers earned, top tier repeated 3 times. 8,500,000 of 9,000,000 lb, next tier 100 points.",
             row.description
         )
     }
