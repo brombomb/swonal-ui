@@ -1410,8 +1410,9 @@ class MotorBridge:
         uncommanded-engage guard and WEIGHT OFF keep working); if the firmware isn't verified or
         the profile isn't written, the bridge is then left in FAULT with weight_enabled True and
         MotorFirmwareNotVerifiedError or BringUpProfileNotWrittenError is raised (the firmware
-        first: only a power cycle clears it). If the latch read on again before the profile and a
-        re-sent disengage wasn't confirmed, that DisengageNotConfirmedError is raised instead."""
+        first: only a power cycle clears it). If the latch read on again before or after the profile
+        write and a re-sent disengage wasn't confirmed, that DisengageNotConfirmedError is raised
+        instead."""
         expected_fw = self.config.get("serial", {}).get("expected_firmware", "5.2.18.0")
         if (
             self._frame_callback_ctrl is not self._controller
@@ -1901,8 +1902,11 @@ class MotorBridge:
         board is off: a press after the last sample can engage the board before the write lands.
         The write then changes that engaged load to the configured minimum, which is no more
         than any load the daemon itself sends (only a profile left by another writer, e.g. Stock,
-        below a raised minimum, is raised by it). The uncommanded-engage guard then disengages
-        it. On a read-only link (allow_motor_commands False) swolectl refuses the write, as it
+        below a raised minimum, is raised by it). Once the write has returned, the latch is
+        checked again the same way: a press that a sample shows by then is disengaged and must be
+        confirmed before the caller releases the lock (else DisengageNotConfirmedError). A press
+        after that last check is left, as on main, to a WEIGHT OFF waiting for the lock and to
+        the uncommanded-engage guard. On a read-only link (allow_motor_commands False) swolectl refuses the write, as it
         refuses the daemon's enables there, so it is skipped and logged.
         """
         ctrl = self._controller
@@ -1922,23 +1926,7 @@ class MotorBridge:
                 type(ctrl).__name__,
             )
             return False
-        if self._hardware_reports_engaged():
-            logger.warning(
-                "Motor board latched on after the bring-up confirmed it off (e.g. a handle button "
-                "the firmware handles): disengaging again before the minimum-weight profile"
-            )
-            try:
-                await self._send_disengage_after_reconnect()
-            except Exception as exc:
-                raise DisengageNotConfirmedError(
-                    "Motor board latched on again during the bring-up and the disengage was not "
-                    "confirmed: %s" % exc
-                ) from exc
-            if self._hardware_reports_engaged():
-                raise DisengageNotConfirmedError(
-                    "Motor board latched on again during the bring-up and its latch still reads "
-                    "on after the disengage: no profile written while it may be engaged"
-                )
+        await self._disengage_if_latched_on("before the minimum-weight profile")
         expected_fw = self.config.get("serial", {}).get("expected_firmware", "5.2.18.0")
         detected_fw = getattr(getattr(ctrl, "last_announcement", None), "firmware_version", None)
         if isinstance(detected_fw, str) and detected_fw and detected_fw != expected_fw:
@@ -1980,7 +1968,36 @@ class MotorBridge:
         self.modifier_pct = 0
         # The standard profile replaces any experimental one an earlier revert still owed.
         self._pending_experimental_revert = False
+        # A press the firmware handles can land while the write goes out (the check above reads
+        # the newest sample before it): turn that off too before the caller releases the lock,
+        # instead of leaving it to a queued WEIGHT OFF or the uncommanded-engage guard.
+        await self._disengage_if_latched_on("after the minimum-weight profile")
         return True
+
+    async def _disengage_if_latched_on(self, when: str) -> None:
+        """If the newest latch sample reads on (e.g. a handle button the firmware handles),
+        disengage and wait for the board to confirm it, for _write_bring_up_profile() (caller
+        holds _cmd_lock). Raises DisengageNotConfirmedError if the disengage isn't confirmed or
+        the latch still reads on after it."""
+        if not self._hardware_reports_engaged():
+            return
+        logger.warning(
+            "Motor board latched on after the bring-up confirmed it off (e.g. a handle button "
+            "the firmware handles): disengaging again %s",
+            when,
+        )
+        try:
+            await self._send_disengage_after_reconnect()
+        except Exception as exc:
+            raise DisengageNotConfirmedError(
+                "Motor board latched on again during the bring-up (%s) and the disengage was not "
+                "confirmed: %s" % (when, exc)
+            ) from exc
+        if self._hardware_reports_engaged():
+            raise DisengageNotConfirmedError(
+                "Motor board latched on again during the bring-up (%s) and its latch still reads "
+                "on after the disengage: it may be engaged" % when
+            )
 
     async def poll_arm_sensors(self) -> None:
         """Query router component 9 (0x1005 / 0x1026) and component 1 so static arm height/rotation/angle sensors report immediately."""
@@ -2487,11 +2504,14 @@ class MotorBridge:
                                 if await self._write_bring_up_profile():
                                     deferred = None  # settled at the minimum (see the docstring)
                             except DisengageNotConfirmedError as exc:
-                                # The latch read on again and its disengage wasn't confirmed:
-                                # count the weight as possibly on, as the bring-up does.
+                                # The latch read on again (before or after the write) and its
+                                # disengage wasn't confirmed: count the weight as possibly on, as
+                                # the bring-up does, and keep the revert owed (the next bring-up
+                                # writes the minimum again).
                                 self.weight_enabled = True
+                                self._pending_experimental_revert = True
                                 deferred = (
-                                    "the minimum-weight standard profile was not written (%s); %s"
+                                    "the minimum-weight standard profile was not settled (%s); %s"
                                     % (exc, problem)
                                 )
                             except Exception as exc:

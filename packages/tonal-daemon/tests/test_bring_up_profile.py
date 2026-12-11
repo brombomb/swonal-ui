@@ -529,6 +529,61 @@ async def test_a_latch_on_before_the_profile_write_is_turned_off_again_first(mon
         await _stop_loop(bridge)
 
 
+async def test_a_press_during_the_profile_write_is_turned_off_before_the_bring_up_ends(
+    monkeypatch,
+):
+    """A handle press the firmware handles lands while the minimum profile is written, after
+    the latch check before the write: the bring-up sees it once the write has returned and
+    disengages it, confirmed, before it releases the lock, instead of leaving it to a queued
+    WEIGHT OFF or the uncommanded-engage guard."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    board = ProfileBoard("board", log)
+    board.on_configure = board.press_handle  # the press lands as the write goes out
+    bridge = MotorBridge(_config(), controller=board)
+    await bridge.initialize()
+    try:
+        assert _writes(log, "board") == [
+            "disable_resistance",
+            ("configure_resistance", MIN_LB),
+            "disable_resistance",
+        ]
+        assert board.telemetry.device_enabled is False  # off before initialize() returned
+        assert _is_minimum_standard(board.held)
+        assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_a_press_during_the_profile_write_that_stays_on_faults_the_bring_up(monkeypatch):
+    """As above, but the board ignores the disengage: the bring-up raises
+    DisengageNotConfirmedError and stays in FAULT with the weight counted as possibly on."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.3)
+    log: list = []
+    board = ProfileBoard("board", log)
+
+    def press_and_stick():
+        board.disable_takes_effect = False  # from now on the board ignores the disengage
+        board.press_handle()
+
+    board.on_configure = press_and_stick
+    bridge = MotorBridge(_config(), controller=board)
+    with pytest.raises(DisengageNotConfirmedError, match="after the minimum-weight profile"):
+        await bridge.initialize()
+    try:
+        assert _writes(log, "board") == [
+            "disable_resistance",
+            ("configure_resistance", MIN_LB),
+            "disable_resistance",
+        ]
+        assert bridge.state == "FAULT" and bridge.weight_enabled is True
+        with pytest.raises(RuntimeError, match="FAULT"):
+            await bridge.enable_resistance()
+    finally:
+        await _stop_loop(bridge)
+
+
 async def test_no_profile_is_written_while_the_latch_stays_on(monkeypatch):
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.3)
