@@ -1288,6 +1288,9 @@ class MotorBridge:
         # Set while the kept lock is being read at startup (see _restore_maintenance_lock()).
         self._maintenance_lock_restoring = False
         self._maintenance_lock_restored = asyncio.Event()
+        # WEIGHT OFFs asked for so far (REST, WebSocket, button, cutoffs): an engage that waited
+        # for that read is refused if one came meanwhile (see _wait_for_maintenance_lock_restore()).
+        self._weight_off_requests = 0
         try:
             loop: Optional[asyncio.AbstractEventLoop] = asyncio.get_running_loop()
         except RuntimeError:
@@ -2750,6 +2753,7 @@ class MotorBridge:
         _disable_resistance_unlocked()). hold_on: a cutoff's stop that must not report the weight
         off either (see _run_loop_stop()); None: decided under the lock (an automatic disengage).
         """
+        self._weight_off_requests += 1
         if self._can_preempt_bring_up():
             # A bring-up (startup, Stock -> Custom, re-init) holds _cmd_lock on a link that can
             # still take writes. Its handshake can wait seconds for a frame, then up to
@@ -3037,11 +3041,16 @@ class MotorBridge:
                 kept = await asyncio.wait_for(
                     asyncio.shield(read), MAINTENANCE_LOCK_RESTORE_TIMEOUT_SEC
                 )
+            except asyncio.CancelledError:
+                # Shutdown: stays locked, and later writes still wait for the read.
+                self._maintenance_lock_restored.set()
+                await _finish_even_if_cancelled(asyncio.wait([read]))
+                raise
             except Exception as exc:
                 logger.warning(
                     "Kept maintenance lock not read (%s): engages stay refused for %.0f s, until "
                     "a client releases it",
-                    exc or type(exc).__name__,
+                    str(exc) or type(exc).__name__,
                     MAINTENANCE_LOCK_KEEP_SEC,
                 )
                 kept = (True, time.monotonic() + MAINTENANCE_LOCK_KEEP_SEC)
@@ -3054,15 +3063,24 @@ class MotorBridge:
 
     async def _wait_for_maintenance_lock_restore(self) -> None:
         """An engage waits (outside _cmd_lock) for the startup read of the kept lock, bounded:
-        until then the lock holds and the engage would be refused."""
-        if not self._maintenance_lock_restored.is_set():
-            try:
-                await asyncio.wait_for(
-                    self._maintenance_lock_restored.wait(),
-                    MAINTENANCE_LOCK_RESTORE_TIMEOUT_SEC + 1.0,
-                )
-            except asyncio.TimeoutError:
-                pass  # still locked: refused under _cmd_lock
+        until then the lock holds and the engage would be refused. A WEIGHT OFF asked for while
+        it waits runs at once (the lock is free), so the engage, asked for before it, is refused:
+        it must not undo that off."""
+        if self._maintenance_lock_restored.is_set():
+            return
+        offs = self._weight_off_requests
+        try:
+            await asyncio.wait_for(
+                self._maintenance_lock_restored.wait(),
+                MAINTENANCE_LOCK_RESTORE_TIMEOUT_SEC + 1.0,
+            )
+        except asyncio.TimeoutError:
+            pass  # still locked: refused under _cmd_lock
+        if self._weight_off_requests != offs:
+            raise RuntimeError(
+                "Cannot enable resistance: a WEIGHT OFF was asked for while this enable waited "
+                "for the maintenance lock to be read; ask again"
+            )
 
     def _schedule_maintenance_lock_persist(self) -> Optional[asyncio.Task]:
         """Queue a lock-file write for the lock as it stands when the write starts (see
@@ -3184,6 +3202,8 @@ class MotorBridge:
         """
         if self._link_lost and not self.mock_mode:  # refuse now, don't queue behind a reconnect
             raise RuntimeError("Cannot toggle resistance: motor board link lost (reconnecting)")
+        if self._toggle_turns_off():
+            self._weight_off_requests += 1
         if self._toggle_turns_off() and self._can_preempt_bring_up():
             # A toggle that turns the weight off is a WEIGHT OFF: don't queue it behind the
             # bring-up, where it would find the weight already off and engage it instead.

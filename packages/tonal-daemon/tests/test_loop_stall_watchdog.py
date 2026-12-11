@@ -195,7 +195,7 @@ async def _started(config: dict) -> MotorBridge:
     """A bridge as the daemon builds it (on its event loop), once its startup read of the kept
     maintenance lock has answered."""
     bridge = MotorBridge(config)
-    await bridge._maintenance_lock_restored.wait()
+    await asyncio.wait_for(bridge._maintenance_lock_restored.wait(), timeout=10.0)
     return bridge
 
 
@@ -1529,7 +1529,7 @@ async def test_a_maintenance_lock_held_through_a_stall_exit_holds_in_the_restart
         assert exits.codes == [LOOP_STALL_EXIT_CODE]
     finally:
         await _release(bridge)
-    successor = MotorBridge(_config())  # the supervisor's restart: same lock file
+    successor = await _started(_config())  # the supervisor's restart: same lock file
     assert successor.maintenance_locked is True
     with pytest.raises(RuntimeError, match="maintenance lock active"):
         await successor._enable_resistance_unlocked()
@@ -1893,12 +1893,12 @@ def test_mock_mode_keeps_no_maintenance_lock_file():
 
 def _held_lock_read(monkeypatch) -> threading.Event:
     """Make the startup read of the kept maintenance lock (in its worker thread) block until the
-    returned event is set (at most 5 s), then read as usual."""
+    returned event is set (at most 30 s), then read as usual."""
     real = MotorBridge._load_maintenance_lock
     go = threading.Event()
 
     def held(self, now):
-        go.wait(5.0)
+        go.wait(30.0)
         return real(self, now)
 
     monkeypatch.setattr(MotorBridge, "_load_maintenance_lock", held)
@@ -1914,6 +1914,7 @@ async def test_a_stalled_lock_read_never_delays_the_startup_weight_off(
     monkeypatch.setattr(motor_bridge_mod, "MAINTENANCE_LOCK_RESTORE_TIMEOUT_SEC", 0.2)
     go = _held_lock_read(monkeypatch)
     board = _Board([])
+    bridge = None
     try:
         bridge = await _live_bridge(board, _Clock())
         assert (board.name, "disable_resistance") in board.log
@@ -1930,8 +1931,8 @@ async def test_a_stalled_lock_read_never_delays_the_startup_weight_off(
         assert bridge.maintenance_locked is True
     finally:
         go.set()
-        await _release(bridge)
-
+        if bridge is not None:
+            await _release(bridge)
 
 
 async def test_an_engage_during_the_startup_lock_read_waits_for_its_answer(monkeypatch):
@@ -1955,6 +1956,70 @@ async def test_an_engage_during_the_startup_lock_read_waits_for_its_answer(monke
     finally:
         go.set()
     assert decided == [False]
+
+
+async def test_an_engage_waiting_for_the_startup_lock_read_never_undoes_a_later_weight_off(
+    monkeypatch,
+):
+    """A WEIGHT OFF asked for while an engage waits for the read runs at once; the engage, asked
+    for before it, is then refused, whatever the read answers. So is a toggle's engage."""
+    go = _held_lock_read(monkeypatch)
+    try:
+        bridge = MotorBridge(_config())
+        decided = []
+        offs = []
+
+        async def enable_unlocked():
+            decided.append(True)
+
+        async def disable_unlocked(*_args, **_kwargs):
+            offs.append(True)
+
+        bridge._enable_resistance_unlocked = enable_unlocked
+        bridge._disable_resistance_unlocked = disable_unlocked
+        engage = asyncio.ensure_future(bridge.enable_resistance())
+        toggle = asyncio.ensure_future(bridge.toggle_resistance(from_button=True))
+        await asyncio.sleep(0.2)
+        await asyncio.wait_for(bridge.disable_resistance(), timeout=3.0)
+        assert offs == [True] and not engage.done() and not toggle.done()
+        go.set()
+        for asked in (engage, toggle):
+            with pytest.raises(RuntimeError, match="WEIGHT OFF was asked for"):
+                await asyncio.wait_for(asked, timeout=3.0)
+    finally:
+        go.set()
+    assert decided == []
+
+
+async def test_an_engage_waiting_for_the_startup_lock_read_never_undoes_a_toggle_off(
+    monkeypatch,
+):
+    """A handle press that turns the weight off (the board latched on by itself) while an engage
+    waits for the read is a WEIGHT OFF too: the engage is refused."""
+    go = _held_lock_read(monkeypatch)
+    try:
+        bridge = MotorBridge(_config())
+        decided = []
+
+        async def enable_unlocked():
+            decided.append(True)
+
+        async def disable_unlocked(*_args, **_kwargs):
+            bridge.weight_enabled = False
+
+        bridge._enable_resistance_unlocked = enable_unlocked
+        bridge._disable_resistance_unlocked = disable_unlocked
+        engage = asyncio.ensure_future(bridge.enable_resistance())
+        await asyncio.sleep(0.2)
+        bridge.weight_enabled = True
+        assert await asyncio.wait_for(bridge.toggle_resistance(from_button=True), 3.0) is False
+        go.set()
+        with pytest.raises(RuntimeError, match="WEIGHT OFF was asked for"):
+            await asyncio.wait_for(engage, timeout=3.0)
+    finally:
+        go.set()
+    assert decided == []
+
 
 async def test_a_client_release_during_the_startup_lock_read_wins(monkeypatch):
     """A release asked for while the kept lock is read replaces it; its file removal waits for
