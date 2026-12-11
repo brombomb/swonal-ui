@@ -189,29 +189,34 @@ class CoachPromptDialog : BaseSwonalDialog() {
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 repo.uiStateFlow.collect { st ->
-                    if (st.coachLoading) {
-                        replyBox.text = "Thinking..."
-                    } else if (!st.coachReply.isNullOrBlank()) {
-                        replyBox.text = st.coachReply
-                        if (st.coachReply != lastSpokenReply && !st.soundMuted) {
-                            lastSpokenReply = st.coachReply
-                            if (ttsReady) {
-                                speakOnTonalSpeaker(st.coachReply)
-                            } else {
-                                pendingSpeech = st.coachReply
-                            }
-                        }
-                    } else {
-                        // The answer was withdrawn (another lifter now): the prompt again; an answer still
-                        // waiting for text-to-speech is dropped, and one being read is stopped (stop() reports no
-                        // onDone, so the music comes back up here).
-                        replyBox.text = EMPTY_PROMPT
+                    val reply = st.coachReply
+                    if (reply.isNullOrBlank()) {
+                        // The answer was withdrawn (another lifter now), also while a newer question still
+                        // loads: an answer waiting for text-to-speech is dropped, and one being read is stopped
+                        // (stop() reports no onDone, so the music comes back up here). The next lifter never
+                        // hears the previous one's answer, such as a dial instruction to engage.
                         pendingSpeech = null
                         if (lastSpokenReply != null) {
                             tts?.stop()
                             runCatching { app.librespotAudioBridge.setCoachTtsDucked(false) }
                         }
                         lastSpokenReply = null
+                    }
+                    if (st.coachLoading) {
+                        replyBox.text = "Thinking..."
+                    } else if (!reply.isNullOrBlank()) {
+                        replyBox.text = reply
+                        if (reply != lastSpokenReply && !st.soundMuted) {
+                            lastSpokenReply = reply
+                            if (ttsReady) {
+                                speakOnTonalSpeaker(reply)
+                            } else {
+                                pendingSpeech = reply
+                            }
+                        }
+                    } else {
+                        // Withdrawn (another lifter now): the prompt again.
+                        replyBox.text = EMPTY_PROMPT
                     }
                     // Display ONLY repository-sanitized action label (never raw untrusted LLM label)
                     val act = st.coachAction
