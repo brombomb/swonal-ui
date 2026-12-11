@@ -56,9 +56,16 @@ class _Clock:
 _BOARDS: list = []
 
 
+_OTHER_FRAME = SimpleNamespace(message_type=0x1025)
+_MOTOR_FRAME = SimpleNamespace(message_type=motor_bridge_mod.MSG_MOTOR_TELEMETRY)
+
+
 class _Board:
     """swolectl-like sync controller. A reader thread streams ~50 Hz motor samples, so a
-    bring-up's disengage is confirmed. `hold_bring_up` (a threading.Event) holds the handshake
+    bring-up's disengage is confirmed: each is one read of 600 bytes issued with nothing waiting
+    in the kernel buffer, recorded in the daemon's receive-order record (swonal_rx_order, see
+    _RxOrder) as swolectl's transport and frame callback would, so the second sample after a
+    disengage write returns is the first provably sent after it. `hold_bring_up` (a threading.Event) holds the handshake
     in its worker thread until set; break_link() stops the reader, as a USB link reset does."""
 
     def __init__(self, log: list, name: str = "board") -> None:
@@ -79,6 +86,8 @@ class _Board:
             device_enabled=False,
         )
         self._sample_lock = threading.Lock()
+        self.swonal_rx_order = motor_bridge_mod._RxOrder()
+        self.swonal_rx_order.controller = self
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._stream, daemon=True)
         self._thread.start()
@@ -90,7 +99,12 @@ class _Board:
 
     def _new_sample(self, **changes) -> None:
         with self._sample_lock:
+            rx = self.swonal_rx_order
+            rx.on_read_pending(rx.on_read_issue(), 0)
+            rx.on_read_return(600)
+            rx.on_frame(_OTHER_FRAME)  # e.g. electrical telemetry, decoded first
             self.telemetry = SimpleNamespace(**dict(vars(self.telemetry), **changes))
+            rx.on_frame(_MOTOR_FRAME)
 
     @property
     def is_open(self) -> bool:
