@@ -764,6 +764,23 @@ export function companionSpeechMayBeHeard(): boolean {
   );
 }
 
+/**
+ * Stops what the Companion is saying, such as a reply for a lifter who is no longer active. It counts as cut off
+ * now, so the microphone still ignores the echo just after it ([heardOverOwnSpeech]).
+ */
+export function stopCoachAudio() {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  try {
+    window.speechSynthesis.cancel();
+  } catch {
+    // Ignore speech synthesis errors in headless environments
+  }
+  if (ownUtterance) {
+    ownUtterance = null;
+    ownSpeechEndedAtMs = monotonicNowMs();
+  }
+}
+
 export function speakCoachAudio(text: string, soundMuted = false) {
   if (soundMuted || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
   try {

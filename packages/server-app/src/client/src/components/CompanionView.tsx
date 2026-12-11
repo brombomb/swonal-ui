@@ -80,6 +80,7 @@ import {
   matchClientVoiceCommand,
   speakCoachAudio,
   spokenVoiceText,
+  stopCoachAudio,
   VOICE_ENGAGE_REPLY,
   VOICE_SUGGESTION_REPLY,
   offeredVoiceAction,
@@ -106,6 +107,8 @@ type SwonalHookReturn = ReturnType<typeof useSwonalState>;
 type CompanionTab = 'remote' | 'builder' | 'history' | 'friends';
 
 const BLOCK_TYPES: BlockType[] = ['WARMUP', 'STRAIGHT_SET', 'SUPERSET', 'CIRCUIT'];
+/** The Voice reply line before anything is heard, and again once another lifter is active. */
+const VOICE_IDLE_REPLY = 'Tap the mic icon to toggle hands-free voice control.';
 const DYNAMIC_MODES: Array<{ id: DynamicMode; label: string; defaultPct: number }> = [
   { id: 'standard', label: 'Standard', defaultPct: 0 },
   { id: 'spotter', label: 'Spotter', defaultPct: 0 },
@@ -545,9 +548,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
 
   // Hands-Free Voice Control on Companion Remote
   const [isVoiceListening, setIsVoiceListening] = useState(false);
-  const [voiceCoachReply, setVoiceCoachReply] = useState<string>(
-    'Tap the mic icon to toggle hands-free voice control.'
-  );
+  const [voiceCoachReply, setVoiceCoachReply] = useState<string>(VOICE_IDLE_REPLY);
   const [lastVoiceHeard, setLastVoiceHeard] = useState<string | null>(null);
   // A heard command waiting for the lifter's tap (voiceActionRunsAtOnce: all but a weight off).
   const [pendingVoiceAction, setPendingVoiceAction] = useState<CoachSuggestedAction | null>(null);
@@ -559,10 +560,16 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
   const voiceHeardSeqRef = useRef(0);
   // Where the pending offer was heard ([voiceWorkoutPosition], the rest timer): checked again as it is tapped.
   const pendingVoiceHeardAtRef = useRef<{ workoutAt: string; restAt: number | null }>({ workoutAt: '', restAt: null });
-  // An offer was heard for the lifter who was active then (and is labeled in their unit).
+  // An offer was heard for the lifter who was active then (and is labeled in their unit). What the previous lifter
+  // was told isn't left for the next one, on screen or still being read: it can be an instruction to engage ("Hold
+  // or double-tap the weight button to engage.", or the kiosk coach's dial one).
   useEffect(() => {
     voiceAskSeqRef.current++;
     setPendingVoiceAction(null);
+    stopCoachAudio();
+    setVoiceCoachReply(VOICE_IDLE_REPLY);
+    setLastVoiceHeard(null);
+    voiceShownHeardRef.current = null;
   }, [activeUser?.id]);
   // A workout offer (a set, a step, a rest) was heard for the workout as it stood: another control moving it on,
   // or a set logged (here or by another client), drops it.

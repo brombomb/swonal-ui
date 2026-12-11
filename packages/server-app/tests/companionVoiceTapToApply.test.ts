@@ -8,6 +8,7 @@ import {
   heardOverOwnSpeech,
   ownSpeechLimitMs,
   speakCoachAudio,
+  stopCoachAudio,
   isDisengageVoiceCommand,
   matchClientVoiceCommand,
   offeredVoiceAction,
@@ -835,6 +836,64 @@ describe('Companion Voice: tap to apply', () => {
     expect(onResult().replace(/\s+/g, ' ')).toContain(
       'if (isDisengageVoiceCommand(trimmed)) { showHeardVoice(trimmed); void runVoiceAction(VOICE_WEIGHT_OFF_ACTION); }'
     );
+  });
+
+  it('leaves the next lifter nothing the previous one was told, on screen or still being read', () => {
+    // The lifter-change effect: the offer, an answer on its way, the reply line, the heard words and speech in
+    // progress were all the previous lifter's, and the reply can be an instruction to engage.
+    const start = view.indexOf('    voiceAskSeqRef.current++;\n    setPendingVoiceAction(null);\n');
+    expect(start).toBeGreaterThan(0);
+    const effect = view.slice(start, view.indexOf('\n  }, [activeUser?.id]);', start));
+    for (const line of [
+      'stopCoachAudio();',
+      'setVoiceCoachReply(VOICE_IDLE_REPLY);',
+      'setLastVoiceHeard(null);',
+      'voiceShownHeardRef.current = null;',
+    ]) {
+      expect(effect, line).toContain(line);
+    }
+    expect(view).toContain('useState<string>(VOICE_IDLE_REPLY)');
+    // stopCoachAudio cuts off what is being said (the previous lifter's "Hold or double-tap the weight button to
+    // engage."), and does nothing without speech synthesis.
+    const g = globalThis as { window?: unknown; SpeechSynthesisUtterance?: unknown };
+    const hadWindow = 'window' in g;
+    const previous = g.window;
+    const previousUtterance = g.SpeechSynthesisUtterance;
+    let cancels = 0;
+    const synth = {
+      speaking: false,
+      pending: false,
+      cancel: () => {
+        cancels++;
+        synth.speaking = false;
+      },
+      speak: () => {
+        synth.speaking = true;
+      },
+    };
+    try {
+      delete g.window;
+      expect(() => stopCoachAudio()).not.toThrow();
+      g.window = { speechSynthesis: synth };
+      g.SpeechSynthesisUtterance = class {
+        rate = 1;
+        pitch = 1;
+        onend: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        constructor(public text: string) {}
+      };
+      speakCoachAudio(VOICE_ENGAGE_REPLY);
+      expect(synth.speaking).toBe(true);
+      const before = cancels;
+      stopCoachAudio();
+      expect(cancels).toBe(before + 1);
+      expect(synth.speaking).toBe(false);
+    } finally {
+      if (hadWindow) g.window = previous;
+      else delete g.window;
+      if (previousUtterance === undefined) delete g.SpeechSynthesisUtterance;
+      else g.SpeechSynthesisUtterance = previousUtterance;
+    }
   });
 
   it('speaks every Voice reply through spokenVoiceText', () => {
