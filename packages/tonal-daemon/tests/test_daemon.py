@@ -5030,6 +5030,29 @@ async def test_weight_off_cancelled_right_after_the_lock_is_handed_to_it_passes_
 
 
 @pytest.mark.asyncio
+async def test_command_lock_waiter_cancelled_right_after_the_hand_off_passes_it_on():
+    """Every `async with self._cmd_lock` (enable, set_target, initialize, ...) uses
+    _CommandLock.acquire(). A waiter cancelled after the lock was handed to it, before it ran,
+    passes the lock to the next waiter instead of keeping it: a WEIGHT OFF queued behind it still
+    gets the lock."""
+    lock = motor_bridge_mod._CommandLock()
+    await lock.acquire()
+    first = asyncio.ensure_future(lock.acquire())
+    await asyncio.sleep(0)
+    second = asyncio.ensure_future(lock.acquire())
+    await asyncio.sleep(0)
+    lock.release()  # handed to `first` ...
+    first.cancel()  # ... which is cancelled before it runs
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    assert await asyncio.wait_for(second, 1.0) is True  # passed on
+    assert lock.locked()
+    lock.release()
+    assert not lock.locked()
+    assert not lock._waiters
+
+
+@pytest.mark.asyncio
 async def test_uncontended_weight_off_runs_without_yielding_to_the_event_loop():
     """With _cmd_lock free and nobody queued, WEIGHT OFF takes the lock and reaches its write (or
     here its link-lost refusal) without an extra trip through the event loop, as on main, where
