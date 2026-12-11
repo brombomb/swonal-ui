@@ -242,9 +242,9 @@ class DeviceVolumeController(
         // No level known yet: try to get one first, so a first run adopts the stream's level before the hold's
         // 0 replaces it (restore() carries the hold), and a release puts the saved level back rather than the
         // placeholder. If Android still won't report it, the hold writes its 0 anyway and a release leaves
-        // the stream at that 0 for the next restore().
+        // the stream at that 0 for the next restore() (on a first run, that restore then adopts the 0).
         restore()
-        if (hold) applyToStreams(_state.value)
+        if (hold && !known) applyToStreams(_state.value)
     }
 
     /** The `STREAM_MUSIC` index right now, or null when Android won't report it. */
