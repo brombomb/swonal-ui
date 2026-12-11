@@ -177,6 +177,37 @@ class DeviceVolumeSilentHoldTest {
     }
 
     @Test
+    fun `a volume change broadcast while held puts 0 back once, and its own broadcast writes nothing`() {
+        controller.setSilentHold(true)
+        val writesBefore = memory.writes
+        streams.music = 5 // a key in a window Swonal doesn't intercept
+        streams.musicWrites.clear()
+
+        controller.undoHeldVolumeChange(AudioManager.STREAM_MUSIC, 5)
+        assertEquals(0, streams.music, "undone")
+        assertEquals(listOf(0), streams.musicWrites)
+
+        // The 0 just written sends a broadcast of its own: nothing more is written.
+        controller.undoHeldVolumeChange(AudioManager.STREAM_MUSIC, 0)
+        controller.undoHeldVolumeChange(NO_EXTRA, NO_EXTRA)
+        assertEquals(listOf(0), streams.musicWrites, "no write loop")
+        assertEquals(writesBefore, memory.writes, "nothing saved")
+        assertEquals(9, controller.state.value.savedIndex)
+    }
+
+    @Test
+    fun `a volume change broadcast does nothing when Silent Mode is off`() {
+        val writesBefore = memory.writes
+        streams.music = 5 // another app, or a key Swonal didn't see
+        streams.musicWrites.clear()
+        controller.undoHeldVolumeChange(AudioManager.STREAM_MUSIC, 5)
+        assertEquals(5, streams.music, "left alone")
+        assertTrue(streams.musicWrites.isEmpty())
+        assertEquals(writesBefore, memory.writes, "not adopted or saved")
+        assertEquals(9, controller.state.value.savedIndex)
+    }
+
+    @Test
     fun `a first run that adopts the level under the hold keeps the stream at 0`() {
         val firstRunPrefs = SwonalPreferences(testContext(Files.createTempDirectory("swonal-silent-first-run-").toFile()))
         val fresh = FakeStreams(music = 9).apply { failingReads = 1 }
