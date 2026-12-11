@@ -76,6 +76,13 @@ comparisons, and the exercise chart.
 - Muscle groups: Chest, Back, Shoulders, Arms, Core, Legs (squat), Legs (hinge), Other (any custom
   group). "Legs (squat)"/"Legs (hinge)" are display labels for the catalog's "Legs" and
   "Legs / Posterior".
+- **Body map** (above the muscle-group bars): front and back figures with each muscle shaded in 4
+  levels by its weighted sets in the period, relative to the period's most-worked muscle, with a
+  "Lighter → More" legend. It counts the same sets as the bars. A catalog exercise counts each
+  primary muscle of its muscle profile as 1 set and each secondary one as 0.5. An exercise without a
+  profile counts its own muscle tags (the first as primary); broad tags such as "Chest" aren't drawn.
+  The figures and muscle names are the web History page's muscle map. Display-only (the regions are
+  too small to tap); the bars keep the numbers.
 
 ## 7. Workout detail
 
@@ -92,10 +99,12 @@ comparisons, and the exercise chart.
   first, filterable by muscle group).
 - Header: PR, "Best in Eccentric: 105 lb · Best in Chains: 105 lb" for each non-Standard mode used
   (information only — not PRs), times done, first date.
-- Chart: best set's weight per workout (optional estimated one-rep max view); 3 months / 1 year /
-  All; PRs marked. Bodyweight exercises chart reps.
+- Chart: best set's weight per workout (optional estimated one-rep max and volume views); 3 months /
+  1 year / All; PRs marked. Bodyweight exercises chart reps only.
   The estimate is the workout's highest Epley estimate of any set; bodyweight charts the most reps in
-  one set. It opens on the shortest range that has a workout; tap the chart to read a workout's value.
+  one set. Volume is the sum of the stored volume of the workout's live sets of the exercise with at
+  least one rep, any mode; its caption reads "Nov 28, 2026 · 3,450 lb · 4 sets" in the lifter's unit.
+  It opens on the shortest range that has a workout; tap the chart to read a workout's value.
 - Workout list below, newest first, 20 at a time; tap to open the workout.
 - Deleted or merged exercises still show, under their current name.
 
