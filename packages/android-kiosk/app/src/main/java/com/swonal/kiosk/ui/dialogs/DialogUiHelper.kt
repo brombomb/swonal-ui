@@ -83,7 +83,14 @@ abstract class BaseSwonalDialog : DialogFragment() {
 
             override fun dispatchKeyEvent(event: KeyEvent): Boolean {
                 IdleActivityTracker.noteActivity()
-                return super.dispatchKeyEvent(event)
+                val handled = super.dispatchKeyEvent(event)
+                // Volume keys reach the dialog's window, not MainActivity: keep their level as the
+                // lifter's DEVICE volume here too, so the next restore doesn't undo it.
+                if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+                    val volume = (context.applicationContext as? SwonalApp)?.deviceVolume
+                    window?.decorView?.post { volume?.adoptCurrentLevel() }
+                }
+                return handled
             }
         }
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)

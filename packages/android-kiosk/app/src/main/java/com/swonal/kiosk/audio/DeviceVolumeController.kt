@@ -56,8 +56,9 @@ class DeviceVolumeController(
     private var levelUnsaved = false
 
     /**
-     * Puts the saved level (or 0 while muted or held silent) back on the stream. The first run saves the stream's
-     * current level instead, without changing it.
+     * Puts the saved level (or 0 while muted or held silent) back on the stream. The first run saves the
+     * stream's current level instead, without changing the music stream (only `STREAM_SYSTEM` is brought in
+     * step), unless Silent Mode holds it at 0.
      */
     fun restore() {
         val max = readMax()
@@ -94,8 +95,8 @@ class DeviceVolumeController(
 
     /**
      * A volume bar moved to [index]. Unmutes. [persist] is false while dragging (the stream follows
-     * the finger) and true on release, so preferences are written once per drag. Ignored while Silent
-     * Mode holds the Tonal silent (the bars are locked then).
+     * the finger) and true on release, so preferences are written once per drag; a change that isn't a
+     * drag passes true. Ignored while Silent Mode holds the Tonal silent (the bars are locked then).
      */
     fun setLevel(index: Int, persist: Boolean) {
         val current = _state.value
@@ -127,9 +128,10 @@ class DeviceVolumeController(
     }
 
     /**
-     * A hardware volume key changed the stream itself: keep that level as the lifter's choice. While
-     * Silent Mode holds the Tonal silent, the key's change is undone instead (0 goes back on the stream)
-     * and nothing is saved.
+     * A hardware volume key changed the stream itself: keep that level as the lifter's choice. A key
+     * that left the stream where it was (key-up, volume down at 0) changes nothing, so it can't turn
+     * a mute into a level of 0 that the coach would raise. While Silent Mode holds the Tonal silent, the
+     * key's change is undone instead (0 goes back on the stream) and nothing is saved.
      */
     fun adoptCurrentLevel() {
         if (_state.value.silentHold) {
@@ -137,6 +139,7 @@ class DeviceVolumeController(
             return
         }
         val current = readIndex() ?: return
+        if (current == _state.value.effectiveIndex) return
         val max = readMax()
         val next = DeviceVolumeState(
             savedIndex = DeviceVolumePolicy.clampIndex(current, max),
@@ -151,13 +154,18 @@ class DeviceVolumeController(
 
     /**
      * Before the coach or agent speaks: makes the voice audible unless the lifter muted the Tonal or
-     * Silent Mode holds it silent. Returns false then (nothing changes, the voice stays silent); otherwise
-     * raises a level of 0 to [DeviceVolumePolicy.speechFallbackIndex] (saved, like a slider change), puts
-     * a level that drifted back on the stream, and returns true.
+     * Silent Mode holds it silent. Returns false then (the stream is held at 0, so the voice stays silent);
+     * otherwise raises a level of 0 to [DeviceVolumePolicy.speechFallbackIndex] (saved, like a slider
+     * change), puts a level that drifted back on the stream, and returns true.
      */
     fun ensureAudibleForSpeech(): Boolean {
         val current = _state.value
-        val level = DeviceVolumePolicy.speechIndex(current) ?: return false
+        val level = DeviceVolumePolicy.speechIndex(current)
+        if (level == null) {
+            // Muted or held silent: make sure nothing raised the stream behind it (only writes if it drifted).
+            applyToStreams(current)
+            return false
+        }
         val next = current.copy(savedIndex = level)
         if (next != current) {
             lastAudibleIndex = DeviceVolumePolicy.nextLastAudible(lastAudibleIndex, level)
@@ -195,7 +203,7 @@ class DeviceVolumeController(
         )
     }
 
-    /** Writes the effective level to `STREAM_MUSIC` when it differs, and mirrors `STREAM_SYSTEM`. */
+    /** Writes the effective level to `STREAM_MUSIC` and `STREAM_SYSTEM`, each only when it differs. */
     private fun applyToStreams(state: DeviceVolumeState) {
         val target = state.effectiveIndex
         if (readIndex() != target) {
@@ -205,13 +213,13 @@ class DeviceVolumeController(
         mirrorSystem(target, state.maxIndex)
     }
 
+    /** Brings `STREAM_SYSTEM` in step with the music level, writing only when it differs. */
     private fun mirrorSystem(musicIndex: Int, musicMax: Int) {
         runCatching {
             val systemMax = volumes.maxIndex(AudioManager.STREAM_SYSTEM)
-            volumes.setIndex(
-                AudioManager.STREAM_SYSTEM,
-                DeviceVolumePolicy.systemIndexFor(musicIndex, musicMax, systemMax)
-            )
+            val target = DeviceVolumePolicy.systemIndexFor(musicIndex, musicMax, systemMax)
+            val current = runCatching { volumes.index(AudioManager.STREAM_SYSTEM) }.getOrNull()
+            if (current != target) volumes.setIndex(AudioManager.STREAM_SYSTEM, target)
         }.onFailure { warn("Couldn't keep the system volume in step", it) }
     }
 
