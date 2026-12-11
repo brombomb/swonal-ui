@@ -1,10 +1,8 @@
 package com.swonal.kiosk.ui.dialogs
 
-import android.content.Context
 import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
-import android.media.AudioManager
 import android.os.Bundle
 import android.view.Gravity
 import android.view.LayoutInflater
@@ -18,6 +16,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.swonal.kiosk.R
+import com.swonal.kiosk.audio.DeviceVolumePolicy
 import com.swonal.kiosk.model.MusicDevice
 import com.swonal.kiosk.model.MusicPlaylist
 import com.swonal.kiosk.model.MusicProviderInfo
@@ -29,7 +28,6 @@ import com.swonal.kiosk.ui.PressFeedback
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 
 /**
  * Speakers, Device Volume & Workout Playlists Dialog:
@@ -143,11 +141,13 @@ class MusicPickerDialog : BaseSwonalDialog() {
             })
         }
 
-        // 1. Tonal Device Hardware Volume (`AudioManager.STREAM_MUSIC`)
-        val audioMgr = requireContext().getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val maxVol = audioMgr.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-        val curVol = audioMgr.getStreamVolume(AudioManager.STREAM_MUSIC)
-        val curPct = ((curVol.toFloat() / maxVol.toFloat()) * 100f).roundToInt()
+        // 1. Tonal Device Hardware Volume (`AudioManager.STREAM_MUSIC`), through the controller that
+        // saves the level and the speaker-icon mute.
+        val deviceVolume = app.deviceVolume
+        val volState = deviceVolume.state.value
+        val maxVol = volState.maxIndex
+        val curVol = volState.effectiveIndex
+        val curPct = volState.effectivePercent
         val barFillColor = if (p.isDark) p.accentPrimary else p.accentInk
 
         bodyContainer.addView(makeSectionLabel("Tonal Device Volume"))
@@ -187,16 +187,15 @@ class MusicPickerDialog : BaseSwonalDialog() {
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                     if (fromUser) {
-                        audioMgr.setStreamVolume(AudioManager.STREAM_MUSIC, progress, 0)
-                        val sysMax = audioMgr.getStreamMaxVolume(AudioManager.STREAM_SYSTEM).coerceAtLeast(1)
-                        val sysProgress = ((progress.toFloat() / maxVol.toFloat()) * sysMax.toFloat()).roundToInt()
-                        audioMgr.setStreamVolume(AudioManager.STREAM_SYSTEM, sysProgress, 0)
-                        val pct = ((progress.toFloat() / maxVol.toFloat()) * 100f).roundToInt()
-                        devVolPctTv.text = "$pct%"
+                        deviceVolume.setLevel(progress, persist = false)
+                        devVolPctTv.text = "${DeviceVolumePolicy.percentForIndex(progress, maxVol)}%"
                     }
                 }
                 override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
-                override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                    // Save the level once, when the finger lifts.
+                    seekBar?.let { deviceVolume.setLevel(it.progress, persist = true) }
+                }
             })
         }
         deviceVolRow.addView(ImageView(requireContext()).apply {

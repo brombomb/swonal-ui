@@ -716,12 +716,11 @@ class AgentCallDialog : BaseSwonalDialog() {
             val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             if (am != null) {
                 am.mode = AudioManager.MODE_NORMAL
-                val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                if (am.getStreamVolume(AudioManager.STREAM_MUSIC) == 0) {
-                    am.setStreamVolume(AudioManager.STREAM_MUSIC, (maxVol * 0.6f).toInt().coerceAtLeast(1), 0)
-                }
             }
         }
+        // Make the Tonal's speaker audible (an unmuted 0 rises to 60%), unless the lifter muted it with
+        // the speaker icon: then the voice stays silent.
+        app.deviceVolume.ensureAudibleForSpeech()
         val uttId = "agent_call_${System.currentTimeMillis()}"
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) = Unit
