@@ -293,6 +293,7 @@ def _state(pid):
     return stat[stat.rindex(")") + 2:].split()[0]
 
 
+@needs_proc
 def test_a_group_left_with_only_a_zombie_is_not_alive():
     # The session check and the teardown wait must not take an exited, not yet reaped process for a survivor.
     live = subprocess.Popen(["sleep", "30"], start_new_session=True)
