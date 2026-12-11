@@ -4775,14 +4775,16 @@ async def test_held_press_checks_the_board_and_the_cap_after_the_last_drain(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("off", ["weight_off", "toggle"])
 async def test_weight_off_queued_behind_refused_presses_does_not_wait_for_them(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, off
 ):
     """Three refused button presses queue for the command lock while another command holds it,
-    then a WEIGHT OFF queues behind them. Each press holds the lock while it confirms its own
-    disengage (here it can't: no fresh telemetry, so each takes the full confirm window). The
-    WEIGHT OFF must go out once the first press opens the WEIGHT OFF bypass, not after every
-    press's confirmation."""
+    then a WEIGHT OFF (or an app's toggle) queues behind them. Each press holds the lock while it
+    confirms its own disengage (here it can't: no fresh telemetry, so each takes the full confirm
+    window). The WEIGHT OFF must go out once the first press opens the WEIGHT OFF bypass, not
+    after every press's confirmation; so must the toggle, which turns the weight off once that
+    press counts it possibly on."""
     log: list = []
     bridge, first, _gate = _link_bridge_with_reconnect(monkeypatch, tmp_path, log)
     await bridge.initialize()
@@ -4800,7 +4802,10 @@ async def test_weight_off_queued_behind_refused_presses_does_not_wait_for_them(
         for _ in range(3):
             presses.append(asyncio.ensure_future(bridge.toggle_resistance(from_button=True)))
             await asyncio.sleep(0.01)  # queued in this order
-        weight_off = asyncio.ensure_future(bridge.disable_resistance())
+        if off == "weight_off":
+            weight_off = asyncio.ensure_future(bridge.disable_resistance())
+        else:
+            weight_off = asyncio.ensure_future(bridge.toggle_resistance())
         await asyncio.sleep(0.01)
         assert not weight_off.done()  # waiting for the lock, behind the presses
         released = time.monotonic()
@@ -4819,6 +4824,41 @@ async def test_weight_off_queued_behind_refused_presses_does_not_wait_for_them(
             bridge._cmd_lock.release()
         for task in presses + [weight_off]:
             await _finish_task(task)
+        await _stop_loop(bridge)
+
+
+@pytest.mark.asyncio
+async def test_queued_toggle_that_would_engage_ignores_the_weight_off_bypass(
+    monkeypatch, tmp_path
+):
+    """The WEIGHT OFF bypass opening while a toggle waits for the lock wakes it, but a toggle
+    that would engage (weight off, not FAULT) keeps waiting and engages under the lock: only a
+    toggle that turns the weight off goes past the lock holder."""
+    log: list = []
+    bridge, _first, _gate = _link_bridge_with_reconnect(monkeypatch, tmp_path, log)
+    await bridge.initialize()
+    toggle = None
+    held = False
+    try:
+        assert bridge.weight_enabled is False
+        await bridge._cmd_lock.acquire()  # a bring-up holds the lock ...
+        held = True
+        toggle = asyncio.ensure_future(bridge.toggle_resistance())
+        await asyncio.sleep(0.01)
+        bridge._bring_up_offs = []
+        bridge._bring_up_active = True  # ... and opens the WEIGHT OFF bypass
+        await asyncio.sleep(0.05)
+        assert not toggle.done()  # still waiting for the lock
+        assert bridge._bring_up_offs == []  # sent no disengage
+        bridge._bring_up_active = False
+        bridge._cmd_lock.release()
+        held = False
+        assert await asyncio.wait_for(toggle, 3.0) is True
+        assert bridge.weight_enabled is True
+    finally:
+        if held:
+            bridge._cmd_lock.release()
+        await _finish_task(toggle)
         await _stop_loop(bridge)
 
 

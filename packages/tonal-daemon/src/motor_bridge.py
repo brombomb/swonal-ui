@@ -1592,9 +1592,10 @@ class MotorBridge:
                     waiter.set_result(None)
 
     @contextlib.asynccontextmanager
-    async def _cmd_lock_or_weight_off_bypass(self):
+    async def _cmd_lock_or_weight_off_bypass(self, turns_off: Optional[Callable[[], bool]] = None):
         """Hold _cmd_lock for a WEIGHT OFF, or yield True instead once the WEIGHT OFF bypass is
-        usable (_can_preempt_bring_up()) while it waits for the lock.
+        usable (_can_preempt_bring_up()) while it waits for the lock. ``turns_off``, if given,
+        must also hold then (a toggle takes the bypass only while it turns the weight off).
 
         Refused button presses queued for the lock each hold it while they confirm their own
         disengage (up to HELD_PRESS_CONFIRM_CAP_SEC each), and a WEIGHT OFF queued behind them
@@ -1612,7 +1613,11 @@ class MotorBridge:
                 finally:
                     if waiter in self._weight_off_bypass_waiters:
                         self._weight_off_bypass_waiters.remove(waiter)
-                if not acquire.done() and self._can_preempt_bring_up():
+                if (
+                    not acquire.done()
+                    and self._can_preempt_bring_up()
+                    and (turns_off is None or turns_off())
+                ):
                     # Leave the queue: Lock.acquire() gives up its place (and wakes the next
                     # waiter if it had just been handed the lock). If it got the lock anyway, the
                     # write goes out under it.
@@ -1825,7 +1830,12 @@ class MotorBridge:
                     await self._disengage_after_held_press_unlocked()
                 raise
         epoch = self._off_epoch
-        async with self._cmd_lock:
+        async with self._cmd_lock_or_weight_off_bypass(self._toggle_turns_off) as bypass:
+            if bypass:
+                # It turns the weight off and the bypass opened while it waited for the lock (a
+                # refused button press confirming its disengage took it): a WEIGHT OFF, as above.
+                await self._disengage_during_bring_up()
+                return self.weight_enabled
             if self._toggle_turns_off():
                 await self._disable_resistance_unlocked()
             else:
