@@ -163,11 +163,11 @@ class AwardsTabModelTest {
         )
         assertEquals(
             listOf(AwardId.WEEKLY_STREAK, AwardId.WORKOUTS, AwardId.EXERCISES_TRIED),
-            AwardsTabModel.nextUp(progress, "LB").map { it.id }
+            AwardsTabModel.nextUp(progress, emptyList(), "LB").map { it.id }
         )
         assertEquals(
             listOf(AwardId.WEEKLY_STREAK, AwardId.WORKOUTS, AwardId.EXERCISES_TRIED, AwardId.PRS_SET, AwardId.WORK_IN),
-            AwardsTabModel.nextUp(progress, "LB", count = 5).map { it.id }
+            AwardsTabModel.nextUp(progress, emptyList(), "LB", count = 5).map { it.id }
         )
     }
 
@@ -179,13 +179,13 @@ class AwardsTabModelTest {
             AwardProgress(AwardId.PRS_SET, 2.0, Double.POSITIVE_INFINITY),
             AwardProgress(AwardId.STRONG_WEEK, 1.0, 2.0)
         )
-        assertEquals(listOf(AwardId.STRONG_WEEK), AwardsTabModel.nextUp(progress, "LB").map { it.id })
-        assertEquals(emptyList<AwardsTabModel.NextUp>(), AwardsTabModel.nextUp(emptyList(), "LB"))
+        assertEquals(listOf(AwardId.STRONG_WEEK), AwardsTabModel.nextUp(progress, emptyList(), "LB").map { it.id })
+        assertEquals(emptyList<AwardsTabModel.NextUp>(), AwardsTabModel.nextUp(emptyList(), emptyList(), "LB"))
     }
 
     @Test
     fun `a next up row carries the name, numbers, points, bar share and a spoken sentence`() {
-        val row = AwardsTabModel.nextUp(listOf(AwardProgress(AwardId.WORKOUTS, 7.0, 10.0)), "LB").single()
+        val row = AwardsTabModel.nextUp(listOf(AwardProgress(AwardId.WORKOUTS, 7.0, 10.0)), emptyList(), "LB").single()
         assertEquals("Workouts", row.name)
         assertEquals("7 / 10", row.progressText)
         assertEquals("+25 pts", row.pointsText)
@@ -210,7 +210,7 @@ class AwardsTabModelTest {
         assertEquals(AwardCatalog.MODE_EXPLORER_POINTS, AwardsTabModel.nextPoints(AwardProgress(AwardId.MODE_EXPLORER, 2.0, 5.0)))
         // A target that isn't one of the ladder's thresholds has no points (no row text invented for it).
         assertNull(AwardsTabModel.nextPoints(AwardProgress(AwardId.WORKOUTS, 7.0, 11.0)))
-        val row = AwardsTabModel.nextUp(listOf(AwardProgress(AwardId.WORKOUTS, 7.0, 11.0)), "LB").single()
+        val row = AwardsTabModel.nextUp(listOf(AwardProgress(AwardId.WORKOUTS, 7.0, 11.0)), emptyList(), "LB").single()
         assertEquals("", row.pointsText)
         assertEquals("Workouts: 7 of 11", row.description)
     }
@@ -279,7 +279,7 @@ class AwardsTabModelTest {
         }
         val now = at("2026-11-20 12:00:00")
         val s = AwardEngine.compute(AwardInputs(workouts, Calendar.MONDAY, tz, now))
-        val rows = AwardsTabModel.nextUp(s.progress, "LB")
+        val rows = AwardsTabModel.nextUp(s.progress, s.earned, "LB")
         assertEquals(listOf(AwardId.WORKOUTS, AwardId.WEEKLY_STREAK, AwardId.HEAVY_HITTER), rows.map { it.id })
         assertEquals(listOf("7 / 10", "7 / 12", "50 / 100 lb"), rows.map { it.progressText })
     }

@@ -60,6 +60,47 @@ class AwardColorsTest {
         assertTrue(contrast(AwardColors.GOLD, card(light)) < 3.0)
     }
 
+    /** [top] (any alpha) drawn over the opaque [under]. */
+    private fun over(top: Int, under: Int): Int {
+        val a = ((top ushr 24) and 0xFF) / 255.0
+        fun ch(shift: Int): Int = Math.round(((top shr shift) and 0xFF) * a + ((under shr shift) and 0xFF) * (1 - a)).toInt()
+        return (0xFF shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
+    }
+
+    @Test
+    fun `the three metals are defined once, distinct, with gold the celebration gold`() {
+        val metals = listOf(AwardColors.BRONZE, AwardColors.SILVER, AwardColors.GOLD)
+        assertEquals(3, metals.toSet().size)
+        assertTrue(metals.all { (it ushr 24) == 0xFF }, "metals are opaque")
+        assertEquals(AwardColors.goldInk(isDark = true), AwardColors.metalInk(AwardColors.GOLD, isDark = true))
+        assertEquals(AwardColors.goldInk(isDark = false), AwardColors.metalInk(AwardColors.GOLD, isDark = false))
+        for (m in metals) {
+            assertEquals(m, AwardColors.metalInk(m, isDark = true))
+            assertEquals(ColorMath.mixAccentInkLight(m), AwardColors.metalInk(m, isDark = false))
+        }
+    }
+
+    @Test
+    fun `every metal ring reads against the cards it sits on in both themes`() {
+        // A badge ring is a graphic: WCAG 1.4.11, 3:1 against what is next to it. Its cards are the
+        // surface card (Next up, ladders, trophy case), the elevated pill (locked badge tiles) and the
+        // dialog (the award panel), each over the canvas; inside the ring is the 15% accent tint.
+        for ((isDark, p) in listOf(
+            false to SwonalThemeTokens.resolve("light", "#00F0FF", systemNight = false),
+            true to SwonalThemeTokens.resolve("dark", "#00F0FF", systemNight = true)
+        )) {
+            val cards = listOf(p.bgSurfaceTop, p.bgSurfaceBottom, p.bgElevated, p.bgDialog).map { over(it, p.bgCanvas) }
+            val insides = cards.map { over(p.accentMuted, it) }
+            for (metal in listOf(AwardColors.BRONZE, AwardColors.SILVER, AwardColors.GOLD)) {
+                val ring = AwardColors.metalInk(metal, isDark)
+                for (bg in cards + insides) {
+                    val c = contrast(ring, bg)
+                    assertTrue(c >= 3.0, "dark=$isDark ring ${ColorMath.toHexString(ring)} on ${ColorMath.toHexString(bg)}: $c")
+                }
+            }
+        }
+    }
+
     @Test
     fun `the shine is translucent white`() {
         assertEquals(0xFFFFFF, AwardColors.SHINE and 0xFFFFFF)

@@ -17,7 +17,8 @@ import com.swonal.kiosk.theme.SwonalPalette
 /**
  * An award's panel, opened from its row or tile on the Awards tab ([AwardsCollection]): its name, points,
  * rule and progress, then every ladder tier (and the endless repeats) or a badge's newest earnings (up to
- * [AwardDetailModel.MAX_LISTED_EARNINGS], older ones counted on one line) ([AwardDetailModel]). An earned line opens its workout: the panel closes, then History's navigator (the
+ * [AwardDetailModel.MAX_LISTED_EARNINGS], older ones counted on one line) ([AwardDetailModel]), under a
+ * header with the award's icon badge ([awardIconBadge]). An earned line opens its workout: the panel closes, then History's navigator (the
  * [HistoryScreen] it is shown over) opens the workout.
  *
  * Everything it shows comes from its arguments ([create]), so it reads nothing and a recreated panel shows
@@ -38,7 +39,12 @@ class AwardDetailDialog : HistoryModalDialog() {
         // Resolved once: every palette read resolves the theme again, and a badge can have many lines.
         val p = palette
         val root = createCardRoot(CARD_PADDING_DP)
-        root.addView(createDialogHeader(shown.title, showClose = false).apply { addView(closeButton(p)) })
+        root.addView(createDialogHeader(shown.title, showClose = false).apply {
+            // The award's icon badge before the title (decorative: TalkBack reads the title alone).
+            addView(awardIconBadge(requireContext(), p, resources.displayMetrics.density, shown.badge, dp(ICON_DP)), 0,
+                LinearLayout.LayoutParams(dp(ICON_DP), dp(ICON_DP)).apply { marginEnd = dp(ICON_GAP_DP) })
+            addView(closeButton(p))
+        })
         val body = LinearLayout(requireContext()).apply { orientation = LinearLayout.VERTICAL }
         body.addView(summary(shown, p))
         body.addView(makeSectionLabel(shown.linesTitle))
@@ -158,6 +164,10 @@ class AwardDetailDialog : HistoryModalDialog() {
         private const val CLOSE_ICON_DP = 16
         private const val LINE_RADIUS_DP = 12f
         private const val CLOSE_RADIUS_DP = 12f
+
+        /** The header's icon badge, and the gap before the title. */
+        private const val ICON_DP = 48
+        private const val ICON_GAP_DP = 14
 
         /** Between the progress bar and its numbers. */
         private const val BAR_GAP_DP = 12
