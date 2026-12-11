@@ -4391,7 +4391,8 @@ class SwonalRepository(
     private val weightIntentSeq = AtomicLong(0L)
 
     /**
-     * A Work-In partner's weight ([applyWorkInWeight]) while it is the newest weight
+     * A Work-In partner's weight ([applyWorkInWeight]), or another weight for one lifter only (a Companion's
+     * step load, a switch's suggestion, a held AUTO step's load), while it is the newest weight
      * ([weightIntentSeq] = [lifterWeightSeq]), sent or owed, and the lifter it is for. Another
      * lifter picked meanwhile makes it stale ([endLifterWeightIntent]): it is never put on them,
      * neither when a refusal comes back nor when it would be delivered. Guarded by [weightSendLock].
@@ -7260,13 +7261,15 @@ class SwonalRepository(
             setWeightTracked(weightLb, step.mode, step.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false)
         // A refusal of this send owes it as a held AUTO weight, and for its lifter only: a switch ends it
         // ([endLifterWeightIntent]), so its owed copy never goes out for the next lifter
-        // ([dropOwedWeightForAnotherLifterLocked]). Noted before any refusal is handled: that takes telemetryLock,
-        // held here.
+        // ([dropOwedWeightForAnotherLifterLocked], which compares with [activeLifterKey]). For no lifter if the
+        // engine names none (the lifter shown is then the UI's fallback), so it isn't dropped as another's while
+        // still shown. Noted before any refusal is handled: that takes telemetryLock, held here.
         tracked.seq?.let { seq ->
             synchronized(weightSendLock) {
                 heldAutoWeightSeq = seq
                 if (tracked.result != MotorSend.REFUSED && weightIntentSeq.get() == seq) {
-                    recordLifterWeightLocked(seq, held.userId, pairRevision = null)
+                    val forLifter = if (activeLifterKey().isEmpty()) "" else held.userId
+                    recordLifterWeightLocked(seq, forLifter, pairRevision = null)
                 }
             }
         }
