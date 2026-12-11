@@ -10557,7 +10557,9 @@ class SwonalRepository(
      * isn't held: it keeps its button, as a target does). A load that did go out for the engine's
      * lifter, and that the daemon then refused (say for a lost link), is owed for them like any step's
      * load ([oweRefusedWeight]), and a lifter change drops it; one for a lifter only a server shows is
-     * owed unscoped, as before.
+     * owed unscoped, as before. A step whose dial weight changed between the tap's read and the send's
+     * [telemetryLock] (a frame, or a lifter switch's load, both set under that lock) sends nothing and keeps its
+     * button ([COACH_STEP_DIAL_MOVED]), once the lifter checks have passed.
      */
     fun executeCoachAction(action: CoachSuggestedAction) {
         val ui = _uiStateFlow.value
@@ -10586,8 +10588,10 @@ class SwonalRepository(
                 // stays inside the range. Anything else is the range or the mode changing it, so the tap
                 // would send a load it didn't show.
                 val limitsNow = coachWeightLimits()
-                // A step from the dial as read here; worked out again from the frame under the lock below, and
-                // refused if the dial moved in between, so "+5 LB" never sends less than the dial then shows.
+                // A step from the dial as read here; refused under the lock below if a frame or a lifter switch
+                // (each sets the dial under that lock) moved it in between, so "+5 LB" isn't sent from a weight
+                // they replaced. A load another path puts on the dial without that lock (a Companion's, a routine
+                // step's) can still land between the check and the send, as it can for any send.
                 val stepFromLb = _telemetryFlow.value.targetWeightLb
                 val stepTo = if (safe.type == "set_weight_delta") stepFromLb + (safe.deltaLb ?: 0.0) else null
                 val loadLb = if (stepTo == null) action.offeredLb ?: action.weightLb ?: return else coachDialLoad(stepTo, limitsNow)
@@ -10623,10 +10627,6 @@ class SwonalRepository(
                 beforeCoachLoadLockForTest?.invoke()
                 var dialMoved = false
                 val send = synchronized(telemetryLock) {
-                    if (stepTo != null && _telemetryFlow.value.targetWeightLb != stepFromLb) {
-                        dialMoved = true
-                        return@synchronized null
-                    }
                     val engine = localEngine.getSessionState()
                     val lifter = engine.activeUserId.takeIf { it.isNotBlank() }.orEmpty()
                     if (answeredFor != null) {
@@ -10637,6 +10637,11 @@ class SwonalRepository(
                                 overlay.activeUserId == answeredFor && underlying === engine
                             } != true
                         ) return@synchronized null
+                    }
+                    // After the lifter checks: a switch moves the dial too, and its tap was for another lifter.
+                    if (stepTo != null && _telemetryFlow.value.targetWeightLb != stepFromLb) {
+                        dialMoved = true
+                        return@synchronized null
                     }
                     val scopeTo = lifter.takeIf { it.isNotBlank() && (answeredFor == null || answeredFor == it) }
                     // The dial as it was, put back below, still under the lock, if no link took the load.

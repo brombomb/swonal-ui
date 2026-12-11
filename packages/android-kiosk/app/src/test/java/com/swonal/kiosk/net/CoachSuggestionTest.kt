@@ -151,6 +151,29 @@ class CoachSuggestionTest {
     }
 
     @Test
+    fun `a step for the previous lifter tapped as the switch moves the dial is that lifter's, not a retry`() =
+        withCoachRepo {
+            repo.askCoach("add 5 pounds")
+            awaitCoachReply()
+            val alexs = repo.uiStateFlow.value.coachAction!!
+            clear()
+            // Between the tap's read and the lock, Blake becomes active and the dial moves (Blake's own +40).
+            repo.beforeCoachLoadLockForTest = {
+                repo.beforeCoachLoadLockForTest = null
+                repo.switchUser("u-blake")
+                kotlinx.coroutines.runBlocking { withTimeoutUntil { repo.uiStateFlow.value.activeUser?.id == "u-blake" } }
+                repo.stepWeight(40.0)
+            }
+
+            repo.executeCoachAction(alexs)
+            awaitMessage(SwonalRepository.COACH_ACTION_OTHER_LIFTER)
+            settle()
+            // Told it was another lifter's, not to tap again: a retap could only be refused.
+            assertFalse(SwonalRepository.COACH_STEP_DIAL_MOVED in messages(), messages().toString())
+            assertNull(repo.uiStateFlow.value.coachAction)
+        }
+
+    @Test
     fun `a load refused after the engaged check keeps its button`() = withCoachRepo {
         repo.askCoach("set weight to 50 pounds")
         awaitCoachReply()

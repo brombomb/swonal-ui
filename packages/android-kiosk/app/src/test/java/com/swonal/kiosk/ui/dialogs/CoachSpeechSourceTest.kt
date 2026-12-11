@@ -41,10 +41,15 @@ class CoachSpeechSourceTest {
             assertTrue(line in clearedBody, "a cleared answer doesn't do: $line")
         }
         assertTrue("speakOnTonalSpeaker" !in clearedBody, "a cleared answer is spoken")
-        // Speech queued before text-to-speech was ready goes out only if it is still the answer shown.
+        // One already being read is stopped, and the music it ducked comes back up (stop() reports no onDone).
+        val stopping = clearedBody.substringAfter("if (lastSpokenReply != null) {", "")
+        assertTrue("tts?.stop()" in stopping, "a withdrawn answer being read keeps playing")
+        assertTrue("setCoachTtsDucked(false)" in stopping.substringBefore("}"), "stopping a withdrawn answer leaves music ducked")
+        // Speech queued before text-to-speech was ready goes out only if it is still the answer shown, and not
+        // once Sound Mute is on.
         assertTrue(
-            "if (!queued.isNullOrBlank() && isAdded && queued == repo.uiStateFlow.value.coachReply) {" in dialog,
-            "queued speech is spoken without checking it is still the answer shown"
+            "if (!queued.isNullOrBlank() && shown != null && shown.coachReply == queued && !shown.soundMuted) {" in dialog,
+            "queued speech is spoken without checking it is still the answer shown, unmuted"
         )
     }
 

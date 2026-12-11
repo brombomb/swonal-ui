@@ -102,8 +102,10 @@ class CoachPromptDialog : BaseSwonalDialog() {
                 })
                 val queued = pendingSpeech
                 pendingSpeech = null
-                // Only the answer still shown: one withdrawn meanwhile (another lifter now) is never spoken.
-                if (!queued.isNullOrBlank() && isAdded && queued == repo.uiStateFlow.value.coachReply) {
+                // Only the answer still shown, and not once Sound Mute is on: one withdrawn meanwhile (another
+                // lifter now) is never spoken.
+                val shown = if (isAdded) repo.uiStateFlow.value else null
+                if (!queued.isNullOrBlank() && shown != null && shown.coachReply == queued && !shown.soundMuted) {
                     speakOnTonalSpeaker(queued)
                 }
             }
@@ -200,10 +202,15 @@ class CoachPromptDialog : BaseSwonalDialog() {
                             }
                         }
                     } else {
-                        // The answer was withdrawn (another lifter now): the prompt again, and an answer still
-                        // waiting for text-to-speech is dropped, so it is never spoken.
+                        // The answer was withdrawn (another lifter now): the prompt again; an answer still
+                        // waiting for text-to-speech is dropped, and one being read is stopped (stop() reports no
+                        // onDone, so the music comes back up here).
                         replyBox.text = EMPTY_PROMPT
                         pendingSpeech = null
+                        if (lastSpokenReply != null) {
+                            tts?.stop()
+                            runCatching { app.librespotAudioBridge.setCoachTtsDucked(false) }
+                        }
                         lastSpokenReply = null
                     }
                     // Display ONLY repository-sanitized action label (never raw untrusted LLM label)

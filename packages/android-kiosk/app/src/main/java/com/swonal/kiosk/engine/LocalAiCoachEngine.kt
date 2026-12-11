@@ -571,20 +571,27 @@ class LocalAiCoachEngine(
         private const val SPOKEN_DISENGAGE_REPLACEMENT = "motor off"
 
         /*
-         * What a tap on the load dial does depends on what it shows ([dialTapAction]): with the weight off, a tap
-         * on the number opens the keypad and anywhere else engages; with the weight on, any tap releases; with
-         * no motor status ("--"), any tap is WEIGHT OFF. So each reply below names the status its tap needs,
-         * and none suggests an engage while the status is unknown. Worded with no weight-off or weight-on
-         * phrase ("the weight is off", not the pill's own words), so Voice hearing it acts on nothing.
+         * What a tap on the load dial does depends on what it shows ([dialTapAction]): with the weight off
+         * ("TARGET" under the number), a tap on the number opens the keypad and anywhere else engages; with the
+         * weight on ("APPLIED"), any tap releases; with no motor status ("STATUS UNKNOWN", "--"), any tap is
+         * WEIGHT OFF. So each reply below names the label its tap needs, as the dial prints it, and none
+         * suggests an engage while the status is unknown. The labels, not the pill's words: "weight" next to
+         * "on" or "off", even as "the weight is off", is one dropped word from a phrase Voice acts on.
          */
-        /** Engage: only from a dial showing the weight off, away from the number (which opens the keypad). */
-        const val COACH_DIAL_ENGAGE_REPLY = "When the dial shows the weight is off, tap it away from the number to engage."
-        /** Release: a tap with the weight on, or with no status shown ("--"), where any tap is WEIGHT OFF. */
-        const val COACH_DIAL_RELEASE_REPLY = "When the dial shows the weight is on, or shows no weight, tap it to release."
+        /** Engage: only from a dial reading TARGET, away from the number (which opens the keypad). */
+        const val COACH_DIAL_ENGAGE_REPLY =
+            "When the kiosk's dial reads TARGET under the number, tap it away from the number to engage."
+        /** Release: a tap on a dial reading APPLIED, or STATUS UNKNOWN, where any tap is WEIGHT OFF. */
+        const val COACH_DIAL_RELEASE_REPLY =
+            "When the kiosk's dial reads APPLIED or STATUS UNKNOWN under the number, tap it to release."
         const val COACH_DIAL_TOGGLE_REPLY =
-            "When the dial shows the weight is off, tap it away from the number to engage; when it shows the weight is on, tap it to release."
-        /** A weight change: the number opens the keypad only while the dial shows the weight off. */
-        const val COACH_DIAL_CHANGE_REPLY = "When the dial shows the weight is off, tap the number to change the weight."
+            "When the kiosk's dial reads TARGET under the number, tap it away from the number to engage; when it reads APPLIED, tap it to release."
+        /**
+         * A weight change: the step buttons, or the number, which opens the keypad only while the dial reads
+         * TARGET (a tap just off it engages). Reached only for a weight target with no weight.
+         */
+        const val COACH_DIAL_CHANGE_REPLY =
+            "Use the plus and minus buttons, or when the kiosk's dial reads TARGET under the number, tap the number to change the weight."
         /** The most one coach weight step changes the load, either way (the kiosk's cap too). */
         const val MAX_VOICE_DELTA_LB = 20.0
         private val SELECT_EX_REGEX = Regex(

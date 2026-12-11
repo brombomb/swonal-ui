@@ -9,6 +9,7 @@ import com.swonal.kiosk.ui.views.dialTapAction
 import com.swonal.kiosk.util.CryptoCompat
 import com.swonal.kiosk.util.PlaintextTestCipher
 import com.swonal.kiosk.util.UrlSecurity
+import java.io.File
 import kotlinx.coroutines.runBlocking
 import okhttp3.Dns
 import okhttp3.Interceptor
@@ -215,25 +216,35 @@ class LocalAiCoachEngineTest {
         // A tap as the dial resolves it, for each status it can show; "away" is a tap off the number.
         fun tap(on: Boolean, unknown: Boolean, onNumber: Boolean) =
             dialTapAction(startedForWeightOff = unknown, statusUnknown = unknown, weightEnabled = on, editTap = onNumber)
-        // Engage: only a dial showing the weight off, away from the number; that tap engages (TOGGLE from off).
-        val off = "When the dial shows the weight is off"
+        // The dial prints these under its number (LoadDialView.update): TARGET with the weight off, APPLIED with it
+        // on, STATUS UNKNOWN with no motor status.
+        val dial = File("src/main/java/com/swonal/kiosk/ui/views/LoadDialView.kt").readText()
+        assertTrue("if (enabled) \"APPLIED\" else \"TARGET\"" in dial && "UNKNOWN_STATUS_LABEL = \"STATUS UNKNOWN\"" in dial)
+        val off = "When the kiosk's dial reads TARGET under the number"
+        // Engage: only a dial reading TARGET, away from the number; that tap engages (TOGGLE from off).
         assertTrue(engage.startsWith(off) && "away from the number" in engage, engage)
         assertEquals(DialTap.TOGGLE, tap(on = false, unknown = false, onNumber = false))
         // On the number it would open the keypad instead, which the instruction rules out.
         assertEquals(DialTap.EDIT_WEIGHT, tap(on = false, unknown = false, onNumber = true))
-        // Release: the weight on, or no status shown; every tap there releases (TOGGLE from on) or is WEIGHT OFF.
-        assertTrue(release.startsWith("When the dial shows the weight is on, or shows no weight"), release)
+        // Release: APPLIED or STATUS UNKNOWN; every tap there releases (TOGGLE from on) or is WEIGHT OFF.
+        assertEquals(release, coach.ask("u-1", "weight off").reply)
+        assertTrue(release.startsWith("When the kiosk's dial reads APPLIED or STATUS UNKNOWN under the number"), release)
         for (onNumber in listOf(false, true)) {
             assertEquals(DialTap.TOGGLE, tap(on = true, unknown = false, onNumber = onNumber))
             for (on in listOf(false, true)) assertEquals(DialTap.WEIGHT_OFF, tap(on = on, unknown = true, onNumber = onNumber))
         }
-        // The release instruction never applies to a dial showing the weight off, whose tap would engage.
-        assertFalse("weight is off" in release, release)
-        // Toggle: both halves, each with its own status; a weight change: the number, only with the weight off.
-        assertTrue(toggle.startsWith(off) && "away from the number to engage" in toggle && "when it shows the weight is on, tap it to release" in toggle, toggle)
-        assertTrue(change.startsWith(off) && "tap the number" in change, change)
-        // None suggests an engage tap for a dial with no status: engage is named only after the weight-off status.
-        for (reply in listOf(engage, toggle)) assertFalse("no weight" in reply.substringBefore("to engage"), reply)
+        // The release instruction never names the weight-off dial (TARGET), whose tap would engage.
+        assertFalse("TARGET" in release, release)
+        // Toggle: both halves, each with its own label; a weight change: the step buttons, or the number on TARGET.
+        assertTrue(toggle.startsWith(off) && "away from the number to engage" in toggle && "when it reads APPLIED, tap it to release" in toggle, toggle)
+        assertTrue(change.startsWith("Use the plus and minus buttons, or ") && "$off, tap the number" in change.replaceFirst("when the", "When the"), change)
+        // None suggests an engage tap for a dial with no status, nor puts "weight" by "on" or "off" (one dropped
+        // word from a phrase Voice acts on).
+        val nearOnOff = Regex("\\bweight\\W+(?:\\w+\\W+)?(?:on|off)\\b", RegexOption.IGNORE_CASE)
+        for (reply in listOf(engage, release, toggle, change)) {
+            assertFalse("UNKNOWN" in reply.substringBefore("to engage", ""), reply)
+            assertNull(nearOnOff.find(reply), reply)
+        }
         // Heard back by Voice (as it is spoken), none asks for anything: no weight off, no weight on, no command.
         for (reply in listOf(engage, release, toggle, change)) {
             for (heard in listOf(reply, LocalAiCoachEngine.spokenCoachText(reply))) {
