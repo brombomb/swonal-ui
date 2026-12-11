@@ -176,6 +176,10 @@ class LocalWorkoutEngine(
     @Volatile
     internal var beforeWorkInPartnerWeightForTest: (suspend () -> Unit)? = null
 
+    /** Tests only: runs in a local Work-In log as the partner's weight for the routine's next step is worked out. */
+    @Volatile
+    internal var partnerNextStepWeightForTest: (suspend () -> Unit)? = null
+
     /** Tests only: runs in [prepareSession] before the session is saved (e.g. to make it fail). */
     @Volatile
     internal var beforePrepareSessionForTest: (suspend () -> Unit)? = null
@@ -939,18 +943,21 @@ class LocalWorkoutEngine(
                 else if (stillValid()) daemonSetWeight(partnerTargetLb, mode, modifierPct)
                 // Worked out after the send, which it doesn't hold up. Never Free Lift memory: a routine step's.
                 // The set is saved and the partner rotated by now: a failed lookup only leaves the partner
-                // with the weight just sent (null), as when the next step is like this set.
+                // with the weight just sent (null), flagged so the kiosk holds the logged step.
+                var nextStepLookupFailed = false
                 val nextStepTargetLb = partnerStep?.let { next ->
                     try {
+                        partnerNextStepWeightForTest?.invoke()
                         partnerTargetLb(nextUserId, next.exerciseId, safeWeight, next.mode, next.modifierPct, prescribedWeightLb = next.prescribedWeightLb)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (t: Throwable) {
                         runCatching { android.util.Log.w("LocalWorkoutEngine", "Work-In partner's next-step weight not worked out: ${t.message}", t) }
+                        nextStepLookupFailed = true
                         null
                     }
                 }
-                rotation = PartnerRotation(nextUserId, partnerTargetLb, nextStepTargetLb)
+                rotation = PartnerRotation(nextUserId, partnerTargetLb, nextStepTargetLb, nextStepLookupFailed)
             }
         }
 
