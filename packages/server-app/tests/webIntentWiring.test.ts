@@ -514,11 +514,14 @@ describe("on server-app the web client declares a refused step's attachment to t
     expect(after).toContain('if (!leftBehind || cancelled) return;');
     // Cleared naming the owner that declared it; a clear the daemon couldn't save only once another daemon link than
     // the one it failed on is seen (now, or by the next daemon_status: the id it is compared with is seeded).
+    // One whose resend was out with no reply yet (pending) goes out again on any link, the same one included.
     const read = after.indexOf(
-      'const { owner, held, unsavedClearLink, unsavedClearOwners } = leftBehindDeclaration(storage);'
+      'const { owner, held, unsavedClearLink, unsavedClearOwners, unsavedClearPending } =\n          leftBehindDeclaration(storage);'
     );
     expect(read).toBeGreaterThanOrEqual(0);
-    const left = after.indexOf('accessoryDeclaration.leftBehind(owner, unsavedClearOwners, held);');
+    const left = after.indexOf(
+      'accessoryDeclaration.leftBehind(owner, unsavedClearOwners, held, unsavedClearPending);'
+    );
     expect(left).toBeGreaterThan(read);
     const seed = after.indexOf('if (daemonLinkIdRef.current === null) daemonLinkIdRef.current = unsavedClearLink;');
     expect(seed).toBeGreaterThan(left);

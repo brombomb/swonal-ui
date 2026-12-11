@@ -776,8 +776,11 @@ export function useSwonalState() {
       noteOwnerOpen(storage, declarationOwnerId);
       void takeOverIfLeftBehind(storage, channel, declarationOwnerId, () => cancelled).then((leftBehind) => {
         if (!leftBehind || cancelled) return;
-        const { owner, held, unsavedClearLink, unsavedClearOwners } = leftBehindDeclaration(storage);
-        accessoryDeclaration.leftBehind(owner, unsavedClearOwners, held);
+        const { owner, held, unsavedClearLink, unsavedClearOwners, unsavedClearPending } =
+          leftBehindDeclaration(storage);
+        // One whose clear went out with no reply yet (unsavedClearPending) is sent again once the link is up, the
+        // same one included: it may never have reached the daemon.
+        accessoryDeclaration.leftBehind(owner, unsavedClearOwners, held, unsavedClearPending);
         // A clear the daemon couldn't save is sent again only once a daemon link other than the one it failed on is
         // seen: now, if one is up already, or else on the next daemon_status (see missedDaemonLinkDrop).
         if (unsavedClearLink) {

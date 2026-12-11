@@ -62,12 +62,20 @@ export function expectAccessoryMessage(
  * What [AccessoryDeclaration] tells its storage: a declaration it made, null once nothing is owed, or
  * [UNSAVED_CLEAR] once only a clear whose removal from the daemon's file isn't known is owed (answered
  * `NOT_PERSISTED`, followed or refused by a declaration that wasn't saved, or still owed when this client declared
- * again), so a reload still sends it again after
- * the next daemon link drop. With each, the owners such unsaved clears name (null when none is owed): kept apart
+ * again), so a reload still sends it again after the next daemon link drop ([UNSAVED_CLEAR_PENDING]: at once, while
+ * its resend was out). With each, the owners such unsaved clears name (null when none is owed): kept apart
  * from the declaration, so a newer declaration doesn't drop them.
  */
 export const UNSAVED_CLEAR = 'unsaved-clear';
-export type PersistedDeclaration = AccessoryType | typeof UNSAVED_CLEAR | null;
+/**
+ * As [UNSAVED_CLEAR], told before a clear of the first of those owners goes out with no reply to it yet (a refusal of
+ * another owner's sent it, or a daemon link came back): a reload then sends it again on the same daemon link, as it
+ * may never have reached the daemon. It waits for another link again only once a reply shows it couldn't be saved
+ * ([UNSAVED_CLEAR]), or once this client declares again, which replaces what the daemon holds (the unsaved clears are
+ * then kept with that declaration, as before).
+ */
+export const UNSAVED_CLEAR_PENDING = 'unsaved-clear-pending';
+export type PersistedDeclaration = AccessoryType | typeof UNSAVED_CLEAR | typeof UNSAVED_CLEAR_PENDING | null;
 
 /**
  * What this client has declared, and when it clears it. Each method returns the `expect_accessory` message to send,
@@ -116,8 +124,8 @@ export class AccessoryDeclaration {
   private clearSeq = 0;
 
   /**
-   * [persist] is told each declaration this client makes, [UNSAVED_CLEAR] once only unsaved clears are owed, and
-   * null once nothing is, with the owners those unsaved clears name (null: none owed), so a page reloaded (or
+   * [persist] is told each declaration this client makes, [UNSAVED_CLEAR] once only unsaved clears are owed
+   * ([UNSAVED_CLEAR_PENDING] while a resend of one is out), and null once nothing is, with the owners those unsaved clears name (null: none owed), so a page reloaded (or
    * remounted) while holding one, or while its clear isn't settled yet, still owes that clear the next time it mounts
    * ([leftBehind]). [ownerId]: this mount's owner id, named in every message it sends ([expectAccessoryMessage]).
    */
@@ -145,9 +153,16 @@ export class AccessoryDeclaration {
    * mount also owed unsaved clears naming those owners ([unsavedClearOwners]), which are sent again only after a daemon
    * link drop ([linkDropped]), as before. With no [owner] kept (a page from before owner ids, whose declaration named
    * none), the clear names this mount's own, as `server-app` forwards no clear naming none: the daemon then refuses
-   * it (`NOT_OWNER`) and that declaration stays held until an app declares again, which fails safe.
+   * it (`NOT_OWNER`) and that declaration stays held until an app declares again, which fails safe. [retryPending]:
+   * that mount had sent the first of those unsaved clears with no reply to it yet ([UNSAVED_CLEAR_PENDING]), so it goes
+   * out again on [reconnected] whatever the daemon link.
    */
-  leftBehind(owner = '', unsavedClearOwners: string[] | null = null, held = unsavedClearOwners === null): void {
+  leftBehind(
+    owner = '',
+    unsavedClearOwners: string[] | null = null,
+    held = unsavedClearOwners === null,
+    retryPending = false
+  ): void {
     if (this.declared !== null) return;
     if (held) {
       this.clearOwner = owner || this.ownerId;
@@ -155,6 +170,8 @@ export class AccessoryDeclaration {
       this.unsent = true;
     }
     for (const unsavedOwner of unsavedClearOwners ?? []) this.addUnsaved(unsavedOwner || owner || this.ownerId);
+    // Sent again on [reconnected], which sends nothing if a reply settled it by then.
+    if (retryPending) this.unsent = true;
   }
 
   /**
@@ -301,10 +318,11 @@ export class AccessoryDeclaration {
       return null;
     }
     this.unsavedClearOwners = this.unsavedClearOwners.filter((unsavedOwner) => unsavedOwner !== this.sentClearOwner);
-    this.save(this.unsavedClear ? UNSAVED_CLEAR : null);
-    if (!this.unsavedClear) return null;
-    this.unconfirmed = true;
-    return this.clearMessage(this.unsavedClearOwners[0]);
+    if (!this.unsavedClear) {
+      this.save(null);
+      return null;
+    }
+    return this.unsavedRetry();
   }
 
   /**
@@ -332,8 +350,19 @@ export class AccessoryDeclaration {
       return expectAccessoryMessage(this.declared, this.ownerId);
     }
     if (!unsent) return null;
+    if (!this.clearOwed) return this.unsavedClear ? this.unsavedRetry() : null;
     this.unconfirmed = true;
-    return this.clearMessage(this.clearOwed || !this.unsavedClear ? this.clearOwner : this.unsavedClearOwners[0]);
+    return this.clearMessage(this.clearOwner);
+  }
+
+  /**
+   * The clear of the first unsaved clear's owner, stored as pending first ([UNSAVED_CLEAR_PENDING]), so a reload
+   * before its reply sends it again, on the same daemon link too.
+   */
+  private unsavedRetry(): Record<string, unknown> {
+    this.unconfirmed = true;
+    this.save(UNSAVED_CLEAR_PENDING);
+    return this.clearMessage(this.unsavedClearOwners[0]);
   }
 
   /**
