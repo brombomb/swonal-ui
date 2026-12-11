@@ -2896,6 +2896,8 @@ class MotorBridge:
         was released (or lapsed) before it is answered, even if another acquire then took it
         again: its reply would describe a lock and a weight that no longer hold."""
         persist = None
+        if locked:
+            self._weight_off_requests += 1  # its WEIGHT OFF (see _wait_for_maintenance_lock_restore())
         try:
             async with self._cmd_lock:
                 self.maintenance_locked = bool(locked)

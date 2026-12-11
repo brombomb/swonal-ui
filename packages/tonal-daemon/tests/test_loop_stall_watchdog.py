@@ -2021,6 +2021,39 @@ async def test_an_engage_waiting_for_the_startup_lock_read_never_undoes_a_toggle
     assert decided == []
 
 
+async def test_an_engage_waiting_for_the_startup_lock_read_never_undoes_an_acquire(monkeypatch):
+    """A lock acquire sends a WEIGHT OFF: an engage that waited through it is refused, even if a
+    release came before the read answered."""
+    go = _held_lock_read(monkeypatch)
+    try:
+        bridge = MotorBridge(_config())
+        decided = []
+        offs = []
+
+        async def enable_unlocked():
+            decided.append(True)
+
+        async def disable_unlocked(*_args, **_kwargs):
+            offs.append(True)
+
+        bridge._enable_resistance_unlocked = enable_unlocked
+        bridge._disable_resistance_unlocked = disable_unlocked
+        bridge.weight_enabled = False
+        engage = asyncio.ensure_future(bridge.enable_resistance())
+        await asyncio.sleep(0.2)
+        acquire = asyncio.ensure_future(bridge.set_maintenance_lock(True))
+        assert await _wait_for(lambda: offs == [True])
+        release = asyncio.ensure_future(bridge.set_maintenance_lock(False))
+        assert await _wait_for(lambda: bridge.maintenance_locked is False)
+        go.set()
+        with pytest.raises(RuntimeError, match="WEIGHT OFF was asked for"):
+            await asyncio.wait_for(engage, timeout=3.0)
+        await asyncio.wait_for(asyncio.gather(acquire, release, return_exceptions=True), 3.0)
+    finally:
+        go.set()
+    assert decided == []
+
+
 async def test_a_client_release_during_the_startup_lock_read_wins(monkeypatch):
     """A release asked for while the kept lock is read replaces it; its file removal waits for
     the read, so a read that removes a lapsed file can't race a later write."""
