@@ -7648,6 +7648,43 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a free lift's partner weight goes out in standard once experimental modes were turned off after the lift`() = withRepo {
+        startRepo()
+        val sessionId = workInFreeLift()
+        // Bea's partner weight: 85 lb (85% of her 100 lb best)
+        repo.localEngine.logSet(
+            sessionId = sessionId, userId = userId("Bea"), exerciseId = shownExerciseId(), setNumber = 1,
+            weightLb = 100.0, repsCompleted = 5, remote = true
+        )
+        assertTrue(repo.setExperimentalModesEnabled(true))
+        // Alex lifts 8 reps at 50 lb in bell_eccentric 20%
+        fun lift(on: Boolean, reps: Int = 0, mode: String = "bell_eccentric", pct: Int = 20) = repo.handleLocalTelemetryFrame(
+            TelemetryFrame(weightEnabled = on, repCount = reps, accessory = "HANDLES", targetWeightLb = 50.0, profileMode = mode, modifierPct = pct)
+        )
+        lift(on = false)
+        lift(on = true)
+        lift(on = true, reps = 8)
+        lift(on = false)
+        // Turned off before Log: the opt-out moves the motor to standard
+        assertTrue(repo.setExperimentalModesEnabled(false))
+        withTimeout(5_000) { while (repo.latestTelemetryFrame().profileMode != "standard") delay(20) }
+        lift(on = false, mode = "standard", pct = 0)
+        clearCommands()
+        val finished = CompletableDeferred<Unit>()
+        repo.beforeLogSetFinishForTest = { finished.complete(Unit) }
+        repo.logCompletedSet(null)
+        withTimeout(5_000) { finished.await() }
+        assertEquals(userId("Bea"), repo.localEngine.getSessionState().activeUserId)
+        // Bea's weight goes out to the daemon in standard, flagged, not refused in the lifted mode
+        withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) }
+        val sent = commands("set_weight").first()
+        assertEquals(85.0, sent["weight_lb"]!!.jsonPrimitive.double, "$sent")
+        assertEquals("standard", sent["profile"]!!.jsonPrimitive.content, "$sent")
+        assertEquals("0", sent["modifier_pct"]!!.jsonPrimitive.content, "$sent")
+        assertTrue(sent.requiresDisengaged(), "$sent")
+    }
+
+    @Test
     fun `a free lift's partner weight isn't sent over an exercise picked just before it goes out`() = withRepo {
         startRepo()
         freeLiftPartnerSend {
