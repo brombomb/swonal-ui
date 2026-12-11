@@ -392,9 +392,16 @@ data class PartnerRotation(
      * log, sent with the advance to it; for a Companion's log that names its next step, sent with the
      * switch to the partner while the kiosk runs no routine of its own. In the engine's result
      * [targetWeightLb] is still the one for the logged set's exercise (the kiosk's own log sends it at
-     * once; the answer to a Companion's log carries the weight loaded). Null: no such step.
+     * once; the answer to a Companion's log carries the weight loaded). Null: no such step, or a failed
+     * lookup (on the kiosk's own log, flagged with [nextStepLookupFailed]).
      */
-    @Transient val nextStepTargetLb: Double? = null
+    @Transient val nextStepTargetLb: Double? = null,
+    /**
+     * The kiosk's own routine log only, never in the payload: there is such a step, but the partner's
+     * weight for it couldn't be worked out ([nextStepTargetLb] is null for that reason). The kiosk then
+     * holds the logged step rather than show the next one over the logged set's load.
+     */
+    @Transient val nextStepLookupFailed: Boolean = false
 )
 
 @Serializable

@@ -176,6 +176,10 @@ class LocalWorkoutEngine(
     @Volatile
     internal var beforeWorkInPartnerWeightForTest: (suspend () -> Unit)? = null
 
+    /** Tests only: runs in a local Work-In log as the partner's weight for the routine's next step is worked out. */
+    @Volatile
+    internal var partnerNextStepWeightForTest: (suspend () -> Unit)? = null
+
     /** Tests only: runs in [prepareSession] before the session is saved (e.g. to make it fail). */
     @Volatile
     internal var beforePrepareSessionForTest: (suspend () -> Unit)? = null
@@ -942,9 +946,14 @@ class LocalWorkoutEngine(
                 val stillValid = { workInRevision() == revision && partnerWeightStillValid() }
                 if (setLifterWeight != null) setLifterWeight(nextUserId, partnerTargetLb, mode, modifierPct, stillValid)
                 else if (stillValid()) daemonSetWeight(partnerTargetLb, mode, modifierPct)
-                // Worked out after the send, which it doesn't hold up.
-                val nextStepTargetLb = partnerStep?.let { nextStepPartnerTargetLb(nextUserId, it, safeWeight) }
-                rotation = PartnerRotation(nextUserId, partnerTargetLb, nextStepTargetLb)
+                // Worked out after the send, which it doesn't hold up. Never Free Lift memory: a routine step's.
+                // The set is saved and the partner rotated by now: a failed lookup only leaves the partner
+                // with the weight just sent (null), flagged so the kiosk holds the logged step.
+                val nextStepTargetLb = partnerStep?.let {
+                    nextStepPartnerTargetLb(nextUserId, it, safeWeight, beforeLookup = partnerNextStepWeightForTest)
+                }
+                // Null only after a failed lookup when there is such a step (partnerTargetLb itself never is).
+                rotation = PartnerRotation(nextUserId, partnerTargetLb, nextStepTargetLb, nextStepLookupFailed = partnerStep != null && nextStepTargetLb == null)
             }
         }
 
@@ -1013,10 +1022,17 @@ class LocalWorkoutEngine(
      * A Work-In partner's weight for the routine step [next] they lift next ([partnerTargetLb] for its exercise,
      * mode and %, its prescribed weight for them as the fallback; never Free Lift memory). The set is saved and
      * the rotation made by then, so a failed lookup only leaves the partner with the logged set's weight (null),
-     * as when the next step is like the set.
+     * as when the next step is like the set; the kiosk's own log flags it ([PartnerRotation.nextStepLookupFailed])
+     * and holds the logged step. [beforeLookup]: tests only, run inside the lookup (a throw is a failed lookup).
      */
-    private suspend fun nextStepPartnerTargetLb(userId: String, next: PartnerNextStep, setWeightLb: Double): Double? =
+    private suspend fun nextStepPartnerTargetLb(
+        userId: String,
+        next: PartnerNextStep,
+        setWeightLb: Double,
+        beforeLookup: (suspend () -> Unit)? = null
+    ): Double? =
         try {
+            beforeLookup?.invoke()
             partnerTargetLb(userId, next.exerciseId, setWeightLb, next.mode, next.modifierPct, prescribedWeightLb = next.prescribedWeightLb)
         } catch (e: CancellationException) {
             throw e

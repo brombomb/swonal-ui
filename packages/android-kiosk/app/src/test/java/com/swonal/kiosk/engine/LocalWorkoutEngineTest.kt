@@ -1444,11 +1444,13 @@ class LocalWorkoutEngineTest {
         val prTarget = round(taylorPrs.getValue(withPr.id).maxWeightLb * 0.85 / 5.0) * 5.0
         val withPrRotation = alexLogs(next(withPr.id, "standard", 0, 60.0))
         assertEquals(prTarget, withPrRotation.nextStepTargetLb!!, 0.01)
+        assertFalse(withPrRotation.nextStepLookupFailed)
         assertEquals(listOf(benchLoad), sent)
         assertTrue(asked.isEmpty(), "a PR comes before the step's weight")
         // Never in the payload: phones and server-app see the rotation as before
         val json = SwonalJson.encodeToString(PartnerRotation.serializer(), withPrRotation)
         assertFalse("nextStepTargetLb" in json, json)
+        assertFalse("nextStepLookupFailed" in json, json)
 
         // No PR on it: the step's weight for Taylor
         sent.clear()
@@ -1510,13 +1512,15 @@ class LocalWorkoutEngineTest {
 
         assertEquals(1, asked)
         // As on main: the set is saved and Taylor is rotated to with their weight for the logged bench
-        // (85% of their 135 lb PR, in the logged chains at 25%), and no weight for the next step
+        // (85% of their 135 lb PR, in the logged chains at 25%), and no weight for the next step: flagged, so
+        // the kiosk holds the logged step rather than show the next one over the logged set's load
         assertEquals(alex.id, res.setLog.userId)
         assertEquals(listOf(res.setLog.id), db.getSessionWithLogs(session.id)!!.setLogs.map { it.id })
         val rotation = res.partnerRotation!!
         assertEquals(taylor.id, rotation.rotatedToUserId)
         assertEquals(115.0, rotation.targetWeightLb, 0.01)
         assertNull(rotation.nextStepTargetLb)
+        assertTrue(rotation.nextStepLookupFailed, "the failed lookup is flagged")
         assertEquals(taylor.id, engine.getSessionState().activeUserId)
         assertEquals(listOf(taylor.id to Triple(115.0, "chains", 25)), sent)
         assertTrue(daemonWeights.isEmpty(), "sent as the partner's own weight only")

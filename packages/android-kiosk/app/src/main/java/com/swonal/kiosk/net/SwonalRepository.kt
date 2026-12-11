@@ -337,6 +337,21 @@ const val ATTACHMENT_CHANGE_NEEDS_MOTOR = "Can't reach the motor to change the a
 /** A routine set was logged, but the next step's attachment or weight couldn't reach the motor. */
 const val SET_LOGGED_MOTOR_UNREACHABLE = "Set logged. Can't reach the motor. Check the connection, then tap Next."
 /**
+ * A logged step held for a reason that isn't the weight (a Work-In partner's next-step weight that couldn't be
+ * worked out). Next turns the weight off first if it is on, then loads that step. It never points at WEIGHT OFF,
+ * a toggle, while the weight may read off. Shown as [SET_LOGGED_MOTOR_UNREACHABLE] while the motor software
+ * doesn't answer.
+ */
+const val SET_LOGGED_TAP_NEXT = "Set logged. Tap Next to load the next step's weight."
+/**
+ * A Work-In routine set was logged, but the partner's weight for the next step couldn't be worked out: the
+ * logged step stays, with the partner's weight for it (sent then if it hadn't gone out yet). Next (which turns
+ * the weight off first if it is on) then loads that step's own weight for them: its typed weight, or their
+ * AUTO weight. Told once; the step is held with [SET_LOGGED_TAP_NEXT], which a later log tap repeats.
+ */
+fun setLoggedPartnerNextStepUnknown(partnerName: String): String =
+    "Set logged. $partnerName's weight for the next step couldn't be worked out. Tap Next to load that step's weight."
+/**
  * The lifter pressed WEIGHT OFF while the motor software isn't answering
  * ([SwonalRepository.isMotorSoftwareUnreachable]), or no route took the disengage. Nothing confirms
  * it worked: a daemon that died or stopped streaming leaves the motor board holding its last
@@ -5137,16 +5152,20 @@ class SwonalRepository(
      * engage ([carryOwedWeight]) puts it back. Until then the motor holds the next-step load: with both
      * steps on the same attachment, a Smart Handle press before that frame engages at it. Nothing if
      * another weight came after that send (a newer load is the motor's to keep), [lifterId] no longer
-     * lifts, or Work-In is off. In place of the change's own [settleChangeWeight], which would drop it
-     * again: true if owed.
+     * lifts, or Work-In is off. Owed for [lifterId] alone, not for the Work-In pair: it is their own
+     * load for the step still shown, so a Work-In stop (or a stop and restart) before it goes out keeps
+     * it while they stay the engine's active lifter ([activeLifterKey]); another lifter picked on the
+     * kiosk ([endLifterWeightIntent]), or any newer load, still ends it. In place of the change's own
+     * [settleChangeWeight], which would drop it again: true if owed.
      */
     private fun oweShownPartnerLoadLocked(lifterId: String, load: WeightCommand, sentSeq: Long): Boolean {
-        val revision = localEngine.workInRevision() ?: return false
+        if (localEngine.workInRevision() == null) return false
         synchronized(weightSendLock) {
             if (weightIntentSeq.get() != sentSeq || localEngine.getSessionState().activeUserId != lifterId) return false
             val seq = weightIntentSeq.incrementAndGet()
             owedWeight = OwedWeight(seq, load)
-            recordLifterWeightLocked(seq, lifterId, revision)
+            // No pair revision: a Work-In stop must not drop the active lifter's own restore.
+            recordLifterWeightLocked(seq, lifterId, pairRevision = null)
         }
         changeWeightSeqAtStart = null
         return true
@@ -8833,7 +8852,7 @@ class SwonalRepository(
                 val linkUp = (localDaemon.connected.value || canSendMotorViaServer()) && !motorBoardLinkLost() && !unanswered
                 when {
                     it == SET_LOGGED_MOTOR_UNREACHABLE && linkUp -> SET_LOGGED_WEIGHT_ON
-                    it == SET_LOGGED_WEIGHT_ON && unanswered -> SET_LOGGED_MOTOR_UNREACHABLE
+                    (it == SET_LOGGED_WEIGHT_ON || it == SET_LOGGED_TAP_NEXT) && unanswered -> SET_LOGGED_MOTOR_UNREACHABLE
                     else -> it
                 }
             }
@@ -9261,12 +9280,13 @@ class SwonalRepository(
                                 motorAccessoryGate.pending
                             ).any { !next.equals(it, ignoreCase = true) }
                         })
-                    // The load for the next set: after a rotation, the partner's load for the next step when
-                    // it differs from the logged set, else the rotation's (as before); otherwise the step's
-                    // template. Compare what setWeight would actually send
+                    // The load for the next set: after a rotation, while the partner rotated to lifts, their load
+                    // for the next step when it differs from the logged set, else the rotation's (as before);
+                    // otherwise the step's template, for whoever lifts. Compare what setWeight would actually send
                     // (within the daemon's weight range).
                     // A fixed step its typed weight; an AUTO step the lifter's Auto-Adjust weight, with this set's
-                    // adjustment (noted above, under the lock). Not after a rotation: the rotation decides it.
+                    // adjustment (noted above, under the lock). Not after a rotation, while the partner rotated to
+                    // lifts ([partnerTurn]): the rotation decides it.
                     // Resolved again at the final check below, for whoever lifts then (a lifter switched to
                     // while the set was saved has their own AUTO weight).
                     var nextStepWeightLb = synchronized(telemetryLock) { routineStepWeightLocked(user.id, nextStep) }
@@ -9277,16 +9297,26 @@ class SwonalRepository(
                             next.mode != current.profileMode ||
                             next.modifierPct != current.modifierPct
                     }
+                    // After a rotation, the next step is the rotated partner's while they are still the one who
+                    // lifts. If the lifter picked someone else in the pair before the advance (themselves, say),
+                    // the advance is a solo one for whoever lifts now: that step's own load for them, never the
+                    // partner's, nor nothing (the motor would keep the partner's load under that step).
+                    fun partnerTurn(): Boolean = rotation != null && onRotatedLifter()
+                    // The partner's weight for that step couldn't be worked out ([PartnerRotation.nextStepLookupFailed]):
+                    // the logged step is held, with their weight for it, never the next step shown over that load.
+                    // That weight still goes out if it hasn't yet (the engine's send found the weight on, say),
+                    // on the logged step's attachment, so the held step has the partner's load.
+                    fun partnerNextStepUnknown(): Boolean = rotation?.nextStepLookupFailed == true && partnerTurn()
                     val changesLoad = when {
+                        !partnerTurn() -> stepChangesLoad(nextStepWeightLb)
                         partnerNextStepLoad != null -> partnerNextStepOwed()
-                        rotation != null -> rotationWeightOwed
-                        else -> stepChangesLoad(nextStepWeightLb)
+                        else -> rotationWeightOwed
                     }
                     // Safety invariant: never switch exercise, attachment or weight under load, and
                     // never show the next step without them. The set may have been logged with the
                     // weight still on (button or Auto-Complete timer), so turn it off first, and
                     // advance only once it reads off (stepRoutine does the same).
-                    val needsWeightOff = changesExercise(nextAttachment()) || changesLoad
+                    val needsWeightOff = if (partnerNextStepUnknown()) changesLoad else changesExercise(nextAttachment()) || changesLoad
                     if (needsWeightOff && loadBlockedNow()) {
                         disableWeightForChange()
                     }
@@ -9298,18 +9328,18 @@ class SwonalRepository(
                     // the weight isn't turned off if it comes on during the send.
                     // The weightIntentSeq the partner's next-step load took as it went out, if it did.
                     var partnerNextStepSeq: Long? = null
-                    val sendNextStep = { nextAccessory: String?, changesAttachment: Boolean, needsOff: Boolean, nextStepLoadOwed: Boolean ->
+                    val sendNextStep = { nextAccessory: String?, changesAttachment: Boolean, needsOff: Boolean, nextStepLoadOwed: Boolean, forPartner: Boolean ->
                         sendAttachmentAndWeight(
-                            nextAccessory?.takeIf { rotation == null || changesAttachment },
+                            nextAccessory?.takeIf { !forPartner || changesAttachment },
                             disengageIfRefused = needsOff
                         ) {
                             when {
-                                rotation == null -> setWeight(
+                                rotation == null || !forPartner -> setWeight(
                                     nextStepWeightLb, nextStep.mode, nextStep.modifierPct,
                                     allowWhileEngaged = false, owedIfLinkLost = false
                                 )
                                 // For the partner rotated to only: their load for the next step, in its mode and %
-                                partnerNextStepLoad != null -> if (nextStepLoadOwed && onRotatedLifter()) {
+                                partnerNextStepLoad != null -> if (nextStepLoadOwed) {
                                     sendLifterWeight(rotation.rotatedToUserId, workIn = true, stillValid = onRotatedLifter) {
                                         setWeightTracked(
                                             partnerNextStepLoad.weightLb, partnerNextStepLoad.mode, partnerNextStepLoad.modifierPct,
@@ -9320,7 +9350,7 @@ class SwonalRepository(
                                     MotorSend.SENT
                                 }
                                 // For the partner rotated to only.
-                                rotationWeightOwed && onRotatedLifter() -> sendLifterWeight(rotation.rotatedToUserId, workIn = true, stillValid = onRotatedLifter) {
+                                rotationWeightOwed -> sendLifterWeight(rotation.rotatedToUserId, workIn = true, stillValid = onRotatedLifter) {
                                     setWeightTracked(
                                         rotation.targetWeightLb, loggedMode, loggedModifierPct,
                                         allowWhileEngaged = false, owedIfLinkLost = false
@@ -9341,21 +9371,33 @@ class SwonalRepository(
                     var sendResult = MotorSend.SENT
                     var advanced = false
                     var needsOffAtSend = needsWeightOff
+                    var nextStepUnknown = false
                     synchronized(telemetryLock) {
                         // Resolved again, for whoever lifts now: a lifter switched to while the set was
                         // saved (or the weight turned off) may need another attachment, which must not
                         // go out under load either.
+                        // Whose the next step is, now (a lifter switch commits under this lock too).
+                        val forPartner = partnerTurn()
+                        nextStepUnknown = forPartner && rotation?.nextStepLookupFailed == true
                         val nextAccessory = nextAttachment()
-                        val changesAttachment = changesExercise(nextAccessory)
+                        // Held on the logged step, its attachment stays.
+                        val changesAttachment = !nextStepUnknown && changesExercise(nextAccessory)
                         // The partner's next-step load checked here, against what the motor has now: a frame
                         // since (say, one that put the previous load back after a refusal) can change it.
                         val partnerNextStepOwedNow = partnerNextStepOwed()
-                        val changesLoadNow = if (partnerNextStepLoad != null) {
+                        val changesLoadNow = if (forPartner && partnerNextStepLoad != null) {
                             partnerNextStepOwedNow
-                        } else if (rotation != null) {
-                            changesLoad
+                        } else if (forPartner) {
+                            rotationWeightOwed
                         } else {
-                            nextStepWeightLb = routineStepWeightLocked(_uiStateFlow.value.activeUser?.id, nextStep)
+                            // The engine's lifter, as onRotatedLifter reads it: after a rotation the UI's copy
+                            // can still show the partner.
+                            val liftsNow = if (rotation == null) {
+                                _uiStateFlow.value.activeUser?.id
+                            } else {
+                                localEngine.getSessionState().activeUserId.takeIf { it.isNotBlank() }
+                            }
+                            nextStepWeightLb = routineStepWeightLocked(liftsNow, nextStep)
                             stepChangesLoad(nextStepWeightLb)
                         }
                         needsOffAtSend = changesAttachment || changesLoadNow
@@ -9366,10 +9408,11 @@ class SwonalRepository(
                             // during the send: the step shown keeps its attachment and load either way.
                             changeAttachmentSend = null
                             changeWeightSeqAtStart = null
-                            if (!stillEngaged) sendResult = sendNextStep(nextAccessory, changesAttachment, needsOffAtSend, partnerNextStepOwedNow)
+                            if (!stillEngaged) sendResult = sendNextStep(nextAccessory, changesAttachment, needsOffAtSend, partnerNextStepOwedNow, forPartner)
                             val sent = !stillEngaged && sendResult == MotorSend.SENT
                             refused = needsOffAtSend && !sent
-                            if (!refused) {
+                            // Only the partner's load for the logged step went out: held there.
+                            if (!refused && !nextStepUnknown) {
                                 _uiStateFlow.update {
                                     advanced = stillOnLoggedStep(it)
                                     if (advanced) it.copy(currentStepIdx = nextIdx, activeExerciseId = nextStep.exerciseId) else it
@@ -9405,20 +9448,35 @@ class SwonalRepository(
                         // wasn't sent, the attachment went out just before, and the weight was turned
                         // off again); Next applies the next step once it is off (or reachable). Not
                         // told if the kiosk locked (that refuses the send too).
-                        val msg = if ((refused && sendResult == MotorSend.NO_LINK) || isMotorSoftwareUnreachable()) {
-                            SET_LOGGED_MOTOR_UNREACHABLE
-                        } else {
-                            SET_LOGGED_WEIGHT_ON
+                        val notChanged = refused || (needsOffAtSend && stillEngaged)
+                        // Held only because the partner's weight for the next step couldn't be worked out (theirs
+                        // for the logged step is on): the weight may read off, so the hold never says to turn it
+                        // off ([SET_LOGGED_TAP_NEXT]; WEIGHT OFF is a toggle).
+                        val lookupHold = nextStepUnknown && !notChanged
+                        val unreachable = (refused && sendResult == MotorSend.NO_LINK) || isMotorSoftwareUnreachable()
+                        val msg = when {
+                            unreachable -> SET_LOGGED_MOTOR_UNREACHABLE
+                            lookupHold -> SET_LOGGED_TAP_NEXT
+                            else -> SET_LOGGED_WEIGHT_ON
                         }
-                        holdLoggedStep(msg)
-                        if ((refused || (needsOffAtSend && stillEngaged)) && stillOnLoggedStep(_uiStateFlow.value) &&
+                        // Kept for a later log tap, which shows the motor unreachable again while it is.
+                        holdLoggedStep(if (lookupHold) SET_LOGGED_TAP_NEXT else msg)
+                        // Told once, why the step is held: the partner's name, unless the motor can't be reached.
+                        val told = if (lookupHold && !unreachable) {
+                            val partnerName = rotation?.let { r -> updatedUi.users.firstOrNull { it.id == r.rotatedToUserId }?.name }
+                            setLoggedPartnerNextStepUnknown(partnerName ?: "Your partner")
+                        } else {
+                            msg
+                        }
+                        if ((nextStepUnknown || notChanged) && stillOnLoggedStep(_uiStateFlow.value) &&
                             !_uiStateFlow.value.authRequired
                         ) {
-                            _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg))
+                            _effectsFlow.tryEmit(KioskEffect.ShowMessage(told))
                         }
                         return
                     }
-                    refreshOverload(effectiveUid, nextStep.exerciseId)
+                    // For whoever lifts the step shown now (the partner rotated to, or a lifter picked instead).
+                    refreshOverload(localEngine.getSessionState().activeUserId.ifBlank { effectiveUid }, nextStep.exerciseId)
                 } else {
                     finishWorkoutInternal(expectedStep = ui, expectedSessionId = sessionId)
                 }

@@ -887,9 +887,10 @@ class EmbeddedSwonalServer(
             // and the step's exercise and rep goal pick the lifter's AUTO weight. Malformed fields are refused.
             var autoStep: SwonalRepository.RemoteAutoStep? = null
             if (weightLb != null && (obj["auto"] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull == true) {
-                // Only an exercise the kiosk has: on any other, nothing remembered or recorded gives a weight.
+                // Any exercise id, as the kiosk's own Next takes a routine step's (one deleted since the workout
+                // started included): with Auto-Adjust OFF it isn't used, and with it ON it picks the weight as there.
                 val exerciseId = (obj["exerciseId"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-                    ?.takeIf { id -> repo.uiStateFlow.value.exercises.any { it.id == id } } ?: return invalid("Invalid exerciseId")
+                    ?.takeIf { it.isNotEmpty() } ?: return invalid("Invalid exerciseId")
                 // Any whole-number rep goal, as the kiosk's own Next takes a routine's stored one: with Auto-Adjust
                 // OFF it isn't used, and with it ON it picks the remembered weight and the first-time weight as there.
                 val targetReps = (obj["targetReps"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
