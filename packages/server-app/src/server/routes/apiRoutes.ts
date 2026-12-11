@@ -1191,18 +1191,18 @@ const PUBLIC_USER_SELECT = {
         // A daemon socket close during the lookup: the weight was made for a link that's gone.
         const daemonLinkAtRotation = rotationWeightHold.daemonLinkRevision();
         // The partner's best on an exercise, from their live sets, so an edited or deleted set (History, sync) can't
-        // raise it. Each exercise is looked up once. An [optional] lookup that fails is noted instead of thrown.
+        // raise it. Each exercise is looked up once. A lookup that fails is logged and noted, never thrown: the set is
+        // saved and the partner rotated by then, so failing the log would leave the client unadvanced, and a retry
+        // would save the set twice.
         const partnerMaxLbs = new Map<string, number | null>();
-        const failedLookups = new Map<string, unknown>();
-        const lookUpPartnerMax = async (exerciseId: string, optional: boolean): Promise<void> => {
+        const failedLookups = new Set<string>();
+        const lookUpPartnerMax = async (exerciseId: string): Promise<void> => {
           if (partnerMaxLbs.has(exerciseId) || failedLookups.has(exerciseId)) return;
           try {
             partnerMaxLbs.set(exerciseId, await workingMaxWeightLb(prisma, nextUserId, exerciseId));
           } catch (err) {
-            if (!optional) throw err;
-            // Seen, not thrown: the rotation still loads the partner (the logged set's load if it was the next step's).
             console.warn(`[Work-In] Partner best-weight lookup failed for exercise ${exerciseId}:`, err);
-            failedLookups.set(exerciseId, err);
+            failedLookups.add(exerciseId);
           }
         };
         // For the routine step the partner lifts next when it differs from this set, else for this set.
@@ -1210,21 +1210,28 @@ const PUBLIC_USER_SELECT = {
         // An experimental next step goes out only while the owner is opted in, which they can turn on or off during
         // any lookup (the daemon would refuse an experimental mode they've opted out of, and the previous lifter's
         // weight would stay on). So both it and the logged set are looked up, and the step is chosen only once they
-        // are in, with nothing awaited between that choice and the send below. Either lookup may be the one not
-        // needed, so neither one's failure fails the log on its own: only one for the step that goes out does.
+        // are in, with nothing awaited between that choice and the send below.
         const next = parsed.nextStep;
-        const experimentalNext = next != null && isExperimentalSetMode(next.mode);
-        await lookUpPartnerMax(partnerLoadStep(parsed).exerciseId, experimentalNext);
-        if (next && experimentalNext) {
-          await lookUpPartnerMax(next.exerciseId, true);
-          await lookUpPartnerMax(loggedStep.exerciseId, true);
+        await lookUpPartnerMax(partnerLoadStep(parsed).exerciseId);
+        if (next && isExperimentalSetMode(next.mode)) {
+          await lookUpPartnerMax(next.exerciseId);
+          await lookUpPartnerMax(loggedStep.exerciseId);
         }
-        // Looked up above: a next step that isn't experimental is chosen (or not) whatever the opt-in. An experimental
-        // one whose lookup failed gives way to the logged set; a failed lookup for the step that goes out fails the
-        // log, as before (the set is saved and the partner rotated by then).
+        // A next step whose lookup failed gives way to the logged set, looked up only then.
+        if (failedLookups.has(partnerLoadStep(parsed).exerciseId)) await lookUpPartnerMax(loggedStep.exerciseId);
+        // Looked up above: a next step that isn't experimental is chosen (or not) whatever the opt-in. One whose lookup
+        // failed gives way to the logged set; if that one's failed too, no weight goes out (below). Nor does a logged
+        // set's experimental mode given way to after the owner opted out (the daemon would refuse it, and the previous
+        // lifter's weight would stay on).
         let partnerStep = partnerLoadStep(parsed);
-        if (failedLookups.has(partnerStep.exerciseId)) partnerStep = loggedStep;
-        if (failedLookups.has(partnerStep.exerciseId)) throw failedLookups.get(partnerStep.exerciseId);
+        let gaveWay = false;
+        if (failedLookups.has(partnerStep.exerciseId)) {
+          partnerStep = loggedStep;
+          gaveWay = true;
+        }
+        const noPartnerLoad =
+          failedLookups.has(partnerStep.exerciseId) ||
+          (gaveWay && isExperimentalSetMode(partnerStep.mode) && !getExperimentalModesEnabled());
         const partnerMaxLb = partnerMaxLbs.get(partnerStep.exerciseId) ?? null;
         // A refused rotation weight is held and resent once the daemon's telemetry reads the weight off (see
         // RotationWeightHold).
@@ -1274,7 +1281,16 @@ const PUBLIC_USER_SELECT = {
             // load the partner's remembered weight on it over the client's newer one.
             announceRotation(parsed.exerciseId);
           }
+        } else if (noPartnerLoad) {
+          // The partner's best couldn't be read for the step that goes out, nor a load for the logged set: no weight goes out
+          // (the partner's turn starts on the weight the motor has), and any held one is an older lifter's. The
+          // rotation stands, so the response says so and the logging client loads no next step over it; it is
+          // announced for the logged exercise, as no load was made for the next one.
+          rotationWeightHold.unsentRotation();
+          partnerRotationSuperseded = true;
+          announceRotation(parsed.exerciseId);
         } else {
+          let sent = false;
           if (rotationWeightHold.daemonLinkRevision() !== daemonLinkAtRotation) {
             // The daemon socket closed during the lookup. The daemon that came back may have restarted, or anyone
             // may have set a weight while the link was down, so this weight never goes out on the new link. The
@@ -1283,6 +1299,7 @@ const PUBLIC_USER_SELECT = {
             rotationWeightHold.unsentRotation();
           } else if (bridge.sendToDaemon(rotationWeight)) {
             rotationWeightHold.sentRotation(rotationWeight, Date.now(), rotationScope, heldFallback);
+            sent = true;
           } else {
             rotationWeightHold.unsentRotation();
           }
@@ -1291,7 +1308,10 @@ const PUBLIC_USER_SELECT = {
             rotatedToUserId: nextUserId,
             targetWeightLb: partnerTargetLb,
           };
-          announceRotation(partnerStep.exerciseId);
+          // The next step's exercise only once its weight went out: one never sent (no link, or one that closed during
+          // the lookup) is announced for the logged exercise, as before next steps, so a kiosk showing the next one in
+          // Free Lift doesn't take the message as leave to load the partner's remembered weight on it.
+          announceRotation(sent ? partnerStep.exerciseId : parsed.exerciseId);
         }
       } else {
         const handoff = sessionCoordinator.workInHandoffSince(activeState);

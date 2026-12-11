@@ -37,6 +37,8 @@ vi.mock('../src/server/services/historyEdits', async (importOriginal) => {
 // mode's added load stays within 200 lb (the daemon refuses more, and the previous lifter's weight would stay on).
 describe('Partner Work-In rotation weight for the routine step lifted next', () => {
   const sent: Array<Record<string, unknown>> = [];
+  /** Whether the daemon link takes a message (false: no link, so nothing is sent). */
+  let daemonLinked = true;
   const broadcasts: Array<Record<string, unknown>> = [];
   const createdSessions: string[] = [];
   let server: Server;
@@ -58,6 +60,7 @@ describe('Partner Work-In rotation weight for the routine step lifted next', () 
       '/api',
       createApiRouter({
         sendToDaemon: (msg) => {
+          if (!daemonLinked) return false;
           sent.push(msg);
           return true;
         },
@@ -329,6 +332,96 @@ describe('Partner Work-In rotation weight for the routine step lifted next', () 
     } finally {
       failingLookups.clear();
       setExperimentalModesEnabled(false);
+    }
+  });
+
+  const setLogged = () => broadcasts.find((m) => m.type === 'set_logged');
+  // A function: the exercise ids are only known once beforeAll has run.
+  const standardNextStep = () => ({ exerciseId: nextExerciseId, mode: 'standard', modifierPct: 0, targetWeightLb: 40, targetReps: 8 });
+
+  it("logs the set and loads the logged set's load when a standard next step's lookup fails", async () => {
+    failingLookups.add(nextExerciseId);
+    try {
+      // The set is saved and the partner rotated before the lookup: the log still succeeds, so the client advances
+      // (a failed log would leave it on the set, and a retry would save it twice).
+      const { status, body } = await logSet({ nextStep: standardNextStep() });
+      expect(status).toBe(201);
+      expect(setLogged()).toBeDefined();
+      expect(rotationWeights()).toEqual([
+        { type: 'set_weight', weight_lb: 60, profile: 'standard', modifier_pct: 0, require_disengaged: true },
+      ]);
+      expect(body.partnerRotation).toEqual({ rotatedToUserId: DEFAULT_USERS.USER_TWO_ID, targetWeightLb: 60 });
+      expect(rotatedBroadcast()?.exerciseId).toBe(loggedExerciseId);
+    } finally {
+      failingLookups.clear();
+    }
+  });
+
+  it.each([
+    ['for the next step and the logged set', true],
+    ['for the logged set, with no next step', false],
+  ])("logs the set and sends no weight when the partner's best can't be read %s", async (_label, withNextStep) => {
+    failingLookups.add(nextExerciseId);
+    failingLookups.add(loggedExerciseId);
+    try {
+      const { status, body } = await logSet(withNextStep ? { nextStep: standardNextStep() } : {});
+      expect(status).toBe(201);
+      expect(setLogged()).toBeDefined();
+      expect(rotationWeights()).toEqual([]);
+      // The rotation stands: the client loads no next step over the partner's turn.
+      expect(body.partnerRotation).toBeNull();
+      expect(body.partnerRotationSuperseded).toBe(true);
+      expect(rotatedBroadcast()?.userId).toBe(DEFAULT_USERS.USER_TWO_ID);
+      expect(rotatedBroadcast()?.exerciseId).toBe(loggedExerciseId);
+    } finally {
+      failingLookups.clear();
+    }
+  });
+
+  it("sends no weight when a next step's lookup fails and the logged set's experimental mode was opted out of meanwhile", async () => {
+    setExperimentalModesEnabled(true);
+    failingLookups.add(nextExerciseId);
+    // The next step's lookup fails; as the logged set's returns, the owner has opted out.
+    lookupHooks.push(() => {}, () => setExperimentalModesEnabled(false));
+    try {
+      const { status, body } = await logSet({ mode: 'perturbation', modifierPct: 20, nextStep: standardNextStep() });
+      expect(status).toBe(201);
+      expect(setLogged()).toBeDefined();
+      expect(lookupHooks).toEqual([]);
+      expect(rotationWeights()).toEqual([]);
+      expect(body.partnerRotation).toBeNull();
+      expect(body.partnerRotationSuperseded).toBe(true);
+      expect(rotatedBroadcast()?.exerciseId).toBe(loggedExerciseId);
+    } finally {
+      failingLookups.clear();
+      lookupHooks.length = 0;
+      setExperimentalModesEnabled(false);
+    }
+  });
+
+  it('names the logged exercise when the daemon link closes during the lookup, so the next step gets no load', async () => {
+    lookupHooks.push(() => rotationWeightHold.daemonDisconnected());
+    try {
+      const { body } = await logSet({ nextStep: standardNextStep() });
+      expect(rotationWeights()).toEqual([]);
+      expect(body.partnerRotation).toEqual({ rotatedToUserId: DEFAULT_USERS.USER_TWO_ID, targetWeightLb: 85 });
+      expect(rotatedBroadcast()?.exerciseId).toBe(loggedExerciseId);
+    } finally {
+      lookupHooks.length = 0;
+    }
+  });
+
+  it("names the logged exercise when there's no daemon link to send the next step's load on", async () => {
+    try {
+      daemonLinked = false;
+      const { status, body } = await logSet({ nextStep: standardNextStep() });
+      expect(status).toBe(201);
+      // The rotation's weight is still reported, as on main (nothing loads it), but announced for the logged exercise.
+      expect(body.partnerRotation).toEqual({ rotatedToUserId: DEFAULT_USERS.USER_TWO_ID, targetWeightLb: 85 });
+      expect(body.partnerRotationSuperseded).toBe(false);
+      expect(rotatedBroadcast()?.exerciseId).toBe(loggedExerciseId);
+    } finally {
+      daemonLinked = true;
     }
   });
 
