@@ -200,10 +200,10 @@ live in `com.swonal.kiosk.strength` (`StrengthMoves`, `StrengthEngine`).
   workout is a point; a workout that didn't train it repeats its score), over
   3 months / 1 year / All (opens on the shortest range with two workouts). A ringed dot beat every earlier
   score of that line, over all history; tapping one shows "Mar 3, 2026 · 512" (plus "New high" when it
-  is ringed). The chips only change the view, and start over when the tab rebuilds its body (a tab or
-  lifter switch, or a reload whose result differs from the one on screen); a reload with the same result
-  keeps them. Hidden until the lifter has two scored workouts; a range or part with fewer than two says so
-  instead of drawing.
+  is ringed). The chips only change the view, and start over when the tab rebuilds its body: a tab or
+  lifter switch, or a reload that changes what the tab shows (the report, the weight unit or the score
+  card). A reload that changes none of these keeps them. Hidden until the lifter has two scored workouts;
+  a range or part with fewer than two says so instead of drawing.
 - With no scored set yet it says "No Strength Score yet" and "Do any workout to get your first Strength
   Score." A failed read shows an error with Try again, never zeros.
 - It reads `strengthReportFor` off the main thread and reloads while shown when a set is logged, edited or
