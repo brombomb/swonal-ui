@@ -630,6 +630,17 @@ export const VOICE_NOT_SENT_TAP_AGAIN_REPLY = `${VOICE_NOT_SENT_REPLY} Tap again
 export const VOICE_WEIGHT_OFF_NOT_SENT_REPLY =
   "Not connected to the Tonal, so nothing was sent. If the motor is still pulling, use the power switch on the back of the Tonal.";
 
+/** What a weight off that was sent says. */
+export const VOICE_WEIGHT_OFF_REPLY = 'Weight release requested.';
+
+/**
+ * Whether [reply] answers a weight off, sent or not. A weight off is about the machine, not the lifter: its
+ * reply (such as where the power switch is) stays on screen and keeps being read when another lifter is active.
+ */
+export function isWeightOffVoiceReply(reply: string): boolean {
+  return reply === VOICE_WEIGHT_OFF_REPLY || reply === VOICE_WEIGHT_OFF_NOT_SENT_REPLY;
+}
+
 /** Whether [reply] says nothing was sent (the connection to the Tonal is down): no "done" chime for it. */
 export function voiceReplySentNothing(reply: string): boolean {
   return reply === VOICE_NOT_SENT_REPLY || reply === VOICE_WEIGHT_OFF_NOT_SENT_REPLY;
@@ -722,9 +733,7 @@ export function executeCoachSuggestedAction(
       if (handlers.setWeightEnabled(enable) === false) {
         return enable ? VOICE_NOT_SENT_REPLY : VOICE_WEIGHT_OFF_NOT_SENT_REPLY;
       }
-      return enable
-        ? "Weight engaged. Let's work!"
-        : 'Weight release requested.';
+      return enable ? "Weight engaged. Let's work!" : VOICE_WEIGHT_OFF_REPLY;
     }
     case 'toggle_weight': {
       // Not the weight-off wording: with the weight off, a toggle engages, and "release it with the Tonal's own
@@ -765,11 +774,13 @@ export function companionSpeechMayBeHeard(): boolean {
 }
 
 /**
- * Stops what the Companion is saying, such as a reply for a lifter who is no longer active. It counts as cut off
- * now, so the microphone still ignores the echo just after it ([heardOverOwnSpeech]).
+ * Stops what the Companion is saying, such as a reply for a lifter who is no longer active, unless it is a weight
+ * off's reply ([isWeightOffVoiceReply]), which is read to the end. Cut off, it counts as ended now, so the
+ * microphone still ignores the echo just after it ([heardOverOwnSpeech]).
  */
 export function stopCoachAudio() {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  if (ownUtterance && isWeightOffVoiceReply(ownUtterance.text)) return;
   try {
     window.speechSynthesis.cancel();
   } catch {

@@ -9,6 +9,8 @@ import {
   ownSpeechLimitMs,
   speakCoachAudio,
   stopCoachAudio,
+  isWeightOffVoiceReply,
+  VOICE_WEIGHT_OFF_REPLY,
   isDisengageVoiceCommand,
   matchClientVoiceCommand,
   offeredVoiceAction,
@@ -843,16 +845,39 @@ describe('Companion Voice: tap to apply', () => {
     // progress were all the previous lifter's, and the reply can be an instruction to engage.
     const start = view.indexOf('    voiceAskSeqRef.current++;\n    setPendingVoiceAction(null);\n');
     expect(start).toBeGreaterThan(0);
-    const effect = view.slice(start, view.indexOf('\n  }, [activeUser?.id]);', start));
-    for (const line of [
+    const end = view.indexOf('\n  }, [activeUser?.id]);', start);
+    expect(end).toBeGreaterThan(start);
+    const effect = view.slice(start, end);
+    // Only on an actual change (mounting stops no one's speech, such as the web kiosk view's this view replaces),
+    // in this order: speech stops, then the reply line and heard words reset, unless they answer a weight off.
+    const steps = [
+      'if (voiceLifterIdRef.current === lifterId) return;',
+      'voiceLifterIdRef.current = lifterId;',
       'stopCoachAudio();',
+      'if (isWeightOffVoiceReply(voiceLatestRef.current.reply)) return;',
       'setVoiceCoachReply(VOICE_IDLE_REPLY);',
       'setLastVoiceHeard(null);',
       'voiceShownHeardRef.current = null;',
-    ]) {
-      expect(effect, line).toContain(line);
+    ];
+    let at = -1;
+    for (const step of steps) {
+      const next = effect.indexOf(step);
+      expect(next, step).toBeGreaterThan(at);
+      at = next;
     }
+    expect(view).toContain('const voiceLifterIdRef = useRef(activeUser?.id ?? null);');
+    expect(view.match(/reply: voiceCoachReply,/g)?.length).toBe(2);
     expect(view).toContain('useState<string>(VOICE_IDLE_REPLY)');
+    // A weight off's reply, sent or not, is about the machine; nothing else is.
+    expect(isWeightOffVoiceReply(VOICE_WEIGHT_OFF_REPLY)).toBe(true);
+    expect(isWeightOffVoiceReply(VOICE_WEIGHT_OFF_NOT_SENT_REPLY)).toBe(true);
+    for (const other of [VOICE_ENGAGE_REPLY, VOICE_NOT_SENT_REPLY, VOICE_SUGGESTION_REPLY]) {
+      expect(isWeightOffVoiceReply(other), other).toBe(false);
+    }
+    // Spoken as shown, so the utterance's text is what is checked.
+    for (const reply of [VOICE_WEIGHT_OFF_REPLY, VOICE_WEIGHT_OFF_NOT_SENT_REPLY]) {
+      expect(spokenVoiceText(reply)).toBe(reply);
+    }
     // stopCoachAudio cuts off what is being said (the previous lifter's "Hold or double-tap the weight button to
     // engage."), and does nothing without speech synthesis.
     const g = globalThis as { window?: unknown; SpeechSynthesisUtterance?: unknown };
@@ -888,6 +913,16 @@ describe('Companion Voice: tap to apply', () => {
       stopCoachAudio();
       expect(cancels).toBe(before + 1);
       expect(synth.speaking).toBe(false);
+      // Cut off counts as ended now: the echo just after it is still the Companion's own.
+      expect(companionSpeechMayBeHeard()).toBe(true);
+      // A weight off's reply is read to the end.
+      for (const reply of [VOICE_WEIGHT_OFF_NOT_SENT_REPLY, VOICE_WEIGHT_OFF_REPLY]) {
+        speakCoachAudio(reply);
+        const playing = cancels;
+        stopCoachAudio();
+        expect(cancels, reply).toBe(playing);
+        expect(synth.speaking, reply).toBe(true);
+      }
     } finally {
       if (hadWindow) g.window = previous;
       else delete g.window;

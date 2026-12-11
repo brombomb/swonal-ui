@@ -81,6 +81,7 @@ import {
   speakCoachAudio,
   spokenVoiceText,
   stopCoachAudio,
+  isWeightOffVoiceReply,
   VOICE_ENGAGE_REPLY,
   VOICE_SUGGESTION_REPLY,
   offeredVoiceAction,
@@ -560,13 +561,21 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
   const voiceHeardSeqRef = useRef(0);
   // Where the pending offer was heard ([voiceWorkoutPosition], the rest timer): checked again as it is tapped.
   const pendingVoiceHeardAtRef = useRef<{ workoutAt: string; restAt: number | null }>({ workoutAt: '', restAt: null });
+  // The lifter the Voice reply line was last reset for: the first render's, so mounting stops no speech (the web
+  // kiosk view's, say, as this view replaces it).
+  const voiceLifterIdRef = useRef(activeUser?.id ?? null);
   // An offer was heard for the lifter who was active then (and is labeled in their unit). What the previous lifter
   // was told isn't left for the next one, on screen or still being read: it can be an instruction to engage ("Hold
-  // or double-tap the weight button to engage.", or the kiosk coach's dial one).
+  // or double-tap the weight button to engage.", or the kiosk coach's dial one). A weight off's reply stays, and
+  // keeps being read: it is about the machine, such as where its power switch is ([isWeightOffVoiceReply]).
   useEffect(() => {
     voiceAskSeqRef.current++;
     setPendingVoiceAction(null);
+    const lifterId = activeUser?.id ?? null;
+    if (voiceLifterIdRef.current === lifterId) return;
+    voiceLifterIdRef.current = lifterId;
     stopCoachAudio();
+    if (isWeightOffVoiceReply(voiceLatestRef.current.reply)) return;
     setVoiceCoachReply(VOICE_IDLE_REPLY);
     setLastVoiceHeard(null);
     voiceShownHeardRef.current = null;
@@ -667,6 +676,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     lifterId: activeUser?.id ?? null,
     workoutAt: voiceWorkoutAt,
     restAt: voiceRestAt,
+    reply: voiceCoachReply,
   });
   useLayoutEffect(() => {
     executeCompanionVoiceActionRef.current = executeCompanionVoiceAction;
@@ -679,6 +689,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
       lifterId: activeUser?.id ?? null,
       workoutAt: voiceWorkoutAt,
       restAt: voiceRestAt,
+      reply: voiceCoachReply,
     };
   });
 
@@ -694,7 +705,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
    * keeps the newer one: for a heard command ([ask]), Voice stopped, a newer utterance or a lifter change came while
    * it ran, and it shows nothing; for a tap, Voice stopped or a newer utterance came (a lifter change, such as the
    * Work-In rotation its own set log makes, doesn't count), and its result still shows as a toast, so "Could not
-   * log the set." reaches the lifter. A [tapped] offer that sent nothing says to tap again. Returns what the
+   * log the set." reaches the lifter (a lifter change after its reply is shown resets the reply line, unless it
+   * answers a weight off; the toast stays). A [tapped] offer that sent nothing says to tap again. Returns what the
    * command replied.
    */
   const runVoiceAction = async (action: CoachSuggestedAction, ask?: number, tapped = false) => {
