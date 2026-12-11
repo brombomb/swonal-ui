@@ -653,10 +653,13 @@ class SwonalRepository(
         // its set is still shown ([stillValid]: exercise or routine step, session, load, and no
         // exercise or step change applied since) is checked in that same step: a pick or a Next can
         // apply during the lookup too, and send its own weight. Once sent, the weight is the
-        // partner's only, so a refusal's owed copy never goes out for another lifter.
+        // partner's only, so a refusal's owed copy never goes out for another lifter. In the set's
+        // mode and %, as an owed weight goes out ([deliverableCommand]): in standard if experimental
+        // modes were turned off since the set was lifted (the set stays logged in its own mode).
         daemonSetLifterWeight = { lifterId, w, p, m, stillValid ->
             sendLifterWeight(lifterId, workIn = true, stillValid = stillValid) {
-                setWeightTracked(w, p, m, allowWhileEngaged = false, owedIfLinkLost = false)
+                val c = deliverableCommand(weightCommandFor(w, p, m))
+                setWeightTracked(c.weightLb, c.mode, c.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false)
             }
         },
         daemonResetReps = {
@@ -4605,8 +4608,8 @@ class SwonalRepository(
             val carried = supersedeRemoteStepLoadLocked()?.takeIf { it.holdsButton && (it.owing || !it.weightShown) }
             remoteStepLoad = step
             // Checked once for both parts: under load, or with the board link down, both are owed. So are they
-            // while reps are counted on what is shown (that set was lifted at the motor's load and is logged at
-            // the target shown, which a send would change first) and during a refusal's backoff: the same
+            // while reps are counted on what is shown (that set was lifted at the motor's load: a send would move
+            // the set's next lift, a re-grip, to another load before it is logged) and during a refusal's backoff: the same
             // gates an owed load goes out under. And unless a fresh frame confirms the weight off: a stalled
             // stream's last "off" says nothing about the motor now, so the weight is owed, as its attachment is
             // ([sendCompanionPickLocked]), until a live frame reading it off delivers both. The board's count,
@@ -5306,7 +5309,8 @@ class SwonalRepository(
      * off, as the opt-out does for the motor's weight while it is off ([syncExperimentalModesToDaemon]). For a weight the
      * kiosk already took on (owed, or a held step weight sent again), which [setWeight] would otherwise refuse each
      * time, leaving it owed (and a held step load's button hold on) for good: also one owed because it was asked for in
-     * an experimental mode with them already off (any "disabled" message is shown only as it came in).
+     * an experimental mode with them already off (any "disabled" message is shown only as it came in). And for a Work-In
+     * partner's rotation weight, which goes out in the mode the set was lifted in: the set stays logged in its own mode.
      */
     private fun deliverableCommand(c: WeightCommand): WeightCommand =
         if (Units.isExperimentalMode(c.mode) && !prefs.experimentalModesEnabled) {
@@ -9095,9 +9099,10 @@ class SwonalRepository(
             // engine's rotation target (5-200 lb) can be outside. In the mode and % the set was logged
             // at, as the engine's send (the lift's, even if the target changed since), and owed unless
             // the load shown is all of it: weight, mode and % (a dial moved to another mode after the
-            // release can show the same weight).
+            // release can show the same weight). Sent as the engine's send is ([deliverableCommand]: in
+            // standard if experimental modes were turned off since).
             val rotation = resp.partnerRotation
-            val rotationLoad = rotation?.let { weightCommandFor(it.targetWeightLb, loggedMode, loggedModifierPct) }
+            val rotationLoad = rotation?.let { deliverableCommand(weightCommandFor(it.targetWeightLb, loggedMode, loggedModifierPct)) }
             val rotationWeightOwed = rotationLoad != null && !rotationLoad.isShownBy(_telemetryFlow.value)
             // The partner's load for the routine's next step, when it differs from the logged set (another
             // exercise, mode or %: the engine worked it out for that step). Sent only with the advance to
@@ -9183,7 +9188,7 @@ class SwonalRepository(
                 // was saving, or during the disengage wait); never put this exercise's partner
                 // weight on their new choice ([loggedSetShown], as for the engine's own send).
                 val stillOnLoggedSet = { onRotatedLifter() && loggedSetShown() }
-                if (rotation != null && rotationWeightOwed && stillOnLoggedSet()) {
+                if (rotation != null && rotationLoad != null && rotationWeightOwed && stillOnLoggedSet()) {
                     if (isWeightCurrentlyEngaged()) {
                         disableWeightAndAwait()
                         if (!stillOnLoggedSet()) return
@@ -9198,7 +9203,7 @@ class SwonalRepository(
                         // and only while the logged set is still shown, checked with the send under
                         // telemetryLock (an exercise change applies under it, and sends its own weight).
                         sendLifterWeight(rotation.rotatedToUserId, workIn = true, stillValid = stillOnLoggedSet) {
-                            setWeightTracked(rotation.targetWeightLb, loggedMode, loggedModifierPct, allowWhileEngaged = false)
+                            setWeightTracked(rotationLoad.weightLb, rotationLoad.mode, rotationLoad.modifierPct, allowWhileEngaged = false)
                         }
                     }
                 }
@@ -9292,9 +9297,9 @@ class SwonalRepository(
                                     MotorSend.SENT
                                 }
                                 // For the partner rotated to only.
-                                rotationWeightOwed && onRotatedLifter() -> sendLifterWeight(rotation.rotatedToUserId, workIn = true, stillValid = onRotatedLifter) {
+                                rotationLoad != null && rotationWeightOwed && onRotatedLifter() -> sendLifterWeight(rotation.rotatedToUserId, workIn = true, stillValid = onRotatedLifter) {
                                     setWeightTracked(
-                                        rotation.targetWeightLb, loggedMode, loggedModifierPct,
+                                        rotationLoad.weightLb, rotationLoad.mode, rotationLoad.modifierPct,
                                         allowWhileEngaged = false, owedIfLinkLost = false
                                     )
                                 }

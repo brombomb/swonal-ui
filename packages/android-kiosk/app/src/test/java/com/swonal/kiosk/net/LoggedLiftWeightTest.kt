@@ -392,6 +392,34 @@ class LoggedLiftWeightTest {
         assertEquals("standard", telemetry().profileMode)
     }
 
+    @Test
+    fun `a Work-In partner gets the rotation weight in standard once experimental modes were turned off after the lift`() {
+        repo.setPartnerMode(true)
+        runBlocking {
+            repo.localEngine.createSession("u-alex", null)
+            repo.refreshAppState()
+        }
+        assertTrue(repo.setExperimentalModesEnabled(true))
+        liftAndRelease(50.0, reps = 8, mode = "bell_eccentric", pct = 20)
+        // Turned off before Log: the opt-out moves the motor to standard, and the lifter sets up 60 lb
+        assertTrue(repo.setExperimentalModesEnabled(false))
+        awaitTrue("the opt-out moved the motor to standard") { telemetry().profileMode == "standard" }
+        turnDial(60.0)
+        val set = logSet()
+        // The set keeps the mode it was lifted in
+        assertEquals(50.0, set.weightLb())
+        assertEquals("bell_eccentric", set.mode())
+        assertEquals(20, set.modifierPct())
+        assertEquals("u-sam", repo.localEngine.getSessionState().activeUserId)
+        // Sam's rotation weight goes out in standard, as an owed weight would, not refused as an experimental mode
+        awaitTrue("rotation announced") { rotationWeights.isNotEmpty() }
+        assertEquals(listOf(50.0), rotationWeights)
+        awaitTrue("Sam's weight loaded in standard") {
+            telemetry().let { it.targetWeightLb == 50.0 && it.profileMode == "standard" && it.modifierPct == 0 }
+        }
+        assertEquals(null, repo.owedLoadForTest())
+    }
+
     // --- The overload pill ---
 
     @Test
