@@ -486,8 +486,8 @@ class MotorBridge:
         # check under the lock (see disable_resistance()).
         self._off_write_last_start: Optional[float] = None
         # Failed loop stops in a row on the current link, kept apart from the frame-error streak:
-        # only a disengage write that returns resets it, and LINK_LOST_IO_ERRORS of them declare
-        # the link lost (see _supervise_loop_stop()).
+        # only a disengage write that returns successfully to a caller that wasn't cancelled resets
+        # it, and LINK_LOST_IO_ERRORS of them declare the link lost (see _supervise_loop_stop()).
         self._loop_stop_failures = 0
         # release_port() holds this while it runs: no new loop stop is started (see
         # _loop_stop_busy()).
@@ -2878,16 +2878,19 @@ class MotorBridge:
           event and timer reset never ran, so they run once, when the fresh write returns (the
           kiosk's cutout banner and bookkeeping depend on that event); the guard and the
           fail-safe decide again on their own ticks, with their own checks.
-        - A disengage write whose caller was cancelled (e.g. the stop above, while its write was
-          still young) stays supervised until its worker thread returns: if it is still in
+        - Every disengage write in flight on the controller in use stays supervised until its
+          worker thread returns, whoever waits for it: one whose caller was cancelled (e.g. the
+          stop above, while its write was still young); one whose caller still waits for it,
+          such as a loop stop's write sent past a bring-up's lock (the bring-up still waits for
+          it after that stop was cancelled), a bring-up's own disengage (its caller keeps
+          waiting even if cancelled), or a WEIGHT OFF's; and a release's own. If it is still in
           flight DISENGAGE_WRITE_STUCK_SEC after it started, the link is declared lost then,
-          even if no stop is pending any more. It is judged by the controller it was sent to,
-          not the link generation: a release_port() retires the generation before it writes,
-          but the controller (and a write hung on it) is the same until the close. While a
-          release blocks loop stops, every disengage write in flight on the current controller
-          (the release's own included) is supervised the same way, since no stop's deadline
-          sees it. The link loss puts the reconnect, and with it the loop, behind _cmd_lock,
-          which the release holds (see the next item).
+          even if no stop is pending any more. While a loop stop is pending, a write whose
+          caller still waits is left to that stop's deadline above (the first item), outside a
+          release. It is judged by the controller it was sent to, not the link generation: a
+          release_port() retires the generation before it writes, but the controller (and a
+          write hung on it) is the same until the close. During a release, the link loss puts the reconnect, and
+          with it the loop, behind _cmd_lock, which the release holds (see the next item).
         - After a link loss the reconnect takes _cmd_lock and closes the old port. Cancelling a
           loop stop doesn't stop a disengage write already running in a worker thread, so a
           stuck write can still hold the reconnect in either of two places: acquiring _cmd_lock
@@ -2905,8 +2908,11 @@ class MotorBridge:
           disengages first. Counted: a watchdog, bar-tilt or inactivity stop whose write fails,
           and a stop of any kind (the guard's and the fail-safe's included) cancelled at its
           deadline above. A write failure of the guard's or the fail-safe's stop is logged, not
-          counted (they decide again on their own ticks). Any disengage write on the current link
-          that returns resets the count, and so does retiring the link (_retire_link_stops())."""
+          counted (they decide again on their own ticks). A disengage write on the current link
+          that returns successfully to a caller that wasn't cancelled (through
+          _write_disengage()) resets the count, and so does retiring the link (_retire_link_stops()); a write whose caller was
+          cancelled doesn't when its worker thread returns later (_off_write_thread_done()): its
+          late return confirms nothing."""
         task = self._loop_stop_task
         if task is not None and not task.done():
             pending_for = now - self._loop_stop_started
@@ -2948,23 +2954,25 @@ class MotorBridge:
                     # Its cutoff callback (event, timer reset) never ran: it runs once, when the
                     # fresh write returns, so the kiosk still gets the cutout and its bookkeeping.
                     self._dispatch_loop_stop(kind, now, report_off, on_written, escalates)
-        if (
-            (self._orphaned_off_writes or self._loop_stops_blocked)
-            and not self._link_lost
-            and not self.mock_mode
-        ):
+        if self._off_write_started and not self._link_lost and not self.mock_mode:
+            # Every write in flight, whoever waits for it: a stop's deadline sees a write only
+            # while that stop is pending, and a write past a bring-up's lock outlives its
+            # cancelled stop without being orphaned, since the bring-up still waits for it.
+            pending = self._loop_stop_task
+            stop_pending = pending is not None and not pending.done()
             for token, started in list(self._off_write_started.items()):
                 orphan = token in self._orphaned_off_writes
-                if not (orphan or self._loop_stops_blocked):
-                    continue  # its caller still awaits it, and a stop's deadline checks it
+                if stop_pending and not (orphan or self._loop_stops_blocked):
+                    continue  # its caller still waits, and the pending stop's deadline checks it
                 # On the controller in use (a release has already retired the generation).
                 on_current = self._off_write_ctrl.get(token) is self._controller
                 if on_current and now - started >= DISENGAGE_WRITE_STUCK_SEC:
-                    who = (
-                        "whose caller was cancelled"
-                        if orphan
-                        else "sent while the motor port is being released"
-                    )
+                    if orphan:
+                        who = "whose caller was cancelled"
+                    elif self._loop_stops_blocked:
+                        who = "sent while the motor port is being released"
+                    else:
+                        who = "whose caller still waits for it"
                     logger.critical(
                         "A disengage write %s is still in flight after %.1f s: the write path "
                         "is hung. The weight is counted as possibly on (FAULT).",
