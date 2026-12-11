@@ -30,6 +30,17 @@ function callback(name: string): string {
   return hook.slice(start, hook.indexOf('\n    [', start));
 }
 
+/** The `{ ... }` block of the statement starting at `at` in `text`, braces included. */
+function block(text: string, at: number): string {
+  const open = text.indexOf('{', at);
+  let depth = 0;
+  for (let i = open; i < text.length; i += 1) {
+    if (text[i] === '{') depth += 1;
+    else if (text[i] === '}' && --depth === 0) return text.slice(open, i + 1);
+  }
+  throw new Error('unclosed block');
+}
+
 const autoBench: RoutineStep = {
   stepIndex: 0,
   blockIndex: 0,
@@ -229,5 +240,32 @@ describe('a lifter switch during a routine', () => {
       /if \(reportedLifterRef\.current === reportedLifterAtStart\) \{\s*reportedLifterRef\.current = nextActiveLifterReport\(reportedLifterRef\.current, data\.sessionState\?\.activeUserId\);\s*\}/
     );
     expect(hook.match(/reportedLifterRef\.current = /g)).toHaveLength(2);
+  });
+
+  it('keeps a snapshot older than a session_state that came while it loaded from moving the lifter reported, also one repeating the lifter noted', () => {
+    // A session_state that repeats the lifter already noted (another field changed) leaves the report as it was, so
+    // the report alone can't tell that a newer state came: the server moved from Blair to Alex while /api/state
+    // loaded, Alex was already noted, and the snapshot still says Blair.
+    const alex = nextActiveLifterReport({ userId: null, changes: 0 }, 'u-alex');
+    expect(nextActiveLifterReport(alex, 'u-alex')).toBe(alex);
+    // So /api/state's lifter is noted only with its session, which applies only if no session_state came since
+    // (each one counts itself before it notes its lifter).
+    const handler = hook.slice(
+      hook.indexOf("} else if (msg.type === 'session_state') {"),
+      hook.indexOf("} else if (msg.type === 'workout_queued') {")
+    );
+    expect(handler.indexOf('sessionStateWsSeqRef.current += 1;')).toBeGreaterThan(-1);
+    expect(handler.indexOf('sessionStateWsSeqRef.current += 1;')).toBeLessThan(handler.indexOf('reportedLifterRef.current ='));
+    const bootstrap = callback('refreshBootstrap');
+    expect(bootstrap.indexOf('const sessionStateSeqAtStart = sessionStateWsSeqRef.current;')).toBeLessThan(
+      bootstrap.indexOf("await fetch('/api/state'")
+    );
+    const guardAt = bootstrap.indexOf('if (sessionStateWsSeqRef.current === sessionStateSeqAtStart) {');
+    expect(guardAt).toBeGreaterThan(-1);
+    const guarded = block(bootstrap, guardAt);
+    expect(guarded).toContain('setSessionState(data.sessionState);');
+    expect(guarded).toMatch(
+      /if \(reportedLifterRef\.current === reportedLifterAtStart\) \{\s*reportedLifterRef\.current = nextActiveLifterReport\(reportedLifterRef\.current, data\.sessionState\?\.activeUserId\);\s*\}/
+    );
   });
 });
