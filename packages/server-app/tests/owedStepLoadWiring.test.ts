@@ -99,7 +99,7 @@ describe('the web client owes a step load refused while the weight is on (server
     );
     expect(error.slice(owe)).toContain("if (owed === 'owed') notice = STEP_LOAD_OWED_WEIGHT_ON;");
     // Already on the motor (a step that keeps the weight, refused anyway): nothing to load, nothing to tell.
-    expect(error.slice(owe)).toContain("else if (owed === 'applied') notice = null;");
+    expect(error.slice(owe)).toContain("else if (owed === 'applied') {");
     // Kept until the step changes or it goes out, and the refused attachment is still declared meanwhile.
     expect(isStepLoadRefusal(STEP_LOAD_OWED_WEIGHT_ON)).toBe(true);
     expect(error.indexOf('showMotorNotice(notice, null, isStepLoadRefusal(notice));')).toBeGreaterThan(owe);
@@ -187,6 +187,16 @@ describe('the web client owes a step load refused while the weight is on (server
     // A drop says it won't load.
     expect(end).toContain("} else if (owed && 'dropped' in owed) {");
     expect(end).toContain("owedLoadDropped(true, owed.dropped === 'link');");
+  });
+
+  it("says at once how an 'applied' refusal ended a delivery's wait", () => {
+    const error = between('error', 'session_state');
+    const applied = error.indexOf("else if (owed === 'applied') {");
+    expect(applied).toBeGreaterThanOrEqual(0);
+    const body = error.slice(applied, error.indexOf('}', applied));
+    expect(body).toContain('notice = null;');
+    expect(body).toContain('owedLoadEnded(owedStepLoad.takeRefusalEnd());');
+    expect(hook.match(/owedStepLoad\.takeRefusalEnd\(/g)).toHaveLength(1);
   });
 
   it("takes the daemon's load_applied as a delivery's part loading, and nothing else does", () => {

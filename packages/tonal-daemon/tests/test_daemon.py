@@ -6623,7 +6623,7 @@ def test_ws_failed_engage_or_disengage_error_names_its_command(monkeypatch, comm
         }[command]
 
         async def refuse(*args, **kwargs):
-            raise RuntimeError("Cannot enable resistance: system update maintenance lock active")
+            raise RuntimeError("refused for this test")
 
         with client.websocket_connect("/ws") as ws:
             ws.send_json({"type": "ping"})
@@ -6635,7 +6635,7 @@ def test_ws_failed_engage_or_disengage_error_names_its_command(monkeypatch, comm
                 assert _next_non_telemetry(ws) == {
                     "type": "error",
                     "command": command,
-                    "message": "Cannot enable resistance: system update maintenance lock active",
+                    "message": "refused for this test",
                 }
 
 

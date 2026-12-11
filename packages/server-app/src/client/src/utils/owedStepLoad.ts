@@ -246,16 +246,21 @@ interface SentLoad extends StepLoadParts {
    * one back if the write fails. Null: a frame showing it on the motor ends the wait (an older daemon).
    */
   request: Record<PartKey, string | null>;
-  /**
-   * A refusal ended this delivery's wait for a part a fresh frame showed on the motor already ([refused]: someone
-   * else set it), and nothing has said how the wait ended yet: the next frame does, as [frame] does for a part it
-   * shows.
-   */
-  waitEndUnsaid: boolean;
 }
 
 /** How a delivery's part ended without loading ([SentLoad.outcome]); null when it didn't. */
 type PartOutcome = 'changed' | 'failed' | null;
+
+/**
+ * How a delivery's wait that ended with nothing owed is told: not at all after a part an error answered (the lifter
+ * was told it didn't load, and nothing says otherwise now), as not all loaded after a part someone else changed, else
+ * loaded.
+ */
+function endOfWait(sent: SentLoad): OwedFrameResult {
+  const end = waitEnd(sent);
+  if (end === 'failed') return null;
+  return end === 'changed' ? { dropped: 'changed' } : { delivered: true };
+}
 
 /**
  * What a delivery's wait ended in: 'failed' when an error answered a part (the lifter was told already, and nothing
@@ -376,6 +381,8 @@ export class OwedStepLoad {
   private onMotorAtMs = 0;
   /** Whether the last live frame said its daemon answers a flagged load with `load_applied` ([OwedLoadFrame]). */
   private loadAcks = false;
+  /** How the last [refused] ended a delivery's wait, until [takeRefusalEnd] reads it. */
+  private refusalEnd: OwedFrameResult = null;
   /** The ids a delivery's parts name ([SentLoad.request]): this client's, never repeated. */
   private readonly requestPrefix = `owed-${Math.random().toString(36).slice(2, 10)}`;
   private requestCount = 0;
@@ -421,7 +428,6 @@ export class OwedStepLoad {
       prior: unknown(),
       outcome: { accessory: null, load: null },
       request: { accessory: null, load: null },
-      waitEndUnsaid: false,
     };
     if (before !== null) {
       // A part this one doesn't carry is still the earlier send's (a lifter switch's weight leaves the step's
@@ -450,6 +456,7 @@ export class OwedStepLoad {
    * everything owed is given up. LINK_LOST: nothing is owed across a link loss, so everything owed is dropped.
    */
   refused(part: OwedPart, code: unknown, stepSeq: number, nowMs: number, messageSeq: number): OwedRefusal {
+    this.refusalEnd = null;
     if (code === 'LINK_LOST') {
       this.clear();
       return false;
@@ -469,7 +476,8 @@ export class OwedStepLoad {
       // and this refusal its answer, nothing is left to wait for. (A frame showing it ended any other's wait.)
       if (sent.awaiting[key]) {
         sent.awaiting[key] = false;
-        if (!isAwaiting(sent)) sent.waitEndUnsaid = true;
+        // That ended the wait with nothing owed: said at once ([takeRefusalEnd]), as [frame] says it for a part shown.
+        if (!isAwaiting(sent) && this.owed === null) this.refusalEnd = endOfWait(sent);
       }
       if (key === 'accessory') sent.accessory = null;
       else sent.load = null;
@@ -577,16 +585,12 @@ export class OwedStepLoad {
           sent.outcome[key] = 'changed';
         }
       }
-      waitEnded = (awaited || sent.waitEndUnsaid) && !isAwaiting(sent);
+      waitEnded = awaited && !isAwaiting(sent);
     }
     const owed = this.owed;
     if (owed === null) {
       if (!waitEnded || sent === null) return null;
-      sent.waitEndUnsaid = false;
-      const end = waitEnd(sent);
-      // A part an error answered: the lifter was told it didn't load, and nothing says otherwise now.
-      if (end === 'failed') return null;
-      return end === 'changed' ? { dropped: 'changed' } : { delivered: true };
+      return endOfWait(sent);
     }
     if (owed.stepSeq !== stepSeq) {
       this.owed = null;
@@ -651,7 +655,6 @@ export class OwedStepLoad {
       prior,
       outcome: { accessory: null, load: null },
       request: { ...requests },
-      waitEndUnsaid: false,
     };
     // A part this delivery doesn't carry, sent for the same step and not answered yet (a lifter switch's weight sent
     // while the attachment was owed), is still that send's: its refusal coming back after this still answers it.
@@ -681,9 +684,17 @@ export class OwedStepLoad {
     sent.awaiting[key] = false;
     sent.seen[key] = true;
     if (isAwaiting(sent) || this.owed !== null) return null;
-    const end = waitEnd(sent);
-    if (end === 'failed') return null;
-    return end === 'changed' ? { dropped: 'changed' } : { delivered: true };
+    return endOfWait(sent);
+  }
+
+  /**
+   * How the last [refused] ended a delivery's wait (its 'applied' answer for a part that waited for its
+   * load_applied, the rest loaded and nothing owed), or null; read once.
+   */
+  takeRefusalEnd(): OwedFrameResult {
+    const end = this.refusalEnd;
+    this.refusalEnd = null;
+    return end;
   }
 
   /**

@@ -1541,7 +1541,11 @@ export function useSwonalState() {
                 messageSeq
               );
               if (owed === 'owed') notice = STEP_LOAD_OWED_WEIGHT_ON;
-              else if (owed === 'applied') notice = null;
+              else if (owed === 'applied') {
+                notice = null;
+                // It ended a delivery's wait for a part that waited for its load_applied (someone else set it first).
+                owedLoadEnded(owedStepLoad.takeRefusalEnd());
+              }
             }
             // A step's load refused (under load, or the link down): the lifter is told until the step changes, or
             // (owed) until it goes out.
