@@ -2619,9 +2619,10 @@ async def test_an_enable_after_a_reinit_is_refused_once_a_failed_tick_faults_aga
         assert await _wait_for(lambda: bridge.state == "FAULT")  # the next failed tick
         with pytest.raises(RuntimeError, match="Motor controller in FAULT state"):
             await bridge.enable_resistance()
-        await asyncio.sleep(0.3)
+        # The fail-safe's stop runs beside the loop: wait for its write, however long the
+        # executor takes to run it.
+        assert await _wait_for(lambda: ("ctrl", "disable_resistance") in log[mark:])  # sent anyway
         assert ("ctrl", "enable_resistance") not in log[mark:]
-        assert ("ctrl", "disable_resistance") in log[mark:]  # sent anyway
         assert bridge.weight_enabled is False
         assert len(_loop_fault_events(events)) == 2  # one per transition into FAULT
     finally:
@@ -10237,4 +10238,210 @@ async def test_a_maintenance_acquire_after_a_stuck_stop_keeps_the_weight_possibl
         assert bridge.state == "FAULT"
         assert bridge.weight_enabled is True
     finally:
+        await _stop_loop(bridge)
+
+
+@pytest.mark.parametrize(
+    "cancelled",
+    ["before_confirmation", "after_confirmation", "latch_on_after_confirmation", "off_failed"],
+)
+async def test_a_cancelled_idle_reinit_with_its_disengage_unconfirmed_counts_the_weight_on(
+    monkeypatch, cancelled
+):
+    """An idle re-init (the weight recorded off, the latch reading off) sends its own disengage.
+    Cancelled after that write but before the board confirmed it, it stays in FAULT with the
+    weight possibly on: an unconfirmed write is no proof the board is off. Cancelled once the
+    board confirmed it, the weight stays recorded off (FAULT, as any cancelled bring-up), unless
+    the board then reads its latch on or a WEIGHT OFF sent past its lock failed."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    await bridge.initialize()
+    try:
+        assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
+        assert bridge._read_only_latch_off()
+        sent = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        real_disable = ctrl.disable_resistance
+
+        def disable_then_quiet():
+            real_disable()
+            if cancelled == "before_confirmation":
+                ctrl.sends_samples = False  # no sample after the write: nothing confirms it
+            loop.call_soon_threadsafe(sent.set)
+
+        ctrl.disable_resistance = disable_then_quiet
+        if cancelled != "before_confirmation":
+            real_finish = bridge._bring_up_finish
+            finishing = asyncio.Event()
+
+            async def slow_finish(*args, **kwargs):
+                finishing.set()
+                await asyncio.sleep(5.0)
+                await real_finish(*args, **kwargs)
+
+            monkeypatch.setattr(bridge, "_bring_up_finish", slow_finish)
+        init = asyncio.ensure_future(bridge.initialize())
+        await asyncio.wait_for(sent.wait(), timeout=5.0)
+        if cancelled != "before_confirmation":
+            await asyncio.wait_for(finishing.wait(), timeout=5.0)  # confirmed, then finishing
+            if cancelled == "latch_on_after_confirmation":
+                ctrl._new_sample(device_enabled=True)  # the board latched on by itself
+                assert await _wait_for(bridge._hardware_reports_engaged)
+            elif cancelled == "off_failed":
+
+                def fails():
+                    raise TimeoutError("write timed out")
+
+                ctrl.disable_resistance = fails
+                with pytest.raises(TimeoutError):  # a fail-safe write past the re-init's lock
+                    await bridge._disengage_during_bring_up(report_off=False)
+                assert bridge.weight_enabled is False  # the fail-safe's write leaves it
+        else:
+            await asyncio.sleep(0.1)  # waiting for a sample after the write
+            assert not init.done()
+        init.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await init
+        assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is (cancelled != "after_confirmation")
+    finally:
+        ctrl.sends_samples = True
+        ctrl.__dict__.pop("disable_resistance", None)  # the class's write again
+        await _stop_loop(bridge)
+
+
+@pytest.mark.parametrize("kind", ["weight_off", "maintenance", "failsafe"])
+async def test_a_weight_off_cancelled_during_its_write_counts_the_weight_possibly_on(kind):
+    """A disengage write whose caller is cancelled after it started (a WEIGHT OFF or maintenance
+    request cancelled, e.g. at shutdown) is recorded as failed: nothing confirms it. Like a write
+    that fails, it enters FAULT, and one that would have reported the weight off leaves it
+    possibly on instead, also when it was recorded off. The fail-safe's own write leaves
+    weight_enabled as it was."""
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    await bridge.initialize()
+    in_write, gate = _held_write(ctrl)
+    try:
+        assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
+        if kind == "weight_off":
+            task = asyncio.ensure_future(bridge.disable_resistance())
+        elif kind == "maintenance":
+            task = asyncio.ensure_future(bridge.set_maintenance_lock(True))
+        else:
+            task = asyncio.ensure_future(bridge._disable_resistance_unlocked(report_off=False))
+        assert await _wait_for(in_write.is_set)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is (kind != "failsafe")
+        assert bridge._off_write_failed is True
+        if kind == "maintenance":
+            assert bridge.maintenance_locked is True
+        gate.set()
+        assert await _wait_for(lambda: not bridge._off_write_started)
+        assert bridge.state == "FAULT" and bridge.weight_enabled is (kind != "failsafe")
+    finally:
+        gate.set()
+        await _stop_loop(bridge)
+
+
+@pytest.mark.parametrize("cancelled", ["before_its_disengage", "during_its_disengage"])
+async def test_a_cancelled_reconnect_counts_the_weight_possibly_on_once_its_disengage_was_sent(
+    monkeypatch, cancelled
+):
+    """A reconnect cancelled (e.g. at shutdown) stays in FAULT with the link lost. If its own
+    disengage was already sent, nothing confirmed it: the weight counts as possibly on, also when
+    it was recorded off. Cancelled before that write, nothing new was sent: the record stays."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    monkeypatch.setattr(MotorBridge, "UNCOMMANDED_LATCH_GRACE_SEC", 60.0)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    good = LinkFakeController("good", log)
+    bridge = MotorBridge(
+        make_test_config(mock_mode=False, watchdog_timeout_sec=60.0),
+        controller=ctrl,
+        controller_factory=lambda port: good,
+    )
+    await bridge.initialize()
+    await _stop_loop(bridge)
+    bridge._loop_task = None
+    in_write, gate = _held_write(good)
+    handshake = asyncio.Event()
+    try:
+        await bridge._on_link_lost("test: link down")
+        assert bridge.state == "FAULT" and bridge.weight_enabled is False  # recorded off
+        if cancelled == "before_its_disengage":
+            real_handshake = bridge._bring_up_handshake
+
+            async def held_handshake():
+                handshake.set()
+                await asyncio.sleep(30.0)
+                await real_handshake()
+
+            monkeypatch.setattr(bridge, "_bring_up_handshake", held_handshake)
+        task = asyncio.ensure_future(bridge._try_reconnect())
+        if cancelled == "before_its_disengage":
+            await asyncio.wait_for(handshake.wait(), timeout=5.0)
+        else:
+            assert await _wait_for(in_write.is_set)
+        task.cancel()
+        if cancelled == "during_its_disengage":
+            await asyncio.sleep(0.1)
+            assert not task.done()  # it keeps the lock until its write has finished
+            gate.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=5.0)
+        assert bridge.state == "FAULT" and bridge._link_lost is True
+        assert bridge.weight_enabled is (cancelled == "during_its_disengage")
+    finally:
+        gate.set()
+        await bridge._settle_loop_stop()
+        await _stop_loop(bridge)
+
+
+@pytest.mark.parametrize("failed", ["before_its_disengage", "its_disengage"])
+async def test_a_failed_reconnect_counts_the_weight_possibly_on_once_its_disengage_was_sent(
+    monkeypatch, failed
+):
+    """A reconnect whose own disengage was sent but failed (or wasn't confirmed) stays in FAULT
+    with the link lost and the weight possibly on, also when it was recorded off. One that failed
+    before sending it (here its handshake) sent nothing new: the record stays."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    monkeypatch.setattr(MotorBridge, "UNCOMMANDED_LATCH_GRACE_SEC", 60.0)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    good = LinkFakeController("good", log)
+    bridge = MotorBridge(
+        make_test_config(mock_mode=False, watchdog_timeout_sec=60.0),
+        controller=ctrl,
+        controller_factory=lambda port: good,
+    )
+    await bridge.initialize()
+    await _stop_loop(bridge)
+    bridge._loop_task = None
+    try:
+        await bridge._on_link_lost("test: link down")
+        assert bridge.state == "FAULT" and bridge.weight_enabled is False  # recorded off
+        if failed == "before_its_disengage":
+
+            async def handshake_fails():
+                raise RuntimeError("test: handshake failed")
+
+            monkeypatch.setattr(bridge, "_bring_up_handshake", handshake_fails)
+        else:
+
+            def write_fails():
+                good._write("disable_resistance")
+                raise TimeoutError("write timed out")
+
+            good.disable_resistance = write_fails
+        assert await bridge._try_reconnect() is False
+        assert bridge.state == "FAULT" and bridge._link_lost is True
+        assert bridge.weight_enabled is (failed == "its_disengage")
+    finally:
+        await bridge._settle_loop_stop()
         await _stop_loop(bridge)
