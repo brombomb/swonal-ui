@@ -5137,16 +5137,20 @@ class SwonalRepository(
      * engage ([carryOwedWeight]) puts it back. Until then the motor holds the next-step load: with both
      * steps on the same attachment, a Smart Handle press before that frame engages at it. Nothing if
      * another weight came after that send (a newer load is the motor's to keep), [lifterId] no longer
-     * lifts, or Work-In is off. In place of the change's own [settleChangeWeight], which would drop it
-     * again: true if owed.
+     * lifts, or Work-In is off. Owed for [lifterId] alone, not for the Work-In pair: it is their own
+     * load for the step still shown, so a Work-In stop (or a stop and restart) before it goes out keeps
+     * it while they stay the engine's active lifter ([activeLifterKey]); another lifter picked on the
+     * kiosk ([endLifterWeightIntent]), or any newer load, still ends it. In place of the change's own
+     * [settleChangeWeight], which would drop it again: true if owed.
      */
     private fun oweShownPartnerLoadLocked(lifterId: String, load: WeightCommand, sentSeq: Long): Boolean {
-        val revision = localEngine.workInRevision() ?: return false
+        if (localEngine.workInRevision() == null) return false
         synchronized(weightSendLock) {
             if (weightIntentSeq.get() != sentSeq || localEngine.getSessionState().activeUserId != lifterId) return false
             val seq = weightIntentSeq.incrementAndGet()
             owedWeight = OwedWeight(seq, load)
-            recordLifterWeightLocked(seq, lifterId, revision)
+            // No pair revision: a Work-In stop must not drop the active lifter's own restore.
+            recordLifterWeightLocked(seq, lifterId, pairRevision = null)
         }
         changeWeightSeqAtStart = null
         return true

@@ -8253,6 +8253,83 @@ class StepChangeWeightOffTest {
         assertOnStep(0, "Bench Press")
     }
 
+    /**
+     * As in the test above: the advance after Alex's bench log sends Bea's row load and is overtaken, so the
+     * bench step stays on screen with Bea's bench load owed again (the weight still reads on, from a Smart
+     * Handle press).
+     */
+    private suspend fun Harness.overtakenAdvanceOwesBeasBench() {
+        workInBenchLifted(benchMode = "chains", benchPct = 25)
+        overtakeTheNextAdvance()
+        val logFinished = CountDownLatch(1)
+        repo.beforeLogSetFinishForTest = { logFinished.countDown() }
+        repo.logCompletedSet(8)
+        assertTrue(logFinished.await(15, TimeUnit.SECONDS), "the log finished")
+        withTimeout(15_000) { while (WEIGHT_ON_NOT_CHANGED !in messages) delay(20) }
+        withTimeoutOrNull(5_000) { while (weightsSent().size < 2) delay(20) }
+        assertEquals(listOf("120.0/chains/25", "85.0/standard/0"), weightsSent(), "${motorLog()}")
+        assertEquals(120.0, repo.owedWeightForTest())
+        assertOnStep(0, "Bench Press")
+        assertEquals("u-bea", repo.localEngine.getSessionState().activeUserId)
+    }
+
+    @Test
+    fun `stopping Work-In keeps an overtaken advance's restore for the lifter shown`() = withRepo(seed = workInSeed()) {
+        overtakenAdvanceOwesBeasBench()
+        // Work-In stops before the restore goes out: Bea is still the lifter shown, on the bench step, so her
+        // bench load is still hers to get back, not the row load the motor has
+        repo.setPartnerMode(false)
+        assertNull(repo.localEngine.workInRevision(), "Work-In stopped")
+        assertEquals(120.0, repo.owedWeightForTest())
+        assertEquals(listOf("120.0/chains/25"), loadsAtTheNextWeightOff())
+        assertTrue(commands("set_weight").all { it.requiresDisengaged() }, "${motorLog()}")
+        assertNull(repo.owedWeightForTest())
+        assertOnStep(0, "Bench Press")
+        assertEquals("u-bea", repo.localEngine.getSessionState().activeUserId)
+    }
+
+    @Test
+    fun `another lifter picked after Work-In stops drops an overtaken advance's restore`() = withRepo(seed = workInSeed()) {
+        overtakenAdvanceOwesBeasBench()
+        repo.setPartnerMode(false)
+        // Alex is picked before Bea's bench load goes back on: it is hers, so it never goes out for him
+        repo.switchUser("u-alex")
+        withTimeout(5_000) { while (repo.localEngine.getSessionState().activeUserId != "u-alex") delay(20) }
+        clearCommands()
+        repeat(20) {
+            daemonSends("""{"type":"telemetry","weight_enabled":false,"accessory":"HANDLES","target_weight_lb":85.0,"profile_mode":"standard","modifier_pct":0}""")
+            delay(50)
+        }
+        assertTrue("120.0/chains/25" !in weightsSent(), "${motorLog()}")
+        assertTrue(repo.owedWeightForTest() != 120.0, "${repo.owedWeightForTest()}")
+    }
+
+    @Test
+    fun `an overtaken advance's restore goes out once after Work-In is stopped and restarted`() = withRepo(seed = workInSeed()) {
+        overtakenAdvanceOwesBeasBench()
+        repo.setPartnerMode(false)
+        // The weight reads off with the board link down, so nothing can go out yet, and Work-In restarts
+        // with the same pair (Bea, then Alex)
+        val offLinkDown =
+            """{"type":"telemetry","weight_enabled":false,"accessory":"HANDLES","link_lost":true,"target_weight_lb":85.0,"profile_mode":"standard","modifier_pct":0}"""
+        daemonSends(offLinkDown)
+        withTimeout(5_000) { while (repo.isWeightCurrentlyEngaged()) delay(20) }
+        repo.setPartnerMode(true, partnerId = "u-alex")
+        assertTrue(repo.localEngine.workInRevision() != null, "Work-In restarted")
+        assertEquals(listOf("u-bea", "u-alex"), repo.localEngine.getSessionState().partnerUserIds)
+        assertEquals(120.0, repo.owedWeightForTest())
+        // The link is back: Bea's bench load goes out once, and nothing else after it
+        assertEquals(listOf("120.0/chains/25"), loadsAtTheNextWeightOff())
+        repeat(10) {
+            daemonSends("""{"type":"telemetry","weight_enabled":false,"accessory":"HANDLES","target_weight_lb":120.0,"profile_mode":"chains","modifier_pct":25}""")
+            delay(50)
+        }
+        assertEquals(listOf("120.0/chains/25"), weightsSent(), "${motorLog()}")
+        assertNull(repo.owedWeightForTest())
+        assertOnStep(0, "Bench Press")
+        assertEquals("u-bea", repo.localEngine.getSessionState().activeUserId)
+    }
+
     @Test
     fun `an overtaken advance owes the partner's load in the mode a No reps counted prompt recorded`() = withRepo(seed = workInSeed()) {
         // Alex lifts the bench in chains at 25%, and taps Log Set with the weight still on and no rep
