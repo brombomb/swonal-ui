@@ -137,6 +137,36 @@ internal object PendingInstall {
         else -> Startup.LOCK_UNTIL_REBOOT
     }
 
+    /** Stands for a record that couldn't be read at all ([readForStartup]); decodes as one with nothing known. */
+    internal const val UNREADABLE = "unreadable"
+
+    /** How many times startup recovery tries to read the record ([readForStartup]). */
+    const val READ_ATTEMPTS = 3
+
+    /** Wait between those reads. */
+    const val READ_RETRY_MS = 200L
+
+    /**
+     * Reads the record for startup recovery. A read that throws is retried up to [attempts] times,
+     * [retryMs] apart. If every read fails, it returns [UNREADABLE], never null: that decodes as a
+     * record with nothing known, so the startup decision keeps the motor locked until reboot and the
+     * relaunch fallback armed ([decideAtStartup], [relaunchAlarmMayBeCancelled]) instead of reading
+     * it as no record, which would release the lock while an install may still commit. Null only when
+     * a read succeeded and found no record.
+     */
+    suspend fun readForStartup(store: Store, attempts: Int = READ_ATTEMPTS, retryMs: Long = READ_RETRY_MS): String? {
+        repeat(attempts) { attempt ->
+            try {
+                return store.read()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (attempt < attempts - 1) delay(retryMs)
+            }
+        }
+        return UNREADABLE
+    }
+
     /**
      * Whether a freshly started kiosk may cancel an update's relaunch fallback alarm: only once its
      * startup decision shows no install can still replace this process, and none in this process
