@@ -1,0 +1,212 @@
+package com.swonal.kiosk.net
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.swonal.kiosk.util.IdleActivityTracker
+import com.swonal.kiosk.util.PlaintextTestCipher
+import fi.iki.elonen.NanoHTTPD
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Test
+import java.nio.file.Files
+
+/** The per-profile Silent Mode setting: stored on this kiosk only, bound to the active lifter, and refreshed. */
+class SilentModeRepositoryTest {
+
+    init {
+        IdleActivityTracker.clock = { System.nanoTime() / 1_000_000L }
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private lateinit var mockDaemon: NanoHTTPD
+    private lateinit var localDaemon: LocalDaemonFailSafeClient
+    private lateinit var prefs: SwonalPreferences
+    private lateinit var repo: SwonalRepository
+
+    @BeforeEach
+    fun setUp() {
+        // The daemon's HTTP routes (weight, reps reset, attachment) all just answer OK.
+        mockDaemon = object : NanoHTTPD("127.0.0.1", 0) {
+            override fun serve(session: IHTTPSession): Response =
+                newFixedLengthResponse(Response.Status.OK, "application/json", """{"ok":true}""")
+        }
+        mockDaemon.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
+        localDaemon = LocalDaemonFailSafeClient(
+            daemonBaseUrlProvider = { "http://127.0.0.1:${mockDaemon.listeningPort}" },
+            scope = scope,
+            uiAliveCheck = { true }
+        )
+        prefs = SwonalPreferences(testContext(Files.createTempDirectory("swonal-silent-mode-test-").toFile()))
+        prefs.localDaemonUrl = "http://127.0.0.1:${mockDaemon.listeningPort}"
+        repo = SwonalRepository(
+            prefs = prefs,
+            scope = scope,
+            localDaemonOverride = localDaemon,
+            localDbPath = ":memory:",
+            seedCatalogJson = SEED,
+            secretCipherOverride = PlaintextTestCipher
+        )
+        runBlocking {
+            repo.localEngine.initialize(SEED, includeDemoUsersAndRoutines = false)
+            repo.refreshAppState()
+        }
+    }
+
+    @AfterEach
+    fun tearDown() {
+        localDaemon.stop()
+        scope.cancel()
+        mockDaemon.stop()
+    }
+
+    @Test
+    fun `turning it on and off is stored for the active lifter and shown at once`() {
+        assertFalse(repo.uiStateFlow.value.silentMode, "Off before anything is set")
+        assertFalse(repo.uiStateFlow.value.silentModeActive)
+
+        assertTrue(repo.setSilentMode(true, forUserId = "u-alex"))
+        assertTrue(prefs.isSilentMode("u-alex"), "stored")
+        assertTrue(repo.uiStateFlow.value.silentMode, "shown")
+        assertTrue(repo.uiStateFlow.value.silentModeActive, "applies")
+
+        assertTrue(repo.setSilentMode(false, forUserId = "u-alex"))
+        assertFalse(prefs.isSilentMode("u-alex"))
+        assertFalse(repo.uiStateFlow.value.silentMode)
+        assertFalse(repo.uiStateFlow.value.silentModeActive)
+    }
+
+    @Test
+    fun `refused while the kiosk is locked`() {
+        setLocked(true)
+        assertFalse(repo.setSilentMode(true, forUserId = "u-alex"))
+        assertFalse(prefs.isSilentMode("u-alex"), "nothing stored")
+        assertFalse(repo.uiStateFlow.value.silentMode, "nothing shown")
+    }
+
+    @Test
+    fun `refused for a lifter who is no longer active`() {
+        val sam = runBlocking { repo.localEngine.createUser("Sam") }
+        runBlocking { repo.refreshAppState() }
+        // Settings opened for Alex; Sam became active (a Companion switch or a Work-In rotation) before the tap.
+        repo.switchUser(sam.id)
+        awaitTrue("Sam active") { repo.uiStateFlow.value.activeUser?.id == sam.id }
+
+        assertFalse(repo.setSilentMode(true, forUserId = "u-alex"), "refused")
+        assertFalse(repo.setSilentMode(true, forUserId = null), "no lifter named")
+        assertFalse(prefs.isSilentMode("u-alex"), "Alex's not stored")
+        assertFalse(prefs.isSilentMode(sam.id), "nor Sam's")
+        assertFalse(repo.uiStateFlow.value.silentModeActive)
+
+        assertTrue(repo.setSilentMode(true, forUserId = sam.id), "Settings drawn for Sam: saved")
+        assertTrue(prefs.isSilentMode(sam.id))
+        assertFalse(prefs.isSilentMode("u-alex"), "Alex's unchanged")
+    }
+
+    @Test
+    fun `a refresh reads every current profile and drops a deleted one`() {
+        val sam = runBlocking { repo.localEngine.createUser("Sam") }
+        // Stored before this start (Silent Mode lives in preferences, not the database).
+        prefs.setSilentMode(sam.id, true)
+        runBlocking { repo.refreshAppState() }
+        assertEquals(mapOf("u-alex" to false, sam.id to true), repo.uiStateFlow.value.silentModeByUser)
+        assertFalse(repo.uiStateFlow.value.silentModeActive, "Alex is active and has it off")
+
+        repo.switchUser(sam.id)
+        awaitTrue("Sam active") { repo.uiStateFlow.value.activeUser?.id == sam.id }
+        assertTrue(repo.uiStateFlow.value.silentModeActive, "Sam's own setting applies")
+
+        repo.switchUser("u-alex")
+        awaitTrue("Alex active") { repo.uiStateFlow.value.activeUser?.id == "u-alex" }
+        runBlocking { repo.localEngine.deleteUser(sam.id) }
+        runBlocking { repo.refreshAppState() }
+        assertEquals(mapOf("u-alex" to false), repo.uiStateFlow.value.silentModeByUser)
+    }
+
+    @Test
+    fun `a refresh reads the profiles shown when it applies`() {
+        val sam = runBlocking { repo.localEngine.createUser("Sam") }
+        runBlocking { repo.refreshAppState() }
+        prefs.setSilentMode(sam.id, true)
+        // No list is passed in: the refresh reads the users published now, so a profile published after an
+        // earlier read of the list still gets its setting.
+        repo.refreshSilentMode()
+        assertEquals(true, repo.uiStateFlow.value.silentModeByUser[sam.id])
+    }
+
+    /** Locks the kiosk (passcode required), as the startup lock check does. */
+    private fun setLocked(locked: Boolean) {
+        val field = SwonalRepository::class.java.getDeclaredField("_uiStateFlow").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        (field.get(repo) as MutableStateFlow<KioskUiState>).update { it.copy(authRequired = locked) }
+    }
+
+    private fun awaitTrue(what: String, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (System.currentTimeMillis() < deadline) {
+            if (condition()) return
+            Thread.sleep(20)
+        }
+        throw AssertionError("Timed out waiting for $what")
+    }
+
+    private class InMemorySharedPreferences : SharedPreferences {
+        private val data = mutableMapOf<String, Any?>()
+        override fun getAll(): MutableMap<String, *> = HashMap(data)
+        override fun getString(key: String?, defValue: String?): String? = data[key] as? String ?: defValue
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? = defValues
+        override fun getInt(key: String?, defValue: Int): Int = data[key] as? Int ?: defValue
+        override fun getLong(key: String?, defValue: Long): Long = data[key] as? Long ?: defValue
+        override fun getFloat(key: String?, defValue: Float): Float = data[key] as? Float ?: defValue
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean = data[key] as? Boolean ?: defValue
+        override fun contains(key: String?): Boolean = data.containsKey(key)
+        override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+        override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+        override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
+            private val pending = mutableMapOf<String, Any?>()
+            private var clearAll = false
+            override fun putString(key: String?, value: String?) = apply { if (key != null) pending[key] = value }
+            override fun putStringSet(key: String?, values: MutableSet<String>?) = apply { }
+            override fun putInt(key: String?, value: Int) = apply { if (key != null) pending[key] = value }
+            override fun putLong(key: String?, value: Long) = apply { if (key != null) pending[key] = value }
+            override fun putFloat(key: String?, value: Float) = apply { if (key != null) pending[key] = value }
+            override fun putBoolean(key: String?, value: Boolean) = apply { if (key != null) pending[key] = value }
+            override fun remove(key: String?) = apply { if (key != null) pending[key] = null }
+            override fun clear() = apply { clearAll = true }
+            override fun commit(): Boolean { apply(); return true }
+            override fun apply() {
+                if (clearAll) data.clear()
+                pending.forEach { (k, v) -> if (v == null) data.remove(k) else data[k] = v }
+            }
+        }
+    }
+
+    private fun testContext(dir: java.io.File): Context {
+        val prefs = InMemorySharedPreferences()
+        return object : android.content.ContextWrapper(null) {
+            override fun getFilesDir(): java.io.File = dir
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefs
+            override fun getApplicationContext(): Context = this
+        }
+    }
+
+    private companion object {
+        val SEED = """
+            {
+              "users": [ { "id": "u-alex", "name": "Alex", "avatarColor": "#3B82F6", "weightUnit": "LB" } ],
+              "exercises": [
+                { "id": "ex-bench", "name": "Bench Press", "muscleGroup": "Chest", "accessory": "HANDLES", "defaultWeight": 45, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" }
+              ]
+            }
+        """.trimIndent()
+    }
+}

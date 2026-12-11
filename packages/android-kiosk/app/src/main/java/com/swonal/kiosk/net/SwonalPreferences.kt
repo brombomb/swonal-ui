@@ -474,6 +474,19 @@ class SwonalPreferences(context: Context) {
             .apply()
     }
 
+    // --- Silent Mode (per profile, kiosk-only, never synced) ---
+
+    /** Whether [userId] keeps the Tonal's device volume at 0 while active. Off unless turned on. */
+    fun isSilentMode(userId: String): Boolean =
+        prefs.getBoolean("$KEY_SILENT_MODE_PREFIX$userId", false)
+
+    /** Stores [userId]'s Silent Mode choice; Off removes the key so the default applies. */
+    fun setSilentMode(userId: String, enabled: Boolean) {
+        val key = "$KEY_SILENT_MODE_PREFIX$userId"
+        if (enabled) prefs.edit().putBoolean(key, true).apply()
+        else prefs.edit().remove(key).apply()
+    }
+
     companion object {
         const val DEFAULT_SERVER_URL = "http://127.0.0.1:3000"
         const val DEFAULT_DAEMON_URL = "http://127.0.0.1:8765"
@@ -516,6 +529,7 @@ class SwonalPreferences(context: Context) {
         private const val KEY_HR_ZONES_PREFIX = "hr_zones_"
         private const val KEY_HR_SENSOR_ADDR_PREFIX = "hr_sensor_addr_"
         private const val KEY_HR_SENSOR_NAME_PREFIX = "hr_sensor_name_"
+        private const val KEY_SILENT_MODE_PREFIX = "silent_mode:"
         private const val KEY_EXPERIMENTAL_MODES_ENABLED = "experimental_modes_enabled"
         private const val KEY_EXPERIMENTAL_MODES_SYNC_PENDING = "experimental_modes_sync_pending"
 

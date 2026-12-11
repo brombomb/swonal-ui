@@ -23,6 +23,7 @@ import com.swonal.kiosk.model.AccessoryCatalog
 import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.AutoCompleteSetTimer
 import com.swonal.kiosk.model.RestTimerSettings
+import com.swonal.kiosk.model.SilentMode
 import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.net.AppUpdateManager
 import com.swonal.kiosk.net.BugReportContext
@@ -78,6 +79,9 @@ open class AppSettingsDialog : BaseSwonalDialog() {
     // Live values of the active profile's Rest Timer and Default Rest rows (Tab 0)
     private var liveRestTimerTv: TextView? = null
     private var liveDefaultRestTv: TextView? = null
+    /** The Silent Mode row's value label and the lifter whose setting it shows (the card's lifter). */
+    private var liveSilentModeTv: TextView? = null
+    private var silentModeCardUserId: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -229,6 +233,10 @@ open class AppSettingsDialog : BaseSwonalDialog() {
 
     private fun autoAdjustLabel(on: Boolean) = if (on) "On" else "Off"
 
+    /** The Silent Mode setting of the lifter the Settings card was drawn for (Off when never set). */
+    private fun silentModeShown(st: com.swonal.kiosk.net.KioskUiState): Boolean =
+        silentModeCardUserId?.let { st.silentModeByUser[it] } ?: false
+
     private fun observeLiveAdminTelemetry() {
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -253,6 +261,10 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                         }
                         liveDefaultRestTv?.let { tv ->
                             val label = RestTimerSettings.label(st.restTimerPrefs.defaultSec)
+                            if (tv.text.toString() != label) tv.text = label
+                        }
+                        liveSilentModeTv?.let { tv ->
+                            val label = SilentMode.label(silentModeShown(st))
                             if (tv.text.toString() != label) tv.text = label
                         }
                         syncAccessoryRow(st)
@@ -337,6 +349,8 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         liveAutoAdjustTv = null
         liveRestTimerTv = null
         liveDefaultRestTv = null
+        liveSilentModeTv = null
+        silentModeCardUserId = null
         bodyContainer.removeAllViews()
         when (activeTab) {
             0 -> renderProfilesTab()
@@ -361,7 +375,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         val prefsCard = createSurfaceCard()
         prefsCard.addView(makeCardHeading(
             "Personal Preferences — ${activeUser?.name ?: "Active Lifter"}",
-            "Units, theme, form demo video, default accessory, VBT/symmetry telemetry, auto-complete set timer, rest timer, auto-adjust weights, and accent color"
+            "Units, theme, form demo video, default accessory, VBT/symmetry telemetry, auto-complete set timer, rest timer, auto-adjust weights, Silent Mode, and accent color"
         ))
 
         // Toggle rows: Theme, Units, Form Demo Video, VBT & Symmetry
@@ -538,6 +552,38 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             autoAdjValTv.text = autoAdjustLabel(repo.uiStateFlow.value.autoAdjustWeights)
         }
         prefsCard.addView(autoAdjRow)
+
+        // Silent Mode (per profile, kiosk-only, Off by default): holds the Tonal's device volume at 0.
+        silentModeCardUserId = cardUserId
+        val (silentRow, silentValTv) = makeLargeToggleRow("Silent Mode", SilentMode.label(silentModeShown(ui)))
+        liveSilentModeTv = silentValTv
+        silentRow.setOnClickListener {
+            // Bound to the lifter this card was drawn for: the repository refuses if another lifter is active now
+            if (repo.setSilentMode(!silentModeShown(repo.uiStateFlow.value), cardUserId)) {
+                silentValTv.text = SilentMode.label(silentModeShown(repo.uiStateFlow.value))
+            } else if (!repo.uiStateFlow.value.authRequired) {
+                Toast.makeText(
+                    requireContext(),
+                    "Silent Mode wasn't changed: another lifter is active now",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+        prefsCard.addView(silentRow)
+        prefsCard.addView(TextView(requireContext()).apply {
+            text = "On: while this lifter is active, the Tonal's volume stays at 0, so beeps, music and voice are silent. In Work-In, the Tonal stays silent if either partner has it on."
+            textSize = 12f
+            setTextColor(p.textMuted)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = -dp(4)
+                bottomMargin = dp(10)
+                marginStart = dp(4)
+                marginEnd = dp(4)
+            }
+        })
 
         // Accent Color Swatches
         prefsCard.addView(makeSectionLabel("Accent Color"))

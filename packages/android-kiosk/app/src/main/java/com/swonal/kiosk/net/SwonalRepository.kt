@@ -142,7 +142,9 @@ data class KioskUiState(
     /** The running auto-complete countdown, or null when none is showing. */
     val autoCompleteCountdown: AutoCompleteCountdown? = null,
     /** Per-profile rest-timer preferences, keyed by user id (missing = On, 60 s). */
-    val restTimerPrefsByUser: Map<String, RestTimerPrefs> = emptyMap()
+    val restTimerPrefsByUser: Map<String, RestTimerPrefs> = emptyMap(),
+    /** Per-profile Silent Mode (kiosk-only, never synced), keyed by user id (missing = Off). */
+    val silentModeByUser: Map<String, Boolean> = emptyMap()
 ) {
     val activeUser: User?
         get() = users.firstOrNull { it.id == sessionState.activeUserId } ?: users.firstOrNull()
@@ -164,6 +166,14 @@ data class KioskUiState(
     /** The active lifter's rest-timer preferences (On, 60 s when never set). */
     val restTimerPrefs: RestTimerPrefs
         get() = activeUser?.id?.let { restTimerPrefsByUser[it] } ?: RestTimerPrefs()
+
+    /** The active lifter's own Silent Mode setting (Off when never set), for the Settings row. */
+    val silentMode: Boolean
+        get() = activeUser?.id?.let { silentModeByUser[it] } ?: false
+
+    /** Whether the Tonal must be silent now: [SilentMode.isActive] for the active lifter and any Work-In partner. */
+    val silentModeActive: Boolean
+        get() = SilentMode.isActive(activeUser?.id, sessionState, silentModeByUser)
 
     val activeThemeMode: String
         get() = activeUser?.themeMode ?: "dark"
@@ -2133,6 +2143,7 @@ class SwonalRepository(
             noteActiveLifterShown(_uiStateFlow.value.activeUser?.id)
             refreshAutoCompleteSettings(state.users)
             refreshRestTimerSettings(state.users)
+            refreshSilentMode()
             // Every lifter's default, so starting another lifter's routine or a partner rotation
             // resolves their attachment without waiting for them to become the active user first.
             loadPreferredAccessories(state.users.map { it.id })
@@ -7551,6 +7562,30 @@ class SwonalRepository(
                 }
             }
         }
+    }
+
+    /**
+     * Turns [forUserId]'s Silent Mode on or off. Refused (false) while the kiosk is locked, with no active lifter,
+     * or when [forUserId] is no longer the active lifter (Settings was opened for a lifter a Work-In rotation or a
+     * profile switch has since replaced). Stored in this kiosk's preferences only, then published.
+     */
+    fun setSilentMode(enabled: Boolean, forUserId: String?): Boolean {
+        val ui = _uiStateFlow.value
+        if (ui.authRequired) return false
+        val uid = ui.activeUser?.id ?: return false
+        if (forUserId != uid) return false
+        prefs.setSilentMode(uid, enabled)
+        _uiStateFlow.update { it.copy(silentModeByUser = it.silentModeByUser + (uid to enabled)) }
+        return true
+    }
+
+    /**
+     * Reads every current profile's Silent Mode from preferences into [KioskUiState.silentModeByUser]. Built from
+     * the users inside the update, so a profile added meanwhile is not dropped; a deleted one leaves the map.
+     * Internal for tests.
+     */
+    internal fun refreshSilentMode() {
+        _uiStateFlow.update { s -> s.copy(silentModeByUser = s.users.associate { it.id to prefs.isSilentMode(it.id) }) }
     }
 
     fun toggleSoundMuted() {
