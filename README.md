@@ -244,7 +244,7 @@ Once installed, Swonal Kiosk automatically boots on the Tonal wall display:
 
 #### Recovering tonal-daemon after a failed update
 
-If the kiosk reports that it couldn't put the previous `tonal-daemon` back, it has stopped. It deletes nothing you need to recover: at most the update's own tree, once the previous one is back in place. The kiosk also keeps the motor locked until the Tonal restarts. This applies whenever the previous tree couldn't be put back: after a failed swap, a cancelled update, or an install that failed. While `tonal-daemon` is missing and `tonal-daemon.bak` exists, it refuses every update. Recover by hand before you try another update. Turn the weight off first, and keep every file listed below until the Tonal works again. Run these as root (`su`) on the Tonal, over `adb shell` or Termux.
+If the kiosk reports that it couldn't put the previous `tonal-daemon` back, it has stopped. It deletes nothing you need to recover: at most the update's own tree, once the previous one is back in place. The kiosk also keeps the motor locked until the Tonal restarts. This applies whenever the previous tree couldn't be put back: after a failed swap, a cancelled update, or an install that failed. While `tonal-daemon` is missing and `tonal-daemon.bak` exists, it refuses every update, and an update that finds them so also keeps the motor locked until the Tonal restarts. Recover by hand before you try another update. Turn the weight off first, and keep every file listed below until the Tonal works again. Run these as root (`su`) on the Tonal, over `adb shell` or Termux.
 
 1. **See what is there:**
    ```sh

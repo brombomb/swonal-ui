@@ -1487,7 +1487,9 @@ object AppUpdateManager {
                     )
                 }
 
-                onProgress(100, "Installing Swonal v${update.versionName}...")
+                // The daemon may be swapped by now, and only installStagedApk undoes that: a progress
+                // callback that throws (e.g. its screen just closed) mustn't skip it.
+                runCatching { onProgress(100, "Installing Swonal v${update.versionName}...") }
                 // Step 2: Run pm install synchronously so failures (e.g. signature mismatch) are surfaced;
                 // only background the daemon restart + post-install relaunch after pm install succeeds.
                 val installCmd = buildInstallCommand(stagedPath, restartDaemon = shouldRestartDaemon)
