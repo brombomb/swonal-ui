@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AccessoryType,
   DynamicMode,
@@ -430,6 +430,9 @@ export function useSwonalState() {
   const appLoadSeqRef = useRef(0);
   const motorNoticeStickySeqRef = useRef(0);
   const appLoadSeqAtStepChangeRef = useRef(0);
+  // How many steps the routine shown has, as of the last step change handled: an AUTO_UNKNOWN refusal in a one-step
+  // routine can't be answered by going to the step again (stepLoadAnswerEffect).
+  const routineStepCountRef = useRef(0);
   // Whether the server that served this page holds step loads (its daemon_status says stepLoads): a kiosk does.
   // server-app (and an older kiosk) doesn't: the app's loads then go to it as flagged set_accessory and set_weight,
   // refused while the weight is on and never sent later.
@@ -609,7 +612,11 @@ export function useSwonalState() {
   }, [setKey, resetSetReps]);
   // The step shown, without the lifter: a lifter switch leaves the step, and a refused load of it, as they were.
   const stepKey = `${currentStepIdx}:${activeExercise?.id ?? 'none'}`;
-  useEffect(() => {
+  // A layout effect, so it runs in the commit that shows the step: a Next pressed after that commit, whose load goes
+  // out before a passive effect would have run, can't have its load counted as this step change's
+  // (appLoadSeqAtStepChangeRef), which would drop that load from the next step's list and lose its AUTO_UNKNOWN notice.
+  useLayoutEffect(() => {
+    routineStepCountRef.current = routineSteps.length;
     // New routine step or exercise, or a workout started or ended (new routineSteps, even on the same step index and
     // exercise): a notice that the previous step's load was refused no longer holds (not one about this step's own
     // loads, refused before this effect ran).
@@ -1312,7 +1319,8 @@ export function useSwonalState() {
               status,
               lastStepLoadIdRef.current,
               motorNoticeStepLoadIdRef.current,
-              stepLoadsForStepRef.current
+              stepLoadsForStepRef.current,
+              routineStepCountRef.current === 1
             );
             if (effect === 'clear') {
               // The newest load went out: a "loads when you turn the weight off" for it, or for one it replaced,

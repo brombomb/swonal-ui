@@ -3,6 +3,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { flattenTemplateBlocks } from '../src/client/src/hooks/useSwonalState';
 import {
+  AUTO_UNKNOWN_ONE_STEP,
   routineStepLoad,
   setWeightMessage,
   stepChangeClearsStepLoadRefusal,
@@ -155,5 +156,44 @@ describe('an AUTO routine step asks a kiosk for the lifter\'s AUTO weight', () =
     const clear = answer.slice(answer.indexOf("if (effect === 'clear') {"), answer.indexOf('} else if (effect) {'));
     expect(clear).toContain('setMotorNotice(motorNoticeStickyRef.current);');
     expect(clear).not.toContain('motorNoticeStickyRef.current = null');
+  });
+
+  it("tells the lifter to set the step themselves in a one-step routine, where going to the step again can't be done", () => {
+    const message =
+      "The kiosk was still loading this lifter's AUTO weight, so this step's attachment and weight were not loaded. Go to the step again in a moment, or set them yourself before lifting.";
+    const status = { id: 'id-1', state: 'refused' as const, reason: 'AUTO_UNKNOWN' as const, message };
+    const stepLoads = [{ id: 'id-1', seq: 1 }];
+    expect(stepLoadAnswerEffect(status, 'id-1', null, stepLoads, true)).toEqual({
+      show: AUTO_UNKNOWN_ONE_STEP,
+      untilStepChanges: true,
+      sentAtSeq: 1,
+    });
+    expect(AUTO_UNKNOWN_ONE_STEP).not.toMatch(/again/);
+    // A routine with another step keeps the kiosk's message
+    expect(stepLoadAnswerEffect(status, 'id-1', null, stepLoads, false)).toEqual({
+      show: message,
+      untilStepChanges: true,
+      sentAtSeq: 1,
+    });
+    const hook = fs
+      .readFileSync(path.resolve(__dirname, '../src/client/src/hooks/useSwonalState.ts'), 'utf8')
+      .replace(/\r\n/g, '\n');
+    expect(hook).toContain('stepLoadsForStepRef.current,\n              routineStepCountRef.current === 1\n            );');
+  });
+
+  it('handles a step change in the commit that shows it, so a Next pressed right after keeps its own load', () => {
+    // Next to B sends B's load (app load 1) and B is shown; Next to C is pressed before a passive effect for B would
+    // have run, sending C's load (2). Handled in B's commit, B's step change counts up to 1, so C's step change keeps
+    // C's load (2 > 1) and its AUTO_UNKNOWN refusal is shown. Handled after C's load went out, it would count up to 2,
+    // and C's own load would be dropped as sent before C's step change.
+    const hook = fs
+      .readFileSync(path.resolve(__dirname, '../src/client/src/hooks/useSwonalState.ts'), 'utf8')
+      .replace(/\r\n/g, '\n');
+    const effect = hook.indexOf('if (\n      motorNoticeStickyRef.current &&');
+    expect(effect).toBeGreaterThan(-1);
+    const opener = hook.lastIndexOf('Effect(() => {', effect);
+    expect(hook.slice(opener - 'useLayout'.length, opener)).toBe('useLayout');
+    expect(hook.slice(opener, effect)).toContain('routineStepCountRef.current = routineSteps.length;');
+    expect(hook.indexOf('}, [stepKey, routineSteps]);', effect)).toBeGreaterThan(effect);
   });
 });

@@ -112,26 +112,35 @@ export interface SentStepLoad {
  * it) is shown too, even when that newer load was sent before the refusal came back; one for a step the lifter has
  * left is not, even the newest load when the step change that left it sent none. `sentAtSeq`: the refused load's
  * own [SentStepLoad.seq], so a newer load sent since doesn't keep the notice past the next step change
- * (stepChangeClearsStepLoadRefusal).
+ * (stepChangeClearsStepLoadRefusal). [oneStepRoutine]: the routine shown has no other step, so the kiosk's "go to the
+ * step again" can't be done (Next and Prev don't move): that refusal's notice is AUTO_UNKNOWN_ONE_STEP instead.
  */
 export function stepLoadAnswerEffect(
   status: Pick<StepLoadStatus, 'id' | 'state' | 'message' | 'reason'>,
   newestId: string | null,
   noticeStepLoadId: string | null,
-  stepLoads: readonly SentStepLoad[]
+  stepLoads: readonly SentStepLoad[],
+  oneStepRoutine = false
 ): { show: string; untilStepChanges?: true; sentAtSeq?: number } | 'clear' | null {
   if (status.id === null) return null;
   const notice = stepLoadStatusNotice(status);
   if (notice !== null && status.state === 'refused' && status.reason === 'AUTO_UNKNOWN') {
     // The newest load too, only while it is the step shown's: a step change that sends none leaves it newest.
     const sent = stepLoads.find((load) => load.id === status.id);
-    return sent ? { show: notice, untilStepChanges: true, sentAtSeq: sent.seq } : null;
+    const show = oneStepRoutine ? AUTO_UNKNOWN_ONE_STEP : notice;
+    return sent ? { show, untilStepChanges: true, sentAtSeq: sent.seq } : null;
   }
   if (status.id !== newestId) return null;
   if (notice) return { show: notice };
   return noticeStepLoadId !== null ? 'clear' : null;
 }
 
+/**
+ * An AUTO_UNKNOWN refusal's notice in a one-step routine ([stepLoadAnswerEffect]): the kiosk's own message tells the
+ * lifter to go to the step again, which a routine with no other step can't do.
+ */
+export const AUTO_UNKNOWN_ONE_STEP =
+  "The kiosk was still loading this lifter's AUTO weight, so this step's attachment and weight were not loaded. Set them yourself before lifting.";
 export const ACCESSORY_REFUSED_WEIGHT_ON = 'Turn the weight off first to change the attachment.';
 export const WEIGHT_REFUSED_WEIGHT_ON = 'Turn the weight off first to change the weight.';
 export const LOAD_REFUSED_LINK_LOST = "The motor is reconnecting, so that change didn't load. Try again once it is back.";
