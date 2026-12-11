@@ -691,6 +691,9 @@ describe('Companion Voice: tap to apply', () => {
     expect(await run({ type: 'prev_exercise' }, stuck)).toBe(VOICE_STEP_UNCHANGED_REPLY);
     // Sent (or a handler that can't tell): the usual replies.
     expect(await run({ type: 'set_weight_enabled', enabled: false }, handlers())).toBe('Weight release requested.');
+    // A sent engage (the web kiosk view runs a heard "weight on") says only that it was requested, not that the
+    // weight is on.
+    expect(await run({ type: 'set_weight_enabled', enabled: true }, handlers())).toBe('Engage requested.');
     expect(await run({ type: 'next_exercise' }, { ...handlers(), stepRoutine: () => 'moved' })).toBe('Moving on.');
     // None of them reads as a command or a weight off to a microphone hearing it, as written too: the web kiosk
     // view speaks these replies without spokenVoiceText.
@@ -700,6 +703,7 @@ describe('Companion Voice: tap to apply', () => {
       VOICE_WEIGHT_OFF_NOT_SENT_REPLY,
       VOICE_STEP_UNCHANGED_REPLY,
       VOICE_UNCONFIRMED_REPLY,
+      'Engage requested.',
     ]) {
       for (const heard of [reply, spokenVoiceText(reply)]) {
         expect(matchClientVoiceCommand(heard, 'LB'), heard).toBeNull();

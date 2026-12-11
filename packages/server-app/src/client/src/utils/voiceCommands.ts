@@ -630,6 +630,9 @@ export const VOICE_NOT_SENT_TAP_AGAIN_REPLY = `${VOICE_NOT_SENT_REPLY} Tap again
 export const VOICE_WEIGHT_OFF_NOT_SENT_REPLY =
   "Not connected to the Tonal, so nothing was sent. If the motor is still pulling, use the power switch on the back of the Tonal.";
 
+/** What an engage that was sent says (the web kiosk view runs a heard engage): only that it was requested. */
+export const VOICE_ENGAGE_SENT_REPLY = 'Engage requested.';
+
 /** What a weight off that was sent says. */
 export const VOICE_WEIGHT_OFF_REPLY = 'Weight release requested.';
 
@@ -733,7 +736,9 @@ export function executeCoachSuggestedAction(
       if (handlers.setWeightEnabled(enable) === false) {
         return enable ? VOICE_NOT_SENT_REPLY : VOICE_WEIGHT_OFF_NOT_SENT_REPLY;
       }
-      return enable ? "Weight engaged. Let's work!" : VOICE_WEIGHT_OFF_REPLY;
+      // Only the request went out: the dial shows whether the board engaged. Not "weight on", which is itself the
+      // engage command: the web kiosk view speaks this reply as written and runs a heard engage at once.
+      return enable ? VOICE_ENGAGE_SENT_REPLY : VOICE_WEIGHT_OFF_REPLY;
     }
     case 'toggle_weight': {
       // Not the weight-off wording: with the weight off, a toggle engages, and "release it with the Tonal's own
