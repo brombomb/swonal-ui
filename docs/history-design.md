@@ -178,11 +178,27 @@ live in `com.swonal.kiosk.strength` (`StrengthMoves`, `StrengthEngine`).
   pins every catalog key to one. A custom exercise counts when its muscle group is one of the seven
   standard ones (any case), with a generic type for that group; a library move edited into another
   region's group scores as that group's generic type.
+- **Which sets count.** `strengthReportFor` (`db/history/StrengthQueries.kt`) reads the lifter's live sets:
+  a set belongs to its own lifter, or to the workout's owner when it names none. Deleted sets and deleted
+  workouts never count, nor do workouts whose start can't be read or is before 1970. A set needs at least one
+  completed rep and a weight from 0 to 200 lb (heavier rows are bad data).
 - **What doesn't count:** bodyweight moves (Push-Up), off-Tonal moves, time-tracked moves, exercises
   whose group is "Full Body" or other text, sets whose exercise row is missing (an exercise deleted from
   the library keeps counting), and sets at 0 lb. Each move that doesn't count is still listed in the
   report with its reason and never changes a number. A move with only 0 lb sets is listed as no weight
   (`NO_WEIGHT`); a move with any heavier set scores normally and just skips its 0 lb sets.
+
+### Post-workout summary
+
+- One line below the heart-rate card (when there is one), above the muscle-group breakdown
+  (`ui/dialogs/StrengthSummaryLine.kt`): the workout owner's score right after this workout and its change
+  since their previous scored workout: "Strength Score 512 ▲8", "Strength Score 512 ▼3", "Strength Score
+  512 (no change)", or "First Strength Score: 512" for their first. The change is the difference of the two
+  shown (rounded) overall scores.
+- Owner only: a work-in partner's score is not shown here.
+- The summary never waits for it. The score is read when the summary opens, with the awards card's time
+  limit; it shares the database with the awards read, so the limit includes any wait for it. The line
+  stays hidden when the read fails or runs out of time, or when the workout had no scored set.
 
 ## PR plan
 
