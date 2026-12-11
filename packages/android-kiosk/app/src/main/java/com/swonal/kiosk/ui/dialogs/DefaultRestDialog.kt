@@ -24,9 +24,7 @@ class DefaultRestDialog : NumericKeypadDialog() {
 
     override val headerTitle: String = "Default Rest"
     override val unitLabel: String = "SEC"
-    // The shared keypad shows no range error: a longer value is saved as the maximum, so say so.
-    override val rangeHint: String =
-        "0 – ${RestTimerSettings.MAX_SECONDS} seconds  •  0 = no rest  •  more is saved as ${RestTimerSettings.MAX_SECONDS}"
+    override val rangeHint: String = RestTimerSettings.RANGE_HINT
     override val submitLabel: String = "Set Rest"
     override val presets: List<Preset> = RestTimerSettings.QUICK_CHOICES_SECONDS.map { sec ->
         Preset(if (sec == 0) "None" else "$sec s", sec.toDouble())

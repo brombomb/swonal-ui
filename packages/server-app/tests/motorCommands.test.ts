@@ -157,6 +157,38 @@ describe('refusalNotice', () => {
     expect(refusalNotice({ type: 'error', command: 'set_weight', code: 'INVALID' })).toBeNull();
     expect(refusalNotice({ type: 'telemetry', command: 'set_weight', code: 'ENGAGED' })).toBeNull();
   });
+
+  it("shows a kiosk's own set_weight refusal with no code by its reason, as a passing notice", () => {
+    // The kiosk's refusal of a weight in an experimental mode turned off there: not the motor's, so no code.
+    const reason =
+      'Experimental resistance modes are off on the kiosk: pick another mode, or turn them on under Settings > Admin & System';
+    const msg = { type: 'error', command: 'set_weight', message: reason };
+    expect(refusalNotice(msg)).toBe(reason);
+    expect(refusalNotice(msg, true)).toBe(reason);
+    expect(refusalNotice(msg, { set_weight: true, set_accessory: false })).toBe(reason);
+    // Passing: it never becomes the notice kept until the step changes, so it can't clear or replace one.
+    expect(isStepLoadRefusal(reason)).toBe(false);
+    // Still silent: marked as someone else's, with no reason, or with no command (server-app's own and the
+    // daemon's code-less errors name none), and for another command.
+    expect(refusalNotice({ ...msg, origin: 'other-client' })).toBeNull();
+    expect(refusalNotice({ type: 'error', command: 'set_weight' })).toBeNull();
+    expect(refusalNotice({ type: 'error', command: 'set_weight', message: '' })).toBeNull();
+    expect(refusalNotice({ type: 'error', message: reason })).toBeNull();
+    expect(refusalNotice({ type: 'error', command: 'set_accessory', message: reason })).toBeNull();
+  });
+
+  it('answers a refusal with a code by its code, whatever its message', () => {
+    expect(refusalNotice({ type: 'error', command: 'set_weight', code: 'ENGAGED', message: 'Refused: weight is engaged' })).toBe(
+      WEIGHT_REFUSED_WEIGHT_ON
+    );
+    expect(refusalNotice({ type: 'error', command: 'set_weight', code: 'LINK_LOST', message: 'Refused' }, true)).toBe(
+      STEP_LOAD_REFUSED_LINK_LOST
+    );
+    expect(refusalNotice({ type: 'error', command: 'set_weight', code: 'LOCKED', message: 'Kiosk is locked' })).toBe(
+      LOAD_REFUSED_LOCKED
+    );
+    expect(refusalNotice({ type: 'error', command: 'set_weight', code: 'INVALID', message: 'Invalid' })).toBeNull();
+  });
 });
 
 describe('startFailedNotice and finishFailedNotice', () => {

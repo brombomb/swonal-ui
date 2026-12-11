@@ -32,7 +32,7 @@ class ExerciseCatalogTest {
         // Unit tests run from packages/android-kiosk/app.
         val CATALOG_FILE = File("../../catalog/exercises.json")
         val FIELDS = setOf(
-            "id", "key", "rev", "name", "muscleGroup", "muscleGroups", "accessory",
+            "id", "key", "rev", "name", "muscleGroup", "muscleGroups", "muscleProfile", "accessory",
             "recommendedHeight", "recommendedRotation", "recommendedAngle",
             "allowedHeights", "allowedRotations", "allowedAngles",
             "unilateral", "sides", "place", "tracking", "notes", "mediaUrl"
@@ -84,6 +84,7 @@ class ExerciseCatalogTest {
         for (entry in raw) {
             val obj = entry as JsonObject
             assertEquals(FIELDS, obj.keys, "fields of ${obj["key"]}")
+            assertEquals(setOf("primary", "secondary"), obj["muscleProfile"]!!.jsonObject.keys)
             for (f in listOf("id", "key", "name", "muscleGroup", "accessory", "sides", "place", "tracking", "notes", "mediaUrl")) {
                 assertTrue(obj[f]!!.jsonPrimitive.isString, "${obj["key"]}.$f is a string")
                 assertTrue(obj[f]!!.jsonPrimitive.content.isNotBlank(), "${obj["key"]}.$f is not blank")

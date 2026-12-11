@@ -49,41 +49,88 @@ class AwardsTabModelTest {
 
     // --- Header ---
 
+    private val doneLine = "You've lifted this week. Great work! 💪"
+    private val doneSpoken = "You've lifted this week. Great work!"
+
     @Test
-    fun `the header shows the score grouped and both streaks in weeks`() {
+    fun `the header shows the score in points and both streaks in weeks`() {
         val h = AwardsTabModel.header(state(score = 12_345, current = 1, longest = 14, thisWeek = true), Calendar.MONDAY)
-        assertEquals("12,345", h.score)
+        assertEquals("12,345 pts", h.score)
+        assertEquals("Score: 12,345 points", h.scoreDescription)
         assertEquals("1 week", h.currentStreak)
         assertEquals("14 weeks", h.longestStreak)
-        assertEquals("This week: done", h.thisWeek)
+        assertEquals(doneLine, h.thisWeek)
+        assertEquals(doneSpoken, h.thisWeekSpoken)
         assertTrue(h.thisWeekDone)
     }
 
     @Test
     fun `a new lifter's header is true zeros and asks for a first week`() {
         val h = AwardsTabModel.header(state(), Calendar.SUNDAY)
-        assertEquals("0", h.score)
+        assertEquals("0 pts", h.score)
+        assertEquals("Score: 0 points", h.scoreDescription)
         assertEquals("0 weeks", h.currentStreak)
         assertEquals("0 weeks", h.longestStreak)
-        assertEquals("Lift this week to start a streak", h.thisWeek)
+        assertEquals("Lift this week to start a streak!", h.thisWeek)
+        assertEquals("Lift this week to start a streak!", h.thisWeekSpoken)
         assertFalse(h.thisWeekDone)
     }
 
     @Test
-    fun `an open week names the week's last day and the streak at stake`() {
+    fun `an open week with a streak names the last day of the lifter's week`() {
+        // Monday start: the week ends on Sunday.
+        val monday = AwardsTabModel.header(state(current = 3, longest = 3), Calendar.MONDAY)
+        assertEquals("Lift by Sunday to keep your weekly streak going!", monday.thisWeek)
+        assertEquals("Lift by Sunday to keep your weekly streak going!", monday.thisWeekSpoken)
+        assertFalse(monday.thisWeekDone)
+        // Sunday start: the week ends on Saturday.
+        val sunday = AwardsTabModel.header(state(current = 1, longest = 9), Calendar.SUNDAY)
+        assertEquals("Lift by Saturday to keep your weekly streak going!", sunday.thisWeek)
+        // Any other start: the day before it (Saturday start → Friday).
+        val saturday = AwardsTabModel.header(state(current = 2, longest = 2), Calendar.SATURDAY)
+        assertEquals("Lift by Friday to keep your weekly streak going!", saturday.thisWeek)
+    }
+
+    @Test
+    fun `the three status lines, shown and spoken`() {
+        // A workout this week wins whatever the streak.
+        assertEquals(doneLine, AwardsTabModel.thisWeekLine(thisWeekHasWorkout = true, currentStreak = 0, weekStart = Calendar.SUNDAY))
+        assertEquals(doneLine, AwardsTabModel.thisWeekLine(thisWeekHasWorkout = true, currentStreak = 5, weekStart = Calendar.MONDAY))
         assertEquals(
-            "Not yet: lift by Sunday to keep your 3-week streak",
-            AwardsTabModel.thisWeekLine(thisWeekHasWorkout = false, currentStreak = 3, weekStart = Calendar.MONDAY)
+            "Lift by Sunday to keep your weekly streak going!",
+            AwardsTabModel.thisWeekLine(thisWeekHasWorkout = false, currentStreak = 1, weekStart = Calendar.MONDAY)
         )
         assertEquals(
-            "Not yet: lift by Saturday to keep your 1-week streak",
-            AwardsTabModel.thisWeekLine(thisWeekHasWorkout = false, currentStreak = 1, weekStart = Calendar.SUNDAY)
+            "Lift this week to start a streak!",
+            AwardsTabModel.thisWeekLine(thisWeekHasWorkout = false, currentStreak = 0, weekStart = Calendar.MONDAY)
         )
-        assertEquals("This week: done", AwardsTabModel.thisWeekLine(true, 0, Calendar.SUNDAY))
+        // TalkBack: the same words, without the emoji.
         assertEquals(
-            "Not yet: lift by Friday to keep your 1,040-week streak",
-            AwardsTabModel.thisWeekLine(thisWeekHasWorkout = false, currentStreak = 1_040, weekStart = Calendar.SATURDAY)
+            doneSpoken,
+            AwardsTabModel.thisWeekLine(thisWeekHasWorkout = true, currentStreak = 2, weekStart = Calendar.MONDAY, spoken = true)
         )
+        assertEquals(
+            "Lift by Saturday to keep your weekly streak going!",
+            AwardsTabModel.thisWeekLine(thisWeekHasWorkout = false, currentStreak = 2, weekStart = Calendar.SUNDAY, spoken = true)
+        )
+        assertEquals(
+            "Lift this week to start a streak!",
+            AwardsTabModel.thisWeekLine(thisWeekHasWorkout = false, currentStreak = 0, weekStart = Calendar.SUNDAY, spoken = true)
+        )
+    }
+
+    @Test
+    fun `the spoken status line never has an emoji`() {
+        for (thisWeek in listOf(true, false)) {
+            for (current in listOf(0, 1, 30)) {
+                val spoken = AwardsTabModel.header(state(score = 1_250, current = current, longest = 30, thisWeek = thisWeek), Calendar.MONDAY)
+                    .thisWeekSpoken
+                // 💪 (U+1F4AA) is outside the Basic Multilingual Plane: any emoji left would be a surrogate pair.
+                assertFalse(spoken.any { Character.isSurrogate(it) }, "\"$spoken\" has an emoji")
+                // No space left behind where the emoji was.
+                assertEquals(spoken.trim(), spoken)
+            }
+        }
     }
 
     @Test

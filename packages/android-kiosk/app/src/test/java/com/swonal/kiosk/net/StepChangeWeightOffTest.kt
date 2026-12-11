@@ -63,14 +63,26 @@ import org.junit.jupiter.api.Test
 import java.io.File
 import java.nio.file.Files
 import java.util.Collections
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /** Whether the kiosk sent this command with require_disengaged. */
 private fun JsonObject.requiresDisengaged(): Boolean = this[REQUIRE_DISENGAGED]?.jsonPrimitive?.booleanOrNull == true
+
+/**
+ * How often the mock daemon sends its keepalive: far inside the kiosk's 2.5 s stall watchdog
+ * ([LocalDaemonFailSafeClient]), so only a stall of over about 2.3 s (2.5 s less one keepalive
+ * period) could leave the link quiet that long.
+ */
+private const val DAEMON_KEEPALIVE_MS = 200L
+
+/** How long a test's teardown waits for the keepalive thread to end (it ends at its next sleep). */
+private const val KEEPALIVE_JOIN_MS = 2_000L
 
 /**
  * The step or exercise shown never changes until the weight is confirmed off: a logged set's
@@ -78,6 +90,11 @@ private fun JsonObject.requiresDisengaged(): Boolean = this[REQUIRE_DISENGAGED]?
  * still reads on they change nothing on screen and send nothing to the motor.
  */
 class StepChangeWeightOffTest {
+
+    /** What the daemon's watchdog takes the kiosk UI to be: alive unless a test stops it. */
+    private val uiAlive = AtomicBoolean(true)
+    /** With [Harness.refuseLoads] set, the one command type it refuses (null: attachments and weights both). */
+    private val refuseOnlyType = AtomicReference<String?>(null)
 
     private class MemoryPrefs : SharedPreferences {
         private val data = mutableMapOf<String, Any?>()
@@ -155,6 +172,9 @@ class StepChangeWeightOffTest {
 
         fun clearCommands() = synchronized(wsCommands) { wsCommands.clear() }
 
+        /** Every command type the daemon received, pings included, in order. */
+        fun rawCommandTypes(): List<String> = synchronized(wsCommands) { wsCommands.mapNotNull { it["type"]?.jsonPrimitive?.content } }
+
         /** How many `reset_reps` the daemon has received since the commands were last cleared. */
         fun resetsSent(): Int = commandTypes().count { it == "reset_reps" }
 
@@ -220,7 +240,8 @@ class StepChangeWeightOffTest {
         val wsCommands = mutableListOf<JsonObject>()
         val confirmOff = AtomicBoolean(false)
         val rejectExpect = AtomicBoolean(false)
-        val healthJson = AtomicReference("{}")
+        // A daemon with the button-engage hold (#238), unless a test says otherwise.
+        val healthJson = AtomicReference("""{"step_load_hold":false}""")
         val refuseLoads = AtomicReference<String?>(null)
         val onDisable = AtomicReference<(() -> Unit)?>(null)
         val daemonSocket = AtomicReference<WebSocket?>(null)
@@ -254,7 +275,9 @@ class StepChangeWeightOffTest {
                 }
                 val type = obj["type"]?.jsonPrimitive?.content
                 val refusal = refuseLoads.get()
-                if (refusal != null && obj.requiresDisengaged() && (type == "set_accessory" || type == "set_weight")) {
+                if (refusal != null && obj.requiresDisengaged() && (type == "set_accessory" || type == "set_weight") &&
+                    refuseOnlyType.get().let { it == null || it == type }
+                ) {
                     webSocket.send("""{"type":"error","code":"$refusal","command":"$type","message":"Refused: weight is engaged"}""")
                 }
             }
@@ -279,7 +302,7 @@ class StepChangeWeightOffTest {
             localDaemonOverride = LocalDaemonFailSafeClient(
                 daemonBaseUrlProvider = { "http://127.0.0.1:${daemon.port}" },
                 scope = scope,
-                uiAliveCheck = { true }
+                uiAliveCheck = { uiAlive.get() }
             ),
             localDbPath = ":memory:",
             seedCatalogJson = seed,
@@ -289,6 +312,26 @@ class StepChangeWeightOffTest {
         val messages = Collections.synchronizedList(mutableListOf<String>())
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             repo.effectsFlow.collect { if (it is KioskEffect.ShowMessage) messages += it.message }
+        }
+        // The real daemon streams telemetry many times a second, so its socket is never quiet. This
+        // one sends frames only when a test does, and otherwise only answers the kiosk's pings
+        // (every 1.5 s): a stall of about a second on a loaded runner left 2.5 s without a message,
+        // the kiosk's stall watchdog dropped the link, and the reconnect re-sent the step's
+        // attachment or a test's send found no socket. A pong on its own thread keeps the link up
+        // without telemetry no test asked for (the kiosk only notes that a message came).
+        val keepalive = Thread {
+            try {
+                while (true) {
+                    daemonSocket.get()?.send("""{"type":"pong"}""")
+                    Thread.sleep(DAEMON_KEEPALIVE_MS)
+                }
+            } catch (ignored: InterruptedException) {
+                // The test is over.
+            }
+        }.apply {
+            name = "mock-daemon-keepalive"
+            isDaemon = true
+            start()
         }
         try {
             runBlocking {
@@ -301,6 +344,8 @@ class StepChangeWeightOffTest {
                 Harness(repo, messages, wsCommands, paths, confirmOff, daemonSocket, rejectExpect, healthJson, refuseLoads, onDisable).body()
             }
         } finally {
+            keepalive.interrupt()
+            keepalive.join(KEEPALIVE_JOIN_MS)
             // Close the daemon socket first, or the mock server can't shut down.
             repo.localDaemon.stop()
             runBlocking { withTimeout(5_000) { while (openSockets.get() > 0) delay(20) } }
@@ -761,6 +806,9 @@ class StepChangeWeightOffTest {
     private suspend fun Harness.startRepo() {
         repo.start()
         withTimeout(5_000) { while (!repo.uiStateFlow.value.hardwareConnected) delay(20) }
+        // The socket's first hold value: a cleared one goes out once the daemon answers a ping, so a test's
+        // clearCommands() never comes before it.
+        withTimeout(5_000) { while (commands("hold_button_engage").isEmpty()) delay(20) }
         delay(300) // the start's own state refresh is done
     }
 
@@ -1395,18 +1443,21 @@ class StepChangeWeightOffTest {
      * The daemon streams telemetry over its socket while [body] runs, as the real one does, so it
      * goes through the kiosk's own telemetry path: the accessory gate lets a lifter's pick out only
      * once a fresh frame, from a connection whose first frame has been reconciled, shows the weight
-     * off. [body] starts once a few such frames are in. [accessory]: the attachment the frames report.
+     * off. [body] starts once a few such frames are in. [accessory]: the attachment the frames report; [targetLb]: the
+     * weight they report, if not the frame's default.
      */
     private suspend fun Harness.whileDaemonStreams(
         weightOn: Boolean,
         accessory: String = "HANDLES",
         linkLost: Boolean = false,
+        targetLb: Double? = null,
         body: suspend () -> Unit,
     ) {
+        val target = targetLb?.let { ""","target_weight_lb":$it""" }.orEmpty()
         coroutineScope {
             val stream = launch {
                 while (true) {
-                    daemonSends("""{"type":"telemetry","weight_enabled":$weightOn,"accessory":"$accessory","link_lost":$linkLost}""")
+                    daemonSends("""{"type":"telemetry","weight_enabled":$weightOn,"accessory":"$accessory","link_lost":$linkLost$target}""")
                     delay(30)
                 }
             }
@@ -4906,6 +4957,10 @@ class StepChangeWeightOffTest {
             ofType("step_load_status").last { it.str("id") == id && it.str("state") == state }
         }
 
+    /** Every state the step_load_status [id] got so far, in order. */
+    private fun MutableList<JsonObject>.stepLoadStates(id: String): List<String?> =
+        ofType("step_load_status").filter { it.str("id") == id }.map { it.str("state") }
+
     private fun stepLoad(id: String, accessory: String, weightLb: Double, userId: String? = null): String =
         """{"type":"step_load","id":"$id","accessory":"$accessory","weight_lb":$weightLb""" +
             (userId?.let { ""","userId":"$it"""" } ?: "") + "}"
@@ -5177,6 +5232,841 @@ class StepChangeWeightOffTest {
             }
             assertEquals(listOf("set_accessory:ROPE!", "set_weight:45.0!"), motorLog().take(2))
             received.awaitStepLoad("s1", "sent")
+            ws.close(1000, null)
+        }
+    }
+
+    // --- The button-engage hold (hold_button_engage) while a Companion's step load waits for the set shown ---
+
+    /** The hold_button_engage values the daemon received, in order. */
+    private fun Harness.buttonHolds(): List<Boolean?> =
+        commands("hold_button_engage").map { it["held"]?.jsonPrimitive?.booleanOrNull }
+
+    /** Waits until the daemon has received exactly [expected] hold_button_engage values (it is told on its own socket). */
+    private suspend fun Harness.awaitButtonHolds(vararg expected: Boolean) {
+        val want: List<Boolean?> = expected.toList()
+        withTimeoutOrNull(5_000) { while (buttonHolds() != want) delay(20) }
+        assertEquals(want, buttonHolds())
+    }
+
+    /**
+     * Waits until everything the kiosk sent on its daemon socket before this call is in: a `reset_reps` sent after it
+     * arrives (the socket keeps order). So a hold change not received by then was never sent.
+     */
+    private suspend fun Harness.awaitKioskSocketFlushed() {
+        val before = resetsSent()
+        assertTrue(repo.localDaemon.resetRepsDirect(), "no daemon socket")
+        withTimeout(5_000) { while (resetsSent() <= before) delay(10) }
+    }
+
+    /** [n] live frames from the daemon reading the weight off at the frame's default load (HANDLES, 25 lb), in order. */
+    private fun Harness.framesAtOldLoad(n: Int = 5) = repeat(n) { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false)) }
+
+    /** The held step load's acknowledgement of its weight's last send, if it has one. */
+    private fun Harness.heldStepAck(): LocalDaemonFailSafeClient.WeightAck? {
+        val step = SwonalRepository::class.java.getDeclaredField("remoteStepLoad").apply { isAccessible = true }.get(repo) ?: return null
+        return step.javaClass.getDeclaredField("weightAck").apply { isAccessible = true }.get(step) as LocalDaemonFailSafeClient.WeightAck?
+    }
+
+    /** Whether the kiosk marked its last lift a cutout (CutoutAttribution: no Auto-Adjust from it). */
+    private fun Harness.lastLiftMarkedCutout(): Boolean {
+        fun field(name: String) = SwonalRepository::class.java.getDeclaredField(name).apply { isAccessible = true }.get(repo)
+        val seq = (field("liftSeq") as AtomicLong).get()
+        return (field("cutouts") as CutoutAttribution).isCutout(seq)
+    }
+
+    /** Reps counted on the set shown (Bench Press), the weight back off, every frame the daemon streamed handled. */
+    private suspend fun Harness.repsCountedWeightOff() {
+        listOf(0, 1, 2, 3).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
+        whileDaemonStreams(weightOn = false) { delay(300) }
+        drainDaemonFrames()
+        assertEquals(3, repo.setRepCountFlow.value)
+    }
+
+    private val drainTags = AtomicInteger()
+
+    /**
+     * Every frame the daemon sent so far is handled: one last frame, tagged (its applied resistance), sent after
+     * them on the same socket, is shown. Frames are handled in socket order, so none is still on its way after it.
+     */
+    private suspend fun Harness.drainDaemonFrames(accessory: String = "HANDLES", targetLb: Double? = null) {
+        val tag = 0.5 + drainTags.incrementAndGet() / 1000.0
+        val target = targetLb?.let { ""","target_weight_lb":$it""" }.orEmpty()
+        daemonSends("""{"type":"telemetry","weight_enabled":false,"accessory":"$accessory","applied_resistance_lb":$tag$target}""")
+        withTimeout(5_000) { while (repo.telemetryFlow.value.appliedResistanceLb != tag) delay(10) }
+    }
+
+    @Test
+    fun `a Companion's step load waiting for the set shown to be logged holds the button until the log delivers it`() = withRepo {
+        startRepo()
+        repo.heldWeightLandMsForTest = 60_000L // the test's own pauses never end the hold it checks
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            repsCountedWeightOff()
+            // Reps alone hold nothing: no step load waits on them.
+            assertEquals(emptyList<Boolean?>(), buttonHolds())
+            clearCommands()
+            ws.send(stepLoad("s1", "ROPE", 45.0))
+            assertEquals("SET_UNLOGGED", received.awaitStepLoad("s1", "owed").str("reason"))
+            // A Smart Handle press would start a set at the bench's load: held as the step load is owed.
+            awaitButtonHolds(true)
+            whileDaemonStreams(weightOn = false) { delay(300) }
+            assertEquals(listOf<Boolean?>(true), buttonHolds(), "sent once, not on every frame")
+            assertEquals(emptyList<JsonObject>(), motorChanges())
+
+            // The phone logs the set shown: the next weight-off frame sends the step load. The button stays held until
+            // a frame shows its weight on the motor, then is released.
+            val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+            assertEquals(201, postSet(port, sessionId, userId("Alex"), shownExerciseId()).first)
+            whileDaemonStreams(weightOn = false) { withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) } }
+            received.awaitStepLoad("s1", "sent")
+            framesAtOldLoad()
+            awaitKioskSocketFlushed()
+            assertEquals(listOf<Boolean?>(true), buttonHolds(), "released before a frame showed the step's weight")
+            whileDaemonStreams(weightOn = false, accessory = "ROPE", targetLb = 45.0) { awaitButtonHolds(true, false) }
+            val log = commandTypes().filter { it == "set_accessory" || it == "set_weight" || it == "hold_button_engage" }
+            assertEquals(listOf("hold_button_engage", "set_accessory", "set_weight", "hold_button_engage"), log)
+            assertEquals(listOf("set_accessory:ROPE!", "set_weight:45.0!"), motorLog())
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a Companion's step load owed under load holds the button once reps are counted`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            // Owed under load with no reps counted: nothing is held (it goes out at the next weight-off frame).
+            repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = 0))
+            ws.send(stepLoad("s1", "ROPE", 60.0))
+            assertEquals("ENGAGED", received.awaitStepLoad("s1", "owed").str("reason"))
+            repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = 0))
+            assertEquals(emptyList<Boolean?>(), buttonHolds())
+
+            // Reps counted while it is owed: held, so the press that turns the weight off can't be followed by one
+            // that starts the next set at this load.
+            listOf(1, 2).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
+            awaitButtonHolds(true)
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a held step load keeps the button held after the log until it goes out`() = withRepo {
+        startRepo()
+        repo.heldWeightLandMsForTest = 60_000L // the test's own pauses never start a resend
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            repsCountedWeightOff()
+            ws.send(stepLoad("s1", "ROPE", 45.0))
+            received.awaitStepLoad("s1", "owed")
+            awaitButtonHolds(true)
+
+            // Locked, then the set's reps reset (as a log does): the step load can't go out yet, so the button stays
+            // held. (resetReps does nothing while locked.)
+            setLocked(true)
+            SwonalRepository::class.java.getDeclaredMethod("resetSetReps").apply { isAccessible = true }.invoke(repo)
+            assertEquals(0, repo.setRepCountFlow.value)
+            whileDaemonStreams(weightOn = false) { delay(500) }
+            assertEquals(emptyList<JsonObject>(), motorChanges())
+            assertEquals(listOf<Boolean?>(true), buttonHolds())
+            // A press held now isn't told to log a set that is already logged.
+            val said = messagesFrom(1) {
+                daemonSends("""{"type":"safety_event","reason":"STEP_LOAD_PENDING","source":"button","message":"Refused","timestamp":1.0}""")
+            }
+            assertEquals(listOf(STEP_LOAD_SENDING_MESSAGE), said)
+
+            // Unlocked: the weight-off frame sends it; a frame showing its weight releases the button.
+            setLocked(false)
+            whileDaemonStreams(weightOn = false) { withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) } }
+            whileDaemonStreams(weightOn = false, accessory = "ROPE", targetLb = 45.0) { awaitButtonHolds(true, false) }
+            assertEquals(listOf("set_accessory:ROPE!", "set_weight:45.0!"), motorLog())
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a newer step load carries on a hold whose step weight the motor isn't known to have yet`() = withRepo {
+        startRepo()
+        repo.heldWeightLandMsForTest = 60_000L // the test's own pauses never end the hold it checks
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            repsCountedWeightOff()
+            ws.send(stepLoad("s1", "ROPE", 45.0))
+            received.awaitStepLoad("s1", "owed")
+            awaitButtonHolds(true)
+
+            // Logged: s1 goes out, but no frame shows its weight yet.
+            repo.resetReps()
+            whileDaemonStreams(weightOn = false) { withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) } }
+            received.awaitStepLoad("s1", "sent")
+            assertEquals(listOf<Boolean?>(true), buttonHolds())
+
+            // The Companion moves on before one does: s2 goes out at once (no reps counted) and keeps the hold, as s1's
+            // weight may still be on its way, until a frame shows s2's weight, which goes out after it.
+            clearCommands()
+            whileDaemonStreams(weightOn = false, accessory = "ROPE") {
+                ws.send(stepLoad("s2", "ROPE", 50.0))
+                received.awaitStepLoad("s2", "sent")
+                withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) }
+            }
+            repeat(5) { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false, accessory = "ROPE")) }
+            awaitKioskSocketFlushed()
+            assertEquals(listOf("set_weight:50.0!"), motorLog())
+            // Nothing sent since the commands were cleared, with the button held: no release.
+            assertEquals(emptyList<Boolean?>(), buttonHolds(), "released before a frame showed the motor's new weight")
+            whileDaemonStreams(weightOn = false, accessory = "ROPE", targetLb = 50.0) { awaitButtonHolds(false) }
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a held step weight the motor doesn't show goes out again on the direct socket and the button stays held until it does`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            repsCountedWeightOff()
+            ws.send(stepLoad("s1", "ROPE", 45.0))
+            received.awaitStepLoad("s1", "owed")
+            awaitButtonHolds(true)
+
+            // Logged: it goes out, but the motor doesn't show it (the daemon dropped it without a refusal the kiosk
+            // could match). Once the wait for it is up (shortened here), it goes out again, flagged, on the direct
+            // socket, and again each time the wait is up while it is still not settled, and the button stays held:
+            // only a frame after a send's acknowledgement showing the weight releases it.
+            repo.heldWeightLandMsForTest = 500L
+            repo.resetReps()
+            whileDaemonStreams(weightOn = false) { withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) } }
+            val resendingFrom = System.currentTimeMillis()
+            received.awaitStepLoad("s1", "sent")
+            whileDaemonStreams(weightOn = false) { withTimeout(5_000) { while (commands("set_weight").size < 3) delay(20) } }
+            framesAtOldLoad()
+            awaitKioskSocketFlushed()
+            assertTrue(motorLog().filter { it.startsWith("set_weight") }.all { it == "set_weight:45.0!" }, "${motorLog()}")
+            // At most one per wait (500 ms here), not one per frame.
+            val most = (System.currentTimeMillis() - resendingFrom) / 500L + 2
+            assertTrue(commands("set_weight").size <= most, "more than one resend per wait: ${motorLog()}, at most $most")
+            assertEquals(listOf<Boolean?>(true), buttonHolds(), "released on a weight no frame showed")
+
+            // A new direct socket (the one that took it may have closed before the daemon ran it): the hold is sent
+            // again first, then the weight goes out again there.
+            dropLink()
+            clearCommands()
+            restoreLink()
+            whileDaemonStreams(weightOn = false) { withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) } }
+            framesAtOldLoad()
+            awaitKioskSocketFlushed()
+            assertTrue(motorLog().filter { it.startsWith("set_weight") }.all { it == "set_weight:45.0!" }, "${motorLog()}")
+            assertEquals(listOf<Boolean?>(true), buttonHolds(), "released on a weight no frame showed")
+
+            // The next resend is the last, so the acknowledgement the release waits for is that one's.
+            repo.afterHeldWeightResendForTest = { repo.heldWeightLandMsForTest = 60_000L }
+            whileDaemonStreams(weightOn = false, accessory = "ROPE", targetLb = 45.0) { awaitButtonHolds(true, false) }
+            val log = commandTypes().filter { it == "set_weight" || it == "hold_button_engage" }
+            assertEquals("hold_button_engage", log.first(), "$log")
+            assertEquals("hold_button_engage", log.last(), "$log")
+            assertTrue(log.size >= 3 && log.subList(1, log.size - 1).all { it == "set_weight" }, "$log")
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a held step weight is sent once, as on main, to a daemon without the button-engage hold`() = withRepo {
+        // An older daemon: its /health has no step_load_hold, and it ignores the hold.
+        healthJson.set("{}")
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            repsCountedWeightOff()
+            ws.send(stepLoad("s1", "ROPE", 45.0))
+            received.awaitStepLoad("s1", "owed")
+
+            // Logged: it goes out, and the motor never shows it. Long past the wait for it, it isn't sent again: the
+            // daemon doesn't hold presses for it, so a resend could only land over a load another client picked since.
+            repo.heldWeightLandMsForTest = 300L
+            repo.resetReps()
+            whileDaemonStreams(weightOn = false) { withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) } }
+            received.awaitStepLoad("s1", "sent")
+            whileDaemonStreams(weightOn = false) { delay(1_500) }
+            awaitKioskSocketFlushed()
+            assertEquals(1, commands("set_weight").size, "${motorLog()}")
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a held step weight is sent again once the daemon's health, unreadable at connect, shows the hold`() = withRepo {
+        // The daemon's /health can't be read when the socket comes up (busy just after a restart): not known to hold.
+        healthJson.set("not json")
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            repsCountedWeightOff()
+            ws.send(stepLoad("s1", "ROPE", 45.0))
+            received.awaitStepLoad("s1", "owed")
+
+            repo.heldWeightLandMsForTest = 300L
+            repo.resetReps()
+            whileDaemonStreams(weightOn = false) { withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) } }
+            received.awaitStepLoad("s1", "sent")
+            // Now it answers, and shows the hold: asked again while the weight waits for a resend, then sent again.
+            healthJson.set("""{"step_load_hold":true}""")
+            whileDaemonStreams(weightOn = false) { withTimeout(10_000) { while (commands("set_weight").size < 2) delay(20) } }
+            assertTrue(motorLog().filter { it.startsWith("set_weight") }.all { it == "set_weight:45.0!" }, "${motorLog()}")
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a refused step load leaves a held step weight the motor isn't known to have yet holding the button`() = withRepo {
+        startRepo()
+        repo.heldWeightLandMsForTest = 60_000L // the test's own pauses never start a resend
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            repsCountedWeightOff()
+            ws.send(stepLoad("s1", "ROPE", 45.0))
+            received.awaitStepLoad("s1", "owed")
+            awaitButtonHolds(true)
+
+            // Logged: s1 goes out, but no frame shows its weight yet.
+            repo.resetReps()
+            whileDaemonStreams(weightOn = false) { withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) } }
+            received.awaitStepLoad("s1", "sent")
+
+            // A refused one (not an attachment): s1 owes nothing, and its weight may still be on its way, so it stays,
+            // holding, until a frame shows that weight.
+            clearCommands()
+            ws.send(stepLoad("s2", "NOT_AN_ATTACHMENT", 50.0))
+            assertEquals("INVALID", received.awaitStepLoad("s2", "refused").str("reason"))
+            framesAtOldLoad()
+            awaitKioskSocketFlushed()
+            assertEquals(emptyList<Boolean?>(), buttonHolds(), "released before a frame showed the step's weight")
+            assertEquals(emptyList<String>(), received.stepLoadStates("s1").filter { it == "superseded" })
+            whileDaemonStreams(weightOn = false, accessory = "ROPE", targetLb = 45.0) { awaitButtonHolds(false) }
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a step load replacing one that still owes its attachment waits for the weight that one waited for`() = withRepo {
+        startRepo()
+        repo.heldWeightLandMsForTest = 60_000L // the test's own pauses never start a resend
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            repsCountedWeightOff()
+            ws.send(stepLoad("s1", "ROPE", 45.0))
+            received.awaitStepLoad("s1", "owed")
+            awaitButtonHolds(true)
+
+            // Logged: s1 goes out, but no frame shows its weight yet.
+            repo.resetReps()
+            whileDaemonStreams(weightOn = false) { withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) } }
+            received.awaitStepLoad("s1", "sent")
+
+            // Under load, two attachment-only step loads: the first owes its attachment and carries the hold for s1's
+            // weight; the second replaces it while it still owes, and still waits for that weight.
+            clearCommands()
+            repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true))
+            ws.send("""{"type":"step_load","id":"s2","accessory":"BAR"}""")
+            received.awaitStepLoad("s2", "owed")
+            ws.send("""{"type":"step_load","id":"s3","accessory":"HANDLES"}""")
+            received.awaitStepLoad("s2", "superseded")
+            // The weight off: s3's attachment goes out, and owes nothing; no frame shows s1's weight yet.
+            whileDaemonStreams(weightOn = false, accessory = "HANDLES") { received.awaitStepLoad("s3", "sent") }
+            repeat(5) { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false, accessory = "HANDLES")) }
+            awaitKioskSocketFlushed()
+            assertEquals(emptyList<Boolean?>(), buttonHolds().filter { it == false }, "released before a frame showed s1's weight")
+            whileDaemonStreams(weightOn = false, accessory = "HANDLES", targetLb = 45.0) {
+                withTimeout(5_000) { while (buttonHolds().lastOrNull() != false) delay(20) }
+            }
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a held step weight the UI couldn't have acknowledged yet is acknowledged once it is back, with nothing sent again`() = withRepo {
+        startRepo()
+        repo.heldWeightLandMsForTest = 60_000L // the test's own pauses never start a resend
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            repsCountedWeightOff()
+            ws.send(stepLoad("s1", "ROPE", 45.0))
+            received.awaitStepLoad("s1", "owed")
+            awaitButtonHolds(true)
+
+            // The UI stops as the log sends it: no ping may follow the send (a ping feeds the daemon's watchdog), so
+            // nothing acknowledges it, and the button stays held.
+            uiAlive.set(false)
+            repo.resetReps()
+            whileDaemonStreams(weightOn = false) { withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) } }
+            received.awaitStepLoad("s1", "sent")
+            framesAtOldLoad()
+            awaitKioskSocketFlushed()
+            assertEquals(listOf<Boolean?>(true), buttonHolds())
+
+            // Back: the next frame has the daemon acknowledge that same send, and a frame after it showing the weight
+            // releases the button. The weight itself is never sent again for it.
+            uiAlive.set(true)
+            framesAtOldLoad()
+            whileDaemonStreams(weightOn = false, accessory = "ROPE", targetLb = 45.0) { awaitButtonHolds(true, false) }
+            assertEquals(listOf("set_weight:45.0!"), motorLog().filter { it.startsWith("set_weight") })
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `an acknowledgement confirmed on a socket replaced before it was taken in never releases the button on the next one`() = withRepo {
+        startRepo()
+        repo.heldWeightLandMsForTest = 60_000L // the test's own pauses never start a resend
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            repsCountedWeightOff()
+            ws.send(stepLoad("s1", "ROPE", 45.0))
+            received.awaitStepLoad("s1", "owed")
+            awaitButtonHolds(true)
+
+            // Logged: it goes out on socket A with a ping behind it, which the daemon answers.
+            repo.resetReps()
+            whileDaemonStreams(weightOn = false) { withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) } }
+            received.awaitStepLoad("s1", "sent")
+            framesAtOldLoad()
+            awaitKioskSocketFlushed()
+            assertEquals(listOf<Boolean?>(true), buttonHolds())
+            val socketA = repo.localDaemon.currentSocket()!!
+
+            // A's first frame showing the weight is held up before the kiosk takes it in, while more of them confirm the
+            // acknowledgement on A. Then A is replaced (a daemon restart, with another load on its motor) by B, which
+            // gets the hold again, before that frame and the ones behind it are taken in.
+            val stalled = CountDownLatch(1)
+            val replaced = CountDownLatch(1)
+            val first = AtomicBoolean(true)
+            repo.afterFrameArrivedForTest = { f ->
+                if (f.targetWeightLb == 45.0 && first.compareAndSet(true, false)) {
+                    stalled.countDown()
+                    replaced.await(10, TimeUnit.SECONDS)
+                }
+            }
+            repeat(8) {
+                daemonSends("""{"type":"telemetry","weight_enabled":false,"accessory":"ROPE","target_weight_lb":45.0}""")
+                delay(30)
+            }
+            assertTrue(stalled.await(5, TimeUnit.SECONDS), "no frame showing the weight came in")
+            // A's acknowledgement is confirmed (by the frames behind the held one) before A goes: else this tests nothing.
+            withTimeout(5_000) { while (heldStepAck()?.confirmed != true) delay(20) }
+            repo.localDaemon.reconnectNow()
+            withTimeout(15_000) {
+                while (repo.localDaemon.currentSocket().let { it == null || it === socketA }) delay(20)
+            }
+            awaitButtonHolds(true, true)
+            // From here on, the weights of the frames the kiosk takes in, in order (one collector takes them one at a time).
+            val takenIn = CopyOnWriteArrayList<Double?>()
+            repo.afterFrameArrivedForTest = { f -> takenIn += f.targetWeightLb }
+            replaced.countDown()
+
+            // B's frames show another weight: A's acknowledgement says nothing about this daemon, so the button stays held.
+            // One tagged at 25.5 lb, and one after it: once that one is taken in, the held A frame and the tagged one were
+            // handled (in order, before it), so any release they caused went out before the flush below.
+            repeat(8) {
+                daemonSends("""{"type":"telemetry","weight_enabled":false,"accessory":"ROPE","target_weight_lb":25.0}""")
+                delay(30)
+            }
+            daemonSends("""{"type":"telemetry","weight_enabled":false,"accessory":"ROPE","target_weight_lb":25.5}""")
+            daemonSends("""{"type":"telemetry","weight_enabled":false,"accessory":"ROPE","target_weight_lb":25.0}""")
+            withTimeout(5_000) {
+                while (takenIn.indexOf(25.5).let { it < 0 || it == takenIn.lastIndex }) delay(20)
+            }
+            repo.afterFrameArrivedForTest = null
+            awaitKioskSocketFlushed()
+            assertEquals(listOf<Boolean?>(true, true), buttonHolds(), "released on an acknowledgement from the replaced socket")
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `an attachment-only step load whose carried weight's resend was refused releases the button once that weight is delivered`() = withRepo {
+        startRepo()
+        repo.heldWeightLandMsForTest = 60_000L // the test's own pauses never start a resend
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            repsCountedWeightOff()
+            ws.send(stepLoad("s1", "ROPE", 45.0))
+            received.awaitStepLoad("s1", "owed")
+            awaitButtonHolds(true)
+
+            // Logged: s1 goes out, but the motor doesn't show it. An attachment-only step load replaces it and carries
+            // the hold on, waiting for that weight.
+            repo.resetReps()
+            whileDaemonStreams(weightOn = false) { withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) } }
+            received.awaitStepLoad("s1", "sent")
+            ws.send("""{"type":"step_load","id":"s2","accessory":"BAR"}""")
+            received.awaitStepLoad("s2", "sent")
+
+            // The weight is sent again for it, and the daemon refuses that (the weight came on): it is owed again.
+            refuseOnlyType.set("set_weight")
+            refuseLoads.set(LOAD_REFUSED_ENGAGED)
+            repo.afterHeldWeightResendForTest = { repo.heldWeightLandMsForTest = 60_000L } // one resend only
+            repo.heldWeightLandMsForTest = 300L
+            whileDaemonStreams(weightOn = false, accessory = "BAR") {
+                withTimeout(5_000) { while (commands("set_weight").size < 2) delay(20) }
+                withTimeout(5_000) { while (repo.owedWeightForTest() != 45.0) delay(20) }
+            }
+            refuseLoads.set(null)
+
+            // Past the refusal's backoff the owed weight goes out, on the same socket: s2 has the daemon acknowledge
+            // that send, and a frame after it showing the weight releases the button.
+            whileDaemonStreams(weightOn = false, accessory = "BAR") {
+                withTimeoutOrNull(15_000) { while (commands("set_weight").size < 3) delay(20) }
+            }
+            assertEquals(3, commands("set_weight").size, "owed ${repo.owedWeightForTest()}, sent ${motorLog()}")
+            awaitKioskSocketFlushed()
+            assertEquals(listOf<Boolean?>(true), buttonHolds(), "released before the motor had the weight")
+            whileDaemonStreams(weightOn = false, accessory = "BAR", targetLb = 45.0) { awaitButtonHolds(true, false) }
+            assertEquals(List(3) { "set_weight:45.0!" }, motorLog().filter { it.startsWith("set_weight") })
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a carried held weight whose resend was refused as the board link dropped is settled once it recovers on the same socket`() = withRepo {
+        startRepo()
+        repo.heldWeightLandMsForTest = 60_000L // the test's own pauses never start a resend
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            repsCountedWeightOff()
+            ws.send(stepLoad("s1", "ROPE", 45.0))
+            received.awaitStepLoad("s1", "owed")
+            awaitButtonHolds(true)
+
+            // Logged: s1 goes out, but the motor doesn't show it. An attachment-only step load replaces it and waits
+            // for that weight.
+            repo.resetReps()
+            whileDaemonStreams(weightOn = false) { withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) } }
+            received.awaitStepLoad("s1", "sent")
+            ws.send("""{"type":"step_load","id":"s2","accessory":"BAR"}""")
+            received.awaitStepLoad("s2", "sent")
+            val socket = repo.localDaemon.currentSocket()
+
+            // Its resend is refused as the motor board link drops: the weight is owed again.
+            refuseOnlyType.set("set_weight")
+            refuseLoads.set(LOAD_REFUSED_LINK_LOST)
+            repo.afterHeldWeightResendForTest = { repo.heldWeightLandMsForTest = 60_000L } // one resend only
+            repo.heldWeightLandMsForTest = 300L
+            whileDaemonStreams(weightOn = false, accessory = "BAR") {
+                withTimeout(5_000) { while (commands("set_weight").size < 2) delay(20) }
+            }
+            whileDaemonStreams(weightOn = false, accessory = "BAR", linkLost = true) {
+                withTimeout(5_000) { while (repo.owedWeightForTest() != 45.0) delay(20) }
+            }
+            refuseLoads.set(null)
+
+            // The board link is back, on the same socket: the owed weight goes out there, gets its own acknowledgement,
+            // and a frame after it showing the weight releases the button.
+            whileDaemonStreams(weightOn = false, accessory = "BAR") {
+                withTimeout(15_000) { while (commands("set_weight").size < 3) delay(20) }
+            }
+            whileDaemonStreams(weightOn = false, accessory = "BAR", targetLb = 45.0) { awaitButtonHolds(true, false) }
+            assertSame(socket, repo.localDaemon.currentSocket(), "the socket changed")
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a link_lost frame never shows a held step's weight on the motor`() = withRepo {
+        startRepo()
+        repo.heldWeightLandMsForTest = 60_000L // the test's own pauses never start a resend
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            repsCountedWeightOff()
+            ws.send(stepLoad("s1", "ROPE", 45.0))
+            received.awaitStepLoad("s1", "owed")
+            awaitButtonHolds(true)
+
+            // Logged: s1 goes out, acknowledged on the direct socket.
+            repo.resetReps()
+            whileDaemonStreams(weightOn = false) { withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) } }
+            received.awaitStepLoad("s1", "sent")
+
+            // The board link drops: the daemon's frames keep the weight it had asked for, which says nothing of the
+            // motor now, so the button stays held.
+            clearCommands()
+            whileDaemonStreams(weightOn = false, accessory = "ROPE", linkLost = true, targetLb = 45.0) { delay(300) }
+            // A live frame at the old load after them: had a link_lost frame acknowledged the weight, this one would
+            // release the button.
+            drainDaemonFrames(accessory = "ROPE")
+            awaitKioskSocketFlushed()
+            assertEquals(emptyList<Boolean?>(), buttonHolds(), "released on a link_lost frame")
+
+            // The link is back: a live frame shows the weight, and the button is released.
+            whileDaemonStreams(weightOn = false, accessory = "ROPE", targetLb = 45.0) { awaitButtonHolds(false) }
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a held step load whose weight the motor already has releases on a frame once its attachment goes out`() = withRepo {
+        startRepo()
+        repo.heldWeightLandMsForTest = 60_000L // the test's own pauses never start a resend
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            repsCountedWeightOff()
+            // The motor reads 30 lb, the routine's load the kiosk sent, and the weight the step asks for: only its
+            // attachment is owed.
+            whileDaemonStreams(weightOn = false, targetLb = 30.0) { delay(300) }
+            drainDaemonFrames(targetLb = 30.0)
+            ws.send(stepLoad("s1", "ROPE", 30.0))
+            received.awaitStepLoad("s1", "owed")
+            awaitButtonHolds(true)
+            // Frames while it owes its attachment still leave the weight known to be on the motor.
+            whileDaemonStreams(weightOn = false, targetLb = 30.0) { delay(300) }
+            drainDaemonFrames(targetLb = 30.0)
+
+            // Logged: the attachment goes out, and nothing else; a frame on it at that weight releases the button,
+            // with no weight sent at all.
+            repo.resetReps()
+            clearCommands()
+            whileDaemonStreams(weightOn = false, targetLb = 30.0) { received.awaitStepLoad("s1", "sent") }
+            whileDaemonStreams(weightOn = false, accessory = "ROPE", targetLb = 30.0) { awaitButtonHolds(false) }
+            assertEquals(listOf("set_accessory:ROPE!"), motorLog())
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a weight already on the motor as a held step load came in counts only on the socket it was seen on`() = withRepo {
+        startRepo()
+        repo.heldWeightLandMsForTest = 60_000L // the test's own pauses never start a resend
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            repsCountedWeightOff()
+            whileDaemonStreams(weightOn = false, targetLb = 30.0) { delay(300) }
+            drainDaemonFrames(targetLb = 30.0)
+            ws.send(stepLoad("s1", "ROPE", 30.0))
+            received.awaitStepLoad("s1", "owed")
+            awaitButtonHolds(true)
+
+            // A new socket (the daemon may have restarted): frames can't say which socket they came on, so one from the
+            // old socket taken in late could show 30 lb. Logged: its frames at 30 lb don't release the button.
+            dropLink()
+            clearCommands()
+            restoreLink()
+            repo.resetReps()
+            whileDaemonStreams(weightOn = false, targetLb = 30.0) { received.awaitStepLoad("s1", "sent") }
+            whileDaemonStreams(weightOn = false, accessory = "ROPE", targetLb = 30.0) { delay(500) }
+            awaitKioskSocketFlushed()
+            assertEquals(listOf<Boolean?>(true), buttonHolds(), "released on a weight seen on the replaced socket")
+
+            // Sent again on this socket, once: a frame after its acknowledgement releases it.
+            repo.afterHeldWeightResendForTest = { repo.heldWeightLandMsForTest = 60_000L }
+            repo.heldWeightLandMsForTest = 0L
+            whileDaemonStreams(weightOn = false, accessory = "ROPE", targetLb = 30.0) { awaitButtonHolds(true, false) }
+            assertEquals(listOf("set_weight:30.0!"), motorLog().filter { it.startsWith("set_weight") })
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a hand-picked attachment leaves the button held for a weight a replaced step load still waited for`() = withRepo {
+        startRepo()
+        repo.heldWeightLandMsForTest = 60_000L // the test's own pauses never start a resend
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            repsCountedWeightOff()
+            ws.send(stepLoad("s1", "ROPE", 45.0))
+            received.awaitStepLoad("s1", "owed")
+            awaitButtonHolds(true)
+
+            // Logged: s1 goes out, but the motor doesn't show it yet.
+            repo.resetReps()
+            whileDaemonStreams(weightOn = false) { withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) } }
+            received.awaitStepLoad("s1", "sent")
+
+            // Reps counted again, then an attachment-only step load: it owes its attachment and waits for s1's weight.
+            repsCountedWeightOff()
+            ws.send("""{"type":"step_load","id":"s2","accessory":"BAR"}""")
+            received.awaitStepLoad("s2", "owed")
+
+            // The lifter picks the attachment by hand: s2 no longer goes out, but s1's weight is still on its way, so
+            // the button stays held until the motor has it.
+            clearCommands()
+            repo.setAccessory("ROPE")
+            received.awaitStepLoad("s2", "superseded")
+            framesAtOldLoad()
+            awaitKioskSocketFlushed()
+            assertEquals(emptyList<Boolean?>(), buttonHolds(), "released before the motor had the step's weight")
+            whileDaemonStreams(weightOn = false, targetLb = 45.0) { awaitButtonHolds(false) }
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a step load replacing a held one before any frame came never takes the weight shown for the motor's`() = withRepo {
+        startRepo()
+        repo.heldWeightLandMsForTest = 60_000L // the test's own pauses never end the hold it checks
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            repsCountedWeightOff()
+            // The motor's attachment already: only the weight is owed.
+            ws.send(stepLoad("s1", "HANDLES", 45.0))
+            received.awaitStepLoad("s1", "owed")
+            awaitButtonHolds(true)
+
+            // Logged, then one live frame sends the weight: the weight shown now reads 45 lb as it goes out, but the
+            // frame read 25 lb.
+            repo.resetReps()
+            clearCommands()
+            repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false))
+            withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) }
+            assertEquals(45.0, repo.telemetryFlow.value.targetWeightLb)
+
+            // A newer step load before any other frame: the weight shown is no motor frame, so s1's weight is still on
+            // its way and the hold carries on.
+            ws.send(stepLoad("s2", "HANDLES", 50.0))
+            withTimeout(5_000) { while (received.ofType("step_load_status").none { it.str("id") == "s2" }) delay(20) }
+            awaitKioskSocketFlushed()
+            assertEquals(emptyList<Boolean?>(), buttonHolds(), "released on the weight shown, not a motor frame")
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a newer step load keeps the button held and a refused one releases it`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            repsCountedWeightOff()
+            ws.send(stepLoad("s1", "ROPE", 45.0))
+            received.awaitStepLoad("s1", "owed")
+            awaitButtonHolds(true)
+
+            // A newer step load, also waiting for the set: held throughout, never released in between.
+            ws.send(stepLoad("s2", "ROPE", 50.0))
+            received.awaitStepLoad("s1", "superseded")
+            received.awaitStepLoad("s2", "owed")
+            whileDaemonStreams(weightOn = false) { delay(300) }
+            assertEquals(listOf<Boolean?>(true), buttonHolds())
+
+            // A refused one (weight out of range) still asks for a newer step: s2 is superseded and nothing waits.
+            ws.send(stepLoad("s3", "ROPE", 500.0))
+            received.awaitStepLoad("s2", "superseded")
+            awaitButtonHolds(true, false)
+            assertEquals(emptyList<JsonObject>(), motorChanges())
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a new daemon socket clears a button hold an earlier connection or kiosk process left`() = withRepo {
+        startRepo()
+        // Nothing held in this process: the new socket is still told so, as a daemon that outlived a kiosk process
+        // (crash, update) may still hold for a step load this process never saw. Once the daemon answers a ping (or
+        // sends a frame), not at open: a cleared hold needn't come before anything, and a second write at open can
+        // lose the daemon's first frame if it closes the socket at once. Once only.
+        dropLink()
+        clearCommands()
+        restoreLink()
+        awaitButtonHolds(false)
+        whileDaemonStreams(weightOn = false) { delay(300) }
+        awaitKioskSocketFlushed()
+        assertEquals(listOf<Boolean?>(false), buttonHolds())
+        val raw = rawCommandTypes()
+        assertTrue(raw.indexOf("ping") in 0 until raw.indexOf("hold_button_engage"), "sent at open: $raw")
+    }
+
+    @Test
+    fun `the button hold is sent again on a new daemon socket, with any change made while the link was down`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            repsCountedWeightOff()
+            ws.send(stepLoad("s1", "ROPE", 45.0))
+            received.awaitStepLoad("s1", "owed")
+            awaitButtonHolds(true)
+
+            // A reconnect (or a daemon restart, which forgets it): sent again before anything but the declaration.
+            dropLink()
+            clearCommands()
+            restoreLink()
+            awaitButtonHolds(true)
+            assertEquals("hold_button_engage", commandTypes().first { it != "expect_accessory" }, "${commandTypes()}")
+
+            // Released while the link is down (the lifter switched): the new socket gets the release.
+            dropLink()
+            switchTo("Bea")
+            received.awaitStepLoad("s1", "dropped")
+            clearCommands()
+            restoreLink()
+            awaitButtonHolds(false)
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a lifter switch drops a Companion's held step load and releases the button`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            repsCountedWeightOff()
+            ws.send(stepLoad("s1", "ROPE", 45.0, userId = userId("Alex")))
+            received.awaitStepLoad("s1", "owed")
+            awaitButtonHolds(true)
+
+            switchTo("Bea")
+            received.awaitStepLoad("s1", "dropped")
+            awaitButtonHolds(true, false)
+            assertTrue(motorLog().none { it == "set_weight:45.0!" || it.startsWith("set_accessory:ROPE") }, "${motorLog()}")
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a button engage held for a Companion's step load says so and is no cutout`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            // A lift just released, its rep counted: a cutout now would mark it (no Auto-Adjust from it); a held press
+            // must not.
+            listOf(0, 1).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
+            repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false))
+            assertEquals(1, repo.setRepCountFlow.value)
+            val held = messagesFrom(1) {
+                daemonSends(
+                    """{"type":"safety_event","reason":"STEP_LOAD_PENDING","source":"button",""" +
+                        """"message":"Refused","timestamp":1.0}"""
+                )
+            }
+            assertEquals(listOf(STEP_LOAD_PENDING_MESSAGE), held)
+            assertNull(repo.uiStateFlow.value.safetyEvent)
+            assertFalse(lastLiftMarkedCutout(), "a held press marked the lift a cutout")
+
+            // A real cutout is handled, and passed on, as before; the held press before it was not passed on (one
+            // daemon socket and one Companion socket keep their order).
+            daemonSends("""{"type":"safety_event","reason":"BAR_TILT","delta":30.0,"timestamp":2.0}""")
+            withTimeout(5_000) { while (repo.uiStateFlow.value.safetyEvent == null) delay(20) }
+            withTimeout(5_000) { while (received.ofType("safety_event").isEmpty()) delay(20) }
+            assertEquals(listOf("BAR_TILT"), received.ofType("safety_event").map { it.str("reason") })
+            assertTrue(lastLiftMarkedCutout(), "the check above can't see a cutout")
             ws.close(1000, null)
         }
     }
@@ -7352,8 +8242,10 @@ class StepChangeWeightOffTest {
         assertOnStep(0, "Bench Press")
         assertEquals("u-bea", repo.localEngine.getSessionState().activeUserId)
         // Bea's bench load, then her row load with the advance: the motor is on the row's load under the bench
-        assertEquals(listOf("120.0/chains/25", "85.0/standard/0"), weightsSent())
-        // Her bench load is owed again, so it goes back on before the bench is lifted
+        // (both as the daemon received them: the kiosk only queues a send, and the daemon may read it later)
+        withTimeoutOrNull(5_000) { while (weightsSent().size < 2) delay(20) }
+        assertEquals(listOf("120.0/chains/25", "85.0/standard/0"), weightsSent(), "${motorLog()}")
+        // Her bench load is owed again, so it goes back on at the next weight-off frame
         assertEquals(120.0, repo.owedWeightForTest())
         assertEquals(listOf("120.0/chains/25"), loadsAtTheNextWeightOff())
         assertTrue(commands("set_weight").all { it.requiresDisengaged() }, "${motorLog()}")
@@ -7399,6 +8291,8 @@ class StepChangeWeightOffTest {
         assertOnStep(0, "Bench Press")
         assertEquals("u-bea", repo.localEngine.getSessionState().activeUserId)
         // Bea's bench load goes out in chains at 25%, as the prompt recorded the set: then her row load
+        // (both as the daemon received them)
+        withTimeoutOrNull(5_000) { while (weightsSent().size < 2) delay(20) }
         assertEquals(listOf("120.0/chains/25", "85.0/standard/0"), weightsSent(), "${motorLog()}")
         assertEquals(120.0, repo.owedWeightForTest())
         // And it is what goes back on, in that mode: not the standard the target shows now
