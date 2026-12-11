@@ -610,8 +610,10 @@ async def _idle_re_init_with_a_press_during_the_profile_write(board, bridge, sti
 async def test_an_enable_queued_before_a_re_sent_disengage_is_refused(monkeypatch):
     """An idle re-init sends no disengage of its own, so it doesn't refuse queued enables. A
     press during its profile write makes it disengage after all: an enable that was already
-    waiting for the lock must then be refused, not engage the board once the re-init ends."""
+    waiting for the lock must then be refused, not engage the board once the re-init ends, and
+    so must one asked for while the board's confirmation of that disengage is awaited."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    monkeypatch.setattr(MotorBridge, "UNCOMMANDED_LATCH_GRACE_SEC", 5.0)  # not the guard's
     log: list = []
     board = ProfileBoard("board", log)
     bridge = MotorBridge(_config(), controller=board)
@@ -626,9 +628,19 @@ async def test_an_enable_queued_before_a_re_sent_disengage_is_refused(monkeypatc
         await asyncio.sleep(0.05)  # the enable has read the epoch and waits for the lock
         assert not enable.done()
         release()
+        deadline = time.monotonic() + 5.0
+        sent = [("configure_resistance", MIN_LB), "disable_resistance"]
+        while _writes(log, "board")[mark:] != sent:
+            assert time.monotonic() < deadline, "the re-sent disengage never went out"
+            await asyncio.sleep(0.005)
+        assert not re_init.done()  # the board's confirmation is still awaited
+        during = asyncio.ensure_future(bridge.enable_resistance())
+        await asyncio.sleep(0)
         await re_init
         with pytest.raises(RuntimeError, match="turned off"):
             await enable
+        with pytest.raises(RuntimeError, match="turned off"):
+            await during
         assert _writes(log, "board")[mark:] == [
             ("configure_resistance", MIN_LB),
             "disable_resistance",
@@ -649,6 +661,7 @@ async def test_a_cancelled_re_sent_disengage_keeps_the_weight_possibly_on(monkey
     started with the weight recorded off."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 5.0)
+    monkeypatch.setattr(MotorBridge, "UNCOMMANDED_LATCH_GRACE_SEC", 10.0)  # not the guard's
     log: list = []
     board = ProfileBoard("board", log)
     bridge = MotorBridge(_config(), controller=board)

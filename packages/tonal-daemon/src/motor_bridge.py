@@ -1981,10 +1981,11 @@ class MotorBridge:
         holds _cmd_lock). Raises DisengageNotConfirmedError if the disengage isn't confirmed or
         the latch still reads on after it.
 
-        Like any bring-up that disengages, it bumps _off_epoch first, so an enable that was
-        already waiting for the lock is refused once it gets it (even when the caller started
-        with the weight known off, an idle re-init, and bumps nothing itself); one asked for
-        after this disengage is not. If it is cancelled before the board confirms the
+        Like any bring-up that disengages, it bumps _off_epoch, before the disengage and again
+        once the board's confirmation has ended, so an enable (or a button press read as one:
+        the weight is still recorded off) asked for before or during it is refused once it gets
+        the lock, even when the caller started with the weight known off (an idle re-init, which
+        bumps nothing itself). One asked for after it is not. If it is cancelled before the board confirms the
         disengage, the bridge stays in FAULT with the weight counted as possibly on: the latch
         read on, and nothing has confirmed it off since."""
         if not self._hardware_reports_engaged():
@@ -2006,6 +2007,8 @@ class MotorBridge:
                 "Motor board latched on again during the bring-up (%s) and the disengage was not "
                 "confirmed: %s" % (when, exc)
             ) from exc
+        finally:
+            self._off_epoch += 1  # also refuse what was asked for during the confirmation
         if self._hardware_reports_engaged():
             raise DisengageNotConfirmedError(
                 "Motor board latched on again during the bring-up (%s) and its latch still reads "
