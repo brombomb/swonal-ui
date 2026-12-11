@@ -755,7 +755,8 @@ export function useSwonalState() {
   }, [stepKey, routineSteps]);
   // Another lifter is active: a step weight owed since the weight was on was the previous lifter's, so it is
   // dropped (server-app's flagged loads name no lifter). The step's owed attachment stays. The lifter the server
-  // last named: the session_state handler drops it as the message comes in (and notes it here), this covers the rest.
+  // last named: wherever a new one comes in (a session_state, the bootstrap's snapshot) it is dropped there, before
+  // the render (sessionLifterSeen); this effect covers the rest.
   const sessionLifterRef = useRef(sessionState.activeUserId);
   const sessionLifter = sessionState.activeUserId;
   useEffect(() => {
@@ -763,6 +764,19 @@ export function useSwonalState() {
     sessionLifterRef.current = sessionLifter;
     owedLoadEmptied(owedStepLoad.lifterChanged());
   }, [sessionLifter, owedStepLoad, owedLoadEmptied]);
+  /**
+   * The server named [next] as the active lifter (a session_state, or the bootstrap's snapshot applied): another one
+   * than it last named drops the owed step weight at once, before a weight-off frame handled ahead of the render (and
+   * the effect above) could send the previous lifter's weight for the new one.
+   */
+  const sessionLifterSeen = useCallback(
+    (next: unknown) => {
+      if (typeof next !== 'string' || next === sessionLifterRef.current) return;
+      sessionLifterRef.current = next;
+      owedLoadEmptied(owedStepLoad.lifterChanged());
+    },
+    [owedStepLoad, owedLoadEmptied]
+  );
   // The shared session as last reported by the server (bootstrap or `session_state`).
   const sharedSessionIdRef = useRef<string | null>(null);
   // The session this client's own finish ends, noted before that finish goes out (and restored if it fails): its
@@ -1109,6 +1123,8 @@ export function useSwonalState() {
       // (its workout and lifter) would undo it, its older lifter would drop the newer one's owed weight, and an older
       // snapshot's end (none yet) would clear a declaration made since for that session.
       if (sessionStateWsSeqRef.current === sessionStateSeqAtStart) {
+        // Its lifter, if another, drops the owed step weight before it is committed (sessionLifterSeen).
+        sessionLifterSeen(data.sessionState?.activeUserId);
         sessionSeenForOwedLoad(data.sessionState?.activeSessionId ?? null);
         applySharedSessionId(data.sessionState?.activeSessionId);
         setSessionState(data.sessionState);
@@ -1147,7 +1163,7 @@ export function useSwonalState() {
         }
       }
     }
-  }, [applySharedSessionId, applyHeartRate, sessionSeenForOwedLoad]);
+  }, [applySharedSessionId, applyHeartRate, sessionSeenForOwedLoad, sessionLifterSeen]);
 
   const refreshUserHistory = useCallback(async (userId: string) => {
     if (!userId) return;
@@ -1569,8 +1585,9 @@ export function useSwonalState() {
             }
             let notice = refusalNotice(msg, lastLoadWasAppRef.current);
             // A step's load refused because the weight is on is owed for the step shown: it goes out once the
-            // weight is off (OwedStepLoad), and the lifter is told so. A part a live frame already showed on the
-            // motor (a step that keeps the weight, refused anyway under load) has nothing to load or tell. Only with
+            // weight is off (OwedStepLoad), and the lifter is told so. A part a live frame already shows on the
+            // motor (a step that keeps the weight, refused anyway under load, or someone else's write) has nothing
+            // to load, but only that frame shows it: the lifter is told to check the weight. Only with
             // a daemon link id (server-app's daemon_status): an older kiosk serving this page sends none, and its
             // readings never count (isCommandDaemonReading), so the lifter is told to set it instead.
             if (notice === STEP_LOAD_REFUSED_WEIGHT_ON && daemonLinkIdRef.current !== null) {
@@ -1581,7 +1598,9 @@ export function useSwonalState() {
                 performance.now(),
                 messageSeq
               );
+              // Unconfirmed: kept as a delivery's unconfirmed notice is, until dismissed or a delivery is confirmed.
               if (owed === 'owed') notice = STEP_LOAD_OWED_WEIGHT_ON;
+              else if (owed === 'unconfirmed') notice = STEP_LOAD_UNCONFIRMED_REFUSED;
               else if (owed === 'applied') {
                 notice = null;
                 // It ended a delivery's wait for a part that waited for its load_applied (someone else set it first):
@@ -1590,8 +1609,8 @@ export function useSwonalState() {
               }
             }
             // A step's load refused (under load, or the link down): the lifter is told until the step changes, or
-            // (owed) until it goes out.
-            if (notice) showMotorNotice(notice, null, isStepLoadRefusal(notice));
+            // (owed) until it goes out; one only a frame shows, until it is dismissed or a delivery confirmed.
+            if (notice) showMotorNotice(notice, null, isStepLoadRefusal(notice) || isUnconfirmedLoadNotice(notice));
             // A step's attachment refused: declared (until the step changes, the lifter picks one, or the workout
             // ends), so a Smart Handle / Bar press can't start the step on the old one.
             if (notice && isStepLoadRefusal(notice) && msg.command === 'set_accessory') {
@@ -1602,11 +1621,7 @@ export function useSwonalState() {
             // Another lifter: an owed step weight was the previous one's. Dropped now, before a weight-off frame
             // handled ahead of the render could send it (the effect on the shown lifter covers other changes).
             // Compared with the lifter the server last named, not the one shown (that falls back to the first).
-            const nextLifter = (msg.state as SharedSessionState | undefined)?.activeUserId;
-            if (typeof nextLifter === 'string' && nextLifter !== sessionLifterRef.current) {
-              sessionLifterRef.current = nextLifter;
-              owedLoadEmptied(owedStepLoad.lifterChanged());
-            }
+            sessionLifterSeen((msg.state as SharedSessionState | undefined)?.activeUserId);
             const nextSessionId = (msg.state as SharedSessionState | undefined)?.activeSessionId ?? null;
             sessionStateWsSeqRef.current += 1;
             sessionSeenForOwedLoad(nextSessionId);

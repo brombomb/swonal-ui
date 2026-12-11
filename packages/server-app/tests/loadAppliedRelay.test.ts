@@ -5,8 +5,9 @@ import { prisma } from '../src/server/db';
 import { createSwonalServer, LOAD_ACK_ROUTE_MS, SwonalServerHandle } from '../src/server/index';
 
 // The daemon answers a flagged set_weight / set_accessory that went to the motor with load_applied, naming the
-// request the load named. The server forwards the request and sends the answer to the client whose load named it,
-// and to no one else: another browser would take it for its own delivery loading.
+// request the load named. The server forwards the load under an id of its own and sends the answer to the client whose
+// load it was, naming that client's id, and to no one else: another browser would take it for its own delivery
+// loading, even one that named the same id.
 describe("the daemon's load_applied goes to the client whose load it answers", () => {
   let daemon: WebSocketServer;
   let daemonSocket: WebSocket | null = null;
@@ -41,13 +42,17 @@ describe("the daemon's load_applied goes to the client whose load it answers", (
     await until('the frame relayed', () => gotA.some((m) => m.type === 'telemetry' && m.source === 'daemon'));
   }
 
-  /** Sends [message] from [client] and waits until the daemon got it. */
+  /**
+   * Sends [message] from [client] and waits until the daemon got it: the first message captured since that is of its
+   * type (a heartbeat or anything else the server sends the daemon meanwhile is passed over).
+   */
   async function load(client: WebSocket, message: Record<string, unknown>) {
     await weightOff();
     const before = toDaemon.length;
+    const forwarded = () => toDaemon.slice(before).find((m) => m.type === message.type);
     client.send(JSON.stringify(message));
-    await until(`${String(message.type)} forwarded`, () => toDaemon.length > before);
-    return toDaemon[toDaemon.length - 1];
+    await until(`${String(message.type)} forwarded`, () => forwarded() !== undefined);
+    return forwarded()!;
   }
 
   /** The daemon answers [request]; then a marker frame both clients get, so anything relayed has arrived. */
@@ -94,14 +99,20 @@ describe("the daemon's load_applied goes to the client whose load it answers", (
     toDaemon.length = 0;
   });
 
-  it('forwards the request and sends the answer to its sender only, once', async () => {
+  it("forwards it under the server's own id and sends the answer to its sender only, once, naming its id", async () => {
     const weight = await load(a, { type: 'set_weight', weight_lb: 60, require_disengaged: true, request: 'owed-a-1' });
-    expect(weight).toMatchObject({ type: 'set_weight', request: 'owed-a-1', require_disengaged: true });
+    expect(weight).toMatchObject({ type: 'set_weight', require_disengaged: true });
+    expect(typeof weight.request).toBe('string');
+    expect(weight.request).not.toBe('owed-a-1');
+    expect(String(weight.request).length).toBeLessThanOrEqual(64);
+    // An answer naming the client's own id isn't one the server forwarded: no one.
     await answer('set_weight', 'owed-a-1');
+    expect([...appliedTo(gotA), ...appliedTo(gotB)]).toEqual([]);
+    await answer('set_weight', weight.request);
     expect(appliedTo(gotA)).toEqual([{ type: 'load_applied', command: 'set_weight', request: 'owed-a-1' }]);
     expect(appliedTo(gotB)).toEqual([]);
     // Answered once: a second answer naming it goes to no one.
-    await answer('set_weight', 'owed-a-1');
+    await answer('set_weight', weight.request);
     expect(appliedTo(gotA)).toEqual([]);
 
     const pick = await load(b, {
@@ -110,10 +121,24 @@ describe("the daemon's load_applied goes to the client whose load it answers", (
       require_disengaged: true,
       request: 'owed-b-1',
     });
-    expect(pick).toMatchObject({ type: 'set_accessory', request: 'owed-b-1' });
-    await answer('set_accessory', 'owed-b-1');
+    expect(pick).toMatchObject({ type: 'set_accessory', accessory: 'BAR' });
+    expect(pick.request).not.toBe(weight.request);
+    await answer('set_accessory', pick.request);
     expect(appliedTo(gotB)).toEqual([{ type: 'load_applied', command: 'set_accessory', request: 'owed-b-1' }]);
     expect(appliedTo(gotA)).toEqual([]);
+  });
+
+  it('keeps two clients naming the same id apart: each gets only the answer to its own load', async () => {
+    const fromA = await load(a, { type: 'set_weight', weight_lb: 60, require_disengaged: true, request: 'same-1' });
+    const fromB = await load(b, { type: 'set_weight', weight_lb: 70, require_disengaged: true, request: 'same-1' });
+    expect(fromA.request).not.toBe(fromB.request);
+    // B's answer first: A's route is still there, and B's never overwrote it.
+    await answer('set_weight', fromB.request);
+    expect(appliedTo(gotB)).toEqual([{ type: 'load_applied', command: 'set_weight', request: 'same-1' }]);
+    expect(appliedTo(gotA)).toEqual([]);
+    await answer('set_weight', fromA.request);
+    expect(appliedTo(gotA)).toEqual([{ type: 'load_applied', command: 'set_weight', request: 'same-1' }]);
+    expect(appliedTo(gotB)).toEqual([]);
   });
 
   it('sends an answer naming no request, or one no client named, to no one', async () => {
@@ -140,18 +165,18 @@ describe("the daemon's load_applied goes to the client whose load it answers", (
   });
 
   it(`sends no answer coming more than ${LOAD_ACK_ROUTE_MS / 1000} s after its load went out`, async () => {
-    await load(a, { type: 'set_weight', weight_lb: 60, require_disengaged: true, request: 'owed-a-late' });
-    await load(a, { type: 'set_weight', weight_lb: 60, require_disengaged: true, request: 'owed-a-edge' });
+    const late = await load(a, { type: 'set_weight', weight_lb: 60, require_disengaged: true, request: 'owed-a-late' });
+    const edge = await load(a, { type: 'set_weight', weight_lb: 60, require_disengaged: true, request: 'owed-a-edge' });
     const realNow = performance.now.bind(performance);
     const forwardedAt = realNow();
     const clock = vi.spyOn(performance, 'now');
     try {
       clock.mockImplementation(() => realNow() + LOAD_ACK_ROUTE_MS + 1000);
-      await answer('set_weight', 'owed-a-late');
+      await answer('set_weight', late.request);
       expect(appliedTo(gotA)).toEqual([]);
       // Within it, still answered.
       clock.mockImplementation(() => forwardedAt + LOAD_ACK_ROUTE_MS - 1000);
-      await answer('set_weight', 'owed-a-edge');
+      await answer('set_weight', edge.request);
       expect(appliedTo(gotA)).toHaveLength(1);
     } finally {
       clock.mockRestore();
@@ -161,26 +186,26 @@ describe("the daemon's load_applied goes to the client whose load it answers", (
   it('sends no answer to a sender that has closed, nor to anyone else', async () => {
     const gotC: Array<Record<string, unknown>> = [];
     const c = await open(gotC);
-    await load(c, { type: 'set_weight', weight_lb: 60, require_disengaged: true, request: 'owed-c-1' });
+    const fromC = await load(c, { type: 'set_weight', weight_lb: 60, require_disengaged: true, request: 'owed-c-1' });
     await new Promise<void>((resolve) => {
       c.on('close', () => resolve());
       c.close();
     });
-    await answer('set_weight', 'owed-c-1');
+    await answer('set_weight', fromC.request);
     expect([...appliedTo(gotA), ...appliedTo(gotB), ...appliedTo(gotC)]).toEqual([]);
     // The server is still up and routing.
-    await load(a, { type: 'set_weight', weight_lb: 60, require_disengaged: true, request: 'owed-a-after' });
-    await answer('set_weight', 'owed-a-after');
+    const after = await load(a, { type: 'set_weight', weight_lb: 60, require_disengaged: true, request: 'owed-a-after' });
+    await answer('set_weight', after.request);
     expect(appliedTo(gotA)).toHaveLength(1);
   });
 
   it('forgets the requests forwarded on a daemon link that dropped', async () => {
-    await load(a, { type: 'set_weight', weight_lb: 60, require_disengaged: true, request: 'owed-a-3' });
+    const dropped = await load(a, { type: 'set_weight', weight_lb: 60, require_disengaged: true, request: 'owed-a-3' });
     const old = daemonSocket!;
     daemonSocket = null;
     old.close();
     await until('the daemon link back', () => daemonSocket !== null, 8000);
-    await answer('set_weight', 'owed-a-3');
+    await answer('set_weight', dropped.request);
     expect(appliedTo(gotA)).toEqual([]);
   });
 });

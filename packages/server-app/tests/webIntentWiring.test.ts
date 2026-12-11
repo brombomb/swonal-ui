@@ -115,7 +115,9 @@ describe('the web client asks for step loads and never turns the weight off to m
   });
 
   it("keeps a refused step load's notice until the step changes", () => {
-    expect(hook).toContain('showMotorNotice(notice, null, isStepLoadRefusal(notice));');
+    expect(hook).toContain(
+      'showMotorNotice(notice, null, isStepLoadRefusal(notice) || isUnconfirmedLoadNotice(notice));'
+    );
     const show = callback('showMotorNotice');
     expect(show).toContain('motorNoticeStickyRef.current = notice;');
     expect(show.indexOf('if (untilStepChanges) {')).toBeLessThan(show.indexOf('setTimeout('));

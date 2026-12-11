@@ -355,10 +355,13 @@ export async function createSwonalServer(
   let lastSetAccessorySender: { client: WebSocket; atMs: number } | null = null;
   // When the server last forwarded each /ws client's set_accessory to the daemon (see relayUnattributedRefusal).
   const lastSetAccessoryForwardAt = new Map<WebSocket, number>();
-  // The /ws client whose flagged set_weight / set_accessory named each request id, and when it was forwarded: the
-  // daemon's load_applied names that request and goes to that client only. Kept LOAD_ACK_ROUTE_MS, and dropped
-  // with the daemon link.
-  const loadAckRoutes = new Map<string, { client: WebSocket; atMs: number }>();
+  // Each flagged set_weight / set_accessory a /ws client sent naming a request id goes to the daemon under an id of
+  // the server's own (keyed here), never the client's: two clients may name the same id, and each must still get only
+  // its own answer. The daemon's load_applied names the server's id and goes to that client only, naming the
+  // client's own id again. Kept LOAD_ACK_ROUTE_MS, and dropped with the daemon link.
+  const loadAckRoutes = new Map<string, { client: WebSocket; request: string; atMs: number }>();
+  const loadAckPrefix = `srv-${crypto.randomUUID().slice(0, 8)}`;
+  let loadAckCount = 0;
   // The clock these are read on: monotonic, so an NTP sync or a manual clock set between a forward and
   // its refusal can't move the refusal out of its window and send it to its own sender marked as another client's.
   const monoNowMs = () => performance.now();
@@ -647,16 +650,16 @@ export async function createSwonalServer(
               return;
             }
           } else if (msg.type === 'load_applied') {
-            // A flagged load went to the motor (the daemon's write returned): only the client whose load named that
-            // request is told, as it came. One naming no request, or one this server didn't forward (its own
-            // rotation weight, an older client's), goes to no one.
+            // A flagged load went to the motor (the daemon's write returned): only the client whose load it named (by
+            // the server's own id) is told, with that client's request id. One naming no request, or one this server
+            // didn't forward (its own rotation weight, an older client's), goes to no one.
             const request = typeof msg.request === 'string' ? msg.request : '';
             const route = request ? loadAckRoutes.get(request) : undefined;
             if (route) {
               loadAckRoutes.delete(request);
               const age = monoNowMs() - route.atMs;
               if (age >= 0 && age <= LOAD_ACK_ROUTE_MS && route.client.readyState === WebSocket.OPEN) {
-                route.client.send(JSON.stringify(msg));
+                route.client.send(JSON.stringify({ ...msg, request: route.request }));
               }
             }
             return;
@@ -928,6 +931,12 @@ export async function createSwonalServer(
             );
             return;
           }
+          // The daemon answers a flagged load that went to the motor with load_applied, naming its request: it goes
+          // out under an id of the server's own, so only the client that sent it is told (see the daemon message
+          // handler), whatever id another client names.
+          const loadRequest = clientFlagged ? declarationRequestOf(msg) : '';
+          const ackRequest = loadRequest ? `${loadAckPrefix}-${++loadAckCount}` : '';
+          if (ackRequest) msg.request = ackRequest;
           const sent = sendToDaemon(msg);
           if (!sent && clientFlagged) {
             // No daemon link, so nothing reached the motor: answered like the daemon's LINK_LOST refusal, to the
@@ -949,15 +958,12 @@ export async function createSwonalServer(
             lastSetAccessorySender = { client, atMs: monoNowMs() };
             lastSetAccessoryForwardAt.set(client, lastSetAccessorySender.atMs);
           }
-          // The daemon answers a flagged load that went to the motor with load_applied, naming its request: only
-          // the client that sent it is told (see the daemon message handler).
-          const loadRequest = clientFlagged ? declarationRequestOf(msg) : '';
-          if (sent && loadRequest) {
+          if (sent && ackRequest) {
             const nowMs = monoNowMs();
             for (const [request, route] of loadAckRoutes) {
               if (nowMs - route.atMs > LOAD_ACK_ROUTE_MS) loadAckRoutes.delete(request);
             }
-            loadAckRoutes.set(loadRequest, { client, atMs: nowMs });
+            loadAckRoutes.set(ackRequest, { client, request: loadRequest, atMs: nowMs });
           }
           if (sent && type === 'set_weight') {
             rotationWeightHold.otherSetWeightSent();

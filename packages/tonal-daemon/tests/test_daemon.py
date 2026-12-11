@@ -474,6 +474,41 @@ async def test_flagged_loads_refused_while_link_lost():
         assert bridge.active_accessory == "HANDLES"
 
 
+@pytest.mark.asyncio
+async def test_flagged_loads_refused_with_no_controller_to_write_to():
+    """After a Stock handoff (release_port: no controller, link not lost, weight off) a flagged
+    load would change only the daemon's state, and be answered load_applied: refused instead,
+    ENGAGED while Stock owns the motor (owed until Custom is back), LINK_LOST with no link."""
+    for state, code, words in (
+        ("STOCK_MODE", "ENGAGED", "Stock mode owns the motor"),
+        ("IDLE_WEIGHT_OFF", "LINK_LOST", "no motor board link"),
+    ):
+        bridge = MotorBridge(make_test_config(mock_mode=True))
+        await bridge.set_target_weight(50.0)
+        bridge.mock_mode = False
+        bridge._controller = None
+        bridge._link_lost = False
+        bridge.weight_enabled = False
+        bridge.state = state
+
+        with pytest.raises(MotorLoadRefused, match=words) as weight_exc:
+            await bridge.set_target_weight(90.0, require_disengaged=True)
+        assert weight_exc.value.code == code
+        with pytest.raises(MotorLoadRefused) as acc_exc:
+            await bridge.set_accessory("BAR", require_disengaged=True)
+        assert acc_exc.value.code == code
+        assert bridge.target_weight_lb == 50.0
+        assert bridge.active_accessory == "HANDLES"
+
+    # Mock mode has no controller and still takes them.
+    mock = MotorBridge(make_test_config(mock_mode=True))
+    assert mock._controller is None
+    await mock.set_target_weight(70.0, require_disengaged=True)
+    await mock.set_accessory("ROPE", require_disengaged=True)
+    assert mock.target_weight_lb == 70.0
+    assert mock.active_accessory == "ROPE"
+
+
 def _receive_until(ws, pred, limit: int = 30):
     for _ in range(limit):
         msg = ws.receive_json()
@@ -6606,6 +6641,47 @@ def test_ws_flagged_set_weight_is_not_answered_load_applied_after_a_link_loss_du
             bridge._link_lost = False
             bridge._controller = None
             bridge.mock_mode = True
+
+
+def test_ws_flagged_load_after_a_stock_handoff_is_refused_never_answered_load_applied(monkeypatch):
+    """A Stock handoff released the port (no controller, link not lost, weight off): a flagged
+    set_weight must not be answered load_applied, as nothing was written to the motor. It is
+    refused ENGAGED, which an app owes until Custom mode is back with the weight off."""
+    monkeypatch.setenv("MOCK_TONAL", "true")
+    monkeypatch.setattr(daemon_main, "_cli_mock_override", True)
+
+    with TestClient(daemon_main.app) as client:
+        bridge = daemon_main.motor
+        replies = []
+        monkeypatch.setattr(
+            daemon_main, "_load_applied_reply", lambda command, data: replies.append(command) or "{}"
+        )
+        before = (bridge.target_weight_lb, bridge.state)
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "ping"})
+            _next_of(ws, "pong")
+            # Restored before the socket closes, so its cleanup runs on the mock motor as usual.
+            try:
+                bridge.mock_mode = False
+                bridge._controller = None
+                bridge._link_lost = False
+                bridge.weight_enabled = False
+                bridge.state = "STOCK_MODE"
+                ws.send_json(
+                    {"type": "set_weight", "weight_lb": 60.0, "require_disengaged": True, "request": "w-1"}
+                )
+                assert _next_non_telemetry(ws) == {
+                    "type": "error",
+                    "code": "ENGAGED",
+                    "command": "set_weight",
+                    "message": "Refused: Stock mode owns the motor",
+                }
+                assert replies == []
+                assert bridge.target_weight_lb == before[0]
+            finally:
+                bridge._controller = None
+                bridge.mock_mode = True
+                bridge.state = before[1]
 
 
 @pytest.mark.parametrize("command", ["toggle_weight", "enable_weight", "disable_weight"])

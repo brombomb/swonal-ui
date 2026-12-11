@@ -85,11 +85,15 @@ export type OwedFrameResult =
   | null;
 
 /**
- * What a refusal of this client's step load meant ([OwedStepLoad.refused]): the part is owed, or it was on the motor
- * already (a live frame showed it: a step that keeps the weight, say, refused anyway because the weight is on), or
- * it is nothing of this client's step load to owe.
+ * What a refusal of this client's step load meant ([OwedStepLoad.refused]): the part is owed; nothing is owed, as a
+ * live frame shows its value on the motor, but only that frame does ('unconfirmed': this client's write never ran, so
+ * the value is what the motor held, or someone else's write, perhaps still in flight, and nothing tells which: the
+ * lifter is told to check the weight); nothing more to tell now ('applied': a part its own load_applied answered, one
+ * the motor shows another value for since it landed, a delivery's part still awaiting its load_applied
+ * ([OwedStepLoad.takeRefusalEnd] says how that wait ended), or an unconfirmed one while the rest of the step's load is
+ * still owed or awaited, whose end then says it); or it is nothing of this client's step load to owe.
  */
-export type OwedRefusal = 'owed' | 'applied' | false;
+export type OwedRefusal = 'owed' | 'applied' | 'unconfirmed' | false;
 
 /**
  * The wait before an owed load whose delivery was refused goes out again: 1 s, doubling per refused delivery in a
@@ -271,12 +275,14 @@ function endOfWait(sent: SentLoad): OwedFrameResult {
 
 /**
  * What a delivery's wait ended in: 'failed' when an error answered a part (the lifter was told already, and nothing
- * may say it loaded), 'changed' when someone else's value landed for a part (not all of it loaded), else 'loaded'.
+ * may say it loaded), 'changed' when someone else's value landed for a part, or a part was dropped before it went out
+ * ([SentLoad.dropped]: not all of it loaded, however the rest was answered), 'unconfirmed' when only a frame showed a
+ * part, else 'loaded'.
  */
 function waitEnd(sent: SentLoad): 'failed' | 'changed' | 'unconfirmed' | 'loaded' {
   const outcomes = [sent.outcome.accessory, sent.outcome.load];
   if (outcomes.includes('failed')) return 'failed';
-  if (outcomes.includes('changed')) return 'changed';
+  if (outcomes.includes('changed') || sent.dropped.accessory || sent.dropped.load) return 'changed';
   if (outcomes.includes('unconfirmed')) return 'unconfirmed';
   return 'loaded';
 }
@@ -488,7 +494,8 @@ export class OwedStepLoad {
     if (fresh && (sent.seen[key] || this.isOnMotor(sent, key))) {
       // Still awaited: a part that waits for its load_applied, which no frame lands ([frame]). With it on the motor
       // and this refusal its answer, nothing is left to wait for. (A frame showing it ended any other's wait.)
-      if (sent.awaiting[key]) {
+      const awaited = sent.awaiting[key];
+      if (awaited) {
         sent.awaiting[key] = false;
         // Refused, so this request's own write never ran: only the frame shows the value (someone else's write, which
         // may still be in flight and fail), so it isn't known to have loaded, and no load_applied will say it did.
@@ -496,9 +503,21 @@ export class OwedStepLoad {
         // That ended the wait with nothing owed: said at once ([takeRefusalEnd]), as [frame] says it for a part shown.
         if (!isAwaiting(sent) && this.owed === null) this.refusalEnd = endOfWait(sent);
       }
+      // Its own load_applied answered it already: this refusal can't be that request's, and it loaded.
+      const confirmed = !awaited && sent.request[key] !== null && sent.seen[key] && sent.outcome[key] === null;
+      // Seen land, but the motor shows something else now: someone else changed it since, which stands.
+      const showsNow = this.isOnMotor(sent, key);
       if (key === 'accessory') sent.accessory = null;
       else sent.load = null;
-      return 'applied';
+      if (awaited || confirmed || !showsNow) return 'applied';
+      // Otherwise (a step load, not a delivery, or a delivery's part only a frame showed) nothing is owed, as the
+      // motor shows the value, but only a frame shows it: what the motor held before this send, or someone else's
+      // write still in flight that can fail. Frames don't tell them apart (a daemon shows a write's target before the
+      // write returns, and a write takes as long as it takes), so it fails closed: unconfirmed. Kept on the send, so
+      // with the rest of the step's load still owed or awaited, how that ends says it (a delivery keeps the outcome
+      // of a part it doesn't carry): the owed notice isn't replaced meanwhile ('applied': nothing to tell now).
+      sent.outcome[key] = 'unconfirmed';
+      return this.owed !== null || isAwaiting(sent) ? 'applied' : 'unconfirmed';
     }
     // Answered: a refused part of a delivery is owed again (or given up), not awaited on the motor. Only a part the
     // delivery itself sent counts toward its backoff, not one kept from an earlier send it didn't carry.
@@ -738,8 +757,9 @@ export class OwedStepLoad {
       if (key === 'accessory') this.lastSent.accessory = null;
       else this.lastSent.load = null;
       this.lastSent.awaiting[key] = false;
-      // Set by the lifter: however it ended before, it is set now.
+      // Set by the lifter: however it ended before (dropped before a delivery went out included), it is set now.
       this.lastSent.outcome[key] = null;
+      this.lastSent.dropped[key] = false;
     }
     if (this.owed === null) {
       const sent = this.lastSent;

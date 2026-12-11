@@ -101,11 +101,22 @@ describe('the web client owes a step load refused while the weight is on (server
       'owedStepLoad.refused( msg.command, msg.code, workoutStartSeqRef.current, performance.now(), messageSeq'
     );
     expect(error.slice(owe)).toContain("if (owed === 'owed') notice = STEP_LOAD_OWED_WEIGHT_ON;");
-    // Already on the motor (a step that keeps the weight, refused anyway): nothing to load, nothing to tell.
+    // Only a frame shows it on the motor (a step that keeps the weight, refused anyway, or someone else's write):
+    // nothing to load, but the lifter is told to check the weight, kept as a delivery's unconfirmed notice is.
+    expect(error.indexOf("else if (owed === 'unconfirmed') notice = STEP_LOAD_UNCONFIRMED_REFUSED;")).toBeGreaterThan(
+      owe
+    );
+    expect(isUnconfirmedLoadNotice(STEP_LOAD_UNCONFIRMED_REFUSED)).toBe(true);
+    expect(isStepLoadRefusal(STEP_LOAD_UNCONFIRMED_REFUSED)).toBe(false);
+    // Its own load_applied answered it, or its wait ends with the delivery's: nothing more to tell now.
     expect(error.slice(owe)).toContain("else if (owed === 'applied') {");
     // Kept until the step changes or it goes out, and the refused attachment is still declared meanwhile.
     expect(isStepLoadRefusal(STEP_LOAD_OWED_WEIGHT_ON)).toBe(true);
-    expect(error.indexOf('showMotorNotice(notice, null, isStepLoadRefusal(notice));')).toBeGreaterThan(owe);
+    expect(
+      error.indexOf(
+        'showMotorNotice(notice, null, isStepLoadRefusal(notice) || isUnconfirmedLoadNotice(notice));'
+      )
+    ).toBeGreaterThan(owe);
     expect(error).toContain('accessoryDeclaration.stepAttachmentRefused()');
   });
 
@@ -256,12 +267,23 @@ describe('the web client owes a step load refused while the weight is on (server
   it('drops the owed weight when the server names another lifter, as the message comes in', () => {
     // Compared with the lifter the server last named, not the one shown (that falls back to the first lifter).
     const session = between('session_state', 'workout_queued');
-    const changed = session.indexOf("if (typeof nextLifter === 'string' && nextLifter !== sessionLifterRef.current) {");
-    expect(changed).toBeGreaterThanOrEqual(0);
-    const body = session.slice(changed, session.indexOf('}', changed));
-    expect(body).toContain('sessionLifterRef.current = nextLifter;');
-    expect(body).toContain('owedLoadEmptied(owedStepLoad.lifterChanged());');
+    expect(session).toContain('sessionLifterSeen((msg.state as SharedSessionState | undefined)?.activeUserId);');
+    // Before the state is committed (setSessionState), so no frame handled ahead of the render can send it.
+    expect(session.indexOf('sessionLifterSeen(')).toBeLessThan(session.indexOf('setSessionState(msg.state);'));
     expect(session).not.toContain('activeUserIdRef');
+    const seen = callback('sessionLifterSeen');
+    const changed = seen.indexOf("if (typeof next !== 'string' || next === sessionLifterRef.current) return;");
+    expect(changed).toBeGreaterThanOrEqual(0);
+    const body = seen.slice(changed);
+    expect(body.indexOf('sessionLifterRef.current = next;')).toBeGreaterThan(0);
+    expect(body.indexOf('owedLoadEmptied(owedStepLoad.lifterChanged());')).toBeGreaterThan(0);
+    // The bootstrap's snapshot too, under the same guard as the state it commits, and before it.
+    const bootstrap = callback('refreshBootstrap');
+    const guard = bootstrap.indexOf('if (sessionStateWsSeqRef.current === sessionStateSeqAtStart) {');
+    const named = bootstrap.indexOf('sessionLifterSeen(data.sessionState?.activeUserId);');
+    expect(named).toBeGreaterThan(guard);
+    expect(named).toBeLessThan(bootstrap.indexOf('setSessionState(data.sessionState);'));
+    expect(hook).toContain('}, [applySharedSessionId, applyHeartRate, sessionSeenForOwedLoad, sessionLifterSeen]);');
     // Any other change of the named lifter (a bootstrap, say), once.
     const effect = hook.indexOf('if (sessionLifterRef.current === sessionLifter) return;');
     expect(effect).toBeGreaterThanOrEqual(0);
@@ -300,6 +322,7 @@ describe('the web client owes a step load refused while the weight is on (server
     expect(guard).toBeGreaterThanOrEqual(0);
     const guarded = bootstrap.slice(guard, bootstrap.indexOf('\n      }\n', guard));
     for (const update of [
+      'sessionLifterSeen(data.sessionState?.activeUserId);',
       'sessionSeenForOwedLoad(data.sessionState?.activeSessionId ?? null);',
       'applySharedSessionId(data.sessionState?.activeSessionId);',
       'setSessionState(data.sessionState);',
