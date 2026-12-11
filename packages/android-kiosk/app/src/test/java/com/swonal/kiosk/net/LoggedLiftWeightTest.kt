@@ -338,6 +338,12 @@ class LoggedLiftWeightTest {
         assertEquals(70.0, set.weightLb())
         assertEquals("chains", set.mode())
         assertEquals(20, set.modifierPct())
+        // Memory has that lift with its rep, as history does
+        val saved = savedBench()
+        assertEquals(70.0, saved?.weightLb)
+        assertEquals("chains", saved?.mode)
+        assertEquals(20, saved?.modifierPct)
+        assertEquals(1, saved?.lastReps)
     }
 
     @Test

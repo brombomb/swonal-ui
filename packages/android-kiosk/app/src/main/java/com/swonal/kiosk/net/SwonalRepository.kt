@@ -6678,7 +6678,8 @@ class SwonalRepository(
      * committed, [logRemoteSet] when it is the set shown): remembers it with the logged [reps], but
      * only for a lift that was seen and not logged before.
      * - Logged while the weight was still engaged ([LiftAtLog.engaged], mid-lift): what [frame] holds
-     *   then (the frame the log's snapshot read), and the reps after this log count as a newer lift
+     *   then (the frame the log's snapshot read; for a kiosk log whose count a later engagement started
+     *   after its snapshot, the frame and lift read with that count), and the reps after this log count as a newer lift
      *   ([liftSeq] moves on, and a release counts only the reps after this log: [consumedReps]). Only when the lift engaged
      *   at the snapshot was the logged lifter's on the logged exercise ([LiftAtLog.lifterId],
      *   [LiftAtLog.exerciseId]): a phone log for exercise X while Y was in hand on the kiosk, which
