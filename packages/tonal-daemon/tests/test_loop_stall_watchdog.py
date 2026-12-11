@@ -1166,7 +1166,7 @@ async def test_a_release_refused_after_a_failed_weight_off_leaves_the_weight_pos
     try:
         clock.now += LOOP_STALL_TIMEOUT_SEC + 0.1
         assert bridge._loop_stall.check() is True
-        bridge.weight_enabled = True  # e.g. an engage the stalled loop never got to cut
+        bridge.weight_enabled = False  # recorded off; the release's own WEIGHT OFF then fails
         board.broken = True  # the disengage before the release fails
         with pytest.raises(RuntimeError, match="motor port is not released"):
             await bridge.release_port()

@@ -4456,8 +4456,11 @@ class MotorBridge:
                         logger.error("Failed to disable resistance before port release: %s", exc)
                 if not self._loop_stall.begin_release():  # before the loop stops: no stall
                     # The watchdog has committed to exit (within LOOP_STALL_EXIT_GRACE_SEC): keep
-                    # the port, and the weight as the disengage above left it (possibly on if that
-                    # failed in a way it records, e.g. its own FAULT; a restart disengages first).
+                    # the port. A disengage above that failed on a link that can send one leaves
+                    # the weight counted as possibly on, as below; a restart disengages first.
+                    if release_off_failed and not self._read_only_link():
+                        self.weight_enabled = True
+                        self.state = "FAULT"
                     raise RuntimeError(
                         "The daemon is restarting after a telemetry-loop stall: the motor port is "
                         "not released (WEIGHT OFF attempted)"
