@@ -338,6 +338,12 @@ class DisengageOnRetiredLinkError(RuntimeError):
     mode): it says nothing about the current link, so it never counts as off."""
 
 
+class MotorPortReleasedError(RuntimeError):
+    """WEIGHT OFF while the motor port is released to Stock mode with the weight counted as
+    possibly on: nothing can be sent, so it is not acknowledged (REST 503, a WebSocket error),
+    and the weight stays counted as possibly on until the next Custom bring-up confirms off."""
+
+
 class DisengageNotConfirmedError(RuntimeError):
     """The link came up, but the board did not confirm resistance off after the disengage.
 
@@ -476,6 +482,9 @@ class MotorBridge:
         # The controller each disengage write still running (in flight, or a worker thread whose
         # caller was cancelled) was sent to, by _off_write_gen.
         self._off_write_ctrl: dict = {}
+        # When the latest disengage write (any writer) started (monotonic), for the fail-safe's
+        # check under the lock (see disable_resistance()).
+        self._off_write_last_start: Optional[float] = None
         # Failed loop stops in a row on the current link, kept apart from the frame-error streak:
         # only a disengage write that returns resets it, and LINK_LOST_IO_ERRORS of them declare
         # the link lost (see _supervise_loop_stop()).
@@ -1135,8 +1144,11 @@ class MotorBridge:
             raise DisengageNotConfirmedError(
                 "Motor board did not confirm resistance off: %s" % disengage_error
             ) from disengage_error
-        if possibly_on and not checked and not self._read_only_latch_off():
-            # Read-only: nothing was sent or checked, and the board's own latch doesn't read off.
+        if (not checked or self._read_only_link()) and not self._read_only_latch_off():
+            # Read-only: nothing was sent or checked, and the board's own latch doesn't read off
+            # in its newest sample. Also for an idle re-init whose latch read off at its start
+            # but turned on meanwhile (e.g. a firmware-handled button during the arm queries):
+            # nothing can be sent to turn it off, so never publish IDLE_WEIGHT_OFF over it.
             self.state = "FAULT"
             self.weight_enabled = True
             logger.critical(
@@ -1553,6 +1565,7 @@ class MotorBridge:
         link_gen = self._link_gen
         self._off_writes_in_flight += 1
         self._off_write_started[token] = time.monotonic()
+        self._off_write_last_start = self._off_write_started[token]
         self._off_write_ctrl[token] = ctrl
         in_thread = write is not None and not inspect.iscoroutinefunction(write)
         returned = False
@@ -1756,14 +1769,15 @@ class MotorBridge:
             and self.state == "STOCK_MODE"
             and self.weight_enabled
         ):
-            # The port is released to the Stock app: nothing is written here, so nothing is
-            # reported either. A weight the release counted as possibly on stays so until the
-            # next Custom bring-up disengages and confirms (it always does from Stock mode).
-            logger.warning(
-                "WEIGHT OFF while the motor port is released to Stock mode: nothing sent; the "
-                "weight stays counted as possibly on until the next Custom bring-up."
+            # The port is released to the Stock app: nothing can be written here, so this WEIGHT
+            # OFF is not acknowledged (a caller that retries until acknowledged keeps retrying),
+            # and nothing is reported off. A weight the release counted as possibly on stays so
+            # until the next Custom bring-up disengages and confirms (it always does from Stock).
+            raise MotorPortReleasedError(
+                "Motor port is released to Stock mode: WEIGHT OFF cannot be sent, and the weight "
+                "is counted as possibly on until Switch to Custom Mode confirms it off (use the "
+                "power switch if in doubt)"
             )
-            return
         if self._controller and not self.mock_mode:
             if not report_off:
                 # A fault event: a bring-up running now must not clear FAULT on its own settle
@@ -1821,23 +1835,32 @@ class MotorBridge:
                     "while it waited for the command lock."
                 )
                 return
+            last_start = self._off_write_last_start
             if (
                 not report_off
                 and self._off_write_gen != off_writes
                 and not self._off_writes_in_flight
                 and not self._off_write_failed
+                and last_start is not None
+                and time.monotonic() - last_start < TELEMETRY_LOOP_FAULT_RETRY_SEC
             ):
-                # Another disengage write started after this one was queued and returned (e.g.
-                # the cleanup of an enable that ended in this FAULT, which restarts the retry
-                # interval): the same write again right after it would only bypass the
-                # fail-safe's retry interval. The next failed tick sends it once the interval has
-                # passed, if the board is still not confirmed off. If that write failed, or none
-                # started, this one is sent.
+                # Another disengage write started after this one was queued, less than the retry
+                # interval ago, and returned (e.g. the cleanup of an enable that ended in this
+                # FAULT, or a WEIGHT OFF): the same write again right after it would only bypass
+                # the fail-safe's retry interval. The next failed tick sends it once the interval
+                # has passed, if the board is still not confirmed off. If that write failed, none
+                # started, or it started at least the retry interval ago (this stop is overdue,
+                # e.g. it waited behind other commands), this one is sent now.
                 logger.info(
                     "Telemetry-loop fail-safe disengage not sent: another disengage write went "
-                    "out while it waited for the command lock; the next one follows the retry "
-                    "interval."
+                    "out %.1f s ago while it waited for the command lock; the next one follows "
+                    "the retry interval.",
+                    time.monotonic() - last_start,
                 )
+                # The next one is spaced from that write, as if this stop had sent it.
+                prev = self._loop_fault_disengage_at
+                if prev is None or last_start > prev:
+                    self._loop_fault_disengage_at = last_start
                 return
             await self._disable_resistance_unlocked(report_off)
 
@@ -1925,7 +1948,12 @@ class MotorBridge:
         async with self._cmd_lock:
             self.maintenance_locked = bool(locked)
             if self.maintenance_locked and self.weight_enabled:
-                await self._disable_resistance_unlocked()
+                try:
+                    await self._disable_resistance_unlocked()
+                except MotorPortReleasedError as exc:
+                    # Stock mode: nothing can be sent. The lock still holds (it blocks the next
+                    # engage), and the weight stays counted as possibly on.
+                    logger.warning("Maintenance lock set without a WEIGHT OFF: %s", exc)
             return {
                 "maintenance_locked": self.maintenance_locked,
                 "weight_enabled": self.weight_enabled,
@@ -3433,11 +3461,18 @@ class MotorBridge:
             try:
                 ctrl = self._controller
                 release_off_failed = False
-                try:
-                    await self._disable_resistance_unlocked()
-                except Exception as exc:
-                    release_off_failed = True
-                    logger.error("Failed to disable resistance before port release: %s", exc)
+                if ctrl is None and not self.mock_mode and self.state == "STOCK_MODE":
+                    # The port is already released (a second Switch to Stock, or shutdown in
+                    # Stock mode): nothing to send, no command, and the record stays as it is.
+                    # (With no controller on a lost link, between reconnect attempts, the
+                    # disengage below raises, so the weight stays counted as possibly on.)
+                    pass
+                else:
+                    try:
+                        await self._disable_resistance_unlocked()
+                    except Exception as exc:
+                        release_off_failed = True
+                        logger.error("Failed to disable resistance before port release: %s", exc)
                 # This release's own disengage failed (e.g. on a lost link, or one declared lost
                 # while it waited behind a hung write) and either the link is lost or an earlier
                 # disengage write to this controller is still running (a worker thread whose stop
