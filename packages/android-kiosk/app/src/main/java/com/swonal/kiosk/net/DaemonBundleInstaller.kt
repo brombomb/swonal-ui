@@ -364,6 +364,12 @@ object DaemonBundleInstaller {
     )
     private val ALLOWED_PREFIXES = listOf("src/", "swolectl/")
 
+    /**
+     * A cancelled update whose undo couldn't put the previous daemon tree back. The update keeps the
+     * motor locked as for [DeployResult.Failed.needsRestore], then lets the cancellation through.
+     */
+    class RestoreFailedCancellation(message: String) : CancellationException(message)
+
     sealed class DeployResult {
         data object StagedNeedsRestart : DeployResult()
         data object SkippedNotInstalled : DeployResult()
@@ -611,7 +617,7 @@ object DaemonBundleInstaller {
                         "a cancelled update couldn't put the previous tonal-daemon back; its files are kept under " +
                             "/data/swonal/packages and /data/adb for manual recovery (see the README)"
                     )
-                    throw CancellationException("Daemon deploy cancelled; putting the previous daemon back failed")
+                    throw RestoreFailedCancellation("Daemon deploy cancelled; putting the previous daemon back failed")
                 }
                 throw CancellationException("Daemon deploy cancelled; the previous daemon was restored")
             }

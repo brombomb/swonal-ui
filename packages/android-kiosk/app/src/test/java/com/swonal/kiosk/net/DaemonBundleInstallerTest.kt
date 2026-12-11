@@ -605,6 +605,7 @@ class DaemonBundleInstallerTest {
     fun `a cancel during the swap whose rollback fails keeps every tree and doesn't claim a restore`(@TempDir tmpDir: Path) {
         lateinit var job: Job
         var cancelMessage: String? = null
+        var cancel: CancellationException? = null
         val host = RecordingDeployHost(
             onSwap = { job.cancel() },
             rollbackResult = RootShell.CommandResult(1, "", "rollback: could not put the previous daemon tree back")
@@ -616,6 +617,7 @@ class DaemonBundleInstallerTest {
                     deploy(writeDaemonBundle(tmpDir), tmpDir.resolve("stage").toFile(), host)
                 } catch (e: CancellationException) {
                     cancelMessage = e.message
+                    cancel = e
                     throw e
                 }
             }
@@ -629,6 +631,8 @@ class DaemonBundleInstallerTest {
             "nothing is removed after a failed rollback: the trees left are needed for manual recovery"
         )
         assertEquals("Daemon deploy cancelled; putting the previous daemon back failed", cancelMessage)
+        // The update reads this to keep the motor locked until reboot and keep the pending-install record.
+        assertTrue(cancel is DaemonBundleInstaller.RestoreFailedCancellation, cancel.toString())
         assertTrue(host.errors.any { it.contains("could not put the previous daemon tree back") }, host.errors.toString())
         assertNotNull(AppUpdateManager.updatesBlockedUntilRestart(), "another update's swap would delete the kept backup")
         AppUpdateManager.clearUpdatesBlockedForTest()

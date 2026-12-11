@@ -799,6 +799,7 @@ object AppUpdateManager {
             // The APK won't be installed, so the new daemon mustn't stay either.
             if (daemonSwapped && !withContext(NonCancellable) { runCatching { rollbackDaemon() }.getOrDefault(false) }) {
                 blockUpdatesUntilRestart(ROLLBACK_FAILED_BLOCK_REASON)
+                throw DaemonBundleInstaller.RestoreFailedCancellation("Update cancelled before pm install; putting the previous daemon back failed")
             }
             throw CancellationException("Update cancelled before pm install")
         }
@@ -1226,6 +1227,14 @@ object AppUpdateManager {
         var keepPendingInstall = false
         // Keep the maintenance lock, but not the update's ownership, until the Tonal restarts.
         var keepLockUntilRestart = false
+        // The previous daemon tree couldn't be put back: the motor stays locked until reboot, and the
+        // pending-install record stays too (marked handed over once the marker is on disk), so a kiosk
+        // that starts again in this boot still locks it if the marker couldn't be saved.
+        suspend fun keepLockedForManualRestore() {
+            keepLockUntilRestart = true
+            keepPendingInstall = true
+            withContext(NonCancellable) { keepMotorLockedUntilReboot(context, localDaemonUrl, pendingStore.takeIf { pendingRecorded }) }
+        }
         try {
             onProgress(0, "Connecting to GitHub Releases...")
             val checksums = update.checksumManifestUrl?.let { fetchChecksumManifest(it) }
@@ -1448,8 +1457,7 @@ object AppUpdateManager {
                                     // The previous daemon tree needs restoring by hand: no APK alone, no
                                     // other update in this process, and the motor locked until reboot.
                                     blockUpdatesUntilRestart("the previous tonal-daemon needs restoring first (see the README)")
-                                    keepLockUntilRestart = true
-                                    withContext(NonCancellable) { keepMotorLockedUntilReboot(context, localDaemonUrl, null) }
+                                    keepLockedForManualRestore()
                                 }
                                 val retry = if (deployRes.retryable) " Please retry." else ""
                                 return@withContext UpdateInstallResult.Failed(
@@ -1564,8 +1572,10 @@ object AppUpdateManager {
                             ""
                         } else {
                             blockUpdatesUntilRestart(ROLLBACK_FAILED_BLOCK_REASON)
+                            keepLockedForManualRestore()
                             " (putting the previous tonal-daemon back failed too; its files are kept under " +
-                                "/data/swonal/packages and /data/adb for manual recovery: see the README)"
+                                "/data/swonal/packages and /data/adb for manual recovery: see the README). " +
+                                com.swonal.kiosk.util.DevicePower.LOCKED_UNTIL_REBOOT_MESSAGE
                         }
                         return@withContext UpdateInstallResult.Failed(
                             "Install failed: $errDetail$restoreNote",
@@ -1615,6 +1625,8 @@ object AppUpdateManager {
             }
             UpdateInstallResult.FallbackInstallerLaunched(finalFile)
         } catch (e: CancellationException) {
+            // Cancelled, and undoing the daemon swap failed: locked as for a deploy that needs restoring.
+            if (e is DaemonBundleInstaller.RestoreFailedCancellation) keepLockedForManualRestore()
             runCatching { patchFile.delete() }
             runCatching { tmpFile.delete() }
             throw e

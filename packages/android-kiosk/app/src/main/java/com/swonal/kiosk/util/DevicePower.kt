@@ -121,7 +121,21 @@ object DevicePower {
      */
     fun markLockedUntilReboot(context: Context): Boolean {
         lockedUntilReboot.set(true)
-        return writeMarker(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE), bootId(), SystemClock.elapsedRealtime())
+        return recordMarker(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE), bootId(), SystemClock.elapsedRealtime())
+    }
+
+    /**
+     * Set while the last marker write didn't reach the disk. `commit()` puts the values in the
+     * in-memory map even when the disk write fails, so this process could read a marker that a
+     * later one won't find.
+     */
+    private val markerUnconfirmed = AtomicBoolean(false)
+
+    /** [writeMarker], remembering whether it reached the disk ([markerUnconfirmed]). */
+    internal fun recordMarker(prefs: android.content.SharedPreferences, bootId: String?, elapsedMs: Long): Boolean {
+        val written = runCatching { writeMarker(prefs, bootId, elapsedMs) }.getOrDefault(false)
+        markerUnconfirmed.set(!written)
+        return written
     }
 
     /** Writes the marker [restoreLockedUntilReboot] reads; returns `commit()`'s result. */
@@ -194,10 +208,15 @@ object DevicePower {
     /**
      * Whether this boot's locked-until-reboot marker is on disk, read as [restoreLockedUntilReboot]
      * reads it but changing nothing. Not [lockedUntilReboot]: that is set in memory before the marker
-     * is written, also when writing it then fails.
+     * is written, also when writing it then fails. False while this process's last write of it
+     * failed, though the in-memory map may hold it ([markerUnconfirmed]).
      */
     fun markedLockedUntilReboot(context: Context): Boolean =
-        markedThisBoot(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE), bootId(), SystemClock.elapsedRealtime())
+        markedOnDisk(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE), bootId(), SystemClock.elapsedRealtime())
+
+    /** [markedLockedUntilReboot] on [prefs]: [markedThisBoot], unless the last marker write failed. */
+    internal fun markedOnDisk(prefs: android.content.SharedPreferences, currentBootId: String?, nowElapsedMs: Long): Boolean =
+        !markerUnconfirmed.get() && markedThisBoot(prefs, currentBootId, nowElapsedMs)
 
     /** [markedLockedUntilReboot] on [prefs], with this boot's [currentBootId] and uptime [nowElapsedMs]. */
     internal fun markedThisBoot(prefs: android.content.SharedPreferences, currentBootId: String?, nowElapsedMs: Long): Boolean {

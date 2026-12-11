@@ -101,17 +101,41 @@ class AppUpdateManagerTest {
     fun `an update cancelled before pm install whose rollback fails refuses further updates`() {
         AppUpdateManager.clearUpdatesBlockedForTest()
         lateinit var job: Job
+        val thrown = mutableListOf<Throwable>()
         try {
             runBlocking {
                 job = launch {
                     job.cancel()
-                    AppUpdateManager.installStagedApk(INSTALL_CMD, daemonSwapped = true, runRoot = { null }, rollbackDaemon = { false })
+                    try {
+                        AppUpdateManager.installStagedApk(INSTALL_CMD, daemonSwapped = true, runRoot = { null }, rollbackDaemon = { false })
+                    } catch (e: Throwable) {
+                        thrown += e
+                        throw e
+                    }
                 }
                 job.join()
             }
 
             assertTrue(job.isCancelled)
             assertNotNull(AppUpdateManager.updatesBlockedUntilRestart(), "another update's swap would delete the kept previous daemon")
+            // The update reads this to keep the motor locked until reboot and keep the pending-install record.
+            assertTrue(thrown.single() is DaemonBundleInstaller.RestoreFailedCancellation, thrown.toString())
+
+            // A rollback that worked is a plain cancel: nothing needs restoring.
+            thrown.clear()
+            runBlocking {
+                job = launch {
+                    job.cancel()
+                    try {
+                        AppUpdateManager.installStagedApk(INSTALL_CMD, daemonSwapped = true, runRoot = { null }, rollbackDaemon = { true })
+                    } catch (e: Throwable) {
+                        thrown += e
+                        throw e
+                    }
+                }
+                job.join()
+            }
+            assertFalse(thrown.single() is DaemonBundleInstaller.RestoreFailedCancellation, thrown.toString())
         } finally {
             AppUpdateManager.clearUpdatesBlockedForTest()
         }

@@ -80,16 +80,21 @@ class PendingInstallTest {
     }
 
     /** SharedPreferences whose `commit()` reaches the "disk" ([disk]) only if [commitSucceeds]. */
-    private class DiskPrefs(var commitSucceeds: Boolean) : android.content.SharedPreferences {
+    /**
+     * [cachesFailedCommits]: like Android's, a failed `commit()` still updates the in-memory map
+     * ([memory], which the getters read), just not [disk].
+     */
+    private class DiskPrefs(var commitSucceeds: Boolean, val cachesFailedCommits: Boolean = false) : android.content.SharedPreferences {
         val disk = mutableMapOf<String, Any?>()
-        override fun getAll(): MutableMap<String, *> = HashMap(disk)
-        override fun getString(key: String?, defValue: String?): String? = disk[key] as? String ?: defValue
+        val memory = mutableMapOf<String, Any?>()
+        override fun getAll(): MutableMap<String, *> = HashMap(memory)
+        override fun getString(key: String?, defValue: String?): String? = memory[key] as? String ?: defValue
         override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? = defValues
-        override fun getInt(key: String?, defValue: Int): Int = disk[key] as? Int ?: defValue
-        override fun getLong(key: String?, defValue: Long): Long = disk[key] as? Long ?: defValue
-        override fun getFloat(key: String?, defValue: Float): Float = disk[key] as? Float ?: defValue
-        override fun getBoolean(key: String?, defValue: Boolean): Boolean = disk[key] as? Boolean ?: defValue
-        override fun contains(key: String?): Boolean = disk.containsKey(key)
+        override fun getInt(key: String?, defValue: Int): Int = memory[key] as? Int ?: defValue
+        override fun getLong(key: String?, defValue: Long): Long = memory[key] as? Long ?: defValue
+        override fun getFloat(key: String?, defValue: Float): Float = memory[key] as? Float ?: defValue
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean = memory[key] as? Boolean ?: defValue
+        override fun contains(key: String?): Boolean = memory.containsKey(key)
         override fun registerOnSharedPreferenceChangeListener(listener: android.content.SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
         override fun unregisterOnSharedPreferenceChangeListener(listener: android.content.SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
         override fun edit(): android.content.SharedPreferences.Editor = object : android.content.SharedPreferences.Editor {
@@ -103,6 +108,7 @@ class PendingInstallTest {
             override fun remove(key: String?) = apply { if (key != null) pending[key] = null }
             override fun clear() = apply { }
             override fun commit(): Boolean {
+                if (commitSucceeds || cachesFailedCommits) memory.putAll(pending)
                 if (!commitSucceeds) return false
                 disk.putAll(pending)
                 return true
@@ -120,6 +126,31 @@ class PendingInstallTest {
         val working = DiskPrefs(commitSucceeds = true)
         assertTrue(com.swonal.kiosk.util.DevicePower.writeMarker(working, "boot-a", 9_000L))
         assertEquals(setOf("boot-a", 9_000L), working.disk.values.toSet())
+    }
+
+    @Test
+    fun `a reboot marker whose commit failed doesn't count as on disk, though Android keeps it in memory`() {
+        val power = com.swonal.kiosk.util.DevicePower
+        val prefs = DiskPrefs(commitSucceeds = false, cachesFailedCommits = true)
+        try {
+            assertFalse(power.recordMarker(prefs, "boot-a", 9_000L))
+            assertTrue(prefs.disk.isEmpty())
+            assertTrue(power.markedThisBoot(prefs, "boot-a", 9_500L), "the in-memory map has it")
+            assertFalse(power.markedOnDisk(prefs, "boot-a", 9_500L), "but the next process won't find it")
+            // So a committed install that wasn't handed over hands off; it isn't cleared on the cached marker.
+            val record = PendingInstall.Record("boot-a", 5_000L, "10/1000", restartDaemon = true)
+            assertEquals(
+                PendingInstall.Startup.HANDOFF,
+                PendingInstall.decideAtStartup(record, sameBoot = true, InstalledApk.NEW, rebootLocked = power.markedOnDisk(prefs, "boot-a", 9_500L))
+            )
+
+            // Once a write reaches the disk, it counts again.
+            prefs.commitSucceeds = true
+            assertTrue(power.recordMarker(prefs, "boot-a", 9_600L))
+            assertTrue(power.markedOnDisk(prefs, "boot-a", 9_700L))
+        } finally {
+            power.recordMarker(DiskPrefs(commitSucceeds = true), "boot-a", 0L)
+        }
     }
 
     @Test
