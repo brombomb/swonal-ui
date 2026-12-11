@@ -62,7 +62,8 @@ comparisons, and the exercise chart.
 - Month grid, week starting on the profile's day, today highlighted, future days greyed.
 - Previous/next month arrows and a **Today** button.
 - Workout days shaded in 4 levels by that day's volume compared with the lifter's own last 90 days
-  (one shade when there's too little history).
+  (one shade when there's too little history), in History's load colors: mint, yellow, orange,
+  pink-red, the same scale as the Summary body map.
 - Tap a day: one workout opens it; several show a short list first.
 
 ## 6. Week and month summaries
@@ -78,11 +79,13 @@ comparisons, and the exercise chart.
   "Legs / Posterior".
 - **Body map** (above the muscle-group bars): front and back figures with each muscle shaded in 4
   levels by its weighted sets in the period, relative to the period's most-worked muscle, with a
-  "Lighter → More" legend. It counts the same sets as the bars. A catalog exercise counts each
-  primary muscle of its muscle profile as 1 set and each secondary one as 0.5. An exercise without a
-  profile counts its own muscle tags (the first as primary); broad tags such as "Chest" aren't drawn.
-  The figures and muscle names are the web History page's muscle map. Display-only (the regions are
-  too small to tap); the bars keep the numbers.
+  "Lighter → More" legend. The levels go mint, yellow, orange, pink-red (the web muscle map's
+  low/mid/high load colors, with orange between, shared with the Calendar), deeper on the light
+  theme; they don't follow the lifter's accent. Untrained muscles stay gray. It counts the same sets
+  as the bars. A catalog exercise counts each primary muscle of its muscle profile as 1 set and each
+  secondary one as 0.5. An exercise without a profile counts its own muscle tags (the first as
+  primary); broad tags such as "Chest" aren't drawn. The figures and muscle names are the web History
+  page's muscle map. Display-only (the regions are too small to tap); the bars keep the numbers.
 
 ## 7. Workout detail
 
