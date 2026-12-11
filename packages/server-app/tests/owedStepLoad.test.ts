@@ -1458,13 +1458,24 @@ describe('flaggedStepLoadMessages: what a step load or a delivery sends', () => 
   });
 
   it('names the lifter a weight is for, on the weight only, also when an owed one is delivered', () => {
-    const forA: WeightLoad = { ...LOAD, forUserId: 'lifter-a' };
+    const forA: WeightLoad = { ...LOAD, forUserId: 'lifter-a', forSessionId: 'workout-1' };
     const sent = flaggedStepLoadMessages({ accessory: 'BAR', load: forA });
     expect(sent[0]).toEqual({ type: 'set_accessory', accessory: 'BAR', require_disengaged: true });
-    expect(sent[1]).toMatchObject({ type: 'set_weight', weight_lb: 60, require_disengaged: true, forUserId: 'lifter-a' });
+    expect(sent[1]).toMatchObject({
+      type: 'set_weight',
+      weight_lb: 60,
+      require_disengaged: true,
+      forUserId: 'lifter-a',
+      forSessionId: 'workout-1',
+    });
     expect(flaggedStepLoadMessages({ accessory: null, load: LOAD })[0]).not.toHaveProperty('forUserId');
-    // Owed while the weight was on, then delivered: still named for its lifter, so server-app can refuse it if
-    // another lifter is active there by the time it arrives.
+    expect(flaggedStepLoadMessages({ accessory: null, load: LOAD })[0]).not.toHaveProperty('forSessionId');
+    // Free Lift: no workout, named as such.
+    expect(flaggedStepLoadMessages({ accessory: null, load: { ...forA, forSessionId: null } })[0]).toMatchObject({
+      forSessionId: null,
+    });
+    // Owed while the weight was on, then delivered: still named for its lifter and workout, so server-app can refuse
+    // it if either isn't the current one there when it arrives.
     const owed = new OwedStepLoad();
     owed.sent(null, forA, STEP, 0);
     expect(owed.refused('set_weight', 'ENGAGED', STEP, 0, next())).toBe('owed');
@@ -1473,6 +1484,7 @@ describe('flaggedStepLoadMessages: what a step load or a delivery sends', () => 
     expect(delivery && 'deliver' in delivery ? flaggedStepLoadMessages(delivery.deliver)[0] : null).toMatchObject({
       type: 'set_weight',
       forUserId: 'lifter-a',
+      forSessionId: 'workout-1',
     });
   });
 

@@ -183,8 +183,9 @@ export function flaggedStepLoadMessages(
   if (accessory) messages.push(withRequest(setAccessoryMessage(accessory, true), requests.accessory));
   if (load) {
     const weight = setWeightMessage(load.weightLb, load.mode, load.modifierPct, true);
-    // The lifter it is for: server-app refuses it if another lifter is active by the time it arrives.
+    // What it is for (lifter, workout): server-app refuses it on receipt if either isn't the current one there.
     if (load.forUserId) weight.forUserId = load.forUserId;
+    if (load.forSessionId !== undefined) weight.forSessionId = load.forSessionId;
     messages.push(withRequest(weight, requests.load));
   }
   return messages;

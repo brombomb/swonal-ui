@@ -5,7 +5,7 @@ import {
   finishFailedNotice,
   LOAD_REFUSED_LINK_LOST,
   LOAD_REFUSED_LOCKED,
-  STEP_LOAD_REFUSED_LIFTER_CHANGED,
+  STEP_LOAD_REFUSED_NOT_CURRENT,
   refusalNotice,
   STEP_LOAD_REFUSED_WEIGHT_ON,
   STEP_LOAD_REFUSED_LINK_LOST,
@@ -105,8 +105,8 @@ describe('refusalNotice', () => {
     expect(refusalNotice({ type: 'error', command: 'set_weight', code: 'LINK_LOST' })).toBe(LOAD_REFUSED_LINK_LOST);
     expect(refusalNotice({ type: 'error', command: 'set_accessory', code: 'LOCKED' })).toBe(LOAD_REFUSED_LOCKED);
     // server-app refused a step's weight meant for a lifter no longer active: not loaded, and the lifter is told.
-    expect(refusalNotice({ type: 'error', command: 'set_weight', code: 'LIFTER_CHANGED' }, true)).toBe(
-      STEP_LOAD_REFUSED_LIFTER_CHANGED
+    expect(refusalNotice({ type: 'error', command: 'set_weight', code: 'NOT_CURRENT' }, true)).toBe(
+      STEP_LOAD_REFUSED_NOT_CURRENT
     );
   });
 
@@ -140,7 +140,7 @@ describe('refusalNotice', () => {
     expect(isStepLoadRefusal(STEP_LOAD_REFUSED_WEIGHT_ON)).toBe(true);
     expect(isStepLoadRefusal(STEP_LOAD_REFUSED_LINK_LOST)).toBe(true);
     // Kept until the step changes: the lifter now lifting still has to set that weight.
-    expect(isStepLoadRefusal(STEP_LOAD_REFUSED_LIFTER_CHANGED)).toBe(true);
+    expect(isStepLoadRefusal(STEP_LOAD_REFUSED_NOT_CURRENT)).toBe(true);
     expect(isStepLoadRefusal(LOAD_REFUSED_LINK_LOST)).toBe(false);
     expect(refusalNotice({ type: 'error', command: 'set_weight', code: 'ENGAGED', origin: 'other-client' }, true)).toBeNull();
   });

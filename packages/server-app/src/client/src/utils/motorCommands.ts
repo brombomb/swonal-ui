@@ -18,10 +18,11 @@ export interface WeightLoad {
    */
   auto?: { exerciseId: string; targetReps: number };
   /**
-   * The lifter this weight is for: server-app refuses it (LIFTER_CHANGED) if another lifter is active there by the
-   * time it arrives, so a load on its way when a switch is committed never loads for the next lifter.
+   * What this weight is for, as server-app commits it: the lifter, and the workout (null: none, Free Lift). server-app
+   * refuses it on receipt (NOT_CURRENT) if either isn't the current one there; one it already forwarded isn't undone.
    */
   forUserId?: string;
+  forSessionId?: string | null;
 }
 
 /** The load a routine [step] asks for: its weight, mode and modifier, and for an AUTO step what picks the lifter's. */
@@ -207,13 +208,13 @@ export function isStepLoadRefusal(notice: string): boolean {
     notice === STEP_LOAD_REFUSED_LINK_LOST ||
     notice === STEP_LOAD_OWED_WEIGHT_ON ||
     notice === STEP_LOAD_NOT_LOADED ||
-    notice === STEP_LOAD_REFUSED_LIFTER_CHANGED
+    notice === STEP_LOAD_REFUSED_NOT_CURRENT
   );
 }
 export const LOAD_REFUSED_LOCKED = "The kiosk is locked, so that change didn't load.";
-/** server-app refused a step's weight meant for a lifter who is no longer the active one (LIFTER_CHANGED). */
-export const STEP_LOAD_REFUSED_LIFTER_CHANGED =
-  "Another lifter was picked before this step's weight reached the motor, so it was not loaded. Set the weight for the lifter now lifting.";
+/** server-app refused a step's weight meant for a lifter or workout that is no longer the current one (NOT_CURRENT). */
+export const STEP_LOAD_REFUSED_NOT_CURRENT =
+  "Another lifter or workout was picked before this step's weight reached the motor, so it was not loaded. Set the weight for what is on screen now.";
 
 /**
  * Whether this client's last set_weight and last set_accessory were each app-made (a step's), kept apart so a
@@ -247,7 +248,7 @@ export function refusalNotice(
   }
   if (msg.code === 'LINK_LOST') return appLoad ? STEP_LOAD_REFUSED_LINK_LOST : LOAD_REFUSED_LINK_LOST;
   if (msg.code === 'LOCKED') return LOAD_REFUSED_LOCKED;
-  if (msg.code === 'LIFTER_CHANGED') return STEP_LOAD_REFUSED_LIFTER_CHANGED;
+  if (msg.code === 'NOT_CURRENT') return STEP_LOAD_REFUSED_NOT_CURRENT;
   if (msg.code === undefined && msg.command === 'set_weight' && typeof msg.message === 'string' && msg.message) {
     return msg.message;
   }

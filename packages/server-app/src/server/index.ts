@@ -835,24 +835,28 @@ export async function createSwonalServer(
           // its board link down. An unflagged one is the kiosk touchscreen's own pick or engage handoff, sent here
           // while the kiosk's local daemon link is down: the daemon turns the weight off first and runs the enable
           // behind it on the attachment shown, as it does over the kiosk's local link.
-          // A flagged weight names the lifter it is for: refused, before anything reaches the motor, if another
-          // lifter is active here by now (a switch committed while it was on its way), so it never loads for them.
-          // Its request is never routed, so no load_applied can report it loaded. Not passed on to the daemon.
+          // A flagged weight names what it is for, as this server commits it: the lifter and the workout (null: Free
+          // Lift). Checked on receipt: refused if either isn't the current one here (a switch or another workout
+          // committed while it was on its way), never forwarded, and its request never routed, so no load_applied can
+          // report it loaded. A weight forwarded before such a change isn't undone by it. Not passed on to the daemon.
           const forUserId = msg.forUserId;
+          const forSessionId = msg.forSessionId;
           delete msg.forUserId;
+          delete msg.forSessionId;
+          const current = sessionCoordinator.getState();
           if (
             type === 'set_weight' &&
             clientFlagged &&
-            typeof forUserId === 'string' &&
-            forUserId !== sessionCoordinator.getState().activeUserId
+            ((typeof forUserId === 'string' && forUserId !== current.activeUserId) ||
+              ((typeof forSessionId === 'string' || forSessionId === null) && forSessionId !== current.activeSessionId))
           ) {
-            console.warn('[ws] refused a step weight for a lifter who is no longer active');
+            console.warn('[ws] refused a step weight for a lifter or workout no longer current');
             client.send(
               JSON.stringify({
                 type: 'error',
-                code: 'LIFTER_CHANGED',
+                code: 'NOT_CURRENT',
                 command: 'set_weight',
-                message: 'Refused: another lifter is active',
+                message: 'Refused: another lifter or workout is current',
               })
             );
             return;

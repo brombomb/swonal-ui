@@ -81,8 +81,8 @@ describe('the web client asks for step loads and never turns the weight off to m
 
   it('names the lifter of every step load made for a lifter, so the kiosk drops it after a switch', () => {
     // Its count of lifter changes too, so server-app never owes its weight for a lifter chosen meanwhile.
-    expect(callback('logCompletedSet')).toMatch(/const lifterId = activeUser\.id;[\s\S]*await [\s\S]*sendStepIntent\([\s\S]*?,\s*lifterId,\s*lifterSeq\s*\)/);
-    expect(callback('startWorkoutTemplate')).toMatch(/sendStepIntent\([\s\S]*?,\s*targetUserId,\s*lifterSeq\s*\)/);
+    expect(callback('logCompletedSet')).toMatch(/const lifterId = activeUser\.id;[\s\S]*await [\s\S]*sendStepIntent\([\s\S]*?,\s*lifterId,\s*lifterSeq,\s*sessionId\s*\)/);
+    expect(callback('startWorkoutTemplate')).toMatch(/sendStepIntent\([\s\S]*?,\s*targetUserId,\s*lifterSeq,[\s\S]*?session\?\.id \?\? null\s*\)/);
     const step = callback('stepRoutine');
     expect(step.match(/sendStepIntent\(/g)).toHaveLength(2);
     expect(step.match(/activeUser\?\.id\s*\)/g)).toHaveLength(2);

@@ -4,6 +4,7 @@ import type { AddressInfo } from 'net';
 import { prisma } from '../src/server/db';
 import { createSwonalServer, LOAD_ACK_ROUTE_MS, SwonalServerHandle } from '../src/server/index';
 import { DEFAULT_USERS } from '../prisma/seed';
+import { sessionCoordinator } from '../src/server/services/sessionState';
 
 // The daemon answers a flagged set_weight / set_accessory that went to the motor with load_applied, naming the
 // request the load named. The server forwards the load under an id of its own and sends the answer to the client whose
@@ -242,12 +243,13 @@ describe("the daemon's load_applied goes to the client whose load it answers", (
     // The order found in review: B's switch is committed here, then A's owed weight arrives (sent before this client
     // heard of the switch). Refused to its sender, and nothing goes to the motor.
     b.send(JSON.stringify({ type: 'set_active_user', userId: liftersB }));
+    await activeIs(liftersB);
     a.send(
       JSON.stringify({ type: 'set_weight', weight_lb: 60, require_disengaged: true, request: 'owed-a-x', forUserId: liftersA })
     );
-    await until('the refusal', () => gotA.some((m) => m.code === 'LIFTER_CHANGED'));
+    await until('the refusal', () => gotA.some((m) => m.code === 'NOT_CURRENT'));
     expect(gotA.filter((m) => m.type === 'error')).toEqual([
-      { type: 'error', code: 'LIFTER_CHANGED', command: 'set_weight', message: 'Refused: another lifter is active' },
+      { type: 'error', code: 'NOT_CURRENT', command: 'set_weight', message: 'Refused: another lifter or workout is current' },
     ]);
     // To its sender only: the other client switched, and its own loads were never refused.
     expect(gotB.some((m) => m.type === 'error')).toBe(false);
@@ -257,7 +259,7 @@ describe("the daemon's load_applied goes to the client whose load it answers", (
     a.send(
       JSON.stringify({ type: 'set_weight', weight_lb: 70, require_disengaged: true, request: 'owed-a-y', forUserId: liftersB })
     );
-    await until('the second refusal', () => gotA.some((m) => m.code === 'LIFTER_CHANGED'));
+    await until('the second refusal', () => gotA.some((m) => m.code === 'NOT_CURRENT'));
     // A weight for the lifter now active goes, without the lifter's name, and only its answer reaches its sender.
     const current = await load(a, {
       type: 'set_weight',
@@ -271,5 +273,70 @@ describe("the daemon's load_applied goes to the client whose load it answers", (
     expect(current).not.toHaveProperty('forUserId');
     await answer('set_weight', current.request);
     expect(appliedTo(gotA)).toEqual([{ type: 'load_applied', command: 'set_weight', request: 'owed-a-z' }]);
+  });
+
+  it("refuses a weight named for a workout another one replaced, for the same lifter: nothing reaches the motor", async () => {
+    const lifter = DEFAULT_USERS.USER_ONE_ID;
+    gotA.length = 0;
+    gotB.length = 0;
+    a.send(JSON.stringify({ type: 'set_active_user', userId: lifter }));
+    sessionCoordinator.setActiveSession('workout-1');
+    await until('workout 1 current', () =>
+      gotA.some((m) => m.type === 'session_state' && (m.state as { activeSessionId?: string }).activeSessionId === 'workout-1')
+    );
+    await weightOff();
+    const before = toDaemon.length;
+    try {
+      // The same lifter starts another workout (here, or in another browser), then the first workout's owed weight
+      // arrives: the lifter check passes, the workout's doesn't.
+      sessionCoordinator.setActiveSession('workout-2');
+      a.send(
+        JSON.stringify({
+          type: 'set_weight',
+          weight_lb: 60,
+          require_disengaged: true,
+          request: 'owed-w1',
+          forUserId: lifter,
+          forSessionId: 'workout-1',
+        })
+      );
+      await until('the refusal', () => gotA.some((m) => m.code === 'NOT_CURRENT'));
+      expect(gotA.filter((m) => m.type === 'error')).toEqual([
+        { type: 'error', code: 'NOT_CURRENT', command: 'set_weight', message: 'Refused: another lifter or workout is current' },
+      ]);
+      // Free Lift's weight (no workout) once a workout is current: refused too.
+      gotA.length = 0;
+      a.send(
+        JSON.stringify({ type: 'set_weight', weight_lb: 50, require_disengaged: true, forUserId: lifter, forSessionId: null })
+      );
+      await until('the Free Lift refusal', () => gotA.some((m) => m.code === 'NOT_CURRENT'));
+      // The current workout's weight goes, with neither name.
+      const current = await load(a, {
+        type: 'set_weight',
+        weight_lb: 45,
+        require_disengaged: true,
+        request: 'owed-w2',
+        forUserId: lifter,
+        forSessionId: 'workout-2',
+      });
+      expect(toDaemon.slice(before).filter((m) => m.type === 'set_weight')).toEqual([current]);
+      expect(current).not.toHaveProperty('forSessionId');
+      expect(current).not.toHaveProperty('forUserId');
+      await answer('set_weight', current.request);
+      expect(appliedTo(gotA)).toEqual([{ type: 'load_applied', command: 'set_weight', request: 'owed-w2' }]);
+      expect(gotB.some((m) => m.type === 'error')).toBe(false);
+    } finally {
+      sessionCoordinator.setActiveSession(null);
+    }
+    // No workout current (Free Lift): a weight named for none goes.
+    const freeLift = await load(a, {
+      type: 'set_weight',
+      weight_lb: 55,
+      require_disengaged: true,
+      forUserId: lifter,
+      forSessionId: null,
+    });
+    expect(freeLift.weight_lb).toBe(55);
+    expect(freeLift).not.toHaveProperty('forSessionId');
   });
 });

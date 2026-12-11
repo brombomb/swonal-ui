@@ -1055,10 +1055,18 @@ export function useSwonalState() {
    * ([owedStepLoad]) and sent once live frames have read the weight off for a moment (the lifter is told it loads
    * then), and a refused attachment is declared to the daemon ([accessoryDeclaration]) so a button press can't
    * engage on the old one meanwhile. Nothing owed survives a step change, a finish or a link loss, and a reconnect
-   * re-sends only a held attachment declaration. False when the socket is closed (nothing was sent).
+   * re-sends only a held attachment declaration. [sessionId]: the workout it is for (null: Free Lift), when the caller
+   * knows it ahead of the server's report (a workout start's reply, a set log's own); server-app refuses a weight for a
+   * lifter or workout no longer current when it receives it. False when the socket is closed (nothing was sent).
    */
   const sendStepIntent = useCallback(
-    (accessory: AccessoryType | null, load: WeightLoad | null, userId?: string, lifterSeq?: number): boolean => {
+    (
+      accessory: AccessoryType | null,
+      load: WeightLoad | null,
+      userId?: string,
+      lifterSeq?: number,
+      sessionId?: string | null
+    ): boolean => {
       const ws = wsRef.current;
       if (!ws || ws.readyState !== WebSocket.OPEN) return false;
       // A Docker Sync Hub has no local motor daemon; workouts are queued for the Tonal kiosk instead,
@@ -1086,11 +1094,13 @@ export function useSwonalState() {
       // weight: lifterSeq) with another lifter chosen since is left out: never sent, nor owed, for a lifter who
       // didn't choose it. The step's attachment still goes.
       const forLifter = weightForChosenLifter(load, userId, lifterSeq, lifterChangeSeqRef.current, chosenLifterRef.current);
-      // Named for its lifter (the one asked for, else the one chosen here), owed or not: server-app refuses it
-      // (LIFTER_CHANGED) if it has made another lifter active by the time it arrives, so a delivery on its way when
-      // a switch is committed there never loads for the next lifter.
+      // Named for what it is for, owed or not: its lifter (the one asked for, else the one chosen here) and workout
+      // (the one asked for, else the one the server last reported; null: Free Lift). server-app refuses it on receipt
+      // (NOT_CURRENT) if either isn't the current one there by then, so a delivery that reaches it after a switch or
+      // another workout is committed never loads; one it forwarded before that isn't undone (known limit).
       const lifter = userId || chosenLifterRef.current;
-      const sentLoad = forLifter && lifter ? { ...forLifter, forUserId: lifter } : forLifter;
+      const forSessionId = sessionId !== undefined ? sessionId : sharedSessionIdRef.current;
+      const sentLoad = forLifter && lifter ? { ...forLifter, forUserId: lifter, forSessionId } : forLifter;
       owedLoadEmptied(owedStepLoad.sent(accessory, sentLoad, workoutStartSeqRef.current, performance.now()));
       if (!accessory && !sentLoad) return true;
       appLoadSeqRef.current += 1;
@@ -2039,7 +2049,9 @@ export function useSwonalState() {
           ex ? resolveAccessory(ex.accessory, firstStep.accessory) : null,
           routineStepLoad(firstStep),
           targetUserId,
-          lifterSeq
+          lifterSeq,
+          // The workout this reply started: its session_state may not be here yet.
+          session?.id ?? null
         );
         // The socket closed while the server started it: the workout stands, its first load wasn't asked for.
         if (!asked) showMotorNotice(LOAD_NOT_SENT);
@@ -2311,14 +2323,15 @@ export function useSwonalState() {
             const ex = exercises.find((e) => e.id === nextStep.exerciseId);
             // For the lifter who logged the set: if another lifter became active while it was logged (a switch
             // keeps the session), a kiosk drops it instead of loading this lifter's next step for them. On
-            // server-app the flagged weight names this lifter and is refused there if another lifter is active by
-            // the time it arrives; a kiosk without step loads doesn't check it (known limit 19). With another lifter
+            // server-app the flagged weight names this lifter and workout and is refused on receipt if either isn't
+            // the current one there by then; a kiosk without step loads doesn't check it (known limit 19). With another lifter
             // chosen since this log began (lifterSeq), the weight is left out, never sent or owed for them.
             const asked = sendStepIntent(
               ex ? resolveAccessory(ex.accessory, nextStep.accessory) : null,
               routineStepLoad(nextStep),
               lifterId,
-              lifterSeq
+              lifterSeq,
+              sessionId
             );
             if (!asked) showMotorNotice(NEXT_LOAD_NOT_SENT);
           }

@@ -324,7 +324,11 @@ describe('the web client owes a step load refused while the weight is on (server
     // first (a switch committed there while the weight, or an owed one's delivery, was on its way).
     const intent = callback('sendStepIntent');
     expect(intent).toContain('const lifter = userId || chosenLifterRef.current;');
-    expect(intent).toContain('const sentLoad = forLifter && lifter ? { ...forLifter, forUserId: lifter } : forLifter;');
+    expect(intent).toContain('const forSessionId = sessionId !== undefined ? sessionId : sharedSessionIdRef.current;');
+    expect(intent).toContain('const sentLoad = forLifter && lifter ? { ...forLifter, forUserId: lifter, forSessionId } : forLifter;');
+    // A workout start names the workout its reply started (its session_state may come later); a set log, its own.
+    expect(callback('startWorkoutTemplate').replace(/\s+/g, ' ')).toContain('targetUserId, lifterSeq, // The workout this reply started: its session_state may not be here yet. session?.id ?? null );');
+    expect(callback('logCompletedSet').replace(/\s+/g, ' ')).toContain('lifterId, lifterSeq, sessionId );');
     expect(intent.indexOf('owedStepLoad.sent(accessory, sentLoad,')).toBeGreaterThan(intent.indexOf('const sentLoad ='));
     // Nothing but comments between the count and the drop: no return or guard can skip it.
     const afterCount = chosen.slice(chosen.indexOf('lifterChangeSeqRef.current += 1;') + 'lifterChangeSeqRef.current += 1;'.length);
@@ -346,7 +350,7 @@ describe('the web client owes a step load refused while the weight is on (server
     );
     expect(taken).toBeGreaterThan(0);
     expect(taken).toBeLessThan(log.indexOf('await '));
-    expect(log.replace(/\s+/g, ' ')).toContain('routineStepLoad(nextStep), lifterId, lifterSeq );');
+    expect(log.replace(/\s+/g, ' ')).toContain('routineStepLoad(nextStep), lifterId, lifterSeq, sessionId );');
     // So do a workout start's first step (count taken before its request) and a switch's suggested weight (taken
     // right after its own lifterChosen, so only a later change drops it); nothing else does.
     expect(hook.match(/sendStepIntent\([^;]*lifterSeq/g)).toHaveLength(3);
@@ -354,7 +358,7 @@ describe('the web client owes a step load refused while the weight is on (server
     const start = callback('startWorkoutTemplate');
     expect(start.indexOf(takenPlain)).toBeGreaterThan(start.indexOf('const seq = ++workoutStartSeqRef.current;'));
     expect(start.indexOf(takenPlain)).toBeLessThan(start.indexOf('await '));
-    expect(start.replace(/\s+/g, ' ')).toContain('routineStepLoad(firstStep), targetUserId, lifterSeq );');
+    expect(start.replace(/\s+/g, ' ')).toContain('routineStepLoad(firstStep), targetUserId, lifterSeq, // The workout this reply started: its session_state may not be here yet. session?.id ?? null );');
     expect(switchUser.indexOf(takenPlain)).toBeGreaterThan(switchUser.indexOf('lifterChosen(userId);'));
     expect(switchUser.indexOf(takenPlain)).toBeLessThan(switchUser.indexOf('await '));
     expect(switchUser.replace(/\s+/g, ' ')).toContain('modifierPct: telemetry.modifier_pct }, userId, lifterSeq );');
