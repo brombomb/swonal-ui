@@ -6738,6 +6738,12 @@ class StepChangeWeightOffTest {
         val expected = repo.uiStateFlow.value.weightLimits.clamp(
             AutoAdjust.firstTimeWeightLb(45.0, true, true, pr.maxWeightLb, pr.oneRepMaxEst, 1001)
         )
+        // Neither the step's own weight, nor one from no records, nor one with no rep-goal estimate: the goal was used
+        val noGoalEstimate = AutoAdjust.firstTimeWeightLb(45.0, true, true, pr.maxWeightLb, null, null)
+        assertTrue(
+            expected != 45.0 && expected != AutoAdjust.AUTO_FIRST_TIME_WEIGHT_LB && expected != noGoalEstimate,
+            "$expected"
+        )
         withEmbeddedServer { port ->
             val (ws, received) = companion(port)
             whileDaemonStreams(weightOn = false) {
