@@ -4,6 +4,8 @@ import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.model.CoachSuggestedAction
 import com.swonal.kiosk.model.WeightLimits
 import com.swonal.kiosk.net.SwonalRepository
+import com.swonal.kiosk.ui.views.DialTap
+import com.swonal.kiosk.ui.views.dialTapAction
 import com.swonal.kiosk.util.CryptoCompat
 import com.swonal.kiosk.util.PlaintextTestCipher
 import com.swonal.kiosk.util.UrlSecurity
@@ -194,10 +196,51 @@ class LocalAiCoachEngineTest {
         )) {
             val reply = coach.ask("u-1", prompt, currentWeightLb = 45.0).reply
             assertTrue(claims.none { reply.contains(it) }, "$prompt -> $reply")
-            assertTrue("Tap " in reply, "$prompt -> $reply")
+            assertTrue(reply.contains("tap ", ignoreCase = true), "$prompt -> $reply")
             // Heard back by Voice, a reply must ask for nothing: no weight off, and no command to offer again.
             assertFalse(LocalAiCoachEngine.isDisengageCommand(reply), "$prompt -> $reply")
             assertNull(LocalAiCoachEngine.detectVoiceCommand(reply), "$prompt -> $reply")
+        }
+    }
+
+    @Test
+    fun `a dial instruction names the dial status its tap needs, and no tap it names engages unasked`() = runBlocking {
+        val coach = LocalAiCoachEngine(lifterDb("LB"), PlaintextTestCipher)
+        val engage = LocalAiCoachEngine.COACH_DIAL_ENGAGE_REPLY
+        val release = LocalAiCoachEngine.COACH_DIAL_RELEASE_REPLY
+        val toggle = LocalAiCoachEngine.COACH_DIAL_TOGGLE_REPLY
+        val change = LocalAiCoachEngine.COACH_DIAL_CHANGE_REPLY
+        assertEquals(engage, coach.ask("u-1", "weight on").reply)
+        assertEquals(toggle, coach.ask("u-1", "toggle weight").reply)
+        // A tap as the dial resolves it, for each status it can show; "away" is a tap off the number.
+        fun tap(on: Boolean, unknown: Boolean, onNumber: Boolean) =
+            dialTapAction(startedForWeightOff = unknown, statusUnknown = unknown, weightEnabled = on, editTap = onNumber)
+        // Engage: only a dial showing the weight off, away from the number; that tap engages (TOGGLE from off).
+        val off = "When the dial shows the weight is off"
+        assertTrue(engage.startsWith(off) && "away from the number" in engage, engage)
+        assertEquals(DialTap.TOGGLE, tap(on = false, unknown = false, onNumber = false))
+        // On the number it would open the keypad instead, which the instruction rules out.
+        assertEquals(DialTap.EDIT_WEIGHT, tap(on = false, unknown = false, onNumber = true))
+        // Release: the weight on, or no status shown; every tap there releases (TOGGLE from on) or is WEIGHT OFF.
+        assertTrue(release.startsWith("When the dial shows the weight is on, or shows no weight"), release)
+        for (onNumber in listOf(false, true)) {
+            assertEquals(DialTap.TOGGLE, tap(on = true, unknown = false, onNumber = onNumber))
+            for (on in listOf(false, true)) assertEquals(DialTap.WEIGHT_OFF, tap(on = on, unknown = true, onNumber = onNumber))
+        }
+        // The release instruction never applies to a dial showing the weight off, whose tap would engage.
+        assertFalse("weight is off" in release, release)
+        // Toggle: both halves, each with its own status; a weight change: the number, only with the weight off.
+        assertTrue(toggle.startsWith(off) && "away from the number to engage" in toggle && "when it shows the weight is on, tap it to release" in toggle, toggle)
+        assertTrue(change.startsWith(off) && "tap the number" in change, change)
+        // None suggests an engage tap for a dial with no status: engage is named only after the weight-off status.
+        for (reply in listOf(engage, toggle)) assertFalse("no weight" in reply.substringBefore("to engage"), reply)
+        // Heard back by Voice (as it is spoken), none asks for anything: no weight off, no weight on, no command.
+        for (reply in listOf(engage, release, toggle, change)) {
+            for (heard in listOf(reply, LocalAiCoachEngine.spokenCoachText(reply))) {
+                assertFalse(LocalAiCoachEngine.isDisengageCommand(heard), heard)
+                assertNull(LocalAiCoachEngine.detectVoiceCommand(heard), heard)
+            }
+            assertEquals(reply, LocalAiCoachEngine.spokenCoachText(reply))
         }
     }
 

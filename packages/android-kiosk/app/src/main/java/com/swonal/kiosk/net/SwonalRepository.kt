@@ -7308,6 +7308,10 @@ class SwonalRepository(
     /** Runs in [switchUser] once the new lifter's default attachment is loaded, before they are published. */
     internal var afterSwitchAccessoriesLoadedForTest: (suspend () -> Unit)? = null
 
+    /** Unit tests only: runs in [executeCoachAction] after a coach load reads the dial, before its [telemetryLock] block. */
+    @Volatile
+    internal var beforeCoachLoadLockForTest: (() -> Unit)? = null
+
     /** Unit tests only: runs in [executeCoachAction] once a coach load's [telemetryLock] block has returned (sent or not). */
     @Volatile
     internal var afterCoachLoadSendForTest: (() -> Unit)? = null
@@ -10582,7 +10586,10 @@ class SwonalRepository(
                 // stays inside the range. Anything else is the range or the mode changing it, so the tap
                 // would send a load it didn't show.
                 val limitsNow = coachWeightLimits()
-                val stepTo = if (safe.type == "set_weight_delta") _telemetryFlow.value.targetWeightLb + (safe.deltaLb ?: 0.0) else null
+                // A step from the dial as read here; worked out again from the frame under the lock below, and
+                // refused if the dial moved in between, so "+5 LB" never sends less than the dial then shows.
+                val stepFromLb = _telemetryFlow.value.targetWeightLb
+                val stepTo = if (safe.type == "set_weight_delta") stepFromLb + (safe.deltaLb ?: 0.0) else null
                 val loadLb = if (stepTo == null) action.offeredLb ?: action.weightLb ?: return else coachDialLoad(stepTo, limitsNow)
                 val refuseCutDown = {
                     clearCoachAction(action)
@@ -10613,7 +10620,13 @@ class SwonalRepository(
                 // fallback), and still sit on the engine's state as it is: any engine change replaces
                 // that instance. Matched by lifter, not by the state shown's instance, which a queued
                 // workout copies.
+                beforeCoachLoadLockForTest?.invoke()
+                var dialMoved = false
                 val send = synchronized(telemetryLock) {
+                    if (stepTo != null && _telemetryFlow.value.targetWeightLb != stepFromLb) {
+                        dialMoved = true
+                        return@synchronized null
+                    }
                     val engine = localEngine.getSessionState()
                     val lifter = engine.activeUserId.takeIf { it.isNotBlank() }.orEmpty()
                     if (answeredFor != null) {
@@ -10665,6 +10678,11 @@ class SwonalRepository(
                     }
                 }
                 afterCoachLoadSendForTest?.invoke()
+                if (dialMoved) {
+                    // Nothing sent; the button stays, and a tap now steps from the dial as it is.
+                    _effectsFlow.tryEmit(KioskEffect.ShowMessage(COACH_STEP_DIAL_MOVED))
+                    return
+                }
                 if (send == null) {
                     clearCoachAction(action)
                     _effectsFlow.tryEmit(KioskEffect.ShowMessage(COACH_ACTION_OTHER_LIFTER))
@@ -10857,6 +10875,8 @@ class SwonalRepository(
         const val COACH_WEIGHT_OFF_REPLY = "Weight release requested."
         /** Shown for a tap on a coach suggestion made for the lifter before the one active now. */
         const val COACH_ACTION_OTHER_LIFTER = "That Coach suggestion was for another lifter. Ask the Coach again."
+        /** A coach step tapped while the dial's weight changed: nothing sent, and the button stays. */
+        const val COACH_STEP_DIAL_MOVED = "The weight changed as you tapped. Tap again to step from it."
         /**
          * Home Assistant's workout_completed event describes the whole session (every lifter's sets and
          * volume), so its PR count is whole-session too; only the Nostr share is the owner's own.

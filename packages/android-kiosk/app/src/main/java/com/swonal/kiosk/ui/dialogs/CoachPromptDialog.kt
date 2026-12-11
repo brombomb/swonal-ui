@@ -102,15 +102,15 @@ class CoachPromptDialog : BaseSwonalDialog() {
                 })
                 val queued = pendingSpeech
                 pendingSpeech = null
-                if (!queued.isNullOrBlank() && isAdded) {
+                // Only the answer still shown: one withdrawn meanwhile (another lifter now) is never spoken.
+                if (!queued.isNullOrBlank() && isAdded && queued == repo.uiStateFlow.value.coachReply) {
                     speakOnTonalSpeaker(queued)
                 }
             }
         }
 
         val replyBox = TextView(requireContext()).apply {
-            text = initialState.coachReply
-                ?: "Ask about your PRs, form cues, fatigue drop, or say 'Add 5 lbs'."
+            text = initialState.coachReply ?: EMPTY_PROMPT
             textSize = 14f
             setTextColor(p.textPrimary)
             background = p.elevatedPillDrawable(d, 14f, interactive = false)
@@ -199,6 +199,12 @@ class CoachPromptDialog : BaseSwonalDialog() {
                                 pendingSpeech = st.coachReply
                             }
                         }
+                    } else {
+                        // The answer was withdrawn (another lifter now): the prompt again, and an answer still
+                        // waiting for text-to-speech is dropped, so it is never spoken.
+                        replyBox.text = EMPTY_PROMPT
+                        pendingSpeech = null
+                        lastSpokenReply = null
                     }
                     // Display ONLY repository-sanitized action label (never raw untrusted LLM label)
                     val act = st.coachAction
@@ -325,5 +331,10 @@ class CoachPromptDialog : BaseSwonalDialog() {
         tts = null
         ttsReady = false
         runCatching { app.librespotAudioBridge.setCoachTtsDucked(false) }
+    }
+
+    private companion object {
+        /** What the reply box shows with no answer: on opening, and once an answer is withdrawn. */
+        const val EMPTY_PROMPT = "Ask about your PRs, form cues, fatigue drop, or say 'Add 5 lbs'."
     }
 }

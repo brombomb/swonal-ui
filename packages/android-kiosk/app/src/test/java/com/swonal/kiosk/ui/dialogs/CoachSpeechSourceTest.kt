@@ -27,6 +27,28 @@ class CoachSpeechSourceTest {
     }
 
     @Test
+    fun `a withdrawn answer is cleared from the dialog and never spoken`() {
+        val dialog = source(File(sourceRoot, "com/swonal/kiosk/ui/dialogs/CoachPromptDialog.kt"))
+        // A cleared answer (another lifter now) shows the prompt again and drops what waits for text-to-speech.
+        val cleared = dialog.indexOf("} else if (!st.coachReply.isNullOrBlank()) {")
+        assertTrue(cleared >= 0, "the dialog's reply observer changed")
+        // The reply's own else branch: after the speech branch's inner if/else closes, before the action button.
+        val otherwise = dialog.indexOf("\n                    } else {\n", cleared)
+        val actionStart = dialog.indexOf("val act = st.coachAction", cleared)
+        assertTrue(otherwise in (cleared + 1) until actionStart, "the reply observer has no branch for a cleared answer")
+        val clearedBody = dialog.substring(otherwise, actionStart)
+        for (line in listOf("replyBox.text = EMPTY_PROMPT", "pendingSpeech = null", "lastSpokenReply = null")) {
+            assertTrue(line in clearedBody, "a cleared answer doesn't do: $line")
+        }
+        assertTrue("speakOnTonalSpeaker" !in clearedBody, "a cleared answer is spoken")
+        // Speech queued before text-to-speech was ready goes out only if it is still the answer shown.
+        assertTrue(
+            "if (!queued.isNullOrBlank() && isAdded && queued == repo.uiStateFlow.value.coachReply) {" in dialog,
+            "queued speech is spoken without checking it is still the answer shown"
+        )
+    }
+
+    @Test
     fun `no other kiosk source speaks text aloud`() {
         val speakers = sourceRoot.walkTopDown()
             .filter { it.isFile && it.extension == "kt" && ttsCall.containsMatchIn(source(it)) }

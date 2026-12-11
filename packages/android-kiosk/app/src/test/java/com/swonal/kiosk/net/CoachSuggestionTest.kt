@@ -1,5 +1,6 @@
 package com.swonal.kiosk.net
 
+import com.swonal.kiosk.engine.LocalAiCoachEngine
 import com.swonal.kiosk.model.CoachSuggestedAction
 import com.swonal.kiosk.model.QueuedWorkoutPayload
 import com.swonal.kiosk.model.SwonalJson
@@ -114,6 +115,40 @@ class CoachSuggestionTest {
             assertEquals(emptyList<String>(), motorCommands())
             assertSame(action, repo.uiStateFlow.value.coachAction)
         }
+
+    @Test
+    fun `a step tapped while the dial's weight changes is refused, not sent from the old weight`() = withCoachRepo {
+        repo.askCoach("add 5 pounds")
+        awaitCoachReply()
+        val action = repo.uiStateFlow.value.coachAction!!
+        val readAt = repo.telemetryFlow.value.targetWeightLb
+        assertEquals(25.0, readAt)
+        clear()
+        // The tap reads the dial (25 LB), then the lifter's own +40 puts 65 LB on it before the send takes the
+        // lock: "+5 LB" from the old weight would send 30 LB, less than the dial then shows.
+        repo.beforeCoachLoadLockForTest = {
+            repo.beforeCoachLoadLockForTest = null
+            repo.stepWeight(40.0)
+        }
+
+        repo.executeCoachAction(action)
+        awaitMessage(SwonalRepository.COACH_STEP_DIAL_MOVED)
+        settle()
+        // Only the lifter's own 65 LB went out.
+        val sentLb = commands().filter { "\"set_weight\"" in it }
+            .map { SwonalJson.parseToJsonElement(it).jsonObject["weight_lb"]!!.jsonPrimitive.double }
+        assertEquals(listOf(65.0), sentLb, "a step from $readAt went out over 65 LB")
+        assertEquals(65.0, repo.telemetryFlow.value.targetWeightLb)
+        // The button stays: a tap now steps from the dial as it is.
+        assertSame(action, repo.uiStateFlow.value.coachAction)
+        clear()
+        repo.executeCoachAction(action)
+        val retap = SwonalJson.parseToJsonElement(awaitCommand("set_weight")).jsonObject
+        assertEquals(70.0, retap["weight_lb"]!!.jsonPrimitive.double, "the retap didn't step from 65 LB")
+        // Nothing it says reads as a command to Voice.
+        assertNull(LocalAiCoachEngine.detectVoiceCommand(SwonalRepository.COACH_STEP_DIAL_MOVED))
+        assertFalse(LocalAiCoachEngine.isDisengageCommand(SwonalRepository.COACH_STEP_DIAL_MOVED))
+    }
 
     @Test
     fun `a load refused after the engaged check keeps its button`() = withCoachRepo {
@@ -632,8 +667,8 @@ class CoachSuggestionTest {
             "previous exercise" to "Tap Prev to go back.",
             "complete set" to "Tap Complete to log the set.",
             "switch to bench press" to "Tap Routines & Exercises to pick bench press.",
-            "weight on" to "Tap the weight dial to engage.",
-            "toggle weight" to "Tap the weight dial to engage or release."
+            "weight on" to LocalAiCoachEngine.COACH_DIAL_ENGAGE_REPLY,
+            "toggle weight" to LocalAiCoachEngine.COACH_DIAL_TOGGLE_REPLY
         )
         for ((prompt, reply) in expected) {
             repo.askCoach(prompt)

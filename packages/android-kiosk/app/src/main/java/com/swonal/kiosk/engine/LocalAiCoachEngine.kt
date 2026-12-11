@@ -324,12 +324,13 @@ class LocalAiCoachEngine(
                 "set_weight_target" -> action.targetLb?.let { lb ->
                     val tap = "Tap to set ${coachWeightText(lb, unit, exact = false)}."
                     if (action.capped) "The dial allows ${weightLimits.rangeLabel(unit)}. $tap" else tap
-                } ?: "Tap the weight dial to change the weight."
+                } ?: COACH_DIAL_CHANGE_REPLY
                 // The button's name only: "eccentric mode" would read as the command again.
                 "set_mode" -> "Tap ${modeButtonName(action.mode)} in the mode row."
-                // No weight-off or weight-on phrase: Voice would act on it, or ask again.
-                "set_weight_enabled" -> if (action.enabled == true) "Tap the weight dial to engage." else "Tap the weight dial to release."
-                "toggle_weight" -> "Tap the weight dial to engage or release."
+                // Each names the dial status its tap needs ([COACH_DIAL_ENGAGE_REPLY]). No weight-off or
+                // weight-on phrase: Voice would act on it, or ask again.
+                "set_weight_enabled" -> if (action.enabled == true) COACH_DIAL_ENGAGE_REPLY else COACH_DIAL_RELEASE_REPLY
+                "toggle_weight" -> COACH_DIAL_TOGGLE_REPLY
                 // In a routine these buttons read Next Step / Prev Step.
                 "next_exercise" -> "Tap Next to move on."
                 "prev_exercise" -> "Tap Prev to go back."
@@ -568,6 +569,22 @@ class LocalAiCoachEngine(
          * "stop weight release" from "Stop, rack it".
          */
         private const val SPOKEN_DISENGAGE_REPLACEMENT = "motor off"
+
+        /*
+         * What a tap on the load dial does depends on what it shows ([dialTapAction]): with the weight off, a tap
+         * on the number opens the keypad and anywhere else engages; with the weight on, any tap releases; with
+         * no motor status ("--"), any tap is WEIGHT OFF. So each reply below names the status its tap needs,
+         * and none suggests an engage while the status is unknown. Worded with no weight-off or weight-on
+         * phrase ("the weight is off", not the pill's own words), so Voice hearing it acts on nothing.
+         */
+        /** Engage: only from a dial showing the weight off, away from the number (which opens the keypad). */
+        const val COACH_DIAL_ENGAGE_REPLY = "When the dial shows the weight is off, tap it away from the number to engage."
+        /** Release: a tap with the weight on, or with no status shown ("--"), where any tap is WEIGHT OFF. */
+        const val COACH_DIAL_RELEASE_REPLY = "When the dial shows the weight is on, or shows no weight, tap it to release."
+        const val COACH_DIAL_TOGGLE_REPLY =
+            "When the dial shows the weight is off, tap it away from the number to engage; when it shows the weight is on, tap it to release."
+        /** A weight change: the number opens the keypad only while the dial shows the weight off. */
+        const val COACH_DIAL_CHANGE_REPLY = "When the dial shows the weight is off, tap the number to change the weight."
         /** The most one coach weight step changes the load, either way (the kiosk's cap too). */
         const val MAX_VOICE_DELTA_LB = 20.0
         private val SELECT_EX_REGEX = Regex(
