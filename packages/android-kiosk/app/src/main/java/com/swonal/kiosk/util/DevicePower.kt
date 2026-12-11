@@ -338,6 +338,33 @@ object DevicePower {
             StockTonalControl.ownershipUncertainty.isUncertain() ||
             !com.swonal.kiosk.receiver.BootMotorGate.shared.stockHandoffAllowed()
 
+    /**
+     * Whether this boot's locked-until-reboot record is on disk, read as [restoreLockedUntilReboot]
+     * reads it (and failing closed on an I/O error) without changing anything. Not
+     * [lockedUntilReboot]: that is set in memory before the record is written, also when writing
+     * it then fails.
+     */
+    fun markedLockedUntilReboot(context: Context): Boolean =
+        markedThisBoot(recordStore(context), bootId(), SystemClock.elapsedRealtime())
+
+    /** [markedLockedUntilReboot] on [store], with this boot's [currentBootId] and uptime [nowElapsedMs]. */
+    internal fun markedThisBoot(
+        store: PendingPowerRecord.Store,
+        currentBootId: String?,
+        nowElapsedMs: Long
+    ): Boolean {
+        val stored = try {
+            store.read()
+        } catch (_: java.io.IOException) {
+            return true
+        } ?: return false
+        val sameBoot = if (stored.bootId.isNotEmpty() && currentBootId != null) {
+            stored.bootId == currentBootId
+        } else {
+            nowElapsedMs >= stored.elapsedMs
+        }
+        return sameBoot && stored.phase != PendingPowerRecord.Phase.PREPARING.name
+    }
     const val LOCKED_UNTIL_REBOOT_MESSAGE =
         "Weight is locked until Tonal restarts. Tap Restart in Settings, or hold the power button."
 

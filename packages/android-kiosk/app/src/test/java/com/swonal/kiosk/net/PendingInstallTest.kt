@@ -1,6 +1,9 @@
 package com.swonal.kiosk.net
 
 import com.swonal.kiosk.util.MaintenanceLockKeeper
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -9,6 +12,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
+import kotlinx.coroutines.withContext
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -669,6 +673,98 @@ class PendingInstallTest {
         assertNull(PendingInstall.restampMalformed(untouched, null, "boot-a", 6_000L))
         assertEquals(PendingInstall.UNREADABLE, PendingInstall.restampMalformed(untouched, PendingInstall.UNREADABLE, "boot-a", 6_000L))
         assertEquals(wellFormed, PendingInstall.restampMalformed(untouched, wellFormed, "boot-a", 6_000L))
+    }
+
+    @Test
+    fun `a cancelled update still finishes the reboot-lock hand-over and starts re-arming the relaunch`() = runBlocking {
+        val other = java.util.concurrent.Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        try {
+            val transferring = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val handedOver = AtomicBoolean(false)
+            val armed = AtomicBoolean(false)
+            // The caller on one dispatcher; the hand-over on another, cancellable like any work.
+            val caller = launch(Dispatchers.Default) {
+                PendingInstall.settleUnsettledInstall(
+                    handOver = {
+                        withContext(other) {
+                            transferring.complete(Unit)
+                            release.await()
+                            handedOver.set(true)
+                        }
+                    },
+                    keepArmed = { armed.set(true) }
+                )
+            }
+            transferring.await()
+            caller.cancel() // the update screen cancels during pm install
+            release.complete(Unit)
+            caller.join()
+            assertTrue(handedOver.get(), "the hand-over ran to the end")
+            assertTrue(armed.get(), "the relaunch re-arming started")
+
+            // A hand-over that fails still starts the re-arming.
+            armed.set(false)
+            val failed = runCatching {
+                PendingInstall.settleUnsettledInstall(handOver = { throw IllegalStateException("no marker") }, keepArmed = { armed.set(true) })
+            }
+            assertTrue(failed.exceptionOrNull() is IllegalStateException)
+            assertTrue(armed.get())
+        } finally {
+            other.close()
+        }
+    }
+
+    @Test
+    fun `a malformed record isn't marked handed over, so the next boot still clears it`() {
+        val store = MapStore().apply { value = "garbage" }
+        // The re-stamp couldn't be saved; later the marker and the record write both work.
+        assertTrue(PendingInstall.handOverToRebootLock(store) { true })
+        assertEquals("garbage", store.value, "left malformed, for startup to re-stamp")
+
+        // The next boot re-stamps it and decides; the boot after that clears it.
+        fun startupAt(bootId: String, elapsedMs: Long): PendingInstall.Startup {
+            val raw = PendingInstall.restampMalformed(store, store.read(), bootId, elapsedMs)
+            val record = PendingInstall.decode(raw)
+            val sameBoot = record != null && PendingInstall.sameBoot(record, bootId, elapsedMs)
+            return PendingInstall.decideAtStartup(record, sameBoot, record?.let { AppUpdateManager.compareApkStamps(it.stampBefore, "10/1000") } ?: InstalledApk.UNKNOWN)
+        }
+        assertEquals(PendingInstall.Startup.LOCK_UNTIL_REBOOT, startupAt("boot-b", 4_000L))
+        assertEquals(PendingInstall.Startup.CLEAR, startupAt("boot-c", 3_000L))
+
+        // A well-formed record is still marked.
+        val wellFormed = MapStore().apply { value = PendingInstall.encode(PendingInstall.Record("boot-a", 5_000L, "10/1000", restartDaemon = true)) }
+        assertTrue(PendingInstall.handOverToRebootLock(wellFormed) { true })
+        assertTrue(PendingInstall.decode(wellFormed.value)!!.handedOver)
+    }
+
+    @Test
+    fun `with the motor already locked until reboot, a committed install doesn't restart the daemon`() {
+        val record = PendingInstall.Record("boot-a", 5_000L, "10/1000", restartDaemon = true)
+        // The process was replaced after saving the reboot marker but before marking the record handed over.
+        assertEquals(PendingInstall.Startup.CLEAR, PendingInstall.decideAtStartup(record, sameBoot = true, InstalledApk.NEW, rebootLocked = true))
+        // Without the marker, the new APK hands off to the new daemon as before.
+        assertEquals(PendingInstall.Startup.HANDOFF, PendingInstall.decideAtStartup(record, sameBoot = true, InstalledApk.NEW, rebootLocked = false))
+        // With the old APK, it stays locked until reboot either way.
+        assertEquals(PendingInstall.Startup.LOCK_UNTIL_REBOOT, PendingInstall.decideAtStartup(record, sameBoot = true, InstalledApk.OLD, rebootLocked = true))
+
+        // Decided on the marker as it is on disk. One whose commit failed (the in-memory flag was still
+        // set) doesn't count: the record stays, and the handoff runs again rather than being cleared.
+        val power = com.swonal.kiosk.util.DevicePower
+        fun decide(marker: android.content.SharedPreferences, bootId: String?, elapsedMs: Long) =
+            PendingInstall.decideAtStartup(record, sameBoot = true, InstalledApk.NEW, rebootLocked = power.markedThisBoot(marker, bootId, elapsedMs))
+        val notWritten = DiskPrefs(commitSucceeds = false)
+        assertFalse(power.writeMarker(notWritten, "boot-a", 9_000L))
+        assertEquals(PendingInstall.Startup.HANDOFF, decide(notWritten, "boot-a", 9_500L))
+        val written = DiskPrefs(commitSucceeds = true)
+        assertTrue(power.writeMarker(written, "boot-a", 9_000L))
+        assertEquals(PendingInstall.Startup.CLEAR, decide(written, "boot-a", 9_500L))
+        // An earlier boot's marker isn't this boot's: by boot id, or without one by the lower uptime.
+        assertEquals(PendingInstall.Startup.HANDOFF, decide(written, "boot-b", 9_500L))
+        val noBootId = DiskPrefs(commitSucceeds = true)
+        assertTrue(power.writeMarker(noBootId, null, 9_000L))
+        assertEquals(PendingInstall.Startup.CLEAR, decide(noBootId, null, 9_500L))
+        assertEquals(PendingInstall.Startup.HANDOFF, decide(noBootId, null, 4_000L))
     }
 
     @Test
