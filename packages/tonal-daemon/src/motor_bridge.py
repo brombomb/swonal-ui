@@ -1205,6 +1205,7 @@ class MotorBridge:
         off_error: Optional[BaseException] = None
         checked = True  # False: read-only, no disengage could be sent
         confirmed_off = False  # this bring-up's own disengage was confirmed by the board
+        own_off_started = False  # this bring-up's own disengage was sent (or is being sent)
         link_up = False  # the controller is open and its handshake has returned
         # The guard's own test of a commanded engagement (see _check_uncommanded_engage()), taken
         # before FAULT below would turn it into an uncommanded one.
@@ -1256,6 +1257,7 @@ class MotorBridge:
                 await self._bring_up_handshake()
                 link_up = True
                 if sends_off:
+                    own_off_started = True
                     try:
                         checked = await self._send_disengage_after_reconnect()
                         confirmed_off = checked
@@ -1327,7 +1329,16 @@ class MotorBridge:
             # this bring-up as idle with the weight off.
             logger.error("Motor bring-up cancelled; staying in FAULT")
             self.state = "FAULT"
-            if possibly_on:
+            if (
+                possibly_on
+                or (own_off_started and not confirmed_off)
+                or off_error is not None
+                or self._hardware_reports_engaged()
+            ):
+                # Also an idle re-init (the weight recorded off, the latch reading off) whose own
+                # disengage was sent but not confirmed: an unconfirmed write is not proof the
+                # board is off, so don't keep reporting it off. Likewise if a WEIGHT OFF sent
+                # past its lock failed, or the board reads its latch on (as the commit checks).
                 self.weight_enabled = True
             raise
         if disengage_error is None and self._fault_events != fault_events:
@@ -2084,6 +2095,16 @@ class MotorBridge:
                 # leaves weight_enabled as it was (a failure still sets FAULT): it retries at its
                 # own rate whatever the record says.
                 logger.critical("Hardware disable_resistance FAILED: %s", exc)
+                self.state = "FAULT"
+                if report_off and not self._read_only_link():
+                    self.weight_enabled = True
+                raise
+            except asyncio.CancelledError:
+                # Cancelled after the write started (its request or task was cancelled, e.g. a
+                # maintenance acquire or a WEIGHT OFF at shutdown): its outcome is unknown and the
+                # record counts it failed, so the same rule as a failure. (CancelledError is a
+                # BaseException in Python 3.8: the branch above doesn't see it.)
+                logger.critical("Hardware disable_resistance cancelled before it returned")
                 self.state = "FAULT"
                 if report_off and not self._read_only_link():
                     self.weight_enabled = True
@@ -3018,6 +3039,7 @@ class MotorBridge:
                 except Exception as exc:
                     logger.warning("Closing dead motor link failed (ignored): %s", exc)
             port = self._detect_port()
+            off_writes = self._off_write_gen  # tells whether its own disengage was sent
             try:
                 self._controller = self._make_controller(port)
                 self.port = port
@@ -3034,7 +3056,21 @@ class MotorBridge:
                     except Exception:
                         pass
                 self.state = "FAULT"
+                if self._off_write_gen != off_writes and not self._read_only_link():
+                    # Its disengage was sent but failed or wasn't confirmed: possibly on (as a
+                    # cancelled reconnect, below).
+                    self.weight_enabled = True
                 return False
+            except asyncio.CancelledError:
+                # E.g. daemon shutdown during the reconnect. The link stays lost (the next start
+                # disengages first). If its disengage was sent, it was not confirmed: an
+                # unconfirmed write is no proof the board is off, so the weight counts as
+                # possibly on (as a cancelled re-init's, see _bring_up_link_unlocked()).
+                logger.error("Motor link reconnect on %s cancelled; staying in FAULT", port)
+                self.state = "FAULT"
+                if self._off_write_gen != off_writes and not self._read_only_link():
+                    self.weight_enabled = True
+                raise
             self._link_lost = False
             self._link_io_errors = 0
             # The commit: no await from here on. Its disengage was confirmed before the arm-sensor
