@@ -406,7 +406,15 @@ class LoggedLiftWeightTest {
         assertTrue(repo.setExperimentalModesEnabled(false))
         awaitTrue("the opt-out moved the motor to standard") { telemetry().profileMode == "standard" }
         turnDial(60.0)
-        val set = logSet()
+        // The engine's own send loads it: nothing is left owed for the log's follow-up
+        val followUp = AtomicBoolean(false)
+        repo.beforeFreeLiftPartnerSendForTest = { followUp.set(true) }
+        val set = try {
+            logSet()
+        } finally {
+            repo.beforeFreeLiftPartnerSendForTest = null
+        }
+        assertFalse(followUp.get(), "the engine's send was refused, so the follow-up sent it")
         // The set keeps the mode it was lifted in
         assertEquals(50.0, set.weightLb())
         assertEquals("bell_eccentric", set.mode())
@@ -454,6 +462,46 @@ class LoggedLiftWeightTest {
         awaitTrue("Sam's weight loaded in standard") {
             telemetry().let { it.targetWeightLb == 50.0 && it.profileMode == "standard" && it.modifierPct == 0 }
         }
+    }
+
+    @Test
+    fun `a routine's Work-In advance sends the partner's rotation weight in standard when experimental modes are turned off just before it`() {
+        assertTrue(repo.setExperimentalModesEnabled(true))
+        repo.setPartnerMode(true)
+        // Two sets of the same step in an experimental mode: the advance carries the rotation weight
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(
+                id = "t-test", userId = "u-alex", name = "Test",
+                blocks = listOf(
+                    WorkoutBlock(
+                        items = listOf(
+                            WorkoutBlockItem(BENCH, sets = 2, targetReps = 10, mode = "bell_eccentric", modifierPct = 20, targetWeightLb = 50.0)
+                        )
+                    )
+                )
+            )
+        )
+        awaitTrue("routine started") { repo.uiStateFlow.value.routineSteps.isNotEmpty() }
+        liftAndRelease(50.0, reps = 8, mode = "bell_eccentric", pct = 20)
+        turnDial(60.0)
+        // The engine's send for Sam finds the weight on (refused); it reads off again before the advance,
+        // and experimental modes are turned off just before it sends
+        repo.localEngine.beforeWorkInPartnerWeightForTest = {
+            repo.localEngine.beforeWorkInPartnerWeightForTest = null
+            frame(on = true, lb = 60.0)
+        }
+        repo.beforeLogSetAdvanceForTest = {
+            repo.beforeLogSetAdvanceForTest = null
+            frame(on = false, lb = 60.0)
+            assertTrue(repo.setExperimentalModesEnabled(false))
+        }
+        val set = logSet()
+        assertEquals("bell_eccentric", set.mode())
+        assertEquals("u-sam", repo.localEngine.getSessionState().activeUserId)
+        awaitTrue("Sam's weight loaded in standard") {
+            telemetry().let { it.targetWeightLb == 50.0 && it.profileMode == "standard" && it.modifierPct == 0 }
+        }
+        assertEquals(1, repo.uiStateFlow.value.currentStepIdx, "advanced")
     }
 
     // --- The overload pill ---
