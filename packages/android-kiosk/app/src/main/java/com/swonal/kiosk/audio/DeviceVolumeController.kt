@@ -32,6 +32,9 @@ class AndroidStreamVolumes(private val audioManager: AudioManager) : StreamVolum
  * anything else doesn't stick. Every stream call is guarded: Android can refuse one (for example a
  * `SecurityException` under Do Not Disturb); the choice is saved first, so the next [restore] retries.
  *
+ * While Silent Mode is on ([setSilentHold]) the stream is held at 0 and the volume controls do nothing;
+ * the saved level and mute are kept for when it ends.
+ *
  * Main thread only: callers are UI listeners and lifecycle callbacks.
  */
 @MainThread
@@ -47,12 +50,20 @@ class DeviceVolumeController(
     private var lastAudibleIndex: Int = DeviceVolumePolicy.NONE
 
     /**
-     * Puts the saved level (or 0 while muted) back on the stream. The first run saves the stream's
+     * True while a drag's level is on the stream but not saved yet (see [setLevel]). Silent Mode can lock
+     * the bar mid-drag, and the bar then never reports the finger lifting: [setSilentHold] saves it instead.
+     */
+    private var levelUnsaved = false
+
+    /**
+     * Puts the saved level (or 0 while muted or held silent) back on the stream. The first run saves the stream's
      * current level instead, without changing it.
      */
     fun restore() {
         val max = readMax()
         val saved = prefs.deviceVolumeIndex
+        // Silent Mode's hold is not saved: it stays as the last setSilentHold() left it.
+        val hold = _state.value.silentHold
         if (saved == DeviceVolumePolicy.NONE) {
             val current = readIndex()
             if (current == null) {
@@ -62,17 +73,20 @@ class DeviceVolumeController(
             }
             val adopted = DeviceVolumePolicy.clampIndex(current, max)
             lastAudibleIndex = DeviceVolumePolicy.nextLastAudible(DeviceVolumePolicy.NONE, adopted)
-            val next = DeviceVolumeState(savedIndex = adopted, maxIndex = max, muted = false)
+            val next = DeviceVolumeState(savedIndex = adopted, maxIndex = max, muted = false, silentHold = hold)
             persist(next)
-            mirrorSystem(next.effectiveIndex, max)
+            // Adopting leaves the stream as it is, unless Silent Mode holds it at 0.
+            if (hold) applyToStreams(next) else mirrorSystem(next.effectiveIndex, max)
             _state.value = next
             return
         }
         lastAudibleIndex = prefs.deviceVolumeLastAudibleIndex
+        levelUnsaved = false
         val next = DeviceVolumeState(
             savedIndex = DeviceVolumePolicy.clampIndex(saved, max),
             maxIndex = max,
-            muted = prefs.deviceVolumeMuted
+            muted = prefs.deviceVolumeMuted,
+            silentHold = hold
         )
         applyToStreams(next)
         _state.value = next
@@ -80,23 +94,31 @@ class DeviceVolumeController(
 
     /**
      * A volume bar moved to [index]. Unmutes. [persist] is false while dragging (the stream follows
-     * the finger) and true on release, so preferences are written once per drag.
+     * the finger) and true on release, so preferences are written once per drag. Ignored while Silent
+     * Mode holds the Tonal silent (the bars are locked then).
      */
     fun setLevel(index: Int, persist: Boolean) {
         val current = _state.value
+        if (current.silentHold) return
         val next = current.copy(savedIndex = DeviceVolumePolicy.clampIndex(index, current.maxIndex), muted = false)
         if (persist) {
             // Only the released level counts as the last audible one: a drag down to 0 passes every
             // low step on its way, and unmuting should go back to where the lifter started, not to 1.
             lastAudibleIndex = DeviceVolumePolicy.nextLastAudible(lastAudibleIndex, next.savedIndex)
             persist(next)
+        } else {
+            levelUnsaved = true
         }
         applyToStreams(next)
         _state.value = next
     }
 
-    /** The speaker icon: mute an audible Tonal, or unmute a silent one (see [DeviceVolumePolicy.toggled]). */
+    /**
+     * The speaker icon: mute an audible Tonal, or unmute a silent one (see [DeviceVolumePolicy.toggled]).
+     * Ignored while Silent Mode holds the Tonal silent: the held 0 must not read as "unmute".
+     */
     fun toggleMute() {
+        if (_state.value.silentHold) return
         val next = DeviceVolumePolicy.toggled(_state.value, lastAudibleIndex)
         lastAudibleIndex = DeviceVolumePolicy.nextLastAudible(lastAudibleIndex, next.savedIndex)
         persist(next)
@@ -104,8 +126,16 @@ class DeviceVolumeController(
         _state.value = next
     }
 
-    /** A hardware volume key changed the stream itself: keep that level as the lifter's choice. */
+    /**
+     * A hardware volume key changed the stream itself: keep that level as the lifter's choice. While
+     * Silent Mode holds the Tonal silent, the key's change is undone instead (0 goes back on the stream)
+     * and nothing is saved.
+     */
     fun adoptCurrentLevel() {
+        if (_state.value.silentHold) {
+            applyToStreams(_state.value)
+            return
+        }
         val current = readIndex() ?: return
         val max = readMax()
         val next = DeviceVolumeState(
@@ -120,10 +150,10 @@ class DeviceVolumeController(
     }
 
     /**
-     * Before the coach or agent speaks: makes the voice audible unless the lifter muted the Tonal.
-     * Returns false while muted (nothing changes, the voice stays silent); otherwise raises a level of 0
-     * to [DeviceVolumePolicy.speechFallbackIndex] (saved, like a slider change), puts a level that
-     * drifted back on the stream, and returns true.
+     * Before the coach or agent speaks: makes the voice audible unless the lifter muted the Tonal or
+     * Silent Mode holds it silent. Returns false then (nothing changes, the voice stays silent); otherwise
+     * raises a level of 0 to [DeviceVolumePolicy.speechFallbackIndex] (saved, like a slider change), puts
+     * a level that drifted back on the stream, and returns true.
      */
     fun ensureAudibleForSpeech(): Boolean {
         val current = _state.value
@@ -138,7 +168,26 @@ class DeviceVolumeController(
         return true
     }
 
+    /**
+     * Silent Mode on ([hold] true) holds the stream at 0; off puts back the saved level (or 0 while
+     * muted). Never changes the saved level, the mute or the last audible level; the only save is a drag
+     * the hold interrupted (see [levelUnsaved]), which keeps the level that drag reached.
+     */
+    fun setSilentHold(hold: Boolean) {
+        val current = _state.value
+        if (current.silentHold == hold) return
+        if (hold && levelUnsaved) {
+            // A drag was under way: keep the level it reached, as its release would have.
+            lastAudibleIndex = DeviceVolumePolicy.nextLastAudible(lastAudibleIndex, current.savedIndex)
+            persist(current)
+        }
+        val next = current.copy(silentHold = hold)
+        applyToStreams(next)
+        _state.value = next
+    }
+
     private fun persist(state: DeviceVolumeState) {
+        levelUnsaved = false
         prefs.saveDeviceVolume(
             index = state.savedIndex,
             lastAudibleIndex = lastAudibleIndex,

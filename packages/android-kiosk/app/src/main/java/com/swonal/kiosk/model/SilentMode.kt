@@ -13,6 +13,12 @@ object SilentMode {
     /** Fewest partners that make a Work-In (matches the engine's rotation check). */
     private const val MIN_WORK_IN_PARTNERS = 2
 
+    /** What a locked volume control says while Silent Mode holds the Tonal silent. */
+    const val LOCKED_MESSAGE = "Silent Mode is on. Turn it off in Settings to hear sound."
+
+    /** Dimming of a volume bar Silent Mode locks (the music transport's disconnected look). */
+    const val LOCKED_CONTROL_ALPHA = 0.40f
+
     /**
      * Whether the Tonal must be silent now: [activeUserId]'s setting, or in a Work-In any partner's in
      * [session]. [byUser] maps user id to that lifter's setting; a missing id is Off.

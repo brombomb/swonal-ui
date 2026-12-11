@@ -1,0 +1,203 @@
+package com.swonal.kiosk.audio
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.media.AudioManager
+import com.swonal.kiosk.net.SwonalPreferences
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.io.File
+import java.nio.file.Files
+
+/**
+ * Silent Mode's hold on [DeviceVolumeController]: the stream stays at 0 and the controls do nothing while held,
+ * and the lifter's saved level, mute and last audible level come back untouched when it ends.
+ */
+class DeviceVolumeSilentHoldTest {
+
+    /** STREAM_MUSIC 0..15 and STREAM_SYSTEM 0..7, recording every write. */
+    private class FakeStreams(var music: Int = 9) : StreamVolumes {
+        var system: Int = 0
+        val musicWrites = mutableListOf<Int>()
+        override fun maxIndex(stream: Int): Int = if (stream == AudioManager.STREAM_MUSIC) MUSIC_MAX else SYSTEM_MAX
+        override fun index(stream: Int): Int = if (stream == AudioManager.STREAM_MUSIC) music else system
+        override fun setIndex(stream: Int, index: Int) {
+            if (stream == AudioManager.STREAM_MUSIC) {
+                music = index
+                musicWrites += index
+            } else {
+                system = index
+            }
+        }
+    }
+
+    private val prefs = SwonalPreferences(testContext(Files.createTempDirectory("swonal-silent-hold-test-").toFile()))
+    private val streams = FakeStreams()
+    private val controller = DeviceVolumeController(streams, prefs).apply { restore() }
+
+    @Test
+    fun `the hold puts 0 on the stream and keeps the saved level and mute`() {
+        controller.setLevel(12, persist = true)
+        controller.setSilentHold(true)
+
+        assertEquals(0, streams.music, "music held at 0")
+        assertEquals(0, streams.system, "system clicks follow")
+        val held = controller.state.value
+        assertTrue(held.silentHold)
+        assertEquals(12, held.savedIndex, "saved level kept")
+        assertFalse(held.muted, "not muted by the hold")
+        assertEquals(0, held.effectiveIndex)
+        assertTrue(held.isSilent)
+        assertEquals(12, prefs.deviceVolumeIndex, "nothing saved by the hold")
+        assertFalse(prefs.deviceVolumeMuted)
+
+        controller.setSilentHold(false)
+        assertEquals(12, streams.music, "saved level back")
+        assertFalse(controller.state.value.silentHold)
+    }
+
+    @Test
+    fun `ending the hold on a muted Tonal keeps it muted`() {
+        controller.toggleMute()
+        controller.setSilentHold(true)
+        controller.setSilentHold(false)
+        assertEquals(0, streams.music, "still muted")
+        assertTrue(controller.state.value.muted)
+        assertEquals(9, controller.state.value.savedIndex)
+        // And unmuting afterwards goes back to the level from before.
+        controller.toggleMute()
+        assertEquals(9, streams.music)
+    }
+
+    @Test
+    fun `taps and the volume bars do nothing while held`() {
+        controller.setSilentHold(true)
+        streams.musicWrites.clear()
+
+        controller.toggleMute()
+        controller.setLevel(15, persist = false)
+        controller.setLevel(15, persist = true)
+
+        assertEquals(0, streams.music)
+        assertTrue(streams.musicWrites.isEmpty(), "no writes")
+        assertEquals(9, controller.state.value.savedIndex)
+        assertFalse(controller.state.value.muted, "the held 0 didn't read as a mute or an unmute")
+        assertEquals(9, prefs.deviceVolumeIndex)
+
+        controller.setSilentHold(false)
+        assertEquals(9, streams.music, "the level from before the hold")
+    }
+
+    @Test
+    fun `a tap while held doesn't read the held 0 as an unmute`() {
+        controller.toggleMute()
+        controller.setSilentHold(true)
+        controller.toggleMute()
+        assertTrue(controller.state.value.muted, "still muted")
+        assertTrue(prefs.deviceVolumeMuted)
+
+        controller.setSilentHold(false)
+        assertEquals(0, streams.music, "muted Tonal stays silent once the hold ends")
+    }
+
+    @Test
+    fun `a volume key during the hold is undone`() {
+        controller.setSilentHold(true)
+        streams.music = 6 // the key changed the stream itself
+        controller.adoptCurrentLevel()
+
+        assertEquals(0, streams.music, "0 put back")
+        assertEquals(9, controller.state.value.savedIndex, "the key's level not adopted")
+        assertEquals(9, prefs.deviceVolumeIndex)
+    }
+
+    @Test
+    fun `coach and agent stay silent while held`() {
+        controller.setLevel(0, persist = true)
+        controller.setSilentHold(true)
+
+        assertFalse(controller.ensureAudibleForSpeech())
+        assertEquals(0, streams.music)
+        assertEquals(0, controller.state.value.savedIndex, "no 60% raise saved")
+        assertNull(DeviceVolumePolicy.speechIndex(controller.state.value))
+    }
+
+    @Test
+    fun `restore keeps the hold`() {
+        controller.setSilentHold(true)
+        streams.music = 11 // stock Tonal changed it while Swonal was away
+        controller.restore()
+        assertEquals(0, streams.music)
+        assertTrue(controller.state.value.silentHold)
+        assertEquals(9, controller.state.value.savedIndex)
+    }
+
+    @Test
+    fun `a drag the hold interrupts keeps the level it reached`() {
+        controller.setLevel(4, persist = false) // finger still down
+        controller.setSilentHold(true) // the bar locks: its release never comes
+        assertEquals(4, prefs.deviceVolumeIndex, "saved as a release would have")
+        assertEquals(4, prefs.deviceVolumeLastAudibleIndex)
+
+        // A later restore (back on screen) shows the same level as the controller does.
+        controller.setSilentHold(false)
+        controller.restore()
+        assertEquals(4, streams.music)
+    }
+
+    @Test
+    fun `setting the same hold twice writes nothing`() {
+        controller.setSilentHold(true)
+        streams.musicWrites.clear()
+        controller.setSilentHold(true)
+        assertTrue(streams.musicWrites.isEmpty())
+    }
+
+    private class InMemorySharedPreferences : SharedPreferences {
+        private val data = mutableMapOf<String, Any?>()
+        override fun getAll(): MutableMap<String, *> = HashMap(data)
+        override fun getString(key: String?, defValue: String?): String? = data[key] as? String ?: defValue
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? = defValues
+        override fun getInt(key: String?, defValue: Int): Int = data[key] as? Int ?: defValue
+        override fun getLong(key: String?, defValue: Long): Long = data[key] as? Long ?: defValue
+        override fun getFloat(key: String?, defValue: Float): Float = data[key] as? Float ?: defValue
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean = data[key] as? Boolean ?: defValue
+        override fun contains(key: String?): Boolean = data.containsKey(key)
+        override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+        override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+        override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
+            private val pending = mutableMapOf<String, Any?>()
+            private var clearAll = false
+            override fun putString(key: String?, value: String?) = apply { if (key != null) pending[key] = value }
+            override fun putStringSet(key: String?, values: MutableSet<String>?) = apply { }
+            override fun putInt(key: String?, value: Int) = apply { if (key != null) pending[key] = value }
+            override fun putLong(key: String?, value: Long) = apply { if (key != null) pending[key] = value }
+            override fun putFloat(key: String?, value: Float) = apply { if (key != null) pending[key] = value }
+            override fun putBoolean(key: String?, value: Boolean) = apply { if (key != null) pending[key] = value }
+            override fun remove(key: String?) = apply { if (key != null) pending[key] = null }
+            override fun clear() = apply { clearAll = true }
+            override fun commit(): Boolean { apply(); return true }
+            override fun apply() {
+                if (clearAll) data.clear()
+                pending.forEach { (k, v) -> if (v == null) data.remove(k) else data[k] = v }
+            }
+        }
+    }
+
+    private fun testContext(dir: File): Context {
+        val prefs = InMemorySharedPreferences()
+        return object : android.content.ContextWrapper(null) {
+            override fun getFilesDir(): File = dir
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefs
+            override fun getApplicationContext(): Context = this
+        }
+    }
+
+    private companion object {
+        const val MUSIC_MAX = 15
+        const val SYSTEM_MAX = 7
+    }
+}

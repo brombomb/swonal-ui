@@ -59,6 +59,7 @@ import com.swonal.kiosk.model.VbtMetrics
 import com.swonal.kiosk.model.PrHit
 import com.swonal.kiosk.model.RepAdjustPolicy
 import com.swonal.kiosk.model.SidesLabel
+import com.swonal.kiosk.model.SilentMode
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.WorkoutSession
 import kotlinx.serialization.encodeToString
@@ -120,6 +121,8 @@ class MainActivity : AppCompatActivity() {
     private var seekingDeviceVolume: Boolean = false
     /** The speaker icon's last drawn state (null = not drawn yet), so a render only swaps the image on change. */
     private var deviceVolumeIconSilent: Boolean? = null
+    /** Whether the DEVICE row last drew Silent Mode's lock (null = not drawn yet). */
+    private var deviceVolumeHeldShown: Boolean? = null
     /** The speaker icon's current 48dp touch area in musicDock coordinates, so a layout pass only rebuilds it on change. */
     private var deviceMuteTouchBounds: HitBounds? = null
     private var statusDotAnimator: ObjectAnimator? = null
@@ -961,6 +964,10 @@ class MainActivity : AppCompatActivity() {
         }
         binding.btnDeviceMute.setOnClickListener {
             if (repo.uiStateFlow.value.authRequired) return@setOnClickListener
+            if (app.deviceVolume.state.value.silentHold) {
+                Toast.makeText(this, SilentMode.LOCKED_MESSAGE, Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
             app.deviceVolume.toggleMute()
         }
         // The DEVICE volume bar goes through the controller, which saves the level and unmutes. Preferences
@@ -1067,22 +1074,44 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    /** Draws the DEVICE volume bar, percent and speaker icon from the controller's state. */
+    /**
+     * Draws the DEVICE volume bar, percent and speaker icon from the controller's state. While Silent Mode
+     * holds the Tonal silent, the label reads SILENT and the bar is locked (dimmed, not draggable).
+     */
     private fun renderDeviceVolume(state: DeviceVolumeState) {
+        if (state.silentHold) {
+            // A locked bar never reports the finger lifting: end any drag here (the controller kept its level).
+            seekingDeviceVolume = false
+        }
         if (!seekingDeviceVolume) {
             val pct = state.effectivePercent
             binding.deviceVolumeSeek.progress = pct
             binding.tvDeviceVolumePct.text = "$pct%"
         }
-        renderDeviceVolumeIcon(state.isSilent, currentPalette)
+        if (deviceVolumeHeldShown != state.silentHold) {
+            deviceVolumeHeldShown = state.silentHold
+            binding.tvDeviceVolLabel.text = if (state.silentHold) "SILENT" else "DEVICE"
+            binding.deviceVolumeSeek.isEnabled = !state.silentHold
+            binding.deviceVolumeSeek.alpha = if (state.silentHold) SilentMode.LOCKED_CONTROL_ALPHA else 1f
+            // The icon's description changes with the hold too, so redraw it.
+            deviceVolumeIconSilent = null
+        }
+        renderDeviceVolumeIcon(state.isSilent, state.silentHold, currentPalette)
     }
 
-    /** Crossed-out, muted-colour speaker while the Tonal is silent; the accent speaker otherwise. */
-    private fun renderDeviceVolumeIcon(silent: Boolean, p: SwonalPalette) {
+    /**
+     * Crossed-out, muted-colour speaker while the Tonal is silent; the accent speaker otherwise. [held]:
+     * Silent Mode holds it silent (the tap then explains where to turn it off).
+     */
+    private fun renderDeviceVolumeIcon(silent: Boolean, held: Boolean, p: SwonalPalette) {
         if (deviceVolumeIconSilent != silent) {
             deviceVolumeIconSilent = silent
             binding.ivDeviceVolume.setImageResource(if (silent) R.drawable.ic_volume_x else R.drawable.ic_volume)
-            binding.btnDeviceMute.contentDescription = if (silent) "Unmute" else "Mute"
+            binding.btnDeviceMute.contentDescription = when {
+                held -> "Silent Mode is on"
+                silent -> "Unmute"
+                else -> "Mute"
+            }
         }
         binding.ivDeviceVolume.setColorFilter(if (silent) p.textMuted else p.accentInk)
     }
@@ -1149,6 +1178,15 @@ class MainActivity : AppCompatActivity() {
                 // 0a. DEVICE volume bar and speaker icon (own flow: never rendered from telemetry frames)
                 launch {
                     app.deviceVolume.state.collect { renderDeviceVolume(it) }
+                }
+
+                // 0b. Silent Mode: hold the DEVICE volume at 0 while the active lifter (or a Work-In partner)
+                // has it on; a lifter without it gets their saved level back. Re-applied on every start.
+                launch {
+                    repo.uiStateFlow
+                        .map { it.silentModeActive }
+                        .distinctUntilChanged()
+                        .collect { app.deviceVolume.setSilentHold(it) }
                 }
 
                 // 1. High-Frequency 30Hz Telemetry Hot Path (Canvas + strictly diffed discrete labels)
@@ -2493,7 +2531,8 @@ class MainActivity : AppCompatActivity() {
         binding.tvSpeakerChevron.setTextColor(p.accentInk)
 
         binding.deviceVolumePill.background = p.elevatedPillDrawable(d, 10f, interactive = false)
-        renderDeviceVolumeIcon(app.deviceVolume.state.value.isSilent, p)
+        val volumeState = app.deviceVolume.state.value
+        renderDeviceVolumeIcon(volumeState.isSilent, volumeState.silentHold, p)
         binding.tvDeviceVolLabel.setTextColor(p.textMuted)
         binding.tvDeviceVolumePct.setTextColor(p.textPrimary)
 

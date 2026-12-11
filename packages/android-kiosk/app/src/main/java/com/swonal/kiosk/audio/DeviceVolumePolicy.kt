@@ -3,7 +3,8 @@ package com.swonal.kiosk.audio
 import kotlin.math.roundToInt
 
 /**
- * The Tonal's DEVICE volume as Swonal keeps it: the level the lifter chose and the speaker-icon mute.
+ * The Tonal's DEVICE volume as Swonal keeps it: the level the lifter chose, the speaker-icon mute, and
+ * Silent Mode's hold.
  *
  * [savedIndex] is an Android `STREAM_MUSIC` index (0..[maxIndex]), so a restore is exact, with no
  * percent rounding in between.
@@ -14,17 +15,23 @@ data class DeviceVolumeState(
     /** `STREAM_MUSIC`'s maximum index, at least 1. */
     val maxIndex: Int,
     /** The speaker icon's mute: the stream is held at 0 while it is on. */
-    val muted: Boolean
+    val muted: Boolean,
+    /**
+     * Silent Mode's hold (the active lifter, or a Work-In partner, has Silent Mode on): the stream is held
+     * at 0 and the volume controls are locked. Never saved, and never changes [savedIndex] or [muted], so
+     * releasing it brings back exactly what the lifter had.
+     */
+    val silentHold: Boolean = false
 ) {
-    /** The index the stream should be at: 0 while muted, else [savedIndex]. */
+    /** The index the stream should be at: 0 while muted or held silent, else [savedIndex]. */
     val effectiveIndex: Int
-        get() = if (muted) 0 else savedIndex
+        get() = if (muted || silentHold) 0 else savedIndex
 
     /** [effectiveIndex] as the 0..100 percent the volume bar shows. */
     val effectivePercent: Int
         get() = DeviceVolumePolicy.percentForIndex(effectiveIndex, maxIndex)
 
-    /** True when the Tonal makes no sound: muted, or the level itself is 0. */
+    /** True when the Tonal makes no sound: muted, held silent, or the level itself is 0. */
     val isSilent: Boolean
         get() = effectiveIndex == 0
 }
@@ -102,11 +109,11 @@ internal object DeviceVolumePolicy {
     }
 
     /**
-     * The level the coach or agent may speak at, or null to stay silent: muted stays silent, an
-     * unmuted 0 rises to [speechFallbackIndex], anything else is kept.
+     * The level the coach or agent may speak at, or null to stay silent: muted or held silent stays
+     * silent, an unmuted 0 rises to [speechFallbackIndex], anything else is kept.
      */
     fun speechIndex(state: DeviceVolumeState): Int? = when {
-        state.muted -> null
+        state.muted || state.silentHold -> null
         state.savedIndex == 0 -> speechFallbackIndex(state.maxIndex)
         else -> state.savedIndex
     }

@@ -21,6 +21,7 @@ import com.swonal.kiosk.model.MusicDevice
 import com.swonal.kiosk.model.MusicPlaylist
 import com.swonal.kiosk.model.MusicProviderInfo
 import com.swonal.kiosk.model.MusicTrack
+import com.swonal.kiosk.model.SilentMode
 import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.ui.InAppWebLauncher
@@ -58,6 +59,10 @@ class MusicPickerDialog : BaseSwonalDialog() {
     private val tracksCache = mutableMapOf<String, List<MusicTrack>>()
     private val trackErrors = mutableMapOf<String, String>()
     private lateinit var bodyContainer: LinearLayout
+    /** The Tonal Device Volume bar, its percent and Silent Mode's note, as last drawn (null: not shown). */
+    private var deviceVolSeek: SeekBar? = null
+    private var deviceVolPctTv: TextView? = null
+    private var deviceVolSilentNote: TextView? = null
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -104,7 +109,38 @@ class MusicPickerDialog : BaseSwonalDialog() {
                     }
             }
         }
+        // Silent Mode locks the device volume bar, as it does on the kiosk screen.
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                app.deviceVolume.state
+                    .map { it.silentHold }
+                    .distinctUntilChanged()
+                    .collect { applyDeviceVolumeLock() }
+            }
+        }
         return root
+    }
+
+    override fun onDestroyView() {
+        deviceVolSeek = null
+        deviceVolPctTv = null
+        deviceVolSilentNote = null
+        super.onDestroyView()
+    }
+
+    /**
+     * Locks the device volume bar (dimmed, not draggable, at the held 0) while Silent Mode holds the Tonal
+     * silent, with a note saying where to turn it off; unlocked, it shows the saved level again.
+     */
+    private fun applyDeviceVolumeLock() {
+        val seek = deviceVolSeek ?: return
+        val state = app.deviceVolume.state.value
+        val held = state.silentHold
+        seek.isEnabled = !held
+        seek.alpha = if (held) SilentMode.LOCKED_CONTROL_ALPHA else 1f
+        seek.progress = state.effectiveIndex
+        deviceVolPctTv?.text = "${state.effectivePercent}%"
+        deviceVolSilentNote?.visibility = if (held) View.VISIBLE else View.GONE
     }
 
     private fun renderBody(slice: MusicPickerSlice? = null) {
@@ -206,6 +242,24 @@ class MusicPickerDialog : BaseSwonalDialog() {
         deviceVolRow.addView(devSeek)
         deviceVolRow.addView(devVolPctTv)
         bodyContainer.addView(deviceVolRow)
+        val silentNote = TextView(requireContext()).apply {
+            text = SilentMode.LOCKED_MESSAGE
+            textSize = 12f
+            setTextColor(p.textMuted)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = -dp(4)
+                bottomMargin = dp(10)
+                marginStart = dp(4)
+            }
+        }
+        bodyContainer.addView(silentNote)
+        deviceVolSeek = devSeek
+        deviceVolPctTv = devVolPctTv
+        deviceVolSilentNote = silentNote
+        applyDeviceVolumeLock()
 
         // 2. Music Service Switcher (only when >1 configured)
         val configuredProviders = activeSlice.providers.filter { it.configured }
