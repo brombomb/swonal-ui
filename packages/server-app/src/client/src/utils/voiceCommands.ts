@@ -132,17 +132,37 @@ export function voiceActionLabel(action: CoachSuggestedAction, unit: WeightUnit)
   return action.label;
 }
 
+/** A voice mode as a tap sends it, with the modifier % it gets ([dynamicModeDefaultPct]). */
+function voiceMode(voiceModeName: string | undefined): { mode: DynamicMode; modifierPct: number } {
+  const mode = (voiceModeName ?? 'STANDARD').toLowerCase() as DynamicMode;
+  return { mode, modifierPct: dynamicModeDefaultPct(mode) };
+}
+
+/** A mode change's [voiceMode]; null for any other action. */
+function voiceModeChange(action: CoachSuggestedAction): { mode: DynamicMode; modifierPct: number } | null {
+  return action.type === 'set_mode' ? voiceMode(action.mode) : null;
+}
+
 /**
- * [action] as the Companion offers it: a weight lowered to what the dial sends in [profile] at [modifierPct]
- * ([safeBaseWeightLb]: 5–200 lb, less in a mode that adds load), labeled with it ([voiceActionLabel]), so a tap
- * sends the weight its button shows.
+ * [action] as the Companion offers it, so a tap sends what its button shows: a weight lowered to what the dial
+ * sends in [profile] at [modifierPct] ([safeBaseWeightLb]: 5–200 lb, less in a mode that adds load), labeled with
+ * it ([voiceActionLabel]); a mode change that changes the current weight ([currentLb]) to fit the new mode (lowers
+ * it, or raises it to 5 lb), labeled with the weight it sends ([CoachSuggestedAction.offeredLb]).
  */
 export function offeredVoiceAction(
   action: CoachSuggestedAction,
   unit: WeightUnit,
   profile: string,
-  modifierPct: number
+  modifierPct: number,
+  currentLb: number
 ): CoachSuggestedAction {
+  const modeChange = voiceModeChange(action);
+  if (modeChange) {
+    const sendsLb = safeBaseWeightLb(currentLb, modeChange.mode, modeChange.modifierPct);
+    return sendsLb === Math.round(currentLb * 2) / 2
+      ? { ...action, offeredLb: undefined }
+      : { ...action, offeredLb: sendsLb, label: `${action.label}, ${labelWeight(sendsLb, unit, false)}` };
+  }
   const shown =
     action.type === 'set_weight_target' && action.targetLb !== undefined
       ? { ...action, targetLb: safeBaseWeightLb(action.targetLb, profile, modifierPct) }
@@ -153,7 +173,9 @@ export function offeredVoiceAction(
 /**
  * Whether the dial still sends [action]'s load as its button showed it, from [currentLb] in [profile] at
  * [modifierPct]: a weight, or the current one plus a step (at most 20 lb), on the dial's half pounds and not cut
- * down by the range or the mode ([safeBaseWeightLb]). Anything but a load always is.
+ * down by the range or the mode ([safeBaseWeightLb]); for a mode change, the weight its button named
+ * ([CoachSuggestedAction.offeredLb]), or, if it named none, the current weight, not lowered by the new mode.
+ * Anything else always is.
  */
 export function voiceActionFitsDial(
   action: CoachSuggestedAction,
@@ -161,6 +183,11 @@ export function voiceActionFitsDial(
   profile: string,
   modifierPct: number
 ): boolean {
+  const modeChange = voiceModeChange(action);
+  if (modeChange) {
+    const sendsLb = safeBaseWeightLb(currentLb, modeChange.mode, modeChange.modifierPct);
+    return sendsLb === (action.offeredLb ?? Math.round(currentLb * 2) / 2);
+  }
   let loadLb: number;
   if (action.type === 'set_weight_delta' && action.deltaLb !== undefined) {
     loadLb = currentLb + Math.max(-20, Math.min(20, action.deltaLb));
@@ -173,10 +200,38 @@ export function voiceActionFitsDial(
   return safeBaseWeightLb(onDial, profile, modifierPct) === onDial;
 }
 
-/** What a tap says when the dial can no longer send its load as shown ([voiceActionFitsDial]); nothing is sent. */
-export function voiceDialRangeReply(unit: WeightUnit, profile: string, modifierPct: number): string {
+/**
+ * What a tap says when the dial can no longer send its load as shown ([voiceActionFitsDial]): the range in
+ * [profile] at [modifierPct]; nothing is sent. With [modeName], the reply names that mode (pass its profile).
+ */
+export function voiceDialRangeReply(unit: WeightUnit, profile: string, modifierPct: number, modeName?: string): string {
   const top = safeBaseWeightLb(200, profile, modifierPct);
-  return `The dial allows ${formatDisplayWeight(5, unit)}–${formatDisplayWeight(top, unit)} ${unit === 'KG' ? 'kg' : 'lb'} now. Ask the Coach again.`;
+  const range = `${formatDisplayWeight(5, unit)}–${formatDisplayWeight(top, unit)} ${unit === 'KG' ? 'kg' : 'lb'}`;
+  return `${modeName ? `In ${modeName} the dial` : 'The dial'} allows ${range} now. Ask the Coach again.`;
+}
+
+/** What a tap of a mode change says when the weight it named no longer applies, though the new mode keeps it. */
+export const VOICE_WEIGHT_CHANGED_REPLY = 'The weight changed since. Ask the Coach again.';
+
+/**
+ * What a tap of [action] says when the dial can no longer send it as shown ([voiceActionFitsDial]): the range in
+ * [profile] at [modifierPct]; for a mode change, the new mode's range, or, when the new mode keeps the current
+ * weight ([currentLb]) and only the weight its button named changed, [VOICE_WEIGHT_CHANGED_REPLY].
+ */
+export function voiceActionRangeReply(
+  action: CoachSuggestedAction,
+  unit: WeightUnit,
+  profile: string,
+  modifierPct: number,
+  currentLb: number
+): string {
+  const modeChange = voiceModeChange(action);
+  if (!modeChange) return voiceDialRangeReply(unit, profile, modifierPct);
+  if (safeBaseWeightLb(currentLb, modeChange.mode, modeChange.modifierPct) === Math.round(currentLb * 2) / 2) {
+    return VOICE_WEIGHT_CHANGED_REPLY;
+  }
+  const modeName = modeChange.mode.charAt(0).toUpperCase() + modeChange.mode.slice(1);
+  return voiceDialRangeReply(unit, modeChange.mode, modeChange.modifierPct, modeName);
 }
 
 /** The weight off a heard weight-off phrase runs. */
@@ -444,6 +499,51 @@ export function voiceOfferMovedOn(
 /** Shown instead of a workout offer heard before the workout moved on. */
 export const VOICE_WORKOUT_CHANGED_REPLY = 'The workout changed since. Say it again.';
 
+/**
+ * Where an utterance was heard: the workout position ([voiceWorkoutPosition]) and rest timer when its first words
+ * came, not when the pause after it ends, and whether the Companion's own speech may be what was heard
+ * ([heardOverOwnSpeech]).
+ */
+export type VoiceHeardAt = { workoutAt: string; restAt: number | null; overOwnSpeech: boolean };
+
+/** Shown (not spoken) for a command heard while the Companion's own speech may be playing ([heardOverOwnSpeech]). */
+export const VOICE_OVER_OWN_SPEECH_REPLY = 'Not acted on while the Companion was speaking. Say it again.';
+
+/** How long after the Companion stops speaking the microphone may still deliver its words. */
+export const OWN_SPEECH_TAIL_MS = 1000;
+
+/**
+ * The longest the Companion's speech of [text] is taken to last: a slow pace for its length, plus a margin. A
+ * browser can cut speech off without an end event (Chrome stops a long utterance) and leave `speaking` set; past
+ * this, that flag no longer counts as its own speech.
+ */
+export function ownSpeechLimitMs(text: string): number {
+  return 3000 + text.length * 100;
+}
+
+/** The Companion's own speech as [heardOverOwnSpeech] reads it, all times on one monotonic clock. */
+export type OwnSpeech = {
+  /** The browser reports speech playing or queued. */
+  speaking: boolean;
+  /** When the Companion last started speaking, and how long that may last ([ownSpeechLimitMs]); null before any. */
+  startedAtMs: number | null;
+  limitMs: number;
+  /** When its last speech ended or was cut off; null before any. */
+  endedAtMs: number | null;
+};
+
+/**
+ * Whether what the microphone hears at [nowMs] may be the Companion's own speech: the browser reports speech
+ * playing or queued within [OwnSpeech.limitMs] of the Companion's last start, or its speech ended less than
+ * [OWN_SPEECH_TAIL_MS] before. An utterance heard then (at any of its results) runs only as a weight off (the
+ * Companion never says one: [spokenVoiceText]); anything else in it is ignored, so a reply such as "switch to
+ * Spotter mode" offers nothing.
+ */
+export function heardOverOwnSpeech(own: OwnSpeech, nowMs: number): boolean {
+  const playing = own.speaking && own.startedAtMs !== null && nowMs - own.startedAtMs < own.limitMs;
+  return playing || (own.endedAtMs !== null && nowMs - own.endedAtMs < OWN_SPEECH_TAIL_MS);
+}
+
 /** Shown when a tapped coach weight change meets the weight on (the kiosk's own message). */
 export const COACH_LOAD_WHILE_ENGAGED_REPLY = 'Disengage weight before applying Coach load change';
 
@@ -522,8 +622,8 @@ export function executeCoachSuggestedAction(
       return `Target set to ${dispTarget} ${unitLabel}.`;
     }
     case 'set_mode': {
-      const rawMode = (action.mode ?? 'STANDARD').toLowerCase() as DynamicMode;
-      handlers.setWeightMode(rawMode, dynamicModeDefaultPct(rawMode));
+      const { mode: rawMode, modifierPct } = voiceMode(action.mode);
+      handlers.setWeightMode(rawMode, modifierPct);
       const modeName = rawMode.charAt(0).toUpperCase() + rawMode.slice(1);
       return `Now in ${modeName}.`;
     }
@@ -576,6 +676,33 @@ export function executeCoachSuggestedAction(
   }
 }
 
+/** A clock that never steps back, for [ownSpeechEndedAtMs]. */
+function monotonicNowMs(): number {
+  return typeof performance !== 'undefined' ? performance.now() : Date.now();
+}
+
+/** When the Companion's last speech ([speakCoachAudio]) started, and may last until ([ownSpeechLimitMs]). */
+let ownSpeechStartedAtMs: number | null = null;
+let ownSpeechLimit = 0;
+/** When the Companion's last speech ([speakCoachAudio]) ended or was cut off ([monotonicNowMs]); null before any. */
+let ownSpeechEndedAtMs: number | null = null;
+/** The utterance being spoken, kept so the browser can't collect it before its end event (a Chrome bug). */
+let ownUtterance: SpeechSynthesisUtterance | null = null;
+
+/** Whether the microphone may now be hearing the Companion's own speech ([heardOverOwnSpeech]). */
+export function companionSpeechMayBeHeard(): boolean {
+  const synth = typeof window !== 'undefined' && 'speechSynthesis' in window ? window.speechSynthesis : null;
+  return heardOverOwnSpeech(
+    {
+      speaking: Boolean(synth && (synth.speaking || synth.pending)),
+      startedAtMs: ownSpeechStartedAtMs,
+      limitMs: ownSpeechLimit,
+      endedAtMs: ownSpeechEndedAtMs,
+    },
+    monotonicNowMs()
+  );
+}
+
 export function speakCoachAudio(text: string, soundMuted = false) {
   if (soundMuted || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
   try {
@@ -583,6 +710,13 @@ export function speakCoachAudio(text: string, soundMuted = false) {
     const utter = new SpeechSynthesisUtterance(text);
     utter.rate = 1.05;
     utter.pitch = 1.0;
+    utter.onend = utter.onerror = () => {
+      ownSpeechEndedAtMs = monotonicNowMs();
+      if (ownUtterance === utter) ownUtterance = null;
+    };
+    ownUtterance = utter;
+    ownSpeechStartedAtMs = monotonicNowMs();
+    ownSpeechLimit = ownSpeechLimitMs(text);
     window.speechSynthesis.speak(utter);
   } catch {
     // Ignore speech synthesis errors in headless environments

@@ -4,9 +4,14 @@ import { describe, expect, it } from 'vitest';
 import type { CoachSuggestedAction, Exercise } from '../src/client/src/types';
 import {
   executeCoachSuggestedAction,
+  companionSpeechMayBeHeard,
+  heardOverOwnSpeech,
+  ownSpeechLimitMs,
+  speakCoachAudio,
   isDisengageVoiceCommand,
   matchClientVoiceCommand,
   offeredVoiceAction,
+  OWN_SPEECH_TAIL_MS,
   spokenVoiceText,
   VOICE_ENGAGE_REPLY,
   VOICE_SUGGESTION_REPLY,
@@ -21,6 +26,9 @@ import {
   voiceOfferMovedOn,
   voiceWorkoutPosition,
   VOICE_WORKOUT_CHANGED_REPLY,
+  voiceActionRangeReply,
+  VOICE_OVER_OWN_SPEECH_REPLY,
+  VOICE_WEIGHT_CHANGED_REPLY,
 } from '../src/client/src/utils/voiceCommands';
 
 const handlers = (): VoiceActionHandlers => ({
@@ -91,9 +99,9 @@ describe('Companion Voice: tap to apply', () => {
   it('offers a weight as the dial sends it in the current mode', () => {
     const target = matchClientVoiceCommand('set weight to 180', 'LB') as CoachSuggestedAction;
     // Eccentric at +25%: 160 lb is the most the dial sends (200 lb with the added load).
-    expect(offeredVoiceAction(target, 'LB', 'eccentric', 25)).toMatchObject({ targetLb: 160, label: 'Set Weight to 160 lb' });
-    expect(offeredVoiceAction(target, 'LB', 'standard', 0)).toMatchObject({ targetLb: 180, label: 'Set Weight to 180 lb' });
-    expect(offeredVoiceAction(target, 'KG', 'eccentric', 25)).toMatchObject({ targetLb: 160, label: 'Set Weight to 72.5 kg' });
+    expect(offeredVoiceAction(target, 'LB', 'eccentric', 25, 45)).toMatchObject({ targetLb: 160, label: 'Set Weight to 160 lb' });
+    expect(offeredVoiceAction(target, 'LB', 'standard', 0, 45)).toMatchObject({ targetLb: 180, label: 'Set Weight to 180 lb' });
+    expect(offeredVoiceAction(target, 'KG', 'eccentric', 25, 45)).toMatchObject({ targetLb: 160, label: 'Set Weight to 72.5 kg' });
   });
 
   it('sends nothing for a load the dial no longer sends as shown', () => {
@@ -111,6 +119,67 @@ describe('Companion Voice: tap to apply', () => {
     expect(voiceDialRangeReply('LB', 'eccentric', 25)).toBe('The dial allows 5–160 lb now. Ask the Coach again.');
     expect(voiceDialRangeReply('KG', 'standard', 0)).toBe('The dial allows 2.5–90.5 kg now. Ask the Coach again.');
     expect(matchClientVoiceCommand(voiceDialRangeReply('LB', 'standard', 0), 'LB')).toBeNull();
+  });
+
+  it('names the weight a mode change sends when the new mode lowers it, and sends nothing once that changed', () => {
+    const eccentric = matchClientVoiceCommand('eccentric mode', 'LB') as CoachSuggestedAction;
+    // At 180 lb, Eccentric at its default +25% sends 160 lb: the button says so.
+    const lowered = offeredVoiceAction(eccentric, 'LB', 'standard', 0, 180);
+    expect(lowered).toMatchObject({ type: 'set_mode', offeredLb: 160, label: 'Switch to Eccentric Mode, 160 lb' });
+    expect(offeredVoiceAction(eccentric, 'KG', 'standard', 0, 180).label).toBe('Switch to Eccentric Mode, 72.5 kg');
+    // A weight under the dial's 5 lb floor is sent as 5 lb, and the button says so.
+    expect(offeredVoiceAction(eccentric, 'LB', 'standard', 0, 2)).toMatchObject({
+      offeredLb: 5,
+      label: 'Switch to Eccentric Mode, 5 lb',
+    });
+    // A mode that keeps the weight names none.
+    const kept = offeredVoiceAction(eccentric, 'LB', 'standard', 0, 100);
+    expect(kept.label).toBe('Switch to Eccentric Mode');
+    expect(kept.offeredLb).toBeUndefined();
+    const spotter = offeredVoiceAction(matchClientVoiceCommand('spotter mode', 'LB') as CoachSuggestedAction, 'LB', 'standard', 0, 180);
+    expect(spotter.label).toBe('Switch to Spotter Mode');
+    expect(spotter.offeredLb).toBeUndefined();
+    // A tap sends it only while the new mode still sends the weight its button named.
+    expect(voiceActionFitsDial(lowered, 180, 'standard', 0)).toBe(true);
+    expect(voiceActionFitsDial(lowered, 170, 'standard', 0)).toBe(true);
+    expect(voiceActionFitsDial(lowered, 150, 'standard', 0)).toBe(false);
+    expect(voiceActionFitsDial(kept, 120, 'standard', 0)).toBe(true);
+    expect(voiceActionFitsDial(kept, 180, 'standard', 0)).toBe(false);
+    // A weight the button named still sent from a higher weight the new mode lowers to it.
+    expect(voiceActionFitsDial(lowered, 190, 'standard', 0)).toBe(true);
+    // The reply gives the new mode's range when it would lower the weight; when it keeps the weight and only the
+    // weight its button named changed, it says so; a weight's reply stays the current mode's range.
+    const reply = voiceActionRangeReply(kept, 'LB', 'standard', 0, 180);
+    expect(reply).toBe('In Eccentric the dial allows 5–160 lb now. Ask the Coach again.');
+    expect(voiceActionRangeReply(lowered, 'LB', 'standard', 0, 150)).toBe(VOICE_WEIGHT_CHANGED_REPLY);
+    expect(
+      voiceActionRangeReply(matchClientVoiceCommand('add 5 pounds', 'LB') as CoachSuggestedAction, 'LB', 'eccentric', 25, 190)
+    ).toBe(voiceDialRangeReply('LB', 'eccentric', 25));
+    for (const said of [reply, VOICE_WEIGHT_CHANGED_REPLY]) {
+      expect(matchClientVoiceCommand(said, 'LB')).toBeNull();
+      expect(isDisengageVoiceCommand(said)).toBe(false);
+    }
+    // An offeredLb a coach answer might carry never survives on a button that names no weight.
+    expect(offeredVoiceAction({ ...eccentric, offeredLb: 120 }, 'LB', 'standard', 0, 100).offeredLb).toBeUndefined();
+    // A tap still sends the mode with its default modifier.
+    const sent: unknown[] = [];
+    executeCoachSuggestedAction(lowered, { ...handlers(), setWeightMode: (mode, pct) => sent.push([mode, pct]) });
+    expect(sent).toEqual([['eccentric', 25]]);
+  });
+
+  it('checks a mode change against the dial when tapped and says the new mode\'s range', () => {
+    const apply = body('applyPendingVoiceAction');
+    const fits = apply.indexOf(
+      'if (!voiceActionFitsDial(action, telemetry.target_weight_lb, telemetry.profile_mode, telemetry.modifier_pct)) {'
+    );
+    expect(fits).toBeGreaterThanOrEqual(0);
+    const refused = apply.slice(fits, apply.indexOf('return;', fits)).replace(/\s+/g, ' ');
+    expect(refused).toContain(
+      'const reply = voiceActionRangeReply( action, activeUnit, telemetry.profile_mode, telemetry.modifier_pct, telemetry.target_weight_lb );'
+    );
+    const take = body('takeHeardVoiceAction');
+    expect(take).toContain('targetWeightLb,');
+    expect(view).toContain('targetWeightLb: telemetry.target_weight_lb,');
   });
 
   it('offers no engage: one tap must not engage the motor', () => {
@@ -207,7 +276,8 @@ describe('Companion Voice: tap to apply', () => {
 
   it('runs a heard weight off first, even with no lifter active, and nothing else without a tap', () => {
     const ask = body('askCompanionCoach');
-    const weightOff = ask.indexOf('if (isDisengageVoiceCommand(trimmed)) {');
+    expect(ask).toContain('const weightOff = isDisengageVoiceCommand(trimmed);');
+    const weightOff = ask.indexOf('if (weightOff) {');
     expect(weightOff).toBeGreaterThanOrEqual(0);
     expect(ask.indexOf('await runVoiceAction(VOICE_WEIGHT_OFF_ACTION, ask);')).toBeGreaterThan(weightOff);
     expect(ask.indexOf('if (!activeUser) return;')).toBeGreaterThan(weightOff);
@@ -229,7 +299,7 @@ describe('Companion Voice: tap to apply', () => {
     const engage = take.indexOf('if (voiceActionNeedsEngageControl(action)) {');
     expect(engage).toBeGreaterThan(run);
     expect(take.slice(engage, take.indexOf('return;', engage))).toContain('setVoiceCoachReply(VOICE_ENGAGE_REPLY);');
-    const offer = take.indexOf('setPendingVoiceAction(offeredVoiceAction(action, unit, profileMode, modifierPct));');
+    const offer = take.indexOf('setPendingVoiceAction(offeredVoiceAction(action, unit, profileMode, modifierPct, targetWeightLb));');
     expect(offer).toBeGreaterThan(take.indexOf('return;', engage));
     // Offered, not spoken: the phone's own microphone would hear it.
     expect(take).not.toContain('speakCoachAudio');
@@ -362,7 +432,7 @@ describe('Companion Voice: tap to apply', () => {
     expect(drop).toContain('const heard = pendingVoiceHeardAtRef.current;');
     expect(drop).toContain('voiceOfferMovedOn(current, heard.workoutAt, heard.restAt, voiceWorkoutAt, voiceRestAt)');
     const ask = body('askCompanionCoach');
-    expect(ask).toContain('const { workoutAt, restAt } = voiceLatestRef.current;');
+    expect(ask).toContain('const { workoutAt, restAt } = heardAt;');
     expect(ask).toContain('await takeHeardVoiceAction(fastAction, ask, workoutAt, restAt);');
     const take = body('takeHeardVoiceAction');
     const changed = take.indexOf('if (voiceOfferMovedOn(action, workoutAt, restAt, workoutNow, restNow)) {');
@@ -382,6 +452,186 @@ describe('Companion Voice: tap to apply', () => {
     expect(recheckBody).toContain('setVoiceCoachReply(VOICE_WORKOUT_CHANGED_REPLY);');
     expect(recheckBody).not.toContain('runVoiceAction');
     expect(apply.indexOf('await runVoiceAction(action);')).toBeGreaterThan(apply.indexOf('return;', recheck));
+  });
+
+  // The recognizer's result handler, from its assignment to the end of its pause timer.
+  const onResult = () => {
+    const start = view.indexOf('recognition.onresult = (event) => {');
+    expect(start).toBeGreaterThanOrEqual(0);
+    return view.slice(start, view.indexOf('}, 1200);', start));
+  };
+
+  it('checks a workout offer against where the words were first heard, not where it is after the pause', () => {
+    const result = onResult();
+    // The first words of an utterance record where the workout stood...
+    expect(result).toContain('const pendingHeardAt = voicePendingHeardAtRef.current;');
+    const capture = result.indexOf('if (!voicePendingRef.current || !pendingHeardAt) {');
+    expect(capture).toBeGreaterThanOrEqual(0);
+    const captureBody = result.slice(capture, result.indexOf('} else if', capture));
+    expect(captureBody).toContain('const { workoutAt, restAt } = voiceLatestRef.current;');
+    expect(captureBody).toContain(
+      'voicePendingHeardAtRef.current = { workoutAt, restAt, overOwnSpeech: companionSpeechMayBeHeard() };'
+    );
+    expect(capture).toBeLessThan(result.indexOf('voicePendingRef.current = trimmed;'));
+    // ...and the pause hands it on with the words.
+    const timer = result.slice(result.indexOf('voicePauseTimerRef.current = setTimeout(() => {'));
+    expect(timer).toContain('const heardAt = voicePendingHeardAtRef.current;');
+    expect(timer).toContain('void askCompanionCoachRef.current(query, heardAt);');
+    const ask = body('askCompanionCoach');
+    expect(ask).toContain('const askCompanionCoach = async (promptText: string, heardAt: VoiceHeardAt) => {');
+    expect(ask).not.toContain('restAt } = voiceLatestRef.current');
+    expect(ask).not.toContain('voiceLatestRef.current.workoutAt');
+  });
+
+  it('ignores what a recognizer delivers once Voice stopped or it was replaced', () => {
+    const result = onResult();
+    const guard = result.indexOf('if (!voiceMicActiveRef.current || voiceRecognitionRef.current !== recognition) {');
+    expect(guard).toBeGreaterThanOrEqual(0);
+    // Before anything is recorded, shown or timed: only a weight off in it is still sent.
+    expect(guard).toBeLessThan(result.indexOf('if (trimmed) {'));
+    const guardBody = result.slice(guard, result.indexOf('return;', guard));
+    expect(guardBody).toContain('if (isDisengageVoiceCommand(trimmed)) void runVoiceAction(VOICE_WEIGHT_OFF_ACTION);');
+    for (const acts of ['askCompanionCoachRef', 'setTimeout', 'setLastVoiceHeard', 'voicePendingRef']) {
+      expect(guardBody).not.toContain(acts);
+    }
+    const stop = view.indexOf('\n  const stopCompanionVoice = () => {');
+    const stopBody = view.slice(stop, view.indexOf('\n  };\n', stop));
+    // A weight off said just before Voice went off is still sent; the rest is dropped.
+    const weightOff = stopBody.indexOf(
+      'if (isDisengageVoiceCommand(voicePendingRef.current)) void runVoiceAction(VOICE_WEIGHT_OFF_ACTION);'
+    );
+    expect(weightOff).toBeGreaterThanOrEqual(0);
+    expect(weightOff).toBeLessThan(stopBody.indexOf("voicePendingRef.current = '';"));
+    expect(stopBody).toContain("voicePendingRef.current = '';");
+    expect(stopBody).toContain('voicePendingHeardAtRef.current = null;');
+    expect(stopBody.indexOf('voiceRecognitionRef.current = null;')).toBeGreaterThan(
+      stopBody.indexOf('voiceRecognitionRef.current?.stop();')
+    );
+  });
+
+  it('acts on what a recognizer heard when it ends and Voice restarts it, as the restart drops it', () => {
+    const start = view.indexOf('recognition.onend = () => {');
+    expect(start).toBeGreaterThanOrEqual(0);
+    const relaunch = view.indexOf('voiceRelaunchTimerRef.current = setTimeout(launchRecognition, 150);', start);
+    expect(relaunch).toBeGreaterThan(start);
+    const end = view.slice(start, relaunch);
+    // Voice off: nothing restarts; a recognizer already replaced: neither does it.
+    const off = end.indexOf('if (!voiceMicActiveRef.current) {');
+    expect(off).toBeGreaterThanOrEqual(0);
+    expect(end.slice(off, end.indexOf('return;', off))).toContain('setIsVoiceListening(false);');
+    const replaced = end.indexOf('if (voiceRecognitionRef.current !== recognition) return;');
+    expect(replaced).toBeGreaterThan(off);
+    const submit = end.indexOf('if (query && heardAt) void askCompanionCoachRef.current(query, heardAt);');
+    expect(submit).toBeGreaterThan(replaced);
+    expect(end.indexOf('clearTimeout(voicePauseTimerRef.current);')).toBeGreaterThan(replaced);
+    // Voice stopping or starting again clears a restart still waiting, so only one recognizer runs.
+    const stop = view.indexOf('\n  const stopCompanionVoice = () => {');
+    expect(view.slice(stop, view.indexOf('\n  };\n', stop))).toContain('clearTimeout(voiceRelaunchTimerRef.current);');
+    const launchStart = view.indexOf('const launchRecognition = () => {');
+    expect(view.slice(launchStart, view.indexOf('recognition.onresult', launchStart))).toContain(
+      'clearTimeout(voiceRelaunchTimerRef.current);'
+    );
+    // Each recognizer counts the results it handed over itself: an older one's late result never rereads a
+    // sentence already acted on.
+    expect(view).not.toContain('voiceLastSubmittedIdxRef');
+    expect(view.slice(launchStart, view.indexOf('recognition.onresult', launchStart))).toContain('let submittedIdx = 0;');
+    expect(onResult()).toContain('for (let i = submittedIdx; i < event.results.length; i += 1) {');
+    expect(onResult()).toContain('submittedIdx = event.results.length;');
+    // Leaving the view still sends a weight off heard just before.
+    const unmount = view.indexOf('// A weight off heard just before leaving the view is still sent.');
+    expect(unmount).toBeGreaterThanOrEqual(0);
+    expect(view.slice(unmount, view.indexOf('}, []);', unmount))).toContain(
+      'void executeCompanionVoiceActionRef.current(VOICE_WEIGHT_OFF_ACTION);'
+    );
+    // The relaunch clears what is pending, so it must be taken first.
+    const launch = view.indexOf('const launchRecognition = () => {');
+    expect(view.slice(launch, view.indexOf('recognition.onresult', launch))).toContain("voicePendingRef.current = '';");
+  });
+
+  it('runs only a weight off heard while its own speech may be playing', () => {
+    // The local coach's velocity reply, as the Companion speaks it, holds a command: heard back, it would be offered.
+    const spoken = spokenVoiceText(
+      'Velocity dropped 30% on Bench Press—rack the weight or switch to Spotter mode to protect form.'
+    );
+    expect(isDisengageVoiceCommand(spoken)).toBe(false);
+    expect(matchClientVoiceCommand(spoken, 'LB')?.type).toBe('set_mode');
+    // While it speaks, and for a moment after, what the microphone hears may be its own speech.
+    const own = (speaking: boolean, startedAtMs: number | null, endedAtMs: number | null) => ({
+      speaking,
+      startedAtMs,
+      limitMs: ownSpeechLimitMs('Velocity dropped 30% on Bench Press.'),
+      endedAtMs,
+    });
+    expect(heardOverOwnSpeech(own(true, 9_000, null), 10_000)).toBe(true);
+    expect(heardOverOwnSpeech(own(false, 5_000, 10_000 - OWN_SPEECH_TAIL_MS + 1), 10_000)).toBe(true);
+    expect(heardOverOwnSpeech(own(false, 5_000, 10_000 - OWN_SPEECH_TAIL_MS), 10_000)).toBe(false);
+    expect(heardOverOwnSpeech(own(false, null, null), 10_000)).toBe(false);
+    // A speaking flag a browser left set (speech cut off with no end event) stops counting once the speech it
+    // could be has had time to finish, and counts not at all with no speech of its own.
+    const limit = ownSpeechLimitMs('Velocity dropped 30% on Bench Press.');
+    expect(heardOverOwnSpeech(own(true, 10_000 - limit + 1, null), 10_000)).toBe(true);
+    expect(heardOverOwnSpeech(own(true, 10_000 - limit, null), 10_000)).toBe(false);
+    expect(heardOverOwnSpeech(own(true, null, null), 10_000)).toBe(false);
+    expect(ownSpeechLimitMs('a'.repeat(300))).toBeGreaterThan(ownSpeechLimitMs('a'.repeat(30)));
+    // Such an utterance changes nothing, unless it holds a weight off, which the Companion never says.
+    const ask = body('askCompanionCoach');
+    const gate = ask.indexOf('if (heardAt.overOwnSpeech && !weightOff) {');
+    expect(gate).toBeGreaterThan(ask.indexOf('const weightOff = isDisengageVoiceCommand(trimmed);'));
+    expect(gate).toBeLessThan(ask.indexOf('setLastVoiceHeard(trimmed);'));
+    expect(gate).toBeLessThan(ask.indexOf('const ask = ++voiceAskSeqRef.current;'));
+    expect(gate).toBeLessThan(ask.indexOf('setPendingVoiceAction(null);'));
+    // A command in it is noted in a toast (not spoken), so the reply it came from stays on screen.
+    const gateBody = ask.slice(gate, ask.indexOf('\n    }\n', gate));
+    // Only with a lifter active, as only then would saying it again do anything.
+    expect(gateBody).toContain(
+      'if (activeUser && matchClientVoiceCommand(trimmed, activeUnit)) showToast(VOICE_OVER_OWN_SPEECH_REPLY);'
+    );
+    expect(gateBody).toContain('return;');
+    for (const acts of ['runVoiceAction', 'setPendingVoiceAction', 'setVoiceCoachReply', 'speakCoachAudio', 'fetch(']) {
+      expect(gateBody).not.toContain(acts);
+    }
+    expect(matchClientVoiceCommand(VOICE_OVER_OWN_SPEECH_REPLY, 'LB')).toBeNull();
+    expect(isDisengageVoiceCommand(VOICE_OVER_OWN_SPEECH_REPLY)).toBe(false);
+    // Speech that starts during an utterance marks it too.
+    expect(onResult()).toContain('} else if (!pendingHeardAt.overOwnSpeech && companionSpeechMayBeHeard()) {');
+    expect(onResult()).toContain('voicePendingHeardAtRef.current = { ...pendingHeardAt, overOwnSpeech: true };');
+    // Speaking, or queued to speak, after the Companion spoke is its own speech; with none, nothing is.
+    const g = globalThis as { window?: unknown; SpeechSynthesisUtterance?: unknown };
+    const hadWindow = 'window' in g;
+    const previous = g.window;
+    const previousUtterance = g.SpeechSynthesisUtterance;
+    const synth = { speaking: true, pending: false, cancel: () => {}, speak: () => {} };
+    try {
+      g.window = { speechSynthesis: synth };
+      g.SpeechSynthesisUtterance = class {
+        rate = 1;
+        pitch = 1;
+        onend: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        constructor(public text: string) {}
+      };
+      // Another page's (or a stuck) speaking flag before the Companion ever spoke isn't its speech.
+      expect(companionSpeechMayBeHeard()).toBe(false);
+      speakCoachAudio('Velocity dropped 30% on Bench Press.');
+      expect(companionSpeechMayBeHeard()).toBe(true);
+      Object.assign(synth, { speaking: false, pending: true });
+      expect(companionSpeechMayBeHeard()).toBe(true);
+      Object.assign(synth, { speaking: false, pending: false });
+      expect(companionSpeechMayBeHeard()).toBe(false);
+    } finally {
+      if (hadWindow) g.window = previous;
+      else delete g.window;
+      if (previousUtterance === undefined) delete g.SpeechSynthesisUtterance;
+      else g.SpeechSynthesisUtterance = previousUtterance;
+    }
+    // The time its speech ended is kept for the moment after.
+    const voice = fs
+      .readFileSync(path.resolve(__dirname, '../src/client/src/utils/voiceCommands.ts'), 'utf8')
+      .replace(/\r\n/g, '\n');
+    const speak = voice.slice(voice.indexOf('export function speakCoachAudio('));
+    expect(speak.slice(0, speak.indexOf('window.speechSynthesis.speak(utter);'))).toContain(
+      'utter.onend = utter.onerror = () => {\n      ownSpeechEndedAtMs = monotonicNowMs();'
+    );
   });
 
   it('speaks every Voice reply through spokenVoiceText', () => {
