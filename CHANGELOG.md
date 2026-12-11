@@ -2,6 +2,32 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.31.0](https://github.com/brombomb/swonal-ui/compare/v2.30.0...v2.31.0) (2026-12-10)
+
+
+### New Features
+
+* **kiosk:** muscle body map on the History Summary ([#249](https://github.com/brombomb/swonal-ui/issues/249)) ([2a1638d](https://github.com/brombomb/swonal-ui/commit/2a1638dee79fd5909f8385cd0883531877cbe0b9))
+* **kiosk:** points and progress on every award in the Awards tab ([#251](https://github.com/brombomb/swonal-ui/issues/251)) ([2bc098b](https://github.com/brombomb/swonal-ui/commit/2bc098bca69361efc582afe8fd76f325a6e625b3))
+* **kiosk:** score headline and weekly streak section in the Awards tab ([#247](https://github.com/brombomb/swonal-ui/issues/247)) ([7d76cd9](https://github.com/brombomb/swonal-ui/commit/7d76cd97a55c238e0ab241a9bf653d50b71c38a3))
+* **kiosk:** Strength Score rules and the move map ([#260](https://github.com/brombomb/swonal-ui/issues/260)) ([c76245f](https://github.com/brombomb/swonal-ui/commit/c76245f7349d5d01f2596a87b319124639540406))
+* **kiosk:** volume view on the exercise progress chart ([#246](https://github.com/brombomb/swonal-ui/issues/246)) ([c28ffd9](https://github.com/brombomb/swonal-ui/commit/c28ffd9377ac6a85d721e34860455c82d81915d1))
+
+
+### Bug Fixes
+
+* **daemon:** answer a refused weight with an error instead of dropping the link ([#262](https://github.com/brombomb/swonal-ui/issues/262)) ([da263af](https://github.com/brombomb/swonal-ui/commit/da263af8c80da610c1c572da82e5cd5afd3c2aa8))
+* **daemon:** keep restarting the daemon with a backoff instead of giving up ([#241](https://github.com/brombomb/swonal-ui/issues/241)) ([94772d2](https://github.com/brombomb/swonal-ui/commit/94772d24a0faae2412b4684b005238b7de9771d4))
+* keep routine weights nobody changed when a routine is saved ([#266](https://github.com/brombomb/swonal-ui/issues/266)) ([345be45](https://github.com/brombomb/swonal-ui/commit/345be45caf803f4a119530d7c67d7304d5d6b86b))
+* **kiosk:** describe Smart Flex and Eccentric Reduction by what they do, and say why a Companion weight was refused ([#270](https://github.com/brombomb/swonal-ui/issues/270)) ([6633e66](https://github.com/brombomb/swonal-ui/commit/6633e66eeb7e0e6003fcf21140e4530212a9098b))
+* **kiosk:** hold the handle button while a Companion step's weight waits for the set to be logged ([#252](https://github.com/brombomb/swonal-ui/issues/252)) ([8fb2ec6](https://github.com/brombomb/swonal-ui/commit/8fb2ec63566a20961b1ff820ca8cd8419fd8e6ce))
+* **kiosk:** keep an experimental mode's % in a saved routine and offer the full % range ([#259](https://github.com/brombomb/swonal-ui/issues/259)) ([ca726bf](https://github.com/brombomb/swonal-ui/commit/ca726bf2544fec29fcf3b73df40aa254f590571a))
+* **kiosk:** tell the lifter when the motor software isn't answering ([#248](https://github.com/brombomb/swonal-ui/issues/248)) ([131f254](https://github.com/brombomb/swonal-ui/commit/131f2547edcfaae632a60d9b823e8a268ef22b8f))
+* **kiosk:** turn the weight off when the lifter tells the coach "weight off" ([#257](https://github.com/brombomb/swonal-ui/issues/257)) ([69ca3d8](https://github.com/brombomb/swonal-ui/commit/69ca3d84df7517930c6bdea599422e7aa3e1763f))
+* **server-app:** Companion builder shows a step's saved % and only modes the server can save ([#271](https://github.com/brombomb/swonal-ui/issues/271)) ([c852ee2](https://github.com/brombomb/swonal-ui/commit/c852ee2840e10374eb281750551bcc042cff1c52))
+* **server-app:** declare a step's owed attachment to the daemon in home-server mode ([#242](https://github.com/brombomb/swonal-ui/issues/242)) ([7254a28](https://github.com/brombomb/swonal-ui/commit/7254a28d755f09ea077085813b52d168d1e36e33))
+* **server-app:** say routine weights are pounds in the AI tools, so an update keeps them ([#258](https://github.com/brombomb/swonal-ui/issues/258)) ([c7e785b](https://github.com/brombomb/swonal-ui/commit/c7e785be509b728ffe72bfb05a77134e5059d059))
+
 ## [2.30.0](https://github.com/brombomb/swonal-ui/compare/v2.29.0...v2.30.0) (2026-12-10)
 
 
