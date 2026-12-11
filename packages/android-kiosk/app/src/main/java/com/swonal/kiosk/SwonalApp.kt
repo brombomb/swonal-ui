@@ -47,7 +47,7 @@ class SwonalApp : Application(), ImageLoaderFactory {
         }
         prefs = SwonalPreferences(this)
         // Put back the DEVICE volume (and speaker-icon mute) the lifter set; also keeps STREAM_SYSTEM
-        // in step so system clicks are never louder than the music level.
+        // in step with it so system clicks follow the music level.
         deviceVolume = DeviceVolumeController(
             AndroidStreamVolumes(getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager),
             prefs

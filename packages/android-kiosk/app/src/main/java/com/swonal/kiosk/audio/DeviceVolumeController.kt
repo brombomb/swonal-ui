@@ -48,7 +48,7 @@ class DeviceVolumeController(
 
     /**
      * Puts the saved level (or 0 while muted) back on the stream. The first run saves the stream's
-     * current level instead, without changing it.
+     * current level instead, without changing the music stream (only `STREAM_SYSTEM` is brought in step).
      */
     fun restore() {
         val max = readMax()
@@ -80,7 +80,8 @@ class DeviceVolumeController(
 
     /**
      * A volume bar moved to [index]. Unmutes. [persist] is false while dragging (the stream follows
-     * the finger) and true on release, so preferences are written once per drag.
+     * the finger) and true on release, so preferences are written once per drag; a change that isn't a
+     * drag passes true.
      */
     fun setLevel(index: Int, persist: Boolean) {
         val current = _state.value
@@ -104,9 +105,14 @@ class DeviceVolumeController(
         _state.value = next
     }
 
-    /** A hardware volume key changed the stream itself: keep that level as the lifter's choice. */
+    /**
+     * A hardware volume key changed the stream itself: keep that level as the lifter's choice. A key
+     * that left the stream where it was (key-up, volume down at 0) changes nothing, so it can't turn
+     * a mute into a level of 0 that the coach would raise.
+     */
     fun adoptCurrentLevel() {
         val current = readIndex() ?: return
+        if (current == _state.value.effectiveIndex) return
         val max = readMax()
         val next = DeviceVolumeState(
             savedIndex = DeviceVolumePolicy.clampIndex(current, max),
@@ -121,13 +127,18 @@ class DeviceVolumeController(
 
     /**
      * Before the coach or agent speaks: makes the voice audible unless the lifter muted the Tonal.
-     * Returns false while muted (nothing changes, the voice stays silent); otherwise raises a level of 0
-     * to [DeviceVolumePolicy.speechFallbackIndex] (saved, like a slider change), puts a level that
-     * drifted back on the stream, and returns true.
+     * Returns false while muted (the stream is held at 0, so the voice stays silent); otherwise raises a
+     * level of 0 to [DeviceVolumePolicy.speechFallbackIndex] (saved, like a slider change), puts a level
+     * that drifted back on the stream, and returns true.
      */
     fun ensureAudibleForSpeech(): Boolean {
         val current = _state.value
-        val level = DeviceVolumePolicy.speechIndex(current) ?: return false
+        val level = DeviceVolumePolicy.speechIndex(current)
+        if (level == null) {
+            // Muted: make sure nothing raised the stream behind the mute (only writes if it drifted).
+            applyToStreams(current)
+            return false
+        }
         val next = current.copy(savedIndex = level)
         if (next != current) {
             lastAudibleIndex = DeviceVolumePolicy.nextLastAudible(lastAudibleIndex, level)
@@ -146,7 +157,7 @@ class DeviceVolumeController(
         )
     }
 
-    /** Writes the effective level to `STREAM_MUSIC` when it differs, and mirrors `STREAM_SYSTEM`. */
+    /** Writes the effective level to `STREAM_MUSIC` and `STREAM_SYSTEM`, each only when it differs. */
     private fun applyToStreams(state: DeviceVolumeState) {
         val target = state.effectiveIndex
         if (readIndex() != target) {
@@ -156,13 +167,13 @@ class DeviceVolumeController(
         mirrorSystem(target, state.maxIndex)
     }
 
+    /** Brings `STREAM_SYSTEM` in step with the music level, writing only when it differs. */
     private fun mirrorSystem(musicIndex: Int, musicMax: Int) {
         runCatching {
             val systemMax = volumes.maxIndex(AudioManager.STREAM_SYSTEM)
-            volumes.setIndex(
-                AudioManager.STREAM_SYSTEM,
-                DeviceVolumePolicy.systemIndexFor(musicIndex, musicMax, systemMax)
-            )
+            val target = DeviceVolumePolicy.systemIndexFor(musicIndex, musicMax, systemMax)
+            val current = runCatching { volumes.index(AudioManager.STREAM_SYSTEM) }.getOrNull()
+            if (current != target) volumes.setIndex(AudioManager.STREAM_SYSTEM, target)
         }.onFailure { warn("Couldn't keep the system volume in step", it) }
     }
 

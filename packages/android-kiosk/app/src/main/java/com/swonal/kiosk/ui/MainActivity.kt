@@ -963,14 +963,17 @@ class MainActivity : AppCompatActivity() {
             if (repo.uiStateFlow.value.authRequired) return@setOnClickListener
             app.deviceVolume.toggleMute()
         }
-        // The DEVICE volume bar goes through the controller, which saves the level and unmutes. Preferences
-        // are written once, on release.
+        // The DEVICE volume bar goes through the controller, which saves the level and unmutes. A drag is
+        // saved once, on release; a change without a drag (an accessibility action) is saved at once.
         binding.deviceVolumeSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (fromUser) {
                     binding.tvDeviceVolumePct.text = "$progress%"
                     val max = app.deviceVolume.state.value.maxIndex
-                    app.deviceVolume.setLevel(DeviceVolumePolicy.indexForPercent(progress, max), persist = false)
+                    app.deviceVolume.setLevel(
+                        DeviceVolumePolicy.indexForPercent(progress, max),
+                        persist = !seekingDeviceVolume
+                    )
                 }
             }
 

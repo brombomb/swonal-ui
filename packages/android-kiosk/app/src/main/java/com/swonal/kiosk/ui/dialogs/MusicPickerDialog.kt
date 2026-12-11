@@ -170,6 +170,15 @@ class MusicPickerDialog : BaseSwonalDialog() {
             gravity = Gravity.END
             layoutParams = LinearLayout.LayoutParams(dp(42), ViewGroup.LayoutParams.WRAP_CONTENT)
         }
+        // Same speaker as the bottom bar: crossed out while the Tonal is silent (muted or at 0).
+        val devVolIcon = ImageView(requireContext()).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
+        }
+        fun renderDevVolIcon(silent: Boolean) {
+            devVolIcon.setImageResource(if (silent) R.drawable.ic_volume_x else R.drawable.ic_volume)
+            devVolIcon.setColorFilter(if (silent) p.textMuted else p.accentInk)
+        }
+        renderDevVolIcon(volState.isSilent)
         val devSeek = SeekBar(requireContext()).apply {
             max = maxVol
             progress = curVol
@@ -185,24 +194,25 @@ class MusicPickerDialog : BaseSwonalDialog() {
                 setStroke(dp(2), p.bgSurfaceSolid)
             }
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                // A drag is saved once, when the finger lifts; a change without a drag is saved at once.
+                private var dragging = false
                 override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                     if (fromUser) {
-                        deviceVolume.setLevel(progress, persist = false)
+                        deviceVolume.setLevel(progress, persist = !dragging)
                         devVolPctTv.text = "${DeviceVolumePolicy.percentForIndex(progress, maxVol)}%"
+                        renderDevVolIcon(deviceVolume.state.value.isSilent)
                     }
                 }
-                override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {
+                    dragging = true
+                }
                 override fun onStopTrackingTouch(seekBar: SeekBar?) {
-                    // Save the level once, when the finger lifts.
+                    dragging = false
                     seekBar?.let { deviceVolume.setLevel(it.progress, persist = true) }
                 }
             })
         }
-        deviceVolRow.addView(ImageView(requireContext()).apply {
-            setImageResource(R.drawable.ic_volume)
-            setColorFilter(p.accentInk)
-            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
-        })
+        deviceVolRow.addView(devVolIcon)
         deviceVolRow.addView(devSeek)
         deviceVolRow.addView(devVolPctTv)
         bodyContainer.addView(deviceVolRow)

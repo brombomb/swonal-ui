@@ -1,0 +1,129 @@
+package com.swonal.kiosk.ui
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.w3c.dom.Element
+import java.io.File
+import javax.xml.parsers.DocumentBuilderFactory
+
+/**
+ * Unit tests can't inflate views or drive AudioManager, so this guards the wiring around
+ * DeviceVolumeController: the tappable speaker icon in the layout, and that every DEVICE volume change
+ * goes through the controller (so mute and the saved level can't be bypassed).
+ */
+class DeviceVolumeWiringSourceTest {
+
+    private val sourceRoot = File("src/main/java")
+    private val layout = File("src/main/res/layout/activity_kiosk.xml")
+
+    /** Any AudioManager call that reads or changes a stream's volume or mute. */
+    private val streamVolumeCall =
+        Regex("\\b(setStreamVolume|getStreamVolume|adjustStreamVolume|adjustSuggestedStreamVolume|adjustVolume|setStreamMute)\\s*\\(")
+
+    private fun source(path: String) = File(sourceRoot, path).readText().replace("\r\n", "\n")
+
+    private fun layoutElementById(id: String): Element? {
+        val doc = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+            .newDocumentBuilder().parse(layout)
+        val all = doc.getElementsByTagName("*")
+        for (i in 0 until all.length) {
+            val el = all.item(i) as Element
+            if (el.getAttributeNS(ANDROID_NS, "id") == "@+id/$id") return el
+        }
+        return null
+    }
+
+    @Test
+    fun `the speaker icon and its label sit in a tappable button inside the DEVICE pill`() {
+        val button = layoutElementById("btnDeviceMute")
+        assertNotNull(button, "no btnDeviceMute in activity_kiosk.xml")
+        button!!
+        assertEquals("true", button.getAttributeNS(ANDROID_NS, "clickable"))
+        assertEquals("true", button.getAttributeNS(ANDROID_NS, "focusable"))
+        assertTrue(button.getAttributeNS(ANDROID_NS, "contentDescription").isNotBlank(), "no contentDescription")
+        assertEquals("@+id/deviceVolumePill", (button.parentNode as Element).getAttributeNS(ANDROID_NS, "id"))
+
+        val childIds = (0 until button.childNodes.length)
+            .mapNotNull { button.childNodes.item(it) as? Element }
+            .map { it.getAttributeNS(ANDROID_NS, "id") }
+        assertEquals(listOf("@+id/ivDeviceVolume", "@+id/tvDeviceVolLabel"), childIds)
+    }
+
+    @Test
+    fun `only the controller writes or reads the stream volume`() {
+        val callers = sourceRoot.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .filter { streamVolumeCall.containsMatchIn(it.readText()) }
+            .map { it.relativeTo(sourceRoot).invariantSeparatorsPath }
+            .toSet()
+        assertEquals(setOf("com/swonal/kiosk/audio/DeviceVolumeController.kt"), callers)
+    }
+
+    @Test
+    fun `the coach and the agent ask the controller before speaking`() {
+        listOf(
+            "com/swonal/kiosk/ui/dialogs/CoachPromptDialog.kt",
+            "com/swonal/kiosk/ui/dialogs/AgentCallDialog.kt"
+        ).forEach { path ->
+            val text = source(path)
+            assertEquals(1, Regex("deviceVolume\\.ensureAudibleForSpeech\\(\\)").findAll(text).count(), path)
+        }
+    }
+
+    @Test
+    fun `the kiosk screen taps, restores and adopts through the controller`() {
+        val main = source("com/swonal/kiosk/ui/MainActivity.kt")
+        assertFalse("syncDeviceVolumeSlider" in main, "the old stream-reading sync is back")
+
+        val click = Regex(
+            "btnDeviceMute\\.setOnClickListener\\s*\\{\\s*if\\s*\\(repo\\.uiStateFlow\\.value\\.authRequired\\)\\s*" +
+                "return@setOnClickListener\\s*app\\.deviceVolume\\.toggleMute\\(\\)"
+        )
+        assertTrue(click.containsMatchIn(main), "the speaker tap must refuse while locked, then toggle mute")
+
+        val onResume = main.substringAfter("override fun onResume() {").substringBefore("\n    }\n")
+        assertTrue("app.deviceVolume.restore()" in onResume, "onResume doesn't restore the saved volume")
+
+        val keys = main.substringAfter("override fun dispatchKeyEvent(").substringBefore("\n    }\n")
+        assertTrue("app.deviceVolume.adoptCurrentLevel()" in keys, "volume keys don't save their level")
+
+        val flows = main.substringAfter("private fun observeStateFlows() {")
+        assertTrue(
+            Regex("repeatOnLifecycle\\(Lifecycle\\.State\\.STARTED\\) \\{[\\s\\S]*?app\\.deviceVolume\\.state\\.collect \\{ renderDeviceVolume\\(it\\) \\}")
+                .containsMatchIn(flows.substringBefore("repo.telemetryFlow.collect")),
+            "the volume state isn't collected lifecycle-aware in observeStateFlows"
+        )
+        val pressFeedbackViews = main.substringAfter("PressFeedback.attach(").substringBefore(")\n")
+        assertTrue(Regex("\\bbinding\\.btnDeviceMute\\b").containsMatchIn(pressFeedbackViews), "no press feedback")
+    }
+
+    @Test
+    fun `both volume bars save a change that isn't a drag at once`() {
+        val main = source("com/swonal/kiosk/ui/MainActivity.kt")
+        assertTrue("persist = !seekingDeviceVolume" in main, "the bottom bar's non-drag change isn't saved")
+        val picker = source("com/swonal/kiosk/ui/dialogs/MusicPickerDialog.kt")
+        assertTrue("deviceVolume.setLevel(progress, persist = !dragging)" in picker, "the picker's non-drag change isn't saved")
+        assertTrue("deviceVolume.setLevel(it.progress, persist = true)" in picker, "the picker doesn't save on release")
+    }
+
+    @Test
+    fun `volume keys in a dialog keep their level too`() {
+        val dialogs = source("com/swonal/kiosk/ui/dialogs/DialogUiHelper.kt")
+        val keys = dialogs.substringAfter("override fun dispatchKeyEvent(").substringBefore("\n            }\n")
+        assertTrue("KEYCODE_VOLUME_UP" in keys && "adoptCurrentLevel()" in keys, "dialog volume keys bypass the controller")
+    }
+
+    @Test
+    fun `the app restores the saved volume at start`() {
+        val app = source("com/swonal/kiosk/SwonalApp.kt")
+        assertTrue(Regex("deviceVolume = DeviceVolumeController\\([\\s\\S]*?\\)\\.apply \\{ restore\\(\\) \\}").containsMatchIn(app))
+        assertFalse("AudioManager.STREAM_SYSTEM" in app, "the old start-up STREAM_SYSTEM sync is back")
+    }
+
+    private companion object {
+        const val ANDROID_NS = "http://schemas.android.com/apk/res/android"
+    }
+}
