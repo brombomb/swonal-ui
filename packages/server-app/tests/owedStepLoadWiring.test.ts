@@ -92,9 +92,16 @@ describe('the web client owes a step load refused while the weight is on (server
   it('owes only a weight-on refusal, for the step shown, and says it loads once the weight is off', () => {
     const error = between('error', 'session_state');
     // Only with a daemon link id: an older kiosk serving the page sends none, and none of its readings count
-    // (isCommandDaemonReading), so the refusal keeps its set-it-yourself notice and nothing is owed.
-    const owe = error.indexOf('if (notice === STEP_LOAD_REFUSED_WEIGHT_ON && daemonLinkIdRef.current !== null) {');
+    // (isCommandDaemonReading), so the refusal keeps its set-it-yourself notice and nothing is owed. And only with a
+    // daemon that answers loads (load_acks), which honours require_disengaged: a delivery is never sent to one that
+    // may ignore the flag.
+    const condition =
+      'if ( notice === STEP_LOAD_REFUSED_WEIGHT_ON && daemonLinkIdRef.current !== null && owedStepLoad.answersLoads ) {';
+    const flat = error.replace(/\s+/g, ' ');
+    expect(flat).toContain(condition);
+    const owe = error.indexOf('owedStepLoad.answersLoads');
     expect(owe).toBeGreaterThanOrEqual(0);
+    expect(error.indexOf('owedStepLoad.refused(')).toBeGreaterThan(owe);
     expect(error.match(/owedStepLoad\.refused\(/g)).toHaveLength(1);
     const call = error.slice(owe, error.indexOf(');', owe)).replace(/\s+/g, ' ');
     expect(call).toContain(

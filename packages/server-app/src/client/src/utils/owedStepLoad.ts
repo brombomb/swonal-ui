@@ -505,6 +505,14 @@ export class OwedStepLoad {
     // Each part sent answers one refusal: a second refusal of the same part names nothing of this client's.
     if (sent.accessory === null && key === 'accessory') return false;
     if (sent.load === null && key === 'load') return false;
+    // Its own load_applied answered it already ([applied]): this refusal can't be that request's, and the part loaded,
+    // however old the last frame is. Retired from matching, so it is never owed again: a refusal that comes during a
+    // telemetry stall must not put this load back over whatever someone sets next.
+    if (sent.request[key] !== null && sent.seen[key] && !sent.awaiting[key] && sent.outcome[key] === null) {
+      if (key === 'accessory') sent.accessory = null;
+      else sent.load = null;
+      return 'applied';
+    }
     const fresh = this.onMotor !== null && nowMs - this.onMotorAtMs >= 0 && nowMs - this.onMotorAtMs <= OWED_LOAD_FRESH_MS;
     if (fresh && (sent.seen[key] || this.isOnMotor(sent, key))) {
       // Still awaited: a part that waits for its load_applied, which no frame lands ([frame]). With it on the motor
@@ -522,11 +530,9 @@ export class OwedStepLoad {
         // That ended the wait with nothing owed: said at once ([takeRefusalEnd]), as [frame] says it for a part shown.
         if (!isAwaiting(sent) && this.owed === null) this.refusalEnd = endOfWait(sent);
       }
-      // Its own load_applied answered it already: this refusal can't be that request's, and it loaded.
-      const confirmed = !awaited && sent.request[key] !== null && sent.seen[key] && sent.outcome[key] === null;
       if (key === 'accessory') sent.accessory = null;
       else sent.load = null;
-      if (awaited || confirmed || shownSet || !showsNow) return 'applied';
+      if (awaited || shownSet || !showsNow) return 'applied';
       // Otherwise (a step load, not a delivery, or a delivery's part only a frame showed) nothing is owed, as the
       // motor shows the value, but only a frame shows it: what the motor held before this send, or someone else's
       // write still in flight that can fail. Frames don't tell them apart (a daemon shows a write's target before the
@@ -845,6 +851,8 @@ export class OwedStepLoad {
     this.lastSent = null;
     this.refusedDeliveries = 0;
     this.onMotor = null;
+    // Not known for the next link's daemon until its first live frame says so ([answersLoads]).
+    this.loadAcks = false;
     return had;
   }
 

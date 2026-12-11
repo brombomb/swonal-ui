@@ -1152,6 +1152,32 @@ describe("OwedStepLoad: with a daemon that answers loads, a delivery loads only 
     expect(owed.applied('set_weight', requests.load)).toBeNull();
   });
 
+  it('never owes a part again once its own load_applied answered it, even when a refusal comes during a stall', () => {
+    const { owed, requests } = deliveredWithAcks();
+    expect(owed.frame(ackOff(BOTH_ON), STEP, true, SETTLE + 10, next())).toBeNull();
+    expect(owed.applied('set_accessory', requests.accessory)).toBeNull();
+    expect(owed.applied('set_weight', requests.load)).toEqual({ delivered: true });
+    // Frames stall (the last is over 0.5 s old), and someone else's ENGAGED refusal comes unmarked: not this load's.
+    expect(owed.refused('set_weight', 'ENGAGED', STEP, SETTLE + 1000, next())).toBe('applied');
+    expect(owed.refused('set_accessory', 'ENGAGED', STEP, SETTLE + 1000, next())).toBe('applied');
+    expect(owed.current).toBeNull();
+    // Retired from matching: a further refusal names nothing of this client's, as for any part already answered.
+    expect(owed.refused('set_weight', 'ENGAGED', STEP, SETTLE + 1100, next())).toBe(false);
+    // Another lifter's 50 lb on ROPE lands: never replaced by this load.
+    const theirs = { accessory: 'ROPE', target_weight_lb: 50 };
+    expect(owed.frame(ackOff(theirs), STEP, true, SETTLE + 2000, next())).toBeNull();
+    expect(owed.frame(ackOff(theirs), STEP, true, SETTLE + 2000 + SETTLE, next())).toBeNull();
+    expect(owed.frame(ackOff(theirs), STEP, true, SETTLE + 3000, next())).toBeNull();
+  });
+
+  it('still owes a delivery its load_applied never answered when it is refused during a stall', () => {
+    const { owed, requests } = deliveredWithAcks();
+    expect(owed.applied('set_accessory', requests.accessory)).toBeNull();
+    // The weight is unanswered: a refusal during a stall is its answer, and it is owed again.
+    expect(owed.refused('set_weight', 'ENGAGED', STEP, SETTLE + 1000, next())).toBe('owed');
+    expect(owed.current).toEqual({ accessory: null, load: LOAD });
+  });
+
   it("still ends a part someone else changed as not loaded, as with an older daemon's frames", () => {
     const { owed, requests } = deliveredWithAcks();
     expect(owed.frame(ackOff({ accessory: 'ROPE' }), STEP, true, SETTLE + 10, next())).toBeNull();
@@ -1212,6 +1238,10 @@ describe("OwedStepLoad: with a daemon that answers loads, a delivery loads only 
     expect(owed.current).toBeNull();
     // Nothing is awaited any more: a link loss now tells the lifter nothing new.
     expect(owed.clear()).toBe(false);
+    // Whether the next link's daemon answers loads isn't known until its first live frame says so: nothing is owed
+    // meanwhile (the hook checks answersLoads before it owes anything).
+    expect(owed.answersLoads).toBe(false);
+    expect(owed.frame(off({ load_acks: true }), STEP, true, SETTLE + 70, next())).toBeNull();
     expect(owed.answersLoads).toBe(true);
   });
 

@@ -495,9 +495,10 @@ export function useSwonalState() {
     if (!motorNoticeTimerRef.current) setMotorNotice(null);
   }, []);
   /**
-   * Only frames showed the owed load on the motor (OwedStepLoad: unconfirmed), from a daemon that doesn't answer a
-   * load once its write returned, or a value someone else set after this client's was refused: whether it is on the
-   * motor isn't known, so its kept notice says so and to check the weight.
+   * Only frames showed the owed load on the motor (OwedStepLoad: unconfirmed): a value someone else set after this
+   * client's was refused, or (only should a daemon's frames stop saying load_acks once something is owed: nothing is
+   * owed with a daemon that doesn't say it) a delivery that named no request: whether it is on the motor isn't known,
+   * so its kept notice says so and to check the weight.
    * It stays until the lifter dismisses it or a later delivery is confirmed, the step change included. Only replaces
    * the owed notice.
    */
@@ -1593,8 +1594,15 @@ export function useSwonalState() {
             // to load: an attachment it shows is set, but for a weight only that frame shows it, so the lifter is told
             // to check the weight. Only with
             // a daemon link id (server-app's daemon_status): an older kiosk serving this page sends none, and its
-            // readings never count (isCommandDaemonReading), so the lifter is told to set it instead.
-            if (notice === STEP_LOAD_REFUSED_WEIGHT_ON && daemonLinkIdRef.current !== null) {
+            // readings never count (isCommandDaemonReading), so the lifter is told to set it instead. And only with
+            // a daemon that answers loads (load_acks, added after require_disengaged, so one that sends it honours
+            // the flag): a delivery is a send of its own, and a daemon older than the flag would run it even if the
+            // weight came on just before it, so with one that doesn't say so nothing is owed and the lifter sets it.
+            if (
+              notice === STEP_LOAD_REFUSED_WEIGHT_ON &&
+              daemonLinkIdRef.current !== null &&
+              owedStepLoad.answersLoads
+            ) {
               const owed = owedStepLoad.refused(
                 msg.command,
                 msg.code,

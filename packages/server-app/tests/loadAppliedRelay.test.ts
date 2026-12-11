@@ -149,18 +149,34 @@ describe("the daemon's load_applied goes to the client whose load it answers", (
     await answer('set_weight', 'not-forwarded');
     expect([...appliedTo(gotA), ...appliedTo(gotB)]).toEqual([]);
     // An unflagged load's request isn't routed: only a load the client flagged waits for an answer. The server sends
-    // every set_weight to the daemon flagged, so the daemon answers this one; it still goes to no one.
+    // every set_weight to the daemon flagged, so the daemon answers this one: it goes with no request at all.
     const unflagged = await load(a, { type: 'set_weight', weight_lb: 60, request: 'owed-a-u' });
-    expect(unflagged).toMatchObject({ require_disengaged: true, request: 'owed-a-u' });
+    expect(unflagged.require_disengaged).toBe(true);
+    expect('request' in unflagged).toBe(false);
     await answer('set_weight', 'owed-a-u');
     expect([...appliedTo(gotA), ...appliedTo(gotB)]).toEqual([]);
-    await load(a, { type: 'set_accessory', accessory: 'ROPE', request: 'owed-a-2' });
+    const pick = await load(a, { type: 'set_accessory', accessory: 'ROPE', request: 'owed-a-2' });
+    expect('request' in pick).toBe(false);
     await answer('set_accessory', 'owed-a-2');
     expect(appliedTo(gotA)).toEqual([]);
     // Nor one longer than a request may be.
     const long = 'x'.repeat(65);
-    await load(a, { type: 'set_weight', weight_lb: 60, require_disengaged: true, request: long });
+    const tooLong = await load(a, { type: 'set_weight', weight_lb: 60, require_disengaged: true, request: long });
+    expect('request' in tooLong).toBe(false);
     await answer('set_weight', long);
+    expect(appliedTo(gotA)).toEqual([]);
+  });
+
+  it("never lets an unflagged load naming another client's routed id take that client's answer", async () => {
+    const flagged = await load(b, { type: 'set_weight', weight_lb: 70, require_disengaged: true, request: 'owed-b-9' });
+    // A names B's server id on an ordinary pick: it reaches the daemon with no request, so its answer names none.
+    const pick = await load(a, { type: 'set_weight', weight_lb: 50, request: flagged.request });
+    expect('request' in pick).toBe(false);
+    await answer('set_weight', null);
+    expect([...appliedTo(gotA), ...appliedTo(gotB)]).toEqual([]);
+    // B's own load's answer still reaches B, once.
+    await answer('set_weight', flagged.request);
+    expect(appliedTo(gotB)).toEqual([{ type: 'load_applied', command: 'set_weight', request: 'owed-b-9' }]);
     expect(appliedTo(gotA)).toEqual([]);
   });
 

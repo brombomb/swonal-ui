@@ -937,6 +937,9 @@ export async function createSwonalServer(
           const loadRequest = clientFlagged ? declarationRequestOf(msg) : '';
           const ackRequest = loadRequest ? `${loadAckPrefix}-${++loadAckCount}` : '';
           if (ackRequest) msg.request = ackRequest;
+          // Any other load goes with no request at all: the daemon answers every set_weight (the server flags each
+          // one) naming the request it came with, and a client's own id there could match another client's route.
+          else if (type === 'set_weight' || type === 'set_accessory') delete msg.request;
           const sent = sendToDaemon(msg);
           if (!sent && clientFlagged) {
             // No daemon link, so nothing reached the motor: answered like the daemon's LINK_LOST refusal, to the
