@@ -2522,11 +2522,7 @@ class MotorBridge:
     async def _enable_resistance_unlocked(self) -> None:
         if self._link_lost and not self.mock_mode:
             raise RuntimeError("Cannot enable resistance: motor board link lost (reconnecting)")
-        if self._maintenance_lock_restoring:
-            # Never waited for: a waiting engage could undo a WEIGHT OFF asked for meanwhile.
-            raise RuntimeError(
-                "Cannot enable resistance: daemon starting, maintenance lock not read yet; ask again"
-            )
+        self._refuse_engage_while_lock_unread()
         if self._maintenance_lock_active():
             raise RuntimeError("Cannot enable resistance: system update maintenance lock active")
         if self.state == "FAULT":
@@ -2634,6 +2630,7 @@ class MotorBridge:
         """Engage motor resistance (serialized under command lock)."""
         if self._link_lost and not self.mock_mode:  # refuse now, don't queue behind a reconnect
             raise RuntimeError("Cannot enable resistance: motor board link lost (reconnecting)")
+        self._refuse_engage_while_lock_unread()  # at once, not after waiting for the lock
         epoch = self._off_epoch
         async with self._cmd_lock:
             self._refuse_enable_after_weight_off(epoch)
@@ -2892,6 +2889,16 @@ class MotorBridge:
                 self.weight_enabled = True  # a failed WEIGHT OFF: possibly on (as below)
             raise asyncio.CancelledError()
         return error
+
+    def _refuse_engage_while_lock_unread(self) -> None:
+        """Raise while the daemon's startup read of the kept maintenance lock hasn't answered
+        (see _restore_maintenance_lock()): a retryable refusal, before the engage waits for
+        _cmd_lock and again under it. Never waited for: a waiting engage could undo a WEIGHT OFF
+        asked for meanwhile."""
+        if self._maintenance_lock_restoring:
+            raise RuntimeError(
+                "Cannot enable resistance: daemon starting, maintenance lock not read yet; ask again"
+            )
 
     def _refuse_enable_after_weight_off(self, epoch: int) -> None:
         """Raise if the weight was turned off after this enable was asked for, by a WEIGHT OFF
@@ -3208,6 +3215,8 @@ class MotorBridge:
             return self.weight_enabled
         if from_button and not self._toggle_turns_off():
             self._check_button_engage_allowed()
+        if not self._toggle_turns_off():
+            self._refuse_engage_while_lock_unread()  # an engage; turning off is never refused
         epoch = self._off_epoch
         async with self._cmd_lock:
             if self._toggle_turns_off():

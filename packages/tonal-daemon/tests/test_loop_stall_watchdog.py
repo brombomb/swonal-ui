@@ -1971,7 +1971,39 @@ async def test_an_engage_during_the_startup_lock_read_is_refused_not_queued(monk
         assert not bridge._maintenance_lock_active()
     finally:
         go.set()
-    assert len(decided) == 1 and "not read yet" in decided[0]
+    assert decided == []  # refused before it waited for the motor lock
+
+
+async def test_an_engage_during_the_startup_lock_read_is_refused_without_waiting_for_the_lock(
+    monkeypatch,
+):
+    """With the motor lock held by someone else, an enable or an engaging toggle is still refused
+    at once while the kept lock is read; a toggle that turns the weight off still goes ahead."""
+    go = _held_lock_read(monkeypatch)
+    try:
+        bridge = MotorBridge(_config(), read_lock_in_background=True)
+        offs = []
+
+        async def disable_unlocked(*_args, **_kwargs):
+            offs.append(True)
+            bridge.weight_enabled = False
+
+        bridge._disable_resistance_unlocked = disable_unlocked
+        await bridge._cmd_lock.acquire()
+        try:
+            for engage in (bridge.enable_resistance(), bridge.toggle_resistance(from_button=True)):
+                with pytest.raises(RuntimeError, match="maintenance lock not read yet"):
+                    await asyncio.wait_for(engage, timeout=1.0)
+            bridge.weight_enabled = True
+            turn_off = asyncio.ensure_future(bridge.toggle_resistance(from_button=True))
+            await asyncio.sleep(0.1)
+            assert not turn_off.done()  # waits for the lock: a WEIGHT OFF is never refused
+        finally:
+            bridge._cmd_lock.release()
+        assert await asyncio.wait_for(turn_off, timeout=3.0) is False
+        assert offs == [True]
+    finally:
+        go.set()
 
 
 async def test_a_client_release_during_the_startup_lock_read_wins(monkeypatch):
