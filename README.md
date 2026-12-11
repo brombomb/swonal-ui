@@ -70,7 +70,12 @@ adb connect <TONAL_IP>:5555
 adb install -r swonal-kiosk.apk
 ```
 
-**Downgrading the kiosk:** fully reboot Tonal (or power-cycle it with the switch on the back) right before installing an older APK, and don't tap Restart or Shut Down between that reboot and the install. Then reboot again once it is installed. Older builds don't read the newer pending-power record, so if they start in the same boot as a Restart or Shut Down that may still be pending, they could release the motor lock that command relies on. The reboot first rules that out: a fresh boot has no pending same-boot power command. A reboot only after installing doesn't, because `scripts/install-device.sh` launches the kiosk at its last step (it has no option to skip that), and the kiosk can also start as the home app as soon as it is installed.
+**Downgrading the kiosk:** Android refuses an older version unless the install allows a downgrade, and older builds can't safely start in the same boot as a pending Restart or Shut Down. So:
+1. Fully reboot Tonal (or power-cycle it with the switch on the back), and don't tap Restart or Shut Down after that reboot.
+2. Install the older APK with the downgrade flag, either `adb install -r -d swonal-kiosk.apk` or `./scripts/install-device.sh --allow-downgrade …`. Without `-d` / `--allow-downgrade`, Android refuses the older version: `adb install` fails, and the installer warns and keeps the current kiosk.
+3. Reboot Tonal again once it is installed.
+
+Why the reboot first: older builds don't read the newer pending-power record, so if they start in the same boot as a Restart or Shut Down that may still be pending, they could release the motor lock that command relies on. A fresh boot has no pending same-boot power command. A reboot only after installing isn't enough, because `scripts/install-device.sh` launches the kiosk at its last step (it has no option to skip that), and the kiosk can also start as the home app as soon as it is installed.
 
 Everything works locally on the Tonal tablet with zero external server required — on-device SQLite DB (145 exercises + SVG diagrams), native Routine Builder, Spotify Keymaster PKCE speaker pairing, offline/BYOK AI Voice Coach, Home Assistant webhooks, Nostr Swocial, and the embedded `:53013` Companion Web UI (`http://<TONAL_IP>:53013/companion`).
 
