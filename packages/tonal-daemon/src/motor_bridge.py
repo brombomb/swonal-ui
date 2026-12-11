@@ -346,6 +346,9 @@ MAX_DECLARATION_OWNER_LEN = 64
 # motor locked for good if nothing comes back to release it. A live client re-acquires to extend
 # it (the Restart / Shut Down keeper does every 5 s); a single acquire covers an app update.
 MAINTENANCE_LOCK_KEEP_SEC = 15 * 60.0
+# How long a daemon waits for the kept maintenance lock to be read at startup before it takes the
+# file for unreadable (held for MAINTENANCE_LOCK_KEEP_SEC). Engages are refused until it answers.
+MAINTENANCE_LOCK_RESTORE_TIMEOUT_SEC = 5.0
 DEFAULT_MAINTENANCE_LOCK_PATH = "/data/local/swonal-maintenance-lock.json"
 BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id"
 
@@ -1276,13 +1279,32 @@ class MotorBridge:
         # time.monotonic() at which it lapses unless a client acquires it again. A lock a client
         # acquired in this process holds until it is released.
         self._maintenance_lock_until: Optional[float] = None
-        self.maintenance_locked = self._load_maintenance_lock()
         # Lock-file writes run off the event loop and outside _cmd_lock (see
         # _persist_maintenance_lock()), one at a time in the order they were asked for.
         self._lock_persist_lock = asyncio.Lock()
         self._lock_persist_tasks: set = set()
         self._lock_persist_failing = False  # logs a repeated failure once (a keeper retries)
         self._lock_releases = 0  # releases (and lapses) so far: an acquire they overtake isn't acked
+        # Set while the kept lock is being read at startup (see _restore_maintenance_lock()).
+        self._maintenance_lock_restoring = False
+        self._maintenance_lock_restored = asyncio.Event()
+        try:
+            loop: Optional[asyncio.AbstractEventLoop] = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None  # a synchronous caller (tests): read it here
+        if loop is None or self._maintenance_lock_path is None:
+            self.maintenance_locked, self._maintenance_lock_until = self._load_maintenance_lock(
+                time.monotonic()
+            )
+            self._maintenance_lock_restored.set()
+        else:
+            # The daemon: the file is read in a worker thread, so a stalled /data never holds up
+            # the startup WEIGHT OFF or the watchdog. Locked until it answers (engages refused).
+            self.maintenance_locked = True
+            self._maintenance_lock_restoring = True
+            task = loop.create_task(self._restore_maintenance_lock())
+            self._lock_persist_tasks.add(task)
+            task.add_done_callback(self._lock_persist_tasks.discard)
         self.cable_zero_offsets = {"left": 0.0, "right": 0.0}
         self.last_calibrated_at: Optional[float] = None
 
@@ -2588,6 +2610,7 @@ class MotorBridge:
         if self._link_lost and not self.mock_mode:  # refuse now, don't queue behind a reconnect
             raise RuntimeError("Cannot enable resistance: motor board link lost (reconnecting)")
         epoch = self._off_epoch
+        await self._wait_for_maintenance_lock_restore()
         async with self._cmd_lock:
             self._refuse_enable_after_weight_off(epoch)
             await self._enable_resistance_unlocked()
@@ -2872,6 +2895,7 @@ class MotorBridge:
         try:
             async with self._cmd_lock:
                 self.maintenance_locked = bool(locked)
+                self._maintenance_lock_restoring = False  # a client's lock replaces the kept one
                 if not locked:
                     self._lock_releases += 1
                 releases = self._lock_releases
@@ -2912,6 +2936,10 @@ class MotorBridge:
         assert persist is not None  # a coroutine: always on a running loop
         written, persisted = await asyncio.shield(persist)
         reply["persisted"] = persisted
+        if not locked and written:
+            # An acquire came after this release, before its answer: the file holds that lock.
+            reply["maintenance_locked"] = True
+            reply["superseded"] = True
         if locked and (
             not written or not self.maintenance_locked or self._lock_releases != releases
         ):
@@ -2948,17 +2976,17 @@ class MotorBridge:
         self._schedule_maintenance_lock_persist()
         return False
 
-    def _load_maintenance_lock(self) -> bool:
+    def _load_maintenance_lock(self, now: float) -> Tuple[bool, Optional[float]]:
         """Whether a maintenance lock kept from before a daemon restart still holds (the kiosk's
         app updater takes it once, so a daemon that restarts mid-update must not come up
         unlocked). It holds until a client releases or acquires it, or until it lapses: at most
         MAINTENANCE_LOCK_KEEP_SEC after the last acquire, and never past a reboot. A file that
         can't be read could only have been written while locked, so it holds for a full
-        MAINTENANCE_LOCK_KEEP_SEC from now."""
+        MAINTENANCE_LOCK_KEEP_SEC from now. Returns whether it holds, with the time.monotonic()
+        at which it lapses; changes nothing itself (it may run in a worker thread)."""
         path = self._maintenance_lock_path
         if path is None:
-            return False
-        now = time.monotonic()
+            return False, None
         try:
             # No exists() check first: on Python 3.8 it raises (PermissionError) for a parent
             # directory the daemon can't enter, which would abort construction.
@@ -2968,7 +2996,7 @@ class MotorBridge:
             if not math.isfinite(until):
                 raise ValueError("deadline %r" % until)
         except FileNotFoundError:
-            return False
+            return False, None
         except Exception as exc:
             logger.warning(
                 "Unreadable kept maintenance lock %s (%s): engages stay refused for %.0f s, "
@@ -2977,8 +3005,7 @@ class MotorBridge:
                 exc,
                 MAINTENANCE_LOCK_KEEP_SEC,
             )
-            self._maintenance_lock_until = now + MAINTENANCE_LOCK_KEEP_SEC
-            return True
+            return True, now + MAINTENANCE_LOCK_KEEP_SEC
         boot = _boot_id()
         if (kept_boot and boot and kept_boot != boot) or until <= now:
             # Taken before a reboot, or lapsed: drop it.
@@ -2986,16 +3013,56 @@ class MotorBridge:
                 path.unlink()
             except Exception as exc:
                 logger.warning("Could not remove the lapsed maintenance lock %s: %s", path, exc)
-            return False
+            return False, None
         # Same boot, or the boot can't be told: time.monotonic() counts from boot, so a deadline
         # from an earlier boot can lie far ahead; never more than a full keep period from now.
-        self._maintenance_lock_until = min(until, now + MAINTENANCE_LOCK_KEEP_SEC)
+        until = min(until, now + MAINTENANCE_LOCK_KEEP_SEC)
         logger.warning(
             "Maintenance lock kept from before the daemon restart: engages stay refused until a "
             "client releases it, or for at most %.0f s",
-            self._maintenance_lock_until - now,
+            until - now,
         )
-        return True
+        return True, until
+
+    async def _restore_maintenance_lock(self) -> None:
+        """Read the kept maintenance lock at startup, in a worker thread, ahead of any lock-file
+        write (_lock_persist_lock): the daemon starts locked and the motor is brought up and
+        disengaged meanwhile. A read that fails or doesn't answer within
+        MAINTENANCE_LOCK_RESTORE_TIMEOUT_SEC leaves the lock held, as for an unreadable file; a
+        client's acquire or release before the answer replaces it."""
+        async with self._lock_persist_lock:
+            loop = asyncio.get_running_loop()
+            read = loop.run_in_executor(None, self._load_maintenance_lock, time.monotonic())
+            try:
+                kept = await asyncio.wait_for(
+                    asyncio.shield(read), MAINTENANCE_LOCK_RESTORE_TIMEOUT_SEC
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Kept maintenance lock not read (%s): engages stay refused for %.0f s, until "
+                    "a client releases it",
+                    exc or type(exc).__name__,
+                    MAINTENANCE_LOCK_KEEP_SEC,
+                )
+                kept = (True, time.monotonic() + MAINTENANCE_LOCK_KEEP_SEC)
+            if self._maintenance_lock_restoring:
+                self._maintenance_lock_restoring = False
+                self.maintenance_locked, self._maintenance_lock_until = kept
+            self._maintenance_lock_restored.set()
+            # A read still running may yet remove a lapsed file: later writes wait for it.
+            await _finish_even_if_cancelled(asyncio.wait([read]))
+
+    async def _wait_for_maintenance_lock_restore(self) -> None:
+        """An engage waits (outside _cmd_lock) for the startup read of the kept lock, bounded:
+        until then the lock holds and the engage would be refused."""
+        if not self._maintenance_lock_restored.is_set():
+            try:
+                await asyncio.wait_for(
+                    self._maintenance_lock_restored.wait(),
+                    MAINTENANCE_LOCK_RESTORE_TIMEOUT_SEC + 1.0,
+                )
+            except asyncio.TimeoutError:
+                pass  # still locked: refused under _cmd_lock
 
     def _schedule_maintenance_lock_persist(self) -> Optional[asyncio.Task]:
         """Queue a lock-file write for the lock as it stands when the write starts (see
@@ -3125,6 +3192,8 @@ class MotorBridge:
         if from_button and not self._toggle_turns_off():
             self._check_button_engage_allowed()
         epoch = self._off_epoch
+        if not self._toggle_turns_off():
+            await self._wait_for_maintenance_lock_restore()
         async with self._cmd_lock:
             if self._toggle_turns_off():
                 await self._disable_resistance_unlocked()

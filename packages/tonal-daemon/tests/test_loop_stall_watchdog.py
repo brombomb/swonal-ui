@@ -191,6 +191,14 @@ async def _live_bridge(board: _Board, clock=None, factory=None) -> MotorBridge:
     return bridge
 
 
+async def _started(config: dict) -> MotorBridge:
+    """A bridge as the daemon builds it (on its event loop), once its startup read of the kept
+    maintenance lock has answered."""
+    bridge = MotorBridge(config)
+    await bridge._maintenance_lock_restored.wait()
+    return bridge
+
+
 def _forget(watchdog: LoopStallWatchdog) -> None:
     """Test cleanup: disarm, forgetting a stall first if the watchdog fired (its os._exit faked
     here), since disarm() refuses by design after one."""
@@ -1528,20 +1536,20 @@ async def test_a_maintenance_lock_held_through_a_stall_exit_holds_in_the_restart
 
 
 async def test_releasing_the_maintenance_lock_removes_the_kept_one():
-    await MotorBridge(_config()).set_maintenance_lock(True)
-    successor = MotorBridge(_config())
+    await (await _started(_config())).set_maintenance_lock(True)
+    successor = await _started(_config())
     path = successor._maintenance_lock_path
     assert successor.maintenance_locked is True and path.exists()
     released = await successor.set_maintenance_lock(False)
     assert released["maintenance_locked"] is False and released["persisted"] is True
     assert not path.exists()
-    assert MotorBridge(_config()).maintenance_locked is False
+    assert (await _started(_config())).maintenance_locked is False
 
 
 async def test_a_kept_maintenance_lock_lapses_but_a_live_one_does_not():
-    live = MotorBridge(_config())
+    live = await _started(_config())
     await live.set_maintenance_lock(True)
-    successor = MotorBridge(_config())
+    successor = await _started(_config())
     path = successor._maintenance_lock_path
     assert successor._maintenance_lock_active()
     left = successor._maintenance_lock_until - time.monotonic()
@@ -1564,11 +1572,11 @@ async def test_a_kept_maintenance_lock_lapses_but_a_live_one_does_not():
 
 
 async def test_a_daemon_started_after_the_kept_lock_lapsed_starts_unlocked():
-    path = MotorBridge(_config())._maintenance_lock_path
+    path = (await _started(_config()))._maintenance_lock_path
     path.write_text(
         '{"boot_id": null, "until_monotonic": %r}' % (time.monotonic() - 1.0), encoding="utf-8"
     )
-    later = MotorBridge(_config())
+    later = await _started(_config())
     assert later.maintenance_locked is False
     assert not path.exists()
 
@@ -1576,7 +1584,7 @@ async def test_a_daemon_started_after_the_kept_lock_lapsed_starts_unlocked():
 async def test_an_acquire_whose_weight_off_fails_still_keeps_the_lock(monkeypatch):
     """The acquire is not acknowledged (REST 503), but the lock holds, in this daemon and in a
     restarted one: the file is written whatever the WEIGHT OFF did."""
-    bridge = MotorBridge(_config())
+    bridge = await _started(_config())
     bridge.weight_enabled = True
 
     async def port_released(*_args, **_kwargs):
@@ -1586,7 +1594,7 @@ async def test_an_acquire_whose_weight_off_fails_still_keeps_the_lock(monkeypatc
     with pytest.raises(MotorPortReleasedError):
         await bridge.set_maintenance_lock(True)
     assert bridge.maintenance_locked is True and bridge._maintenance_lock_path.exists()
-    assert MotorBridge(_config()).maintenance_locked is True
+    assert (await _started(_config())).maintenance_locked is True
 
 
 async def test_an_acquire_whose_weight_off_write_fails_keeps_the_lock_and_the_weight_on():
@@ -1601,7 +1609,7 @@ async def test_an_acquire_whose_weight_off_write_fails_keeps_the_lock_and_the_we
             await bridge.set_maintenance_lock(True)
         assert bridge.weight_enabled is True and bridge.state == "FAULT"
         assert bridge.maintenance_locked is True and bridge._maintenance_lock_path.exists()
-        assert MotorBridge(_config()).maintenance_locked is True
+        assert (await _started(_config())).maintenance_locked is True
     finally:
         board.broken = False
         await _release(bridge)
@@ -1712,7 +1720,7 @@ async def test_an_acquire_a_release_supersedes_before_its_answer_is_not_acknowle
     """Two acquires and a release queue behind a slow write: the second acquire's write runs
     after the release and removes the file, and the first one's lock is released before its
     answer. Neither acquire is acknowledged; the release is, and the file ends removed."""
-    bridge = MotorBridge(_config())
+    bridge = await _started(_config())
     path = bridge._maintenance_lock_path
     go = _slow_lock_writes(bridge)
     try:
@@ -1737,7 +1745,7 @@ async def test_an_acquire_a_release_supersedes_before_its_answer_is_not_acknowle
 async def test_an_acquire_overtaken_by_a_release_and_a_new_acquire_is_not_acknowledged():
     """The lock is held again when the first acquire answers, but it was released in between
     (the weight could have been engaged then): only the later acquire is acknowledged."""
-    bridge = MotorBridge(_config())
+    bridge = await _started(_config())
     path = bridge._maintenance_lock_path
     go = _slow_lock_writes(bridge)
     try:
@@ -1761,18 +1769,18 @@ async def test_an_acquire_overtaken_by_a_release_and_a_new_acquire_is_not_acknow
 async def test_an_empty_lock_path_keeps_the_lock_in_the_default_file_on_hardware():
     config = _config()
     config["daemon"]["maintenance_lock_path"] = "  "
-    bridge = MotorBridge(config)
-    assert bridge._maintenance_lock_path == MotorBridge(_config())._maintenance_lock_path
+    bridge = await _started(config)
+    assert bridge._maintenance_lock_path == (await _started(_config()))._maintenance_lock_path
     lock = await bridge.set_maintenance_lock(True)
     assert lock["persisted"] is True and bridge._maintenance_lock_path.exists()
     mock = _config(mock_mode=True)
     mock["daemon"]["maintenance_lock_path"] = ""
-    assert MotorBridge(mock)._maintenance_lock_path is None  # mock mode: no file, as before
-    assert (await MotorBridge(mock).set_maintenance_lock(True))["persisted"] is None
+    assert (await _started(mock))._maintenance_lock_path is None  # mock mode: no file, as before
+    assert (await (await _started(mock)).set_maintenance_lock(True))["persisted"] is None
 
 
 async def test_a_hardware_acquire_with_no_lock_file_is_not_acknowledged():
-    bridge = MotorBridge(_config())
+    bridge = await _started(_config())
     bridge._maintenance_lock_path = None  # cannot happen from the config; refused all the same
     with pytest.raises(MaintenanceLockNotKeptError, match="could not be kept"):
         await bridge.set_maintenance_lock(True)
@@ -1782,7 +1790,7 @@ async def test_a_hardware_acquire_with_no_lock_file_is_not_acknowledged():
 async def test_a_cancelled_lock_file_write_still_holds_off_the_next_one():
     """Cancelling a write (only the event loop's shutdown does) can't stop its worker thread, so
     the next write still waits for it: a release's removal can't land before a late rename."""
-    bridge = MotorBridge(_config())
+    bridge = await _started(_config())
     path = bridge._maintenance_lock_path
     go = _slow_lock_writes(bridge)
     try:
@@ -1822,7 +1830,7 @@ async def test_a_late_lock_file_write_never_brings_back_a_released_lock():
     """An acquire's write still running when the lock is released: the release's removal runs
     after it, so the file ends removed and a restarted daemon starts unlocked. The acquire,
     released before its answer, is not acknowledged."""
-    bridge = MotorBridge(_config())
+    bridge = await _started(_config())
     path = bridge._maintenance_lock_path
     go = _slow_lock_writes(bridge)
     try:
@@ -1839,25 +1847,25 @@ async def test_a_late_lock_file_write_never_brings_back_a_released_lock():
     assert go.calls == [True, False]  # in the order asked for
     assert go.timed_out == []
     assert not path.exists()
-    assert MotorBridge(_config()).maintenance_locked is False
+    assert (await _started(_config())).maintenance_locked is False
 
 
 async def test_a_kept_maintenance_lock_never_outlives_a_reboot(monkeypatch):
     monkeypatch.setattr(motor_bridge_mod, "_boot_id", lambda: "boot-a")
-    await MotorBridge(_config()).set_maintenance_lock(True)
-    assert MotorBridge(_config()).maintenance_locked is True  # same boot
+    await (await _started(_config())).set_maintenance_lock(True)
+    assert (await _started(_config())).maintenance_locked is True  # same boot
     monkeypatch.setattr(motor_bridge_mod, "_boot_id", lambda: None)
-    assert MotorBridge(_config()).maintenance_locked is True  # can't tell: stays locked
+    assert (await _started(_config())).maintenance_locked is True  # can't tell: stays locked
     monkeypatch.setattr(motor_bridge_mod, "_boot_id", lambda: "boot-b")
-    after_reboot = MotorBridge(_config())
+    after_reboot = await _started(_config())
     assert after_reboot.maintenance_locked is False
     assert not after_reboot._maintenance_lock_path.exists()
 
 
 async def test_an_unreadable_kept_maintenance_lock_holds_for_the_keep_period():
-    bridge = MotorBridge(_config())
+    bridge = await _started(_config())
     bridge._maintenance_lock_path.write_text("{not json", encoding="utf-8")
-    successor = MotorBridge(_config())
+    successor = await _started(_config())
     assert successor.maintenance_locked is True
     left = successor._maintenance_lock_until - time.monotonic()
     assert 0 < left <= motor_bridge_mod.MAINTENANCE_LOCK_KEEP_SEC
@@ -1881,3 +1889,115 @@ def test_a_kept_deadline_far_ahead_is_capped_at_the_keep_period(monkeypatch):
 
 def test_mock_mode_keeps_no_maintenance_lock_file():
     assert MotorBridge(_config(mock_mode=True))._maintenance_lock_path is None
+
+
+def _held_lock_read(monkeypatch) -> threading.Event:
+    """Make the startup read of the kept maintenance lock (in its worker thread) block until the
+    returned event is set (at most 5 s), then read as usual."""
+    real = MotorBridge._load_maintenance_lock
+    go = threading.Event()
+
+    def held(self, now):
+        go.wait(5.0)
+        return real(self, now)
+
+    monkeypatch.setattr(MotorBridge, "_load_maintenance_lock", held)
+    return go
+
+
+async def test_a_stalled_lock_read_never_delays_the_startup_weight_off(
+    manual_checks, exits, monkeypatch
+):
+    """The daemon starts locked while the kept lock is read: the motor is brought up and
+    disengaged, and the watchdog armed, with the read still stalled. One that doesn't answer in
+    time leaves the lock held for the keep period; the late answer changes nothing."""
+    monkeypatch.setattr(motor_bridge_mod, "MAINTENANCE_LOCK_RESTORE_TIMEOUT_SEC", 0.2)
+    go = _held_lock_read(monkeypatch)
+    board = _Board([])
+    try:
+        bridge = await _live_bridge(board, _Clock())
+        assert (board.name, "disable_resistance") in board.log
+        assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
+        assert bridge.maintenance_locked is True and not go.is_set()
+        with pytest.raises(RuntimeError, match="maintenance lock active"):
+            await asyncio.wait_for(bridge.enable_resistance(), timeout=3.0)
+        assert bridge._maintenance_lock_restored.is_set()  # timed out: held, as if unreadable
+        left = bridge._maintenance_lock_until - time.monotonic()
+        assert motor_bridge_mod.MAINTENANCE_LOCK_KEEP_SEC - 5 < left
+        assert bridge._lock_persist_lock.locked()  # later writes wait for the stalled read
+        go.set()  # the late answer (no file: unlocked) is ignored
+        assert await _wait_for(lambda: not bridge._lock_persist_lock.locked())
+        assert bridge.maintenance_locked is True
+    finally:
+        go.set()
+        await _release(bridge)
+
+
+
+async def test_an_engage_during_the_startup_lock_read_waits_for_its_answer(monkeypatch):
+    """An engage asked for while the kept lock is read waits for the answer (outside the command
+    lock), then is decided by it: with no kept lock, it goes ahead."""
+    go = _held_lock_read(monkeypatch)
+    try:
+        bridge = MotorBridge(_config())
+        decided = []
+
+        async def enable_unlocked():
+            decided.append(bridge.maintenance_locked)
+
+        bridge._enable_resistance_unlocked = enable_unlocked
+        engage = asyncio.ensure_future(bridge.enable_resistance())
+        await asyncio.sleep(0.3)
+        assert not engage.done() and decided == []
+        assert not bridge._cmd_lock.locked()  # a WEIGHT OFF isn't held up meanwhile
+        go.set()
+        await asyncio.wait_for(engage, timeout=3.0)
+    finally:
+        go.set()
+    assert decided == [False]
+
+async def test_a_client_release_during_the_startup_lock_read_wins(monkeypatch):
+    """A release asked for while the kept lock is read replaces it; its file removal waits for
+    the read, so a read that removes a lapsed file can't race a later write."""
+    await (await _started(_config())).set_maintenance_lock(True)
+    go = _held_lock_read(monkeypatch)
+    try:
+        bridge = MotorBridge(_config())
+        assert bridge.maintenance_locked is True and bridge._maintenance_lock_restoring
+        release = asyncio.ensure_future(bridge.set_maintenance_lock(False))
+        assert await _wait_for(lambda: _lock_waiters(bridge) == 1)
+        assert not release.done()  # its removal waits for the read
+        go.set()
+        released = await asyncio.wait_for(release, timeout=3.0)
+    finally:
+        go.set()
+    assert released["maintenance_locked"] is False and released["persisted"] is True
+    assert bridge.maintenance_locked is False and bridge._maintenance_lock_until is None
+    assert not bridge._maintenance_lock_path.exists()
+
+
+async def test_a_release_an_acquire_overtakes_reports_the_lock_it_left():
+    """A release whose file write runs after a later acquire took the lock writes that lock: its
+    answer says the lock is held, and that it was superseded."""
+    bridge = await _started(_config())
+    path = bridge._maintenance_lock_path
+    go = _slow_lock_writes(bridge)
+    try:
+        first = asyncio.ensure_future(bridge.set_maintenance_lock(True))
+        assert await _wait_for(go.started.is_set)
+        release = asyncio.ensure_future(bridge.set_maintenance_lock(False))
+        assert await _wait_for(lambda: _lock_waiters(bridge) == 1)
+        second = asyncio.ensure_future(bridge.set_maintenance_lock(True))
+        assert await _wait_for(lambda: _lock_waiters(bridge) == 2)
+        go.set()
+        released = await asyncio.wait_for(release, timeout=3.0)
+        acquired = await asyncio.wait_for(second, timeout=3.0)
+        with pytest.raises(MaintenanceLockNotKeptError, match="released before it was saved"):
+            await asyncio.wait_for(first, timeout=3.0)
+    finally:
+        go.set()
+    assert released["maintenance_locked"] is True and released["superseded"] is True
+    assert released["persisted"] is True
+    assert acquired["maintenance_locked"] is True and "superseded" not in acquired
+    assert go.calls == [True, True, True]
+    assert path.exists() and bridge.maintenance_locked is True
