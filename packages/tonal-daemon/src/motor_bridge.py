@@ -1979,7 +1979,14 @@ class MotorBridge:
         """If the newest latch sample reads on (e.g. a handle button the firmware handles),
         disengage and wait for the board to confirm it, for _write_bring_up_profile() (caller
         holds _cmd_lock). Raises DisengageNotConfirmedError if the disengage isn't confirmed or
-        the latch still reads on after it."""
+        the latch still reads on after it.
+
+        Like any bring-up that disengages, it bumps _off_epoch first, so an enable that was
+        already waiting for the lock is refused once it gets it (even when the caller started
+        with the weight known off, an idle re-init, and bumps nothing itself); one asked for
+        after this disengage is not. If it is cancelled before the board confirms the
+        disengage, the bridge stays in FAULT with the weight counted as possibly on: the latch
+        read on, and nothing has confirmed it off since."""
         if not self._hardware_reports_engaged():
             return
         logger.warning(
@@ -1987,8 +1994,13 @@ class MotorBridge:
             "the firmware handles): disengaging again %s",
             when,
         )
+        self._off_epoch += 1
         try:
             await self._send_disengage_after_reconnect()
+        except asyncio.CancelledError:
+            self.state = "FAULT"
+            self.weight_enabled = True
+            raise
         except Exception as exc:
             raise DisengageNotConfirmedError(
                 "Motor board latched on again during the bring-up (%s) and the disengage was not "

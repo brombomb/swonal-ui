@@ -584,6 +584,100 @@ async def test_a_press_during_the_profile_write_that_stays_on_faults_the_bring_u
         await _stop_loop(bridge)
 
 
+async def _idle_re_init_with_a_press_during_the_profile_write(board, bridge, stick=False):
+    """Start an idle re-init (weight recorded off, latch reading off: no disengage of its own)
+    whose profile write a handle press lands on. Returns the re-init task once the write has
+    gone out, with the worker thread held until release() is called."""
+    written = threading.Event()
+    go_on = threading.Event()
+
+    def press_during_the_write():
+        if stick:
+            board.disable_takes_effect = False
+        board.press_handle()
+        written.set()
+        go_on.wait(5.0)
+
+    board.on_configure = press_during_the_write
+    re_init = asyncio.ensure_future(bridge.initialize())
+    deadline = time.monotonic() + 5.0
+    while not written.is_set():
+        assert time.monotonic() < deadline, "the re-init never wrote its profile"
+        await asyncio.sleep(0.005)
+    return re_init, go_on.set
+
+
+async def test_an_enable_queued_before_a_re_sent_disengage_is_refused(monkeypatch):
+    """An idle re-init sends no disengage of its own, so it doesn't refuse queued enables. A
+    press during its profile write makes it disengage after all: an enable that was already
+    waiting for the lock must then be refused, not engage the board once the re-init ends."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    board = ProfileBoard("board", log)
+    bridge = MotorBridge(_config(), controller=board)
+    await bridge.initialize()
+    try:
+        assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
+        mark = len(_writes(log, "board"))
+        re_init, release = await _idle_re_init_with_a_press_during_the_profile_write(
+            board, bridge
+        )
+        enable = asyncio.ensure_future(bridge.enable_resistance())
+        await asyncio.sleep(0.05)  # the enable has read the epoch and waits for the lock
+        assert not enable.done()
+        release()
+        await re_init
+        with pytest.raises(RuntimeError, match="turned off"):
+            await enable
+        assert _writes(log, "board")[mark:] == [
+            ("configure_resistance", MIN_LB),
+            "disable_resistance",
+        ]
+        assert board.telemetry.device_enabled is False
+        assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
+        await bridge.enable_resistance()  # one asked for after the disengage still engages
+        assert bridge.weight_enabled is True
+    finally:
+        board.on_configure = None
+        await _stop_loop(bridge)
+
+
+async def test_a_cancelled_re_sent_disengage_keeps_the_weight_possibly_on(monkeypatch):
+    """As above, but the board ignores the re-sent disengage and the re-init is cancelled (e.g.
+    daemon shutdown) while it waits for the confirmation: the latch read on and nothing has
+    confirmed it off, so FAULT with the weight counted as possibly on, although the re-init
+    started with the weight recorded off."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 5.0)
+    log: list = []
+    board = ProfileBoard("board", log)
+    bridge = MotorBridge(_config(), controller=board)
+    await bridge.initialize()
+    try:
+        mark = len(_writes(log, "board"))
+        re_init, release = await _idle_re_init_with_a_press_during_the_profile_write(
+            board, bridge, stick=True
+        )
+        release()
+        deadline = time.monotonic() + 5.0
+        sent = [("configure_resistance", MIN_LB), "disable_resistance"]
+        while _writes(log, "board")[mark:] != sent:
+            assert time.monotonic() < deadline, "the re-sent disengage never went out"
+            await asyncio.sleep(0.005)
+        await asyncio.sleep(0.05)  # now waiting for the board to confirm it
+        assert not re_init.done()
+        re_init.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await re_init
+        assert board.telemetry.device_enabled is True
+        assert bridge.state == "FAULT" and bridge.weight_enabled is True
+        with pytest.raises(RuntimeError, match="FAULT"):
+            await bridge.enable_resistance()
+    finally:
+        board.on_configure = None
+        await _stop_loop(bridge)
+
+
 async def test_no_profile_is_written_while_the_latch_stays_on(monkeypatch):
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.3)
