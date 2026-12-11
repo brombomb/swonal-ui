@@ -3909,6 +3909,62 @@ async def test_a_preempting_write_whose_stop_is_cancelled_before_it_starts_keeps
         await _stop_loop(bridge)
 
 
+async def test_an_attachment_change_whose_weight_off_ends_possibly_on_keeps_the_bar(monkeypatch):
+    """BAR -> HANDLES with the weight on sends WEIGHT OFF first. If a stuck loop stop is
+    cancelled into FAULT (possibly on, the stuck-stop hold) while that write runs, the write
+    returns without reporting the weight off. The change is then refused: the attachment stays
+    BAR, so the bar-tilt cutout still fires while the weight may be on."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    monkeypatch.setattr(motor_bridge_mod, "LOOP_STOP_STUCK_SEC", 0.3)
+    monkeypatch.setattr(motor_bridge_mod, "DISENGAGE_WRITE_STUCK_SEC", 60.0)  # no link loss
+    monkeypatch.setattr(MotorBridge, "UNCOMMANDED_LATCH_GRACE_SEC", 60.0)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    await bridge.initialize()
+    in_write, gate = threading.Event(), threading.Event()
+    real_disable = ctrl.disable_resistance
+
+    def held_write():
+        real_disable()
+        in_write.set()
+        gate.wait(10.0)  # returns normally once released: the write "went out"
+
+    change = None
+    try:
+        await bridge.set_accessory("BAR")
+        bridge.update_heartbeat()
+        await bridge.enable_resistance()
+        assert bridge.weight_enabled is True and bridge.state == "ACTIVE_WEIGHT_ON"
+        ctrl.disable_resistance = held_write
+        change = asyncio.ensure_future(bridge.set_accessory("HANDLES"))
+        assert await _wait_for(in_write.is_set)
+        # A stop waiting for the lock the change holds, cancelled at its deadline.
+        bridge._dispatch_loop_stop("Heartbeat watchdog", time.monotonic(), escalates=True)
+        stop = bridge._loop_stop_task
+        assert await _wait_for(stop.done)
+        # No further deadline from here (repeated ones would declare the link lost).
+        monkeypatch.setattr(motor_bridge_mod, "LOOP_STOP_STUCK_SEC", 1e9)
+        assert bridge.state == "FAULT" and bridge.weight_enabled is True
+        assert bridge._cutoff_stop_held()
+        gate.set()  # the change's WEIGHT OFF now returns
+        with pytest.raises(MotorLoadRefused):
+            await asyncio.wait_for(change, timeout=5.0)
+        assert bridge.active_accessory == "BAR"
+        assert bridge.state == "FAULT" and bridge.weight_enabled is True
+        await bridge._settle_loop_stop()
+        bridge.bar_tilt_dwell_ms = 0.0
+        assert not bridge._loop_stop_busy(time.monotonic())
+        assert await bridge._check_bar_tilt_safety(0.0, 100.0) is False  # the dwell starts
+        assert await bridge._check_bar_tilt_safety(0.0, 100.0) is True  # the cutout fires
+    finally:
+        gate.set()
+        await _cancel_and_join(change)
+        ctrl.disable_resistance = real_disable
+        await bridge._settle_loop_stop()
+        await _stop_loop(bridge)
+
+
 async def test_a_reconnect_whose_latch_reads_on_after_the_arm_queries_stays_in_fault(
     monkeypatch, caplog
 ):
@@ -10336,13 +10392,11 @@ async def _cancel_and_join(task) -> None:
         return
     if not task.done():
         task.cancel()
-    try:
-        await asyncio.wait_for(task, timeout=15.0)
-    except asyncio.CancelledError:
-        if not task.cancelled():
-            raise  # the test itself was cancelled (e.g. a timeout): don't swallow that
-    except Exception:
-        pass
+    # asyncio.wait() doesn't cancel the task if the test itself is cancelled (e.g. a timeout),
+    # so that cancellation propagates instead of being taken for the task's own.
+    await asyncio.wait([task], timeout=15.0)
+    if task.done() and not task.cancelled():
+        task.exception()  # retrieved, so nothing is logged as unhandled
 
 
 @pytest.mark.parametrize(
