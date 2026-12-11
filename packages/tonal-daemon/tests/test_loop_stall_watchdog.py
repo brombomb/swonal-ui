@@ -27,6 +27,7 @@ from src.motor_bridge import (
     LOOP_STALL_TIMEOUT_SEC,
     LoopStallWatchdog,
     MotorBridge,
+    MaintenanceLockNotKeptError,
     MotorPortReleasedError,
 )
 from swolectl.controller import Controller, ControllerError, SafetyPolicy
@@ -1547,7 +1548,8 @@ async def test_a_kept_maintenance_lock_lapses_but_a_live_one_does_not():
     assert 0 < left <= motor_bridge_mod.MAINTENANCE_LOCK_KEEP_SEC  # the kept deadline
     successor._maintenance_lock_until = time.monotonic() - 0.001  # its deadline passed
     assert not successor._maintenance_lock_active()  # kept: lapsed, and released
-    assert successor.maintenance_locked is False and not path.exists()
+    assert successor.maintenance_locked is False
+    assert await _wait_for(lambda: not path.exists())  # removed off the event loop
     assert live._maintenance_lock_until is None  # acquired in its own process: no deadline
     assert live._maintenance_lock_active()
 
@@ -1596,14 +1598,119 @@ async def test_an_acquire_whose_weight_off_write_fails_keeps_the_lock_and_the_we
         await _release(bridge)
 
 
-async def test_a_lock_file_that_cannot_be_written_reports_not_persisted(tmp_path):
+def _unwritable_lock_config(tmp_path) -> dict:
     config = _config()
     blocker = tmp_path / "not-a-dir"
     blocker.write_text("", encoding="utf-8")
     config["daemon"]["maintenance_lock_path"] = str(blocker / "lock.json")
-    bridge = MotorBridge(config)
-    lock = await bridge.set_maintenance_lock(True)
-    assert lock["persisted"] is False and bridge._maintenance_lock_active()  # held in memory
+    return config
+
+
+async def test_an_acquire_whose_lock_file_cannot_be_written_is_not_acknowledged(tmp_path):
+    """A restart would lose the lock, so the acquire answers an error (REST 503: the kiosk's
+    updater aborts and releases it), but it holds in this daemon meanwhile."""
+    bridge = MotorBridge(_unwritable_lock_config(tmp_path))
+    with pytest.raises(MaintenanceLockNotKeptError):
+        await bridge.set_maintenance_lock(True)
+    assert bridge._maintenance_lock_active()  # held in memory
+
+
+async def test_a_release_whose_lock_file_cannot_be_removed_is_still_released(tmp_path):
+    """Fails locked (a known limit): the release is acknowledged, and only a restarted daemon
+    would find the kept lock, until it lapses."""
+    bridge = MotorBridge(_unwritable_lock_config(tmp_path))
+    bridge.maintenance_locked = True
+    calls = []
+
+    def no_removal(locked):
+        calls.append(locked)
+        return False
+
+    bridge._save_maintenance_lock = no_removal
+    released = await bridge.set_maintenance_lock(False)
+    assert calls == [False]
+    assert released["maintenance_locked"] is False and released["persisted"] is False
+    assert not bridge._maintenance_lock_active()
+
+
+def _slow_lock_writes(bridge: MotorBridge) -> threading.Event:
+    """Make the first lock-file write block until the returned event is set (at most 5 s).
+    go.timed_out records a wait that ran out: only a write that blocks the event loop (so the
+    test can't set the event) does."""
+    real = bridge._save_maintenance_lock
+    go = threading.Event()
+    started = threading.Event()
+    calls = []
+    timed_out = []
+
+    def slow(locked):
+        calls.append(locked)
+        if len(calls) == 1:
+            started.set()
+            if not go.wait(5.0):
+                timed_out.append(True)
+        return real(locked)
+
+    bridge._save_maintenance_lock = slow
+    go.started = started
+    go.calls = calls
+    go.timed_out = timed_out
+    return go
+
+
+async def test_a_slow_lock_file_write_never_delays_a_weight_off(manual_checks, exits):
+    """The file is written after the acquire's WEIGHT OFF, off the event loop and outside the
+    command lock: a WEIGHT OFF asked for while it is slow goes out at once, and the telemetry
+    loop keeps ticking."""
+    clock = _Clock()
+    board = _Board([])
+    bridge = await _live_bridge(board, clock)
+    go = _slow_lock_writes(bridge)
+    ticks = []
+    tick = bridge._loop_stall.tick
+
+    def counted_tick():
+        ticks.append(1)
+        tick()
+
+    bridge._loop_stall.tick = counted_tick
+    try:
+        acquire = asyncio.ensure_future(bridge.set_maintenance_lock(True))
+        assert await _wait_for(go.started.is_set)
+        assert not acquire.done()  # its answer waits for the file
+        mark = len(board.log)
+        seen = len(ticks)
+        await asyncio.wait_for(bridge.disable_resistance(), timeout=1.0)
+        assert (board.name, "disable_resistance") in board.log[mark:]
+        assert await _wait_for(lambda: len(ticks) > seen + 2, timeout=1.0)
+        go.set()
+        lock = await asyncio.wait_for(acquire, timeout=3.0)
+        assert lock["persisted"] is True and bridge._maintenance_lock_path.exists()
+        assert go.timed_out == []  # the write never held up the event loop
+    finally:
+        go.set()
+        await _release(bridge)
+
+
+async def test_a_late_lock_file_write_never_brings_back_a_released_lock():
+    """An acquire's write still running when the lock is released: the release's removal runs
+    after it, so the file ends removed and a restarted daemon starts unlocked."""
+    bridge = MotorBridge(_config())
+    path = bridge._maintenance_lock_path
+    go = _slow_lock_writes(bridge)
+    try:
+        acquire = asyncio.ensure_future(bridge.set_maintenance_lock(True))
+        assert await _wait_for(go.started.is_set)
+        release = asyncio.ensure_future(bridge.set_maintenance_lock(False))
+        assert await _wait_for(lambda: bridge.maintenance_locked is False)
+        go.set()
+        await asyncio.wait_for(asyncio.gather(acquire, release), timeout=3.0)
+    finally:
+        go.set()
+    assert go.calls == [True, False]  # in the order asked for
+    assert go.timed_out == []
+    assert not path.exists()
+    assert MotorBridge(_config()).maintenance_locked is False
 
 
 async def test_a_kept_maintenance_lock_never_outlives_a_reboot(monkeypatch):

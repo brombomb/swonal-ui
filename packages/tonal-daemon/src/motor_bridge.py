@@ -391,6 +391,12 @@ class MotorPortReleasedError(RuntimeError):
     and the weight stays counted as possibly on until the next Custom bring-up confirms off."""
 
 
+class MaintenanceLockNotKeptError(RuntimeError):
+    """A maintenance-lock acquire whose lock file could not be written: the lock holds in this
+    daemon, but a restart would come up unlocked, so the acquire is not acknowledged (REST 503;
+    the kiosk's app updater then aborts and releases it)."""
+
+
 class DisengageNotConfirmedError(RuntimeError):
     """The link came up, but the board did not confirm resistance off after the disengage.
 
@@ -1261,6 +1267,10 @@ class MotorBridge:
         # acquired in this process holds until it is released.
         self._maintenance_lock_until: Optional[float] = None
         self.maintenance_locked = self._load_maintenance_lock()
+        # Lock-file writes run off the event loop and outside _cmd_lock (see
+        # _persist_maintenance_lock()), one at a time in the order they were asked for.
+        self._lock_persist_lock = asyncio.Lock()
+        self._lock_persist_tasks: set = set()
         self.cable_zero_offsets = {"left": 0.0, "right": 0.0}
         self.last_calibrated_at: Optional[float] = None
 
@@ -2771,37 +2781,59 @@ class MotorBridge:
         """Engage/release maintenance lock (immediately disengages weight and blocks all engagement paths).
 
         Kept on disk while held, so a restarted daemon comes up locked (see
-        _load_maintenance_lock()); the reply's "persisted" says whether that worked (None with no
-        file configured, as in mock mode)."""
-        async with self._cmd_lock:
-            self.maintenance_locked = bool(locked)
-            # An acquire or a release replaces a lock kept from before a restart.
-            self._maintenance_lock_until = None
-            try:
-                # Sent whenever one can be, not only while weight_enabled: no reading proves the
-                # board's newest state (see automatic_disengage_wanted()).
-                if self.maintenance_locked and self.automatic_disengage_wanted():
-                    try:
-                        # hold_on None: after a stuck stop's FAULT it reports nothing off, like
-                        # the cutoffs and the other automatic disengages (see _run_loop_stop()).
-                        await self._disable_resistance_unlocked(hold_on=None)
-                    except MotorPortReleasedError as exc:
-                        # Stock mode: nothing can be sent. The lock still holds (it blocks the
-                        # next engage), and the weight stays counted as possibly on, but the
-                        # acquire is not acknowledged (REST 503): a caller (the kiosk's app
-                        # updater) takes any success for "the weight is off and stays off".
-                        logger.warning("Maintenance lock set without a WEIGHT OFF: %s", exc)
-                        raise
-            finally:
-                # After the WEIGHT OFF, so the file write never delays it; even when it failed,
-                # as the lock still holds.
-                persisted = self._save_maintenance_lock()
-            return {
-                "maintenance_locked": self.maintenance_locked,
-                "weight_enabled": self.weight_enabled,
-                "state": self.state,
-                "persisted": persisted,
-            }
+        _load_maintenance_lock()). The lock and the WEIGHT OFF take effect under _cmd_lock; the
+        file is written after, outside it and off the event loop, so it never delays a WEIGHT OFF
+        or a telemetry tick (see _persist_maintenance_lock()). The reply's "persisted" says
+        whether the file write worked (None with no file configured, as in mock mode); an acquire
+        whose file could not be written is not acknowledged (MaintenanceLockNotKeptError, REST
+        503): it holds in this daemon, but a restart would lose it."""
+        persist = None
+        try:
+            async with self._cmd_lock:
+                self.maintenance_locked = bool(locked)
+                # An acquire or a release replaces a lock kept from before a restart.
+                self._maintenance_lock_until = None
+                try:
+                    # Sent whenever one can be, not only while weight_enabled: no reading proves
+                    # the board's newest state (see automatic_disengage_wanted()).
+                    if self.maintenance_locked and self.automatic_disengage_wanted():
+                        try:
+                            # hold_on None: after a stuck stop's FAULT it reports nothing off,
+                            # like the cutoffs and the other automatic disengages (see
+                            # _run_loop_stop()).
+                            await self._disable_resistance_unlocked(hold_on=None)
+                        except MotorPortReleasedError as exc:
+                            # Stock mode: nothing can be sent. The lock still holds (it blocks
+                            # the next engage), and the weight stays counted as possibly on, but
+                            # the acquire is not acknowledged (REST 503): a caller (the kiosk's
+                            # app updater) takes any success for "the weight is off and stays
+                            # off".
+                            logger.warning("Maintenance lock set without a WEIGHT OFF: %s", exc)
+                            raise
+                finally:
+                    # After the WEIGHT OFF (never ahead of it), and even when it failed, as the
+                    # lock still holds. Only queued here: the write runs once _cmd_lock is free.
+                    persist = self._schedule_maintenance_lock_persist()
+                reply = {
+                    "maintenance_locked": self.maintenance_locked,
+                    "weight_enabled": self.weight_enabled,
+                    "state": self.state,
+                }
+        except Exception:
+            if persist is not None:
+                # Not acknowledged either way; the write still finishes before the error is
+                # answered, so a caller that asks again finds it done.
+                await asyncio.shield(persist)
+            raise
+        assert persist is not None  # a coroutine: always on a running loop
+        persisted = await asyncio.shield(persist)
+        reply["persisted"] = persisted
+        if locked and persisted is False:
+            raise MaintenanceLockNotKeptError(
+                "Maintenance lock set, but it could not be kept for a daemon restart (lock file "
+                "not written): not acknowledged"
+            )
+        return reply
 
     def _maintenance_lock_active(self) -> bool:
         """The maintenance lock blocks engages: held, and if kept from before a restart, not
@@ -2817,7 +2849,7 @@ class MotorBridge:
         )
         self.maintenance_locked = False
         self._maintenance_lock_until = None
-        self._save_maintenance_lock()
+        self._schedule_maintenance_lock_persist()
         return False
 
     def _load_maintenance_lock(self) -> bool:
@@ -2869,16 +2901,47 @@ class MotorBridge:
         )
         return True
 
-    def _save_maintenance_lock(self) -> Optional[bool]:
+    def _schedule_maintenance_lock_persist(self) -> Optional[asyncio.Task]:
+        """Queue a lock-file write for the lock as it stands when the write starts (see
+        _persist_maintenance_lock()) and return its task. With no running event loop (only a
+        synchronous caller outside the daemon), it is written here and None is returned."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._save_maintenance_lock(self.maintenance_locked)
+            return None
+        task = loop.create_task(self._persist_maintenance_lock())
+        # Held until done: not cancelled with a caller that stops waiting (a closed request).
+        self._lock_persist_tasks.add(task)
+        task.add_done_callback(self._lock_persist_tasks.discard)
+        return task
+
+    async def _persist_maintenance_lock(self) -> Optional[bool]:
+        """One lock-file write, after any earlier one finished (_lock_persist_lock), for the lock
+        as it stands when this write starts: a later acquire or release queues its own write
+        behind this one, so a write that runs late can never bring back a released lock, and a
+        release's removal always lands after an earlier acquire's write. The write runs in a
+        worker thread, never on the event loop, and never under _cmd_lock."""
+        async with self._lock_persist_lock:
+            locked = self.maintenance_locked
+            loop = asyncio.get_running_loop()
+            # Shielded: the thread finishes its write anyway, and the next write must not start
+            # beside it, so this one keeps _lock_persist_lock until it does.
+            return await asyncio.shield(
+                loop.run_in_executor(None, self._save_maintenance_lock, locked)
+            )
+
+    def _save_maintenance_lock(self, locked: bool) -> Optional[bool]:
         """Keep the maintenance lock for after a restart, or remove the kept one once released:
-        True if that worked, False if not, None when no file is configured (mock mode). A failure
-        leaves the lock in memory as it is; only a restart would lose it (or, for a failed
-        removal, come up locked until it lapses)."""
+        True if that worked, False if not, None when no file is configured (mock mode). Blocking
+        file I/O: run in a worker thread (see _persist_maintenance_lock()). A failure leaves the
+        lock in memory as it is: an acquire is then not acknowledged, and a failed removal leaves
+        a restarted daemon locked until the kept lock lapses."""
         path = self._maintenance_lock_path
         if path is None:
             return None
         try:
-            if not self.maintenance_locked:
+            if not locked:
                 try:
                     path.unlink()
                 except FileNotFoundError:
