@@ -481,7 +481,11 @@ class PowerActionLockPolicyTest {
                 saved
             },
             weightReportedOn = { weightLatched },
-            ownershipUncertain = { false }
+            ownershipUncertain = { false },
+            // A silent daemon stays silent; an answering one acknowledges, and the weight confirms off.
+            requestLock = { if (listening) LockAnswer.NO_ANSWER else LockAnswer.ACKNOWLEDGED },
+            confirmOffAfterLock = { true },
+            endpointChanged = { false }
         )
         return next to writes
     }

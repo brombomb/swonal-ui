@@ -176,7 +176,10 @@ class PendingPowerRecordTest {
                     listening = true,
                     recordDispatch = { store.write(Phase.DISPATCH_POSSIBLE) },
                     weightReportedOn = { false },
-                    ownershipUncertain = { false }
+                    ownershipUncertain = { false },
+                    requestLock = { PowerActionLockPolicy.LockAnswer.NO_ANSWER },
+                    confirmOffAfterLock = { true },
+                    endpointChanged = { false }
                 )
             }
         )
@@ -223,7 +226,10 @@ class PendingPowerRecordTest {
                     listening = true,
                     recordDispatch = { store.write(Phase.DISPATCH_POSSIBLE) },
                     weightReportedOn = { false },
-                    ownershipUncertain = { false }
+                    ownershipUncertain = { false },
+                    requestLock = { PowerActionLockPolicy.LockAnswer.NO_ANSWER },
+                    confirmOffAfterLock = { true },
+                    endpointChanged = { false }
                 )
             }
         )

@@ -18,6 +18,20 @@ object DaemonEndpoint {
     private val defaultUrl = SwonalPreferences.DEFAULT_DAEMON_URL.toHttpUrlOrNull()
         ?: error("bad DEFAULT_DAEMON_URL")
 
+    private val endpointGeneration = java.util.concurrent.atomic.AtomicLong()
+
+    /**
+     * Changes whenever the saved daemon URL changes (SwonalPreferences.localDaemonUrl). A Restart /
+     * Shut Down reads it when it starts and refuses right before the command if it moved: its lock
+     * answers, ownership check and telemetry may not all be about the same daemon then.
+     */
+    fun generation(): Long = endpointGeneration.get()
+
+    /** Called when the saved daemon URL changes; see [generation]. */
+    fun endpointChanged() {
+        endpointGeneration.incrementAndGet()
+    }
+
     /** The port the kiosk polls when its endpoint is the authoritative one. */
     val authoritativePort: Int get() = defaultUrl.port
 
@@ -49,7 +63,9 @@ object DaemonEndpoint {
 
     /**
      * Read-only root command listing the open file descriptors of every running daemon process
-     * (`python3 -m src.main`), then the IPv4 sockets in `/proc/net/tcp`. Constants only.
+     * (`python3 -m src.main`, or the `tonal-daemon` console script), then the IPv4 sockets in
+     * `/proc/net/tcp`. Constants only. A daemon supervisor (`supervise-daemon.sh`) started with a
+     * `SWONAL_DAEMON_CMD` override refuses (exit 8): the daemon it runs may match neither form.
      */
     fun listenerCommand(): String = listenerScript(procRoot = "/proc", requireRoot = true)
 
@@ -69,20 +85,40 @@ object DaemonEndpoint {
             ""
         }
         return rootCheck +
-            "echo 'python3 -m sr''c.main' | grep -q '$DAEMON_PATTERN' || exit 5; " +
+            // The self-test uses the same two-pattern form as the scan below.
+            "echo 'python3 -m sr''c.main' | grep -q -e '$DAEMON_PATTERN' -e '$CONSOLE_SCRIPT_PATTERN' || exit 5; " +
             "for d in $root/[0-9]*; do p=\"\${d##*/}\"; [ \"\$p\" = \"\$\$\" ] && continue; " +
             // grep: 0 a match, 1 none, anything else couldn't read it. Unreadable while the
             // process still exists refuses (exit 7); a process that is gone is skipped.
-            "grep -q '$DAEMON_PATTERN' \"\$d/cmdline\" 2>/dev/null; r=\$?; " +
+            "grep -q -e '$DAEMON_PATTERN' -e '$CONSOLE_SCRIPT_PATTERN' \"\$d/cmdline\" 2>/dev/null; r=\$?; " +
             "if [ \"\$r\" = 0 ]; then " +
             "echo \"$PID\$p\"; ls -l \"\$d/fd\" || exit 4; echo '$FD_END'; " +
-            "elif [ \"\$r\" != 1 ] && [ -d \"\$d\" ]; then echo '${PREFIX}cmdline-unreadable'; exit 7; fi; done; " +
+            "elif [ \"\$r\" != 1 ] && [ -d \"\$d\" ]; then echo '${PREFIX}cmdline-unreadable'; exit 7; " +
+            // A supervisor: the daemon it runs must be the built-in command (no override in its
+            // environment), or "no daemon found" can't be trusted. Unreadable while it exists: exit 9.
+            "elif grep -q '$SUPERVISOR_PATTERN' \"\$d/cmdline\" 2>/dev/null; then " +
+            "grep -q '$OVERRIDE_PATTERN' \"\$d/environ\" 2>/dev/null; e=\$?; " +
+            "if [ \"\$e\" = 0 ]; then echo '${PREFIX}daemon-cmd-override'; exit 8; " +
+            "elif [ \"\$e\" != 1 ] && [ -d \"\$d\" ]; then echo '${PREFIX}environ-unreadable'; exit 9; fi; fi; done; " +
             "echo '$TCP'; cat $root/net/tcp || exit 6; echo '$TCP_END'; " +
             "echo '$DONE'"
     }
 
     /** Matches `src.main` and nothing in [listenerScript]'s own text. */
     private const val DAEMON_PATTERN = "[s]rc[.]main"
+
+    /**
+     * Matches the `tonal-daemon` console script's path (pip installs it into a `bin` directory; run
+     * through its shebang or by `python3`, that path is one of the arguments) and nothing in the
+     * script's own text. Not the supervisor's path (`.../packages/tonal-daemon/supervise-daemon.sh`).
+     */
+    private const val CONSOLE_SCRIPT_PATTERN = "/bin/[t]onal-daemon"
+
+    /** Matches the daemon supervisor's command line and nothing in the script's own text. */
+    private const val SUPERVISOR_PATTERN = "[s]upervise-daemon[.]sh"
+
+    /** A `SWONAL_DAEMON_CMD` override in a supervisor's environment. */
+    private const val OVERRIDE_PATTERN = "[S]WONAL_DAEMON_CMD="
 
     /**
      * True when no daemon process is running, or every running one has an IPv4 socket listening

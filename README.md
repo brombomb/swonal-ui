@@ -70,6 +70,8 @@ adb connect <TONAL_IP>:5555
 adb install -r swonal-kiosk.apk
 ```
 
+**Downgrading the kiosk:** if a Restart or Shut Down was tapped since Tonal last booted (one that may not have finished, such as one that left weight locked "until Tonal restarts"), fully reboot Tonal (or power-cycle it with the switch on the back) before installing an older APK, and again after installing it if you can't. Older builds don't read the newer pending-power record, so in the same boot they could release the motor lock that a still-pending power command relies on.
+
 Everything works locally on the Tonal tablet with zero external server required — on-device SQLite DB (145 exercises + SVG diagrams), native Routine Builder, Spotify Keymaster PKCE speaker pairing, offline/BYOK AI Voice Coach, Home Assistant webhooks, Nostr Swocial, and the embedded `:53013` Companion Web UI (`http://<TONAL_IP>:53013/companion`).
 
 **Incremental In-App Delta Updates:** After initial installation, Swonal Kiosk checks GitHub Releases and downloads compact `BSDIFF40` binary delta patches (`swonal-kiosk-delta-from-<prevTag>.bsdiff`) when upgrading from the previous release, reconstructing the exact signed `arm64-v8a` APK locally in bounded memory and verifying SHA-256 against `swonal-kiosk-checksums.json` before root installation. If no matching delta is available or verification fails, the updater automatically falls back to downloading the full APK.

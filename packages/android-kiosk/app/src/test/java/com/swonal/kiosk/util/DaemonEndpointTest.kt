@@ -167,6 +167,7 @@ class DaemonEndpointTest {
         tcp: List<String>,
         unreadableCmdlinePid: Int? = null,
         gonePid: Int? = null,
+        environs: Map<Int, String> = emptyMap(),
         expectExit: Int = 0
     ): String {
         val sh = java.io.File("/bin/sh")
@@ -189,6 +190,11 @@ class DaemonEndpointTest {
                     }
                     require(link.isSuccess, "needs symlinks")
                 }
+            }
+            // Environments (NUL-separated NAME=value), for supervisors.
+            for ((pid, environ) in environs) {
+                val dir = java.nio.file.Files.createDirectories(root.resolve(pid.toString()))
+                java.nio.file.Files.write(dir.resolve("environ"), environ.toByteArray())
             }
             java.nio.file.Files.createDirectories(root.resolve("net"))
             java.nio.file.Files.write(root.resolve("net").resolve("tcp"), tcp.joinToString(newline, postfix = newline).toByteArray())
@@ -253,5 +259,46 @@ class DaemonEndpointTest {
         assertFalse(allows("swonal-daemon-listen:pid=x\nswonal-daemon-listen:fd-end\n" + listing(emptyMap(), listOf(tcpHeader))))
         assertFalse(allows("something else\n" + listing(emptyMap(), listOf(tcpHeader))))
         assertFalse(allows(listing(emptyMap(), listOf(tcpHeader)) + "after the end\n"))
+    }
+
+    private fun consoleScriptCmdline() = "python3$nul/data/data/com.termux/files/usr/bin/tonal-daemon$nul"
+    private fun supervisorCmdline() = "sh$nul/data/swonal/packages/tonal-daemon/supervise-daemon.sh$nul"
+
+    @Test
+    fun `the real probe script finds a daemon run as the tonal-daemon console script`() {
+        // Not listening on the loopback port: refuses (an empty match would have allowed it).
+        val silent = runRealProbe(mapOf(1234 to (consoleScriptCmdline() to listOf(4300L))), listOf(tcpHeader, loopbackListener))
+        assertTrue(silent.contains("swonal-daemon-listen:pid=1234"), silent)
+        assertFalse(DaemonEndpoint.listenerAllowsPort(0, silent, port))
+        // Listening there: allowed.
+        val listening = runRealProbe(mapOf(1234 to (consoleScriptCmdline() to listOf(4242L))), listOf(tcpHeader, loopbackListener))
+        assertTrue(DaemonEndpoint.listenerAllowsPort(0, listening, port), listening)
+    }
+
+    @Test
+    fun `the real probe script refuses a supervisor running an overridden daemon command, and not one without`() {
+        val supervisor = mapOf(555 to (supervisorCmdline() to emptyList<Long>()))
+        // The supervisor itself isn't taken for a daemon, and without an override nothing changes.
+        val plain = runRealProbe(supervisor, listOf(tcpHeader), environs = mapOf(555 to "PATH=/system/bin${nul}HOME=/${nul}"))
+        assertFalse(plain.contains("pid=555"), plain)
+        assertTrue(DaemonEndpoint.listenerAllowsPort(0, plain, port), plain)
+        // An override: whatever it runs may match neither form, so no daemon found can't be trusted.
+        val overridden = runRealProbe(
+            supervisor,
+            listOf(tcpHeader),
+            environs = mapOf(555 to "PATH=/system/bin${nul}SWONAL_DAEMON_CMD=python3 run.py$nul"),
+            expectExit = 8
+        )
+        assertTrue(overridden.contains("swonal-daemon-listen:daemon-cmd-override"), overridden)
+        assertFalse(DaemonEndpoint.listenerAllowsPort(8, overridden, port))
+    }
+
+    @Test
+    fun `the real probe script refuses a supervisor whose environment it can't read`() {
+        val supervisor = mapOf(555 to (supervisorCmdline() to emptyList<Long>()))
+        // No environ file to read (a read error) while the process still exists.
+        val unreadable = runRealProbe(supervisor, listOf(tcpHeader), expectExit = 9)
+        assertTrue(unreadable.contains("swonal-daemon-listen:environ-unreadable"), unreadable)
+        assertFalse(DaemonEndpoint.listenerAllowsPort(9, unreadable, port))
     }
 }

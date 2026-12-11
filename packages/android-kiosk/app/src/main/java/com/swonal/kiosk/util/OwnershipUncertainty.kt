@@ -1,6 +1,7 @@
 package com.swonal.kiosk.util
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.os.SystemClock
 
 /**
@@ -183,47 +184,114 @@ class OwnershipUncertainty(
         }
     }
 
-    /** SharedPreferences, tied to this boot like [DevicePower]'s locked-until-reboot marker. */
-    class BootScopedPrefsStore(context: Context) : Store {
-        private val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    /**
+     * SharedPreferences, tied to this boot like [DevicePower]'s locked-until-reboot marker.
+     *
+     * On Android 6 a preferences file that exists but can't be read or parsed loads as an empty
+     * map, which would read as "no marker". So a store that loaded no keys looks at the file
+     * itself ([unreadable]): no file is no marker, an empty map written by an earlier build (its
+     * clear removed every key) is readable, and anything else (unreadable, or not an empty map) is
+     * unreadable, so both markers read as set for this boot (uncertain, fail closed). Every write
+     * from this build also stores [KEY_WRITTEN], so it never leaves an empty map, and a write to a
+     * store that is unreadable at that moment also writes the "uncertain this boot" mark, so the
+     * write can't replace an unreadable file's mark with a readable "no mark".
+     */
+    class BootScopedPrefsStore internal constructor(
+        private val prefs: SharedPreferences,
+        private val readFile: () -> String?,
+        private val bootId: () -> String? = { DevicePower.bootId() },
+        private val elapsedMs: () -> Long = { SystemClock.elapsedRealtime() }
+    ) : Store {
+        constructor(context: Context) : this(
+            context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE),
+            prefsFileText(context.applicationContext)
+        )
 
         override fun markedThisBoot(): Boolean = thisBoot(KEY_BOOT_ID, KEY_ELAPSED)
 
-        override fun markThisBoot(): Boolean =
-            prefs.edit()
-                .putString(KEY_BOOT_ID, DevicePower.bootId() ?: "")
-                .putLong(KEY_ELAPSED, SystemClock.elapsedRealtime())
-                .commit()
+        override fun markThisBoot(): Boolean = written(prefs.edit()).mark(KEY_BOOT_ID, KEY_ELAPSED).commit()
 
         override fun bootWorkPendingThisBoot(): Boolean = thisBoot(KEY_PENDING_BOOT_ID, KEY_PENDING_ELAPSED)
 
         override fun markBootWorkPending(): Boolean =
-            prefs.edit()
-                .putString(KEY_PENDING_BOOT_ID, DevicePower.bootId() ?: "")
-                .putLong(KEY_PENDING_ELAPSED, SystemClock.elapsedRealtime())
-                .commit()
+            written(prefs.edit()).mark(KEY_PENDING_BOOT_ID, KEY_PENDING_ELAPSED).commit()
 
         override fun clearBootWorkPending(): Boolean =
-            prefs.edit().remove(KEY_PENDING_BOOT_ID).remove(KEY_PENDING_ELAPSED).commit()
+            written(prefs.edit()).remove(KEY_PENDING_BOOT_ID).remove(KEY_PENDING_ELAPSED).commit()
+
+        private fun SharedPreferences.Editor.mark(bootIdKey: String, elapsedKey: String): SharedPreferences.Editor =
+            putString(bootIdKey, bootId() ?: "").putLong(elapsedKey, elapsedMs())
+
+        /**
+         * [KEY_WRITTEN], and on a store that is unreadable now also the "uncertain this boot" mark:
+         * the commit replaces the whole file with the loaded (empty) map plus this edit.
+         */
+        private fun written(edit: SharedPreferences.Editor): SharedPreferences.Editor {
+            edit.putBoolean(KEY_WRITTEN, true)
+            return if (unreadableNow()) edit.mark(KEY_BOOT_ID, KEY_ELAPSED) else edit
+        }
+
+        // Loaded first (getAll waits for the load, which also restores a backup file), then the
+        // file is looked at.
+        private fun unreadableNow(): Boolean = unreadable(prefs.all.size, readFile)
 
         private fun thisBoot(bootIdKey: String, elapsedKey: String): Boolean {
+            if (unreadableNow()) return true
             if (!prefs.contains(elapsedKey)) return false
             val storedBootId = prefs.getString(bootIdKey, "").orEmpty()
-            val currentBootId = DevicePower.bootId()
+            val currentBootId = bootId()
             return if (storedBootId.isNotEmpty() && currentBootId != null) {
                 storedBootId == currentBootId
             } else {
                 // Uptime only grows within a boot; unsure means same boot (the safe side).
-                SystemClock.elapsedRealtime() >= prefs.getLong(elapsedKey, Long.MAX_VALUE)
+                elapsedMs() >= prefs.getLong(elapsedKey, Long.MAX_VALUE)
             }
         }
 
-        private companion object {
+        internal companion object {
             const val PREFS = "swonal_motor_ownership"
+            const val KEY_WRITTEN = "store_written"
             const val KEY_BOOT_ID = "uncertain_boot_id"
             const val KEY_ELAPSED = "uncertain_elapsed_ms"
             const val KEY_PENDING_BOOT_ID = "boot_work_pending_boot_id"
             const val KEY_PENDING_ELAPSED = "boot_work_pending_elapsed_ms"
+
+            /**
+             * Whether a store that loaded [loadedKeys] keys can't be trusted. [readFile] returns the
+             * file's text, null if there is no file, and throws if it exists but can't be read.
+             */
+            fun unreadable(loadedKeys: Int, readFile: () -> String?): Boolean {
+                if (loadedKeys > 0) return false
+                val text = try {
+                    readFile()
+                } catch (e: java.io.IOException) {
+                    return true
+                } ?: return false
+                return !isEmptyMapXml(text)
+            }
+
+            /** An empty map as SharedPreferences writes it (`<map />` after the XML declaration). */
+            fun isEmptyMapXml(text: String): Boolean {
+                var body = text.trim()
+                if (body.startsWith("<?xml")) {
+                    val end = body.indexOf("?>")
+                    if (end < 0) return false
+                    body = body.substring(end + 2).trim()
+                }
+                return body == "<map />" || body == "<map/>" || body == "<map></map>"
+            }
+
+            /** The file's text (or its backup's), null if neither exists. */
+            fun prefsFileText(context: Context): () -> String? = {
+                val dir = java.io.File(context.applicationInfo.dataDir, "shared_prefs")
+                val file = java.io.File(dir, "$PREFS.xml")
+                val backup = java.io.File(dir, "$PREFS.xml.bak")
+                when {
+                    file.exists() -> file.readText()
+                    backup.exists() -> backup.readText()
+                    else -> null
+                }
+            }
         }
     }
 
