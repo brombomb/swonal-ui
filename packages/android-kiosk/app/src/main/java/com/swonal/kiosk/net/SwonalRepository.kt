@@ -9668,8 +9668,17 @@ class SwonalRepository(
     suspend fun switchToStockMode(): Boolean {
         if (_uiStateFlow.value.authRequired) return false
         if (stockHandoffBlockedByBoot()) return false
-        val ok = localDaemon.switchToStockModeDirect() ||
-            runCatching { api.switchToStockMode(); true }.getOrDefault(false)
+        var ok = localDaemon.switchToStockModeDirect()
+        if (!ok && localDaemon.fetchDirectHealth() == null) {
+            // The daemon is not running (never installed, or stopped), so nothing of ours holds the
+            // motor and there is nothing to hand off. Re-enable the stock motor service and apps
+            // with root so Stock Tonal can still be launched. A daemon that answers but refuses
+            // (e.g. weight engaged) never reaches this path.
+            ok = runCatching {
+                com.swonal.kiosk.util.RootShell.run(com.swonal.kiosk.receiver.BootPlanner.RETURN_MOTOR_TO_STOCK).exitCode == 0
+            }.getOrDefault(false)
+        }
+        if (!ok) ok = runCatching { api.switchToStockMode(); true }.getOrDefault(false)
         if (ok) {
             _effectsFlow.tryEmit(KioskEffect.ShowMessage("Handed motor daemon to Stock Tonal mode"))
         } else {
