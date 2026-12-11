@@ -1433,7 +1433,10 @@ class MotorBridge:
         re-init included), the write record must be confirmed, by the newest sample being newer
         than the latest write's completion and reading the latch off (see
         _latest_disengage_write_confirmed()). Nothing waits for that while holding _cmd_lock: if
-        it isn't confirmed, the bring-up fails closed. If that fails, the link is still brought up (so
+        it isn't confirmed, the bring-up fails closed. On every link, the newest sample must also
+        read the board's latch off (_read_only_latch_off()), including an idle re-init that sent
+        nothing: a latch that turned on meanwhile may have only a guard stop queued, with no write
+        on record yet. If that fails, the link is still brought up (so
         telemetry, the watchdog and WEIGHT OFF keep working) but the bridge ends in FAULT with
         weight_enabled True and raises DisengageNotConfirmedError. A later initialize() retries.
 
@@ -1620,20 +1623,28 @@ class MotorBridge:
             raise DisengageNotConfirmedError(
                 "Motor board did not confirm resistance off: %s" % disengage_error
             ) from disengage_error
-        if (not checked or self._read_only_link()) and not self._read_only_latch_off():
-            # Read-only: nothing was sent or checked, and the board's own latch doesn't read off
-            # in its newest sample. Also for an idle re-init whose latch read off at its start
-            # but turned on meanwhile (e.g. a firmware-handled button during the arm queries):
-            # nothing can be sent to turn it off, so never publish IDLE_WEIGHT_OFF over it.
+        if not self._read_only_latch_off():
+            # The board's own latch doesn't read off in its newest sample, on any link: never
+            # publish IDLE_WEIGHT_OFF over it.
+            # - Read-only: nothing was sent or checked.
+            # - An idle re-init whose latch read off at its start but turned on meanwhile (e.g. a
+            #   firmware-handled button during the arm queries). It sent no disengage, and on a
+            #   writable link the uncommanded-engage guard's stop may still be queued (a task, not
+            #   yet a write on record), so the record check above can't see it.
+            # - Any latch that turned on after this bring-up's own confirmation.
+            # The guard's stop still goes out; a later re-init checks again.
             self.state = "FAULT"
             self.weight_enabled = True
+            read_only = not checked or self._read_only_link()
             logger.critical(
-                "Motor bring-up from %s (read-only: no disengage sent): the board's latch is on "
-                "or unknown, so staying in FAULT with the weight counted as possibly on.",
+                "Motor bring-up from %s%s: the board's latch is on or unknown in its newest "
+                "sample, so staying in FAULT with the weight counted as possibly on.",
                 was_state,
+                " (read-only: no disengage sent)" if read_only else "",
             )
             raise DisengageNotConfirmedError(
-                "Motor board latch not reported off (read-only: no disengage can be sent)"
+                "Motor board latch not reported off"
+                + (" (read-only: no disengage can be sent)" if read_only else "")
             )
         self.state = "IDLE_WEIGHT_OFF"
         if possibly_on:
@@ -3052,8 +3063,9 @@ class MotorBridge:
 
     def _read_only_latch_off(self) -> bool:
         """True only if the board's own enable latch reads off in its newest telemetry sample. On,
-        or no sample yet, is not reported as off. Used after a read-only bring-up or reconnect (no
-        disengage could be sent), and before a bring-up decides it needn't send one."""
+        or no sample yet, is not reported as off. Used before a bring-up decides it needn't send a
+        disengage, at every bring-up's commit (read-only or writable), and after a read-only
+        reconnect (no disengage could be sent)."""
         sample = getattr(self._controller, "telemetry", None)
         return getattr(sample, "device_enabled", None) is False
 
