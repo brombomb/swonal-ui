@@ -1703,6 +1703,41 @@ async def test_a_slow_lock_file_write_never_delays_a_weight_off(manual_checks, e
         await _release(bridge)
 
 
+async def test_a_cancelled_lock_file_write_still_holds_off_the_next_one():
+    """Cancelling a write (only the event loop's shutdown does) can't stop its worker thread, so
+    the next write still waits for it: a release's removal can't land before a late rename."""
+    bridge = MotorBridge(_config())
+    path = bridge._maintenance_lock_path
+    go = _slow_lock_writes(bridge)
+    try:
+        acquire = asyncio.ensure_future(bridge.set_maintenance_lock(True))
+        assert await _wait_for(go.started.is_set)
+        next(iter(bridge._lock_persist_tasks)).cancel()
+        release = asyncio.ensure_future(bridge.set_maintenance_lock(False))
+        assert await _wait_for(lambda: bridge.maintenance_locked is False)
+        await asyncio.sleep(0.2)
+        assert go.calls == [True]  # the release's removal waits for the cancelled write
+        go.set()
+        await asyncio.wait_for(release, timeout=3.0)
+        with pytest.raises(asyncio.CancelledError):
+            await acquire
+    finally:
+        go.set()
+    assert go.calls == [True, False]
+    assert not path.exists()
+
+
+async def test_a_lock_file_that_keeps_failing_warns_once(tmp_path, caplog):
+    """A kiosk keeper re-acquiring every second on a full disk must not flood the log."""
+    bridge = MotorBridge(_unwritable_lock_config(tmp_path))
+    with caplog.at_level(logging.DEBUG, logger=motor_bridge_mod.logger.name):
+        for _ in range(3):
+            with pytest.raises(MaintenanceLockNotKeptError):
+                await bridge.set_maintenance_lock(True)
+    kept = [r for r in caplog.records if "Could not keep the maintenance lock" in r.getMessage()]
+    assert [r.levelno for r in kept] == [logging.WARNING, logging.DEBUG, logging.DEBUG]
+
+
 async def test_a_late_lock_file_write_never_brings_back_a_released_lock():
     """An acquire's write still running when the lock is released: the release's removal runs
     after it, so the file ends removed and a restarted daemon starts unlocked."""
