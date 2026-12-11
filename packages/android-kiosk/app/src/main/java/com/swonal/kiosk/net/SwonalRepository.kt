@@ -6498,7 +6498,8 @@ class SwonalRepository(
      * ([lastReleasedLift]), the attachment the kiosk had on the motor for the exercise shown, and
      * the lifter and exercise shown then ([lifterId], [exerciseId]): the engaged lift is theirs, and
      * a phone log for another lifter or exercise is not that lift. [releasedCountId] is the count the
-     * released lift was released with ([lastReleasedLiftCountId]).
+     * released lift was released with ([lastReleasedLiftCountId]); [countId] the count held then
+     * ([SetRepTracker.countId]).
      */
     private class LiftAtLog(
         val liftId: Long,
@@ -6507,17 +6508,18 @@ class SwonalRepository(
         val accessory: String?,
         val lifterId: String?,
         val exerciseId: String?,
-        val releasedCountId: Long
+        val releasedCountId: Long,
+        val countId: Long
     ) {
         /** This snapshot with no released lift: a kiosk log passes the lift it logged itself ([rememberLoggedLocked]). */
         fun withoutReleased(): LiftAtLog =
-            LiftAtLog(liftId, engaged, null, accessory, lifterId, exerciseId, NO_COUNT_ID)
+            LiftAtLog(liftId, engaged, null, accessory, lifterId, exerciseId, NO_COUNT_ID, countId)
 
         /** The released lift if it was released with the count [countId] (read with the reps logged). */
         fun countedLift(countId: Long): CountedLift = CountedLift(released?.takeIf { releasedCountId == countId })
 
         companion object {
-            val NONE = LiftAtLog(0L, false, null, null, null, null, NO_COUNT_ID)
+            val NONE = LiftAtLog(0L, false, null, null, null, null, NO_COUNT_ID, NO_COUNT_ID)
         }
     }
 
@@ -6535,7 +6537,7 @@ class SwonalRepository(
     private fun liftAtLogLocked(telemetry: TelemetryFrame, ui: KioskUiState, accessory: String?): LiftAtLog =
         LiftAtLog(
             liftSeq.get(), telemetry.weightEnabled, lastReleasedLift, accessory, ui.activeUser?.id, ui.activeExercise?.id,
-            lastReleasedLiftCountId
+            lastReleasedLiftCountId, setRepTracker.countId
         )
 
     /**
@@ -6552,7 +6554,8 @@ class SwonalRepository(
      * so it is logged at the lift released with them, as captured then, even if a later lift has
      * counted or been released by the time it runs (it waited for another log). Otherwise null: the log
      * records the snapshot's load (the lift in hand when logged with the weight on, the load shown when
-     * there is no lift of its own).
+     * there is no lift of its own), or, for a count a later engagement started after the snapshot, the
+     * load shown when that count was read.
      */
     private fun releasedLiftForLogLocked(counted: CountedLift, lifterId: String, exerciseId: String): RememberedLift? =
         counted.lift?.takeIf { it.liftId > lastLoggedLiftId && it.lifterId == lifterId && it.exerciseId == exerciseId }
@@ -8812,7 +8815,12 @@ class SwonalRepository(
             val step = ui.currentStep
             // The held set count, not telemetry.repCount: the V1 board zeroes that when the weight turns off.
             // Synced to this set first, so a user, step or exercise change since the last frame reads 0.
-            val current = syncSetRepKey(ui)
+            // Read together with the lift released with that count and the load shown: if a later
+            // engagement's rep has replaced the count since the snapshot, the set is logged at that
+            // lift's load, not the snapshot's ([liftAtLog] is from before that count).
+            val (current, countedAtRead, frameAtRead) = synchronized(telemetryLock) {
+                Triple(syncSetRepKey(ui), countedLiftLocked(), _telemetryFlow.value)
+            }
             if (claim != null &&
                 (current.claim.generation != claim.generation ||
                     !SetRepTracker.isSameWorkout(claim.sessionId, ui.sessionState.activeSessionId))
@@ -8979,16 +8987,20 @@ class SwonalRepository(
             // a confirmed "No reps counted" count's, the lift its prompt recorded; one logged after the
             // release (or during a re-grip that has counted nothing), the lift as released; the release
             // auto-log, the lift released with its reps, also if a newer lift is in hand by the time it
-            // runs. Otherwise (logged mid-lift, or no lift of its own) the snapshot's load. A Work-In
+            // runs. Otherwise (logged mid-lift, or no lift of its own) the snapshot's load. A count that a
+            // later engagement started after the snapshot is logged at that lift: as released with it if
+            // it was released before the count was read, else the load shown then (in hand). A Work-In
             // partner's load for this set goes out in the same mode and %.
+            val countSinceSnapshot = repsCount == null && current.countId != liftAtLog.countId
             val lifted = prompted
                 ?: synchronized(telemetryLock) {
-                    val counted = repsCount ?: liftAtLog.countedLift(current.countId)
+                    val counted = repsCount ?: if (countSinceSnapshot) countedAtRead else liftAtLog.countedLift(current.countId)
                     releasedLiftForLogLocked(counted, user.id, exercise.id)
                 }
-            val loggedWeightLb = lifted?.weightLb ?: telemetry.targetWeightLb
-            val loggedMode = lifted?.mode ?: telemetry.profileMode
-            val loggedModifierPct = lifted?.modifierPct ?: telemetry.modifierPct
+            val loadShown = if (countSinceSnapshot) frameAtRead else telemetry
+            val loggedWeightLb = lifted?.weightLb ?: loadShown.targetWeightLb
+            val loggedMode = lifted?.mode ?: loadShown.profileMode
+            val loggedModifierPct = lifted?.modifierPct ?: loadShown.modifierPct
             // A routine's next step, for a Work-In partner's weight: the exercise, mode and % they lift
             // next, and its weight for them (a fixed step's typed weight, an AUTO step's for that lifter).
             val partnerNextStep = loggedSteps.getOrNull(loggedIdx + 1)?.let { next ->

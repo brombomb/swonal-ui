@@ -281,6 +281,40 @@ class LoggedLiftWeightTest {
     }
 
     @Test
+    fun `a rep counted after the log's snapshot at a load the snapshot didn't show is logged at that load`() {
+        liftAndRelease(50.0, reps = 8)
+        // The log reads the dial at 50; right after, the dial goes to 70 and the next lift counts its first
+        // rep, so the count the log reads is that lift's, at 70
+        repo.afterLogSnapshotForTest = {
+            repo.afterLogSnapshotForTest = null
+            turnDial(70.0)
+            frame(on = true, lb = 70.0)
+            frame(on = true, reps = 1, lb = 70.0)
+        }
+        val set = logSet()
+        assertEquals(1, set["repsCompleted"]!!.jsonPrimitive.int)
+        assertEquals(70.0, set.weightLb())
+    }
+
+    @Test
+    fun `a lift counted and released after the log's snapshot is logged at its own load, not the dial turned after it`() {
+        liftAndRelease(50.0, reps = 8)
+        // After the log reads the dial at 50: a lift at 70 in chains counts a rep and is released, and the
+        // dial is turned to 80, all before the log reads the count (that lift's)
+        repo.afterLogSnapshotForTest = {
+            repo.afterLogSnapshotForTest = null
+            turnDial(70.0, mode = "chains", pct = 20)
+            liftAndRelease(70.0, reps = 1, mode = "chains", pct = 20)
+            turnDial(80.0)
+        }
+        val set = logSet()
+        assertEquals(1, set["repsCompleted"]!!.jsonPrimitive.int)
+        assertEquals(70.0, set.weightLb())
+        assertEquals("chains", set.mode())
+        assertEquals(20, set.modifierPct())
+    }
+
+    @Test
     fun `a rep counted after a snapshot taken during a re-grip is logged at the lift in hand, not the earlier lift`() {
         liftAndRelease(50.0, reps = 8)
         turnDial(70.0)
