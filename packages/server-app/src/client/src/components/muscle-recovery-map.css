@@ -1,12 +1,3 @@
-.recovery-nav {
-  display: flex; justify-content: center; flex-wrap: wrap; gap: 0 .4rem;
-  border-bottom: 1px solid var(--border-subtle);
-}
-.recovery-nav a {
-  display: inline-flex; align-items: center; gap: .45rem; padding: .85rem 1rem;
-  font-size: .85rem; font-weight: 700; border-bottom: 2px solid transparent;
-}
-.recovery-nav a:first-child, .recovery-nav a:hover { border-color: var(--accent-primary); }
 .recovery-map {
   --map-empty: #758197;
   --map-high: #fa7899;
@@ -14,7 +5,7 @@
   --map-low: #60deb0;
   --map-accent: var(--accent-primary);
 }
-.recovery-map button:focus-visible, .recovery-muscle-picker select:focus-visible, .recovery-nav a:focus-visible {
+.recovery-map button:focus-visible, .recovery-muscle-picker select:focus-visible {
   outline: 2px solid var(--accent-primary); outline-offset: 2px;
 }
 .recovery-header { display: flex; align-items: center; gap: 1rem; margin-bottom: 1.25rem; }
@@ -108,19 +99,19 @@
 .recovery-insight h3 { font-weight: 850; }
 .recovery-insight p { font-size: .79rem; opacity: .83; }
 .recovery-note { margin-top: .55rem; }
-@media (max-width: 900px) {
+@media (max-width: 1023px) {
+  .recovery-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .recovery-content { grid-template-columns: 1fr; }
   .recovery-figures svg { max-height: 280px; }
 }
 @media (max-width: 640px) {
   .recovery-header { flex-wrap: wrap; gap: .55rem; }
   .recovery-heading { min-width: 70%; }
-  .recovery-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem; }
+  .recovery-stats { gap: .55rem; }
   .recovery-stat { padding: .67rem; min-height: 6.2rem; }
   .recovery-groups { max-height: 17rem; }
   .recovery-figures { gap: .3rem; padding: .65rem; }
   .recovery-figures svg { max-height: 230px; }
-  .recovery-insight { flex-wrap: wrap; }
 }
 
 .recovery-table-head, .recovery-group { grid-template-columns: minmax(0, 1fr) 4.5rem 6.5rem; }
@@ -146,6 +137,9 @@
 @media (max-width: 640px) {
   .recovery-table-head, .recovery-group { grid-template-columns: minmax(0, 1fr) 3rem 5.6rem; gap: .3rem; }
   .recovery-thumbnail { width: 1.5rem; }
+}
+@media (max-width: 1023px) {
+  .recovery-insight { flex-wrap: wrap; }
   .recovery-insight-label { flex: 1 0 100%; padding: 0; border: 0; }
 }
 

@@ -1,6 +1,6 @@
 import { WorkInControl } from './WorkInControl';
 import { ProfileSwitcher } from './ProfileSwitcher';
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   AlertTriangle,
@@ -77,6 +77,10 @@ import {
   matchClientVoiceCommand,
   speakCoachAudio,
 } from '../utils/voiceCommands';
+
+const MuscleRecoveryMap = lazy(() =>
+  import('./MuscleRecoveryMap').then(({ MuscleRecoveryMap }) => ({ default: MuscleRecoveryMap }))
+);
 
 type SwonalHookReturn = ReturnType<typeof useSwonalState>;
 type CompanionTab = 'remote' | 'builder' | 'history' | 'friends';
@@ -205,7 +209,10 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     tonalSyncConnected,
   } = swonal;
 
-  const [tab, setTab] = useState<CompanionTab>(() => (isSyncHub ? 'history' : 'remote'));
+  const [tab, setTab] = useState<CompanionTab>(() => {
+    const requestedTab = new URLSearchParams(window.location.search).get('tab');
+    return isSyncHub || requestedTab === 'history' ? 'history' : 'remote';
+  });
   const [showSyncHubMenu, setShowSyncHubMenu] = useState(false);
   const syncHubMenuRef = useRef<HTMLDivElement>(null);
 
@@ -2683,6 +2690,16 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
 
         {!showInitialBootstrapState && tab === 'history' && (
           <div className="space-y-4">
+            {activeUser && (
+              <Suspense fallback={<p role="status">Loading muscle recovery…</p>}>
+                <MuscleRecoveryMap
+                  key={activeUser.id}
+                  userId={activeUser.id}
+                  history={sessions}
+                  unit={activeUnit}
+                />
+              </Suspense>
+            )}
             <ProgressionAnalytics
               sessions={sessions}
               personalRecords={personalRecords}

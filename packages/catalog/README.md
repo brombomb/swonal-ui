@@ -119,14 +119,14 @@ Write names and notes yourself; don't copy text or media from other fitness apps
 
 ## History-based muscle readiness
 
-Open **History & PRs** and select a lifter to see the front and back muscle
-maps. Use the **Inspect a muscle** picker, the map, or a recent-load row to
-see the last trained date. The colors represent recent training load. The view
-shows a baseline message for a profile without qualifying sets and keeps custom
-muscle names in the list. The embedded kiosk and optional local server serve
+Open the **History** tab in Companion (`/companion?tab=history`) and select a
+lifter to see the front and back muscle maps. Use the **Inspect a muscle** picker,
+the map, or a recent-load row to see the last trained date. The colors represent
+recent training load. The view shows a baseline message for a profile without
+qualifying sets and keeps custom muscle names in the list. The embedded kiosk and optional local server serve
 the same view and use their local set history.
 
-![History & PRs showing front and back muscle maps and a scrollable recent-load table](../../docs/screenshots/server_muscle_recovery.png)
+![Front and back muscle maps with a scrollable recent-load table](../../docs/screenshots/server_muscle_recovery.png)
 
 The screenshot uses sample workouts. The map and table show load from the
 last 72 hours. The view refreshes when it returns to the foreground and every
@@ -149,5 +149,5 @@ deletions and undo affect the next view.
 
 The kiosk accepts one authenticated readiness request at a time. An overlapping
 authenticated request gets HTTP 503 with a one-second `Retry-After` header.
-Requests rejected by the kiosk's access policy receive HTTP 401. History keeps
-the last successful result visible if a refresh fails.
+Requests rejected by the kiosk's access policy receive HTTP 401. The dashboard
+keeps the last successful result visible if a refresh fails.
