@@ -4,6 +4,7 @@ import android.os.Build
 import android.os.Process
 import android.system.ErrnoException
 import android.system.Os
+import android.system.OsConstants
 import com.swonal.kiosk.BuildConfig
 import com.swonal.kiosk.receiver.BootPlanner
 import com.swonal.kiosk.util.BugReportSanitizer
@@ -18,8 +19,12 @@ import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.BufferedReader
+import java.io.Closeable
 import java.io.File
+import java.io.FileInputStream
 import java.io.IOException
+import java.io.InputStreamReader
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
@@ -60,6 +65,8 @@ object BugReportSender {
     private const val DAEMON_LOG_BACKUP_PATH = "$DAEMON_LOG_PATH.1"
     private const val DAEMON_LOG_PREVIOUS_PATH = "$DAEMON_LOG_PATH.1.prev"
     internal const val DAEMON_LOG_TAIL_LINES = 120
+    internal const val DAEMON_LOG_READ_ATTEMPTS = 3
+    internal const val DAEMON_LOG_ROTATED_MARKER = "(daemon.log rotated while it was read; older lines left out)"
 
     private val daemonProbeClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -396,80 +403,163 @@ object BugReportSender {
         return "(unreadable or missing; root=${rootStatus.summaryLabel})"
     }
 
+    /** A log opened for reading: [identity] is the opened file's (st_dev, st_ino), whatever its name is by then. */
+    internal interface OpenLog : Closeable {
+        val identity: Any
+
+        /** The last [limit] lines read through this open file; null if reading fails. */
+        fun lastLines(limit: Int): List<String>?
+    }
+
+    /** How [readRotatedLogTail] reaches the files; tests replace it to rotate the log between reads. */
+    internal interface LogSource {
+        /** [file] opened for reading, or null if it is missing, not a regular file, or unreadable. */
+        fun open(file: File): OpenLog?
+
+        /** The identity of the file [file] names now, comparable with [OpenLog.identity]; null if missing. */
+        fun identityOf(file: File): Any?
+    }
+
+    private data class FileIdentity(val dev: Long, val ino: Long)
+
+    /** The device's files: identity from `fstat` on the descriptor actually read, `stat` for a name. */
+    private object DeviceLogSource : LogSource {
+        override fun open(file: File): OpenLog? {
+            // A FIFO or device would block or never end; checked again on the descriptor below.
+            if (!file.isFile) return null
+            val stream = try {
+                FileInputStream(file)
+            } catch (e: IOException) {
+                return null
+            } catch (e: SecurityException) {
+                return null
+            }
+            val st = try {
+                Os.fstat(stream.fd)
+            } catch (e: ErrnoException) {
+                null
+            }
+            if (st == null || !OsConstants.S_ISREG(st.st_mode)) {
+                stream.close()
+                return null
+            }
+            return StreamLog(stream, FileIdentity(st.st_dev, st.st_ino))
+        }
+
+        override fun identityOf(file: File): Any? = try {
+            val st = Os.stat(file.path)
+            FileIdentity(st.st_dev, st.st_ino)
+        } catch (e: ErrnoException) {
+            null
+        }
+    }
+
+    private class StreamLog(private val stream: FileInputStream, override val identity: Any) : OpenLog {
+        override fun lastLines(limit: Int): List<String>? =
+            lastLinesOf(BufferedReader(InputStreamReader(stream, Charsets.UTF_8)), limit)
+
+        override fun close() = stream.close()
+    }
+
     /**
-     * The last [limit] lines of the daemon's log across a rotation: the older log (see [olderDaemonLog]), then
-     * [current] (daemon.log). The daemon renames its log to daemon.log.1 once it reaches 2.5 MiB, so right after a
-     * rotation daemon.log holds only a few lines and what led up to the report is in the older log. That is read only
-     * when [current] has fewer than [limit] lines, and a missing one is normal (no rotation yet). Null if neither can be
-     * read. Scrubbing is left to the caller (the whole report goes through [BugReportSanitizer]).
+     * The last [limit] lines of the daemon's log across a rotation: the older log, then [current] (daemon.log). The
+     * daemon renames its log to daemon.log.1 once it reaches 2.5 MiB, so right after a rotation daemon.log holds only a
+     * few lines and what led up to the report is in the older log. That is read only when [current] has fewer than
+     * [limit] lines, and a missing one is normal (no rotation yet).
+     *
+     * The older log is [backup] (daemon.log.1), or [previous] (daemon.log.1.prev) when a rotation stopped midway left
+     * daemon.log.1 missing or as a hard link to daemon.log. Each file is read through the descriptor its identity came
+     * from, and an older log that is the same file as the opened [current] is never read, so no line appears twice.
+     * If daemon.log names a different file once both are read, a rotation finished in between and the newest lines
+     * may be missing: it tries again, up to [attempts] times, then gives the current log alone under
+     * [DAEMON_LOG_ROTATED_MARKER]. Null if nothing can be read. Scrubbing is left to the caller (the whole report goes
+     * through [BugReportSanitizer]).
      */
     internal fun readRotatedLogTail(
         current: File,
         backup: File,
         previous: File,
         limit: Int = DAEMON_LOG_TAIL_LINES,
-        sameFile: (File, File) -> Boolean = { a, b -> isSameFileOnDevice(a, b) }
+        source: LogSource = DeviceLogSource,
+        attempts: Int = DAEMON_LOG_READ_ATTEMPTS
     ): String? {
-        val currentLines = readLastLines(current, limit)
-        val olderLines = if (currentLines != null && currentLines.size >= limit) {
-            null
-        } else {
-            olderDaemonLog(current, backup, previous, sameFile)?.let { readLastLines(it, limit) }
+        repeat(attempts) {
+            val read = readRotatedLogTailOnce(current, backup, previous, limit, source)
+            if (read.stable) return read.lines?.joinToString("\n")
         }
-        if (currentLines == null && olderLines == null) return null
-        return (olderLines.orEmpty() + currentLines.orEmpty()).takeLast(limit).joinToString("\n")
+        val currentOnly = source.open(current)?.use { it.lastLines(limit - 1) } ?: return null
+        return (listOf(DAEMON_LOG_ROTATED_MARKER) + currentOnly).joinToString("\n")
     }
 
-    /**
-     * The log holding the lines before [current]'s: [backup] (daemon.log.1), unless a rotation stopped midway left it
-     * missing or as a hard link to [current] (the same file, so reading it would repeat [current]'s lines). Then it is
-     * [previous] (daemon.log.1.prev), where that rotation set the real previous backup aside, if there is one.
-     */
-    internal fun olderDaemonLog(
+    private class TailRead(val lines: List<String>?, val stable: Boolean)
+
+    private fun readRotatedLogTailOnce(
         current: File,
         backup: File,
         previous: File,
-        sameFile: (File, File) -> Boolean
-    ): File? = when {
-        backup.isFile && !(current.exists() && sameFile(backup, current)) -> backup
-        previous.isFile -> previous
-        else -> null
-    }
-
-    private fun isSameFileOnDevice(a: File, b: File): Boolean = try {
-        val sa = Os.stat(a.path)
-        val sb = Os.stat(b.path)
-        sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino
-    } catch (e: ErrnoException) {
-        false
+        limit: Int,
+        source: LogSource
+    ): TailRead {
+        val opened = source.open(current)
+        try {
+            val currentLines = opened?.lastLines(limit)
+            var olderLines: List<String>? = null
+            if (currentLines == null || currentLines.size < limit) {
+                for (candidate in listOf(backup, previous)) {
+                    val older = source.open(candidate) ?: continue
+                    val lines = older.use { if (it.identity == opened?.identity) null else it.lastLines(limit) }
+                    if (lines != null) {
+                        olderLines = lines
+                        break
+                    }
+                }
+            }
+            val stable = opened == null || source.identityOf(current) == opened.identity
+            if (currentLines == null && olderLines == null) return TailRead(null, stable)
+            return TailRead((olderLines.orEmpty() + currentLines.orEmpty()).takeLast(limit), stable)
+        } finally {
+            opened?.close()
+        }
     }
 
     /**
-     * The root fallback of [readDaemonLogTail], as a shell command: the same choice of older log as [olderDaemonLog]
-     * (`-ef` is "same file" in mksh, Android's `sh`, and in BusyBox and toybox), then the last [lines] lines across it
-     * and [log]. Prints `(daemon.log not found)` only when neither exists.
+     * The root fallback of [readDaemonLogTail], as a shell command doing what [readRotatedLogTail] does: it holds
+     * daemon.log open on fd 3 and the older log on fd 4, compares them with `-ef` through `/proc/$$/fd` (mksh,
+     * Android's `sh`, BusyBox and toybox all have `-ef`), reads both through those descriptors, and tries again when
+     * daemon.log names another file afterwards. Prints `(daemon.log not found)` only when neither exists.
      */
-    internal fun daemonLogTailCommand(log: String = DAEMON_LOG_PATH, lines: Int = DAEMON_LOG_TAIL_LINES): String {
-        val backup = "$log.1"
-        val previous = "$log.1.prev"
-        return "b=''; " +
-            "if [ -f '$backup' ] && [ ! '$backup' -ef '$log' ]; then b='$backup'; " +
-            "elif [ -f '$previous' ]; then b='$previous'; fi; " +
-            "if [ -f '$log' ] || [ -n \"\$b\" ]; then " +
-            "{ if [ -n \"\$b\" ]; then tail -n $lines \"\$b\"; fi; if [ -f '$log' ]; then tail -n $lines '$log'; fi; } " +
-            "| tail -n $lines; else echo '(daemon.log not found)'; fi"
+    internal fun daemonLogTailCommand(
+        log: String = DAEMON_LOG_PATH,
+        lines: Int = DAEMON_LOG_TAIL_LINES,
+        attempts: Int = DAEMON_LOG_READ_ATTEMPTS
+    ): String {
+        require('\'' !in log) { "log path must not contain a quote" }
+        return listOf(
+            "L='$log'; n=$lines; i=0",
+            "while [ \$i -lt $attempts ]; do i=\$((i + 1)); c=''; b=''; exec 3<&- 4<&-",
+            "if [ -f \"\$L\" ] && command exec 3<\"\$L\"; then c=/proc/\$\$/fd/3; fi",
+            "for f in \"\$L.1\" \"\$L.1.prev\"; do " +
+                "if [ -f \"\$f\" ] && command exec 4<\"\$f\" && " +
+                "{ [ -z \"\$c\" ] || [ ! /proc/\$\$/fd/4 -ef \"\$c\" ]; }; then b=/proc/\$\$/fd/4; break; fi; done",
+            "if [ -z \"\$c\" ] && [ -z \"\$b\" ]; then echo '(daemon.log not found)'; exit 0; fi",
+            "out=\$( { if [ -n \"\$b\" ]; then tail -n \$n \"\$b\"; fi; " +
+                "if [ -n \"\$c\" ]; then tail -n \$n \"\$c\"; fi; } | tail -n \$n )",
+            "if [ -z \"\$c\" ] || [ \"\$c\" -ef \"\$L\" ]; then printf '%s\\n' \"\$out\"; exit 0; fi",
+            "done",
+            "echo '$DAEMON_LOG_ROTATED_MARKER'",
+            "tail -n \$((n - 1)) \"\$c\""
+        ).joinToString("; ")
     }
 
-    /** The last [limit] lines of [file], holding no more than that many at a time; null if it can't be read. */
-    private fun readLastLines(file: File, limit: Int): List<String>? = runCatching {
-        if (!file.isFile || !file.canRead()) return@runCatching null
+    /** The last [limit] lines from [reader], holding no more than that many at a time; null if reading fails. */
+    private fun lastLinesOf(reader: BufferedReader, limit: Int): List<String>? = try {
         val tail = ArrayDeque<String>(limit)
-        file.useLines { lines ->
-            lines.forEach { line ->
-                if (tail.size == limit) tail.removeFirst()
-                tail.addLast(line)
-            }
+        reader.lineSequence().forEach { line ->
+            if (tail.size == limit) tail.removeFirst()
+            tail.addLast(line)
         }
         tail.toList()
-    }.getOrNull()
+    } catch (e: IOException) {
+        null
+    }
 }

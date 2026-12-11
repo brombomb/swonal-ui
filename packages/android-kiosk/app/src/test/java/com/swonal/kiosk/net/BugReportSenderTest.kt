@@ -1,5 +1,6 @@
 package com.swonal.kiosk.net
 
+import com.swonal.kiosk.util.BoundedShell
 import com.swonal.kiosk.util.BugReportSanitizer
 import com.swonal.kiosk.util.RootShell
 import kotlinx.serialization.json.Json
@@ -11,11 +12,11 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
-import com.swonal.kiosk.util.BoundedShell
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.Path
 
 class BugReportSenderTest {
 
@@ -256,11 +257,8 @@ class BugReportSenderTest {
         assertFalse(sanitized.contains("192.168.1.50"))
     }
 
-    // android.system.Os isn't available to JVM unit tests; the device check compares st_dev and st_ino the same way.
-    private val jvmSameFile: (File, File) -> Boolean = { a, b -> Files.isSameFile(a.toPath(), b.toPath()) }
-
     private fun readTail(log: File, backup: File): String? =
-        BugReportSender.readRotatedLogTail(log, backup, File(backup.path + ".prev"), sameFile = jvmSameFile)
+        BugReportSender.readRotatedLogTail(log, backup, File(backup.path + ".prev"), source = JvmLogSource)
 
     private fun lines(prefix: String, count: Int) = (1..count).joinToString("\n", postfix = "\n") { "$prefix $it" }
 
@@ -309,15 +307,77 @@ class BugReportSenderTest {
     }
 
     @Test
-    fun `root fallback command picks the same files`(@TempDir dir: File) {
-        assumeTrue(File("/bin/sh").canExecute(), "needs a POSIX sh")
+    fun `daemon log tail from a link and a set-aside backup reads each file once`() {
+        val dir = FakeLogDir()
+        val current = dir.file("daemon.log", "cur", 3)
+        dir.names["daemon.log.1"] = current
+        dir.file("daemon.log.1.prev", "prev", 2)
+
+        assertEquals(listOf("prev 1", "prev 2", "cur 1", "cur 2", "cur 3"), dir.read()!!.lines())
+    }
+
+    @Test
+    fun `a rotation finishing before the backup is opened repeats no line and keeps the new log`() {
+        // The review's case: daemon.log read, then the old daemon.log becomes daemon.log.1 before that is opened.
+        val dir = FakeLogDir()
+        dir.file("daemon.log", "cur", 3)
+        dir.file("daemon.log.1", "old", 2)
+        dir.beforeOpen = { name -> if (name == "daemon.log.1" && dir.rotations == 0) dir.rotate() }
+
+        val tail = dir.read()!!.lines()
+
+        assertEquals(listOf("cur 1", "cur 2", "cur 3", "new 1"), tail)
+        assertEquals(tail.size, tail.toSet().size)
+    }
+
+    @Test
+    fun `a rotation finishing after both files are read is caught and read again`() {
+        val dir = FakeLogDir()
+        dir.file("daemon.log", "cur", 3)
+        dir.file("daemon.log.1", "old", 2)
+        dir.afterOpen = { name -> if (name == "daemon.log.1" && dir.rotations == 0) dir.rotate() }
+
+        // Without the re-check this would be old 1, old 2, cur 1..3: no new 1.
+        assertEquals(listOf("cur 1", "cur 2", "cur 3", "new 1"), dir.read()!!.lines())
+    }
+
+    @Test
+    fun `a log rotated during every try gives the current log alone, marked`() {
+        val dir = FakeLogDir()
+        dir.file("daemon.log", "cur", 3)
+        dir.file("daemon.log.1", "old", 2)
+        dir.afterOpen = { name -> if (name == "daemon.log.1") dir.rotate() }
+
+        assertEquals(
+            listOf(BugReportSender.DAEMON_LOG_ROTATED_MARKER, "new ${BugReportSender.DAEMON_LOG_READ_ATTEMPTS}"),
+            dir.read()!!.lines()
+        )
+        assertEquals(BugReportSender.DAEMON_LOG_READ_ATTEMPTS, dir.rotations)
+    }
+
+        @Test
+    fun `root fallback command picks the same files and reads again after a rotation`(@TempDir dir: File) {
+        assumeTrue(File("/bin/sh").canExecute() && File("/proc/self/fd").isDirectory, "needs a POSIX sh and /proc")
         val log = File(dir, "daemon.log")
         val backup = File(dir, "daemon.log.1")
         val previous = File(dir, "daemon.log.1.prev")
-        fun run() = BoundedShell.run(
-            arrayOf("sh", "-c", BugReportSender.daemonLogTailCommand(log.path, 4)),
+        // A tail that, reading the older log, first finishes a rotation: once, or every time with ALWAYS set.
+        val fakes = File(dir, "fakes").apply { mkdirs() }
+        File(fakes, "tail").apply {
+            writeText(
+                "#!/bin/sh\nfor last in \"\$@\"; do :; done\n" +
+                    "case \$last in */fd/4) if [ -n \"\$ALWAYS\" ] || mkdir '${dir.path}/rotated' 2>/dev/null; then " +
+                    "mv '${log.path}' '${backup.path}'; echo new > '${log.path}'; fi ;; esac\n" +
+                    "PATH=\"\$REAL_PATH\" exec tail \"\$@\"\n"
+            )
+            setExecutable(true)
+        }
+        val realPath = System.getenv("PATH")
+        fun run(vararg env: String) = BoundedShell.run(
+            arrayOf("env", *env, "sh", "-c", BugReportSender.daemonLogTailCommand(log.path, 4)),
             10_000
         ).stdout.trim().lines()
+        fun rotating(vararg env: String) = run("PATH=${fakes.path}:$realPath", "REAL_PATH=$realPath", *env)
 
         assertEquals(listOf("(daemon.log not found)"), run())
 
@@ -333,5 +393,83 @@ class BugReportSenderTest {
 
         previous.writeText(lines("prev", 3))
         assertEquals(listOf("prev 3", "cur 1", "cur 2", "cur 3"), run(), "the set-aside backup instead")
+
+        previous.delete()
+        backup.delete()
+        backup.writeText(lines("old", 3))
+        assertEquals(listOf("cur 1", "cur 2", "cur 3", "new"), rotating(), "read again after a rotation")
+        assertEquals(listOf("cur 1", "cur 2", "cur 3", "new"), run(), "and the files are as the rotation left them")
+
+        assertEquals(
+            listOf(BugReportSender.DAEMON_LOG_ROTATED_MARKER, "new"),
+            rotating("ALWAYS=1"),
+            "rotated during every try"
+        )
     }
+
+    /** Real files on the JVM, where android.system.Os isn't available and Windows gives no inode: identities are
+     * equal when [Files.isSameFile] says their names are one file, enough for files nothing renames mid-test. */
+    private object JvmLogSource : BugReportSender.LogSource {
+        private class SameFileKey(val path: Path) {
+            override fun equals(other: Any?) =
+                other is SameFileKey && runCatching { Files.isSameFile(path, other.path) }.getOrDefault(false)
+
+            override fun hashCode() = 0
+        }
+
+        override fun open(file: File): BugReportSender.OpenLog? {
+            if (!file.isFile) return null
+            val reader = runCatching { file.bufferedReader() }.getOrNull() ?: return null
+            return object : BugReportSender.OpenLog {
+                override val identity: Any = SameFileKey(file.toPath())
+                override fun lastLines(limit: Int) = reader.lineSequence().toList().takeLast(limit)
+                override fun close() = reader.close()
+            }
+        }
+
+        override fun identityOf(file: File): Any? = if (file.exists()) SameFileKey(file.toPath()) else null
+    }
+
+    /** A log directory in memory: names point at files, and an opened file stays that file after a rename. */
+    private class FakeLogDir {
+        class Inode(val lines: List<String>)
+
+        val names = mutableMapOf<String, Inode>()
+        var beforeOpen: (String) -> Unit = {}
+        var afterOpen: (String) -> Unit = {}
+        var rotations = 0
+
+        fun file(name: String, prefix: String, count: Int) =
+            Inode((1..count).map { "$prefix $it" }).also { names[name] = it }
+
+        /** What the daemon's rotation leaves once it completes: the old log as daemon.log.1, a new daemon.log. */
+        fun rotate() {
+            rotations++
+            names["daemon.log.1"] = names.getValue("daemon.log")
+            names["daemon.log"] = Inode(listOf("new $rotations"))
+        }
+
+        private val source = object : BugReportSender.LogSource {
+            override fun open(file: File): BugReportSender.OpenLog? {
+                beforeOpen(file.name)
+                val inode = names[file.name] ?: return null
+                afterOpen(file.name)
+                return object : BugReportSender.OpenLog {
+                    override val identity: Any = inode
+                    override fun lastLines(limit: Int) = inode.lines.takeLast(limit)
+                    override fun close() = Unit
+                }
+            }
+
+            override fun identityOf(file: File): Any? = names[file.name]
+        }
+
+        fun read() = BugReportSender.readRotatedLogTail(
+            File("daemon.log"),
+            File("daemon.log.1"),
+            File("daemon.log.1.prev"),
+            source = source
+        )
+    }
+
 }
