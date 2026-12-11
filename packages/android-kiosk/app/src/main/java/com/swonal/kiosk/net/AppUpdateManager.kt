@@ -1766,6 +1766,9 @@ object AppUpdateManager {
      * the daemon reconnects) and kiosk engaging blocked, requests the daemon restart the root
      * relaunch would have made (once per install), and waits for the daemon to run from the new
      * tree ([PendingInstall.confirmDaemonHandoff], one 2-minute deadline). Runs once per process.
+     * The lock is not held continuously on the daemon side: the daemon keeps it in memory only, so
+     * the daemon it restarts runs without it until it is taken again. What holds throughout is kiosk
+     * engaging blocked, plus taking the lock again as soon as the daemon answers.
      *
      * The handoff owns the lock ([daemonHandoffInProgress]) until its release is settled:
      * - not confirmed: the motor stays locked until reboot;
