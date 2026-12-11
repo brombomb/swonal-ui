@@ -2028,7 +2028,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             ).apply { bottomMargin = dp(10) }
         }
         row1.addView(makePillButton("Emergency Weight OFF") {
-            repo.disableWeight()
+            repo.disableWeight(reportIfUnanswered = true)
             Toast.makeText(requireContext(), "Weight OFF sent", Toast.LENGTH_SHORT).show()
         }.apply {
             textSize = 14f

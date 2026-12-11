@@ -87,7 +87,7 @@ class DiagnosticsDialog : BaseSwonalDialog() {
             ).apply { bottomMargin = dp(8) }
         }
         modeRow.addView(makePillButton("Emergency Weight OFF") {
-            repo.disableWeight()
+            repo.disableWeight(reportIfUnanswered = true)
         }.apply {
             setTextColor(p.criticalText)
             layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginEnd = dp(6) }
