@@ -674,6 +674,8 @@ class MotorBridge:
         # nothing off (hold_on), and a cutoff whose stop has returned doesn't fire again: no
         # write returning clears the weight, and the kiosk gets each cutout event once.
         self._stuck_stop_kinds: Optional[set] = None
+        # Loop stops cancelled at their deadline so far (see _abandon_loop_stop()).
+        self._loop_stop_abandons = 0
         self._loop_fault_disengage_at: Optional[float] = None
         # The telemetry loop's cutoffs (heartbeat watchdog, uncommanded-engage guard, bar tilt,
         # inactivity, the fail-safe) never await their disengage: one task at a time runs it
@@ -2066,7 +2068,10 @@ class MotorBridge:
             await self._enable_resistance_unlocked()
 
     async def _disable_resistance_unlocked(
-        self, report_off: bool = True, hold_on: Optional[bool] = False
+        self,
+        report_off: bool = True,
+        hold_on: Optional[bool] = False,
+        abandons: Optional[int] = None,
     ) -> None:
         """Send the disengage. With report_off False (the telemetry-loop fail-safe, and its cleanup
         of an enable that ended in its FAULT), only the write: weight_enabled and the state stay
@@ -2078,6 +2083,10 @@ class MotorBridge:
         and _board_disengage_confirmed())."""
         if hold_on is None:
             hold_on = self._cutoff_stop_held()
+        if abandons is None:
+            # Loop stops cancelled so far; a caller that creates this as a task passes the count
+            # it read when it decided (see _disengage_during_bring_up()).
+            abandons = self._loop_stop_abandons
         self._bar_tilt_start_time = None
         self._mock_sim.clear_bar_tilt()
         self.last_interaction = time.monotonic()
@@ -2138,6 +2147,13 @@ class MotorBridge:
                     self.weight_enabled = True
                 raise
         if not report_off or hold_on:
+            return
+        if self._loop_stop_abandons != abandons and self._cutoff_stop_held():
+            # A stuck loop stop was cancelled into this FAULT while this write ran (e.g. this
+            # write was that stop's, sent past a bring-up's lock as a shielded task the bring-up
+            # still waits for): its possibly-on verdict and hold stand. A returned write that was
+            # decided before them doesn't undo them. (A cutoff's stop decided after them is held
+            # anyway; a client's WEIGHT OFF sent after them reports off, D2.)
             return
         self.weight_enabled = False
         if self.state not in ("FAULT", "STOCK_MODE"):
@@ -2260,7 +2276,11 @@ class MotorBridge:
         """
         self._off_epoch += 1
         self._bring_up_disengaging = False
-        off = asyncio.ensure_future(self._disable_resistance_unlocked(report_off, hold_on))
+        # The task's coroutine starts a loop pass later: count the cancelled loop stops now, so a
+        # cancellation in between still keeps it from reporting off.
+        off = asyncio.ensure_future(
+            self._disable_resistance_unlocked(report_off, hold_on, self._loop_stop_abandons)
+        )
         self._bring_up_offs.append(off)
         # Shielded: if the caller gives up (e.g. a closed request), the write still completes
         # and the bring-up still waits for it and sees its result.
@@ -3246,6 +3266,10 @@ class MotorBridge:
         if task is not asyncio.current_task():
             task.cancel()
         self._off_write_failed = True
+        # A write of that stop sent past a bring-up's lock is a shielded task the bring-up still
+        # waits for: if it returns later, it must not report off (see
+        # _disable_resistance_unlocked()).
+        self._loop_stop_abandons += 1
         return True
 
     def _retire_link_stops(self, why: str) -> bool:

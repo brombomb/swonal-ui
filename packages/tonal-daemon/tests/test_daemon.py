@@ -3821,6 +3821,94 @@ async def test_a_retired_preempting_stop_write_never_counts_the_weight_off(monke
         await _stop_loop(bridge)
 
 
+async def test_a_stuck_preempting_stop_write_that_returns_later_never_counts_the_weight_off(
+    monkeypatch,
+):
+    """A watchdog-type stop preempts an idle re-init (its write goes past the re-init's lock as a
+    shielded task the re-init still waits for). It is still pending at its deadline, its write
+    younger than the hung-write limit: the supervisor cancels it into FAULT with the weight
+    possibly on and the stuck-stop hold. When that shielded write then returns, on the same live
+    link, it must not report the weight off with its original arguments: the verdict stands
+    while the re-init is still running, and after it."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    monkeypatch.setattr(motor_bridge_mod, "LOOP_STOP_STUCK_SEC", 0.3)
+    monkeypatch.setattr(motor_bridge_mod, "DISENGAGE_WRITE_STUCK_SEC", 60.0)  # no link loss
+    monkeypatch.setattr(MotorBridge, "UNCOMMANDED_LATCH_GRACE_SEC", 60.0)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    await bridge.initialize()
+    in_write, gate = threading.Event(), threading.Event()
+    real_disable = ctrl.disable_resistance
+
+    def held_write():
+        ctrl._write("disable_resistance")
+        in_write.set()
+        gate.wait(10.0)  # returns normally once released: the write "went out"
+
+    init = None
+    try:
+        bridge.update_heartbeat()
+        _slow_handshake(ctrl, 5.0)
+        ctrl.disable_resistance = held_write
+        init = asyncio.ensure_future(bridge.initialize())
+        assert await _wait_for(bridge._can_preempt_bring_up)
+        bridge._dispatch_loop_stop("Heartbeat watchdog", time.monotonic(), escalates=True)
+        stop = bridge._loop_stop_task
+        assert await _wait_for(in_write.is_set)
+        assert await _wait_for(stop.done)  # cancelled at its deadline by the supervisor
+        assert bridge._link_lost is False
+        assert bridge.state == "FAULT" and bridge.weight_enabled is True
+        assert bridge._cutoff_stop_held()
+        gate.set()  # the shielded write (and a resent one) now return, on the live link
+        assert await _wait_for(lambda: bridge._off_writes_in_flight == 0)
+        assert bridge._bring_up_active and not init.done()  # before the re-init's end check
+        assert bridge.state == "FAULT" and bridge.weight_enabled is True  # not undone
+        await asyncio.gather(init, return_exceptions=True)
+        assert bridge.state == "FAULT" and bridge.weight_enabled is True
+    finally:
+        gate.set()
+        await _cancel_and_join(init)
+        ctrl.disable_resistance = real_disable
+        await _stop_loop(bridge)
+
+
+async def test_a_preempting_write_whose_stop_is_cancelled_before_it_starts_keeps_the_verdict(
+    monkeypatch,
+):
+    """A WEIGHT OFF past a bring-up's lock runs as a task whose coroutine starts a loop pass after
+    it is created. If the supervisor cancels a stuck loop stop in that gap (FAULT, possibly on,
+    the stuck-stop hold), the write, decided before that, still goes out but must not report the
+    weight off when it returns: the count of cancelled stops is read when it is created."""
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    await bridge.initialize()
+    real_ensure_future = asyncio.ensure_future
+
+    def created_then_cancelled(coro, *args, **kwargs):
+        if getattr(coro, "__qualname__", "") == "MotorBridge._disable_resistance_unlocked":
+            # The supervisor's cancellation of a stuck stop, in the gap before the task starts.
+            bridge._loop_stop_abandons += 1
+            bridge.state = "FAULT"
+            bridge.weight_enabled = True
+            bridge._stuck_stop_kinds = set()
+        return real_ensure_future(coro, *args, **kwargs)
+
+    try:
+        assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
+        mark = len(log)
+        monkeypatch.setattr(asyncio, "ensure_future", created_then_cancelled)
+        try:
+            await bridge._disengage_during_bring_up()
+        finally:
+            monkeypatch.setattr(asyncio, "ensure_future", real_ensure_future)
+        assert ("ctrl", "disable_resistance") in log[mark:]  # the write still went out
+        assert bridge.state == "FAULT" and bridge.weight_enabled is True  # not reported off
+    finally:
+        await _stop_loop(bridge)
+
+
 async def test_a_reconnect_whose_latch_reads_on_after_the_arm_queries_stays_in_fault(
     monkeypatch, caplog
 ):
@@ -10275,9 +10363,9 @@ async def test_a_cancelled_idle_reinit_with_its_disengage_unconfirmed_counts_the
     """An idle re-init (the weight recorded off, the latch reading off) sends its own disengage.
     Cancelled after that write returned and before any sample placed after it read the latch off
     (here none arrives), it stays in FAULT with the weight possibly on: an unconfirmed write is no
-    proof the board is off. One such sample is the proof the commit uses, so a re-init cancelled
-    after it keeps the record even within its settle window. Cancelled once the
-    board confirmed it, the weight stays recorded off (FAULT, as any cancelled bring-up), unless
+    proof the board is off. One such sample is not enough either: until its settle window has
+    completed, a cancelled re-init still counts the weight possibly on (mid_settle). Cancelled once
+    the board confirmed it (the window completed), the weight stays recorded off (FAULT, as any cancelled bring-up), unless
     the board then reads its latch on, a WEIGHT OFF sent past its lock failed, or one returned
     and no sample since confirms it (the shared record decides, not the re-init's own
     confirmation); also when the re-init fails instead of being cancelled. Cancelled after a
