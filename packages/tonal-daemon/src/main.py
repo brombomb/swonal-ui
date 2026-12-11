@@ -32,6 +32,7 @@ from src.motor_bridge import (
     MAX_DECLARATION_OWNER_LEN,
     MotorBridge,
     MotorLoadRefused,
+    MotorPortReleasedError,
 )
 
 logging.basicConfig(
@@ -194,7 +195,7 @@ async def handle_ble_event(event: dict) -> None:
 async def _disengage_after_ws_loss(client_host: str) -> None:
     """Kiosk / last WebSocket client went away while weight was engaged: disengage."""
     try:
-        await motor.disable_resistance()
+        await motor.disengage_automatically()
     except Exception as exc:
         # Nothing to report to: the client is gone. A failed disengage leaves weight_enabled True
         # and the state FAULT, so nothing believes the weight is off. If the board link is down,
@@ -670,7 +671,12 @@ async def route_motor_maintenance(req: MaintenanceLockRequest):
     """Acquire/release motor maintenance lock (e.g., during kiosk APK updates)."""
     if motor is None:
         raise HTTPException(status_code=503, detail="Motor bridge unavailable")
-    return await motor.set_maintenance_lock(req.locked)
+    try:
+        return await motor.set_maintenance_lock(req.locked)
+    except MotorPortReleasedError as exc:
+        # The lock is set, but no WEIGHT OFF could be sent (Stock mode, weight possibly on):
+        # not acknowledged, so an updater doesn't take it for a safe, locked motor.
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @app.post("/api/motor/experimental-modes")

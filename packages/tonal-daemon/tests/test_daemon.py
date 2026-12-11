@@ -1,6 +1,7 @@
 """Unit and integration tests for packages/tonal-daemon."""
 
 import asyncio
+import struct
 import subprocess
 import time
 from types import SimpleNamespace
@@ -63,9 +64,10 @@ def make_test_config(mock_mode: bool = True, watchdog_timeout_sec: float = 5.0) 
 class _SampleStream:
     """Stands in for the board's ~50 Hz telemetry on a simple fake controller: replaces
     ctrl.telemetry with a fresh copy every 20 ms (swolectl decodes a new object per frame), so the
-    bring-up's disengage-then-confirm sees new samples. Pass `lock` when the fake also changes
-    ctrl.telemetry in place (e.g. its disable), so a copy can't bring back a stale value. Stop it
-    before the test itself mutates ctrl.telemetry."""
+    bring-up's disengage-then-confirm sees new samples. Each copy comes from a new read, through
+    the controller's receive-order record (see _rx_deliver()). Pass `lock` when the fake also
+    changes ctrl.telemetry in place (e.g. its disable), so a copy can't bring back a stale value.
+    Stop it before the test itself mutates ctrl.telemetry."""
 
     def __init__(self, ctrl, lock=None, **initial):
         import threading
@@ -74,6 +76,7 @@ class _SampleStream:
         self._lock = lock if lock is not None else threading.Lock()
         if initial:
             ctrl.telemetry = SimpleNamespace(**initial)
+        _rx_record(ctrl)
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
@@ -81,7 +84,7 @@ class _SampleStream:
     def _run(self) -> None:
         while not self._stop.wait(0.02):
             with self._lock:
-                self._ctrl.telemetry = SimpleNamespace(**vars(self._ctrl.telemetry))
+                _rx_deliver(self._ctrl, SimpleNamespace(**vars(self._ctrl.telemetry)))
 
     def stop(self) -> None:
         self._stop.set()
@@ -1705,8 +1708,9 @@ def test_fastapi_rest_and_websocket_integration(monkeypatch):
 def test_motor_disable_in_stock_mode_with_the_weight_possibly_on_is_not_acknowledged(monkeypatch):
     """After a release that left the weight counted as possibly on, the port is with the Stock
     app: a WEIGHT OFF can't be sent, so /api/motor/disable answers 503 (the kiosk's fail-safe
-    client keeps retrying on a non-2xx) and the weight stays counted as possibly on. With the
-    weight counted off, Stock mode's WEIGHT OFF stays a plain 200."""
+    client keeps retrying on a non-2xx) and the weight stays counted as possibly on. A
+    maintenance-lock acquire is 503 too (the lock is set, the weight possibly on); its release
+    is a 200. With the weight counted off, Stock mode's WEIGHT OFF and lock acquire are 200s."""
     monkeypatch.setenv("MOCK_TONAL", "true")
     daemon_main._cli_mock_override = True
 
@@ -1722,11 +1726,21 @@ def test_motor_disable_in_stock_mode_with_the_weight_possibly_on_is_not_acknowle
             assert resp.status_code == 503
             assert "released to Stock mode" in resp.json()["detail"]
             assert motor.weight_enabled is True and motor.state == "STOCK_MODE"
+            # The maintenance lock (the kiosk's app updater): set, but not acknowledged.
+            resp = client.post("/api/motor/maintenance", json={"locked": True})
+            assert resp.status_code == 503
+            assert "released to Stock mode" in resp.json()["detail"]
+            assert motor.maintenance_locked is True and motor.weight_enabled is True
+            resp = client.post("/api/motor/maintenance", json={"locked": False})
+            assert resp.status_code == 200 and resp.json()["maintenance_locked"] is False
             motor.weight_enabled = False
             resp = client.post("/api/motor/disable")
             assert resp.status_code == 200
             assert resp.json()["weight_enabled"] is False
+            resp = client.post("/api/motor/maintenance", json={"locked": True})
+            assert resp.status_code == 200 and resp.json()["maintenance_locked"] is True
         finally:
+            motor.maintenance_locked = False
             motor.mock_mode, motor._controller, motor.state, motor.weight_enabled = saved
             motor.mock_mode = True
 
@@ -2063,12 +2077,56 @@ def _stop_link_fake_readers():
         fake._thread.join(timeout=1.0)
 
 
+_RX_OTHER_FRAME = SimpleNamespace(message_type=0x1025)  # e.g. electrical telemetry
+_RX_MOTOR_FRAME = SimpleNamespace(message_type=0x1024)
+
+
+def _rx_record(ctrl):
+    """`ctrl`'s receive-order record (see _RxOrder), given one if it has none. Give it before
+    the write whose confirmation a test checks: a mark taken without one has nothing after it."""
+    rx = getattr(ctrl, "swonal_rx_order", None)
+    if not isinstance(rx, motor_bridge_mod._RxOrder):
+        rx = motor_bridge_mod._RxOrder()
+        rx.controller = ctrl
+        ctrl.swonal_rx_order = rx
+    return rx
+
+
+def _rx_read(rx, pending: int, size: int) -> None:
+    """One read, as _RxCountingTransport records it: issued, in_waiting read, returned."""
+    rx.on_read_pending(rx.on_read_issue(), pending)
+    rx.on_read_return(size)
+
+
+def _rx_deliver(ctrl, sample) -> None:
+    """Deliver `sample` the way swolectl's reader does, sent after a disengage write that
+    returned before this call: a read of 600 bytes of other frames issued now with nothing
+    waiting (the first read after a mark sets its threshold), then a read with a frame before
+    it in the chunk and the motor frame (stored in `telemetry`, then placed by the
+    receive-order record), past the threshold by more than a maximal frame. Gives `ctrl` a
+    record if it has none."""
+    rx = _rx_record(ctrl)
+    _rx_read(rx, 0, 600)
+    rx.on_frame(_RX_OTHER_FRAME)
+    _rx_read(rx, 0, 600)
+    rx.on_frame(_RX_OTHER_FRAME)
+    ctrl.telemetry = sample
+    rx.on_frame(_RX_MOTOR_FRAME)
+
+
 class LinkFakeController:
     """swolectl-like sync controller whose serial link can be 'reset'.
 
     Its reader thread starts streaming samples in __init__, so seed the board's latch with
     `latch_on`, not by mutating `telemetry` afterwards: the reader rebuilds the sample from a copy
     and can overwrite an unlocked change. Later changes go through _new_sample() (under the lock).
+
+    It keeps the daemon's receive-order record (swonal_rx_order, see _RxOrder) as swolectl's
+    transport and frame callback would: each new sample is one read of 600 bytes past what
+    buffer_sample() left waiting in the kernel buffer (pending at its issue), decoding those
+    frames first, then a non-motor frame, then the new motor frame. The first read after a mark
+    only sets its threshold, so the second sample after a write is the first that counts. decode_late() decodes a frame from the read that
+    already returned (no new read), as swolectl does with the rest of a chunk.
     """
 
     def __init__(self, name: str, log: list, latch_on: bool = False):
@@ -2090,6 +2148,9 @@ class LinkFakeController:
             device_enabled=latch_on,
         )
         self._sample_lock = threading.Lock()
+        self.swonal_rx_order = motor_bridge_mod._RxOrder()
+        self.swonal_rx_order.controller = self
+        self._rx_buffered: list = []  # frames waiting in the kernel buffer (their changes)
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._stream_samples, daemon=True)
         self._thread.start()
@@ -2118,18 +2179,56 @@ class LinkFakeController:
     def bring_up(self):
         self.log.append((self.name, "bring_up"))
 
+    def _rx_read(self) -> None:
+        """One read: issued with the buffered frames' bytes waiting, returning them and a new
+        frame; the buffered frames are decoded first. Caller holds _sample_lock."""
+        rx = self.swonal_rx_order
+        pending = 64 * len(self._rx_buffered)
+        _rx_read(rx, pending, pending + 600)
+        buffered, self._rx_buffered = self._rx_buffered, []
+        for changes in buffered:
+            self.telemetry = SimpleNamespace(**dict(vars(self.telemetry), **changes))
+            rx.on_frame(_RX_MOTOR_FRAME)
+        rx.on_frame(_RX_OTHER_FRAME)
+
+    def _publish(self, **changes) -> None:
+        """Store a new motor sample and place it (as swolectl's _handle() and the daemon's frame
+        callback do). Caller holds _sample_lock."""
+        self.telemetry = SimpleNamespace(**dict(vars(self.telemetry), **changes))
+        self.swonal_rx_order.on_frame(_RX_MOTOR_FRAME)
+
     def _new_sample(self, **changes) -> None:
         """A new telemetry sample (swolectl decodes a new MotorTelemetry object per frame)."""
         with self._sample_lock:
             if self.sends_samples:
-                self.telemetry = SimpleNamespace(**dict(vars(self.telemetry), **changes))
+                self._rx_read()
+                self._publish(**changes)
 
     def resume_samples(self, **changes) -> None:
         """Publish one new sample with `changes` and resume streaming, in one step under the lock:
         the reader can't slip a copy of the old sample in before it."""
         with self._sample_lock:
             self.sends_samples = True
-            self.telemetry = SimpleNamespace(**dict(vars(self.telemetry), **changes))
+            self._rx_read()
+            self._publish(**changes)
+
+    def buffer_sample(self, **changes) -> None:
+        """A frame the board has sent that waits in the kernel's receive buffer: decoded by the
+        next read, before that read's new frame."""
+        with self._sample_lock:
+            self._rx_buffered.append(changes)
+
+    def read_once(self, **changes) -> None:
+        """One read with one new frame, whether or not the reader is streaming."""
+        with self._sample_lock:
+            self._rx_read()
+            self._publish(**changes)
+
+    def decode_late(self, **changes) -> None:
+        """A frame from the read that already returned, decoded only now (swolectl decodes a
+        chunk's frames one after another): no new read is issued."""
+        with self._sample_lock:
+            self._publish(**changes)
 
     def enable_resistance(self):
         self._write("enable_resistance")
@@ -2870,7 +2969,9 @@ async def test_a_stuck_stop_is_cancelled_on_a_plain_tick(monkeypatch, caplog, cu
     - reader_dies (before the deadline): the link loss cancels it, freeing _cmd_lock.
     - waits_for_the_lock (held by something else, no disengage write in flight): a fresh stop
       of the same kind is sent with the cutoff's callback: its event goes out exactly once,
-      when the fresh write returns (the kiosk's cutout banner and bookkeeping need it)."""
+      when the fresh write returns (the kiosk's cutout banner and bookkeeping need it). That
+      write reports nothing off: the weight stays counted as possibly on, in FAULT, even once
+      board samples follow it (a returned write is no proof; a re-init confirms)."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     monkeypatch.setattr(
         motor_bridge_mod, "LOOP_STOP_STUCK_SEC", 60.0 if ending == "reader_dies" else 2.5
@@ -2960,9 +3061,10 @@ async def test_a_stuck_stop_is_cancelled_on_a_plain_tick(monkeypatch, caplog, cu
                     [r for r in caplog.records if "still pending after" in r.getMessage()]
                 ) == 1
                 assert any("failed (1 in a row" in r.getMessage() for r in caplog.records)
+            if ending == "waits_for_the_lock":
+                await asyncio.sleep(0.2)  # board samples after the fresh write
             assert bridge.state == "FAULT"
-            if ending != "waits_for_the_lock":
-                assert bridge.weight_enabled is True
+            assert bridge.weight_enabled is True  # possibly on, whatever returned
             cutouts = [e for e in events if e.get("reason") == reason]
             if ending == "waits_for_the_lock":
                 assert len(cutouts) == 1  # once, after the fresh write returned
@@ -3511,8 +3613,9 @@ async def test_stock_mode_with_the_weight_possibly_on_still_relaunches_stock_and
     monkeypatch,
 ):
     """In Stock mode with the weight counted as possibly on (no port open): a second Switch to
-    Stock sends nothing and still relaunches the Stock app, and the maintenance lock is set
-    without a WEIGHT OFF; the weight stays counted as possibly on."""
+    Stock sends nothing and still relaunches the Stock app. The maintenance lock is set without
+    a WEIGHT OFF, but not acknowledged (the kiosk's updater takes any success for a safe, locked
+    motor); the weight stays counted as possibly on. Releasing the lock still works."""
     bridge, ctrl, _log, _events, _opened = await _bridge_with_supervision_by_hand(monkeypatch)
     try:
         bridge.update_heartbeat()
@@ -3530,8 +3633,12 @@ async def test_stock_mode_with_the_weight_possibly_on_still_relaunches_stock_and
         assert res["status"] == "success"
         assert sub.call_count >= 1  # the Stock app was relaunched
         assert bridge.state == "STOCK_MODE" and bridge.weight_enabled is True
-        lock = await bridge.set_maintenance_lock(True)
-        assert lock["maintenance_locked"] is True and lock["weight_enabled"] is True
+        with pytest.raises(motor_bridge_mod.MotorPortReleasedError):
+            await bridge.set_maintenance_lock(True)
+        assert bridge.maintenance_locked is True  # it still blocks every engage
+        assert bridge.weight_enabled is True
+        lock = await bridge.set_maintenance_lock(False)
+        assert lock["maintenance_locked"] is False and lock["weight_enabled"] is True
     finally:
         bridge.maintenance_locked = False
         await bridge._settle_loop_stop()
@@ -3542,7 +3649,8 @@ async def test_a_cancelled_stops_running_write_blocks_confirmation_until_it_retu
     worker thread), and sent afresh. The fresh write returns and clears the failed record, and
     off samples follow it. But the cancelled write still runs on the same link: no confirmation
     until its thread returns. When it returns (no sample after it yet), it still doesn't confirm:
-    only a sample after its return does."""
+    only a sample after its return does. The fresh write reports nothing off: the weight stays
+    counted as possibly on, in FAULT, whatever the record says, until a re-init confirms it."""
     monkeypatch.setattr(motor_bridge_mod, "LOOP_STOP_STUCK_SEC", 10.0)
     monkeypatch.setattr(motor_bridge_mod, "DISENGAGE_WRITE_STUCK_SEC", 5.0)
     bridge, ctrl, _log, _events, _opened = await _bridge_with_supervision_by_hand(monkeypatch)
@@ -3561,7 +3669,8 @@ async def test_a_cancelled_stops_running_write_blocks_confirmation_until_it_retu
         fresh = bridge._loop_stop_task
         assert fresh is not None and fresh is not first
         assert await _wait_for(fresh.done)  # the fresh write returned
-        assert bridge._off_write_failed is False and bridge.weight_enabled is False
+        assert bridge._off_write_failed is False
+        assert bridge.weight_enabled is True and bridge.state == "FAULT"  # possibly on
         after_fresh = ctrl.telemetry
         assert await _wait_for(lambda: ctrl.telemetry is not after_fresh)  # newer off samples
         assert ctrl.telemetry.device_enabled is False
@@ -3572,9 +3681,9 @@ async def test_a_cancelled_stops_running_write_blocks_confirmation_until_it_retu
         gate.set()
         assert await _wait_for(lambda: not bridge._off_write_started)  # its thread returned
         assert not bridge._latest_disengage_write_confirmed()
-        ctrl.resume_samples()  # a sample after its return
+        ctrl.resume_samples()  # samples after its return
         assert await _wait_for(bridge._latest_disengage_write_confirmed)
-        assert bridge._board_disengage_confirmed()
+        assert bridge.weight_enabled is True  # nothing reported it off: a re-init confirms
     finally:
         if gate is not None:
             gate.set()
@@ -5345,8 +5454,10 @@ def _scripted_latch_wait(monkeypatch, script):
     that sleep: ("at", t) moves the clock to t, ("off",) / ("on",) delivers one motor telemetry
     frame with that latch at the current clock. ("stored", "off") only stores the frame in
     `telemetry`, and ("tap",) then calls the tap for it, like swolectl's _handle() does in two
-    steps. A sleep with no entry advances the clock 20 ms. "baseline": "off" stores a frame in
-    `telemetry` before the wait and passes it as the sample read right after the write.
+    steps. Every frame comes from a read issued after the write returned (see _rx_deliver()).
+    A sleep with no entry advances the clock 20 ms. "baseline": "off" stores a frame in
+    `telemetry` from a read issued before the write returned (the wait gets the mark taken
+    then).
     Returns the coroutine; the clock starts at 0.0.
     """
     clock = [0.0]
@@ -5354,9 +5465,9 @@ def _scripted_latch_wait(monkeypatch, script):
         motor_bridge_mod, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time)
     )
     ctrl = SimpleNamespace(telemetry=None)
-    baseline = None
     if "baseline" in script:
-        baseline = ctrl.telemetry = SimpleNamespace(device_enabled=(script["baseline"] == "on"))
+        _rx_deliver(ctrl, SimpleNamespace(device_enabled=(script["baseline"] == "on")))
+    mark = _rx_record(ctrl).mark()  # the write returns
     tap = motor_bridge_mod._LatchSampleTap(ctrl)
     tap.start()
 
@@ -5365,11 +5476,11 @@ def _scripted_latch_wait(monkeypatch, script):
             if step[0] == "at":
                 clock[0] = step[1]
             elif step[0] == "stored":
-                ctrl.telemetry = SimpleNamespace(device_enabled=(step[1] == "on"))
+                _rx_deliver(ctrl, SimpleNamespace(device_enabled=(step[1] == "on")))
             elif step[0] == "tap":
                 tap.on_frame(SimpleNamespace(message_type=motor_bridge_mod.MSG_MOTOR_TELEMETRY))
             else:
-                ctrl.telemetry = SimpleNamespace(device_enabled=(step[0] == "on"))
+                _rx_deliver(ctrl, SimpleNamespace(device_enabled=(step[0] == "on")))
                 tap.on_frame(SimpleNamespace(message_type=motor_bridge_mod.MSG_MOTOR_TELEMETRY))
 
     real_sleep = asyncio.sleep
@@ -5387,7 +5498,7 @@ def _scripted_latch_wait(monkeypatch, script):
     run(script.get("before", []))
     monkeypatch.setattr(motor_bridge_mod.asyncio, "sleep", fake_sleep)
     bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0))
-    return bridge._wait_for_board_resistance_off(ctrl, baseline, tap), clock
+    return bridge._wait_for_board_resistance_off(ctrl, mark, tap), clock
 
 
 async def test_settle_window_is_measured_from_frame_receipt_times(monkeypatch):
@@ -5484,6 +5595,7 @@ class BatchedLinkFake(LinkFakeController):
         Caller holds _batch_lock."""
         self._telemetry = SimpleNamespace(**dict(vars(self._telemetry), **changes))
         frame = SimpleNamespace(message_type=0x1024, payload=b"")
+        self.swonal_rx_order.on_frame(frame)  # the daemon's own callback, registered first
         for callback in tuple(self._callbacks):
             callback(frame)
 
@@ -5491,6 +5603,7 @@ class BatchedLinkFake(LinkFakeController):
         if not self.sends_samples:
             return
         with self._batch_lock:
+            self._rx_read()
             self._ticks += 1
             if self.latch_on_inside_batches and self._ticks % 3 == 0:
                 # One read decodes [latch on, latch off]: polling only ever sees the off frame.
@@ -6641,12 +6754,13 @@ async def test_overlapping_disengage_writes_are_confirmed_after_the_last_complet
                 raise OSError(5, "write failed: [Errno 5] I/O error")
 
     ctrl = SimpleNamespace(telemetry=SimpleNamespace(device_enabled=False), disable_resistance=disable)
+    _rx_record(ctrl)  # frames come from reads (see _rx_deliver())
     bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
     first = asyncio.ensure_future(bridge._write_disengage(ctrl))
     try:
         assert await _wait_for(first_waiting.is_set)  # committed to the gate
         await bridge._write_disengage(ctrl)  # the second write returns first
-        ctrl.telemetry = SimpleNamespace(device_enabled=False)  # a sample after it, reading off
+        _rx_deliver(ctrl, SimpleNamespace(device_enabled=False))  # a sample after it, reading off
         assert not bridge._board_disengage_confirmed()  # the first write is still in flight
         gate.set()
         if earlier_write == "fails_last":
@@ -6655,11 +6769,11 @@ async def test_overlapping_disengage_writes_are_confirmed_after_the_last_complet
         else:
             await first
         assert not bridge._board_disengage_confirmed()  # that sample predates the last completion
-        ctrl.telemetry = SimpleNamespace(device_enabled=False)  # a sample after it
+        _rx_deliver(ctrl, SimpleNamespace(device_enabled=False))  # a sample after it
         if earlier_write == "fails_last":
             assert not bridge._board_disengage_confirmed()  # failed: no sample confirms
             await bridge._write_disengage(ctrl)  # a later write returns
-            ctrl.telemetry = SimpleNamespace(device_enabled=False)
+            _rx_deliver(ctrl, SimpleNamespace(device_enabled=False))
         assert bridge._board_disengage_confirmed()
     finally:
         gate.set()
@@ -7869,10 +7983,10 @@ async def test_read_only_reinit_with_the_latch_on_does_not_report_off(monkeypatc
         await _stop_loop(bridge)
 
 
-async def test_idle_reinit_right_after_a_weight_off_waits_for_a_newer_sample(monkeypatch):
+async def test_idle_reinit_right_after_a_weight_off_faults_until_a_newer_sample(monkeypatch):
     """A WEIGHT OFF write returns while the bridge is idle; no frame arrives after it, so the
     write record is unconfirmed (the newest sample is the one retained at its completion, and it
-    reads off). An idle re-init then starts: it sends no disengage, so no write starts during it,
+    reads off, but nothing places it after the write). An idle re-init then starts: it sends no disengage, so no write starts during it,
     and the latch check alone would accept that retained sample. On a writable link the commit
     requires the record confirmed anyway: FAULT with the weight counted as possibly on, never
     IDLE_WEIGHT_OFF. Once frames arrive again, the next re-init (from FAULT: it disengages and
@@ -8936,9 +9050,10 @@ async def test_motor_bridge_opt_out_while_engaged_reverts_before_reengage():
             disabled_count += 1
             # A board telemetry frame decoded while the write runs: it reads device_enabled ==
             # False, but proves nothing about the write (see _board_disengage_confirmed())
-            self.telemetry = type("T", (), {"device_enabled": False})()
+            _rx_deliver(self, type("T", (), {"device_enabled": False})())
 
     ctrl = FakeController()
+    _rx_record(ctrl)
     bridge = MotorBridge(make_test_config(mock_mode=False), controller=ctrl)
     bridge.state = "IDLE_WEIGHT_OFF"
 
@@ -8956,8 +9071,8 @@ async def test_motor_bridge_opt_out_while_engaged_reverts_before_reengage():
     # Disengage weight
     await bridge.disable_resistance()
     assert bridge.weight_enabled is False
-    # The board's next frame, received after the write returned, confirms device_enabled == False
-    ctrl.telemetry = type("T", (), {"device_enabled": False})()
+    # The board's next frame, sent after the write returned, confirms device_enabled == False
+    _rx_deliver(ctrl, type("T", (), {"device_enabled": False})())
 
     # Re-engage: must revert to standard profile BEFORE enabling, even though configured_profile was cached
     await bridge.enable_resistance()
@@ -9135,7 +9250,7 @@ def test_ws_set_weight_link_error_still_drops_link_and_disengages(monkeypatch, f
     with TestClient(daemon_main.app) as client:
         bridge = daemon_main.motor
         disengaged = threading.Event()
-        disables = AsyncMock(side_effect=lambda: disengaged.set())
+        disables = AsyncMock(side_effect=lambda *args, **kwargs: disengaged.set())
         monkeypatch.setattr(bridge, "disable_resistance", disables)
         try:
             with client.websocket_connect("/ws") as ws:
@@ -9227,3 +9342,520 @@ async def test_profile_peak_matches_the_profile_the_bridge_sends():
 )
 def test_is_refused_before_write_only_for_swolectl_refusals(exc, refused):
     assert MotorBridge.is_refused_before_write(exc) is refused
+
+
+class _ScriptedSerialTransport:
+    """A serial port for swolectl's real Controller: bytes the test queues wait in a kernel-like
+    receive buffer (`serial.in_waiting`, as pyserial reports it), and read() returns at most
+    `size` of them once `gate` is set, or nothing after a short wait."""
+
+    def __init__(self):
+        self._cond = threading.Condition()
+        self._buffer = bytearray()
+        self.gate = threading.Event()
+        self.closed = False
+        self.serial = self  # pyserial's Serial, for in_waiting
+
+    @property
+    def in_waiting(self) -> int:
+        with self._cond:
+            return len(self._buffer)
+
+    def queue(self, data: bytes) -> None:
+        with self._cond:
+            self._buffer.extend(data)
+            self._cond.notify_all()
+
+    def read(self, size: int = 512) -> bytes:
+        if not self.gate.wait(1.0):
+            return b""
+        with self._cond:
+            self._cond.wait_for(lambda: bool(self._buffer) or self.closed, timeout=0.05)
+            data = bytes(self._buffer[:size])
+            del self._buffer[:size]
+            return data
+
+    def write(self, data: bytes) -> int:
+        return len(data)
+
+    def close(self) -> None:
+        with self._cond:
+            self.closed = True
+            self._cond.notify_all()
+        self.gate.set()
+
+
+def _motor_telemetry_frame(index: int, latch_on: bool) -> bytes:
+    """A 66-byte swolectl motor telemetry frame; rep_count carries `index`."""
+    from swolectl.frame import Frame as SwolectlFrame
+
+    words = [0] * 25
+    words[16] = 0 if latch_on else 1  # status bit 0 set: racked, the enable latch off
+    words[17] = index
+    return SwolectlFrame(
+        message_type=0x1024,
+        payload=struct.pack("<25H", *words),
+        source=1,
+        destination=7,
+        timestamp_ms=index,
+    ).encode()
+
+
+def test_a_frame_sent_before_a_disengage_write_never_confirms_it():
+    """swolectl's real Controller and reader thread, on a serial port whose receive buffer the
+    test controls. Ten frames reading the latch off were sent before the write returned: the
+    reader's read was already issued, and they wait in the kernel buffer at the mark. They are
+    decoded after the write returned, each a new MotorTelemetry object (which the old rule took
+    for a sample after the write), but none is placed after the mark: 512 bytes come from the
+    read issued before it, and the rest come with the next read, so the mark's threshold is the
+    end of those 660 bytes. Of ten frames sent after the write, the 512-byte chunk that starts at
+    the threshold doesn't count (FrameStream could have carried bytes from before it over); the
+    frames of the next chunk do."""
+    from swolectl import Controller
+    from swolectl.controller import SafetyPolicy as SwolectlSafetyPolicy
+
+    rx = motor_bridge_mod._RxOrder()
+    transport = _ScriptedSerialTransport()
+    ctrl = Controller(
+        port="test",
+        safety=SwolectlSafetyPolicy(allow_motor_commands=True),
+        transport_factory=motor_bridge_mod._rx_transport_factory(rx, lambda port: transport),
+    )
+    rx.controller = ctrl
+    ctrl.add_frame_callback(rx.on_frame)
+    seen: dict = {}
+
+    def keep(frame):
+        if frame.message_type == 0x1024:
+            seen[ctrl.telemetry.rep_count] = ctrl.telemetry
+
+    ctrl.add_frame_callback(keep)
+    ctrl.open()
+
+    def wait_until(pred) -> bool:
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            if pred():
+                return True
+            time.sleep(0.01)
+        return pred()
+
+    try:
+        transport.queue(b"".join(_motor_telemetry_frame(i, latch_on=False) for i in range(1, 11)))
+        mark = rx.mark()  # the disengage write returns now
+        transport.gate.set()
+        assert wait_until(lambda: 10 in seen and mark.threshold is not None)
+        assert mark.threshold == 660
+        for i in range(1, 11):
+            assert seen[i].device_enabled is False
+            assert not rx.after(seen[i], mark)
+        transport.queue(b"".join(_motor_telemetry_frame(i, latch_on=False) for i in range(11, 21)))
+        assert wait_until(lambda: 20 in seen)
+        for i in range(11, 18):  # the chunk of bytes 660-1171
+            assert not rx.after(seen[i], mark)
+        for i in (18, 19, 20):  # decoded from the chunk that starts at 1172
+            assert rx.after(seen[i], mark)
+        assert rx.after(ctrl.telemetry, mark)
+        # A mark from another record (another controller) places nothing.
+        assert not motor_bridge_mod._RxOrder().after(ctrl.telemetry, mark)
+    finally:
+        ctrl.close()
+
+
+@pytest.mark.parametrize("held", ["decoded_late", "in_the_receive_buffer"])
+async def test_a_frame_sent_before_a_weight_off_does_not_confirm_it(monkeypatch, held):
+    """A WEIGHT OFF's write returns; a frame the board sent before it is decoded afterwards, a
+    new sample reading the latch off. It must not confirm the write (the board may have latched
+    on since):
+    - decoded_late: it comes from the read that had already returned (swolectl decodes a chunk's
+      frames one after another), so no read was issued after the write;
+    - in_the_receive_buffer: it waited in the kernel buffer and comes with the next read, which
+      found it waiting; that read's new frame shares its chunk, which starts before the mark's
+      threshold, so it doesn't count either.
+    Frames from later reads, sent after the write, confirm it."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    monkeypatch.setattr(MotorBridge, "UNCOMMANDED_LATCH_GRACE_SEC", 60.0)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = MotorBridge(
+        make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl
+    )
+    await bridge.initialize()
+    try:
+        assert await _wait_for(bridge._board_disengage_confirmed)
+        ctrl.sends_samples = False  # the test delivers every frame from here
+        await asyncio.sleep(0.05)
+        await bridge.disable_resistance()
+        assert not bridge._latest_disengage_write_confirmed()
+        if held == "decoded_late":
+            ctrl.decode_late(device_enabled=False)
+        else:
+            ctrl.buffer_sample(device_enabled=False)
+            ctrl.read_once(device_enabled=False)
+        assert ctrl.telemetry.device_enabled is False
+        assert not bridge._latest_disengage_write_confirmed()
+        assert not bridge._board_disengage_confirmed()
+        # Frames sent after the write: the first later read sets the threshold, the next one's
+        # frames are past it.
+        ctrl.read_once(device_enabled=False)
+        ctrl.read_once(device_enabled=False)
+        assert bridge._latest_disengage_write_confirmed()
+        assert bridge._board_disengage_confirmed()
+    finally:
+        ctrl.sends_samples = True
+        await _stop_loop(bridge)
+
+
+async def test_a_bring_ups_off_wait_skips_frames_sent_before_its_write(monkeypatch):
+    """The bring-up's confirmation wait counts only frames sent after its disengage write: off
+    frames decoded late, from the read that had returned before it, never satisfy the settle
+    window, however long they keep coming, and the wait gives up; frames from later reads do."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.6)
+    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_SETTLE_SEC", 0.1)
+    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_SETTLE_SAMPLES", 2)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = MotorBridge(
+        make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl
+    )
+    await bridge.initialize()
+    stop = threading.Event()
+
+    def feed(deliver):
+        while not stop.wait(0.02):
+            deliver(device_enabled=False)
+
+    try:
+        ctrl.sends_samples = False
+        await asyncio.sleep(0.05)
+        mark = motor_bridge_mod._rx_mark(ctrl)  # a disengage write returned now
+        feeder = threading.Thread(target=feed, args=(ctrl.decode_late,), daemon=True)
+        feeder.start()
+        with pytest.raises(RuntimeError, match="did not report resistance off"):
+            await bridge._wait_for_board_resistance_off(ctrl, mark, None)
+        stop.set()
+        feeder.join(1.0)
+        stop.clear()
+        feeder = threading.Thread(target=feed, args=(ctrl.read_once,), daemon=True)
+        feeder.start()
+        await bridge._wait_for_board_resistance_off(ctrl, mark, None)  # later reads: confirmed
+    finally:
+        stop.set()
+        ctrl.sends_samples = True
+        await _stop_loop(bridge)
+
+
+def test_the_daemons_swolectl_controller_places_frames_in_its_receive_stream(monkeypatch):
+    """_make_controller() builds swolectl's Controller with every read going through the
+    receive-order transport (in_waiting at each read's issue, from the pyserial port) and the
+    record's frame callback registered first: a frame waiting in the receive buffer when the
+    write returned isn't after the mark; frames from later reads are."""
+    import swolectl.transport as swolectl_transport
+
+    transport = _ScriptedSerialTransport()
+    opened: list = []
+
+    def serial_transport(port):
+        opened.append(port)
+        return transport
+
+    monkeypatch.setattr(swolectl_transport, "SerialTransport", serial_transport)
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0))
+    ctrl = bridge._make_controller("/dev/ttyTEST")
+    rx = motor_bridge_mod._rx_order_of(ctrl)
+    assert rx is not None and rx.controller is ctrl
+    seen: dict = {}
+
+    def keep(frame):
+        if frame.message_type == 0x1024:
+            # The record has already placed this frame (its callback comes first).
+            seen[ctrl.telemetry.rep_count] = (ctrl.telemetry, rx.position_of(ctrl.telemetry))
+
+    ctrl.add_frame_callback(keep)
+    ctrl.open()
+    try:
+        assert opened == ["/dev/ttyTEST"]
+        transport.queue(_motor_telemetry_frame(1, latch_on=False))
+        mark = motor_bridge_mod._rx_mark(ctrl)  # a write returns with frame 1 waiting
+        transport.gate.set()
+        deadline = time.monotonic() + 3.0
+        while 1 not in seen and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert seen[1][1] is not None
+        index = 1
+        while not rx.after(ctrl.telemetry, mark) and time.monotonic() < deadline:
+            transport.queue(
+                b"".join(_motor_telemetry_frame(index + i, latch_on=False) for i in range(1, 9))
+            )
+            index += 8
+            while index not in seen and time.monotonic() < deadline:
+                time.sleep(0.01)
+        assert rx.after(ctrl.telemetry, mark)  # frames sent later are placed after it
+        # Frame 1 is no longer the current sample: only the record's own callback placed it.
+        assert rx.position_of(seen[1][0]) == seen[1][1] and seen[1][1] is not None
+        assert not rx.after(seen[1][0], mark)
+    finally:
+        ctrl.close()
+
+
+class _SteppedSerialTransport(_ScriptedSerialTransport):
+    """One read per step(): it returns what is queued then (at most `size`), or nothing."""
+
+    def __init__(self):
+        super().__init__()
+        self._steps = threading.Semaphore(0)
+        self.gate.set()
+
+    def step(self) -> None:
+        self._steps.release()
+
+    def read(self, size: int = 512) -> bytes:
+        if not self._steps.acquire(timeout=1.0):
+            return b""
+        with self._cond:
+            data = bytes(self._buffer[:size])
+            del self._buffer[:size]
+            return data
+
+    def close(self) -> None:
+        super().close()
+        self._steps.release()
+
+
+def test_frames_held_behind_a_bad_header_never_count_after_the_mark():
+    """swolectl's FrameStream holds every byte behind a header whose length field is damaged
+    until it has that many bytes; then the CRC fails and the frames behind it come out, in a
+    chunk read after the write returned. They were all sent before it: none counts, though only
+    the first of them is the first frame of its chunk. Frames sent after the write still do."""
+    from swolectl import Controller
+    from swolectl.controller import SafetyPolicy as SwolectlSafetyPolicy
+    from swolectl.frame import MAGIC_BYTES
+
+    rx = motor_bridge_mod._RxOrder()
+    transport = _SteppedSerialTransport()
+    ctrl = Controller(
+        port="test",
+        safety=SwolectlSafetyPolicy(allow_motor_commands=False),
+        transport_factory=motor_bridge_mod._rx_transport_factory(rx, lambda port: transport),
+    )
+    rx.controller = ctrl
+    ctrl.add_frame_callback(rx.on_frame)
+    seen: dict = {}
+
+    def keep(frame):
+        if frame.message_type == 0x1024:
+            seen[ctrl.telemetry.rep_count] = ctrl.telemetry
+
+    ctrl.add_frame_callback(keep)
+
+    def read_settles(pred) -> bool:
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            if pred():
+                return True
+            time.sleep(0.01)
+        return pred()
+
+    ctrl.open()
+    try:
+        bad_header = MAGIC_BYTES + struct.pack("<HHHHI", 0x1024, 300, 0, 0, 0)
+        transport.queue(
+            bad_header + b"".join(_motor_telemetry_frame(i, latch_on=False) for i in (1, 2, 3))
+        )
+        transport.step()  # read 1 returns them: nothing decodes behind the damaged header
+        assert read_settles(lambda: transport.in_waiting == 0)
+        time.sleep(0.05)
+        assert not seen
+        mark = rx.mark()  # the disengage write returns now
+        transport.step()  # read 2, issued after the mark, finds nothing: the threshold is 214
+        assert read_settles(lambda: mark.threshold is not None)
+        assert mark.threshold == 214
+        transport.queue(
+            b"".join(_motor_telemetry_frame(i, latch_on=False) for i in range(10, 24))
+        )
+        deadline = time.monotonic() + 3.0
+        while 23 not in seen and time.monotonic() < deadline:
+            transport.step()  # one 512-byte read at a time
+            time.sleep(0.05)
+        for i in (1, 2, 3):
+            assert not rx.after(seen[i], mark)
+        assert rx.after(seen[23], mark)
+    finally:
+        ctrl.close()
+
+
+def test_a_mark_taken_while_a_read_is_being_issued_waits_for_the_next_read():
+    """The read is recorded as issued before in_waiting is read: a write that returns between
+    the two (here, from inside in_waiting) is not given that read's pending count, which was
+    measured with bytes sent before the write possibly still on their way; the next read sets
+    its threshold."""
+    rx = motor_bridge_mod._RxOrder()
+    marks: list = []
+
+    class Port:
+        def __init__(self):
+            self.pending = 0
+
+        @property
+        def in_waiting(self):
+            if not marks:
+                marks.append(rx.mark())  # the write returns while the read is being issued
+            return self.pending
+
+    class Transport:
+        serial = Port()
+
+        def read(self, size=512):
+            return b"x" * 100
+
+    wrapped = motor_bridge_mod._rx_transport_factory(rx, lambda port: Transport())("test")
+    wrapped.read()
+    assert marks and marks[0].threshold is None
+    wrapped.read()
+    assert marks[0].threshold == 100
+
+
+def test_a_backlogged_reader_sets_no_threshold_until_two_quiet_reads():
+    """in_waiting can't see bytes the driver holds once the tty's queue fills: a read issued with
+    more than RX_QUIET_PENDING_BYTES waiting sets no threshold, nor does the next one, however
+    little it finds waiting; the read after that does."""
+    rx = motor_bridge_mod._RxOrder()
+    _rx_read(rx, 0, 600)
+    mark = rx.mark()
+    _rx_read(rx, 4000, 512)  # the reader fell behind: 4000 bytes waiting
+    assert mark.threshold is None
+    _rx_read(rx, 0, 512)  # quiet, but right after a backlogged issue
+    assert mark.threshold is None
+    _rx_read(rx, 0, 512)
+    assert mark.threshold == 600 + 512 + 512
+    unknown = rx.mark()
+    rx.on_read_pending(rx.on_read_issue(), None)  # in_waiting failed: nothing set
+    rx.on_read_return(0)
+    assert unknown.threshold is None
+
+
+async def test_a_stuck_stops_resend_keeps_the_weight_possibly_on_while_its_trigger_persists(
+    monkeypatch,
+):
+    """A watchdog stop waits for _cmd_lock past its deadline and is cancelled into FAULT, weight
+    possibly on, then sent afresh. The kiosk stays away, so the heartbeat stays stale. The fresh
+    write returns: its cutout event goes out once and nothing reports the weight off. The watchdog
+    doesn't fire again on later ticks (no second write or event, weight still possibly on). The
+    kiosk-disconnect disengage reports nothing off either. A disengage write that fails lets the
+    watchdog act once more, still reporting nothing off. A re-init that confirms the board off
+    ends that FAULT, and the watchdog acts as usual again."""
+    monkeypatch.setattr(motor_bridge_mod, "LOOP_STOP_STUCK_SEC", 10.0)
+    bridge, ctrl, log, events, _opened = await _bridge_with_supervision_by_hand(monkeypatch)
+    held = False
+    try:
+        bridge.update_heartbeat()
+        await bridge.enable_resistance()
+        mark = len(log)
+        await bridge._cmd_lock.acquire()  # e.g. a hung command that is not a disengage
+        held = True
+        bridge.last_heartbeat = time.monotonic() - 100.0  # the kiosk is gone
+        assert await bridge._check_watchdog()
+        stuck = bridge._loop_stop_task
+        await asyncio.sleep(0.05)
+        await bridge._supervise_loop_stop(time.monotonic() + 10.01)  # past its deadline
+        assert await _wait_for(stuck.done)
+        fresh = bridge._loop_stop_task
+        assert fresh is not None and fresh is not stuck
+        bridge._cmd_lock.release()
+        held = False
+        assert await _wait_for(fresh.done)  # the fresh write returned
+        await asyncio.sleep(0.1)  # board samples after it
+        cutouts = lambda: [e for e in events if e.get("reason") == "WATCHDOG_HEARTBEAT_TIMEOUT"]
+        assert len(cutouts()) == 1
+        assert bridge.state == "FAULT" and bridge.weight_enabled is True  # possibly on
+        for _ in range(5):  # later ticks, the heartbeat still stale
+            assert not await bridge._check_watchdog()
+            await bridge._supervise_loop_stop(time.monotonic())
+            await asyncio.sleep(0.02)
+        assert bridge._loop_stop_task is fresh  # nothing more dispatched
+        assert log[mark:].count(("ctrl", "disable_resistance")) == 1
+        assert len(cutouts()) == 1
+        assert bridge.weight_enabled is True
+        await bridge.disengage_automatically()  # e.g. the kiosk's WebSocket closed
+        assert log[mark:].count(("ctrl", "disable_resistance")) == 2
+        assert bridge.weight_enabled is True  # automatic: reports nothing off here
+        assert not await bridge._check_watchdog()  # still held quiet
+        real_disable = ctrl.disable_resistance
+
+        def fails():
+            ctrl.disable_resistance = real_disable
+            raise OSError(5, "write failed: [Errno 5] I/O error")
+
+        ctrl.disable_resistance = fails
+        with pytest.raises(OSError):
+            await bridge._write_disengage(ctrl)  # a disengage write fails
+        assert await bridge._check_watchdog()  # the watchdog acts once more
+        await bridge._settle_loop_stop()
+        assert log[mark:].count(("ctrl", "disable_resistance")) == 3
+        assert bridge.weight_enabled is True and len(cutouts()) == 2
+        assert not await bridge._check_watchdog()  # and is held quiet again
+        bridge.update_heartbeat()
+        await bridge.initialize()  # a re-init confirms the board off: FAULT ends
+        assert bridge.state == "IDLE_WEIGHT_OFF" and bridge._stuck_stop_kinds is None
+        await bridge.enable_resistance()
+        bridge.last_heartbeat = time.monotonic() - 100.0
+        assert await bridge._check_watchdog()  # acts as usual again
+        await bridge._settle_loop_stop()
+        assert bridge.weight_enabled is False and len(cutouts()) == 3
+    finally:
+        if held:
+            bridge._cmd_lock.release()
+        await bridge._settle_loop_stop()
+
+
+def test_the_current_sample_not_placed_yet_belongs_to_the_chunk_being_decoded():
+    """swolectl stores a frame's sample in `telemetry` before it calls the record's callback: a
+    confirmation that reads `telemetry` in between finds it not placed yet. It is from the chunk
+    being decoded (the reader can't start another read before placing it), so it is placed
+    there; an older sample the record never saw is not placed at all."""
+    ctrl = SimpleNamespace(telemetry=None)
+    rx = _rx_record(ctrl)
+    _rx_read(rx, 0, 600)
+    mark = rx.mark()  # a write returns
+    _rx_read(rx, 0, 600)  # sets the threshold (600)
+    _rx_read(rx, 0, 600)  # a chunk starting at 1200: past it by more than a maximal frame
+    unseen = SimpleNamespace(device_enabled=False)
+    ctrl.telemetry = SimpleNamespace(device_enabled=False)  # stored; on_frame not called yet
+    assert rx.position_of(ctrl.telemetry) == (3, 1200)
+    assert rx.after(ctrl.telemetry, mark)
+    assert rx.position_of(unseen) is None and not rx.after(unseen, mark)
+
+
+async def test_an_automatic_disengage_queued_before_a_stuck_stop_is_cancelled_is_held(monkeypatch):
+    """The kiosk's WebSocket closes while a watchdog stop waits for _cmd_lock: its automatic
+    disengage queues behind the lock too. The stop is then cancelled into FAULT, weight possibly
+    on. Whether the automatic disengage reports off is decided once it holds the lock: it
+    doesn't, though nothing was held when it was queued."""
+    monkeypatch.setattr(motor_bridge_mod, "LOOP_STOP_STUCK_SEC", 10.0)
+    bridge, ctrl, log, _events, _opened = await _bridge_with_supervision_by_hand(monkeypatch)
+    held = False
+    try:
+        bridge.update_heartbeat()
+        await bridge.enable_resistance()
+        await bridge._cmd_lock.acquire()  # e.g. a hung command that is not a disengage
+        held = True
+        bridge.last_heartbeat = time.monotonic() - 100.0
+        assert await bridge._check_watchdog()
+        stuck = bridge._loop_stop_task
+        auto = asyncio.ensure_future(bridge.disengage_automatically())  # the kiosk went away
+        await asyncio.sleep(0.05)
+        assert not bridge._cutoff_stop_held()  # nothing held when it was queued
+        await bridge._supervise_loop_stop(time.monotonic() + 10.01)  # past the stop's deadline
+        assert await _wait_for(stuck.done)
+        assert bridge._cutoff_stop_held()
+        bridge._cmd_lock.release()
+        held = False
+        await auto
+        await bridge._settle_loop_stop()
+        assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is True  # possibly on: no returned write reported it off
+    finally:
+        if held:
+            bridge._cmd_lock.release()
+        await bridge._settle_loop_stop()
