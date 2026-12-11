@@ -1463,8 +1463,9 @@ class MotorBridge:
         self.weight_enabled = True  # counts as possibly on (a stale profile, or not confirmed off)
         if redisengage_error is not None:
             logger.critical(
-                "Motor bring-up: the latch read on again before the minimum-weight profile and the "
-                "disengage was NOT confirmed (%s). Staying in FAULT; enables are refused.",
+                "Motor bring-up: the latch read on again (before or after the minimum-weight "
+                "profile) and the disengage was NOT confirmed (%s). Staying in FAULT; enables are "
+                "refused.",
                 redisengage_error,
             )
             raise redisengage_error
@@ -2352,7 +2353,8 @@ class MotorBridge:
         # Otherwise wait for the lock. Unlike enable/toggle/set_target, this deliberately does NOT
         # fail fast on _link_lost first. If a reconnect holds the lock, waiting lets it finish
         # (bounded by bring_up()'s per-step timeouts, 3 s each, plus LINK_DISENGAGE_CONFIRM_SEC
-        # while it waits for the board to report resistance off), so a disengage during an outage
+        # while it waits for the board to report resistance off, plus the minimum-profile write
+        # and any re-sent disengage around it: see DECISIONS.md §3), so a disengage during an outage
         # is then sent on the new link and confirmed instead of refused: the old link is dead, and
         # the board may keep its last resistance until a disengage reaches it. If the link is
         # still down once we hold the lock, _disable_resistance_unlocked() raises.
