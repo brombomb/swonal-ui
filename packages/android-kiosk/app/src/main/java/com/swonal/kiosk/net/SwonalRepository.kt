@@ -7258,9 +7258,18 @@ class SwonalRepository(
         heldAutoLoadSeq.incrementAndGet()
         val tracked =
             setWeightTracked(weightLb, step.mode, step.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false)
-        // A refusal of this send owes it as a held AUTO weight. Noted before any refusal is handled: that takes
-        // telemetryLock, held here.
-        tracked.seq?.let { seq -> synchronized(weightSendLock) { heldAutoWeightSeq = seq } }
+        // A refusal of this send owes it as a held AUTO weight, and for its lifter only: a switch ends it
+        // ([endLifterWeightIntent]), so its owed copy never goes out for the next lifter
+        // ([dropOwedWeightForAnotherLifterLocked]). Noted before any refusal is handled: that takes telemetryLock,
+        // held here.
+        tracked.seq?.let { seq ->
+            synchronized(weightSendLock) {
+                heldAutoWeightSeq = seq
+                if (tracked.result != MotorSend.REFUSED && weightIntentSeq.get() == seq) {
+                    recordLifterWeightLocked(seq, held.userId, pairRevision = null)
+                }
+            }
+        }
         val sent = sentUnlessMotorExpected(tracked.result)
         if (sent == MotorSend.SENT) return
         if (sent == MotorSend.NO_LINK) {

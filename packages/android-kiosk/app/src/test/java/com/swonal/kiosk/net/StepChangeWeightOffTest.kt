@@ -6662,6 +6662,13 @@ class StepChangeWeightOffTest {
         withRepo(beforeFirstRefresh = { it.beforeRememberedReadForTest = failingReads }) {
             val tpl = kioskAutoStepStartsAtTheLowestWeight()
             whileDaemonStreams(weightOn = true) {
+                // The connection was reconciled by the stream before, so wait for a weight-on frame to be seen.
+                withTimeout(5_000) {
+                    while (
+                        !repo.telemetryFlow.value.weightEnabled ||
+                        repo.localDaemon.lastLocalTelemetry.value?.weightEnabled != true
+                    ) delay(20)
+                }
                 clearCommands()
                 // The read lands with the weight reading on: the saved (heavier) weight is refused, not owed.
                 readsFail.set(false)
@@ -6737,6 +6744,31 @@ class StepChangeWeightOffTest {
             withTimeout(5_000) { repo.awaitRememberedSavesForTest() }
             val saved = repo.localEngine.getExercisePref(userId("Alex"), bench, ExercisePref.routineScope(8))
             assertEquals(30.0, saved?.weightLb)
+        }
+    }
+
+    @Test
+    fun `a refused held AUTO weight never goes out for the lifter switched to`() {
+        val readsFail = AtomicBoolean(true)
+        val failingReads: suspend () -> Unit = { if (readsFail.get()) throw java.io.IOException("read failed") }
+        withRepo(beforeFirstRefresh = { it.beforeRememberedReadForTest = failingReads }) {
+            kioskAutoStepStartsAtTheLowestWeight()
+            // Alex's saved weight goes out flagged, and the daemon refuses it: owed
+            withTimeout(5_000) { while (!repo.motorFramesStaleForTest()) delay(20) }
+            clearCommands()
+            refuseLoads.set("ENGAGED")
+            readsFail.set(false)
+            withTimeout(10_000) { while (!repo.rememberedReadForTest()) delay(20) }
+            withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) }
+            assertEquals(listOf("set_weight:30.0!"), motorLog())
+            awaitOwedWeight(30.0)
+            refuseLoads.set(null)
+            // Bea (no record on Bench, so no suggestion) takes over: Alex's weight is not hers
+            switchTo("Bea")
+            clearCommands()
+            streamFrames(weightOn = false, forMs = 5_000) { commands("set_weight").isNotEmpty() }
+            assertTrue(motorLog().none { it.startsWith("set_weight") }, "${motorLog()}")
+            assertNull(repo.owedWeightForTest())
         }
     }
 
