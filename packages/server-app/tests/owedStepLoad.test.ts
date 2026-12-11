@@ -778,9 +778,11 @@ describe('OwedStepLoad: a frame showing what is owed settles it, the first one i
     const owed = new OwedStepLoad();
     owed.sent('BAR', null, STEP, 0);
     expect(owed.refused('set_accessory', 'ENGAGED', STEP, 0, next())).toBe('owed');
-    // Someone set BAR before the first live frame after the refusal: nothing left to send, never a second send.
+    // Someone set BAR before the first live frame after the refusal: nothing left to send, never a second send. Only
+    // that frame shows it (someone else's write, perhaps still in flight), so it isn't confirmed, even from a daemon
+    // that answers loads.
     expect(owed.frame(frame({ accessory: 'BAR', load_acks: true }), STEP, true, 10, next())).toEqual({
-      satisfied: true,
+      unconfirmed: true,
     });
     expect(owed.current).toBeNull();
     expect(settle(owed, 20, { accessory: 'BAR' })).toBeNull();
@@ -791,7 +793,7 @@ describe('OwedStepLoad: a frame showing what is owed settles it, the first one i
     owed.sent(null, LOAD, STEP, 0);
     expect(owed.refused('set_weight', 'ENGAGED', STEP, 0, next())).toBe('owed');
     expect(owed.frame(off({ target_weight_lb: 60, load_acks: true }), STEP, true, 10, next())).toEqual({
-      satisfied: true,
+      unconfirmed: true,
     });
     expect(settle(owed, 20, { target_weight_lb: 60 })).toBeNull();
   });
@@ -1163,22 +1165,28 @@ describe("OwedStepLoad: with a daemon that answers loads, a delivery loads only 
     return request as string;
   }
 
-  it('a refusal of it while a fresh frame shows it set by someone else ends the wait as loaded, at once', () => {
-    // Someone else sets 60 and engages before the daemon takes the delivery, so it refuses it ENGAGED: nothing is
-    // left to load, and that is said with the refusal, not left to a later frame.
+  it('a refusal of it while a fresh frame shows the value ends the wait unconfirmed, at once, never as loaded', () => {
+    // Another client writes 60 while the weight is on: the daemon shows that target (its write may still be in
+    // flight), then refuses this delivery ENGAGED. Nothing is left to send, but this request's own write never ran, so
+    // only that frame says 60 is on the motor: unconfirmed, said with the refusal, not left to a later frame.
     const owed = new OwedStepLoad();
     const request = deliveredOver45(owed);
     expect(owed.takeRefusalEnd()).toBeNull();
-    const shown = frame({ target_weight_lb: 60, accessory: 'HANDLES', weight_enabled: true, load_acks: true });
-    expect(owed.frame(shown, STEP, true, SETTLE + 30, next())).toBeNull();
+    const provisional = frame({ target_weight_lb: 60, accessory: 'HANDLES', weight_enabled: true, load_acks: true });
+    expect(owed.frame(provisional, STEP, true, SETTLE + 30, next())).toBeNull();
     expect(owed.refused('set_weight', 'ENGAGED', STEP, SETTLE + 40, next())).toBe('applied');
-    expect(owed.takeRefusalEnd()).toEqual({ delivered: true });
-    // Read once; no frame says it again, and a load_applied naming it changes nothing.
+    expect(owed.takeRefusalEnd()).toEqual({ unconfirmed: true });
+    // Read once. The other write then fails and the daemon puts 45 back: nothing ends again, so nothing clears the
+    // notice, and a load_applied naming the refused request changes nothing either.
     expect(owed.takeRefusalEnd()).toBeNull();
-    expect(owed.frame(shown, STEP, true, SETTLE + 50, next())).toBeNull();
+    const failedBack = frame({ target_weight_lb: 45, accessory: 'HANDLES', weight_enabled: true, load_acks: true });
+    expect(owed.frame(failedBack, STEP, true, SETTLE + 50, next())).toBeNull();
+    expect(owed.frame(provisional, STEP, true, SETTLE + 60, next())).toBeNull();
     expect(owed.applied('set_weight', request)).toBeNull();
-    // Nothing is awaited any more: a link loss now tells the lifter nothing.
+    expect(owed.current).toBeNull();
+    // Nothing is awaited any more: a link loss now tells the lifter nothing new.
     expect(owed.clear()).toBe(false);
+    expect(owed.answersLoads).toBe(true);
   });
 
   it("doesn't say how the wait ended while another part is owed, or on any other refusal", () => {
@@ -1191,7 +1199,7 @@ describe("OwedStepLoad: with a daemon that answers loads, a delivery loads only 
     expect(owed.refused('set_weight', 'ENGAGED', STEP, SETTLE + 40, next())).toBe('applied');
     expect(owed.takeRefusalEnd()).toBeNull();
     // With the attachment still waiting for its own load_applied, the weight's 'applied' ends nothing yet; that
-    // answer does.
+    // answer does, unconfirmed: the weight was only shown by a frame, its own write refused.
     const awaited = new OwedStepLoad();
     expect(awaited.refused('set_weight', 'ENGAGED', STEP, 0, next())).toBe(false);
     awaited.sent('BAR', LOAD, STEP, 0);
@@ -1204,7 +1212,7 @@ describe("OwedStepLoad: with a daemon that answers loads, a delivery loads only 
     expect(awaited.frame(shown, STEP, true, SETTLE + 30, next())).toBeNull();
     expect(awaited.refused('set_weight', 'ENGAGED', STEP, SETTLE + 40, next())).toBe('applied');
     expect(awaited.takeRefusalEnd()).toBeNull();
-    expect(awaited.applied('set_accessory', requests.accessory)).toEqual({ delivered: true });
+    expect(awaited.applied('set_accessory', requests.accessory)).toEqual({ unconfirmed: true });
     // A later refusal clears what an earlier one left unread.
     const other = new OwedStepLoad();
     deliveredOver45(other);
@@ -1234,10 +1242,11 @@ describe("OwedStepLoad: with a daemon that answers loads, a delivery loads only 
     expect(owed.applied('set_accessory', requests.accessory)).toEqual({ delivered: true });
   });
 
-  it('a frame showing all that is owed set by someone else settles it: unconfirmed unless the daemon answers loads', () => {
+  it('a frame showing all that is owed set by someone else settles it unconfirmed, whatever the daemon', () => {
+    // A load_applied answers only its own sender: someone else's value is only ever shown by frames.
     const acked = owedBoth();
     expect(acked.frame(ackOff({ accessory: 'BAR', target_weight_lb: 60 }), STEP, true, 10, next())).toEqual({
-      satisfied: true,
+      unconfirmed: true,
     });
     const older = owedBoth();
     expect(older.frame(off({ accessory: 'BAR', target_weight_lb: 60 }), STEP, true, 10, next())).toEqual({
@@ -1251,14 +1260,15 @@ describe("OwedStepLoad: with a daemon that answers loads, a delivery loads only 
     expect(picked.owed.refused('set_weight', 'ENGAGED', STEP, SETTLE + 10, next())).toBe('owed');
     expect(picked.owed.lifterPicked('set_weight')).toBe(false);
     expect(picked.owed.applied('set_accessory', picked.requests.accessory)).toEqual({ delivered: true });
-    // Someone sets the owed weight: nothing owed, but nothing said until the attachment's answer.
+    // Someone sets the owed weight: nothing owed, but nothing said until the attachment's answer, which then ends it
+    // unconfirmed (the weight only a frame showed, someone else's).
     const shown = deliveredWithAcks();
     expect(shown.owed.refused('set_weight', 'ENGAGED', STEP, SETTLE + 10, next())).toBe('owed');
     expect(shown.owed.frame(ackOff(), STEP, true, SETTLE + 20, next())).toBeNull();
     // Shown once the weight has been off long enough to send it: nothing is sent either.
     expect(shown.owed.frame(ackOff({ target_weight_lb: 60 }), STEP, true, SETTLE + 1020, next())).toBeNull();
     expect(shown.owed.current).toBeNull();
-    expect(shown.owed.applied('set_accessory', shown.requests.accessory)).toEqual({ delivered: true });
+    expect(shown.owed.applied('set_accessory', shown.requests.accessory)).toEqual({ unconfirmed: true });
     // Its failure instead is still the lifter's to hear (the notice wasn't cleared).
     const failed = deliveredWithAcks();
     expect(failed.owed.refused('set_weight', 'ENGAGED', STEP, SETTLE + 10, next())).toBe('owed');

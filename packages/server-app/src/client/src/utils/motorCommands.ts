@@ -167,6 +167,18 @@ export const STEP_LOAD_NOT_LOADED =
  */
 export const STEP_LOAD_UNCONFIRMED =
   "Couldn't confirm the load was applied (motor software too old to confirm). Check the weight before lifting.";
+/**
+ * As STEP_LOAD_UNCONFIRMED, from a daemon that answers loads: the motor refused this client's load (a step load or its
+ * delivery) under load, and only a frame shows its value on the motor since (someone else's, perhaps a write still in
+ * flight, which can fail, or one the motor already held), so it isn't known to be on the motor. Kept and cleared the
+ * same way.
+ */
+export const STEP_LOAD_UNCONFIRMED_REFUSED =
+  "Couldn't confirm the load was applied (the motor refused it while the weight was on, though the same value shows). Check the weight before lifting.";
+/** Whether [notice] says an owed load's delivery couldn't be confirmed (kept until dismissed or a confirmed one). */
+export function isUnconfirmedLoadNotice(notice: string | null): boolean {
+  return notice === STEP_LOAD_UNCONFIRMED || notice === STEP_LOAD_UNCONFIRMED_REFUSED;
+}
 /** As STEP_LOAD_REFUSED_WEIGHT_ON, for an app-made load refused because the motor was reconnecting. */
 export const STEP_LOAD_REFUSED_LINK_LOST =
   "The motor was reconnecting, so this step's attachment, weight or both were not loaded. Once it is back, with the weight off, set them yourself before lifting.";

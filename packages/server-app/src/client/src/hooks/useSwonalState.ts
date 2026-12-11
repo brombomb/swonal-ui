@@ -79,6 +79,8 @@ import {
   isStepLoadRefusal,
   STEP_LOAD_NOT_LOADED,
   STEP_LOAD_UNCONFIRMED,
+  STEP_LOAD_UNCONFIRMED_REFUSED,
+  isUnconfirmedLoadNotice,
   STEP_LOAD_OWED_WEIGHT_ON,
   STEP_LOAD_REFUSED_LINK_LOST,
   STEP_LOAD_REFUSED_WEIGHT_ON,
@@ -493,29 +495,33 @@ export function useSwonalState() {
     if (!motorNoticeTimerRef.current) setMotorNotice(null);
   }, []);
   /**
-   * Only frames showed the owed load on the motor, from a daemon that doesn't answer a load once its write returned
-   * (OwedStepLoad: unconfirmed): whether it loaded isn't known, so its kept notice says so and to check the weight.
+   * Only frames showed the owed load on the motor (OwedStepLoad: unconfirmed), from a daemon that doesn't answer a
+   * load once its write returned, or a value someone else set after this client's was refused: whether it is on the
+   * motor isn't known, so its kept notice says so and to check the weight.
    * It stays until the lifter dismisses it or a later delivery is confirmed, the step change included. Only replaces
    * the owed notice.
    */
   const owedLoadUnconfirmed = useCallback(() => {
     if (motorNoticeStickyRef.current !== STEP_LOAD_OWED_WEIGHT_ON) return;
-    motorNoticeStickyRef.current = STEP_LOAD_UNCONFIRMED;
-    if (!motorNoticeTimerRef.current) setMotorNotice(STEP_LOAD_UNCONFIRMED);
-  }, []);
+    // From a daemon that answers loads, only a value someone else set after this client's was refused leaves one
+    // unconfirmed (a refusal while a frame showed it, or a frame settling what was owed).
+    const notice = owedStepLoad.answersLoads ? STEP_LOAD_UNCONFIRMED_REFUSED : STEP_LOAD_UNCONFIRMED;
+    motorNoticeStickyRef.current = notice;
+    if (!motorNoticeTimerRef.current) setMotorNotice(notice);
+  }, [owedStepLoad]);
   /**
    * The daemon confirmed a delivery loaded (its load_applied): the owed notice goes, and so does one saying an earlier
    * delivery couldn't be confirmed.
    */
   const owedLoadConfirmed = useCallback(() => {
     const sticky = motorNoticeStickyRef.current;
-    if (sticky !== STEP_LOAD_OWED_WEIGHT_ON && sticky !== STEP_LOAD_UNCONFIRMED) return;
+    if (sticky !== STEP_LOAD_OWED_WEIGHT_ON && !isUnconfirmedLoadNotice(sticky)) return;
     motorNoticeStickyRef.current = null;
     if (!motorNoticeTimerRef.current) setMotorNotice(null);
   }, []);
   /** The lifter dismissed the notice that a delivery couldn't be confirmed (nothing else dismisses a notice). */
   const dismissUnconfirmedLoad = useCallback(() => {
-    if (motorNoticeStickyRef.current !== STEP_LOAD_UNCONFIRMED) return;
+    if (!isUnconfirmedLoadNotice(motorNoticeStickyRef.current)) return;
     motorNoticeStickyRef.current = null;
     if (!motorNoticeTimerRef.current) setMotorNotice(null);
   }, []);
@@ -732,7 +738,7 @@ export function useSwonalState() {
     // lifter dismisses it.
     if (
       motorNoticeStickyRef.current &&
-      motorNoticeStickyRef.current !== STEP_LOAD_UNCONFIRMED &&
+      !isUnconfirmedLoadNotice(motorNoticeStickyRef.current) &&
       stepChangeClearsStepLoadRefusal(motorNoticeStickySeqRef.current, appLoadSeqAtStepChangeRef.current)
     ) {
       motorNoticeStickyRef.current = null;
@@ -1344,7 +1350,7 @@ export function useSwonalState() {
 
       /**
        * What a reading, a load_applied ([confirmed]) or a refusal did to a delivery's wait ([result]): it loaded (its
-       * notice goes), only frames showed it, all that was owed was set by someone else, or it was dropped.
+       * notice goes), only frames showed it, or it was dropped.
        */
       const owedLoadEnded = (owed: OwedFrameResult, confirmed = false) => {
         if (owed && 'delivered' in owed) {
@@ -1353,12 +1359,9 @@ export function useSwonalState() {
           if (confirmed) owedLoadConfirmed();
           else clearOwedNotice();
         } else if (owed && 'unconfirmed' in owed) {
-          // Only frames showed it, from a daemon that doesn't answer loads: not known to have loaded, and the lifter is
-          // told to check the weight. A frame never clears the notice on its own.
+          // Only frames showed it (an older daemon's, or someone else's value after this client's was refused): not
+          // known to be on the motor, and the lifter is told to check the weight. A frame never clears the notice.
           owedLoadUnconfirmed();
-        } else if (owed && 'satisfied' in owed) {
-          // Someone else set what it asks for: nothing is left to load, and nothing is wrong.
-          clearOwedNotice();
         } else if (owed && 'dropped' in owed) {
           // Dropped. Also on a tapped Start or Finish (it moves the step on before its request goes out): if
           // that fails and the step stays, the lifter is told it won't load. A real step change clears it.
@@ -1581,7 +1584,8 @@ export function useSwonalState() {
               if (owed === 'owed') notice = STEP_LOAD_OWED_WEIGHT_ON;
               else if (owed === 'applied') {
                 notice = null;
-                // It ended a delivery's wait for a part that waited for its load_applied (someone else set it first).
+                // It ended a delivery's wait for a part that waited for its load_applied (someone else set it first):
+                // unconfirmed, as this one's own write never ran.
                 owedLoadEnded(owedStepLoad.takeRefusalEnd());
               }
             }
@@ -2794,8 +2798,8 @@ export function useSwonalState() {
     finishActiveWorkout,
     lastCompletedWorkoutSummary,
     motorNotice,
-    // The notice shown says a delivery couldn't be confirmed (STEP_LOAD_UNCONFIRMED): the lifter dismisses it.
-    motorNoticeDismissable: motorNotice === STEP_LOAD_UNCONFIRMED,
+    // The notice shown says a delivery couldn't be confirmed (isUnconfirmedLoadNotice): the lifter dismisses it.
+    motorNoticeDismissable: isUnconfirmedLoadNotice(motorNotice),
     dismissUnconfirmedLoad,
     busy,
     dismissWorkoutSummary: () => setLastCompletedWorkoutSummary(null),

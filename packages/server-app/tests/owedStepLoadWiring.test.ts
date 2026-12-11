@@ -7,6 +7,8 @@ import {
   STEP_LOAD_OWED_WEIGHT_ON,
   STEP_LOAD_REFUSED_WEIGHT_ON,
   STEP_LOAD_UNCONFIRMED,
+  STEP_LOAD_UNCONFIRMED_REFUSED,
+  isUnconfirmedLoadNotice,
 } from '../src/client/src/utils/motorCommands';
 
 // No React test harness: this pins how the hook wires OwedStepLoad (tests/owedStepLoad.test.ts covers its rules)
@@ -360,7 +362,16 @@ describe('the web client owes a step load refused while the weight is on (server
     expect(STEP_LOAD_UNCONFIRMED).toBe(
       "Couldn't confirm the load was applied (motor software too old to confirm). Check the weight before lifting."
     );
-    expect(isStepLoadRefusal(STEP_LOAD_UNCONFIRMED)).toBe(false);
+    expect(STEP_LOAD_UNCONFIRMED_REFUSED).toBe(
+      "Couldn't confirm the load was applied (the motor refused it while the weight was on, though the same value shows). Check the weight before lifting."
+    );
+    for (const notice of [STEP_LOAD_UNCONFIRMED, STEP_LOAD_UNCONFIRMED_REFUSED]) {
+      expect(isStepLoadRefusal(notice)).toBe(false);
+      expect(isUnconfirmedLoadNotice(notice)).toBe(true);
+    }
+    for (const notice of [STEP_LOAD_OWED_WEIGHT_ON, STEP_LOAD_NOT_LOADED, STEP_LOAD_REFUSED_WEIGHT_ON, null]) {
+      expect(isUnconfirmedLoadNotice(notice)).toBe(false);
+    }
     // A wait ended by frames alone replaces the owed notice with the unconfirmed one, never clears it.
     const end = ended();
     const unconfirmed = end.indexOf("} else if (owed && 'unconfirmed' in owed) {");
@@ -370,8 +381,12 @@ describe('the web client owes a step load refused while the weight is on (server
     expect(body).not.toMatch(/clearOwedNotice|owedLoadConfirmed/);
     const set = callback('owedLoadUnconfirmed');
     expect(set).toContain('if (motorNoticeStickyRef.current !== STEP_LOAD_OWED_WEIGHT_ON) return;');
-    expect(set).toContain('motorNoticeStickyRef.current = STEP_LOAD_UNCONFIRMED;');
-    expect(set).toContain('if (!motorNoticeTimerRef.current) setMotorNotice(STEP_LOAD_UNCONFIRMED);');
+    // From a daemon that answers loads only a refusal leaves it unconfirmed, so that is what it says.
+    expect(set).toContain(
+      'const notice = owedStepLoad.answersLoads ? STEP_LOAD_UNCONFIRMED_REFUSED : STEP_LOAD_UNCONFIRMED;'
+    );
+    expect(set).toContain('motorNoticeStickyRef.current = notice;');
+    expect(set).toContain('if (!motorNoticeTimerRef.current) setMotorNotice(notice);');
     // So does one a pick, another lifter or a newer load ends.
     const emptied = callback('owedLoadEmptied');
     expect(emptied).toContain("else if (how === 'unconfirmed') owedLoadUnconfirmed();");
@@ -386,16 +401,16 @@ describe('the web client owes a step load refused while the weight is on (server
     const stepChange = hook.indexOf('stepChangeClearsStepLoadRefusal(motorNoticeStickySeqRef.current');
     expect(stepChange).toBeGreaterThanOrEqual(0);
     const condition = hook.slice(hook.lastIndexOf('if (', stepChange), stepChange);
-    expect(condition).toContain('motorNoticeStickyRef.current !== STEP_LOAD_UNCONFIRMED &&');
+    expect(condition).toContain('!isUnconfirmedLoadNotice(motorNoticeStickyRef.current) &&');
     // The lifter's dismissal clears it, and only it.
     const dismiss = callback('dismissUnconfirmedLoad');
-    expect(dismiss).toContain('if (motorNoticeStickyRef.current !== STEP_LOAD_UNCONFIRMED) return;');
+    expect(dismiss).toContain('if (!isUnconfirmedLoadNotice(motorNoticeStickyRef.current)) return;');
     expect(dismiss).toContain('motorNoticeStickyRef.current = null;');
-    expect(hook).toContain('motorNoticeDismissable: motorNotice === STEP_LOAD_UNCONFIRMED,');
+    expect(hook).toContain('motorNoticeDismissable: isUnconfirmedLoadNotice(motorNotice),');
     // A load_applied's delivery clears it, as it does the owed notice.
     const confirmed = callback('owedLoadConfirmed');
     expect(confirmed).toContain(
-      'if (sticky !== STEP_LOAD_OWED_WEIGHT_ON && sticky !== STEP_LOAD_UNCONFIRMED) return;'
+      'if (sticky !== STEP_LOAD_OWED_WEIGHT_ON && !isUnconfirmedLoadNotice(sticky)) return;'
     );
     expect(confirmed).toContain('motorNoticeStickyRef.current = null;');
     // Both views show the dismissal with the notice.
@@ -409,13 +424,10 @@ describe('the web client owes a step load refused while the weight is on (server
     }
   });
 
-  it('clears the owed notice when someone else set all of what was owed', () => {
-    const end = ended();
-    const satisfied = end.indexOf("} else if (owed && 'satisfied' in owed) {");
-    expect(satisfied).toBeGreaterThanOrEqual(0);
-    expect(end.slice(satisfied, end.indexOf("} else if (owed && 'dropped' in owed) {", satisfied))).toContain(
-      'clearOwedNotice();'
-    );
+  it('never clears the owed notice because someone else set what was owed: that is only ever unconfirmed', () => {
+    // OwedStepLoad has no result for it any more: a frame settling what was owed ends unconfirmed.
+    expect(ended()).not.toContain('satisfied');
+    expect(reading()).not.toContain('satisfied');
   });
 
   it("replaces only the owed notice when what was owed is dropped, keeping a passing notice's timer", () => {
