@@ -7869,6 +7869,48 @@ async def test_read_only_reinit_with_the_latch_on_does_not_report_off(monkeypatc
         await _stop_loop(bridge)
 
 
+async def test_idle_reinit_right_after_a_weight_off_waits_for_a_newer_sample(monkeypatch):
+    """A WEIGHT OFF write returns while the bridge is idle; no frame arrives after it, so the
+    write record is unconfirmed (the newest sample is the one retained at its completion, and it
+    reads off). An idle re-init then starts: it sends no disengage, so no write starts during it,
+    and the latch check alone would accept that retained sample. On a writable link the commit
+    requires the record confirmed anyway: FAULT with the weight counted as possibly on, never
+    IDLE_WEIGHT_OFF. Once frames arrive again, the next re-init (from FAULT: it disengages and
+    waits for the board) succeeds."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.5)
+    monkeypatch.setattr(MotorBridge, "UNCOMMANDED_LATCH_GRACE_SEC", 60.0)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = MotorBridge(
+        make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl
+    )
+    await bridge.initialize()
+    try:
+        assert await _wait_for(bridge._board_disengage_confirmed)
+        assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
+        ctrl.sends_samples = False  # no frame arrives after the WEIGHT OFF
+        await asyncio.sleep(0.05)
+        await bridge.disable_resistance()  # its write returns: unconfirmed until a newer sample
+        assert not bridge._latest_disengage_write_confirmed()
+        assert bridge._read_only_latch_off()  # the retained sample reads off
+        mark = len(log)
+        with pytest.raises(
+            motor_bridge_mod.DisengageNotConfirmedError, match="latest disengage write not confirmed"
+        ):
+            await bridge.initialize()
+        assert ("ctrl", "disable_resistance") not in log[mark:]  # an idle re-init sends none
+        assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is True
+        ctrl.sends_samples = True  # frames again
+        await bridge.initialize()
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+        assert bridge.weight_enabled is False
+    finally:
+        ctrl.sends_samples = True
+        await _stop_loop(bridge)
+
+
 @pytest.mark.parametrize("link", ["read_only", "writable", "writable_guard_queued"])
 async def test_idle_reinit_whose_latch_turns_on_meanwhile_does_not_report_off(monkeypatch, link):
     """An idle re-init starts with the board's latch reading off, so it sends nothing and has no

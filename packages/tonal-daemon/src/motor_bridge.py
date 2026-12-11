@@ -957,10 +957,12 @@ class MotorBridge:
         re-init included), the write record must be confirmed, by the newest sample being newer
         than the latest write's completion and reading the latch off (see
         _latest_disengage_write_confirmed()). Nothing waits for that while holding _cmd_lock: if
-        it isn't confirmed, the bring-up fails closed. On every link, the newest sample must also
-        read the board's latch off (_read_only_latch_off()), including an idle re-init that sent
-        nothing: a latch that turned on meanwhile may have only a guard stop queued, with no write
-        on record yet. If that fails, the link is still brought up (so
+        it isn't confirmed, the bring-up fails closed. On a writable link the record must be
+        confirmed even if no write started meanwhile (a WEIGHT OFF that returned just before an
+        idle re-init is unconfirmed until a newer sample reads off). On every link, the newest
+        sample must also read the board's latch off (_read_only_latch_off()), including an idle
+        re-init that sent nothing: a latch that turned on meanwhile may have only a guard stop
+        queued, with no write on record yet. If that fails, the link is still brought up (so
         telemetry, the watchdog and WEIGHT OFF keep working) but the bridge ends in FAULT with
         weight_enabled True and raises DisengageNotConfirmedError. A later initialize() retries.
 
@@ -1120,17 +1122,45 @@ class MotorBridge:
             # board latched on after any confirmation above, so don't report the weight off.
             logger.critical("Motor bring-up from %s: WEIGHT OFF sent meanwhile FAILED: %s", was_state, off_error)
             disengage_error = off_error
+        if disengage_error is None and not self._read_only_latch_off():
+            # The board's own latch doesn't read off in its newest sample, on any link: never
+            # publish IDLE_WEIGHT_OFF over it. Checked before the write record (below), which
+            # would fail on the same sample, so the log says the board latched on.
+            # - Read-only: nothing was sent or checked.
+            # - An idle re-init whose latch read off at its start but turned on meanwhile (e.g. a
+            #   firmware-handled button during the arm queries). It sent no disengage, and on a
+            #   writable link the uncommanded-engage guard's stop may still be queued (a task, not
+            #   yet a write on record).
+            # - Any latch that turned on after this bring-up's own confirmation.
+            # The guard's stop still goes out; a later re-init checks again.
+            self.state = "FAULT"
+            self.weight_enabled = True
+            read_only = not checked or self._read_only_link()
+            logger.critical(
+                "Motor bring-up from %s%s: the board's latch is on or unknown in its newest "
+                "sample, so staying in FAULT with the weight counted as possibly on.",
+                was_state,
+                " (read-only: no disengage sent)" if read_only else "",
+            )
+            raise DisengageNotConfirmedError(
+                "Motor board latch not reported off"
+                + (" (read-only: no disengage can be sent)" if read_only else "")
+            )
         if (
             disengage_error is None
             and checked
-            and self._off_write_gen != off_writes_at_start
+            and (self._off_write_gen != off_writes_at_start or not self._read_only_link())
             and not self._latest_disengage_write_confirmed()
         ):
-            # A disengage write went out while this bring-up ran (its own, or a WEIGHT OFF past
-            # the lock, also during an idle re-init), and the record isn't confirmed: the newest
-            # sample is not newer than the latest write's completion, or it reads the latch on or
-            # unknown. A returned write is no latch reading, and nothing waits for one here (that
-            # would hold _cmd_lock): fail closed. A later re-init checks again.
+            # The write record isn't confirmed: the newest sample is not newer than the latest
+            # write's completion, or it reads the latch on or unknown. Checked when a disengage
+            # write went out while this bring-up ran (its own, or a WEIGHT OFF past the lock, also
+            # during an idle re-init), and on a writable link always: a write that returned just
+            # before an idle re-init (which then sends none) is unconfirmed until a newer sample
+            # reads off, and the latch check above accepts the sample retained at its
+            # completion. A returned write is no latch reading, and nothing waits for one here
+            # (that would hold _cmd_lock): fail closed. A later re-init checks again. (Read-only:
+            # no write can go out, so the latch check above is the only reading.)
             logger.critical(
                 "Motor bring-up from %s: the latest disengage write is not confirmed by a newer "
                 "sample reading the board's latch off.",
@@ -1147,29 +1177,6 @@ class MotorBridge:
             raise DisengageNotConfirmedError(
                 "Motor board did not confirm resistance off: %s" % disengage_error
             ) from disengage_error
-        if not self._read_only_latch_off():
-            # The board's own latch doesn't read off in its newest sample, on any link: never
-            # publish IDLE_WEIGHT_OFF over it.
-            # - Read-only: nothing was sent or checked.
-            # - An idle re-init whose latch read off at its start but turned on meanwhile (e.g. a
-            #   firmware-handled button during the arm queries). It sent no disengage, and on a
-            #   writable link the uncommanded-engage guard's stop may still be queued (a task, not
-            #   yet a write on record), so the record check above can't see it.
-            # - Any latch that turned on after this bring-up's own confirmation.
-            # The guard's stop still goes out; a later re-init checks again.
-            self.state = "FAULT"
-            self.weight_enabled = True
-            read_only = not checked or self._read_only_link()
-            logger.critical(
-                "Motor bring-up from %s%s: the board's latch is on or unknown in its newest "
-                "sample, so staying in FAULT with the weight counted as possibly on.",
-                was_state,
-                " (read-only: no disengage sent)" if read_only else "",
-            )
-            raise DisengageNotConfirmedError(
-                "Motor board latch not reported off"
-                + (" (read-only: no disengage can be sent)" if read_only else "")
-            )
         self.state = "IDLE_WEIGHT_OFF"
         if possibly_on:
             self._mark_disengaged(by_write=checked)
