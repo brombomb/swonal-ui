@@ -364,6 +364,27 @@ describe('Partner Work-In rotation weight for the routine step lifted next', () 
     }
   });
 
+  it("sends no weight when a next step's lookup fails and the logged set's experimental mode was opted out of meanwhile", async () => {
+    setExperimentalModesEnabled(true);
+    failingLookups.add(nextExerciseId);
+    // The next step's lookup fails; as the logged set's returns, the owner has opted out.
+    lookupHooks.push(() => {}, () => setExperimentalModesEnabled(false));
+    try {
+      const { status, body } = await logSet({ mode: 'perturbation', modifierPct: 20, nextStep: standardNextStep() });
+      expect(status).toBe(201);
+      expect(setLogged()).toBeDefined();
+      expect(lookupHooks).toEqual([]);
+      expect(rotationWeights()).toEqual([]);
+      expect(body.partnerRotation).toBeNull();
+      expect(body.partnerRotationSuperseded).toBe(true);
+      expect(rotatedBroadcast()?.exerciseId).toBe(loggedExerciseId);
+    } finally {
+      failingLookups.clear();
+      lookupHooks.length = 0;
+      setExperimentalModesEnabled(false);
+    }
+  });
+
   it('names the logged exercise when the daemon link closes during the lookup, so the next step gets no load', async () => {
     lookupHooks.push(() => rotationWeightHold.daemonDisconnected());
     try {
@@ -379,8 +400,11 @@ describe('Partner Work-In rotation weight for the routine step lifted next', () 
   it("names the logged exercise when there's no daemon link to send the next step's load on", async () => {
     try {
       daemonLinked = false;
-      await logSet({ nextStep: standardNextStep() });
-      expect(sent).toEqual([]);
+      const { status, body } = await logSet({ nextStep: standardNextStep() });
+      expect(status).toBe(201);
+      // The rotation's weight is still reported, as on main (nothing loads it), but announced for the logged exercise.
+      expect(body.partnerRotation).toEqual({ rotatedToUserId: DEFAULT_USERS.USER_TWO_ID, targetWeightLb: 85 });
+      expect(body.partnerRotationSuperseded).toBe(false);
       expect(rotatedBroadcast()?.exerciseId).toBe(loggedExerciseId);
     } finally {
       daemonLinked = true;

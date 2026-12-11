@@ -1220,10 +1220,18 @@ const PUBLIC_USER_SELECT = {
         // A next step whose lookup failed gives way to the logged set, looked up only then.
         if (failedLookups.has(partnerLoadStep(parsed).exerciseId)) await lookUpPartnerMax(loggedStep.exerciseId);
         // Looked up above: a next step that isn't experimental is chosen (or not) whatever the opt-in. One whose lookup
-        // failed gives way to the logged set; if that one's failed too, no weight goes out (below).
+        // failed gives way to the logged set; if that one's failed too, no weight goes out (below). Nor does a logged
+        // set's experimental mode given way to after the owner opted out (the daemon would refuse it, and the previous
+        // lifter's weight would stay on).
         let partnerStep = partnerLoadStep(parsed);
-        if (failedLookups.has(partnerStep.exerciseId)) partnerStep = loggedStep;
-        const noPartnerLoad = failedLookups.has(partnerStep.exerciseId);
+        let gaveWay = false;
+        if (failedLookups.has(partnerStep.exerciseId)) {
+          partnerStep = loggedStep;
+          gaveWay = true;
+        }
+        const noPartnerLoad =
+          failedLookups.has(partnerStep.exerciseId) ||
+          (gaveWay && isExperimentalSetMode(partnerStep.mode) && !getExperimentalModesEnabled());
         const partnerMaxLb = partnerMaxLbs.get(partnerStep.exerciseId) ?? null;
         // A refused rotation weight is held and resent once the daemon's telemetry reads the weight off (see
         // RotationWeightHold).
@@ -1274,7 +1282,7 @@ const PUBLIC_USER_SELECT = {
             announceRotation(parsed.exerciseId);
           }
         } else if (noPartnerLoad) {
-          // The partner's best couldn't be read for the step that goes out, nor for the logged set: no weight goes out
+          // The partner's best couldn't be read for the step that goes out, nor a load for the logged set: no weight goes out
           // (the partner's turn starts on the weight the motor has), and any held one is an older lifter's. The
           // rotation stands, so the response says so and the logging client loads no next step over it; it is
           // announced for the logged exercise, as no load was made for the next one.
