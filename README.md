@@ -70,7 +70,7 @@ adb connect <TONAL_IP>:5555
 adb install -r swonal-kiosk.apk
 ```
 
-**Downgrading the kiosk:** if a Restart or Shut Down was tapped since Tonal last booted (one that may not have finished, such as one that left weight locked "until Tonal restarts"), fully reboot Tonal (or power-cycle it with the switch on the back) before installing an older APK, and again after installing it if you can't. Older builds don't read the newer pending-power record, so in the same boot they could release the motor lock that a still-pending power command relies on.
+**Downgrading the kiosk:** fully reboot Tonal (or power-cycle it with the switch on the back) right before installing an older APK, and don't tap Restart or Shut Down between that reboot and the install. Then reboot again once it is installed. Older builds don't read the newer pending-power record, so if they start in the same boot as a Restart or Shut Down that may still be pending, they could release the motor lock that command relies on. The reboot first rules that out: a fresh boot has no pending same-boot power command. A reboot only after installing doesn't, because `scripts/install-device.sh` launches the kiosk at its last step (it has no option to skip that), and the kiosk can also start as the home app as soon as it is installed.
 
 Everything works locally on the Tonal tablet with zero external server required — on-device SQLite DB (145 exercises + SVG diagrams), native Routine Builder, Spotify Keymaster PKCE speaker pairing, offline/BYOK AI Voice Coach, Home Assistant webhooks, Nostr Swocial, and the embedded `:53013` Companion Web UI (`http://<TONAL_IP>:53013/companion`).
 
