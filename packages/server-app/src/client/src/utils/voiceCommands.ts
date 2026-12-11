@@ -622,12 +622,21 @@ export const VOICE_NOT_SENT_REPLY = 'Not connected to the Tonal, so nothing was 
 export const VOICE_NOT_SENT_TAP_AGAIN_REPLY = `${VOICE_NOT_SENT_REPLY} Tap again once it reconnects.`;
 
 /**
- * What a weight off says when nothing was sent because the connection to the Tonal is down: the lifter must use
- * the Tonal's own controls. Holds no weight-off phrase, also as written: the web kiosk view speaks its replies as
- * they are, and a microphone hearing one would send another weight off.
+ * What a weight off says when nothing was sent because the connection to the Tonal is down. The weight's state is
+ * unknown then, so it names only the power switch, which stops the motor either way: a handle or Tonal button
+ * toggles the weight, and would engage one already off. Holds no weight phrase, also as written: the web kiosk
+ * view speaks its replies as they are, and a microphone hearing one would act on it.
  */
 export const VOICE_WEIGHT_OFF_NOT_SENT_REPLY =
-  "Not connected to the Tonal, so nothing was sent. Release the weight with the Tonal's own controls, or its power switch.";
+  "Not connected to the Tonal, so nothing was sent. If the motor is still pulling, use the power switch on the back of the Tonal.";
+
+/** Whether [reply] says nothing was sent (the connection to the Tonal is down): no "done" chime for it. */
+export function voiceReplySentNothing(reply: string): boolean {
+  return reply === VOICE_NOT_SENT_REPLY || reply === VOICE_WEIGHT_OFF_NOT_SENT_REPLY;
+}
+
+/** What the Companion says when Voice stops listening before the browser confirmed what was said. */
+export const VOICE_UNCONFIRMED_REPLY = "Didn't catch all of that. Say it again.";
 
 /** What Next or Prev says when there is no step or exercise to move to (or a workout finish or start is out). */
 export const VOICE_STEP_UNCHANGED_REPLY = 'Nothing to move to right now, so nothing changed.';
@@ -718,6 +727,8 @@ export function executeCoachSuggestedAction(
         : 'Weight release requested.';
     }
     case 'toggle_weight': {
+      // Not the weight-off wording: with the weight off, a toggle engages, and "release it with the Tonal's own
+      // controls" could send the lifter to a control that engages it.
       if (handlers.toggleWeight() === false) return VOICE_NOT_SENT_REPLY;
       return 'Toggling weight.';
     }

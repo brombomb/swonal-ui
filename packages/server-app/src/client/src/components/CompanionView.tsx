@@ -95,7 +95,9 @@ import {
   voiceActionRangeReply,
   VOICE_NOT_SENT_REPLY,
   VOICE_NOT_SENT_TAP_AGAIN_REPLY,
+  VOICE_UNCONFIRMED_REPLY,
   voiceQueryOnRecognizerEnd,
+  voiceReplySentNothing,
   VOICE_OVER_OWN_SPEECH_REPLY,
   type VoiceHeardAt,
 } from '../utils/voiceCommands';
@@ -614,8 +616,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
 
   const executeCompanionVoiceAction = useCallback(
     (action: CoachSuggestedAction): string | Promise<string> => {
-      soundEngine.playVoiceCommandExecuted();
-      return executeCoachSuggestedAction(action, {
+      const reply = executeCoachSuggestedAction(action, {
         currentWeightLb: telemetry.target_weight_lb,
         activeUnit,
         exercises,
@@ -630,6 +631,9 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
         skipRest,
         completeSet,
       });
+      // No "done" chime for a command that sent nothing.
+      if (typeof reply !== 'string' || !voiceReplySentNothing(reply)) soundEngine.playVoiceCommandExecuted();
+      return reply;
     },
     [
       telemetry.target_weight_lb,
@@ -671,32 +675,34 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     };
   });
 
-  /**
-   * Runs [action] (the latest handler: state may have changed since it was heard) and says what it did. If its
-   * reply is no longer the latest when it is done, what it did stands, but the reply isn't spoken and the reply line
-   * keeps the newer one: for a heard command ([ask]), Voice stopped, a newer utterance or a lifter change came while
-   * it ran, and it shows nothing; for a tap, Voice stopped or a newer utterance came (a lifter change, such as the
-   * Work-In rotation its own set log makes, doesn't count), and its result still shows as a toast, so "Could not
-   * log the set." reaches the lifter.
-   */
   /** Shows [words] as what the current reply answers, and keeps them to put back when later words are dropped. */
   const showHeardVoice = (words: string | null) => {
     setLastVoiceHeard(words);
     voiceShownHeardRef.current = words;
   };
 
-  const runVoiceAction = async (action: CoachSuggestedAction, ask?: number) => {
+  /**
+   * Runs [action] (the latest handler: state may have changed since it was heard) and says what it did. If its
+   * reply is no longer the latest when it is done, what it did stands, but the reply isn't spoken and the reply line
+   * keeps the newer one: for a heard command ([ask]), Voice stopped, a newer utterance or a lifter change came while
+   * it ran, and it shows nothing; for a tap, Voice stopped or a newer utterance came (a lifter change, such as the
+   * Work-In rotation its own set log makes, doesn't count), and its result still shows as a toast, so "Could not
+   * log the set." reaches the lifter. A [tapped] offer that sent nothing says to tap again. Returns what the
+   * command replied.
+   */
+  const runVoiceAction = async (action: CoachSuggestedAction, ask?: number, tapped = false) => {
     const tappedAt = voiceHeardSeqRef.current;
     // A "complete set" reply waits for the log and says what it did.
     const confirmText = await executeCompanionVoiceActionRef.current(action);
+    const said = tapped && confirmText === VOICE_NOT_SENT_REPLY ? VOICE_NOT_SENT_TAP_AGAIN_REPLY : confirmText;
     const stale = ask !== undefined ? ask !== voiceAskSeqRef.current : tappedAt !== voiceHeardSeqRef.current;
     if (stale) {
-      if (ask === undefined) showToast(`${action.label}: ${confirmText}`);
+      if (ask === undefined) showToast(`${action.label}: ${said}`);
       return confirmText;
     }
-    setVoiceCoachReply(confirmText);
-    showToast(`${action.label}: ${confirmText}`);
-    speakCoachAudio(spokenVoiceText(confirmText), voiceLatestRef.current.soundMuted);
+    setVoiceCoachReply(said);
+    showToast(`${action.label}: ${said}`);
+    speakCoachAudio(spokenVoiceText(said), voiceLatestRef.current.soundMuted);
     return confirmText;
   };
 
@@ -778,9 +784,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     }
     setPendingVoiceAction((current) => (current === action ? null : current));
     // Nothing was sent (the connection to the Tonal is down): the offer comes back, to tap again once it is.
-    if ((await runVoiceAction(action)) === VOICE_NOT_SENT_REPLY) {
+    if ((await runVoiceAction(action, undefined, true)) === VOICE_NOT_SENT_REPLY) {
       setPendingVoiceAction((current) => current ?? action);
-      setVoiceCoachReply(VOICE_NOT_SENT_TAP_AGAIN_REPLY);
     }
   };
 
@@ -796,7 +801,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     // Words heard for another lifter (the active one changed since they began) are that lifter's: only a weight
     // off in them runs.
     const otherLifter = heardAt.lifterId !== (activeUser?.id ?? null);
-    // With no lifter active, only a weight off is acted on: nothing else is shown as heard either.
+    // With no lifter active, only a weight off is acted on: nothing else is left on the heard line either.
     if ((heardAt.overOwnSpeech || otherLifter || !activeUser) && !weightOff) {
       // The heard line goes back to what its reply answered.
       setLastVoiceHeard(voiceShownHeardRef.current);
@@ -1036,8 +1041,11 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
         voicePendingHeardAtRef.current = null;
         const query = voiceQueryOnRecognizerEnd(pending, confirmed);
         if (query && heardAt) void askCompanionCoachRef.current(query, heardAt);
-        // Words never confirmed aren't shown as heard.
-        else if (pending) setLastVoiceHeard(voiceShownHeardRef.current);
+        else if (pending) {
+          // Words never confirmed aren't left on the heard line; with a lifter active, a notice asks for them again.
+          setLastVoiceHeard(voiceShownHeardRef.current);
+          if (voiceLatestRef.current.lifterId && !heardAt?.overOwnSpeech) showToast(VOICE_UNCONFIRMED_REPLY);
+        }
         voiceRelaunchTimerRef.current = setTimeout(launchRecognition, 150);
       };
 

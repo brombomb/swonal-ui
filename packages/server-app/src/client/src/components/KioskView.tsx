@@ -113,6 +113,7 @@ import {
   executeCoachSuggestedAction,
   matchClientVoiceCommand,
   speakCoachAudio,
+  voiceReplySentNothing,
 } from '../utils/voiceCommands';
 
 const ACCENT_SWATCHES = [
@@ -420,8 +421,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
 
   const executeVoiceAction = useCallback(
     (action: CoachSuggestedAction): string | Promise<string> => {
-      soundEngine.playVoiceCommandExecuted();
-      return executeCoachSuggestedAction(action, {
+      const reply = executeCoachSuggestedAction(action, {
         currentWeightLb: telemetry.target_weight_lb,
         activeUnit,
         exercises,
@@ -434,6 +434,9 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
         skipRest,
         completeSet,
       });
+      // No "done" chime for a command that sent nothing.
+      if (typeof reply !== 'string' || !voiceReplySentNothing(reply)) soundEngine.playVoiceCommandExecuted();
+      return reply;
     },
     [
       telemetry.target_weight_lb,

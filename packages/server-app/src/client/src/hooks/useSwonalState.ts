@@ -1409,7 +1409,11 @@ export function useSwonalState() {
 
   // Motor Actions: the lifter's own changes. The server refuses them while the weight is on (the lifter is told).
   const setWeight = useCallback(
-    (weightLb: number, profile: DynamicMode = telemetry.profile_mode, modifierPct = telemetry.modifier_pct): boolean => {
+    (
+      weightLb: number,
+      profile: DynamicMode = telemetry.profile_mode,
+      modifierPct = telemetry.modifier_pct
+    ): boolean => {
       lastLoadWasAppRef.current.set_weight = false;
       return sendWs(setWeightMessage(weightLb, profile, modifierPct));
     },
@@ -1430,20 +1434,23 @@ export function useSwonalState() {
     [sendWs, telemetry.profile_mode, telemetry.modifier_pct]
   );
 
-  // A safety notice is cleared only once the request went out: one that couldn't be sent leaves it showing.
+  // A safety notice is cleared only once the request went out: one that couldn't be sent leaves it showing, and
+  // says the connection is down.
   const toggleWeight = useCallback((): boolean => {
     const sent = sendWs({ type: 'toggle_weight' });
     if (sent) setSafetyEvent(null);
+    else showMotorNotice(NOT_CONNECTED);
     return sent;
-  }, [sendWs]);
+  }, [sendWs, showMotorNotice]);
 
   const setWeightEnabled = useCallback(
     (enabled: boolean): boolean => {
       const sent = sendWs({ type: enabled ? 'enable_weight' : 'disable_weight' });
       if (sent) setSafetyEvent(null);
+      else showMotorNotice(NOT_CONNECTED);
       return sent;
     },
-    [sendWs]
+    [sendWs, showMotorNotice]
   );
 
   const setWeightMode = useCallback(

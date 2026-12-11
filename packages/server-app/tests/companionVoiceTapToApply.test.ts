@@ -31,7 +31,9 @@ import {
   VOICE_WEIGHT_CHANGED_REPLY,
   VOICE_NOT_SENT_REPLY,
   VOICE_NOT_SENT_TAP_AGAIN_REPLY,
+  VOICE_UNCONFIRMED_REPLY,
   voiceQueryOnRecognizerEnd,
+  voiceReplySentNothing,
   VOICE_STEP_UNCHANGED_REPLY,
   VOICE_WEIGHT_OFF_NOT_SENT_REPLY,
 } from '../src/client/src/utils/voiceCommands';
@@ -317,7 +319,7 @@ describe('Companion Voice: tap to apply', () => {
     const apply = body('applyPendingVoiceAction');
     const engaged = apply.indexOf('if (telemetry.weight_enabled && voiceActionWaitsForWeightOff(action)) {');
     expect(engaged).toBeGreaterThanOrEqual(0);
-    const applied = apply.indexOf('await runVoiceAction(action)');
+    const applied = apply.indexOf('await runVoiceAction(action, undefined, true)');
     expect(applied).toBeGreaterThan(apply.indexOf('return;', engaged));
     expect(apply.indexOf('setPendingVoiceAction((current)')).toBeGreaterThan(apply.indexOf('return;', engaged));
     // A load the dial no longer sends as shown sends nothing.
@@ -361,7 +363,9 @@ describe('Companion Voice: tap to apply', () => {
 
   it("shows and speaks a command's reply only while it is still the latest; a stale tap's result is a toast", () => {
     const run = body('runVoiceAction');
-    expect(run).toContain('const runVoiceAction = async (action: CoachSuggestedAction, ask?: number) => {');
+    expect(run).toContain(
+      'const runVoiceAction = async (action: CoachSuggestedAction, ask?: number, tapped = false) => {'
+    );
     const started = run.indexOf('const tappedAt = voiceHeardSeqRef.current;');
     expect(started).toBeGreaterThanOrEqual(0);
     const done = run.indexOf('await executeCompanionVoiceActionRef.current(action);');
@@ -374,17 +378,18 @@ describe('Companion Voice: tap to apply', () => {
     expect(stale).toBeGreaterThan(done);
     const staleBody = run.slice(stale, run.indexOf('return confirmText;', stale));
     // A stale command is never spoken and never replaces the newer reply line; a tap's result is still a toast.
-    expect(staleBody).toContain('if (ask === undefined) showToast(`${action.label}: ${confirmText}`);');
+    expect(staleBody).toContain('if (ask === undefined) showToast(`${action.label}: ${said}`);');
     expect(staleBody).not.toContain('speakCoachAudio');
     expect(staleBody).not.toContain('setVoiceCoachReply');
     const fresh = run.indexOf('return confirmText;', stale);
-    for (const shown of ['setVoiceCoachReply(', 'showToast(`${action.label}: ${confirmText}`);', 'speakCoachAudio(']) {
+    for (const shown of ['setVoiceCoachReply(', 'showToast(`${action.label}: ${said}`);', 'speakCoachAudio(']) {
       expect(run.indexOf(shown, fresh), shown).toBeGreaterThan(fresh);
     }
     // A tap passes no ask: "Could not log the set." still shows after Voice stops or another utterance.
     const apply = body('applyPendingVoiceAction');
-    expect(apply).toContain('await runVoiceAction(action)');
-    expect(apply).not.toContain('runVoiceAction(action, ');
+    // A tap passes no ask: its reply is stale only on Voice stopping or a newer utterance.
+    expect(apply).toContain('await runVoiceAction(action, undefined, true)');
+    expect(apply).not.toContain('runVoiceAction(action, ask');
   });
 
   it('offers a set, a step or a rest skip only for the workout it was heard in', () => {
@@ -456,7 +461,9 @@ describe('Companion Voice: tap to apply', () => {
     const recheckBody = apply.slice(recheck, apply.indexOf('return;', recheck));
     expect(recheckBody).toContain('setVoiceCoachReply(VOICE_WORKOUT_CHANGED_REPLY);');
     expect(recheckBody).not.toContain('runVoiceAction');
-    expect(apply.indexOf('await runVoiceAction(action)')).toBeGreaterThan(apply.indexOf('return;', recheck));
+    expect(apply.indexOf('await runVoiceAction(action, undefined, true)')).toBeGreaterThan(
+      apply.indexOf('return;', recheck)
+    );
   });
 
   // The recognizer's result handler, from its assignment to the end of its pause timer.
@@ -654,8 +661,15 @@ describe('Companion Voice: tap to apply', () => {
     });
     const run = (action: Partial<CoachSuggestedAction>, h: VoiceActionHandlers) =>
       Promise.resolve(executeCoachSuggestedAction({ label: 'x', ...action } as CoachSuggestedAction, h));
-    // A weight off that went nowhere says so, and names the Tonal's own controls.
+    // A weight off that went nowhere says so, and names only the power switch: a handle or Tonal button toggles
+    // the weight, and the state is unknown. A toggle only says nothing was sent.
     expect(await run({ type: 'set_weight_enabled', enabled: false }, down())).toBe(VOICE_WEIGHT_OFF_NOT_SENT_REPLY);
+    expect(await run({ type: 'toggle_weight' }, down())).toBe(VOICE_NOT_SENT_REPLY);
+    // No not-sent reply tells the lifter to press a control on the machine: any of them may toggle the weight on.
+    for (const reply of [VOICE_NOT_SENT_REPLY, VOICE_NOT_SENT_TAP_AGAIN_REPLY, VOICE_WEIGHT_OFF_NOT_SENT_REPLY]) {
+      expect(reply, reply).not.toMatch(/\b(?:controls?|handle|press|release|weight)\b/i);
+    }
+    expect(VOICE_WEIGHT_OFF_NOT_SENT_REPLY).toContain('the power switch on the back of the Tonal');
     for (const action of [
       { type: 'set_weight_delta', deltaLb: 5 },
       { type: 'set_weight_target', targetLb: 50 },
@@ -665,7 +679,6 @@ describe('Companion Voice: tap to apply', () => {
       { type: 'select_exercise', exerciseQuery: 'bench' },
       { type: 'skip_rest' },
       { type: 'set_weight_enabled', enabled: true },
-      { type: 'toggle_weight' },
     ] as Partial<CoachSuggestedAction>[]) {
       expect(await run(action, down()), action.type).toBe(VOICE_NOT_SENT_REPLY);
     }
@@ -683,6 +696,7 @@ describe('Companion Voice: tap to apply', () => {
       VOICE_NOT_SENT_TAP_AGAIN_REPLY,
       VOICE_WEIGHT_OFF_NOT_SENT_REPLY,
       VOICE_STEP_UNCHANGED_REPLY,
+      VOICE_UNCONFIRMED_REPLY,
     ]) {
       for (const heard of [reply, spokenVoiceText(reply)]) {
         expect(matchClientVoiceCommand(heard, 'LB'), heard).toBeNull();
@@ -703,8 +717,21 @@ describe('Companion Voice: tap to apply', () => {
     );
     expect(hook).toContain("const sent = sendWs({ type: enabled ? 'enable_weight' : 'disable_weight' });");
     expect(hook).toContain("const sent = sendWs({ type: 'toggle_weight' });");
-    // A safety notice is cleared only once its request went out.
-    expect(hook.match(/if \(sent\) setSafetyEvent\(null\);\n\s*return sent;/g)?.length).toBe(2);
+    // A safety notice is cleared only once its request went out; one that couldn't go says the connection is down.
+    expect(hook.match(/if \(sent\) setSafetyEvent\(null\);\n\s*else showMotorNotice\(NOT_CONNECTED\);\n\s*return sent;/g)?.length).toBe(2);
+    // No "done" chime for a command that sent nothing, in either view.
+    expect(voiceReplySentNothing(VOICE_NOT_SENT_REPLY)).toBe(true);
+    expect(voiceReplySentNothing(VOICE_WEIGHT_OFF_NOT_SENT_REPLY)).toBe(true);
+    expect(voiceReplySentNothing('Weight release requested.')).toBe(false);
+    const chime =
+      "if (typeof reply !== 'string' || !voiceReplySentNothing(reply)) soundEngine.playVoiceCommandExecuted();";
+    const kioskSource = fs
+      .readFileSync(path.resolve(__dirname, '../src/client/src/components/KioskView.tsx'), 'utf8')
+      .replace(/\r\n/g, '\n');
+    for (const source of [view, kioskSource]) {
+      expect(source).toContain(chime);
+      expect(source.match(/soundEngine\.playVoiceCommandExecuted\(\)/g)?.length).toBe(1);
+    }
     expect(hook).not.toMatch(/setSafetyEvent\(null\);\n\s*(?:return )?sendWs\(/);
     expect(hook).toContain("skipRest: () => sendWs({ type: 'skip_rest_timer' }),");
     const step = hook.slice(hook.indexOf('const stepRoutine = useCallback('), hook.indexOf('const toggleSoundMuted'));
@@ -712,12 +739,20 @@ describe('Companion Voice: tap to apply', () => {
     expect(step.match(/return 'moved';/g)?.length).toBe(2);
     expect(step.match(/return 'unchanged';/g)?.length).toBe(3);
     const select = hook.slice(hook.indexOf('const selectFreeExercise = useCallback('));
-    expect(select.slice(0, select.indexOf('[activeUser?.id, personalRecords'))).toContain('return false;');
+    const selectBody = select.slice(0, select.indexOf('[activeUser?.id, personalRecords'));
+    expect(selectBody).toContain('return false;');
+    expect(selectBody).toContain('return true;');
     // A tap that sent nothing keeps its offer, to tap again once the connection is back.
     const apply = body('applyPendingVoiceAction');
-    expect(apply).toContain('if ((await runVoiceAction(action)) === VOICE_NOT_SENT_REPLY) {');
+    expect(apply).toContain('if ((await runVoiceAction(action, undefined, true)) === VOICE_NOT_SENT_REPLY) {');
     expect(apply).toContain('setPendingVoiceAction((current) => current ?? action);');
-    expect(apply).toContain('setVoiceCoachReply(VOICE_NOT_SENT_TAP_AGAIN_REPLY);');
+    // Shown, spoken and toasted alike: a tap that sent nothing says to tap again.
+    expect(body('runVoiceAction')).toContain(
+      'const said = tapped && confirmText === VOICE_NOT_SENT_REPLY ? VOICE_NOT_SENT_TAP_AGAIN_REPLY : confirmText;'
+    );
+    for (const shown of ['setVoiceCoachReply(said);', 'showToast(`${action.label}: ${said}`);', 'speakCoachAudio(spokenVoiceText(said),']) {
+      expect(body('runVoiceAction'), shown).toContain(shown);
+    }
     expect(body('runVoiceAction').match(/return confirmText;/g)?.length).toBe(2);
     // The Companion's and the web kiosk's handlers hand each sender's result straight back (no wrapper that
     // drops it).
@@ -735,7 +770,8 @@ describe('Companion Voice: tap to apply', () => {
   it('judges pending words for the lifter they were heard for: another lifter gets only a weight off', () => {
     // The lifter is taken with the first words, as the workout position is.
     expect(onResult()).toContain('const { workoutAt, restAt, lifterId } = voiceLatestRef.current;');
-    expect(view).toContain('lifterId: activeUser?.id ?? null,');
+    // Both copies of the latest state (the first render's and every later one's) carry it.
+    expect(view.match(/lifterId: activeUser\?\.id \?\? null,/g)?.length).toBe(2);
     const ask = body('askCompanionCoach');
     const other = ask.indexOf('const otherLifter = heardAt.lifterId !== (activeUser?.id ?? null);');
     expect(other).toBeGreaterThan(ask.indexOf('const weightOff = isDisengageVoiceCommand(trimmed);'));
@@ -764,8 +800,12 @@ describe('Companion Voice: tap to apply', () => {
     expect(voiceQueryOnRecognizerEnd('complete set ', 'complete set')).toBe('complete set');
     expect(voiceQueryOnRecognizerEnd('', '')).toBe('');
     expect(end.indexOf('if (query && heardAt) void askCompanionCoachRef.current(query, heardAt);')).toBeGreaterThan(query);
-    // Words dropped unconfirmed don't stay on the heard line.
-    expect(end).toContain('else if (pending) setLastVoiceHeard(voiceShownHeardRef.current);');
+    // Words dropped unconfirmed don't stay on the heard line, and with a lifter active a notice asks for them again.
+    const dropped = end.slice(end.indexOf('else if (pending) {'));
+    expect(dropped).toContain('setLastVoiceHeard(voiceShownHeardRef.current);');
+    expect(dropped).toContain(
+      'if (voiceLatestRef.current.lifterId && !heardAt?.overOwnSpeech) showToast(VOICE_UNCONFIRMED_REPLY);'
+    );
     // Every place that takes or drops the pending words takes or drops the confirmed ones with them.
     expect(view.match(/voicePendingConfirmedRef\.current = '';/g)?.length).toBe(4);
   });
