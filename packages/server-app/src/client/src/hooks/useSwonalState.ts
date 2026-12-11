@@ -769,12 +769,20 @@ export function useSwonalState() {
     typeof sessionState.activeUserId === 'string' && sessionState.activeUserId !== '' ? sessionState.activeUserId : null
   );
   const lifterChangeSeqRef = useRef(0);
-  const lifterChosen = useCallback((next: string) => {
-    // None named yet ('' until the bootstrap): nothing chosen.
-    if (next === '' || chosenLifterRef.current === next) return;
-    chosenLifterRef.current = next;
-    lifterChangeSeqRef.current += 1;
-  }, []);
+  const lifterChosen = useCallback(
+    (next: string) => {
+      // None named yet ('' until the bootstrap): nothing chosen.
+      if (next === '' || chosenLifterRef.current === next) return;
+      chosenLifterRef.current = next;
+      lifterChangeSeqRef.current += 1;
+      // The owed step weight was the previous lifter's: dropped here, in the same call, before anything is awaited or
+      // rendered, so a weight-off reading already on its way can't send it for this lifter (the server checks only
+      // that the weight is off, not whose load it is). The owed attachment stays; a switch's own suggested weight
+      // for this lifter goes out after this.
+      owedLoadEmptied(owedStepLoad.lifterChanged());
+    },
+    [owedStepLoad, owedLoadEmptied]
+  );
   const sessionLifter = sessionState.activeUserId;
   useEffect(() => {
     if (sessionLifterRef.current === sessionLifter) return;

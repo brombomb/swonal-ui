@@ -495,6 +495,29 @@ describe('OwedStepLoad: superseded and cancelled', () => {
     expect(weightForChosenLifter(LOAD, 'B', 5, 7, 'B')).toBe(LOAD);
   });
 
+  it("a lifter picked here between a weight-off reading and the one that ends the settle time: A's weight never goes", () => {
+    // A owes 60 lb; the motor holds 45. The weight comes off: the settle time starts.
+    const weightOnly = new OwedStepLoad();
+    weightOnly.sent(null, LOAD, STEP, 0);
+    expect(weightOnly.refused('set_weight', 'ENGAGED', STEP, 0, next())).toBe('owed');
+    expect(weightOnly.frame(off(), STEP, true, 0, next())).toBeNull();
+    // The lifter picks B (the hook's lifterChosen drops the owed weight in the same call), then a reading already in
+    // transit ends the settle time: nothing of A's goes out for B.
+    expect(weightOnly.lifterChanged()).toBe('partial');
+    expect(weightOnly.current).toBeNull();
+    expect(weightOnly.frame(off(), STEP, true, SETTLE, next())).toBeNull();
+    expect(weightOnly.frame(off(), STEP, true, SETTLE * 3, next())).toBeNull();
+    // With the attachment owed too, only the attachment goes.
+    const both = owedBoth();
+    expect(both.frame(off(), STEP, true, 0, next())).toBeNull();
+    expect(both.lifterChanged()).toBe(false);
+    expect(both.frame(off(), STEP, true, SETTLE, next())).toEqual({
+      deliver: { accessory: 'BAR', load: null },
+      partial: true,
+      requests: NO_REQUESTS,
+    });
+  });
+
   it("another lifter drops the owed weight (the previous lifter's), not the attachment, and says it's partial", () => {
     const owed = owedBoth();
     expect(owed.lifterChanged()).toBe(false);

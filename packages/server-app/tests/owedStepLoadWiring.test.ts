@@ -314,9 +314,24 @@ describe('the web client owes a step load refused while the weight is on (server
     const chosen = callback('lifterChosen');
     expect(chosen).toContain("if (next === '' || chosenLifterRef.current === next) return;");
     expect(chosen).toContain('lifterChangeSeqRef.current += 1;');
+    // Another lifter chosen drops the owed weight in the same call, so a reading already on its way can't send the
+    // previous lifter's weight for them: before anything is awaited or rendered, here or by the server.
+    expect(chosen.indexOf('owedLoadEmptied(owedStepLoad.lifterChanged());')).toBeGreaterThan(
+      chosen.indexOf('lifterChangeSeqRef.current += 1;')
+    );
+    expect(chosen).not.toMatch(/await |setTimeout|requestAnimationFrame/);
+    // Nothing but comments between the count and the drop: no return or guard can skip it.
+    const afterCount = chosen.slice(chosen.indexOf('lifterChangeSeqRef.current += 1;') + 'lifterChangeSeqRef.current += 1;'.length);
+    const between = afterCount.slice(0, afterCount.indexOf('owedLoadEmptied(owedStepLoad.lifterChanged());'));
+    expect(between.replace(/\/\/[^\n]*/g, '').trim()).toBe('');
+    expect(hook).toContain('    [owedStepLoad, owedLoadEmptied]\n  );\n  const sessionLifter = sessionState.activeUserId;'.replace(/\n/g, hook.includes('\r\n') ? '\r\n' : '\n'));
+    // The only place the client changes the lifter itself: chosen first, before the server is told or anything awaited.
+    expect(hook.match(/type: 'set_active_user'/g)).toHaveLength(1);
+    expect(hook.match(/chosenLifterRef\.current = /g)).toHaveLength(1);
     const switchUser = callback('switchUser');
     expect(switchUser.indexOf('lifterChosen(userId);')).toBeGreaterThan(0);
     expect(switchUser.indexOf('lifterChosen(userId);')).toBeLessThan(switchUser.indexOf("sendWs({ type: 'set_active_user', userId });"));
+    expect(switchUser.indexOf('lifterChosen(userId);')).toBeLessThan(switchUser.indexOf('await '));
     // The set log takes the count before its first await (already moved on if another lifter is chosen than the one
     // it logs for), and only its next-step load carries it.
     const log = callback('logCompletedSet');
