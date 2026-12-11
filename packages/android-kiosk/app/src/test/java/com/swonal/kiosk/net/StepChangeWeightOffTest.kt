@@ -8121,9 +8121,11 @@ class StepChangeWeightOffTest {
     /**
      * Alex starts a Work-In (with Bea) superset of bench (100 lb, [benchMode] / [benchPct]) and row
      * (60 lb, standard), two rounds, and lifts the bench at 100 lb ([reps] counted) with the weight then
-     * released; the daemon's commands are cleared before the lift.
+     * released; the daemon's commands are cleared before the lift. Without [withRow]: two straight sets of
+     * the bench alone.
      */
-    private suspend fun Harness.workInBenchLifted(benchMode: String, benchPct: Int, reps: Int = 8) {
+    private suspend fun Harness.workInBenchLifted(benchMode: String, benchPct: Int, reps: Int = 8, withRow: Boolean = true) {
+        val bench = WorkoutBlockItem("ex-bench", sets = 2, targetReps = 10, mode = benchMode, modifierPct = benchPct, targetWeightLb = 100.0)
         startRepo()
         repo.setPartnerMode(true)
         workInFrame(on = false, lb = 100.0, mode = benchMode, pct = benchPct)
@@ -8131,18 +8133,19 @@ class StepChangeWeightOffTest {
             WorkoutTemplate(
                 id = "", userId = "u-alex", name = "Work-In",
                 blocks = listOf(
-                    WorkoutBlock(
-                        blockType = "SUPERSET",
-                        items = listOf(
-                            WorkoutBlockItem("ex-bench", sets = 2, targetReps = 10, mode = benchMode, modifierPct = benchPct, targetWeightLb = 100.0),
-                            WorkoutBlockItem("ex-row", sets = 2, targetReps = 10, targetWeightLb = 60.0)
+                    if (withRow) {
+                        WorkoutBlock(
+                            blockType = "SUPERSET",
+                            items = listOf(bench, WorkoutBlockItem("ex-row", sets = 2, targetReps = 10, targetWeightLb = 60.0))
                         )
-                    )
+                    } else {
+                        WorkoutBlock(blockType = "STRAIGHT_SET", items = listOf(bench))
+                    }
                 )
             )
         )
         withTimeout(5_000) {
-            while (repo.uiStateFlow.value.routineSteps.size != 4 || commands("set_weight").isEmpty() || "reset_reps" !in commandTypes()) delay(20)
+            while (repo.uiStateFlow.value.routineSteps.size != (if (withRow) 4 else 2) || commands("set_weight").isEmpty() || "reset_reps" !in commandTypes()) delay(20)
         }
         clearCommands()
         workInFrame(on = false, lb = 100.0, mode = benchMode, pct = benchPct)
@@ -8252,6 +8255,52 @@ class StepChangeWeightOffTest {
         assertNull(repo.owedWeightForTest())
         assertOnStep(0, "Bench Press")
     }
+
+    /**
+     * Alex logs the bench ([withRow]: then the row is next, else the bench's second set) and the engine rotates to
+     * Bea, sending her bench load, but Alex picks himself again before the advance, and his switch's suggestion
+     * (85% of the bench best his log just set, in the mode shown) goes out. The advance is then his.
+     */
+    private suspend fun Harness.repickedBeforeTheAdvance(withRow: Boolean) {
+        workInBenchLifted(benchMode = "chains", benchPct = 25, withRow = withRow)
+        val repicked = AtomicBoolean(false)
+        repo.beforeLogSetAdvanceForTest = {
+            repo.beforeLogSetAdvanceForTest = null
+            repo.switchUser("u-alex")
+            val until = System.currentTimeMillis() + 5_000
+            while (repo.localEngine.getSessionState().activeUserId != "u-alex" && System.currentTimeMillis() < until) Thread.sleep(5)
+            while (weightsSent().size < 2 && System.currentTimeMillis() < until) Thread.sleep(5)
+            repicked.set(repo.localEngine.getSessionState().activeUserId == "u-alex" && weightsSent().size == 2)
+        }
+        val logFinished = CountDownLatch(1)
+        repo.beforeLogSetFinishForTest = { logFinished.countDown() }
+        repo.logCompletedSet(8)
+        assertTrue(logFinished.await(15, TimeUnit.SECONDS), "the log finished")
+        assertTrue(repicked.get(), "Alex was picked again before the advance")
+        assertEquals("u-alex", repo.localEngine.getSessionState().activeUserId)
+    }
+
+    @Test
+    fun `a lifter who picks themselves again before a Work-In advance gets the next step's own load`() =
+        withRepo(seed = workInSeed()) {
+            repickedBeforeTheAdvance(withRow = true)
+            // Alex's row load: not Bea's (85 lb, standard), and not his bench suggestion left under the row
+            withTimeoutOrNull(5_000) { while (weightsSent().size < 3) delay(20) }
+            assertEquals(listOf("120.0/chains/25", "85.0/chains/25", "60.0/standard/0"), weightsSent(), "${motorLog()}")
+            assertTrue(commands("set_weight").all { it.requiresDisengaged() }, "${motorLog()}")
+            assertOnStep(1, "Seated Row")
+        }
+
+    @Test
+    fun `a lifter who picks themselves again before a Work-In advance on the same exercise gets their own load`() =
+        withRepo(seed = workInSeed()) {
+            repickedBeforeTheAdvance(withRow = false)
+            // Alex's 100 lb for the bench's second set, not the switch's suggestion left under it
+            withTimeoutOrNull(5_000) { while (weightsSent().size < 3) delay(20) }
+            assertEquals(listOf("120.0/chains/25", "85.0/chains/25", "100.0/chains/25"), weightsSent(), "${motorLog()}")
+            assertTrue(commands("set_weight").all { it.requiresDisengaged() }, "${motorLog()}")
+            assertOnStep(1, "Bench Press")
+        }
 
     /**
      * As in the test above: the advance after Alex's bench log sends Bea's row load and is overtaken, so the
