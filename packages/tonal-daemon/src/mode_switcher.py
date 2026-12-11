@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from src.motor_bridge import (
     DisengageNotConfirmedError,
     LinkLostDuringBringUpError,
+    MotorPortReleasedError,
     _finish_even_if_cancelled,
 )
 
@@ -291,11 +292,20 @@ class ModeSwitcher:
             # Safely zero load and disable power stage.
             # If the serial FD is already stale/disconnected (Errno 5 I/O error) and weight is
             # not engaged, log and proceed to release_port() so Stock handoff isn't bricked.
-            # "Not engaged" includes the board's own latch reading (_weight_possibly_on()).
+            # "Not engaged" includes the board's own latch reading (_weight_possibly_on()). A
+            # WEIGHT OFF that failed on a link that could send it counts the weight possibly on
+            # (see MotorBridge._disable_resistance_unlocked()), this one included, so after one
+            # the switch is refused until a re-init or reconnect confirms the board off.
             nonlocal off_failed
             try:
                 await self.motor_bridge.disable_resistance()
                 off_failed = None
+            except MotorPortReleasedError as released:
+                # Already in Stock mode (the port is with the Stock app): nothing can be sent and
+                # nothing changes, so the Stock app is relaunched. The weight stays counted as
+                # possibly on until Switch to Custom Mode confirms it off.
+                off_failed = None
+                logger.warning("Switch to Stock while already in Stock mode: %s", released)
             except Exception as disable_exc:
                 if _weight_possibly_on(self.motor_bridge):
                     raise
@@ -463,9 +473,10 @@ class ModeSwitcher:
                 # No bring-up, so none of its disengage either. A controller still open (Switch
                 # to Custom while already in Custom, or after a bring-up that failed) keeps its
                 # link and state: send it a WEIGHT OFF instead, or say that the weight may be on
-                # if that fails. With no controller open (after Stock) this only clears the
-                # record. A read-only link gets none, as with the automatic cutoffs: it would
-                # only be refused, and put the bridge in FAULT.
+                # if that fails. With no controller open (after Stock) nothing can be written: a
+                # weight counted as possibly on makes the WEIGHT OFF fail (MotorPortReleasedError),
+                # so the message says the weight may be on. A read-only link gets none, as with
+                # the automatic cutoffs: it would only be refused, and put the bridge in FAULT.
                 read_only = getattr(self.motor_bridge, "_read_only_link", None)
                 if callable(read_only) and read_only():
                     if _weight_possibly_on(self.motor_bridge):
