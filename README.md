@@ -72,7 +72,7 @@ adb install -r swonal-kiosk.apk
 
 **Downgrading the kiosk:** Android refuses an older version unless the install allows a downgrade, and older builds can't safely start in the same boot as a pending Restart or Shut Down. So:
 1. Fully reboot Tonal (or power-cycle it with the switch on the back), and don't tap Restart or Shut Down after that reboot.
-2. Install the older APK with the downgrade flag, either `adb install -r -d /path/to/older-swonal-kiosk.apk` or `./scripts/install-device.sh --allow-downgrade --kiosk-apk /path/to/older-swonal-kiosk.apk …`. The installer doesn't look in the current directory: without `--kiosk-apk` it uses `packages/device-assets/swonal-kiosk.apk` or this checkout's release build. Without `-d` / `--allow-downgrade`, Android refuses the older version.
+2. Install the older APK with the downgrade flag, either `adb install -r -d /path/to/older-swonal-kiosk.apk` or `./scripts/install-device.sh --allow-downgrade --kiosk-apk /path/to/older-swonal-kiosk.apk`, adding your usual options such as `--target <TONAL_IP>:5555`. The installer doesn't look in the current directory: without `--kiosk-apk` it uses `packages/device-assets/swonal-kiosk.apk` or this checkout's release build. Without `-d` / `--allow-downgrade`, Android refuses the older version.
 3. Check that the older version is the one installed: `adb shell dumpsys package com.swonal.kiosk | grep version`. Its `versionName` / `versionCode` must match the older APK. If they don't, the install failed (`adb install` fails outright; the installer only warns and carries on), so the current kiosk is still installed: repeat step 2.
 4. Reboot Tonal again.
 
