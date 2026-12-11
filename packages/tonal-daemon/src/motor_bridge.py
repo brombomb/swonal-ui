@@ -2425,8 +2425,10 @@ class MotorBridge:
         """Set the selected accessory (HANDLES, BAR, ROPE, ANKLE_STRAPS, BODYWEIGHT).
 
         Changing the attachment while resistance is on turns resistance off first, so a switch
-        away from BAR can't drop the bar-tilt cutout mid-set. Re-selecting the current
-        attachment changes nothing.
+        away from BAR can't drop the bar-tilt cutout mid-set. If that WEIGHT OFF returns without
+        reporting the weight off (a stuck loop stop was cancelled into FAULT while it ran), the
+        change is refused (MotorLoadRefused "ENGAGED"): the weight may still be on, so the
+        attachment stays. Re-selecting the current attachment changes nothing.
 
         With ``require_disengaged`` it is instead refused (MotorLoadRefused) while the weight is
         engaged or the motor board link is lost, checked under the command lock: an app load
@@ -2447,6 +2449,15 @@ class MotorBridge:
                     normalized,
                 )
                 await self._disable_resistance_unlocked()
+                if self.weight_enabled:
+                    # Its write returned without reporting the weight off (a stuck loop stop was
+                    # cancelled into FAULT while it ran): the weight is still possibly on, so the
+                    # attachment stays, and with it the bar-tilt cutout. The WEIGHT OFF was sent.
+                    raise MotorLoadRefused(
+                        "ENGAGED",
+                        "Refused: the weight may still be on (FAULT) after the WEIGHT OFF sent "
+                        "for the attachment change; the attachment is unchanged",
+                    )
             self.active_accessory = normalized
             if normalized != "BAR":
                 self._bar_tilt_start_time = None
