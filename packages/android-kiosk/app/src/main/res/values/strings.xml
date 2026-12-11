@@ -2,4 +2,10 @@
 <resources>
     <string name="app_name">Swonal Kiosk</string>
     <string name="accessory_ankle_straps">Ankle straps</string>
+    <string name="trainer_camera_preview">Live phone camera with pose overlay</string>
+    <string name="trainer_camera_title">Live Camera</string>
+    <string name="trainer_camera_move">Live camera. Drag to move.</string>
+    <string name="trainer_camera_live">Live</string>
+    <string name="trainer_camera_reps">Reps</string>
+    <string name="trainer_camera_per_rep">Per Rep</string>
 </resources>

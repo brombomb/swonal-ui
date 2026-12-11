@@ -64,19 +64,21 @@ class EmbeddedSwonalServer(
     private val webAssetOpener: (String) -> InputStream?,
     private val mediaAssetOpener: (String) -> InputStream?,
     private val allowTestRemoteIpHeader: Boolean = false,
-    val caCertPemProvider: (() -> String)? = null
+    val caCertPemProvider: (() -> String?)? = null,
+    private val secureCompanion: Boolean = false,
+    private val authSessions: ConcurrentHashMap<String, Long> = ConcurrentHashMap()
 ) : NanoWSD("0.0.0.0", port) {
 
     data class RequestAuthContext(
         val isLoopback: Boolean,
         val authenticated: Boolean,
         val authEnabled: Boolean,
-        val hasValidCredentials: Boolean = false
+        val hasValidCredentials: Boolean = false,
+        val hasValidSessionCookie: Boolean = false
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val router = EmbeddedApiRouter(this, repo)
-    private val authSessions = ConcurrentHashMap<String, Long>()
     private val sockets = CopyOnWriteArraySet<SwonalWsClient>()
     private var broadcastJob: Job? = null
 
@@ -145,9 +147,11 @@ class EmbeddedSwonalServer(
     }
 
     override fun serveHttp(session: IHTTPSession): Response {
+        val cameraPost = session.uri == "/api/trainer-camera" && session.method == Method.POST
         val origin = session.headers["origin"]
         if (origin != null && !isAllowedOrigin(origin)) {
             return textResponse(Response.Status.FORBIDDEN, "CORS origin not allowed")
+                .apply { if (cameraPost) closeConnection(true) }
         }
         if (session.method == Method.OPTIONS) {
             val preflight = newFixedLengthResponse(Response.Status.NO_CONTENT, MIME_PLAINTEXT, "")
@@ -157,6 +161,7 @@ class EmbeddedSwonalServer(
         val response = try {
             val rawPath = session.uri ?: "/"
             when {
+                rawPath == "/api/trainer-camera" -> handleTrainerCamera(session)
                 rawPath == "/api" || rawPath.startsWith("/api/") -> {
                     // Mutating requests are user actions; GET polling from idle phones must not keep the screen on.
                     if (session.method != Method.GET && session.method != Method.HEAD) {
@@ -178,7 +183,62 @@ class EmbeddedSwonalServer(
         } catch (t: Throwable) {
             jsonError(Response.Status.INTERNAL_ERROR, t.message ?: "Internal server error")
         }
+        // Errors may be returned before the request body has been fully read.
+        if (cameraPost && response.status != Response.Status.NO_CONTENT) response.closeConnection(true)
         return applyCors(session, response)
+    }
+
+    private fun handleTrainerCamera(session: IHTTPSession): Response {
+        val noContent = { newFixedLengthResponse(Response.Status.NO_CONTENT, MIME_PLAINTEXT, "").apply {
+            addHeader("Cache-Control", "no-store")
+        } }
+        if (!secureCompanion) return jsonError(Response.Status.NOT_FOUND, "Trainer camera requires HTTPS")
+        if (session.method != Method.GET && session.method != Method.POST) {
+            return jsonError(Response.Status.METHOD_NOT_ALLOWED, "Method not allowed")
+        }
+        if (session.method == Method.POST) {
+            val origin = session.headers["origin"]
+            val host = session.headers["host"]
+            if (host.isNullOrBlank() || !origin.equals("https://$host", ignoreCase = true)) {
+                return jsonError(Response.Status.FORBIDDEN, "Open the trainer's HTTPS Companion")
+            }
+        }
+        val auth = runBlocking { checkRequestAuth(session) }
+        if (!auth.authEnabled || !auth.hasValidSessionCookie || repo.uiStateFlow.value.authRequired) {
+            return jsonError(Response.Status.UNAUTHORIZED, "Enable Passcode Lock on the trainer and sign in")
+        }
+        if (session.method == Method.GET) return noContent()
+
+        val preview = repo.trainerCamera
+        if (!repo.isUiAliveForWatchdog()) {
+            return jsonError(Response.Status.SERVICE_UNAVAILABLE, "Open the workout screen on the trainer")
+        }
+        val receivedAt = android.os.SystemClock.elapsedRealtime()
+        val admission = preview.admit(receivedAt) ?: return noContent().apply { closeConnection(true) }
+        val body = runCatching {
+            val text = readRequestBody(session, TrainerCameraPreview.MAX_REQUEST_BYTES)
+            SwonalJson.parseToJsonElement(text).jsonObject
+        }.getOrElse { error ->
+            if (error is PayloadTooLargeException) throw error
+            return jsonError(Response.Status.BAD_REQUEST, "Invalid camera frame")
+        }
+        fun value(key: String) = (body[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+        val profileId = value("profile")
+        if (profileId == null || profileId != repo.uiStateFlow.value.activeUser?.id) {
+            return jsonError(Response.Status.FORBIDDEN, "Choose the active trainer profile")
+        }
+        val encoded = value("jpeg") ?: return jsonError(Response.Status.BAD_REQUEST, "Missing camera frame")
+        val image = preview.decode(encoded) ?: return jsonError(Response.Status.BAD_REQUEST, "Invalid camera image")
+        if (!repo.isUiAliveForWatchdog() || profileId != repo.uiStateFlow.value.activeUser?.id ||
+            android.os.SystemClock.elapsedRealtime() - receivedAt >= TrainerCameraPreview.FRESH_MS
+        ) return noContent()
+        val metrics = (body["metrics"] as? JsonObject)?.let { values ->
+            fun metric(key: String, limit: Int) = (values[key] as? JsonPrimitive)
+                ?.takeIf { it.isString }?.contentOrNull.orEmpty().take(limit).filterNot { it.isISOControl() }
+            TrainerCameraPreview.Metrics(metric("reps", 17), metric("timing", 10), metric("joint", 10), metric("cue", 8))
+        }
+        preview.publish(admission, TrainerCameraPreview.Frame(profileId, image, metrics, receivedAt))
+        return noContent()
     }
 
     private fun handleApi(session: IHTTPSession, path: String): Response {
@@ -432,7 +492,8 @@ class EmbeddedSwonalServer(
             isLoopback = isLoop,
             authenticated = status.authenticated,
             authEnabled = status.enabled,
-            hasValidCredentials = hasCredentials
+            hasValidCredentials = hasCredentials,
+            hasValidSessionCookie = validCookie
         )
     }
 
@@ -449,13 +510,20 @@ class EmbeddedSwonalServer(
         }
     }
 
+    fun sessionCookieHeader(value: String, maxAgeSeconds: Long): String {
+        val secure = if (secureCompanion) "; Secure" else ""
+        return "$sessionCookieName=$value; Path=/; HttpOnly; SameSite=Lax; Max-Age=$maxAgeSeconds$secure"
+    }
+
+    private val sessionCookieName = if (secureCompanion) "__Host-$COOKIE_NAME" else COOKIE_NAME
+
     private fun extractSessionCookie(session: IHTTPSession): String? {
         val cookieHeader = session.headers["cookie"] ?: return null
         for (part in cookieHeader.split(';')) {
             val eq = part.indexOf('=')
             if (eq > 0) {
                 val name = part.substring(0, eq).trim()
-                if (name == COOKIE_NAME) {
+                if (name == sessionCookieName) {
                     return part.substring(eq + 1).trim()
                 }
             }
@@ -1032,6 +1100,7 @@ class EmbeddedSwonalServer(
             return when {
                 lower.endsWith(".html") -> "text/html; charset=utf-8"
                 lower.endsWith(".js") || lower.endsWith(".mjs") -> "application/javascript; charset=utf-8"
+                lower.endsWith(".wasm") -> "application/wasm"
                 lower.endsWith(".css") -> "text/css; charset=utf-8"
                 lower.endsWith(".svg") -> "image/svg+xml"
                 lower.endsWith(".png") -> "image/png"

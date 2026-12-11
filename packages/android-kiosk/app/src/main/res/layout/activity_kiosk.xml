@@ -2320,6 +2320,125 @@
         </LinearLayout>
     </LinearLayout>
 
+    <LinearLayout
+        android:id="@+id/trainerCameraPanel"
+        android:layout_width="280dp"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="2dp"
+        android:visibility="gone">
+
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="48dp">
+
+            <TextView
+                android:id="@+id/trainerCameraDragHandle"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:contentDescription="@string/trainer_camera_move"
+                android:drawableStart="@drawable/ic_drag_handle"
+                android:drawablePadding="10dp"
+                android:gravity="center_vertical"
+                android:paddingStart="10dp"
+                android:paddingEnd="76dp"
+                android:text="@string/trainer_camera_title"
+                android:textSize="18sp" />
+
+            <TextView
+                android:id="@+id/trainerCameraLive"
+                style="@style/TrainerCameraPill"
+                android:layout_width="wrap_content"
+                android:layout_height="28dp"
+                android:layout_gravity="end|center_vertical"
+                android:layout_marginEnd="8dp"
+                android:drawableStart="@drawable/ic_camera_video"
+                android:drawablePadding="5dp"
+                android:text="@string/trainer_camera_live"
+                android:textSize="13sp" />
+        </FrameLayout>
+
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:id="@+id/trainerCameraVideo"
+            android:layout_height="320dp"
+            android:clipToOutline="true">
+
+            <ImageView
+                android:id="@+id/trainerCameraImage"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:contentDescription="@string/trainer_camera_preview"
+                android:scaleType="fitCenter" />
+        </FrameLayout>
+
+        <LinearLayout
+            android:id="@+id/trainerCameraMetrics"
+            android:layout_width="match_parent"
+            android:layout_height="58dp"
+            android:layout_marginStart="6dp"
+            android:layout_marginEnd="6dp"
+            android:layout_marginTop="5dp"
+            android:layout_marginBottom="6dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="4dp"
+            android:paddingEnd="4dp">
+
+            <LinearLayout style="@style/TrainerCameraMetric">
+                <TextView
+                    android:id="@+id/trainerCameraReps"
+                    style="@style/TrainerCameraValue"
+                    android:drawableStart="@drawable/ic_camera_reps"
+                    android:drawablePadding="4dp" />
+                <TextView
+                    android:id="@+id/trainerCameraRepsLabel"
+                    style="@style/TrainerCameraLabel"
+                    android:text="@string/trainer_camera_reps" />
+            </LinearLayout>
+
+            <View android:id="@+id/trainerCameraTimingDivider" style="@style/TrainerCameraDivider" />
+
+            <LinearLayout style="@style/TrainerCameraMetric">
+                <TextView
+                    android:id="@+id/trainerCameraTiming"
+                    style="@style/TrainerCameraValue"
+                    android:drawableStart="@drawable/ic_camera_timer"
+                    android:drawablePadding="4dp" />
+                <TextView
+                    android:id="@+id/trainerCameraTimingLabel"
+                    style="@style/TrainerCameraLabel"
+                    android:text="@string/trainer_camera_per_rep" />
+            </LinearLayout>
+
+            <View android:id="@+id/trainerCameraComparisonDivider" style="@style/TrainerCameraDivider" />
+
+            <LinearLayout
+                android:id="@+id/trainerCameraComparison"
+                style="@style/TrainerCameraMetric"
+                android:layout_weight="1.45"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/trainerCameraJoint"
+                    style="@style/TrainerCameraValue"
+                    android:drawableStart="@drawable/ic_camera_joint"
+                    android:drawablePadding="3dp"
+                    android:layout_marginEnd="5dp"
+                    android:textSize="12sp" />
+
+                <TextView
+                    android:id="@+id/trainerCameraCue"
+                    style="@style/TrainerCameraPill"
+                    android:layout_width="wrap_content"
+                    android:layout_height="26dp"
+                    android:paddingStart="5dp"
+                    android:paddingEnd="5dp"
+                    android:textSize="10sp" />
+            </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+
     <!-- Layer 2: Opaque Auth Lock Privacy Scrim (covers profiles/PRs/controls while locked) -->
     <View
         android:id="@+id/authLockScrim"

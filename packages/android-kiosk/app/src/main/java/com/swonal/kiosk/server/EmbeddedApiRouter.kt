@@ -302,7 +302,7 @@ class EmbeddedApiRouter(
             m == Method.POST && segs.getOrNull(2) == "login" -> {
                 val body = parseJsonBody(session)
                 val passcode = body["passcode"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val res = engine.verifyPasscode(passcode, session.remoteIpAddress ?: "lan")
+                val res = engine.verifyPasscode(passcode, session.remoteIpAddress ?: "lan", requireConfigured = true)
                 res.fold(
                     onSuccess = { ok ->
                         if (!ok) {
@@ -316,7 +316,7 @@ class EmbeddedApiRouter(
                             }))
                             resp.addHeader(
                                 "Set-Cookie",
-                                "${EmbeddedSwonalServer.COOKIE_NAME}=$sid; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000"
+                                server.sessionCookieHeader(sid, 2_592_000)
                             )
                             resp
                         }
@@ -331,7 +331,7 @@ class EmbeddedApiRouter(
                 val resp = jsonOk("""{"ok":true}""")
                 resp.addHeader(
                     "Set-Cookie",
-                    "${EmbeddedSwonalServer.COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+                    server.sessionCookieHeader("", 0)
                 )
                 resp
             }
@@ -340,6 +340,10 @@ class EmbeddedApiRouter(
                 jsonOk(SwonalJson.encodeToString(buildJsonObject { put("token", tok) }))
             }
             m == Method.POST && segs.getOrNull(2) == "configure" -> {
+                if (!auth.isLoopback && (!auth.authEnabled || !auth.hasValidSessionCookie)) {
+                    return server.jsonError(Status.FORBIDDEN, "Manage Passcode Lock on the trainer or sign in with the current passcode")
+                        .apply { closeConnection(true) }
+                }
                 val body = parseJsonBody(session)
                 val enabled = body["enabled"]?.jsonPrimitive?.booleanOrNull
                 val passcode = body["passcode"]?.jsonPrimitive?.contentOrNull

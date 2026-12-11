@@ -17,6 +17,7 @@
     "mcp:stdio": "tsx src/server/mcp/stdio.ts"
   },
   "dependencies": {
+    "@mediapipe/tasks-vision": "0.10.32",
     "@modelcontextprotocol/sdk": "^1.12.1",
     "@prisma/client": "^5.22.0",
     "cors": "^2.8.5",

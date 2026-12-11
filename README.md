@@ -142,6 +142,8 @@ When running the optional `server-app` sync server, the built-in MCP server expo
 ### Real-Time Voice Coach, Offline Vosk STT & On-Device HTTPS (`:53443`)
 > 📖 **Full Setup Guide:** See [`docs/HTTPS_AND_VOICE.md`](docs/HTTPS_AND_VOICE.md) for step-by-step instructions on **Offline Kiosk Voice (Vosk)**, enabling **On-Device HTTPS (`:53443`)**, and trusting the local Root CA (`/api/tls/ca.crt`) on iOS/Android for Phone Companion mic support.
 
+**Live camera** in Companion → Lift shows a live movement overlay throughout a workout. Tonal rep events provide rep timing and align the camera’s movement comparisons. The phone processes video locally and can share the annotated preview and rep feedback with a floating panel on the trainer. [Live camera setup](docs/LIVE_REP_ANALYSIS.md).
+
 - **On-Device Offline Voice (Vosk over `AudioRecord`)**: Tap the **Voice** pill beside the **Device Volume** bar on the Tonal screen. Works 100% natively on stock AOSP 6.0 Tonal V1 tablets with zero Google Play Services and no HTTPS required (downloads the ~40 MB English model once, then runs offline).
 - **Phone Companion Voice over On-Device HTTPS (`:53443`)**: Enable opt-in on-device HTTPS in Kiosk **Settings → Application Settings**, download and trust `http://<TONAL_IP>:53013/api/tls/ca.crt` on your phone, and open `https://<TONAL_IP>:53443/companion` to use AirPods/phone mic voice commands without a reverse proxy:
   - **Weight Deltas & Targets**: *"Add 5 pounds"*, *"Increase weight by ten"*, *"Drop 5 pounds"*, *"Set weight to 50 pounds"* (supports both digits and spoken number words).

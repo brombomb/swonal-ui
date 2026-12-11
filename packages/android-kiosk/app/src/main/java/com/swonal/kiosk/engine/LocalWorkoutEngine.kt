@@ -1341,9 +1341,13 @@ class LocalWorkoutEngine(
         return getAuthStatus(isLoopbackClient = true, isSessionAuthenticated = true)
     }
 
-    suspend fun verifyPasscode(passcode: String, clientKey: String = "local"): Result<Boolean> {
+    suspend fun verifyPasscode(
+        passcode: String,
+        clientKey: String = "local",
+        requireConfigured: Boolean = false
+    ): Result<Boolean> {
         val hash = db.getLocalAuthSettings()[SETTING_AUTH_HASH]
-        if (hash.isNullOrBlank()) return Result.success(true)
+        if (hash.isNullOrBlank()) return Result.success(!requireConfigured)
 
         val now = System.currentTimeMillis()
         var state = loginAttempts[clientKey]

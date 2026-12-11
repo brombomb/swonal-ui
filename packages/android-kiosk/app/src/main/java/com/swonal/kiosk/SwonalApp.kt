@@ -1,9 +1,15 @@
 package com.swonal.kiosk
 
 import android.app.Application
+import android.util.Log
+import com.swonal.kiosk.server.EmbeddedSwonalServer
+import com.swonal.kiosk.server.LocalHttpsListener
+import com.swonal.kiosk.server.LocalTlsCertManager
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.decode.SvgDecoder
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import com.swonal.kiosk.audio.LibrespotAudioBridge
 import com.swonal.kiosk.audio.SwonalSoundEngine
 import com.swonal.kiosk.net.SwonalPreferences
@@ -11,6 +17,8 @@ import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.net.SwonalTlsConfig
 import com.swonal.kiosk.net.SwonalTlsFactory
 import okhttp3.OkHttpClient
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class SwonalApp : Application(), ImageLoaderFactory {
@@ -26,11 +34,14 @@ class SwonalApp : Application(), ImageLoaderFactory {
         private set
     var embeddedServer: com.swonal.kiosk.server.EmbeddedSwonalServer? = null
         private set
-    var embeddedHttpsServer: com.swonal.kiosk.server.EmbeddedSwonalServer? = null
-        private set
+    private lateinit var localHttpsListener: LocalHttpsListener
+    private val localHttpsWorker = Executors.newSingleThreadScheduledExecutor { task ->
+        Thread(task, "swonal-local-https").apply { isDaemon = true }
+    }
+    val localHttpsConnection get() = localHttpsListener.connection
+    private val _localLanIp = MutableStateFlow<String?>(null)
+    val localLanIp = _localLanIp.asStateFlow()
     private var nsdAdvertiser: com.swonal.kiosk.server.SwonalNsdAdvertiser? = null
-    lateinit var localTlsCertManager: com.swonal.kiosk.server.LocalTlsCertManager
-        private set
     lateinit var bleHeartRateMonitor: com.swonal.kiosk.heartrate.BleHeartRateMonitor
         private set
 
@@ -134,26 +145,31 @@ class SwonalApp : Application(), ImageLoaderFactory {
 
     private fun startEmbeddedCompanionServer() {
         val mediaDir = java.io.File(filesDir, "media").apply { mkdirs() }
-        localTlsCertManager = com.swonal.kiosk.server.LocalTlsCertManager(java.io.File(filesDir, "tls"))
-        val caProvider: () -> String = {
-            localTlsCertManager.getCaCertificatePem(
-                com.swonal.kiosk.server.EmbeddedSwonalServer.discoverLanIpv4s()
-            )
-        }
-        fun createServer(port: Int) = com.swonal.kiosk.server.EmbeddedSwonalServer(
+        fun createServer(
+            port: Int,
+            caProvider: () -> String?,
+            https: Boolean = false,
+            authSessions: ConcurrentHashMap<String, Long> = ConcurrentHashMap()
+        ) = EmbeddedSwonalServer(
             repo = repository,
             port = port,
             mediaDir = mediaDir,
             webAssetOpener = { relPath -> runCatching { assets.open("web/$relPath") }.getOrNull() },
             mediaAssetOpener = { name -> runCatching { assets.open("media/$name") }.getOrNull() },
-            caCertPemProvider = caProvider
+            caCertPemProvider = caProvider,
+            secureCompanion = https,
+            authSessions = authSessions
         )
+        localHttpsListener = LocalHttpsListener(LocalTlsCertManager(java.io.File(filesDir, "tls"))) { material, sessions ->
+            createServer(SwonalPreferences.DEFAULT_EMBEDDED_HTTPS_PORT, { material.caPem }, https = true, authSessions = sessions)
+        }
+        fun createHttpServer(port: Int) = createServer(port, { localHttpsConnection.value?.caPem })
 
         val preferredPort = SwonalPreferences.DEFAULT_EMBEDDED_PORT
         val primary = runCatching {
-            createServer(preferredPort).also { it.startServer() }
+            createHttpServer(preferredPort).also { it.startServer() }
         }.getOrElse {
-            runCatching { createServer(0).also { it.startServer() } }.getOrNull()
+            runCatching { createHttpServer(0).also { it.startServer() } }.getOrNull()
         }
         if (primary != null) {
             embeddedServer = primary
@@ -167,46 +183,24 @@ class SwonalApp : Application(), ImageLoaderFactory {
                 it.start(primary.listeningPort)
             }
         }
-        if (prefs.localHttpsEnabled) {
-            reconfigureLocalHttps(true)
-        }
+        // Observe the same set of interface addresses used by the QR dialog, including
+        // secondary LAN interfaces and DHCP renewals on an already connected interface.
+        localHttpsWorker.scheduleWithFixedDelay(::refreshLocalHttps, 0, 5, TimeUnit.SECONDS)
     }
 
-    @Synchronized
     fun reconfigureLocalHttps(enabled: Boolean) {
         prefs.localHttpsEnabled = enabled
-        runCatching { embeddedHttpsServer?.stopServer() }
-        embeddedHttpsServer = null
-        if (!enabled) return
+        localHttpsWorker.execute(::refreshLocalHttps)
+    }
 
-        val mediaDir = java.io.File(filesDir, "media").apply { mkdirs() }
-        val caProvider: () -> String = {
-            localTlsCertManager.getCaCertificatePem(
-                com.swonal.kiosk.server.EmbeddedSwonalServer.discoverLanIpv4s()
-            )
+    private fun refreshLocalHttps() {
+        val enabled = prefs.localHttpsEnabled
+        val ips = EmbeddedSwonalServer.discoverLanIpv4s()
+        _localLanIp.value = ips.firstOrNull()
+        try {
+            localHttpsListener.refresh(enabled, ips.toSet())
+        } catch (error: Exception) {
+            Log.w("SwonalApp", "Could not refresh local Companion HTTPS", error)
         }
-        Thread({
-            runCatching {
-                val lanIps = com.swonal.kiosk.server.EmbeddedSwonalServer.discoverLanIpv4s()
-                val sslFactory = localTlsCertManager.createServerSocketFactory(lanIps)
-                val httpsSrv = com.swonal.kiosk.server.EmbeddedSwonalServer(
-                    repo = repository,
-                    port = SwonalPreferences.DEFAULT_EMBEDDED_HTTPS_PORT,
-                    mediaDir = mediaDir,
-                    webAssetOpener = { relPath -> runCatching { assets.open("web/$relPath") }.getOrNull() },
-                    mediaAssetOpener = { name -> runCatching { assets.open("media/$name") }.getOrNull() },
-                    caCertPemProvider = caProvider
-                )
-                httpsSrv.makeSecure(sslFactory, null)
-                httpsSrv.startServer()
-                synchronized(this@SwonalApp) {
-                    if (prefs.localHttpsEnabled) {
-                        embeddedHttpsServer = httpsSrv
-                    } else {
-                        httpsSrv.stopServer()
-                    }
-                }
-            }
-        }, "swonal-local-https-init").start()
     }
 }

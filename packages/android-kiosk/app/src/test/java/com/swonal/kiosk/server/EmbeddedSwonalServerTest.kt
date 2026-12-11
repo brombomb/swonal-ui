@@ -28,6 +28,7 @@ import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Cookie
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -46,7 +47,14 @@ import org.junit.jupiter.api.Test
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.file.Files
+import java.security.KeyStore
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -95,6 +103,137 @@ class EmbeddedSwonalServerTest {
             override fun getFilesDir(): File = dir
             override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefs
             override fun getApplicationContext(): Context = this
+        }
+    }
+
+    @Test
+    fun `HTTPS refresh keeps the verified root and keeps login cookies off HTTP`() = runBlocking {
+        val tempDir = Files.createTempDirectory("swonal-https-test-").toFile()
+        val testScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val repo = SwonalRepository(
+            prefs = SwonalPreferences(testContext(tempDir)),
+            scope = testScope,
+            localDbPath = ":memory:",
+            secretCipherOverride = PlaintextTestCipher
+        )
+        fun server(
+            port: Int,
+            secure: Boolean,
+            sessions: ConcurrentHashMap<String, Long> = ConcurrentHashMap(),
+            ca: () -> String?
+        ) = EmbeddedSwonalServer(
+            repo, port, tempDir, { null }, { null }, allowTestRemoteIpHeader = true,
+            caCertPemProvider = ca, secureCompanion = secure, authSessions = sessions
+        )
+        var httpsPort = 0
+        val listener = LocalHttpsListener(LocalTlsCertManager(tempDir)) { material, sessions ->
+            server(httpsPort, true, sessions) { material.caPem }
+        }
+        val http = server(0, false) { listener.connection.value?.caPem }
+        val plain = OkHttpClient()
+        val json = "application/json".toMediaType()
+        fun request(url: String) = Request.Builder().url(url)
+        try {
+            http.startServer()
+            val httpBase = "http://127.0.0.1:${http.listeningPort}"
+            fun downloadCa() = plain.newCall(request("$httpBase/api/tls/ca.crt").build()).execute().use {
+                assertEquals(200, it.code)
+                it.body!!.string()
+            }
+            listener.refresh(true, setOf("192.168.0.140"))
+            val first = checkNotNull(listener.connection.value)
+            httpsPort = first.port
+            val caPem = downloadCa()
+            assertEquals(first.caPem, caPem)
+            val ca = CertificateFactory.getInstance("X.509").generateCertificate(caPem.byteInputStream())
+            val trust = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
+                load(null, null)
+                setCertificateEntry("trainer", ca)
+            }
+            val tm = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(trust) }
+                .trustManagers.filterIsInstance<X509TrustManager>().single()
+            val ssl = SSLContext.getInstance("TLS").apply { init(null, arrayOf(tm), null) }
+            val https = OkHttpClient.Builder().sslSocketFactory(ssl.socketFactory, tm).build()
+            val httpsBase = "https://127.0.0.1:$httpsPort"
+            fun peerCertificate(): X509Certificate {
+                https.connectionPool.evictAll()
+                return https.newCall(request("$httpsBase/api/health").build()).execute().use {
+                    assertEquals(200, it.code)
+                    it.handshake!!.peerCertificates.first() as X509Certificate
+                }
+            }
+
+            assertTrue(peerCertificate().subjectAlternativeNames.any { it[1] == "192.168.0.140" })
+            fun loginRequest(base: String) = request("$base/api/auth/login")
+                .header("x-swonal-test-remote-ip", "192.168.0.142")
+                .post("""{"passcode":"2468"}""".toRequestBody(json)).build()
+            fun trainerCamera(cookie: String? = null) = request("$httpsBase/api/trainer-camera")
+                .header("x-swonal-test-remote-ip", "192.168.0.142")
+                .apply { if (cookie != null) header("Cookie", cookie) }
+            https.newCall(trainerCamera()
+                .header("Origin", httpsBase)
+                .post("{}".toRequestBody(json)).build()).execute().use {
+                assertEquals(401, it.code)
+                assertEquals("close", it.header("Connection"))
+            }
+            https.newCall(loginRequest(httpsBase)).execute().use {
+                assertEquals(401, it.code)
+                assertFalse(it.headers.names().contains("Set-Cookie"))
+            }
+            fun configure() = request("$httpBase/api/auth/configure")
+                .post("""{"enabled":true,"passcode":"2468","trustLocalhost":true}""".toRequestBody(json))
+            plain.newCall(configure().header("x-swonal-test-remote-ip", "192.168.0.142").build())
+                .execute().use { assertEquals(403, it.code) }
+            plain.newCall(configure().build()).execute().use { assertEquals(200, it.code) }
+
+            fun cookie(client: OkHttpClient, req: Request): Cookie = client.newCall(req).execute().use {
+                assertEquals(200, it.code)
+                checkNotNull(Cookie.parse(req.url, it.header("Set-Cookie")!!))
+            }
+            val login = loginRequest(httpsBase)
+            val secureCookie = cookie(https, login)
+            val plainCookie = cookie(plain, loginRequest(httpBase))
+            assertEquals("__Host-swonal_session", secureCookie.name)
+            assertTrue(secureCookie.secure)
+            assertTrue(secureCookie.matches(login.url))
+            assertFalse(secureCookie.matches(loginRequest(httpBase).url))
+            assertEquals("swonal_session", plainCookie.name)
+            assertFalse(plainCookie.secure)
+            val secureHeader = "${secureCookie.name}=${secureCookie.value}"
+            val plainHeader = "${plainCookie.name}=${plainCookie.value}"
+            fun assertCameraAccess(header: String?, status: Int) {
+                https.newCall(trainerCamera(header).build()).execute().use { assertEquals(status, it.code) }
+            }
+            assertCameraAccess(secureHeader, 204)
+            assertCameraAccess(plainHeader, 401)
+            assertCameraAccess("${secureCookie.name}=${plainCookie.value}", 401)
+
+            listener.refresh(true, setOf("192.168.0.141", "10.0.0.12"))
+            val refreshed = checkNotNull(listener.connection.value)
+            assertEquals(httpsPort, refreshed.port)
+            assertEquals(first.caFileSha256, refreshed.caFileSha256)
+            assertEquals(caPem, downloadCa())
+            val sans = peerCertificate().subjectAlternativeNames.map { it[1] }.toSet()
+            assertTrue(sans.containsAll(listOf("192.168.0.141", "10.0.0.12")))
+            assertFalse("192.168.0.140" in sans)
+            assertCameraAccess(secureHeader, 204)
+
+            val logoutRequest = request("$httpsBase/api/auth/logout")
+                .header("x-swonal-test-remote-ip", "192.168.0.142")
+                .header("Cookie", secureHeader)
+                .post("".toRequestBody()).build()
+            val logout = cookie(https, logoutRequest)
+            assertEquals(secureCookie.name, logout.name)
+            assertTrue(logout.secure)
+            assertEquals(Long.MIN_VALUE, logout.expiresAt)
+            assertCameraAccess(secureHeader, 401)
+
+            listener.refresh(false, emptySet())
+            plain.newCall(request("$httpBase/api/tls/ca.crt").build()).execute().use { assertEquals(404, it.code) }
+        } finally {
+            listener.refresh(false, emptySet())
+            http.stopServer()
+            testScope.cancel()
         }
     }
 

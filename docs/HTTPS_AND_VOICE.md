@@ -33,9 +33,9 @@ To let you use the **Mic** toggle in the Phone Companion (great for wearing AirP
 
 ### How On-Device HTTPS Works
 - When enabled, the Tonal tablet generates a **device-local RSA-2048 Root CA** and a server certificate containing your Tonal's LAN IP address(es) + `127.0.0.1` + `localhost` in its Subject Alternative Names (SAN).
-- The private key never leaves the Tonal's app-private storage (`filesDir/tls/swonal-local-https.p12`).
+- The private keys never leave the Tonal's app-private storage (`filesDir/tls/swonal-local-https.p12`).
 - Your existing HTTP Companion stays running on **`http://<TONAL_IP>:53013/companion`**, while the encrypted HTTPS Companion runs side-by-side on **`https://<TONAL_IP>:53443/companion`** (with `wss://` WebSockets).
-- The public Root CA certificate is served over HTTP at **`http://<TONAL_IP>:53013/api/tls/ca.crt`** so your phone can download and trust it once.
+- The public Root CA certificate is served over HTTP at **`http://<TONAL_IP>:53013/api/tls/ca.crt`** for download. The trainer displays the SHA-256 of the exact file it serves.
 
 ### Step-by-Step Setup
 
@@ -45,19 +45,22 @@ To let you use the **Mic** toggle in the Phone Companion (great for wearing AirP
 3. Note the two URLs displayed in the status card:
    - **Root CA Cert:** `http://<TONAL_IP>:53013/api/tls/ca.crt`
    - **Companion TLS:** `https://<TONAL_IP>:53443/companion`
+   - **Root CA file SHA-256:** the two lines of hex digits shown on the trainer. The trainer’s **Phone** QR dialog also displays them.
 
-#### Step 2: Trust the Local Root CA on Your Phone (One-Time)
+#### Step 2: Verify the Root CA before installing it
 
-**iPhone / iPad (iOS / iPadOS):**
-1. Open **Safari** and visit `http://<TONAL_IP>:53013/api/tls/ca.crt`.
-2. Tap **Allow** to download the configuration profile (`Swonal Local Root CA`).
-3. Open **Settings → General → VPN & Device Management** (or **Profile Downloaded** at the top of Settings) → tap **Swonal Local Root CA** → tap **Install**.
-4. **Crucial iOS step:** Go to **Settings → General → About → Certificate Trust Settings** and toggle **ON** full trust for **Swonal Local Root CA**.
+Download `swonal-local-ca.crt` from the Root CA Cert URL and save it as a file. If the phone offers to install it immediately, cancel and save the file first. A trusted local file-hashing tool can calculate its SHA-256. For example, save the file to a trusted computer and run the command there.
 
-**Android Phone:**
-1. Open Chrome and visit `http://<TONAL_IP>:53013/api/tls/ca.crt` to download `swonal-local-ca.crt`.
-2. Open **Settings → Security & privacy → More security settings → Encryption & credentials → Install a certificate → CA certificate** (exact path varies slightly by manufacturer).
-3. Tap **Install anyway** and select the downloaded `swonal-local-ca.crt`.
+- macOS: `shasum -a 256 swonal-local-ca.crt`
+- Linux: `sha256sum swonal-local-ca.crt`
+- Windows PowerShell: `Get-FileHash .\swonal-local-ca.crt -Algorithm SHA256`
+
+Compare all 64 hex digits with **Root CA file SHA-256 on the physical trainer**. Ignore line breaks and letter case. Use the trainer display as the reference and a local hashing tool for the calculation. The download page and any checksum it supplies come over the same unverified connection. If the digests differ, discard the file.
+
+Install the exact file you verified. If you checked it on a computer, transfer that same file over USB or another trusted device-to-device transfer. Downloading it again requires checking the new file.
+
+- **iPhone / iPad:** Open the verified file and install the **Swonal Local Root CA** profile under **Settings → General → VPN & Device Management**. Then enable full trust under **Settings → General → About → Certificate Trust Settings**.
+- **Android:** Choose **Settings → Security & privacy → More security settings → Encryption & credentials → Install a certificate → CA certificate** and select the verified file. Menu names vary by manufacturer.
 
 #### Step 3: Open Companion over HTTPS & Use Voice
 1. On your phone, open **`https://<TONAL_IP>:53443/companion`**.
@@ -66,7 +69,7 @@ To let you use the **Mic** toggle in the Phone Companion (great for wearing AirP
 3. Speak commands through your phone or AirPods — the phone browser transcribes speech via the Web Speech API and sends the command over encrypted HTTPS/WSS to the Tonal's AI Coach engine, which executes weight, mode, and exercise changes in real time.
 
 > [!NOTE]
-> If your Tonal's LAN IP address changes later (e.g. DHCP lease change), Swonal automatically regenerates the server certificate with the new LAN IP SAN. Setting a static DHCP reservation for your Tonal in your router is recommended so you never need to re-trust the CA.
+> When the trainer’s LAN addresses change, Swonal refreshes the HTTPS listener and keeps the same root CA. A trainer upgrading from an older Swonal keystore may need to verify and install a new root once when that keystore first needs a replacement server certificate. Rescan the trainer’s QR code to use the new address.
 
 ---
 

@@ -445,6 +445,8 @@ class SwonalRepository(
     val agentCallConfigStore: com.swonal.kiosk.agent.AgentCallConfigStore =
         com.swonal.kiosk.agent.AgentCallConfigStore(localDb, secretCipher)
 
+    val trainerCamera = com.swonal.kiosk.server.TrainerCameraPreview()
+
     private val _wsBroadcastFlow = MutableSharedFlow<String>(extraBufferCapacity = 64)
     val wsBroadcastFlow: SharedFlow<String> = _wsBroadcastFlow.asSharedFlow()
 
