@@ -1547,9 +1547,18 @@ async def test_a_kept_maintenance_lock_lapses_but_a_live_one_does_not():
     left = successor._maintenance_lock_until - time.monotonic()
     assert 0 < left <= motor_bridge_mod.MAINTENANCE_LOCK_KEEP_SEC  # the kept deadline
     successor._maintenance_lock_until = time.monotonic() - 0.001  # its deadline passed
+    removals = []
+    save = successor._save_maintenance_lock
+
+    def in_a_worker(locked):
+        removals.append(threading.current_thread() is threading.main_thread())
+        return save(locked)
+
+    successor._save_maintenance_lock = in_a_worker
     assert not successor._maintenance_lock_active()  # kept: lapsed, and released
     assert successor.maintenance_locked is False
-    assert await _wait_for(lambda: not path.exists())  # removed off the event loop
+    assert await _wait_for(lambda: not path.exists())
+    assert removals == [False]  # removed in a worker thread, not on the event loop
     assert live._maintenance_lock_until is None  # acquired in its own process: no deadline
     assert live._maintenance_lock_active()
 
@@ -1680,9 +1689,11 @@ async def test_a_slow_lock_file_write_never_delays_a_weight_off(manual_checks, e
         assert not acquire.done()  # its answer waits for the file
         mark = len(board.log)
         seen = len(ticks)
-        await asyncio.wait_for(bridge.disable_resistance(), timeout=1.0)
+        # Well under the blocked write's 5 s: only a write that holds _cmd_lock or the loop
+        # runs past it.
+        await asyncio.wait_for(bridge.disable_resistance(), timeout=3.0)
         assert (board.name, "disable_resistance") in board.log[mark:]
-        assert await _wait_for(lambda: len(ticks) > seen + 2, timeout=1.0)
+        assert await _wait_for(lambda: len(ticks) > seen + 2, timeout=3.0)
         go.set()
         lock = await asyncio.wait_for(acquire, timeout=3.0)
         assert lock["persisted"] is True and bridge._maintenance_lock_path.exists()

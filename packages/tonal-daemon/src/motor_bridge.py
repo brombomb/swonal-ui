@@ -1271,6 +1271,7 @@ class MotorBridge:
         # _persist_maintenance_lock()), one at a time in the order they were asked for.
         self._lock_persist_lock = asyncio.Lock()
         self._lock_persist_tasks: set = set()
+        self._lock_persist_failing = False  # logs a repeated failure once (a keeper retries)
         self.cable_zero_offsets = {"left": 0.0, "right": 0.0}
         self.last_calibrated_at: Optional[float] = None
 
@@ -2925,9 +2926,9 @@ class MotorBridge:
         async with self._lock_persist_lock:
             locked = self.maintenance_locked
             loop = asyncio.get_running_loop()
-            # Shielded: the thread finishes its write anyway, and the next write must not start
-            # beside it, so this one keeps _lock_persist_lock until it does.
-            return await asyncio.shield(
+            # Even if this task is cancelled: the thread finishes its write anyway, and the next
+            # write must not start beside it, so this one keeps _lock_persist_lock until it does.
+            return await _finish_even_if_cancelled(
                 loop.run_in_executor(None, self._save_maintenance_lock, locked)
             )
 
@@ -2961,8 +2962,13 @@ class MotorBridge:
                     os.fsync(f.fileno())
                 os.replace(str(tmp), str(path))
         except Exception as exc:
-            logger.warning("Could not keep the maintenance lock in %s: %s", path, exc)
+            # Once per run of failures: a kiosk keeper re-acquiring every second must not flood
+            # the log of a full disk.
+            log = logger.debug if self._lock_persist_failing else logger.warning
+            log("Could not keep the maintenance lock in %s: %s", path, exc)
+            self._lock_persist_failing = True
             return False
+        self._lock_persist_failing = False
         return True
 
     def _toggle_turns_off(self) -> bool:
