@@ -1675,8 +1675,11 @@ object AppUpdateManager {
         if (isUpdateInProgress.get() || daemonHandoffInProgress.get()) return
         val (store, raw, decision) = withContext(Dispatchers.IO) {
             val store = PendingInstall.store(context)
-            // A read that keeps failing reads as an unreadable record (locked), never as no record.
-            val raw = PendingInstall.readForStartup(store)
+            // A read that keeps failing reads as an unreadable record (locked), never as no record. A
+            // malformed record is re-stamped with this boot, so it locks this boot only.
+            val raw = PendingInstall.restampMalformed(
+                store, PendingInstall.readForStartup(store), PendingInstall.currentBootId(), PendingInstall.currentElapsedMs()
+            )
             val record = PendingInstall.decode(raw)
             val sameBoot = record != null &&
                 PendingInstall.sameBoot(record, PendingInstall.currentBootId(), PendingInstall.currentElapsedMs())

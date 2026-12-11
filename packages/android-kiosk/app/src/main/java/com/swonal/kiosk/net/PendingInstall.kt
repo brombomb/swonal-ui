@@ -117,6 +117,34 @@ internal object PendingInstall {
         )
     }
 
+    /**
+     * True if [raw] is stored but doesn't parse as a record. Not for null (no record) or
+     * [UNREADABLE] (the read itself failed: nothing was seen, so nothing is rewritten).
+     */
+    fun isMalformed(raw: String?): Boolean {
+        if (raw == null || raw == UNREADABLE) return false
+        val parts = raw.split('|')
+        return parts.size !in 5..6 || parts[0] != FORMAT
+    }
+
+    /**
+     * A malformed record names no boot and decodes with uptime 0, so it would read as this boot
+     * after every reboot and lock the motor each time. Startup replaces it with a well-formed record
+     * of an unknown install in this boot ([bootId], [elapsedMs], no APK stamp): this boot still
+     * keeps the motor locked until reboot, and the next boot drops it as an earlier boot's, as for
+     * any record. Written only if the store still holds [raw] (serialized with [write]). Returns the
+     * record to decide on: the new one, or [raw] if it isn't malformed or the write failed (then this
+     * boot stays locked, and the next start tries again).
+     */
+    fun restampMalformed(store: Store, raw: String?, bootId: String?, elapsedMs: Long): String? {
+        if (!isMalformed(raw)) return raw
+        val fresh = encode(Record(bootId.orEmpty(), elapsedMs, stampBefore = null, restartDaemon = true))
+        val written = synchronized(storeLock) {
+            runCatching { store.read() == raw && store.write(fresh) }.getOrDefault(false)
+        }
+        return if (written) fresh else raw
+    }
+
     /** Same boot by boot id; without one, by uptime, which only grows within a boot (unsure counts as the same boot). */
     fun sameBoot(record: Record, currentBootId: String?, currentElapsedMs: Long): Boolean =
         if (record.bootId.isNotEmpty() && !currentBootId.isNullOrEmpty()) {
