@@ -4789,14 +4789,14 @@ async def test_weight_off_queued_behind_refused_presses_does_not_wait_for_them(
     bridge, first, _gate = _link_bridge_with_reconnect(monkeypatch, tmp_path, log)
     await bridge.initialize()
     monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 1e9)  # only the refusal acts
-    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.5)  # after bring-up
+    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 1.0)  # after bring-up
     presses: list = []
     weight_off = None
     held = False
     try:
         bridge.set_button_engage_hold(True)
         first._new_sample(device_enabled=True)  # the board latched button 2 on by itself
-        first.sends_samples = False  # no press can confirm off: each waits 0.5 s
+        first.sends_samples = False  # no press can confirm off: each waits 1 s
         await bridge._cmd_lock.acquire()  # another command holds the lock
         held = True
         for _ in range(3):
@@ -4812,7 +4812,7 @@ async def test_weight_off_queued_behind_refused_presses_does_not_wait_for_them(
         bridge._cmd_lock.release()
         held = False
         await asyncio.wait_for(weight_off, 3.0)
-        assert time.monotonic() - released < 0.35  # not 3 confirmations (1.5 s and more)
+        assert time.monotonic() - released < 0.8  # not 3 confirmations (3 s and more)
         assert not all(p.done() for p in presses)  # it didn't wait for them
         for press in presses:
             with pytest.raises(StepLoadPendingRefused):
@@ -4860,6 +4860,64 @@ async def test_queued_toggle_that_would_engage_ignores_the_weight_off_bypass(
             bridge._cmd_lock.release()
         await _finish_task(toggle)
         await _stop_loop(bridge)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ticks", range(8))
+async def test_weight_off_woken_by_a_bypass_that_closes_at_once_is_still_waited_for(ticks):
+    """A WEIGHT OFF waiting for the lock is woken when the bypass opens, but the lock holder
+    may close it again (drain its WEIGHT OFFs and leave) within a few loop iterations, e.g. a
+    held press whose write failed at once. The WEIGHT OFF's write must then go out either while
+    the bypass is open, so the holder's drain waits for it, or under the lock: never after that
+    drain without the lock, beside the next lock holder."""
+    bridge = MotorBridge(make_test_config(mock_mode=True))
+    bridge.mock_mode = False
+    # first: the first holder has the lock; between: it released it; next: the next holder has
+    # it; after: the next holder released it
+    seen: dict = {"phase": "first", "drained": False}
+    writes: list = []
+
+    async def disable():
+        writes.append(
+            {
+                "open": bridge._bring_up_active,
+                "drained": seen["drained"],
+                "phase": seen["phase"],
+                "locked": bridge._cmd_lock.locked(),
+            }
+        )
+        await asyncio.sleep(0.01)
+
+    bridge._controller = SimpleNamespace(is_open=True, disable_resistance=disable, telemetry=None)
+    lock = bridge._cmd_lock
+    await lock.acquire()  # the lock holder, bypass closed
+    weight_off = asyncio.ensure_future(bridge.disable_resistance())
+    try:
+        for _ in range(3):
+            await asyncio.sleep(0)
+        bridge._bring_up_offs = []
+        bridge._bring_up_active = True  # the holder opens the bypass ...
+        for _ in range(ticks):
+            await asyncio.sleep(0)
+        assert await bridge._end_bring_up_offs() is None  # ... drains it and closes it
+        seen["drained"] = True
+        lock.release()
+        seen["phase"] = "between"
+        await lock.acquire()  # the next lock holder
+        seen["phase"] = "next"
+        lock.release()
+        seen["phase"] = "after"
+        await asyncio.wait_for(weight_off, 2.0)
+        assert len(writes) == 1
+        write = writes[0]
+        # Inside the bypass before the holder's drain, or holding the lock itself: before the
+        # next holder (it stayed queued) or after it (it queued again).
+        assert (write["open"] and not write["drained"] and write["phase"] == "first") or (
+            write["phase"] in ("between", "after") and write["locked"]
+        )
+        assert bridge._bring_up_offs == []  # nothing left that no one waits for
+    finally:
+        await _finish_task(weight_off)
 
 
 def test_latch_watch_end_counts_every_frame_the_tap_recorded():

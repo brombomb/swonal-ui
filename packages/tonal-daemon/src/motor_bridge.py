@@ -1601,39 +1601,47 @@ class MotorBridge:
         disengage (up to HELD_PRESS_CONFIRM_CAP_SEC each), and a WEIGHT OFF queued behind them
         checked the bypass only before it started waiting. Now it checks again each time the
         bypass opens, so it goes out as soon as the first of those presses takes the lock, not
-        after all of them. Yields False while holding the lock (released on exit)."""
-        acquire = asyncio.ensure_future(self._cmd_lock.acquire())
-        bypass = False
-        try:
-            while not acquire.done():
-                waiter = asyncio.get_event_loop().create_future()
-                self._weight_off_bypass_waiters.append(waiter)
-                try:
-                    await asyncio.wait({acquire, waiter}, return_when=asyncio.FIRST_COMPLETED)
-                finally:
-                    if waiter in self._weight_off_bypass_waiters:
-                        self._weight_off_bypass_waiters.remove(waiter)
-                if (
-                    not acquire.done()
-                    and self._can_preempt_bring_up()
-                    and (turns_off is None or turns_off())
-                ):
-                    # Leave the queue: Lock.acquire() gives up its place (and wakes the next
-                    # waiter if it had just been handed the lock). If it got the lock anyway, the
-                    # write goes out under it.
+        after all of them. Yields False while holding the lock (released on exit).
+
+        The bypass is checked again right before yielding True, with no await between that check
+        and the caller's write (_disengage_during_bring_up() appends it to _bring_up_offs at once),
+        so the lock holder still waits for that write. If the bypass closed while this left the
+        queue, it queues for the lock again, at the back (a later engage may then go first; this
+        WEIGHT OFF follows it)."""
+
+        def bypass_usable() -> bool:
+            return self._can_preempt_bring_up() and (turns_off is None or turns_off())
+
+        while True:
+            acquire = asyncio.ensure_future(self._cmd_lock.acquire())
+            try:
+                while not acquire.done():
+                    waiter = asyncio.get_event_loop().create_future()
+                    self._weight_off_bypass_waiters.append(waiter)
+                    try:
+                        await asyncio.wait({acquire, waiter}, return_when=asyncio.FIRST_COMPLETED)
+                    finally:
+                        if waiter in self._weight_off_bypass_waiters:
+                            self._weight_off_bypass_waiters.remove(waiter)
+                    if not acquire.done() and bypass_usable():
+                        # Leave the queue: Lock.acquire() gives up its place (and wakes the next
+                        # waiter if it had just been handed the lock). If it got the lock anyway,
+                        # the write goes out under it.
+                        acquire.cancel()
+                        await asyncio.gather(acquire, return_exceptions=True)
+                        break
+            except BaseException:
+                if acquire.done() and not acquire.cancelled() and acquire.exception() is None:
+                    self._cmd_lock.release()
+                else:
                     acquire.cancel()
-                    await asyncio.gather(acquire, return_exceptions=True)
-                    bypass = acquire.cancelled()
-                    break
-        except BaseException:
-            if acquire.done() and not acquire.cancelled() and acquire.exception() is None:
-                self._cmd_lock.release()
-            else:
-                acquire.cancel()
-            raise
-        if bypass:
-            yield True
-            return
+                raise
+            if not acquire.cancelled():
+                break  # holds the lock
+            if bypass_usable():
+                yield True
+                return
+            # The bypass closed while this left the queue: queue again.
         acquire.result()
         try:
             yield False
