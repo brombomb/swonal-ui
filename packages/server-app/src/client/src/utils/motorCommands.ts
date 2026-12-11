@@ -15,19 +15,25 @@ export interface WeightLoad {
    * and [weightLb], the step's own weight, only where it has none to give (Auto-Adjust off, or a kiosk too old to
    * know AUTO step loads). While it can't tell the lifter's AUTO weight yet it refuses the load (AUTO_UNKNOWN) rather
    * than load [weightLb]. server-app has no Auto-Adjust, so its flagged set_weight carries the step's own weight.
+   * `oneStepRoutine` (this client's own, not sent): the step is its routine's only one, so that refusal can't be
+   * answered by going to the step again ([AUTO_UNKNOWN_ONE_STEP]).
    */
-  auto?: { exerciseId: string; targetReps: number };
+  auto?: { exerciseId: string; targetReps: number; oneStepRoutine?: true };
 }
 
 /** The load a routine [step] asks for: its weight, mode and modifier, and for an AUTO step what picks the lifter's. */
 export function routineStepLoad(
-  step: Pick<RoutineStep, 'targetWeightLb' | 'mode' | 'modifierPct' | 'autoWeight' | 'exerciseId' | 'targetReps'>
+  step: Pick<RoutineStep, 'targetWeightLb' | 'mode' | 'modifierPct' | 'autoWeight' | 'exerciseId' | 'targetReps'>,
+  routineStepCount?: number
 ): WeightLoad {
+  const oneStep = routineStepCount === 1 ? { oneStepRoutine: true as const } : {};
   return {
     weightLb: step.targetWeightLb,
     mode: step.mode,
     modifierPct: step.modifierPct,
-    ...(step.autoWeight === true ? { auto: { exerciseId: step.exerciseId, targetReps: step.targetReps } } : {}),
+    ...(step.autoWeight === true
+      ? { auto: { exerciseId: step.exerciseId, targetReps: step.targetReps, ...oneStep } }
+      : {}),
   };
 }
 
@@ -94,6 +100,8 @@ export function stepLoadStatusNotice(status: Pick<StepLoadStatus, 'state' | 'mes
 export interface SentStepLoad {
   id: string;
   seq: number;
+  /** An AUTO step that is its routine's only one, as it was sent ([WeightLoad.auto]). */
+  oneStepRoutine?: true;
 }
 
 /**
@@ -158,7 +166,8 @@ export function switchWeightStillDue(userId: string, atSwitch: ActiveLifterRepor
  * it) is shown too, even when that newer load was sent before the refusal came back; one for a step the lifter has
  * left is not, even the newest load when the step change that left it sent none. `sentAtSeq`: the refused load's
  * own [SentStepLoad.seq], so a newer load sent since doesn't keep the notice past the next step change
- * (stepChangeClearsStepLoadRefusal).
+ * (stepChangeClearsStepLoadRefusal). A refused load sent for a routine's only step ([SentStepLoad.oneStepRoutine]):
+ * the kiosk's "go to the step again" can't be done (Next and Prev don't move), so its notice is AUTO_UNKNOWN_ONE_STEP.
  */
 export function stepLoadAnswerEffect(
   status: Pick<StepLoadStatus, 'id' | 'state' | 'message' | 'reason'>,
@@ -171,13 +180,20 @@ export function stepLoadAnswerEffect(
   if (notice !== null && status.state === 'refused' && status.reason === 'AUTO_UNKNOWN') {
     // The newest load too, only while it is the step shown's: a step change that sends none leaves it newest.
     const sent = stepLoads.find((load) => load.id === status.id);
-    return sent ? { show: notice, untilStepChanges: true, sentAtSeq: sent.seq } : null;
+    if (!sent) return null;
+    return { show: sent.oneStepRoutine ? AUTO_UNKNOWN_ONE_STEP : notice, untilStepChanges: true, sentAtSeq: sent.seq };
   }
   if (status.id !== newestId) return null;
   if (notice) return { show: notice };
   return noticeStepLoadId !== null ? 'clear' : null;
 }
 
+/**
+ * An AUTO_UNKNOWN refusal's notice in a one-step routine ([stepLoadAnswerEffect]): the kiosk's own message tells the
+ * lifter to go to the step again, which a routine with no other step can't do.
+ */
+export const AUTO_UNKNOWN_ONE_STEP =
+  "The kiosk was still loading this lifter's AUTO weight, so this step's attachment and weight were not loaded. Set them yourself before lifting.";
 export const ACCESSORY_REFUSED_WEIGHT_ON = 'Turn the weight off first to change the attachment.';
 export const WEIGHT_REFUSED_WEIGHT_ON = 'Turn the weight off first to change the weight.';
 export const LOAD_REFUSED_LINK_LOST = "The motor is reconnecting, so that change didn't load. Try again once it is back.";
