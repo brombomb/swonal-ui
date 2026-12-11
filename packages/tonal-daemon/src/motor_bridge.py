@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import collections
 import contextlib
 import glob
 import inspect
@@ -382,6 +383,77 @@ class LinkLostDuringBringUpError(RuntimeError):
     does after any link loss (new link, disengage first and confirmed).
     """
 
+class _CommandLock:
+    """The command lock (MotorBridge._cmd_lock): an asyncio.Lock with strict FIFO hand-off, plus
+    a place in the queue that can be taken without awaiting (reserve()) and given up again
+    (withdraw()).
+
+    A WEIGHT OFF waiting for the lock must also be able to go past it when the WEIGHT OFF bypass
+    opens (MotorBridge._cmd_lock_or_weight_off_bypass()), so it can't simply await acquire(). It
+    reserves its place before its first await, so a command that asks for the lock after it
+    still queues behind it, as with ``async with``.
+
+    release() hands the lock straight to the oldest live waiter (it stays locked meanwhile),
+    otherwise frees it. Not thread-safe: used from the event loop only, like asyncio.Lock."""
+
+    def __init__(self) -> None:
+        self._locked = False
+        self._waiters: collections.deque = collections.deque()
+
+    def locked(self) -> bool:
+        return self._locked
+
+    def reserve(self) -> asyncio.Future:
+        """Take a place in the queue now. The future's result is set once the lock is handed to
+        it; if the lock is free and nobody waits, it is taken at once (the future is done)."""
+        fut = asyncio.get_event_loop().create_future()
+        if not self._locked and all(w.done() for w in self._waiters):
+            self._locked = True
+            fut.set_result(True)
+        else:
+            self._waiters.append(fut)
+        return fut
+
+    def withdraw(self, fut: asyncio.Future) -> None:
+        """Give up a place from reserve(): released (to the next waiter) if the lock was already
+        handed to it, otherwise taken out of the queue. Once per reservation."""
+        if fut.done() and not fut.cancelled():
+            self.release()
+            return
+        fut.cancel()
+        try:
+            self._waiters.remove(fut)
+        except ValueError:
+            pass
+
+    async def acquire(self) -> bool:
+        fut = self.reserve()
+        if not fut.done():
+            try:
+                await fut
+            except BaseException:
+                # Cancelled while waiting: if the lock was handed over meanwhile, pass it on.
+                self.withdraw(fut)
+                raise
+        return True
+
+    def release(self) -> None:
+        if not self._locked:
+            raise RuntimeError("Lock is not acquired.")
+        while self._waiters:
+            fut = self._waiters.popleft()
+            if not fut.done():
+                fut.set_result(True)  # handed over: stays locked
+                return
+        self._locked = False
+
+    async def __aenter__(self) -> None:
+        await self.acquire()
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        self.release()
+
+
 class _LatchSampleTap:
     """Collects the board's enable latch from every motor telemetry frame while capturing.
 
@@ -519,7 +591,7 @@ class MotorBridge:
 
         self.last_heartbeat = time.monotonic()
         self.last_interaction = time.monotonic()
-        self._cmd_lock = asyncio.Lock()
+        self._cmd_lock = _CommandLock()
         # WEIGHT OFF during a bring-up on a usable link (see disable_resistance()): while
         # _bring_up_link_unlocked() holds _cmd_lock, disable_resistance() (and a toggle that turns
         # the weight off) sends its disengage without waiting for the lock. The bring-up waits for
@@ -1603,69 +1675,44 @@ class MotorBridge:
         bypass opens, so it goes out as soon as the first of those presses takes the lock, not
         after all of them. Yields False while holding the lock (released on exit).
 
-        The bypass is checked again right before yielding True, with no await between that check
-        and the caller's write (_disengage_during_bring_up() appends it to _bring_up_offs at once),
-        so the lock holder still waits for that write. If the bypass closed while this left the
-        queue, it queues for the lock again, at the back (a later engage may then go first; this
-        WEIGHT OFF follows it)."""
+        It takes its place in the lock's queue (_CommandLock.reserve()) before its first await,
+        so a command that asks for the lock after it still runs after it, and an uncontended
+        WEIGHT OFF takes the free lock with no trip through the event loop (a closing WebSocket's
+        cleanup relies on that). Leaving for the bypass gives up that place (withdraw()) with no
+        await between the last bypass check and the caller's write
+        (_disengage_during_bring_up() appends it to _bring_up_offs at once), so the lock holder
+        still waits for that write."""
 
         def bypass_usable() -> bool:
             return self._can_preempt_bring_up() and (turns_off is None or turns_off())
 
         lock = self._cmd_lock
-        missing = object()
-        waiters = getattr(lock, "_waiters", missing)
-        if (
-            waiters is not missing
-            and not lock.locked()
-            and all(w.cancelled() for w in waiters or ())
-        ):
-            # Free and nobody queued (Lock keeps its queue in _waiters, None or a deque): take it
-            # now, as `async with self._cmd_lock` did. Lock.acquire() returns without yielding
-            # then, so an uncontended WEIGHT OFF runs without an extra trip through the event
-            # loop (where e.g. a closing WebSocket's cleanup could be cancelled before it).
-            await lock.acquire()
-            try:
-                yield False
-            finally:
-                lock.release()
+        place = lock.reserve()
+        bypass = False
+        try:
+            while not place.done():
+                waiter = asyncio.get_event_loop().create_future()
+                self._weight_off_bypass_waiters.append(waiter)
+                try:
+                    await asyncio.wait({place, waiter}, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    if waiter in self._weight_off_bypass_waiters:
+                        self._weight_off_bypass_waiters.remove(waiter)
+                if not place.done() and bypass_usable():
+                    lock.withdraw(place)  # out of the queue, synchronously
+                    bypass = True
+                    break
+        except BaseException:
+            # Cancelled while waiting: give up the place (or the lock, if just handed over).
+            lock.withdraw(place)
+            raise
+        if bypass:
+            yield True
             return
-
-        while True:
-            acquire = asyncio.ensure_future(self._cmd_lock.acquire())
-            try:
-                while not acquire.done():
-                    waiter = asyncio.get_event_loop().create_future()
-                    self._weight_off_bypass_waiters.append(waiter)
-                    try:
-                        await asyncio.wait({acquire, waiter}, return_when=asyncio.FIRST_COMPLETED)
-                    finally:
-                        if waiter in self._weight_off_bypass_waiters:
-                            self._weight_off_bypass_waiters.remove(waiter)
-                    if not acquire.done() and bypass_usable():
-                        # Leave the queue: Lock.acquire() gives up its place (and wakes the next
-                        # waiter if it had just been handed the lock). If it got the lock anyway,
-                        # the write goes out under it.
-                        acquire.cancel()
-                        await asyncio.gather(acquire, return_exceptions=True)
-                        break
-            except BaseException:
-                if acquire.done() and not acquire.cancelled() and acquire.exception() is None:
-                    self._cmd_lock.release()
-                else:
-                    acquire.cancel()
-                raise
-            if not acquire.cancelled():
-                break  # holds the lock
-            if bypass_usable():
-                yield True
-                return
-            # The bypass closed while this left the queue: queue again.
-        acquire.result()
         try:
             yield False
         finally:
-            self._cmd_lock.release()
+            lock.release()
 
     def _can_preempt_bring_up(self) -> bool:
         """True while _bring_up_link_unlocked() (or a refused button press confirming its

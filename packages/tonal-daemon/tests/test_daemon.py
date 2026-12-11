@@ -4808,12 +4808,17 @@ async def test_weight_off_queued_behind_refused_presses_does_not_wait_for_them(
             weight_off = asyncio.ensure_future(bridge.toggle_resistance())
         await asyncio.sleep(0.01)
         assert not weight_off.done()  # waiting for the lock, behind the presses
+        mark = len(log)  # before anything can write
         released = time.monotonic()
         bridge._cmd_lock.release()
         held = False
         await asyncio.wait_for(weight_off, 3.0)
         assert time.monotonic() - released < 0.8  # not 3 confirmations (3 s and more)
         assert not all(p.done() for p in presses)  # it didn't wait for them
+        # The first press's disengage, then the request's own: it went out itself, past the lock,
+        # not folded into a press's write.
+        disengages = [w for w in _motor_writes(log, first.name, mark) if w == "disable_resistance"]
+        assert disengages == ["disable_resistance", "disable_resistance"], disengages
         for press in presses:
             with pytest.raises(StepLoadPendingRefused):
                 await asyncio.wait_for(press, 5.0)
@@ -4920,7 +4925,112 @@ async def test_weight_off_woken_by_a_bypass_that_closes_at_once_is_still_waited_
         await _finish_task(weight_off)
 
 
-def test_uncontended_weight_off_runs_without_yielding_to_the_event_loop():
+@pytest.mark.asyncio
+@pytest.mark.parametrize("off", ["weight_off", "toggle"])
+async def test_weight_off_keeps_its_place_ahead_of_a_later_enable(monkeypatch, tmp_path, off):
+    """Another command holds the lock and the bypass is closed. A WEIGHT OFF (or a toggle that
+    turns the weight off), then an enable from another connection, ask for the lock in the same
+    loop iteration: the WEIGHT OFF queued first, so it runs first, and the newer engagement
+    stands (off, then on), as with a plain `async with` on main."""
+    log: list = []
+    bridge, first, _gate = _link_bridge_with_reconnect(monkeypatch, tmp_path, log)
+    await bridge.initialize()
+    held = False
+    tasks: list = []
+    try:
+        await bridge.enable_resistance()
+        assert bridge.weight_enabled is True
+        await bridge._cmd_lock.acquire()  # another command holds the lock
+        held = True
+        mark = len(log)
+        if off == "weight_off":
+            tasks.append(asyncio.ensure_future(bridge.disable_resistance()))
+        else:
+            tasks.append(asyncio.ensure_future(bridge.toggle_resistance()))
+        tasks.append(asyncio.ensure_future(bridge.enable_resistance()))
+        await asyncio.sleep(0.05)  # both are waiting for the lock
+        assert not any(t.done() for t in tasks)
+        bridge._cmd_lock.release()
+        held = False
+        await asyncio.wait_for(asyncio.gather(*tasks), 5.0)
+        writes = [w for w in _motor_writes(log, first.name, mark) if "resistance" in w]
+        assert writes == ["disable_resistance", "enable_resistance"], writes
+        assert bridge.weight_enabled is True  # the newer engagement stands
+        assert not bridge._cmd_lock.locked()
+    finally:
+        if held:
+            bridge._cmd_lock.release()
+        for task in tasks:
+            await _finish_task(task)
+        await _stop_loop(bridge)
+
+
+@pytest.mark.asyncio
+async def test_weight_off_that_leaves_for_the_bypass_frees_its_place_in_the_lock_queue():
+    """A WEIGHT OFF queued for the lock that goes past it when the bypass opens gives up its
+    place: once the holder releases, the lock goes to the next waiter, and ends free."""
+    bridge = MotorBridge(make_test_config(mock_mode=True))
+    bridge.mock_mode = False
+
+    async def disable():
+        await asyncio.sleep(0)
+
+    bridge._controller = SimpleNamespace(is_open=True, disable_resistance=disable, telemetry=None)
+    lock = bridge._cmd_lock
+    await lock.acquire()  # the holder
+    weight_off = asyncio.ensure_future(bridge.disable_resistance())
+    other = None
+    try:
+        await asyncio.sleep(0)
+        other = asyncio.ensure_future(lock.acquire())  # queued behind the WEIGHT OFF
+        await asyncio.sleep(0)
+        bridge._bring_up_offs = []
+        bridge._bring_up_active = True  # the holder opens the bypass
+        await asyncio.wait_for(weight_off, 2.0)  # sent without the lock
+        assert not other.done()
+        assert list(lock._waiters) == [w for w in lock._waiters if not w.done()]  # place given up
+        assert len(lock._waiters) == 1  # only the other waiter
+        assert await bridge._end_bring_up_offs() is None
+        lock.release()
+        await asyncio.wait_for(other, 2.0)  # the next waiter got it
+        assert lock.locked()
+        lock.release()
+        assert not lock.locked()
+        assert not lock._waiters  # no place left behind
+    finally:
+        await _finish_task(weight_off)
+        await _finish_task(other)
+
+
+@pytest.mark.asyncio
+async def test_weight_off_cancelled_right_after_the_lock_is_handed_to_it_passes_it_on():
+    """The holder releases the lock to a queued WEIGHT OFF, which is cancelled before it runs
+    (e.g. its WebSocket closed): the lock goes on to the next waiter, or ends free, never held
+    by nobody."""
+    bridge = MotorBridge(make_test_config(mock_mode=True))
+    bridge.mock_mode = False
+
+    async def disable():
+        await asyncio.sleep(0)
+
+    bridge._controller = SimpleNamespace(is_open=True, disable_resistance=disable, telemetry=None)
+    lock = bridge._cmd_lock
+    await lock.acquire()
+    weight_off = asyncio.ensure_future(bridge.disable_resistance())
+    await asyncio.sleep(0)
+    assert len(lock._waiters) == 1
+    lock.release()  # handed to the WEIGHT OFF's place ...
+    assert lock.locked()
+    weight_off.cancel()  # ... which is cancelled before it runs
+    with pytest.raises(asyncio.CancelledError):
+        await weight_off
+    assert not lock.locked()
+    await asyncio.wait_for(lock.acquire(), 1.0)  # free for the next command
+    lock.release()
+
+
+@pytest.mark.asyncio
+async def test_uncontended_weight_off_runs_without_yielding_to_the_event_loop():
     """With _cmd_lock free and nobody queued, WEIGHT OFF takes the lock and reaches its write (or
     here its link-lost refusal) without an extra trip through the event loop, as on main, where
     the WebSocket-disconnect cleanup relies on it: driven by hand, the coroutine finishes on its
