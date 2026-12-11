@@ -69,8 +69,23 @@ class DeviceVolumeWiringSourceTest {
             "com/swonal/kiosk/ui/dialogs/AgentCallDialog.kt"
         ).forEach { path ->
             val text = source(path)
+            // Asked once, and a muted answer stops the reply from being played.
             assertEquals(1, Regex("deviceVolume\\.ensureAudibleForSpeech\\(\\)").findAll(text).count(), path)
+            assertTrue(Regex("if \\(!app\\.deviceVolume\\.ensureAudibleForSpeech\\(\\)\\)").containsMatchIn(text), path)
         }
+        // The agent's skip still finishes the turn, so the call doesn't hang waiting for speech.
+        val agent = source("com/swonal/kiosk/ui/dialogs/AgentCallDialog.kt")
+        assertTrue(
+            Regex("if \\(!app\\.deviceVolume\\.ensureAudibleForSpeech\\(\\)\\)\\s*\\{\\s*onDone\\(\\)\\s*return").containsMatchIn(agent),
+            "the agent's muted skip doesn't call onDone()"
+        )
+    }
+
+    @Test
+    fun `the agent plays no reply by any route while the Tonal is muted`() {
+        val agent = source("com/swonal/kiosk/ui/dialogs/AgentCallDialog.kt")
+        val speak = agent.substringAfter("private fun speakSentence(").substringBefore("synthesizeSpeech(")
+        assertTrue("app.deviceVolume.speechSilenced" in speak, "the cloud MP3 reply isn't gated on the mute")
     }
 
     @Test
@@ -88,7 +103,10 @@ class DeviceVolumeWiringSourceTest {
         assertTrue("app.deviceVolume.restore()" in onResume, "onResume doesn't restore the saved volume")
 
         val keys = main.substringAfter("override fun dispatchKeyEvent(").substringBefore("\n    }\n")
-        assertTrue("app.deviceVolume.adoptCurrentLevel()" in keys, "volume keys don't save their level")
+        assertTrue(
+            "volumeKeys.beforeKey(" in keys && "volumeKeys.afterKey(" in keys,
+            "volume keys must be adopted only when they changed the stream"
+        )
 
         val flows = main.substringAfter("private fun observeStateFlows() {")
         assertTrue(
@@ -105,7 +123,14 @@ class DeviceVolumeWiringSourceTest {
         val main = source("com/swonal/kiosk/ui/MainActivity.kt")
         assertTrue("persist = !seekingDeviceVolume" in main, "the bottom bar's non-drag change isn't saved")
         val picker = source("com/swonal/kiosk/ui/dialogs/MusicPickerDialog.kt")
-        assertTrue("deviceVolume.setLevel(progress, persist = !dragging)" in picker, "the picker's non-drag change isn't saved")
+        assertTrue("deviceVolume.setLevel(progress, persist = !devVolDragging)" in picker, "the picker's non-drag change isn't saved")
+        assertTrue(
+            Regex("deviceVolume\\.state\\.collect\\s*\\{[^}]*renderDeviceVolume\\(").containsMatchIn(picker),
+            "the picker doesn't follow level changes made elsewhere"
+        )
+        // A drag cut off by the picker closing (or its row being rebuilt) is still saved.
+        val destroy = picker.substringAfter("override fun onDestroyView()").substringBefore("super.onDestroyView()")
+        assertTrue("saveInterruptedDeviceVolumeDrag(" in destroy, "a drag cut off by closing the picker isn't saved")
         assertTrue("deviceVolume.setLevel(it.progress, persist = true)" in picker, "the picker doesn't save on release")
     }
 
@@ -113,7 +138,10 @@ class DeviceVolumeWiringSourceTest {
     fun `volume keys in a dialog keep their level too`() {
         val dialogs = source("com/swonal/kiosk/ui/dialogs/DialogUiHelper.kt")
         val keys = dialogs.substringAfter("override fun dispatchKeyEvent(").substringBefore("\n            }\n")
-        assertTrue("KEYCODE_VOLUME_UP" in keys && "adoptCurrentLevel()" in keys, "dialog volume keys bypass the controller")
+        assertTrue(
+            "KEYCODE_VOLUME_UP" in keys && "beforeKey(" in keys && "afterKey(" in keys,
+            "dialog volume keys bypass the controller"
+        )
     }
 
     @Test

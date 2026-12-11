@@ -630,7 +630,9 @@ class AgentCallDialog : BaseSwonalDialog() {
             onFinished()
             return
         }
-        if (repo.uiStateFlow.value.soundMuted) {
+        // Sound Mute, or the Tonal muted with the speaker icon: play nothing, by any route (the cloud MP3
+        // too), and finish the turn as if the sentence was spoken.
+        if (repo.uiStateFlow.value.soundMuted || app.deviceVolume.speechSilenced) {
             onFinished()
             return
         }
@@ -719,8 +721,11 @@ class AgentCallDialog : BaseSwonalDialog() {
             }
         }
         // Make the Tonal's speaker audible (an unmuted 0 rises to 60%), unless the lifter muted it with
-        // the speaker icon: then the voice stays silent.
-        app.deviceVolume.ensureAudibleForSpeech()
+        // the speaker icon: then the reply isn't played.
+        if (!app.deviceVolume.ensureAudibleForSpeech()) {
+            onDone()
+            return
+        }
         val uttId = "agent_call_${System.currentTimeMillis()}"
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) = Unit

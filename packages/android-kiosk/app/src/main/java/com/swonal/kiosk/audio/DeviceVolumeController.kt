@@ -47,25 +47,39 @@ class DeviceVolumeController(
     private var lastAudibleIndex: Int = DeviceVolumePolicy.NONE
 
     /**
+     * True once [state] holds a real level, restored from preferences or adopted from the stream.
+     * Until then [state] is a placeholder, and its 0 is not a level anyone chose. It gates only the
+     * public actions ([setLevel], [toggleMute], [ensureAudibleForSpeech]), never the stream writes
+     * themselves, so a caller can still force the stream to 0 before a level is known.
+     */
+    private var known = false
+
+    /**
+     * True while the coach and agent must not be heard (the Tonal is muted). Playback owners check it
+     * before playing a reply by any route, so a stream that something raised behind the mute still
+     * plays nothing. While no real level is known yet, the saved mute decides.
+     */
+    val speechSilenced: Boolean
+        get() = if (known) DeviceVolumePolicy.speechIndex(_state.value) == null else prefs.deviceVolumeMuted
+
+    /**
      * Puts the saved level (or 0 while muted) back on the stream. The first run saves the stream's
      * current level instead, without changing the music stream (only `STREAM_SYSTEM` is brought in step).
+     * When Android won't report the volume range (or the first run's level), nothing is saved or
+     * changed and the next call tries again.
      */
     fun restore() {
-        val max = readMax()
+        val max = readMaxOrNull() ?: return
         val saved = prefs.deviceVolumeIndex
         if (saved == DeviceVolumePolicy.NONE) {
-            val current = readIndex()
-            if (current == null) {
-                // Nothing to adopt yet: keep the first run pending, the next restore() tries again.
-                _state.value = _state.value.copy(maxIndex = max)
-                return
-            }
+            // Nothing to adopt yet when the level can't be read: keep the first run pending.
+            val current = readIndex() ?: return
             val adopted = DeviceVolumePolicy.clampIndex(current, max)
             lastAudibleIndex = DeviceVolumePolicy.nextLastAudible(DeviceVolumePolicy.NONE, adopted)
             val next = DeviceVolumeState(savedIndex = adopted, maxIndex = max, muted = false)
             persist(next)
             mirrorSystem(next.effectiveIndex, max)
-            _state.value = next
+            publish(next)
             return
         }
         lastAudibleIndex = prefs.deviceVolumeLastAudibleIndex
@@ -75,15 +89,20 @@ class DeviceVolumeController(
             muted = prefs.deviceVolumeMuted
         )
         applyToStreams(next)
-        _state.value = next
+        publish(next)
     }
 
     /**
      * A volume bar moved to [index]. Unmutes. [persist] is false while dragging (the stream follows
      * the finger) and true on release, so preferences are written once per drag; a change that isn't a
-     * drag passes true.
+     * drag passes true. Ignored while the level is still unknown (Android won't report the range), so
+     * nothing scaled against a guessed range is saved: callers scale [index] against [state]'s range,
+     * so the call that first makes the range known is dropped too, and the bars re-render with the
+     * real range.
      */
     fun setLevel(index: Int, persist: Boolean) {
+        val wasKnown = known
+        if (!ensureKnown() || !wasKnown) return
         val current = _state.value
         val next = current.copy(savedIndex = DeviceVolumePolicy.clampIndex(index, current.maxIndex), muted = false)
         if (persist) {
@@ -93,27 +112,37 @@ class DeviceVolumeController(
             persist(next)
         }
         applyToStreams(next)
-        _state.value = next
+        publish(next)
     }
 
-    /** The speaker icon: mute an audible Tonal, or unmute a silent one (see [DeviceVolumePolicy.toggled]). */
+    /**
+     * The speaker icon: mute an audible Tonal, or unmute a silent one (see [DeviceVolumePolicy.toggled]).
+     * Ignored while the level is still unknown, like [setLevel].
+     */
     fun toggleMute() {
+        if (!ensureKnown()) return
         val next = DeviceVolumePolicy.toggled(_state.value, lastAudibleIndex)
         lastAudibleIndex = DeviceVolumePolicy.nextLastAudible(lastAudibleIndex, next.savedIndex)
         persist(next)
         applyToStreams(next)
-        _state.value = next
+        publish(next)
     }
 
     /**
-     * A hardware volume key changed the stream itself: keep that level as the lifter's choice. A key
-     * that left the stream where it was (key-up, volume down at 0) changes nothing, so it can't turn
-     * a mute into a level of 0 that the coach would raise.
+     * A hardware volume key changed the stream itself: keep that level as the lifter's choice. Call it
+     * only for a key that changed the stream ([VolumeKeyAdoption] decides). A stream already at the
+     * effective level changes nothing, so it can't turn a mute into a level of 0 that the coach would
+     * raise.
      */
     fun adoptCurrentLevel() {
         val current = readIndex() ?: return
-        if (current == _state.value.effectiveIndex) return
-        val max = readMax()
+        if (known && current == _state.value.effectiveIndex) return
+        val max = readMaxOrNull() ?: return
+        // restore() never got far enough to load the saved last audible level: load it now, so
+        // adopting a key press doesn't overwrite it with nothing.
+        if (!known && prefs.deviceVolumeIndex != DeviceVolumePolicy.NONE) {
+            lastAudibleIndex = prefs.deviceVolumeLastAudibleIndex
+        }
         val next = DeviceVolumeState(
             savedIndex = DeviceVolumePolicy.clampIndex(current, max),
             maxIndex = max,
@@ -122,16 +151,21 @@ class DeviceVolumeController(
         lastAudibleIndex = DeviceVolumePolicy.nextLastAudible(lastAudibleIndex, next.savedIndex)
         persist(next)
         mirrorSystem(next.effectiveIndex, max)
-        _state.value = next
+        publish(next)
     }
 
     /**
      * Before the coach or agent speaks: makes the voice audible unless the lifter muted the Tonal.
-     * Returns false while muted (the stream is held at 0, so the voice stays silent); otherwise raises a
-     * level of 0 to [DeviceVolumePolicy.speechFallbackIndex] (saved, like a slider change), puts a level
-     * that drifted back on the stream, and returns true.
+     * Returns false while muted (the stream is held at 0, and the caller must not play the reply);
+     * otherwise raises a level of 0 to [DeviceVolumePolicy.speechFallbackIndex] (saved, like a slider
+     * change), puts a level that drifted back on the stream, and returns true.
+     *
+     * While no real level is known yet (Android won't report the volume), it changes and saves
+     * nothing: a placeholder 0 is not a level the lifter chose. It then returns false only when the
+     * saved choice is muted.
      */
     fun ensureAudibleForSpeech(): Boolean {
+        if (!ensureKnown()) return !prefs.deviceVolumeMuted
         val current = _state.value
         val level = DeviceVolumePolicy.speechIndex(current)
         if (level == null) {
@@ -145,8 +179,22 @@ class DeviceVolumeController(
             persist(next)
         }
         applyToStreams(next)
-        _state.value = next
+        publish(next)
         return true
+    }
+
+    /** The `STREAM_MUSIC` index right now, or null when Android won't report it. */
+    fun currentStreamIndex(): Int? = readIndex()
+
+    /** Retries [restore] while the level is still unknown; true once a real level is known. */
+    private fun ensureKnown(): Boolean {
+        if (!known) restore()
+        return known
+    }
+
+    private fun publish(next: DeviceVolumeState) {
+        known = true
+        _state.value = next
     }
 
     private fun persist(state: DeviceVolumeState) {
@@ -177,10 +225,13 @@ class DeviceVolumeController(
         }.onFailure { warn("Couldn't keep the system volume in step", it) }
     }
 
-    private fun readMax(): Int =
-        runCatching { DeviceVolumePolicy.safeMax(volumes.maxIndex(AudioManager.STREAM_MUSIC)) }
+    /** `STREAM_MUSIC`'s maximum, or null when Android won't report a usable one (read refused, or 0). */
+    private fun readMaxOrNull(): Int? {
+        val max = runCatching { volumes.maxIndex(AudioManager.STREAM_MUSIC) }
             .onFailure { warn("Couldn't read the device volume range", it) }
-            .getOrElse { _state.value.maxIndex }
+            .getOrNull()
+        return max?.takeIf { it > 0 }
+    }
 
     private fun readIndex(): Int? =
         runCatching { volumes.index(AudioManager.STREAM_MUSIC) }
