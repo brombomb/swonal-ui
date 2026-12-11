@@ -14,7 +14,8 @@ daemon:
   # daemon comes up locked. A lock a client acquired holds until it is released; only a lock a
   # restarted daemon found here lapses, 15 min after the last acquire (an unreadable file: 15 min
   # from startup). It is dropped at a reboot, unless the kernel boot id can't be read: then it
-  # can outlive a reboot, still for at most 15 min.
+  # can outlive a reboot, still for at most 15 min. Empty: this default file in hardware mode,
+  # no file in mock mode.
   # maintenance_lock_path: "/data/local/swonal-maintenance-lock.json"
 
 serial:

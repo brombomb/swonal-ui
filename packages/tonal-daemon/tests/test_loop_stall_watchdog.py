@@ -1734,6 +1734,30 @@ async def test_an_acquire_a_release_supersedes_before_its_answer_is_not_acknowle
     assert not path.exists() and bridge.maintenance_locked is False
 
 
+async def test_an_acquire_overtaken_by_a_release_and_a_new_acquire_is_not_acknowledged():
+    """The lock is held again when the first acquire answers, but it was released in between
+    (the weight could have been engaged then): only the later acquire is acknowledged."""
+    bridge = MotorBridge(_config())
+    path = bridge._maintenance_lock_path
+    go = _slow_lock_writes(bridge)
+    try:
+        first = asyncio.ensure_future(bridge.set_maintenance_lock(True))
+        assert await _wait_for(go.started.is_set)
+        release = asyncio.ensure_future(bridge.set_maintenance_lock(False))
+        assert await _wait_for(lambda: _lock_waiters(bridge) == 1)
+        again = asyncio.ensure_future(bridge.set_maintenance_lock(True))
+        assert await _wait_for(lambda: _lock_waiters(bridge) == 2)
+        go.set()
+        await asyncio.wait_for(release, timeout=3.0)
+        lock = await asyncio.wait_for(again, timeout=3.0)
+        with pytest.raises(MaintenanceLockNotKeptError, match="released before it was saved"):
+            await asyncio.wait_for(first, timeout=3.0)
+    finally:
+        go.set()
+    assert lock["maintenance_locked"] is True and lock["persisted"] is True
+    assert path.exists() and bridge.maintenance_locked is True
+
+
 async def test_an_empty_lock_path_keeps_the_lock_in_the_default_file_on_hardware():
     config = _config()
     config["daemon"]["maintenance_lock_path"] = "  "

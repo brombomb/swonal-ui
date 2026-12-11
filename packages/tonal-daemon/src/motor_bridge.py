@@ -392,9 +392,10 @@ class MotorPortReleasedError(RuntimeError):
 
 
 class MaintenanceLockNotKeptError(RuntimeError):
-    """A maintenance-lock acquire whose lock file could not be written: the lock holds in this
-    daemon, but a restart would come up unlocked, so the acquire is not acknowledged (REST 503;
-    the kiosk's app updater then aborts and releases it)."""
+    """A maintenance-lock acquire that is not acknowledged (REST 503; the kiosk's app updater then
+    aborts and releases it): its lock file could not be written (or there is none, in hardware
+    mode), so a restart would come up unlocked, though the lock holds in this daemon; or the lock
+    was released before the acquire was answered."""
 
 
 class DisengageNotConfirmedError(RuntimeError):
@@ -1276,6 +1277,7 @@ class MotorBridge:
         self._lock_persist_lock = asyncio.Lock()
         self._lock_persist_tasks: set = set()
         self._lock_persist_failing = False  # logs a repeated failure once (a keeper retries)
+        self._lock_releases = 0  # releases (and lapses) so far: an acquire they overtake isn't acked
         self.cable_zero_offsets = {"left": 0.0, "right": 0.0}
         self.last_calibrated_at: Optional[float] = None
 
@@ -2828,13 +2830,16 @@ class MotorBridge:
         or a telemetry tick (see _persist_maintenance_lock()). The reply's "persisted" says
         whether the file write worked (None with no file configured, as in mock mode); an acquire
         whose file could not be written is not acknowledged (MaintenanceLockNotKeptError, REST
-        503): it holds in this daemon, but a restart would lose it. Nor is an acquire a later
-        release superseded before its answer (its file write removed the lock, or the lock is no
-        longer held)."""
+        503): it holds in this daemon, but a restart would lose it. Nor is an acquire whose lock
+        was released (or lapsed) before it is answered, even if another acquire then took it
+        again: its reply would describe a lock and a weight that no longer hold."""
         persist = None
         try:
             async with self._cmd_lock:
                 self.maintenance_locked = bool(locked)
+                if not locked:
+                    self._lock_releases += 1
+                releases = self._lock_releases
                 # An acquire or a release replaces a lock kept from before a restart.
                 self._maintenance_lock_until = None
                 try:
@@ -2872,7 +2877,9 @@ class MotorBridge:
         assert persist is not None  # a coroutine: always on a running loop
         written, persisted = await asyncio.shield(persist)
         reply["persisted"] = persisted
-        if locked and (not written or not self.maintenance_locked):
+        if locked and (
+            not written or not self.maintenance_locked or self._lock_releases != releases
+        ):
             # A release came after this acquire, before its answer: the file write this acquire
             # waited for removed the lock (it writes the lock as it stands then), or the lock is
             # no longer held. Not acknowledged: the caller must not take the motor for locked.
@@ -2900,6 +2907,7 @@ class MotorBridge:
         )
         self.maintenance_locked = False
         self._maintenance_lock_until = None
+        self._lock_releases += 1
         self._schedule_maintenance_lock_persist()
         return False
 
