@@ -801,6 +801,40 @@ class AutoAdjustRepositoryTest {
     }
 
     @Test
+    fun `a lifter switch's suggested weight never goes out while their AUTO step is held for the saved weights`() {
+        relaunchWithSavedAutoWeight()
+        val readsFail = AtomicBoolean(true)
+        repo.beforeRememberedReadForTest = { if (readsFail.get()) throw java.io.IOException("read failed") }
+        runBlocking { repo.refreshAppState() }
+        frame(on = false, lb = 50.0)
+        startRowThenAutoBench()
+        // Sam takes over, then Alex again: Alex's switch reads Alex's records (a 100 lb Bench best) after Next
+        repo.switchUser("u-sam")
+        awaitTrue("Sam active") { repo.uiStateFlow.value.activeUser?.id == "u-sam" }
+        Thread.sleep(300)
+        val recordsMayLand = CompletableDeferred<Unit>()
+        repo.beforePrsReadForTest = { if (repo.uiStateFlow.value.activeUser?.id == "u-alex") recordsMayLand.await() }
+        repo.switchUser("u-alex")
+        awaitTrue("Alex active") { repo.uiStateFlow.value.activeUser?.id == "u-alex" }
+        awaitTrue("Alex's Auto-Adjust read") { repo.autoAdjustKnownForTest("u-alex") == true }
+        // Next, the saved weights still unread: the AUTO step is held at the lowest weight
+        repo.stepRoutine(1)
+        awaitTrue("bench step") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        awaitTrue("lowest weight") { telemetry().targetWeightLb == lowestLb() }
+        val shown = java.util.Collections.synchronizedList(mutableListOf<Double>())
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { repo.telemetryFlow.collect { shown += it.targetWeightLb } }
+        // Alex's records land and the switch works out its suggestion (85 lb): not sent while the step is held
+        recordsMayLand.complete(Unit)
+        awaitTrue("Alex's records shown") { repo.uiStateFlow.value.prs.any { it.exerciseId == BENCH } }
+        Thread.sleep(1_000)
+        assertEquals(lowestLb(), telemetry().targetWeightLb)
+        assertTrue(85.0 !in shown, "the switch's suggestion went out: $shown")
+        // The saved weight loads once read
+        readsFail.set(false)
+        awaitTrue("saved weight", timeoutMs = 10_000) { telemetry().targetWeightLb == 30.0 }
+    }
+
+    @Test
     fun `a step changed before the saved weights are read keeps its own weight when they are`() {
         relaunchWithSavedAutoWeight()
         val readsFail = AtomicBoolean(true)

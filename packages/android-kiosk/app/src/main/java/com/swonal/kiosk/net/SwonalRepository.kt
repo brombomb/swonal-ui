@@ -7775,10 +7775,12 @@ class SwonalRepository(
                     // once another lifter is picked ([sendLifterWeight]).
                     // Not over a weight they set by hand since they were shown ([lifterWeightChangeSeq]), nor over a
                     // held AUTO step's weight that loaded since ([heldAutoLoadSeq]: their records, read by this
-                    // switch's refresh, let it load).
+                    // switch's refresh, let it load), nor while their AUTO step is still held at the lowest weight
+                    // ([autoWeightHolds]: no guessed weight before what it waits for is read).
                     val stillValid = {
                         lifterWeightChangeSeq.get() == lifterChangeAtPublish &&
-                            heldAutoLoadSeq.get() == heldAutoLoadAtPublish
+                            heldAutoLoadSeq.get() == heldAutoLoadAtPublish &&
+                            autoWeightHolds.none { it.userId == userId }
                     }
                     sendLifterWeight(userId, stillValid = stillValid) {
                         setWeightTracked(suggested, null, null, allowWhileEngaged = false)
