@@ -4808,9 +4808,22 @@ async def test_weight_off_queued_behind_refused_presses_does_not_wait_for_them(
             weight_off = asyncio.ensure_future(bridge.toggle_resistance())
         await asyncio.sleep(0.01)
         assert not weight_off.done()  # waiting for the lock, behind the presses
-        # Gate the first press's own disengage write, so the order doesn't depend on when its
-        # worker thread runs: the request must go out and return while that write is held.
-        press_writing, press_release = _slow_first_disable(first)
+        # Gate the first press's own disengage (its _send_disengage_after_reconnect(), which the
+        # request's write never goes through), so the order doesn't depend on scheduling: the
+        # request must go out and return while the press holds the lock with its write not sent.
+        real_send = bridge._send_disengage_after_reconnect
+        press_sends: list = []
+        press_writing = asyncio.Event()
+        press_go = asyncio.Event()
+
+        async def gated_send():
+            press_sends.append(True)
+            if len(press_sends) == 1:  # the first press's
+                press_writing.set()
+                await press_go.wait()
+            return await real_send()
+
+        monkeypatch.setattr(bridge, "_send_disengage_after_reconnect", gated_send)
         mark = len(log)  # before anything can write
         released = time.monotonic()
         bridge._cmd_lock.release()
@@ -4823,11 +4836,12 @@ async def test_weight_off_queued_behind_refused_presses_does_not_wait_for_them(
             await asyncio.wait_for(weight_off, 3.0)
             assert time.monotonic() - released < 0.8  # not 3 confirmations (3 s and more)
             assert press_writing.is_set()  # the first press holds the lock, its write gated
+            assert len(press_sends) == 1
             assert not all(p.done() for p in presses)  # it didn't wait for them
             # The request's own disengage went out past the lock, not folded into the press's.
             assert disengages() == ["disable_resistance"]
         finally:
-            press_release.set()
+            press_go.set()
         # Then the first press's write lands; the next press can't write before the first one's
         # confirmation (1 s) ends.
         assert await _wait_for(lambda: len(disengages()) == 2)

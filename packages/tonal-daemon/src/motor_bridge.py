@@ -1063,7 +1063,7 @@ class MotorBridge:
         # has confirmed the weight off, it is counted on again (see the failure branch below).
         counted_on = self.weight_enabled
         self._bring_up_offs = []
-        self._bring_up_active = True  # from here WEIGHT OFF doesn't wait for _cmd_lock
+        self._bring_up_active = True  # WEIGHT OFF bypasses _cmd_lock once the link is usable
         # Only an engagement the daemon commanded is left to this bring-up's own disengage. A
         # latch that was already uncommanded (on while recorded off, or in FAULT) stays the
         # guard's, during the handshake too.
@@ -2031,7 +2031,7 @@ class MotorBridge:
             self._held_press_confirming = True  # only this confirmation clears weight_enabled
             self._held_press_follow_up = None
             self._bring_up_offs = []
-            self._bring_up_active = True  # from here WEIGHT OFF doesn't wait for _cmd_lock
+            self._bring_up_active = True  # WEIGHT OFF bypasses _cmd_lock once the link is usable
             watches: list = []  # the latch watch, started before the press's write
             try:
                 try:
