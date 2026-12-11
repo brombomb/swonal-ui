@@ -1145,7 +1145,12 @@ class MotorBridge:
         config: dict,
         controller: Any = None,
         controller_factory: Optional[Callable[[str], Any]] = None,
+        read_lock_in_background: Optional[bool] = None,
     ):
+        """read_lock_in_background: read the kept maintenance lock in a worker thread, starting
+        locked (see _restore_maintenance_lock()), instead of here. By default only the daemon's
+        own bridge does: built on its event loop (main.py's lifespan), opening its own port (no
+        controller handed in). Any other caller reads it here, at once."""
         self.config = config
         env_mock = os.getenv("MOCK_TONAL", "").strip().lower() in {"1", "true", "yes"}
         self.mock_mode = env_mock or bool(config.get("daemon", {}).get("mock_mode", False))
@@ -1288,21 +1293,24 @@ class MotorBridge:
         # Set while the kept lock is being read at startup (see _restore_maintenance_lock()).
         self._maintenance_lock_restoring = False
         self._maintenance_lock_restored = asyncio.Event()
-        # WEIGHT OFFs asked for so far (REST, WebSocket, button, cutoffs): an engage that waited
-        # for that read is refused if one came meanwhile (see _wait_for_maintenance_lock_restore()).
-        self._weight_off_requests = 0
+        loop: Optional[asyncio.AbstractEventLoop] = None
         try:
-            loop: Optional[asyncio.AbstractEventLoop] = asyncio.get_running_loop()
+            running: Optional[asyncio.AbstractEventLoop] = asyncio.get_running_loop()
         except RuntimeError:
-            loop = None  # a synchronous caller (tests): read it here
-        if loop is None or self._maintenance_lock_path is None:
+            running = None
+        if read_lock_in_background is None:
+            read_lock_in_background = controller is None and controller_factory is None
+        if read_lock_in_background and running is not None and self._maintenance_lock_path:
+            loop = running
+        if loop is None:
             self.maintenance_locked, self._maintenance_lock_until = self._load_maintenance_lock(
                 time.monotonic()
             )
             self._maintenance_lock_restored.set()
         else:
             # The daemon: the file is read in a worker thread, so a stalled /data never holds up
-            # the startup WEIGHT OFF or the watchdog. Locked until it answers (engages refused).
+            # the startup WEIGHT OFF or the watchdog. Locked until it answers: engages are refused
+            # meanwhile (the read normally takes milliseconds), never queued.
             self.maintenance_locked = True
             self._maintenance_lock_restoring = True
             task = loop.create_task(self._restore_maintenance_lock())
@@ -2505,6 +2513,11 @@ class MotorBridge:
     async def _enable_resistance_unlocked(self) -> None:
         if self._link_lost and not self.mock_mode:
             raise RuntimeError("Cannot enable resistance: motor board link lost (reconnecting)")
+        if self._maintenance_lock_restoring:
+            # Never waited for: a waiting engage could undo a WEIGHT OFF asked for meanwhile.
+            raise RuntimeError(
+                "Cannot enable resistance: daemon starting, maintenance lock not read yet; ask again"
+            )
         if self._maintenance_lock_active():
             raise RuntimeError("Cannot enable resistance: system update maintenance lock active")
         if self.state == "FAULT":
@@ -2613,7 +2626,6 @@ class MotorBridge:
         if self._link_lost and not self.mock_mode:  # refuse now, don't queue behind a reconnect
             raise RuntimeError("Cannot enable resistance: motor board link lost (reconnecting)")
         epoch = self._off_epoch
-        await self._wait_for_maintenance_lock_restore()
         async with self._cmd_lock:
             self._refuse_enable_after_weight_off(epoch)
             await self._enable_resistance_unlocked()
@@ -2753,7 +2765,6 @@ class MotorBridge:
         _disable_resistance_unlocked()). hold_on: a cutoff's stop that must not report the weight
         off either (see _run_loop_stop()); None: decided under the lock (an automatic disengage).
         """
-        self._weight_off_requests += 1
         if self._can_preempt_bring_up():
             # A bring-up (startup, Stock -> Custom, re-init) holds _cmd_lock on a link that can
             # still take writes. Its handshake can wait seconds for a frame, then up to
@@ -2896,8 +2907,6 @@ class MotorBridge:
         was released (or lapsed) before it is answered, even if another acquire then took it
         again: its reply would describe a lock and a weight that no longer hold."""
         persist = None
-        if locked:
-            self._weight_off_requests += 1  # its WEIGHT OFF (see _wait_for_maintenance_lock_restore())
         try:
             async with self._cmd_lock:
                 self.maintenance_locked = bool(locked)
@@ -3063,27 +3072,6 @@ class MotorBridge:
             # A read still running may yet remove a lapsed file: later writes wait for it.
             await _finish_even_if_cancelled(asyncio.wait([read]))
 
-    async def _wait_for_maintenance_lock_restore(self) -> None:
-        """An engage waits (outside _cmd_lock) for the startup read of the kept lock, bounded:
-        until then the lock holds and the engage would be refused. A WEIGHT OFF asked for while
-        it waits runs at once (the lock is free), so the engage, asked for before it, is refused:
-        it must not undo that off."""
-        if self._maintenance_lock_restored.is_set():
-            return
-        offs = self._weight_off_requests
-        try:
-            await asyncio.wait_for(
-                self._maintenance_lock_restored.wait(),
-                MAINTENANCE_LOCK_RESTORE_TIMEOUT_SEC + 1.0,
-            )
-        except asyncio.TimeoutError:
-            pass  # still locked: refused under _cmd_lock
-        if self._weight_off_requests != offs:
-            raise RuntimeError(
-                "Cannot enable resistance: a WEIGHT OFF was asked for while this enable waited "
-                "for the maintenance lock to be read; ask again"
-            )
-
     def _schedule_maintenance_lock_persist(self) -> Optional[asyncio.Task]:
         """Queue a lock-file write for the lock as it stands when the write starts (see
         _persist_maintenance_lock()) and return its task. With no running event loop (only a
@@ -3204,8 +3192,6 @@ class MotorBridge:
         """
         if self._link_lost and not self.mock_mode:  # refuse now, don't queue behind a reconnect
             raise RuntimeError("Cannot toggle resistance: motor board link lost (reconnecting)")
-        if self._toggle_turns_off():
-            self._weight_off_requests += 1
         if self._toggle_turns_off() and self._can_preempt_bring_up():
             # A toggle that turns the weight off is a WEIGHT OFF: don't queue it behind the
             # bring-up, where it would find the weight already off and engage it instead.
@@ -3214,8 +3200,6 @@ class MotorBridge:
         if from_button and not self._toggle_turns_off():
             self._check_button_engage_allowed()
         epoch = self._off_epoch
-        if not self._toggle_turns_off():
-            await self._wait_for_maintenance_lock_restore()
         async with self._cmd_lock:
             if self._toggle_turns_off():
                 await self._disable_resistance_unlocked()

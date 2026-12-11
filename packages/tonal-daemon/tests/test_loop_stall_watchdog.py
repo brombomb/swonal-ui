@@ -181,9 +181,16 @@ async def _wait_for(pred, timeout: float = 3.0) -> bool:
     return pred()
 
 
-async def _live_bridge(board: _Board, clock=None, factory=None) -> MotorBridge:
+async def _live_bridge(
+    board: _Board, clock=None, factory=None, read_lock_in_background: bool = False
+) -> MotorBridge:
     """A hardware-mode bridge on `board`, its telemetry loop running and the watchdog armed."""
-    bridge = MotorBridge(_config(), controller=board, controller_factory=factory)
+    bridge = MotorBridge(
+        _config(),
+        controller=board,
+        controller_factory=factory,
+        read_lock_in_background=read_lock_in_background,
+    )
     if clock is not None:
         bridge._loop_stall._clock = clock
     await bridge.initialize()
@@ -194,7 +201,7 @@ async def _live_bridge(board: _Board, clock=None, factory=None) -> MotorBridge:
 async def _started(config: dict) -> MotorBridge:
     """A bridge as the daemon builds it (on its event loop), once its startup read of the kept
     maintenance lock has answered."""
-    bridge = MotorBridge(config)
+    bridge = MotorBridge(config, read_lock_in_background=True)
     await asyncio.wait_for(bridge._maintenance_lock_restored.wait(), timeout=10.0)
     return bridge
 
@@ -1916,13 +1923,14 @@ async def test_a_stalled_lock_read_never_delays_the_startup_weight_off(
     board = _Board([])
     bridge = None
     try:
-        bridge = await _live_bridge(board, _Clock())
+        bridge = await _live_bridge(board, _Clock(), read_lock_in_background=True)
         assert (board.name, "disable_resistance") in board.log
         assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
         assert bridge.maintenance_locked is True and not go.is_set()
+        await asyncio.wait_for(bridge._maintenance_lock_restored.wait(), timeout=3.0)
+        # Timed out: held, as if unreadable.
         with pytest.raises(RuntimeError, match="maintenance lock active"):
             await asyncio.wait_for(bridge.enable_resistance(), timeout=3.0)
-        assert bridge._maintenance_lock_restored.is_set()  # timed out: held, as if unreadable
         left = bridge._maintenance_lock_until - time.monotonic()
         assert motor_bridge_mod.MAINTENANCE_LOCK_KEEP_SEC - 5 < left
         assert bridge._lock_persist_lock.locked()  # later writes wait for the stalled read
@@ -1935,123 +1943,35 @@ async def test_a_stalled_lock_read_never_delays_the_startup_weight_off(
             await _release(bridge)
 
 
-async def test_an_engage_during_the_startup_lock_read_waits_for_its_answer(monkeypatch):
-    """An engage asked for while the kept lock is read waits for the answer (outside the command
-    lock), then is decided by it: with no kept lock, it goes ahead."""
+async def test_an_engage_during_the_startup_lock_read_is_refused_not_queued(monkeypatch):
+    """An engage asked for while the kept lock is read is refused at once (retryable), never
+    queued: a queued engage could undo a WEIGHT OFF asked for meanwhile. Once the read answers
+    (no kept lock), an engage goes ahead."""
     go = _held_lock_read(monkeypatch)
     try:
-        bridge = MotorBridge(_config())
+        bridge = MotorBridge(_config(), read_lock_in_background=True)
         decided = []
+        real = bridge._enable_resistance_unlocked
 
         async def enable_unlocked():
-            decided.append(bridge.maintenance_locked)
+            try:
+                await real()
+            except RuntimeError as exc:
+                decided.append(str(exc))
+                raise
+            decided.append("engaged")
 
         bridge._enable_resistance_unlocked = enable_unlocked
-        engage = asyncio.ensure_future(bridge.enable_resistance())
-        await asyncio.sleep(0.3)
-        assert not engage.done() and decided == []
-        assert not bridge._cmd_lock.locked()  # a WEIGHT OFF isn't held up meanwhile
+        with pytest.raises(RuntimeError, match="maintenance lock not read yet; ask again"):
+            await asyncio.wait_for(bridge.enable_resistance(), timeout=1.0)
+        assert bridge.maintenance_locked is True and not bridge._cmd_lock.locked()
         go.set()
-        await asyncio.wait_for(engage, timeout=3.0)
+        await asyncio.wait_for(bridge._maintenance_lock_restored.wait(), timeout=3.0)
+        assert bridge.maintenance_locked is False and not bridge._maintenance_lock_restoring
+        assert not bridge._maintenance_lock_active()
     finally:
         go.set()
-    assert decided == [False]
-
-
-async def test_an_engage_waiting_for_the_startup_lock_read_never_undoes_a_later_weight_off(
-    monkeypatch,
-):
-    """A WEIGHT OFF asked for while an engage waits for the read runs at once; the engage, asked
-    for before it, is then refused, whatever the read answers. So is a toggle's engage."""
-    go = _held_lock_read(monkeypatch)
-    try:
-        bridge = MotorBridge(_config())
-        decided = []
-        offs = []
-
-        async def enable_unlocked():
-            decided.append(True)
-
-        async def disable_unlocked(*_args, **_kwargs):
-            offs.append(True)
-
-        bridge._enable_resistance_unlocked = enable_unlocked
-        bridge._disable_resistance_unlocked = disable_unlocked
-        engage = asyncio.ensure_future(bridge.enable_resistance())
-        toggle = asyncio.ensure_future(bridge.toggle_resistance(from_button=True))
-        await asyncio.sleep(0.2)
-        await asyncio.wait_for(bridge.disable_resistance(), timeout=3.0)
-        assert offs == [True] and not engage.done() and not toggle.done()
-        go.set()
-        for asked in (engage, toggle):
-            with pytest.raises(RuntimeError, match="WEIGHT OFF was asked for"):
-                await asyncio.wait_for(asked, timeout=3.0)
-    finally:
-        go.set()
-    assert decided == []
-
-
-async def test_an_engage_waiting_for_the_startup_lock_read_never_undoes_a_toggle_off(
-    monkeypatch,
-):
-    """A handle press that turns the weight off (the board latched on by itself) while an engage
-    waits for the read is a WEIGHT OFF too: the engage is refused."""
-    go = _held_lock_read(monkeypatch)
-    try:
-        bridge = MotorBridge(_config())
-        decided = []
-
-        async def enable_unlocked():
-            decided.append(True)
-
-        async def disable_unlocked(*_args, **_kwargs):
-            bridge.weight_enabled = False
-
-        bridge._enable_resistance_unlocked = enable_unlocked
-        bridge._disable_resistance_unlocked = disable_unlocked
-        engage = asyncio.ensure_future(bridge.enable_resistance())
-        await asyncio.sleep(0.2)
-        bridge.weight_enabled = True
-        assert await asyncio.wait_for(bridge.toggle_resistance(from_button=True), 3.0) is False
-        go.set()
-        with pytest.raises(RuntimeError, match="WEIGHT OFF was asked for"):
-            await asyncio.wait_for(engage, timeout=3.0)
-    finally:
-        go.set()
-    assert decided == []
-
-
-async def test_an_engage_waiting_for_the_startup_lock_read_never_undoes_an_acquire(monkeypatch):
-    """A lock acquire sends a WEIGHT OFF: an engage that waited through it is refused, even if a
-    release came before the read answered."""
-    go = _held_lock_read(monkeypatch)
-    try:
-        bridge = MotorBridge(_config())
-        decided = []
-        offs = []
-
-        async def enable_unlocked():
-            decided.append(True)
-
-        async def disable_unlocked(*_args, **_kwargs):
-            offs.append(True)
-
-        bridge._enable_resistance_unlocked = enable_unlocked
-        bridge._disable_resistance_unlocked = disable_unlocked
-        bridge.weight_enabled = False
-        engage = asyncio.ensure_future(bridge.enable_resistance())
-        await asyncio.sleep(0.2)
-        acquire = asyncio.ensure_future(bridge.set_maintenance_lock(True))
-        assert await _wait_for(lambda: offs == [True])
-        release = asyncio.ensure_future(bridge.set_maintenance_lock(False))
-        assert await _wait_for(lambda: bridge.maintenance_locked is False)
-        go.set()
-        with pytest.raises(RuntimeError, match="WEIGHT OFF was asked for"):
-            await asyncio.wait_for(engage, timeout=3.0)
-        await asyncio.wait_for(asyncio.gather(acquire, release, return_exceptions=True), 3.0)
-    finally:
-        go.set()
-    assert decided == []
+    assert len(decided) == 1 and "not read yet" in decided[0]
 
 
 async def test_a_client_release_during_the_startup_lock_read_wins(monkeypatch):
@@ -2060,7 +1980,7 @@ async def test_a_client_release_during_the_startup_lock_read_wins(monkeypatch):
     await (await _started(_config())).set_maintenance_lock(True)
     go = _held_lock_read(monkeypatch)
     try:
-        bridge = MotorBridge(_config())
+        bridge = MotorBridge(_config(), read_lock_in_background=True)
         assert bridge.maintenance_locked is True and bridge._maintenance_lock_restoring
         release = asyncio.ensure_future(bridge.set_maintenance_lock(False))
         assert await _wait_for(lambda: _lock_waiters(bridge) == 1)
@@ -2099,3 +2019,29 @@ async def test_a_release_an_acquire_overtakes_reports_the_lock_it_left():
     assert acquired["maintenance_locked"] is True and "superseded" not in acquired
     assert go.calls == [True, True, True]
     assert path.exists() and bridge.maintenance_locked is True
+
+
+def test_a_bridge_built_by_any_other_caller_reads_the_kept_lock_at_once():
+    """Only the daemon's own bridge reads the kept lock in the background: built on an event loop
+    with no controller handed in (main.py's lifespan). Any other bridge reads it when built."""
+    path = MotorBridge(_config())._maintenance_lock_path
+    path.write_text('{"boot_id": null, "until_monotonic": %r}' % (time.monotonic() + 60.0))
+
+    async def built_on_a_loop(**kwargs):
+        return MotorBridge(_config(), **kwargs)
+
+    for bridge in (
+        MotorBridge(_config()),
+        asyncio.run(built_on_a_loop(controller=object())),
+        asyncio.run(built_on_a_loop(read_lock_in_background=False)),
+    ):
+        assert bridge.maintenance_locked is True and not bridge._maintenance_lock_restoring
+        assert bridge._maintenance_lock_restored.is_set() and bridge._maintenance_lock_until
+
+
+async def test_the_daemons_own_bridge_reads_the_kept_lock_in_the_background():
+    """Built on the event loop with no controller handed in, as main.py's lifespan builds it."""
+    bridge = MotorBridge(_config())
+    assert bridge._maintenance_lock_restoring and bridge.maintenance_locked is True
+    await asyncio.wait_for(bridge._maintenance_lock_restored.wait(), timeout=10.0)
+    assert bridge.maintenance_locked is False and not bridge._maintenance_lock_restoring
