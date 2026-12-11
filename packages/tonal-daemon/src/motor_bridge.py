@@ -87,6 +87,10 @@ LINK_DISENGAGE_SETTLE_SAMPLES = 3
 # confirmation pass gives up LINK_DISENGAGE_CONFIRM_SEC after it starts, and every pass starts once
 # the latest disengage write has returned, so while the press confirms none is much older than that.
 HELD_PRESS_CONFIRM_CAP_SEC = 3 * LINK_DISENGAGE_CONFIRM_SEC
+# A WEIGHT OFF waiting for _cmd_lock while the WEIGHT OFF bypass is open but not yet usable (e.g.
+# a bring-up whose port swolectl hasn't opened yet) checks it again this often (see
+# MotorBridge._cmd_lock_or_weight_off_bypass()).
+WEIGHT_OFF_BYPASS_RECHECK_SEC = 0.02
 
 
 def quantize_arm_rotation_notch(raw_value: int, prev_notch: int = 1) -> int:
@@ -466,6 +470,13 @@ class _LatchSampleTap:
 
     swolectl has no way to remove a callback, so one tap is registered per controller and stays
     idle (one flag check per frame) outside a capture.
+
+    Besides the capture (start/drain/stop, used by a disengage confirmation), a watch
+    (watch_start/watch_finish) records every frame into a buffer of its own, untouched by the
+    capture's start and stop, so a refused button press can watch the latch continuously across
+    its confirmations. Every recorded frame gets a sequence number; drained_seq() is the number
+    of the newest frame recorded when the capture was last drained, which tells the watch which
+    of its frames came after the confirmation's last look.
     """
 
     def __init__(self, controller: Any):
@@ -473,17 +484,24 @@ class _LatchSampleTap:
         self._lock = threading.Lock()
         self._capturing = False
         self._samples: list = []
+        self._watching = False
+        self._watch_samples: list = []
+        self._seq = 0
+        self._drained_seq = 0
 
     def on_frame(self, frame: Any) -> None:
         if getattr(frame, "message_type", None) != MSG_MOTOR_TELEMETRY:
             return
         with self._lock:
-            if not self._capturing:
+            if not self._capturing and not self._watching:
                 return
             sample = getattr(self._controller, "telemetry", None)
-            self._samples.append(
-                (time.monotonic(), getattr(sample, "device_enabled", None), sample)
-            )
+            latch = getattr(sample, "device_enabled", None)
+            self._seq += 1
+            if self._capturing:
+                self._samples.append((time.monotonic(), latch, sample))
+            if self._watching:
+                self._watch_samples.append((self._seq, latch, sample))
 
     def start(self) -> None:
         """Capture from now on, dropping anything seen before."""
@@ -501,15 +519,27 @@ class _LatchSampleTap:
         first. `sample` is the MotorTelemetry object the callback read."""
         with self._lock:
             samples, self._samples = self._samples, []
+            self._drained_seq = self._seq
         return samples
 
-    def finish(self) -> tuple:
-        """Stop capturing, in one step with the last drain and a read of the newest sample, so no
-        frame the tap records is dropped between them (a frame whose callback runs after this
-        belongs after it). Returns (the drained samples, as drain(), the newest sample)."""
+    def drained_seq(self) -> int:
+        """Sequence number of the newest frame recorded when the capture was last drained."""
         with self._lock:
-            samples, self._samples = self._samples, []
-            self._capturing = False
+            return self._drained_seq
+
+    def watch_start(self) -> None:
+        """Record every frame into the watch buffer from now on (see the class docstring)."""
+        with self._lock:
+            self._watch_samples = []
+            self._watching = True
+
+    def watch_finish(self) -> tuple:
+        """Stop the watch, in one step with reading its frames and the newest sample, so no frame
+        it records is dropped. Returns ((seq, latch, sample) of every watched frame, oldest
+        first, the newest sample)."""
+        with self._lock:
+            samples, self._watch_samples = self._watch_samples, []
+            self._watching = False
             return samples, getattr(self._controller, "telemetry", None)
 
 
@@ -1658,10 +1688,15 @@ class MotorBridge:
         if active:
             # The WEIGHT OFF bypass opened: a WEIGHT OFF already waiting for _cmd_lock checks it
             # again (_cmd_lock_or_weight_off_bypass()).
-            waiters, self._weight_off_bypass_waiters = self._weight_off_bypass_waiters, []
-            for waiter in waiters:
-                if not waiter.done():
-                    waiter.set_result(None)
+            self._wake_weight_off_waiters()
+
+    def _wake_weight_off_waiters(self) -> None:
+        """Make every WEIGHT OFF parked in _cmd_lock_or_weight_off_bypass() check the bypass
+        again now."""
+        waiters, self._weight_off_bypass_waiters = self._weight_off_bypass_waiters, []
+        for waiter in waiters:
+            if not waiter.done():
+                waiter.set_result(None)
 
     @contextlib.asynccontextmanager
     async def _cmd_lock_or_weight_off_bypass(self, turns_off: Optional[Callable[[], bool]] = None):
@@ -1694,7 +1729,17 @@ class MotorBridge:
                 waiter = asyncio.get_event_loop().create_future()
                 self._weight_off_bypass_waiters.append(waiter)
                 try:
-                    await asyncio.wait({place, waiter}, return_when=asyncio.FIRST_COMPLETED)
+                    # While the bypass is open but not yet usable, check it again every
+                    # WEIGHT_OFF_BYPASS_RECHECK_SEC: what it waits for can change without an event
+                    # on the loop. Above all, swolectl opens the port in its own worker thread
+                    # during a bring-up's handshake (Controller.bring_up()), so a WEIGHT OFF parked
+                    # before that would otherwise wait out the whole handshake, while one asked
+                    # for after it goes past at once.
+                    await asyncio.wait(
+                        {place, waiter},
+                        timeout=WEIGHT_OFF_BYPASS_RECHECK_SEC if self._bring_up_active else None,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
                 finally:
                     if waiter in self._weight_off_bypass_waiters:
                         self._weight_off_bypass_waiters.remove(waiter)
@@ -1987,7 +2032,7 @@ class MotorBridge:
             self._held_press_follow_up = None
             self._bring_up_offs = []
             self._bring_up_active = True  # from here WEIGHT OFF doesn't wait for _cmd_lock
-            watches: list = []  # the latch watch started right after the last confirmation
+            watches: list = []  # the latch watch, started before the press's write
             try:
                 try:
                     if self._link_lost:
@@ -2077,42 +2122,52 @@ class MotorBridge:
         been set again since. Returns the _off_epoch the last confirmation covers. The caller
         bounds the whole of it (HELD_PRESS_CONFIRM_CAP_SEC).
 
-        Right after the last confirmation, with no await in between, it starts a latch watch and
-        appends it to `watches`: the caller still drains the writes sent past the lock, which can
-        yield to the event loop, and a sample reading the latch on in that time must fail the
-        press. The caller ends the watch."""
+        Before its write it starts a latch watch, appended to `watches` at once (the caller ends
+        it, however this ends), which records every frame continuously, across the
+        confirmations' own captures. Right after the last confirmation, with no await in between,
+        it marks the watch with the tap's drained_seq(): every frame recorded after the
+        confirmation's last look counts. The caller still drains the writes sent past the lock,
+        which can yield to the event loop, and a frame reading the latch on from that look on,
+        even one that reads off again before the watch ends, must fail the press."""
+        watch = self._start_latch_watch()
+        watches.append(watch)
         if not await self._send_disengage_after_reconnect():
             raise RuntimeError("no disengage could be sent, so none was confirmed")
         while self._off_epoch != epoch:
             epoch = self._off_epoch
             await self._wait_for_offs_past_the_lock()
             await self._confirm_board_off_from_now()
-        watches.append(self._start_latch_watch())
+        tap = watch[1]
+        watch[2] = tap.drained_seq() if tap is not None else 0
         return epoch
 
-    def _start_latch_watch(self) -> tuple:
-        """Start collecting the board's latch from the frames received from now on (see
-        _end_latch_watch)."""
+    def _start_latch_watch(self) -> list:
+        """Start recording the board's latch from every frame received from now on, in the tap's
+        watch buffer (see _end_latch_watch). Returns [controller, tap, cutoff]: the cutoff, set
+        once the press's last confirmation has finished, is the tap's drained_seq() then (None
+        while unconfirmed)."""
         ctrl = self._controller
         tap = self._latch_tap_for(ctrl)
         if tap is not None:
-            tap.start()
-        return ctrl, tap
+            tap.watch_start()
+        return [ctrl, tap, None]
 
-    def _end_latch_watch(self, watch: tuple) -> bool:
-        """Stop a _start_latch_watch() watch. True unless every frame the tap saw since it started,
-        and the newest sample now, read the latch off. The newest sample counts even if it came
-        before the watch started: a frame received between the confirmation's own tap and this
-        one would otherwise be missed, and a latch that read on stays on until a disengage."""
-        ctrl, tap = watch
+    def _end_latch_watch(self, watch: list) -> bool:
+        """Stop a _start_latch_watch() watch. True unless every frame it recorded after its cutoff
+        (after the last confirmation's last look), and the newest sample now, read the latch off;
+        also True while it has no cutoff (never confirmed). The newest sample counts even if it
+        came before the cutoff: a latch that read on stays on until a disengage."""
+        ctrl, tap, cutoff = watch
         if tap is None:
             newest = getattr(ctrl, "telemetry", None)
             latches = []
         else:
-            # One step: drain, newest sample and stop, so an on frame can't be recorded after the
-            # drain and then dropped by the stop.
-            samples, newest = tap.finish()
-            latches = [latch for _t, latch, _sample in samples]
+            # One step: the watched frames, the newest sample and the stop, so a frame can't be
+            # recorded after the read and then dropped.
+            samples, newest = tap.watch_finish()
+            latches = [latch for seq, latch, _s in samples if cutoff is None or seq > cutoff]
+        if cutoff is None:
+            return True
         latches.append(getattr(newest, "device_enabled", None))
         return any(latch is not False for latch in latches)
 

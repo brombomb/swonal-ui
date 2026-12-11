@@ -4808,17 +4808,30 @@ async def test_weight_off_queued_behind_refused_presses_does_not_wait_for_them(
             weight_off = asyncio.ensure_future(bridge.toggle_resistance())
         await asyncio.sleep(0.01)
         assert not weight_off.done()  # waiting for the lock, behind the presses
+        # Gate the first press's own disengage write, so the order doesn't depend on when its
+        # worker thread runs: the request must go out and return while that write is held.
+        press_writing, press_release = _slow_first_disable(first)
         mark = len(log)  # before anything can write
         released = time.monotonic()
         bridge._cmd_lock.release()
         held = False
-        await asyncio.wait_for(weight_off, 3.0)
-        assert time.monotonic() - released < 0.8  # not 3 confirmations (3 s and more)
-        assert not all(p.done() for p in presses)  # it didn't wait for them
-        # The first press's disengage, then the request's own: it went out itself, past the lock,
-        # not folded into a press's write.
-        disengages = [w for w in _motor_writes(log, first.name, mark) if w == "disable_resistance"]
-        assert disengages == ["disable_resistance", "disable_resistance"], disengages
+
+        def disengages() -> list:
+            return [w for w in _motor_writes(log, first.name, mark) if w == "disable_resistance"]
+
+        try:
+            await asyncio.wait_for(weight_off, 3.0)
+            assert time.monotonic() - released < 0.8  # not 3 confirmations (3 s and more)
+            assert press_writing.is_set()  # the first press holds the lock, its write gated
+            assert not all(p.done() for p in presses)  # it didn't wait for them
+            # The request's own disengage went out past the lock, not folded into the press's.
+            assert disengages() == ["disable_resistance"]
+        finally:
+            press_release.set()
+        # Then the first press's write lands; the next press can't write before the first one's
+        # confirmation (1 s) ends.
+        assert await _wait_for(lambda: len(disengages()) == 2)
+        assert disengages() == ["disable_resistance", "disable_resistance"]
         for press in presses:
             with pytest.raises(StepLoadPendingRefused):
                 await asyncio.wait_for(press, 5.0)
@@ -5030,6 +5043,42 @@ async def test_weight_off_cancelled_right_after_the_lock_is_handed_to_it_passes_
 
 
 @pytest.mark.asyncio
+async def test_weight_off_parked_before_the_port_opens_goes_out_once_it_opens():
+    """A bring-up opens the WEIGHT OFF bypass before swolectl has opened the port (that happens
+    in its worker thread, during the handshake). A WEIGHT OFF queued then finds the bypass
+    unusable and parks; once the port opens it goes past the lock within a few re-checks, while
+    the bring-up still holds the lock, not after the whole handshake."""
+    bridge = MotorBridge(make_test_config(mock_mode=True))
+    bridge.mock_mode = False
+    writes: list = []
+
+    async def disable():
+        writes.append(("disable", bridge._cmd_lock.locked(), bridge._bring_up_active))
+
+    ctrl = SimpleNamespace(is_open=False, disable_resistance=disable, telemetry=None)
+    bridge._controller = ctrl
+    lock = bridge._cmd_lock
+    await lock.acquire()  # the bring-up holds the lock ...
+    bridge._bring_up_offs = []
+    bridge._bring_up_active = True  # ... and opened the bypass, before the port is open
+    weight_off = asyncio.ensure_future(bridge.disable_resistance())
+    try:
+        await asyncio.sleep(0.1)
+        assert not weight_off.done() and writes == []  # parked: nothing to send on yet
+        ctrl.is_open = True  # swolectl opened the port (in its worker thread, no loop event)
+        opened = time.monotonic()
+        await asyncio.wait_for(weight_off, 1.0)
+        assert time.monotonic() - opened < 0.5  # a few 20 ms re-checks, not the handshake
+        assert writes == [("disable", True, True)]  # past the lock, inside the bypass
+        assert await bridge._end_bring_up_offs() is None
+    finally:
+        bridge._bring_up_active = False
+        lock.release()
+        await _finish_task(weight_off)
+    assert not lock.locked()
+
+
+@pytest.mark.asyncio
 async def test_command_lock_waiter_cancelled_right_after_the_hand_off_passes_it_on():
     """Every `async with self._cmd_lock` (enable, set_target, initialize, ...) uses
     _CommandLock.acquire(). A waiter cancelled after the lock was handed to it, before it ran,
@@ -5073,10 +5122,10 @@ async def test_uncontended_weight_off_runs_without_yielding_to_the_event_loop():
 
 
 def test_latch_watch_end_counts_every_frame_the_tap_recorded():
-    """Ending a latch watch drains the tap, reads the newest sample and stops the tap in one
-    step: an on frame can't be recorded after the drain and then dropped by the stop (here an
-    on frame then an off frame arrive the moment the tap's lock is first released). Whatever
-    the tap recorded counts; a frame whose callback runs after the step belongs after it."""
+    """Ending a latch watch reads its frames, reads the newest sample and stops the watch in one
+    step: an on frame can't be recorded after the read and then dropped by the stop (here an on
+    frame then an off frame arrive the moment the tap's lock is first released). Whatever the
+    watch recorded counts; a frame whose callback runs after the step belongs after it."""
     on = SimpleNamespace(device_enabled=True)
     off = SimpleNamespace(device_enabled=False)
     ctrl = SimpleNamespace(telemetry=off)
@@ -5099,20 +5148,76 @@ def test_latch_watch_end_counts_every_frame_the_tap_recorded():
                 tap.on_frame(frame)
                 ctrl.telemetry = off
                 tap.on_frame(frame)
-                with real_lock:  # what the tap holds now, before anything else can clear it
-                    recorded.extend(latch for _t, latch, _s in tap._samples)
+                with real_lock:  # what the watch holds now, before anything else can clear it
+                    recorded.extend(latch for _seq, latch, _s in tap._watch_samples)
             return False
 
     ending = False
-    tap.start()
+    tap.watch_start()
     tap._lock = InterleavingLock()
     bridge = MotorBridge(make_test_config(mock_mode=True))
     ending = True
-    latch_seen_on = bridge._end_latch_watch((ctrl, tap))
+    latch_seen_on = bridge._end_latch_watch([ctrl, tap, 0])
     assert fired
-    # An on frame the tap recorded but the verdict ignored would be the bug.
+    # An on frame the watch recorded but the verdict ignored would be the bug.
     assert latch_seen_on or True not in recorded
-    assert recorded == []  # the frames came after the step: the tap no longer records
+    assert recorded == []  # the frames came after the step: the watch no longer records
+
+
+class _TapController:
+    """A controller that calls its frame callbacks the way swolectl does (store, then call)."""
+
+    def __init__(self):
+        self.telemetry = SimpleNamespace(device_enabled=False)
+        self.callbacks: list = []
+        self.is_open = True
+
+    def add_frame_callback(self, callback):
+        self.callbacks.append(callback)
+
+    def frame(self, latch_on: bool) -> None:
+        self.telemetry = SimpleNamespace(device_enabled=latch_on)
+        frame = SimpleNamespace(message_type=motor_bridge_mod.MSG_MOTOR_TELEMETRY, payload=b"")
+        for callback in self.callbacks:
+            callback(frame)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("after_the_last_look", [True, False])
+async def test_held_press_watches_the_latch_without_a_gap_after_its_confirmation(
+    monkeypatch, after_the_last_look
+):
+    """The confirmation drains its capture, returns, and stops that capture (which drops what it
+    still held); the press's latch watch must still see a frame reading the latch on that
+    arrived in between, even one that reads off again right after: the watch records every frame
+    continuously and counts each one after the confirmation's last look. An on frame the
+    confirmation saw itself, before it settled off, doesn't count."""
+    bridge = MotorBridge(make_test_config(mock_mode=True))
+    bridge.mock_mode = False
+    ctrl = _TapController()
+    bridge._controller = ctrl
+
+    async def confirm():
+        tap = bridge._latch_tap_for(ctrl)
+        tap.start()
+        if not after_the_last_look:
+            ctrl.frame(True)  # seen by the confirmation, before it settles
+        for _ in range(3):
+            ctrl.frame(False)
+        tap.drain()  # the confirmation's last look: off
+        if after_the_last_look:
+            ctrl.frame(True)  # a transient engage after that look ...
+            ctrl.frame(False)  # ... that reads off again before the watch ends
+        tap.stop()  # drops whatever the capture still held
+        return True
+
+    monkeypatch.setattr(bridge, "_send_disengage_after_reconnect", confirm)
+    watches: list = []
+    epoch = bridge._off_epoch
+    assert await bridge._send_and_confirm_held_press_off(epoch, watches) == epoch
+    assert len(watches) == 1
+    assert bridge._end_latch_watch(watches[0]) is after_the_last_look
+    assert not bridge._latch_tap._watching  # ended
 
 
 @pytest.mark.asyncio
