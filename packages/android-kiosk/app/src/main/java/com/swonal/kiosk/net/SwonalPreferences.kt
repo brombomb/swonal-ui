@@ -209,6 +209,31 @@ class SwonalPreferences(context: Context) {
             prefs.edit().putBoolean(KEY_SOUND_MUTED, value).apply()
         }
 
+    /**
+     * The Tonal's DEVICE volume as the lifter set it, a `STREAM_MUSIC` index; -1 until the first start
+     * saved one. Written through [saveDeviceVolume] by `DeviceVolumeController`, which puts it back
+     * whenever Swonal starts or returns to the screen.
+     */
+    val deviceVolumeIndex: Int
+        get() = prefs.getInt(KEY_DEVICE_VOLUME_INDEX, -1)
+
+    /** The last DEVICE volume index above 0 (what unmuting a level of 0 goes back to); -1 = none yet. */
+    val deviceVolumeLastAudibleIndex: Int
+        get() = prefs.getInt(KEY_DEVICE_VOLUME_LAST_AUDIBLE_INDEX, -1)
+
+    /** The speaker icon's mute: DEVICE volume held at 0 until the lifter taps it again. */
+    val deviceVolumeMuted: Boolean
+        get() = prefs.getBoolean(KEY_DEVICE_VOLUME_MUTED, false)
+
+    /** Saves the three DEVICE volume values together, so a restart never sees half of a change. */
+    fun saveDeviceVolume(index: Int, lastAudibleIndex: Int, muted: Boolean) {
+        prefs.edit()
+            .putInt(KEY_DEVICE_VOLUME_INDEX, index)
+            .putInt(KEY_DEVICE_VOLUME_LAST_AUDIBLE_INDEX, lastAudibleIndex)
+            .putBoolean(KEY_DEVICE_VOLUME_MUTED, muted)
+            .apply()
+    }
+
     /** The Workout Library's routine sort, remembered on this device (default Newest). */
     var routineSort: RoutineSort
         get() = RoutineSort.fromWire(prefs.getString(KEY_ROUTINE_SORT, null))
@@ -495,6 +520,9 @@ class SwonalPreferences(context: Context) {
         private const val KEY_AUTH_ENABLED = "last_known_auth_enabled"
         private const val KEY_TELEMETRY_MODE = "telemetry_display_mode"
         private const val KEY_SOUND_MUTED = "sound_muted"
+        private const val KEY_DEVICE_VOLUME_INDEX = "device_volume_index"
+        private const val KEY_DEVICE_VOLUME_LAST_AUDIBLE_INDEX = "device_volume_last_audible_index"
+        private const val KEY_DEVICE_VOLUME_MUTED = "device_volume_muted"
         private const val KEY_ROUTINE_SORT = "routine_sort"
         private const val KEY_DEV_MODE = "developer_mode"
         private const val KEY_CACHED_USERS = "cached_users_json"

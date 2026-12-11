@@ -295,13 +295,11 @@ class CoachPromptDialog : BaseSwonalDialog() {
                     am.isBluetoothScoOn = false
                 }
                 am.mode = AudioManager.MODE_NORMAL
-                // Ensure Tonal's internal speaker stream is audible (not muted at 0)
-                val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                if (am.getStreamVolume(AudioManager.STREAM_MUSIC) == 0) {
-                    am.setStreamVolume(AudioManager.STREAM_MUSIC, (maxVol * 0.6f).toInt().coerceAtLeast(1), 0)
-                }
             }
         }
+        // Make the Tonal's speaker audible (an unmuted 0 rises to 60%), unless the lifter muted it with
+        // the speaker icon: then the voice stays silent.
+        app.deviceVolume.ensureAudibleForSpeech()
         val params = Bundle().apply {
             putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
