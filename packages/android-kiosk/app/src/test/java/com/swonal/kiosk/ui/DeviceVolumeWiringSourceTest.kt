@@ -80,7 +80,8 @@ class DeviceVolumeWiringSourceTest {
 
         val click = Regex(
             "btnDeviceMute\\.setOnClickListener\\s*\\{\\s*if\\s*\\(repo\\.uiStateFlow\\.value\\.authRequired\\)\\s*" +
-                "return@setOnClickListener\\s*app\\.deviceVolume\\.toggleMute\\(\\)"
+                // Silent Mode's hold check (which also returns) may sit between the lock check and the toggle.
+                "return@setOnClickListener[\\s\\S]*?app\\.deviceVolume\\.toggleMute\\(\\)"
         )
         assertTrue(click.containsMatchIn(main), "the speaker tap must refuse while locked, then toggle mute")
 
@@ -105,7 +106,7 @@ class DeviceVolumeWiringSourceTest {
         val main = source("com/swonal/kiosk/ui/MainActivity.kt")
         assertTrue("persist = !seekingDeviceVolume" in main, "the bottom bar's non-drag change isn't saved")
         val picker = source("com/swonal/kiosk/ui/dialogs/MusicPickerDialog.kt")
-        assertTrue("deviceVolume.setLevel(progress, persist = !dragging)" in picker, "the picker's non-drag change isn't saved")
+        assertTrue("deviceVolume.setLevel(progress, persist = !deviceVolDragging)" in picker, "the picker's non-drag change isn't saved")
         assertTrue("deviceVolume.setLevel(it.progress, persist = true)" in picker, "the picker doesn't save on release")
     }
 
@@ -113,7 +114,8 @@ class DeviceVolumeWiringSourceTest {
     fun `volume keys in a dialog keep their level too`() {
         val dialogs = source("com/swonal/kiosk/ui/dialogs/DialogUiHelper.kt")
         val keys = dialogs.substringAfter("override fun dispatchKeyEvent(").substringBefore("\n            }\n")
-        assertTrue("KEYCODE_VOLUME_UP" in keys && "adoptCurrentLevel()" in keys, "dialog volume keys bypass the controller")
+        val volumeKeys = "KEYCODE_VOLUME_UP" in keys || "SilentModeNotice.isVolumeKey(event.keyCode)" in keys
+        assertTrue(volumeKeys && "adoptCurrentLevel()" in keys, "dialog volume keys bypass the controller")
     }
 
     @Test

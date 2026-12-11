@@ -149,6 +149,34 @@ class DeviceVolumeSilentHoldTest {
     }
 
     @Test
+    fun `a key that left the held stream at 0 writes nothing`() {
+        controller.setSilentHold(true)
+        streams.musicWrites.clear()
+        controller.adoptCurrentLevel() // key-up, or volume down at 0
+        assertTrue(streams.musicWrites.isEmpty())
+        assertEquals(9, prefs.deviceVolumeIndex)
+    }
+
+    @Test
+    fun `speech while held puts back a 0 something raised`() {
+        controller.setSilentHold(true)
+        streams.music = 5 // raised behind the hold
+        assertFalse(controller.ensureAudibleForSpeech())
+        assertEquals(0, streams.music)
+        assertEquals(9, controller.state.value.savedIndex)
+    }
+
+    @Test
+    fun `a restore drops an unsaved drag, so a later hold saves nothing`() {
+        controller.setLevel(4, persist = false)
+        controller.restore() // back on screen: the saved 9 is put back
+        controller.setSilentHold(true)
+        assertEquals(9, prefs.deviceVolumeIndex)
+        controller.setSilentHold(false)
+        assertEquals(9, streams.music)
+    }
+
+    @Test
     fun `setting the same hold twice writes nothing`() {
         controller.setSilentHold(true)
         streams.musicWrites.clear()

@@ -59,7 +59,6 @@ import com.swonal.kiosk.model.VbtMetrics
 import com.swonal.kiosk.model.PrHit
 import com.swonal.kiosk.model.RepAdjustPolicy
 import com.swonal.kiosk.model.SidesLabel
-import com.swonal.kiosk.model.SilentMode
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.WorkoutSession
 import kotlinx.serialization.encodeToString
@@ -339,8 +338,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (SilentModeNotice.isVolumeKey(event.keyCode) && app.deviceVolume.state.value.silentHold) {
+            // Silent Mode: the key never reaches the system, so the stream doesn't rise even for a moment.
+            SilentModeNotice.showForKey(this, event)
+            return true
+        }
         val handled = super.dispatchKeyEvent(event)
-        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+        if (SilentModeNotice.isVolumeKey(event.keyCode)) {
             // The key changed the stream itself: keep that level as the lifter's choice.
             binding.root.post { app.deviceVolume.adoptCurrentLevel() }
         }
@@ -965,7 +969,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnDeviceMute.setOnClickListener {
             if (repo.uiStateFlow.value.authRequired) return@setOnClickListener
             if (app.deviceVolume.state.value.silentHold) {
-                Toast.makeText(this, SilentMode.LOCKED_MESSAGE, Toast.LENGTH_SHORT).show()
+                SilentModeNotice.show(this)
                 return@setOnClickListener
             }
             app.deviceVolume.toggleMute()
@@ -1082,9 +1086,10 @@ class MainActivity : AppCompatActivity() {
      * holds the Tonal silent, the label reads SILENT and the bar is locked (dimmed, not draggable).
      */
     private fun renderDeviceVolume(state: DeviceVolumeState) {
-        if (state.silentHold) {
-            // A locked bar never reports the finger lifting: end any drag here (the controller kept its level).
+        if (state.silentHold && seekingDeviceVolume) {
+            // A locked bar never reports the finger lifting: end the drag here (the controller kept its level).
             seekingDeviceVolume = false
+            binding.deviceVolumeSeek.isPressed = false
         }
         if (!seekingDeviceVolume) {
             val pct = state.effectivePercent
@@ -1095,7 +1100,7 @@ class MainActivity : AppCompatActivity() {
             deviceVolumeHeldShown = state.silentHold
             binding.tvDeviceVolLabel.text = if (state.silentHold) "SILENT" else "DEVICE"
             binding.deviceVolumeSeek.isEnabled = !state.silentHold
-            binding.deviceVolumeSeek.alpha = if (state.silentHold) SilentMode.LOCKED_CONTROL_ALPHA else 1f
+            binding.deviceVolumeSeek.alpha = if (state.silentHold) SilentModeNotice.LOCKED_CONTROL_ALPHA else 1f
             // The icon's description changes with the hold too, so redraw it.
             deviceVolumeIconSilent = null
         }
@@ -1181,15 +1186,6 @@ class MainActivity : AppCompatActivity() {
                 // 0a. DEVICE volume bar and speaker icon (own flow: never rendered from telemetry frames)
                 launch {
                     app.deviceVolume.state.collect { renderDeviceVolume(it) }
-                }
-
-                // 0b. Silent Mode: hold the DEVICE volume at 0 while the active lifter (or a Work-In partner)
-                // has it on; a lifter without it gets their saved level back. Re-applied on every start.
-                launch {
-                    repo.uiStateFlow
-                        .map { it.silentModeActive }
-                        .distinctUntilChanged()
-                        .collect { app.deviceVolume.setSilentHold(it) }
                 }
 
                 // 1. High-Frequency 30Hz Telemetry Hot Path (Canvas + strictly diffed discrete labels)

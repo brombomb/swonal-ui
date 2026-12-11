@@ -562,16 +562,17 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             if (repo.setSilentMode(!silentModeShown(repo.uiStateFlow.value), cardUserId)) {
                 silentValTv.text = SilentMode.label(silentModeShown(repo.uiStateFlow.value))
             } else if (!repo.uiStateFlow.value.authRequired) {
-                Toast.makeText(
-                    requireContext(),
-                    "Silent Mode wasn't changed: another lifter is active now",
-                    Toast.LENGTH_SHORT
-                ).show()
+                val reason = if (repo.uiStateFlow.value.activeUser == null) {
+                    "no lifter is active"
+                } else {
+                    "another lifter is active now"
+                }
+                Toast.makeText(requireContext(), "Silent Mode wasn't changed: $reason", Toast.LENGTH_SHORT).show()
             }
         }
         prefsCard.addView(silentRow)
         prefsCard.addView(TextView(requireContext()).apply {
-            text = "On: while this lifter is active, the Tonal's volume stays at 0, so beeps, music and voice are silent. In Work-In, the Tonal stays silent if either partner has it on."
+            text = "On: while this lifter is active, the Tonal's volume stays at 0, so its beeps, music and voice are silent. In Work-In, the Tonal stays silent if any partner has it on."
             textSize = 12f
             setTextColor(p.textMuted)
             layoutParams = LinearLayout.LayoutParams(

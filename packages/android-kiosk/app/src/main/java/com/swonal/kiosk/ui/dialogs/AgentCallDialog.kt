@@ -719,7 +719,7 @@ class AgentCallDialog : BaseSwonalDialog() {
             }
         }
         // Make the Tonal's speaker audible (an unmuted 0 rises to 60%), unless the lifter muted it with
-        // the speaker icon: then the voice stays silent.
+        // the speaker icon or Silent Mode is on: then the voice stays silent.
         app.deviceVolume.ensureAudibleForSpeech()
         val uttId = "agent_call_${System.currentTimeMillis()}"
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {

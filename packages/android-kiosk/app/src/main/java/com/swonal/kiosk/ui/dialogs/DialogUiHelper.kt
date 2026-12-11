@@ -29,6 +29,7 @@ import com.swonal.kiosk.theme.SwonalPalette
 import com.swonal.kiosk.theme.SwonalThemeTokens
 import com.swonal.kiosk.ui.InAppWebLauncher
 import com.swonal.kiosk.ui.PressFeedback
+import com.swonal.kiosk.ui.SilentModeNotice
 import com.swonal.kiosk.util.IdleActivityTracker
 import kotlin.math.min
 
@@ -83,11 +84,16 @@ abstract class BaseSwonalDialog : DialogFragment() {
 
             override fun dispatchKeyEvent(event: KeyEvent): Boolean {
                 IdleActivityTracker.noteActivity()
+                val volume = (context.applicationContext as? SwonalApp)?.deviceVolume
+                if (SilentModeNotice.isVolumeKey(event.keyCode) && volume?.state?.value?.silentHold == true) {
+                    // Silent Mode: the key never reaches the system, so the stream doesn't rise even for a moment.
+                    SilentModeNotice.showForKey(context, event)
+                    return true
+                }
                 val handled = super.dispatchKeyEvent(event)
                 // Volume keys reach the dialog's window, not MainActivity: keep their level as the
                 // lifter's DEVICE volume here too, so the next restore doesn't undo it.
-                if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
-                    val volume = (context.applicationContext as? SwonalApp)?.deviceVolume
+                if (SilentModeNotice.isVolumeKey(event.keyCode)) {
                     window?.decorView?.post { volume?.adoptCurrentLevel() }
                 }
                 return handled

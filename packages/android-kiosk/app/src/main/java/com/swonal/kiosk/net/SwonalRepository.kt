@@ -167,7 +167,7 @@ data class KioskUiState(
     val restTimerPrefs: RestTimerPrefs
         get() = activeUser?.id?.let { restTimerPrefsByUser[it] } ?: RestTimerPrefs()
 
-    /** The active lifter's own Silent Mode setting (Off when never set), for the Settings row. */
+    /** The active lifter's own Silent Mode setting (Off when never set); a Work-In partner's doesn't count here. */
     val silentMode: Boolean
         get() = activeUser?.id?.let { silentModeByUser[it] } ?: false
 
@@ -2138,12 +2138,14 @@ class SwonalRepository(
                     authRequired = false
                 )
             }
+            // Right after the users are published (prefs only, nothing here can fail), so Silent Mode
+            // applies even if a later step of this refresh throws.
+            refreshSilentMode()
             // A refresh follows sync pulls, restores and imports, which can bring in sets.
             _setsLoggedFlow.update { it + 1 }
             noteActiveLifterShown(_uiStateFlow.value.activeUser?.id)
             refreshAutoCompleteSettings(state.users)
             refreshRestTimerSettings(state.users)
-            refreshSilentMode()
             // Every lifter's default, so starting another lifter's routine or a partner rotation
             // resolves their attachment without waiting for them to become the active user first.
             loadPreferredAccessories(state.users.map { it.id })

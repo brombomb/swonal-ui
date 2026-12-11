@@ -2,6 +2,7 @@ package com.swonal.kiosk.net
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.swonal.kiosk.model.User
 import com.swonal.kiosk.util.IdleActivityTracker
 import com.swonal.kiosk.util.PlaintextTestCipher
 import fi.iki.elonen.NanoHTTPD
@@ -134,20 +135,21 @@ class SilentModeRepositoryTest {
 
     @Test
     fun `a refresh reads the profiles shown when it applies`() {
-        val sam = runBlocking { repo.localEngine.createUser("Sam") }
-        runBlocking { repo.refreshAppState() }
-        prefs.setSilentMode(sam.id, true)
-        // No list is passed in: the refresh reads the users published now, so a profile published after an
-        // earlier read of the list still gets its setting.
+        // A profile published that no earlier read of the list (the engine's included) has: the refresh
+        // still gets its setting, because it reads the users shown as its update applies.
+        prefs.setSilentMode("u-late", true)
+        updateState { it.copy(users = it.users + User(id = "u-late", name = "Late")) }
         repo.refreshSilentMode()
-        assertEquals(true, repo.uiStateFlow.value.silentModeByUser[sam.id])
+        assertEquals(mapOf("u-alex" to false, "u-late" to true), repo.uiStateFlow.value.silentModeByUser)
     }
 
     /** Locks the kiosk (passcode required), as the startup lock check does. */
-    private fun setLocked(locked: Boolean) {
+    private fun setLocked(locked: Boolean) = updateState { it.copy(authRequired = locked) }
+
+    private fun updateState(change: (KioskUiState) -> KioskUiState) {
         val field = SwonalRepository::class.java.getDeclaredField("_uiStateFlow").apply { isAccessible = true }
         @Suppress("UNCHECKED_CAST")
-        (field.get(repo) as MutableStateFlow<KioskUiState>).update { it.copy(authRequired = locked) }
+        (field.get(repo) as MutableStateFlow<KioskUiState>).update(change)
     }
 
     private fun awaitTrue(what: String, condition: () -> Boolean) {

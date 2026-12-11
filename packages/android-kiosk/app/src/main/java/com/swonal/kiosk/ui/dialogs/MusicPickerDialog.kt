@@ -26,6 +26,7 @@ import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.ui.InAppWebLauncher
 import com.swonal.kiosk.ui.PressFeedback
+import com.swonal.kiosk.ui.SilentModeNotice
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -59,10 +60,13 @@ class MusicPickerDialog : BaseSwonalDialog() {
     private val tracksCache = mutableMapOf<String, List<MusicTrack>>()
     private val trackErrors = mutableMapOf<String, String>()
     private lateinit var bodyContainer: LinearLayout
-    /** The Tonal Device Volume bar, its percent and Silent Mode's note, as last drawn (null: not shown). */
+    /** The Tonal Device Volume bar, its speaker, percent and Silent Mode's note, as last drawn (null: not shown). */
     private var deviceVolSeek: SeekBar? = null
+    private var deviceVolIcon: ImageView? = null
     private var deviceVolPctTv: TextView? = null
     private var deviceVolSilentNote: TextView? = null
+    /** A drag of the device volume bar is under way: it is saved once, when the finger lifts. */
+    private var deviceVolDragging = false
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -123,6 +127,7 @@ class MusicPickerDialog : BaseSwonalDialog() {
 
     override fun onDestroyView() {
         deviceVolSeek = null
+        deviceVolIcon = null
         deviceVolPctTv = null
         deviceVolSilentNote = null
         super.onDestroyView()
@@ -136,11 +141,25 @@ class MusicPickerDialog : BaseSwonalDialog() {
         val seek = deviceVolSeek ?: return
         val state = app.deviceVolume.state.value
         val held = state.silentHold
+        if (held && deviceVolDragging) {
+            // A locked bar never reports the finger lifting: end the drag here (the controller kept its level).
+            deviceVolDragging = false
+            seek.isPressed = false
+        }
         seek.isEnabled = !held
-        seek.alpha = if (held) SilentMode.LOCKED_CONTROL_ALPHA else 1f
+        seek.alpha = if (held) SilentModeNotice.LOCKED_CONTROL_ALPHA else 1f
         seek.progress = state.effectiveIndex
         deviceVolPctTv?.text = "${state.effectivePercent}%"
+        renderDeviceVolumeIcon(state.isSilent)
         deviceVolSilentNote?.visibility = if (held) View.VISIBLE else View.GONE
+    }
+
+    /** Same speaker as the bottom bar: crossed out while the Tonal is silent (muted, held silent or at 0). */
+    private fun renderDeviceVolumeIcon(silent: Boolean) {
+        val icon = deviceVolIcon ?: return
+        val p = palette
+        icon.setImageResource(if (silent) R.drawable.ic_volume_x else R.drawable.ic_volume)
+        icon.setColorFilter(if (silent) p.textMuted else p.accentInk)
     }
 
     private fun renderBody(slice: MusicPickerSlice? = null) {
@@ -206,15 +225,11 @@ class MusicPickerDialog : BaseSwonalDialog() {
             gravity = Gravity.END
             layoutParams = LinearLayout.LayoutParams(dp(42), ViewGroup.LayoutParams.WRAP_CONTENT)
         }
-        // Same speaker as the bottom bar: crossed out while the Tonal is silent (muted or at 0).
         val devVolIcon = ImageView(requireContext()).apply {
             layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
         }
-        fun renderDevVolIcon(silent: Boolean) {
-            devVolIcon.setImageResource(if (silent) R.drawable.ic_volume_x else R.drawable.ic_volume)
-            devVolIcon.setColorFilter(if (silent) p.textMuted else p.accentInk)
-        }
-        renderDevVolIcon(volState.isSilent)
+        deviceVolIcon = devVolIcon
+        deviceVolDragging = false
         val devSeek = SeekBar(requireContext()).apply {
             max = maxVol
             progress = curVol
@@ -231,19 +246,18 @@ class MusicPickerDialog : BaseSwonalDialog() {
             }
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 // A drag is saved once, when the finger lifts; a change without a drag is saved at once.
-                private var dragging = false
                 override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                     if (fromUser) {
-                        deviceVolume.setLevel(progress, persist = !dragging)
+                        deviceVolume.setLevel(progress, persist = !deviceVolDragging)
                         devVolPctTv.text = "${DeviceVolumePolicy.percentForIndex(progress, maxVol)}%"
-                        renderDevVolIcon(deviceVolume.state.value.isSilent)
+                        renderDeviceVolumeIcon(deviceVolume.state.value.isSilent)
                     }
                 }
                 override fun onStartTrackingTouch(seekBar: SeekBar?) {
-                    dragging = true
+                    deviceVolDragging = true
                 }
                 override fun onStopTrackingTouch(seekBar: SeekBar?) {
-                    dragging = false
+                    deviceVolDragging = false
                     seekBar?.let { deviceVolume.setLevel(it.progress, persist = true) }
                 }
             })
@@ -263,6 +277,7 @@ class MusicPickerDialog : BaseSwonalDialog() {
                 topMargin = -dp(4)
                 bottomMargin = dp(10)
                 marginStart = dp(4)
+                marginEnd = dp(4)
             }
         }
         bodyContainer.addView(silentNote)

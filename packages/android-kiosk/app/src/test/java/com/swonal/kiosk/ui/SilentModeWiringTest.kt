@@ -1,35 +1,50 @@
 package com.swonal.kiosk.ui
 
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.io.File
 
 /**
- * Silent Mode's wiring in the kiosk screen and the music dialog, read from source (no Robolectric here): the
- * hold follows [com.swonal.kiosk.net.KioskUiState.silentModeActive] through a lifecycle-aware collector, and
- * both volume bars lock while it is on.
+ * Silent Mode's wiring in the app, the kiosk screen and the dialogs, read from source (no Robolectric here): the
+ * hold follows [com.swonal.kiosk.net.KioskUiState.silentModeActive] app-wide, both volume bars lock while it is on,
+ * and volume keys are kept from the system while held.
  */
 class SilentModeWiringTest {
 
     private fun source(path: String): String =
         File("src/main/java/com/swonal/kiosk/$path").readText().replace("\r\n", "\n")
 
+    private val app = source("SwonalApp.kt")
     private val main = source("ui/MainActivity.kt")
     private val picker = source("ui/dialogs/MusicPickerDialog.kt")
+    private val dialogs = source("ui/dialogs/DialogUiHelper.kt")
+
+    /** [text] from [start] up to the next member at the same indent (or the end of the file). */
+    private fun member(text: String, start: String): String {
+        val from = text.indexOf(start)
+        assertTrue(from >= 0, "missing: $start")
+        val next = Regex("\n    (private |internal |override |public )?(fun|val|var) ").find(text, from + start.length)
+        return text.substring(from, next?.range?.first ?: text.length)
+    }
 
     @Test
-    fun `the kiosk screen holds the volume while Silent Mode is active, collected only while started`() {
-        val observe = main.substring(main.indexOf("private fun observeStateFlows()"))
-        val started = observe.indexOf("repeatOnLifecycle(Lifecycle.State.STARTED)")
-        val collector = observe.indexOf(".map { it.silentModeActive }")
-        assertTrue(started in 0 until collector, "inside the STARTED block")
-        val hold = observe.indexOf(".collect { app.deviceVolume.setSilentHold(it) }")
-        assertTrue(observe.indexOf(".distinctUntilChanged()", collector) in collector until hold, "only on a change")
+    fun `the hold follows the kiosk state app-wide, not under an activity's lifecycle`() {
+        assertTrue(app.contains("private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)"))
+        val create = member(app, "override fun onCreate()")
+        val restore = create.indexOf(".apply { restore() }")
+        val repository = create.indexOf("repository = SwonalRepository(")
+        val follow = create.indexOf("appScope.followSilentMode(repository.uiStateFlow) { deviceVolume.setSilentHold(it) }")
+        assertTrue(restore in 0 until repository && repository < follow, "after restore() and the repository")
+        assertTrue(create.indexOf("if (!isMainProcess())") in 0 until follow, "main process only")
+        // Nothing lifecycle-bound drives it: a STARTED collector would stop while another screen is in front.
+        assertFalse(main.contains("setSilentHold"), "MainActivity doesn't drive the hold")
+        assertFalse(main.contains("silentModeActive"))
     }
 
     @Test
     fun `the kiosk screen labels and locks the volume bar while held`() {
-        val render = main.substring(main.indexOf("private fun renderDeviceVolume("))
+        val render = member(main, "private fun renderDeviceVolume(")
         assertTrue(render.contains("if (state.silentHold) \"SILENT\" else \"DEVICE\""))
         assertTrue(render.contains("binding.deviceVolumeSeek.isEnabled = !state.silentHold"))
     }
@@ -38,15 +53,31 @@ class SilentModeWiringTest {
     fun `tapping the speaker icon while held says where to turn it off and doesn't toggle`() {
         val click = main.substring(main.indexOf("binding.btnDeviceMute.setOnClickListener"))
         val held = click.indexOf("if (app.deviceVolume.state.value.silentHold)")
-        val toast = click.indexOf("SilentMode.LOCKED_MESSAGE")
+        val notice = click.indexOf("SilentModeNotice.show(this)")
         val toggle = click.indexOf("app.deviceVolume.toggleMute()")
-        assertTrue(held in 0 until toast && toast < toggle, "the toast returns before the toggle")
+        assertTrue(held in 0 until notice && notice < toggle, "the notice returns before the toggle")
     }
 
     @Test
-    fun `the music dialog's device volume bar locks while held`() {
-        assertTrue(picker.contains(".map { it.silentHold }"))
-        val lock = picker.substring(picker.indexOf("private fun applyDeviceVolumeLock()"))
+    fun `volume keys never reach the system while held, on the kiosk screen or in a dialog`() {
+        for ((name, text) in listOf("MainActivity" to main, "BaseSwonalDialog" to dialogs)) {
+            val keys = member(text, "override fun dispatchKeyEvent(event: KeyEvent)")
+            val held = keys.indexOf("silentHold")
+            val consumed = keys.indexOf("return true", held)
+            val sup = keys.indexOf("super.dispatchKeyEvent(event)")
+            assertTrue(held in 0 until consumed && consumed < sup, "$name consumes the key before super")
+        }
+    }
+
+    @Test
+    fun `the music dialog's device volume bar locks while held, collected only while started`() {
+        val create = member(picker, "override fun onCreateView(")
+        // Its own STARTED block, after the one that renders the body.
+        val bodyCollector = create.indexOf(".map { st ->")
+        val started = create.indexOf("repeatOnLifecycle(Lifecycle.State.STARTED)", bodyCollector)
+        val lockCollector = create.indexOf(".map { it.silentHold }")
+        assertTrue(bodyCollector in 0 until started && started < lockCollector, "inside a STARTED block")
+        val lock = member(picker, "private fun applyDeviceVolumeLock()")
         assertTrue(lock.contains("seek.isEnabled = !held"))
     }
 }
