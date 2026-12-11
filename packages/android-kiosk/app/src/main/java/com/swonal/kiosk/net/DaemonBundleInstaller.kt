@@ -142,6 +142,19 @@ object DaemonBundleInstaller {
     /** Exit status of a Python script that ended with an uncaught exception (SyntaxError, ImportError, …). */
     private const val PYTHON_ERROR_EXIT_STATUS = 1
 
+    /** What the update screen says when a release's daemon bundle has no digest to check it against. */
+    internal const val MISSING_DIGEST_MESSAGE =
+        "Could not verify the tonal-daemon bundle: the release's checksum manifest, or the daemonSha256 digest in it, " +
+            "is missing. Nothing was installed. Please retry"
+
+    /**
+     * Why a release's daemon bundle is refused before it is downloaded: without an expected SHA-256
+     * ([expectedSha256], from the release's checksum manifest) it can't be verified, so it is refused
+     * (fail closed). Null if there is one. Every release since 2.29.0 ships the manifest with it.
+     */
+    internal fun missingDigestRefusal(expectedSha256: String?): String? =
+        if (expectedSha256.isNullOrBlank()) MISSING_DIGEST_MESSAGE else null
+
     /** What the update screen says when the previous daemon tree needs restoring by hand. */
     internal const val NEEDS_RESTORE_MESSAGE =
         "the previous tonal-daemon couldn't be put back, so the update stopped before installing the app; " +

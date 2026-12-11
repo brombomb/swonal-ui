@@ -58,6 +58,19 @@ class DaemonBundleInstallerTest {
         DaemonBundleInstaller.deployBundle(tarGz, stageDir, host, TOKEN)
 
     @Test
+    fun `a release whose daemon bundle has no digest is refused before anything is downloaded`() {
+        // Fail closed: no checksum manifest, or one without daemonSha256, means the bundle can't be verified.
+        for (missing in listOf(null, "", "   ")) {
+            val refusal = DaemonBundleInstaller.missingDigestRefusal(missing)
+            assertEquals(DaemonBundleInstaller.MISSING_DIGEST_MESSAGE, refusal, "digest ${'$'}missing")
+        }
+        assertTrue(DaemonBundleInstaller.MISSING_DIGEST_MESSAGE.contains("checksum manifest"))
+        assertTrue(DaemonBundleInstaller.MISSING_DIGEST_MESSAGE.contains("daemonSha256"))
+        assertTrue(DaemonBundleInstaller.MISSING_DIGEST_MESSAGE.contains("retry"))
+        assertNull(DaemonBundleInstaller.missingDigestRefusal("0f".repeat(32)))
+    }
+
+    @Test
     fun `normalizeAllowedEntryPath accepts daemon code files and rejects traversal or config`() {
         assertEquals("src/main.py", DaemonBundleInstaller.normalizeAllowedEntryPath("./src/main.py"))
         assertEquals("src/motor_bridge.py", DaemonBundleInstaller.normalizeAllowedEntryPath("src/motor_bridge.py"))
