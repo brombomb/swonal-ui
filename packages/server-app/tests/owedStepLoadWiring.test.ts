@@ -326,6 +326,19 @@ describe('the web client owes a step load refused while the weight is on (server
     expect(intent).toContain('const lifter = userId || chosenLifterRef.current;');
     expect(intent).toContain('const forSessionId = sessionId !== undefined ? sessionId : sharedSessionIdRef.current;');
     expect(intent).toContain('const sentLoad = forLifter && lifter ? { ...forLifter, forUserId: lifter, forSessionId } : forLifter;');
+    // A workout start's reply makes its workout the one a step's load names at once (the server made it current
+    // before replying; its session_state may come later), unless a session_state since named another; taken before
+    // the first step's load goes, and noted before the start went out.
+    const startCb = callback('startWorkoutTemplate');
+    const adopt = 'if (session?.id && sharedSessionIdRef.current === sessionBefore) applySharedSessionId(session.id);';
+    expect(startCb).toContain(adopt);
+    expect(startCb.indexOf('const sessionBefore = sharedSessionIdRef.current;')).toBeGreaterThan(-1);
+    expect(startCb.indexOf('const sessionBefore = sharedSessionIdRef.current;')).toBeLessThan(startCb.indexOf("fetch('/api/sessions'"));
+    expect(startCb.indexOf(adopt)).toBeGreaterThan(startCb.indexOf("fetch('/api/sessions'"));
+    expect(startCb.indexOf(adopt)).toBeLessThan(startCb.indexOf('sendStepIntent('));
+    // Also when the lifter moved on while the start was out: the server started it all the same.
+    expect(startCb.indexOf(adopt)).toBeLessThan(startCb.indexOf("if (seq !== workoutStartSeqRef.current) return 'started';"));
+    expect(startCb).toMatch(/\[\s*activeUser\?\.id,[^\]]*applySharedSessionId,\s*\]\s*\);/);
     // A workout start names the workout its reply started (its session_state may come later); a set log, its own.
     expect(callback('startWorkoutTemplate').replace(/\s+/g, ' ')).toContain('targetUserId, lifterSeq, // The workout this reply started: its session_state may not be here yet. session?.id ?? null );');
     expect(callback('logCompletedSet').replace(/\s+/g, ' ')).toContain('lifterId, lifterSeq, sessionId );');

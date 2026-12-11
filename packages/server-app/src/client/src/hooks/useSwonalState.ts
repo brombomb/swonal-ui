@@ -1986,6 +1986,9 @@ export function useSwonalState() {
       // Lifter changes counted before the start is out: another lifter chosen while it is (not the one it starts for,
       // which the server makes active) means its first step's weight is never loaded or owed for them.
       const lifterSeq = lifterChangeSeqRef.current;
+      // The workout the server last reported before the start went out: if it still is when the reply comes, the reply's
+      // workout is taken as the server's at once (below), as its session_state may come later.
+      const sessionBefore = sharedSessionIdRef.current;
       // The queued workout shown when the start was tapped: cleared once the start is accepted, by its queuedAt, so a
       // workout queued while the start was out (by another client or the coach) stays queued.
       const queuedWhenTapped = sessionState.queuedWorkout;
@@ -2020,6 +2023,11 @@ export function useSwonalState() {
       }
       const session = body as WorkoutSession | null;
       if (session?.id) noteOwnSession(ownSessionChangesRef.current, 'started', session.id);
+      // The server made it the current workout before replying. Taken now, also when the lifter moved on meanwhile
+      // (below), so a step's load sent before its session_state arrives (Next, an exercise picked) names it, not the
+      // workout before, which server-app would refuse (NOT_CURRENT). Not if a session_state since already named another
+      // (a later start elsewhere): that one stays.
+      if (session?.id && sharedSessionIdRef.current === sessionBefore) applySharedSessionId(session.id);
       // The lifter moved on while it was out: the server started it (its session_state brings the session in), but
       // this client keeps the newer pick and asks for no load.
       if (seq !== workoutStartSeqRef.current) return 'started';
@@ -2060,7 +2068,16 @@ export function useSwonalState() {
       }
       return 'started';
     },
-    [activeUser?.id, exercises, sessionState.queuedWorkout, sendWs, sendStepIntent, showMotorNotice, resetSetReps]
+    [
+      activeUser?.id,
+      exercises,
+      sessionState.queuedWorkout,
+      sendWs,
+      sendStepIntent,
+      showMotorNotice,
+      resetSetReps,
+      applySharedSessionId,
+    ]
   );
 
   /**
