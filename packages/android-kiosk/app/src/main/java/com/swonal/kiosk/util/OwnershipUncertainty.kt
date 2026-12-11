@@ -189,9 +189,10 @@ class OwnershipUncertainty(
      *
      * On Android 6 a preferences file that exists but can't be read or parsed loads as an empty
      * map, which would read as "no marker". So a store that loaded no keys looks at the file
-     * itself ([unreadable]): no file is no marker, an empty map written by an earlier build (its
-     * clear removed every key) is readable, and anything else (unreadable, or not an empty map) is
-     * unreadable, so both markers read as set for this boot (uncertain, fail closed). Every write
+     * itself ([unreadable]): no file (confirmed absent by `stat`, [pathState]) is no marker, an
+     * empty map written by an earlier build (its clear removed every key) is readable, and anything
+     * else (unreadable, not an empty map, or a file whose existence can't be told) is unreadable,
+     * so both markers read as set for this boot (uncertain, fail closed). Every write
      * from this build also stores [KEY_WRITTEN], so it never leaves an empty map, and a write to a
      * store that is unreadable at that moment also writes the "uncertain this boot" mark, so the
      * write can't replace an unreadable file's mark with a readable "no mark".
@@ -281,16 +282,51 @@ class OwnershipUncertainty(
                 return body == "<map />" || body == "<map/>" || body == "<map></map>"
             }
 
-            /** The file's text (or its backup's), null if neither exists. */
+            /** What a path is: there, confirmed absent (`ENOENT`), or unknown (any other error). */
+            enum class PathState { PRESENT, ABSENT, UNKNOWN }
+
+            /**
+             * The text of [primary], else of [backup], or null only when both are confirmed absent.
+             * A path whose state can't be told (an inaccessible directory, say) throws, as an
+             * unreadable file does: [unreadable] then counts the store as uncertain.
+             */
+            fun fileText(
+                primary: String,
+                backup: String,
+                state: (String) -> PathState,
+                read: (String) -> String
+            ): String? {
+                for (path in listOf(primary, backup)) {
+                    when (state(path)) {
+                        PathState.PRESENT -> return read(path)
+                        PathState.ABSENT -> Unit
+                        PathState.UNKNOWN -> throw java.io.IOException("Can't tell whether $path exists")
+                    }
+                }
+                return null
+            }
+
+            /**
+             * `stat` the path. Not [java.io.File.exists]: on Android 6 it returns false for every
+             * failure, so an inaccessible directory would read as "no file".
+             */
+            fun pathState(path: String): PathState =
+                try {
+                    android.system.Os.stat(path)
+                    PathState.PRESENT
+                } catch (e: android.system.ErrnoException) {
+                    if (e.errno == android.system.OsConstants.ENOENT) PathState.ABSENT else PathState.UNKNOWN
+                }
+
+            /** The file's text (or its backup's), null only if both are confirmed absent ([fileText]). */
             fun prefsFileText(context: Context): () -> String? = {
                 val dir = java.io.File(context.applicationInfo.dataDir, "shared_prefs")
-                val file = java.io.File(dir, "$PREFS.xml")
-                val backup = java.io.File(dir, "$PREFS.xml.bak")
-                when {
-                    file.exists() -> file.readText()
-                    backup.exists() -> backup.readText()
-                    else -> null
-                }
+                fileText(
+                    primary = java.io.File(dir, "$PREFS.xml").path,
+                    backup = java.io.File(dir, "$PREFS.xml.bak").path,
+                    state = ::pathState,
+                    read = { java.io.File(it).readText() }
+                )
             }
         }
     }

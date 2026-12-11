@@ -1,6 +1,7 @@
 package com.swonal.kiosk.util
 
 import android.content.SharedPreferences
+import com.swonal.kiosk.util.OwnershipUncertainty.BootScopedPrefsStore.Companion.PathState
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -121,6 +122,50 @@ class OwnershipPrefsStoreTest {
         assertFalse(rule.unreadable(0) { emptyMap })
         assertFalse(rule.unreadable(0) { "<map/>" })
         assertFalse(rule.unreadable(1) { throw AssertionError("not read when keys loaded") })
+    }
+
+    // --- whether the file is there: confirmed absent vs can't tell -------------------------------
+
+    private fun probeStore(primary: PathState, backup: PathState, text: String = emptyMap) =
+        OwnershipUncertainty.BootScopedPrefsStore(
+            MapPrefs(),
+            readFile = {
+                OwnershipUncertainty.BootScopedPrefsStore.fileText(
+                    primary = "prefs.xml",
+                    backup = "prefs.xml.bak",
+                    state = { if (it.endsWith(".bak")) backup else primary },
+                    read = { text }
+                )
+            },
+            bootId = { "boot-1" },
+            elapsedMs = { 1_000L }
+        )
+
+    @Test
+    fun `a file and backup confirmed absent is no marker`() {
+        val absent = probeStore(PathState.ABSENT, PathState.ABSENT)
+        assertFalse(absent.markedThisBoot())
+        assertFalse(OwnershipUncertainty(absent).apply { load() }.isUncertain())
+    }
+
+    @Test
+    fun `a file or backup whose existence can't be told (an access error) is uncertain`() {
+        for ((primary, backup) in listOf(
+            PathState.UNKNOWN to PathState.ABSENT,
+            PathState.ABSENT to PathState.UNKNOWN,
+            PathState.UNKNOWN to PathState.UNKNOWN
+        )) {
+            val doubtful = probeStore(primary, backup)
+            assertTrue(doubtful.markedThisBoot(), "primary=$primary backup=$backup")
+            assertTrue(OwnershipUncertainty(doubtful).apply { load() }.isUncertain(), "primary=$primary backup=$backup")
+        }
+    }
+
+    @Test
+    fun `a file that is there is read, the backup only when the file is confirmed absent`() {
+        assertFalse(probeStore(PathState.PRESENT, PathState.UNKNOWN).markedThisBoot(), "an empty map, backup not looked at")
+        assertFalse(probeStore(PathState.ABSENT, PathState.PRESENT).markedThisBoot(), "the backup's empty map")
+        assertTrue(probeStore(PathState.ABSENT, PathState.PRESENT, text = corrupt).markedThisBoot(), "a corrupt backup")
     }
 
     private companion object {
