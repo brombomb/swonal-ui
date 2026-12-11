@@ -10,6 +10,13 @@ daemon:
   server_url: "http://192.168.1.100:3000"
   # Where the kiosk's declared attachment (expect_accessory) is kept across daemon restarts.
   # expected_accessory_path: "/data/local/swonal-expected-accessory.json"
+  # Where a held motor maintenance lock (app updates, Restart / Shut Down) is kept, so a restarted
+  # daemon comes up locked. A lock a client acquired holds until it is released; only a lock a
+  # restarted daemon found here lapses, 15 min after the last acquire (an unreadable file: 15 min
+  # from startup). It is dropped at a reboot, unless the kernel boot id can't be read: then it
+  # can outlive a reboot, still for at most 15 min. Empty: this default file in hardware mode,
+  # no file in mock mode.
+  # maintenance_lock_path: "/data/local/swonal-maintenance-lock.json"
 
 serial:
   port: "/dev/ttyACM0"
