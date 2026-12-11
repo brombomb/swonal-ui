@@ -6714,9 +6714,10 @@ class SwonalRepository(
      * with Auto-Adjust OFF. It never loads the step's own weight in place of one the kiosk can't work out. Under
      * [telemetryLock], so the lifter shown can't change in between. A load [applyRemoteStepLoad] would answer
      * before it looks at the weight gets that answer here, from these checks: the kiosk locked (`LOCKED`), no motor
-     * link (`NO_MOTOR`), a lifter not shown (`USER_CHANGED`). It is never handed on with no weight: the kiosk lock
-     * and the motor link change without [telemetryLock], so a second look in [applyRemoteStepLoad] could pass (an
-     * unlock, a daemon reconnect) and load the attachment alone, answered `sent`, on the last weight. One whose
+     * link (`NO_MOTOR`), a lifter not shown (`USER_CHANGED`), an experimental mode while those modes are off
+     * (`INVALID`, [StepLoadStatus.MESSAGE_EXPERIMENTAL_MODES_OFF]). It is never handed on with no weight: the kiosk
+     * lock and the motor link change without [telemetryLock], so a second look in [applyRemoteStepLoad] could pass
+     * (an unlock, a daemon reconnect) and load the attachment alone, answered `sent`, on the last weight. One whose
      * weight isn't known yet is refused (`AUTO_UNKNOWN`), sending nothing.
      */
     fun applyRemoteAutoStepLoad(
@@ -6738,6 +6739,13 @@ class SwonalRepository(
                 localDaemon.currentSocket() == null && !canSendMotorViaServer() ->
                     status(StepLoadStatus.REFUSED, StepLoadStatus.REASON_NO_MOTOR)
                 userId != activeLifterKey() -> status(StepLoadStatus.DROPPED, StepLoadStatus.REASON_USER_CHANGED)
+                // An experimental mode while they are off: refused whole, with what to change, before any AUTO weight
+                // is worked out (and before it counts as the lifter's takeover), as applyRemoteStepLoad refuses it
+                Units.isExperimentalMode(profileMode ?: _telemetryFlow.value.profileMode) &&
+                    !prefs.experimentalModesEnabled -> StepLoadStatus(
+                    id, StepLoadStatus.REFUSED, StepLoadStatus.REASON_INVALID,
+                    StepLoadStatus.MESSAGE_EXPERIMENTAL_MODES_OFF
+                )
                 else -> null
             }
             afterRemoteAutoStepCheckForTest?.invoke()
@@ -6758,8 +6766,8 @@ class SwonalRepository(
     }
 
     /**
-     * Tests only: runs in [applyRemoteAutoStepLoad] under [telemetryLock], after its lock, motor-link and lifter
-     * checks and before it answers or loads, so a test can change what those checks read in between.
+     * Tests only: runs in [applyRemoteAutoStepLoad] under [telemetryLock], after its lock, motor-link, lifter and
+     * experimental-mode checks and before it answers or loads, so a test can change what those checks read in between.
      */
     @Volatile
     internal var afterRemoteAutoStepCheckForTest: (() -> Unit)? = null
