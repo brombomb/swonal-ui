@@ -4500,6 +4500,10 @@ async def test_a_failsafe_disengage_that_waited_for_the_lock_is_rechecked(monkey
                 await bridge._bring_up_link_unlocked()
                 assert log[mark:].count(("ctrl", "disable_resistance")) == 1  # its own
                 assert bridge.weight_enabled is False
+            if meanwhile == "reinit_confirms_off":
+                # Past the retry interval since the re-init's own write: within it, the rate
+                # limit alone (not the confirmation) would leave this one to the next failed tick.
+                await asyncio.sleep(motor_bridge_mod.TELEMETRY_LOOP_FAULT_RETRY_SEC + 0.05)
             if meanwhile == "reinit_then_a_failed_weight_off":
                 real_ctrl_disable = ctrl.disable_resistance
 
@@ -9977,14 +9981,13 @@ def test_the_kiosk_websocket_closing_sends_weight_off_with_the_weight_recorded_o
 
 
 @pytest.mark.parametrize("latch", ["off", "on", "unknown"])
-async def test_an_automatic_weight_off_during_a_bring_up_waits_unless_the_latch_reads_on(
-    monkeypatch, latch
-):
+async def test_an_automatic_weight_off_during_a_bring_up_goes_past_its_lock(monkeypatch, latch):
     """With the weight recorded off, an automatic WEIGHT OFF during a bring-up (the kiosk's
-    WebSocket closing, e.g. its background socket reconnecting during Stock -> Custom) is never
-    dropped. Latch off: it waits for the bring-up's lock and goes out after the commit, so the
-    bring-up still ends idle (past the lock it would leave the commit unconfirmed). Latch on, or
-    unknown (no reading): it goes past the lock at once, as any WEIGHT OFF does."""
+    WebSocket closing, e.g. its background socket reconnecting during Stock -> Custom) goes past
+    the bring-up's lock at once, whatever the latch reads: a reading of off may be stale, and the
+    bring-up's own disengage only follows its handshake, which can take seconds. Sent during the
+    handshake, it comes before the bring-up's own disengage, so a latch that reads off still lets
+    the bring-up confirm off and end idle."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     monkeypatch.setattr(MotorBridge, "UNCOMMANDED_LATCH_GRACE_SEC", 60.0)  # the guard waits
     log: list = []
@@ -10005,26 +10008,23 @@ async def test_an_automatic_weight_off_during_a_bring_up_waits_unless_the_latch_
             with ctrl._sample_lock:
                 ctrl._publish(device_enabled=None)  # e.g. a fresh link with no reading yet
         auto = asyncio.ensure_future(bridge.disengage_automatically())
-        if latch != "off":
-            assert await _wait_for(lambda: auto.done())  # past the lock, during the handshake
-            assert not init.done()
-            assert ("ctrl", "disable_resistance") in log[mark:]
-            # The fake board turns off on it, so the bring-up may confirm off or not: only when
-            # the WEIGHT OFF went out is the point here.
-            ctrl.sends_samples = True
-            await asyncio.gather(init, return_exceptions=True)
-        else:
-            await asyncio.sleep(0.1)
-            assert not auto.done()  # waits for the bring-up's lock
+        assert await _wait_for(lambda: auto.done())  # past the lock, during the handshake
+        assert not init.done()
+        assert log[mark:].count(("ctrl", "disable_resistance")) == 1  # before the re-init's own
+        ctrl.sends_samples = True
+        if latch == "off":
             await init
             assert bridge.state == "IDLE_WEIGHT_OFF"
-            await auto
-            # The re-init's own, then the automatic one after its commit.
+            # The automatic one, then the re-init's own after its handshake.
             assert log[mark:].count(("ctrl", "disable_resistance")) == 2
-            assert log[mark:].index(("ctrl", "disable_resistance")) < len(log[mark:]) - 1
             assert bridge.weight_enabled is False
+        else:
+            # The fake board turns off on it, so the bring-up may confirm off or not: only when
+            # the WEIGHT OFF went out is the point here.
+            await asyncio.gather(init, return_exceptions=True)
     finally:
         await _stop_loop(bridge)
+
 
 async def test_a_maintenance_lock_acquire_sends_weight_off_with_the_weight_recorded_off():
     """A maintenance-lock acquire sends WEIGHT OFF whatever the weight is recorded as (no reading
@@ -10099,3 +10099,41 @@ def test_rx_order_drops_open_marks_no_one_holds():
     rx.on_read_pending(rx.on_read_issue(), 0)
     assert kept.threshold is not None
     assert rx._open_marks == []
+
+
+async def test_disabling_experimental_modes_writes_no_profile_until_the_next_enable():
+    """Disabling experimental modes with the weight confirmed off shows the standard profile at
+    once but writes nothing to the motor: the confirmation may rest on a stale off frame, and a
+    profile write to a board still on would change the curve mid-lift. The standard profile is
+    written right before the next enable."""
+    from swolectl.messages import ResistanceMode, ResistanceProfile
+
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+
+    def configure(profile):
+        log.append(("ctrl", "configure_resistance"))
+        ctrl.configured_profile = profile
+
+    ctrl.configure_resistance = configure
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    await bridge.initialize()
+    try:
+        await bridge.set_experimental_modes_enabled(True)
+        await bridge.set_target_weight(40.0, "perturbation", 25)
+        await bridge.enable_resistance()
+        await bridge.disable_resistance()
+        assert await _wait_for(bridge._board_disengage_confirmed)
+        mark = len(log)
+        res = await bridge.set_experimental_modes_enabled(False)
+        assert res["profile_mode"] == "standard"
+        assert bridge.modifier_pct == 0
+        assert bridge._pending_experimental_revert is True
+        assert not [e for e in log[mark:] if e[1] == "configure_resistance"]  # nothing written
+        await bridge.enable_resistance()
+        writes = [e[1] for e in log[mark:] if e[1] in ("configure_resistance", "enable_resistance")]
+        assert writes[:2] == ["configure_resistance", "enable_resistance"]
+        assert ctrl.configured_profile == ResistanceProfile.for_mode(40.0, ResistanceMode.BASIC)
+        assert bridge._pending_experimental_revert is False
+    finally:
+        await _stop_loop(bridge)
