@@ -745,6 +745,9 @@ class AutoAdjustRepositoryTest {
         frame(on = false, lb = 50.0)
         startBench(auto = true)
         awaitTrue("first-time weight") { telemetry().targetWeightLb == AutoAdjust.AUTO_FIRST_TIME_WEIGHT_LB }
+        // Nothing held for Alex, so no retry run is going yet: Sam's reads below are all one run's
+        assertTrue(repo.rememberedReadForTest())
+        assertTrue(AUTO_WEIGHT_STILL_READING !in messages, "$messages")
         lift(reps = 10, lb = AutoAdjust.AUTO_FIRST_TIME_WEIGHT_LB)
         // Sam's setting reads all fail but the retry's last, and their records (none) can't be read until it lands:
         // nothing is remembered for Sam, so the step waits on both
@@ -773,6 +776,57 @@ class AutoAdjustRepositoryTest {
             telemetry().targetWeightLb == AutoAdjust.AUTO_FIRST_TIME_WEIGHT_LB
         }
         assertEquals(RememberedSettingsCache.READ_RETRIES, retryReads.get())
+        assertTrue(AUTO_WEIGHT_UNREADABLE !in messages, "$messages")
+    }
+
+    @Test
+    fun `records first waited on late in a retry run still get a full run of reads`() {
+        autoAdjust(true)
+        runBlocking { repo.localEngine.setAutoAdjustWeights("u-sam", true) }
+        frame(on = false, lb = 50.0)
+        startBench(auto = true)
+        awaitTrue("first-time weight") { telemetry().targetWeightLb == AutoAdjust.AUTO_FIRST_TIME_WEIGHT_LB }
+        assertTrue(repo.rememberedReadForTest())
+        assertTrue(AUTO_WEIGHT_STILL_READING !in messages, "$messages")
+        lift(reps = 10, lb = AutoAdjust.AUTO_FIRST_TIME_WEIGHT_LB)
+        // Sam's setting can't be read, and neither can their records (none) until after Sam's own toggle
+        val retryField =
+            SwonalRepository::class.java.getDeclaredField("rememberedReadRetry").apply { isAccessible = true }
+        val retryReads = java.util.concurrent.atomic.AtomicInteger(0)
+        val toggled = AtomicBoolean(false)
+        val recordsFail = AtomicBoolean(true)
+        repo.beforeAutoAdjustReadForTest = {
+            if (kotlin.coroutines.coroutineContext[Job] === retryField.get(repo)) retryReads.incrementAndGet()
+            throw java.io.IOException("read failed")
+        }
+        repo.beforePrsReadForTest = {
+            // The first records read after the toggle fails too; later ones succeed
+            if (recordsFail.get()) {
+                if (toggled.get()) recordsFail.set(false)
+                throw java.io.IOException("read failed")
+            }
+        }
+        repo.beforeLogSetAdvanceForTest = {
+            repo.beforeLogSetAdvanceForTest = null
+            repo.switchUser("u-sam")
+            awaitTrue("Sam active") { repo.uiStateFlow.value.activeUser?.id == "u-sam" }
+        }
+        repo.logCompletedSet(10)
+        awaitTrue("advanced") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        awaitTrue("lowest weight") { telemetry().targetWeightLb == lowestLb() }
+        // The retry's third setting read (of four) has failed: Sam turns Auto-Adjust on during the wait before the
+        // last attempt, which then reads only Sam's records, once, and that read fails
+        awaitTrue("third retry read", timeoutMs = 10_000) {
+            retryReads.get() == RememberedSettingsCache.READ_RETRIES - 1
+        }
+        Thread.sleep(300)
+        toggled.set(true)
+        repo.setAutoAdjustWeights(true)
+        // The records get a run of their own reads: the next succeeds, and Sam's first-time weight loads
+        awaitTrue("Sam's first-time weight", timeoutMs = 15_000) {
+            telemetry().targetWeightLb == AutoAdjust.AUTO_FIRST_TIME_WEIGHT_LB
+        }
+        assertFalse(recordsFail.get())
         assertTrue(AUTO_WEIGHT_UNREADABLE !in messages, "$messages")
     }
 

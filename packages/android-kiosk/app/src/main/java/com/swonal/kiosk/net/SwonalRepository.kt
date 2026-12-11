@@ -6726,9 +6726,10 @@ class SwonalRepository(
      * Under [telemetryLock] (in memory, so step loads can call it where they send): the weight a
      * routine [step] loads for [userId]. A fixed step loads its typed weight; an AUTO step for a lifter with
      * Auto-Adjust ON their remembered weight at its rep goal, else a first-time weight from their PRs ([prs],
-     * else the active lifter's shown). See [ExerciseSettingsPolicy.routineStepWeightLb]. Before the lifter's
-     * Auto-Adjust setting is known, or (with it ON and nothing remembered in memory) the saved weights or their
-     * records are read, an AUTO step loads the lowest weight and is held until they are ([autoWeightUnreadLocked]).
+     * else the records shown if they are [userId]'s). See [ExerciseSettingsPolicy.routineStepWeightLb]. Before the
+     * lifter's Auto-Adjust setting is known, or (with it ON and nothing remembered in memory) the saved weights or
+     * their records are read, an AUTO step loads the lowest weight and is held until they are
+     * ([autoWeightUnreadLocked]).
      */
     private fun routineStepWeightLocked(userId: String?, step: RoutineStep, prs: List<PersonalRecord>? = null): Double {
         if (userId == null || !step.autoWeight) return step.targetWeightLb
@@ -6852,8 +6853,7 @@ class SwonalRepository(
             retryRememberedReadLocked()
             return null
         }
-        val ui = _uiStateFlow.value
-        val prs = ui.prs.takeIf { ui.prsUserId == userId }
+        val prs = shownRecordsOf(userId)
         if (on && remembered == null && prs == null) {
             // Refused for now; their records read by the retries, so a later load can use them
             if (autoReadsWanted.add(userId)) autoWaitSeq++
@@ -7109,6 +7109,8 @@ class SwonalRepository(
             val self = coroutineContext[Job]
             // autoWaitSeq when this run last decided what to read
             var planned = -1L
+            // The lifter whose records this run reads, and the attempt it began reading them on
+            var recordsReadFrom: Pair<String, Int>? = null
             repeat(RememberedSettingsCache.READ_RETRIES) { attempt ->
                 delay(RememberedSettingsCache.READ_RETRY_MS shl attempt)
                 val reads = synchronized(telemetryLock) {
@@ -7123,11 +7125,8 @@ class SwonalRepository(
                     }
                     val waiting = autoWeightHolds.map { it.userId } + autoReadsWanted
                     val settings = waiting.filter { autoAdjustKnownOrNull(it) == null }.toSet()
-                    // The lifter shown, waiting only for their records
-                    val prsFor = waiting.firstOrNull {
-                        it == shownId && autoAdjustKnownOrNull(it) != null && rememberedCache.isRead() &&
-                            _uiStateFlow.value.prsUserId != it
-                    }
+                    val prsFor = recordsAwaitedLocked()
+                    if (prsFor != null && recordsReadFrom?.first != prsFor) recordsReadFrom = prsFor to attempt
                     val cacheUnread = !rememberedCache.isRead()
                     if (!cacheUnread && settings.isEmpty() && prsFor == null) {
                         if (rememberedReadRetry === self) rememberedReadRetry = null
@@ -7139,18 +7138,17 @@ class SwonalRepository(
                 // A read that lands loads the held step itself
                 reads.second.forEach { publishAutoAdjustFor(it) }
                 reads.third?.let { uid -> runCatchingCancellable { readPrs(uid) }.onSuccess { publishPrs(uid, it) } }
-                synchronized(telemetryLock) {
-                    // The setting or the saved weights landed: what a hold still waits on next (its lifter's records)
-                    // is read by a run, also after the last attempt (the run then starts another)
-                    val landed = (reads.first && rememberedCache.isRead()) ||
-                        reads.second.any { autoAdjustKnownOrNull(it) != null }
-                    if (landed) autoWaitSeq++
-                }
             }
             synchronized(telemetryLock) {
                 if (rememberedReadRetry === self) rememberedReadRetry = null
-                // Something began waiting after this run's last reads: a new run reads for it, not a give-up
-                if (autoWaitSeq != planned) {
+                // Something began waiting after this run's last reads: a new run reads for it, not a give-up. So do the
+                // shown lifter's records if a step now waits only on them and this run didn't read them on every
+                // attempt (the setting or the saved weights landed late in it, by its own read or another's): they get
+                // all of a run's reads, as anything else waited on does.
+                val records = recordsAwaitedLocked()
+                val readFrom = recordsReadFrom
+                val recordsShort = records != null && (readFrom?.first != records || readFrom.second != 0)
+                if (autoWaitSeq != planned || recordsShort) {
                     retryRememberedReadLocked()
                     return@launch
                 }
@@ -7170,6 +7168,17 @@ class SwonalRepository(
                 }
             }
         }
+    }
+
+    /**
+     * Under [telemetryLock]: the lifter shown, if a held AUTO step or a Companion's wanted read of theirs now waits
+     * only on their records (their setting known, the saved weights read, the records shown not theirs), else null.
+     */
+    private fun recordsAwaitedLocked(): String? {
+        val shownId = _uiStateFlow.value.activeUser?.id ?: return null
+        val waits = autoWeightHolds.any { it.userId == shownId } || shownId in autoReadsWanted
+        if (!waits || autoAdjustKnownOrNull(shownId) == null || !rememberedCache.isRead()) return null
+        return shownId.takeIf { shownRecordsOf(it) == null }
     }
 
     /**
