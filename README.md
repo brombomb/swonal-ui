@@ -154,7 +154,7 @@ When running the optional `server-app` sync server, the built-in MCP server expo
 ### Experimental Resistance Modes (Explicit Admin Opt-In)
 - **Disabled by default** across `tonal-daemon`, Android Kiosk, and the Web Companion / Server App.
 - Opting in from **Settings → Admin & System → Experimental Resistance Modes** (on Kiosk) or **`/admin`** (in the Web UI) requires acknowledging an explicit experimental warning before unlocking 7 additional Tonal V1 motor-controller ROM curves (`0x0013` flags `1–3`, `5–8`): **Bell + Eccentric**, **Reverse Chains + Eccentric**, **Chains + Eccentric**, **Quadratic + Eccentric**, **Perturbation**, **Reverse Chains**, and **Eccentric Reduction**.
-- All experimental modes are conservatively capped at **0–60% modifier** (default 25%) and remain strictly bounded by the configured maximum resistance limit; disabling the opt-in while disengaged automatically reverts the active mode to `standard`.
+- All experimental modes are conservatively capped at **0–60% modifier** (default 25%) and remain strictly bounded by the configured maximum resistance limit; disabling the opt-in while disengaged automatically reverts the active mode to `standard` (written to the motor right before the next engage).
 - Routines can hold experimental steps when built in the Web Companion a Kiosk serves (opted in). The optional server-app's routine create/update (web and MCP) accepts the six standard modes only, so its Companion routine builder doesn't offer experimental ones. A routine synced from a Kiosk keeps its experimental steps there, but server-app refuses to save it again until those steps use a standard mode. Each server lists the modes its routine create/update accepts in `GET /api/state` (`routineModes`).
 
 ---

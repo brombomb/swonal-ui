@@ -2024,7 +2024,8 @@ class MotorBridge:
         of an enable that ended in its FAULT), only the write: weight_enabled and the state stay
         as they were. hold_on (a cutoff's stop after a stuck stop's FAULT, see _run_loop_stop())
         does the same, without the fail-safe's own bookkeeping; None (an automatic disengage, see
-        disengage_automatically()) decides it here, under the command lock. Either way the board
+        disengage_automatically()) decides it here: under the command lock, or at once when it goes
+        past a bring-up's lock. Either way the board
         is confirmed off only by a sample sent after the write returned (see _write_disengage()
         and _board_disengage_confirmed())."""
         if hold_on is None:
@@ -2095,21 +2096,21 @@ class MotorBridge:
         """An automatic disengage (e.g. the kiosk's WebSocket went away, see
         automatic_disengage_wanted()):
         a WEIGHT OFF, except that after a stuck stop's FAULT it reports nothing off, like the
-        cutoffs (see _run_loop_stop()). That is decided once it holds the command lock: a stop
-        cancelled into that FAULT while it waited counts.
+        cutoffs (see _run_loop_stop()). That is decided once it holds the command lock (a stop
+        cancelled into that FAULT while it waited counts), or at once when it goes past a
+        bring-up's lock.
 
-        During a bring-up, with the weight recorded off and the latch reading off, it waits
-        for the bring-up's lock instead of going past it, so it is sent after the commit: past the
-        lock it would only leave the commit unconfirmed (FAULT for nothing), and a bring-up whose
-        handshake fails never sends its own. With the weight counted on, or the latch reading on
-        or unknown (no sample yet), it goes past the lock at once, as any WEIGHT OFF does."""
-        preempt = (
-            self.weight_enabled or not self._bring_up_active or not self._read_only_latch_off()
-        )
-        await self.disable_resistance(hold_on=None, preempt=preempt)
+        During a bring-up it goes past the bring-up's lock at once, as any WEIGHT OFF does, even
+        with the weight recorded off and the latch reading off: that reading may be stale (see
+        _RxOrder), and the bring-up's own disengage only follows its handshake, which can wait
+        several seconds per step on a quiet link. Sent during the handshake, its write usually
+        returns before the bring-up's own disengage, which then stays the write its commit
+        confirms; one that returns later (or is sent later) can leave the commit unconfirmed
+        (FAULT, failing closed)."""
+        await self.disable_resistance(hold_on=None)
 
     async def disable_resistance(
-        self, report_off: bool = True, hold_on: Optional[bool] = False, preempt: bool = True
+        self, report_off: bool = True, hold_on: Optional[bool] = False
     ) -> None:
         """Zero and disengage motor resistance (serialized under command lock).
 
@@ -2118,10 +2119,8 @@ class MotorBridge:
         telemetry-loop fail-safe only: the same write, but no state change (see
         _disable_resistance_unlocked()). hold_on: a cutoff's stop that must not report the weight
         off either (see _run_loop_stop()); None: decided under the lock (an automatic disengage).
-        preempt False: wait for a bring-up's lock instead of going past it (see
-        disengage_automatically()).
         """
-        if preempt and self._can_preempt_bring_up():
+        if self._can_preempt_bring_up():
             # A bring-up (startup, Stock -> Custom, re-init) holds _cmd_lock on a link that can
             # still take writes. Its handshake can wait seconds for a frame, then up to
             # LINK_DISENGAGE_CONFIRM_SEC for the board to report off: don't queue behind it.
@@ -2278,10 +2277,12 @@ class MotorBridge:
     async def set_experimental_modes_enabled(self, enabled: bool) -> dict:
         """Enable or disable experimental unverified Tonal V1 firmware ROM curve modes.
 
-        When disabling while an experimental mode is selected and weight is disengaged,
-        automatically reverts the active profile back to ``standard``. If weight is engaged
-        or the revert write fails, marks ``_pending_experimental_revert`` so the next enable
-        must successfully configure ``standard`` before engaging.
+        When disabling while an experimental mode is selected, marks
+        ``_pending_experimental_revert`` so the next enable must successfully configure
+        ``standard`` before engaging. With the weight confirmed off, the selected profile shows
+        ``standard`` at once, but nothing is written to the motor now: a confirmation can rest on
+        a stale off frame (see _RxOrder), and a profile write to a board that is still on changes
+        the curve mid-lift. The write comes right before the lifter's next enable.
         """
         async with self._cmd_lock:
             self.experimental_modes_enabled = bool(enabled)
@@ -2296,8 +2297,7 @@ class MotorBridge:
                 if self.profile_mode in EXPERIMENTAL_PROFILES or configured_is_exp:
                     self._pending_experimental_revert = True
                     if self._board_disengage_confirmed():
-                        await self._set_target_weight_unlocked(self.target_weight_lb, "standard", 0)
-                        self._pending_experimental_revert = False
+                        self.profile_mode, self.modifier_pct = "standard", 0
             return {
                 "status": "ok",
                 "experimental_modes_enabled": self.experimental_modes_enabled,
