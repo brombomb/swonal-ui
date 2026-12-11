@@ -1612,6 +1612,25 @@ class MotorBridge:
         def bypass_usable() -> bool:
             return self._can_preempt_bring_up() and (turns_off is None or turns_off())
 
+        lock = self._cmd_lock
+        missing = object()
+        waiters = getattr(lock, "_waiters", missing)
+        if (
+            waiters is not missing
+            and not lock.locked()
+            and all(w.cancelled() for w in waiters or ())
+        ):
+            # Free and nobody queued (Lock keeps its queue in _waiters, None or a deque): take it
+            # now, as `async with self._cmd_lock` did. Lock.acquire() returns without yielding
+            # then, so an uncontended WEIGHT OFF runs without an extra trip through the event
+            # loop (where e.g. a closing WebSocket's cleanup could be cancelled before it).
+            await lock.acquire()
+            try:
+                yield False
+            finally:
+                lock.release()
+            return
+
         while True:
             acquire = asyncio.ensure_future(self._cmd_lock.acquire())
             try:

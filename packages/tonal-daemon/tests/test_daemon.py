@@ -4920,6 +4920,25 @@ async def test_weight_off_woken_by_a_bypass_that_closes_at_once_is_still_waited_
         await _finish_task(weight_off)
 
 
+def test_uncontended_weight_off_runs_without_yielding_to_the_event_loop():
+    """With _cmd_lock free and nobody queued, WEIGHT OFF takes the lock and reaches its write (or
+    here its link-lost refusal) without an extra trip through the event loop, as on main, where
+    the WebSocket-disconnect cleanup relies on it: driven by hand, the coroutine finishes on its
+    first step instead of suspending."""
+    bridge = MotorBridge(make_test_config(mock_mode=True))
+    bridge.mock_mode = False
+    bridge._link_lost = True
+    bridge.weight_enabled = True
+    coro = bridge.disable_resistance()
+    try:
+        with pytest.raises(RuntimeError, match="link lost"):
+            coro.send(None)  # suspending instead would return a future here
+    finally:
+        coro.close()
+    assert bridge.weight_enabled is True  # refused, never claimed off
+    assert not bridge._cmd_lock.locked()
+
+
 def test_latch_watch_end_counts_every_frame_the_tap_recorded():
     """Ending a latch watch drains the tap, reads the newest sample and stops the tap in one
     step: an on frame can't be recorded after the drain and then dropped by the stop (here an
