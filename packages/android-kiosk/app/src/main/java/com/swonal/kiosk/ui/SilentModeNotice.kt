@@ -18,9 +18,6 @@ internal object SilentModeNotice {
 
     private var toast: Toast? = null
 
-    fun isVolumeKey(keyCode: Int): Boolean =
-        keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
-
     /** Shows the locked message once per key press (not on key-up or auto-repeat). */
     @MainThread
     fun showForKey(context: Context, event: KeyEvent) {

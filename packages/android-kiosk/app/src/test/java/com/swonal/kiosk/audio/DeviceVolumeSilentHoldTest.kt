@@ -24,7 +24,13 @@ class DeviceVolumeSilentHoldTest {
         val musicWrites = mutableListOf<Int>()
         /** How many of the next music reads fail (Android refusing). */
         var failingReads = 0
-        override fun maxIndex(stream: Int): Int = if (stream == AudioManager.STREAM_MUSIC) MUSIC_MAX else SYSTEM_MAX
+        /** Android won't report the music range while true. */
+        var rangeRefused = false
+        override fun maxIndex(stream: Int): Int {
+            if (stream != AudioManager.STREAM_MUSIC) return SYSTEM_MAX
+            if (rangeRefused) throw IllegalStateException("refused")
+            return MUSIC_MAX
+        }
         override fun index(stream: Int): Int {
             if (stream != AudioManager.STREAM_MUSIC) return system
             if (failingReads > 0) {
@@ -205,6 +211,35 @@ class DeviceVolumeSilentHoldTest {
         assertTrue(streams.musicWrites.isEmpty())
         assertEquals(writesBefore, memory.writes, "not adopted or saved")
         assertEquals(9, controller.state.value.savedIndex)
+    }
+
+    @Test
+    fun `speech is silenced while held`() {
+        assertFalse(controller.speechSilenced)
+        controller.setSilentHold(true)
+        assertTrue(controller.speechSilenced)
+        controller.setSilentHold(false)
+        assertFalse(controller.speechSilenced)
+    }
+
+    @Test
+    fun `before a level is known the hold still writes 0, silences speech, and a release brings the saved level`() {
+        prefs.saveDeviceVolume(index = 11, lastAudibleIndex = 11, muted = false)
+        val fresh = FakeStreams(music = 7).apply { rangeRefused = true }
+        val early = DeviceVolumeController(fresh, prefs).apply { restore() } // range refused: level unknown
+        early.setSilentHold(true)
+        assertEquals(0, fresh.music, "held at 0 though no level is known")
+        assertTrue(early.speechSilenced)
+
+        fresh.music = 6 // something raised it
+        assertFalse(early.ensureAudibleForSpeech(), "no speech while held")
+        assertEquals(0, fresh.music, "and the 0 is put back")
+
+        fresh.rangeRefused = false
+        early.setSilentHold(false)
+        assertEquals(11, fresh.music, "the saved level, not the placeholder")
+        assertEquals(11, early.state.value.savedIndex)
+        assertFalse(early.speechSilenced)
     }
 
     @Test

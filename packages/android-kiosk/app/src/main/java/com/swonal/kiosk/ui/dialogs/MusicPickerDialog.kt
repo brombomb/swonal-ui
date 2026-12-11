@@ -16,7 +16,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.swonal.kiosk.R
+import com.swonal.kiosk.SwonalApp
+import com.swonal.kiosk.audio.DeviceVolumeController
 import com.swonal.kiosk.audio.DeviceVolumePolicy
+import com.swonal.kiosk.audio.DeviceVolumeState
 import com.swonal.kiosk.model.MusicDevice
 import com.swonal.kiosk.model.MusicPlaylist
 import com.swonal.kiosk.model.MusicProviderInfo
@@ -60,15 +63,14 @@ class MusicPickerDialog : BaseSwonalDialog() {
     private val tracksCache = mutableMapOf<String, List<MusicTrack>>()
     private val trackErrors = mutableMapOf<String, String>()
     private lateinit var bodyContainer: LinearLayout
-    /** The Tonal Device Volume bar, its speaker, percent and Silent Mode's note, as last drawn (null: not shown). */
-    private var deviceVolSeek: SeekBar? = null
-    private var deviceVolIcon: ImageView? = null
-    private var deviceVolPctTv: TextView? = null
-    private var deviceVolSilentNote: TextView? = null
-    /** The speaker the picker shows (null: not drawn yet), so a drag doesn't reload the drawable every step. */
-    private var deviceVolIconSilent: Boolean? = null
-    /** A drag of the device volume bar is under way: it is saved once, when the finger lifts. */
-    private var deviceVolDragging = false
+    // The device volume widgets of the current body (rebuilt with it), kept in step with the controller.
+    private var devVolSeek: SeekBar? = null
+    private var devVolPctTv: TextView? = null
+    private var devVolIcon: ImageView? = null
+    private var devVolDragging = false
+    private var devVolIconSilent: Boolean? = null
+    /** Silent Mode's note under the bar, shown while the hold locks it. */
+    private var devVolSilentNote: TextView? = null
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -87,6 +89,8 @@ class MusicPickerDialog : BaseSwonalDialog() {
 
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                // Volume keys, the bottom bar, the coach or Silent Mode can change the level while the picker is open.
+                launch { app.deviceVolume.state.collect { renderDeviceVolume(it) } }
                 repo.uiStateFlow
                     .map { st ->
                         MusicPickerSlice(
@@ -115,56 +119,65 @@ class MusicPickerDialog : BaseSwonalDialog() {
                     }
             }
         }
-        // Silent Mode locks the device volume bar, as it does on the kiosk screen.
-        viewLifecycleOwner.lifecycleScope.launch {
-            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                app.deviceVolume.state
-                    .map { it.silentHold }
-                    .distinctUntilChanged()
-                    .collect { applyDeviceVolumeLock() }
-            }
-        }
         return root
     }
 
-    override fun onDestroyView() {
-        deviceVolSeek = null
-        deviceVolIcon = null
-        deviceVolPctTv = null
-        deviceVolSilentNote = null
-        deviceVolIconSilent = null
-        super.onDestroyView()
+    /**
+     * Shows the controller's level and mute on the picker's device volume row: the bar and percent
+     * (left alone while the lifter drags it) and the speaker, crossed out while the Tonal is silent,
+     * like the bottom bar. While Silent Mode holds the Tonal silent the bar is locked (dimmed, not
+     * draggable, at the held 0) and a note says where to turn it off, as on the kiosk screen.
+     */
+    private fun renderDeviceVolume(state: DeviceVolumeState) {
+        if (!isAdded) return
+        val held = state.silentHold
+        if (held && devVolDragging) {
+            // A locked bar never reports the finger lifting: end the drag here (the controller kept its level).
+            devVolDragging = false
+            devVolSeek?.isPressed = false
+        }
+        if (!devVolDragging) {
+            devVolSeek?.let {
+                it.max = state.maxIndex
+                it.progress = state.effectiveIndex
+            }
+            devVolPctTv?.text = "${state.effectivePercent}%"
+        }
+        devVolSeek?.let {
+            it.isEnabled = !held
+            it.alpha = if (held) SilentModeNotice.LOCKED_CONTROL_ALPHA else 1f
+        }
+        devVolSilentNote?.visibility = if (held) View.VISIBLE else View.GONE
+        val silent = state.isSilent
+        val icon = devVolIcon
+        if (icon != null && silent != devVolIconSilent) {
+            // Only on a change: a drag emits a state per step, and reloading the drawable each time is waste.
+            devVolIconSilent = silent
+            val p = palette
+            icon.setImageResource(if (silent) R.drawable.ic_volume_x else R.drawable.ic_volume)
+            icon.setColorFilter(if (silent) p.textMuted else p.accentInk)
+        }
     }
 
     /**
-     * Locks the device volume bar (dimmed, not draggable, at the held 0) while Silent Mode holds the Tonal
-     * silent, with a note saying where to turn it off; unlocked, it shows the saved level again.
+     * A drag on the picker's device volume bar that will never get its release (the row is rebuilt, or
+     * the picker closes mid-drag, for example when weight engages): save the level it stopped at, so
+     * the next restore doesn't put the old one back.
      */
-    private fun applyDeviceVolumeLock() {
-        val seek = deviceVolSeek ?: return
-        val state = app.deviceVolume.state.value
-        val held = state.silentHold
-        if (held && deviceVolDragging) {
-            // A locked bar never reports the finger lifting: end the drag here (the controller kept its level).
-            deviceVolDragging = false
-            seek.isPressed = false
-        }
-        seek.isEnabled = !held
-        seek.alpha = if (held) SilentModeNotice.LOCKED_CONTROL_ALPHA else 1f
-        seek.progress = state.effectiveIndex
-        deviceVolPctTv?.text = "${state.effectivePercent}%"
-        renderDeviceVolumeIcon(state.isSilent)
-        deviceVolSilentNote?.visibility = if (held) View.VISIBLE else View.GONE
+    private fun saveInterruptedDeviceVolumeDrag(deviceVolume: DeviceVolumeController?) {
+        if (!devVolDragging) return
+        devVolDragging = false
+        deviceVolume?.let { it.setLevel(it.state.value.savedIndex, persist = true) }
     }
 
-    /** Same speaker as the bottom bar: crossed out while the Tonal is silent (muted, held silent or at 0). */
-    private fun renderDeviceVolumeIcon(silent: Boolean) {
-        val icon = deviceVolIcon ?: return
-        if (deviceVolIconSilent == silent) return
-        deviceVolIconSilent = silent
-        val p = palette
-        icon.setImageResource(if (silent) R.drawable.ic_volume_x else R.drawable.ic_volume)
-        icon.setColorFilter(if (silent) p.textMuted else p.accentInk)
+    override fun onDestroyView() {
+        saveInterruptedDeviceVolumeDrag((activity?.application as? SwonalApp)?.deviceVolume)
+        devVolSeek = null
+        devVolPctTv = null
+        devVolIcon = null
+        devVolIconSilent = null
+        devVolSilentNote = null
+        super.onDestroyView()
     }
 
     private fun renderBody(slice: MusicPickerSlice? = null) {
@@ -204,10 +217,8 @@ class MusicPickerDialog : BaseSwonalDialog() {
         // 1. Tonal Device Hardware Volume (`AudioManager.STREAM_MUSIC`), through the controller that
         // saves the level and the speaker-icon mute.
         val deviceVolume = app.deviceVolume
-        val volState = deviceVolume.state.value
-        val maxVol = volState.maxIndex
-        val curVol = volState.effectiveIndex
-        val curPct = volState.effectivePercent
+        // A fallback: removing the old row normally cancels its drag, which saves it on release.
+        saveInterruptedDeviceVolumeDrag(deviceVolume)
         val barFillColor = if (p.isDark) p.accentPrimary else p.accentInk
 
         bodyContainer.addView(makeSectionLabel("Tonal Device Volume"))
@@ -221,8 +232,7 @@ class MusicPickerDialog : BaseSwonalDialog() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(10) }
         }
-        val devVolPctTv = TextView(requireContext()).apply {
-            text = "$curPct%"
+        val pctTv = TextView(requireContext()).apply {
             textSize = 12.5f
             typeface = SwonalFonts.monoBold(requireContext())
             fontFeatureSettings = "tnum"
@@ -230,15 +240,10 @@ class MusicPickerDialog : BaseSwonalDialog() {
             gravity = Gravity.END
             layoutParams = LinearLayout.LayoutParams(dp(42), ViewGroup.LayoutParams.WRAP_CONTENT)
         }
-        val devVolIcon = ImageView(requireContext()).apply {
+        val icon = ImageView(requireContext()).apply {
             layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
         }
-        deviceVolIcon = devVolIcon
-        deviceVolIconSilent = null
-        deviceVolDragging = false
-        val devSeek = SeekBar(requireContext()).apply {
-            max = maxVol
-            progress = curVol
+        val seek = SeekBar(requireContext()).apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginStart = dp(10)
                 marginEnd = dp(8)
@@ -250,27 +255,27 @@ class MusicPickerDialog : BaseSwonalDialog() {
                 setSize(dp(16), dp(16))
                 setStroke(dp(2), p.bgSurfaceSolid)
             }
+            // A drag is saved once, when the finger lifts; a change without a drag is saved at once.
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                // A drag is saved once, when the finger lifts; a change without a drag is saved at once.
                 override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                     if (fromUser) {
-                        deviceVolume.setLevel(progress, persist = !deviceVolDragging)
-                        devVolPctTv.text = "${DeviceVolumePolicy.percentForIndex(progress, maxVol)}%"
-                        renderDeviceVolumeIcon(deviceVolume.state.value.isSilent)
+                        deviceVolume.setLevel(progress, persist = !devVolDragging)
+                        pctTv.text = "${DeviceVolumePolicy.percentForIndex(progress, deviceVolume.state.value.maxIndex)}%"
                     }
                 }
                 override fun onStartTrackingTouch(seekBar: SeekBar?) {
-                    deviceVolDragging = true
+                    devVolDragging = true
                 }
                 override fun onStopTrackingTouch(seekBar: SeekBar?) {
-                    deviceVolDragging = false
+                    devVolDragging = false
                     seekBar?.let { deviceVolume.setLevel(it.progress, persist = true) }
+                    renderDeviceVolume(deviceVolume.state.value)
                 }
             })
         }
-        deviceVolRow.addView(devVolIcon)
-        deviceVolRow.addView(devSeek)
-        deviceVolRow.addView(devVolPctTv)
+        deviceVolRow.addView(icon)
+        deviceVolRow.addView(seek)
+        deviceVolRow.addView(pctTv)
         bodyContainer.addView(deviceVolRow)
         val silentNote = TextView(requireContext()).apply {
             text = SilentMode.LOCKED_MESSAGE
@@ -287,10 +292,12 @@ class MusicPickerDialog : BaseSwonalDialog() {
             }
         }
         bodyContainer.addView(silentNote)
-        deviceVolSeek = devSeek
-        deviceVolPctTv = devVolPctTv
-        deviceVolSilentNote = silentNote
-        applyDeviceVolumeLock()
+        devVolSeek = seek
+        devVolPctTv = pctTv
+        devVolIcon = icon
+        devVolIconSilent = null
+        devVolSilentNote = silentNote
+        renderDeviceVolume(deviceVolume.state.value)
 
         // 2. Music Service Switcher (only when >1 configured)
         val configuredProviders = activeSlice.providers.filter { it.configured }

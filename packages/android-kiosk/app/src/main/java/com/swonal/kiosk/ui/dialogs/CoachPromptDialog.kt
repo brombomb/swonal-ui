@@ -298,8 +298,8 @@ class CoachPromptDialog : BaseSwonalDialog() {
             }
         }
         // Make the Tonal's speaker audible (an unmuted 0 rises to 60%), unless the lifter muted it with
-        // the speaker icon or Silent Mode is on: then the voice stays silent.
-        app.deviceVolume.ensureAudibleForSpeech()
+        // the speaker icon or Silent Mode is on: then the reply isn't played (it still shows on screen).
+        if (!app.deviceVolume.ensureAudibleForSpeech()) return
         val params = Bundle().apply {
             putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)

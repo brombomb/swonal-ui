@@ -69,6 +69,7 @@ class SilentModeWiringTest {
             val consumed = keys.indexOf("return true", held)
             val sup = keys.indexOf("super.dispatchKeyEvent(event)")
             assertTrue(held in 0 until consumed && consumed < sup, "$name consumes the key before super")
+            assertTrue(keys.indexOf("beforeKey(") > consumed, "$name: a held key never reaches the level adoption")
         }
         // A consumed key still counts as activity on the kiosk screen (the dialog notes it before the check).
         val keys = member(main, "override fun dispatchKeyEvent(event: KeyEvent)")
@@ -79,12 +80,16 @@ class SilentModeWiringTest {
     @Test
     fun `the music dialog's device volume bar locks while held, collected only while started`() {
         val create = member(picker, "override fun onCreateView(")
-        // Its own STARTED block, after the one that renders the body.
-        val bodyCollector = create.indexOf(".map { st ->")
-        val started = create.indexOf("repeatOnLifecycle(Lifecycle.State.STARTED)", bodyCollector)
-        val lockCollector = create.indexOf(".map { it.silentHold }")
-        assertTrue(bodyCollector in 0 until started && started < lockCollector, "inside a STARTED block")
-        val lock = member(picker, "private fun applyDeviceVolumeLock()")
-        assertTrue(lock.contains("seek.isEnabled = !held"))
+        // The controller's state is collected inside the STARTED block, and its render applies the lock.
+        val started = create.indexOf("repeatOnLifecycle(Lifecycle.State.STARTED)")
+        val collector = create.indexOf("app.deviceVolume.state.collect { renderDeviceVolume(it) }")
+        assertTrue(started in 0 until collector, "inside a STARTED block")
+        val render = member(picker, "private fun renderDeviceVolume(state: DeviceVolumeState)")
+        val held = render.indexOf("val held = state.silentHold")
+        assertTrue(held >= 0)
+        assertTrue(render.indexOf("it.isEnabled = !held") > held, "the bar is locked while held")
+        assertTrue(render.indexOf("devVolSilentNote?.visibility = if (held) View.VISIBLE else View.GONE") > held)
+        // A drag the lock cuts off ends here: the disabled bar never reports the finger lifting.
+        assertTrue(render.indexOf("if (held && devVolDragging)") in held until render.indexOf("if (!devVolDragging)"))
     }
 }

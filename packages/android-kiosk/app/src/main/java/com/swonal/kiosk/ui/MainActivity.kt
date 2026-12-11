@@ -42,6 +42,7 @@ import com.swonal.kiosk.SwonalApp
 import com.swonal.kiosk.audio.DeviceVolumePolicy
 import com.swonal.kiosk.audio.DeviceVolumeState
 import com.swonal.kiosk.audio.SwonalSoundEngine
+import com.swonal.kiosk.audio.VolumeKeyAdoption
 import com.swonal.kiosk.databinding.ActivityKioskBinding
 import com.swonal.kiosk.model.AccessoryCatalog
 import com.swonal.kiosk.model.ArmAlignmentHelper
@@ -124,6 +125,7 @@ class MainActivity : AppCompatActivity() {
     private var deviceVolumeHeldShown: Boolean? = null
     /** The speaker icon's current 48dp touch area in musicDock coordinates, so a layout pass only rebuilds it on change. */
     private var deviceMuteTouchBounds: HitBounds? = null
+    private val volumeKeys by lazy { VolumeKeyAdoption(app.deviceVolume) }
     private var statusDotAnimator: ObjectAnimator? = null
     private var inlineVoiceActive: Boolean = false
     private var inlineVoiceLoading: Boolean = false
@@ -338,17 +340,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (SilentModeNotice.isVolumeKey(event.keyCode) && app.deviceVolume.state.value.silentHold) {
+        val volumeKey = event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+        if (volumeKey && app.deviceVolume.state.value.silentHold) {
             // Silent Mode: the key never reaches the system, so the stream doesn't rise even for a moment.
             // Still counts as activity, as super.dispatchKeyEvent would have (screen-sleep idle timer).
             onUserInteraction()
             SilentModeNotice.showForKey(this, event)
             return true
         }
+        if (volumeKey) volumeKeys.beforeKey(pressStart = event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0)
         val handled = super.dispatchKeyEvent(event)
-        if (SilentModeNotice.isVolumeKey(event.keyCode)) {
-            // The key changed the stream itself: keep that level as the lifter's choice.
-            binding.root.post { app.deviceVolume.adoptCurrentLevel() }
+        if (volumeKey) {
+            // A key that changed the stream itself: keep that level as the lifter's choice.
+            val pressEnded = event.action == KeyEvent.ACTION_UP
+            binding.root.post { volumeKeys.afterKey(pressEnded) }
         }
         return handled
     }

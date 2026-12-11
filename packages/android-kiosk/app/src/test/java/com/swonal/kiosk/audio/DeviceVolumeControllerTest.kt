@@ -26,8 +26,12 @@ class DeviceVolumeControllerTest {
         val writes = mutableListOf<Pair<Int, Int>>()
         var failWrites = false
         var failReads = false
+        var failMaxReads = false
 
-        override fun maxIndex(stream: Int): Int = max.getValue(stream)
+        override fun maxIndex(stream: Int): Int {
+            if (failMaxReads) throw SecurityException("range refused")
+            return max.getValue(stream)
+        }
         override fun index(stream: Int): Int {
             if (failReads) throw SecurityException("read refused")
             return current.getValue(stream)
@@ -308,6 +312,191 @@ class DeviceVolumeControllerTest {
         volumes.failReads = false
         controller.restore()
         assertEquals(7, prefs.deviceVolumeIndex)
+    }
+
+    @Test
+    fun `a first start without a usable range saves nothing until the range can be read`() {
+        listOf<(FakeStreamVolumes) -> Unit>(
+            { it.max[music] = 0 },
+            { it.failMaxReads = true }
+        ).forEach { breakRange ->
+            val prefs = prefs()
+            val volumes = FakeStreamVolumes(musicIndex = 7)
+            val controller = DeviceVolumeController(volumes, prefs)
+            breakRange(volumes)
+
+            controller.restore()
+            assertEquals(DeviceVolumePolicy.NONE, prefs.deviceVolumeIndex)
+            assertEquals(emptyList<Pair<Int, Int>>(), volumes.writes)
+
+            volumes.max[music] = 15
+            volumes.failMaxReads = false
+            controller.restore()
+            assertEquals(7, prefs.deviceVolumeIndex)
+            assertEquals(DeviceVolumeState(savedIndex = 7, maxIndex = 15, muted = false), controller.state.value)
+        }
+    }
+
+    @Test
+    fun `before a real level is known, speech, taps and drags change and save nothing`() {
+        val prefs = prefs()
+        val volumes = FakeStreamVolumes(musicIndex = 7)
+        val controller = DeviceVolumeController(volumes, prefs)
+        volumes.failMaxReads = true
+        controller.restore()
+
+        // The placeholder 0 is not a chosen 0: no 60% fallback is saved.
+        assertTrue(controller.ensureAudibleForSpeech())
+        controller.toggleMute()
+        controller.setLevel(3, persist = true)
+        assertEquals(DeviceVolumePolicy.NONE, prefs.deviceVolumeIndex)
+        assertFalse(prefs.deviceVolumeMuted)
+        assertEquals(emptyList<Pair<Int, Int>>(), volumes.writes)
+
+        // The next action once the range can be read starts from the device's real level.
+        volumes.failMaxReads = false
+        controller.toggleMute()
+        assertEquals(DeviceVolumeState(savedIndex = 7, maxIndex = 15, muted = true), controller.state.value)
+        assertEquals(0, volumes.current[music])
+    }
+
+    @Test
+    fun `a bar change scaled against the placeholder range is dropped when it first makes the range known`() {
+        val prefs = prefs()
+        val volumes = FakeStreamVolumes(musicIndex = 7)
+        val controller = DeviceVolumeController(volumes, prefs)
+        volumes.failMaxReads = true
+        controller.restore()
+
+        // The bar's range is still the placeholder's 1, so a tap at 80% arrives as index 1.
+        volumes.failMaxReads = false
+        controller.setLevel(1, persist = true)
+
+        assertEquals(DeviceVolumeState(savedIndex = 7, maxIndex = 15, muted = false), controller.state.value)
+        assertEquals(7, prefs.deviceVolumeIndex)
+        assertEquals(7, volumes.current[music])
+    }
+
+    @Test
+    fun `a saved mute holds speech back even while the range can't be read`() {
+        val prefs = prefs()
+        DeviceVolumeController(FakeStreamVolumes(musicIndex = 7), prefs).apply {
+            restore()
+            toggleMute()
+        }
+
+        val volumes = FakeStreamVolumes(musicIndex = 0)
+        volumes.failMaxReads = true
+        val restarted = DeviceVolumeController(volumes, prefs)
+        restarted.restore()
+
+        assertTrue(restarted.speechSilenced)
+        assertFalse(restarted.ensureAudibleForSpeech())
+        assertTrue(prefs.deviceVolumeMuted)
+    }
+
+    @Test
+    fun `a volume key before the saved level was restored keeps the saved last audible level`() {
+        val prefs = prefs()
+        DeviceVolumeController(FakeStreamVolumes(musicIndex = 7), prefs).apply {
+            restore()
+            setLevel(10, persist = true)
+        }
+
+        val volumes = FakeStreamVolumes(musicIndex = 10)
+        volumes.failMaxReads = true
+        val restarted = DeviceVolumeController(volumes, prefs)
+        restarted.restore()
+
+        // Volume down to 0 once the range can be read, before any restore succeeded.
+        volumes.failMaxReads = false
+        volumes.current[music] = 0
+        restarted.adoptCurrentLevel()
+        assertEquals(10, prefs.deviceVolumeLastAudibleIndex)
+
+        restarted.toggleMute()
+        assertEquals(10, volumes.current[music], "unmuting should go back to the lifter's level")
+    }
+
+    @Test
+    fun `speech is silenced only while muted`() {
+        val volumes = FakeStreamVolumes(musicIndex = 0)
+        val controller = DeviceVolumeController(volumes, prefs())
+        controller.restore()
+        assertFalse(controller.speechSilenced, "an unmuted 0 still lets the coach raise it")
+
+        controller.toggleMute() // 0 -> half volume
+        controller.toggleMute() // mute
+        assertTrue(controller.speechSilenced)
+    }
+
+    @Test
+    fun `a volume key that changed the stream is adopted`() {
+        val prefs = prefs()
+        val volumes = FakeStreamVolumes(musicIndex = 7)
+        val controller = DeviceVolumeController(volumes, prefs)
+        controller.restore()
+        val keys = VolumeKeyAdoption(controller)
+
+        keys.beforeKey(pressStart = true)
+        volumes.current[music] = 8 // the system handled volume up
+        keys.afterKey(pressEnded = false)
+
+        assertEquals(8, prefs.deviceVolumeIndex)
+        assertEquals(8, controller.state.value.savedIndex)
+    }
+
+    @Test
+    fun `a volume key that changed nothing keeps the mute, even with the stream left audible`() {
+        val prefs = prefs()
+        val volumes = FakeStreamVolumes(musicIndex = 7)
+        val controller = DeviceVolumeController(volumes, prefs)
+        controller.restore()
+        controller.toggleMute()
+        volumes.current[music] = 15 // a refused write or an outside change left it at the top
+
+        val keys = VolumeKeyAdoption(controller)
+        keys.beforeKey(pressStart = true) // volume up at the maximum: nothing moves
+        keys.afterKey(pressEnded = false)
+        keys.beforeKey(pressStart = false)
+        keys.afterKey(pressEnded = true)
+
+        assertTrue(controller.state.value.muted)
+        assertTrue(prefs.deviceVolumeMuted)
+        assertEquals(7, prefs.deviceVolumeIndex)
+    }
+
+    @Test
+    fun `a key change that lands late in the press is still adopted on key-up`() {
+        val prefs = prefs()
+        val volumes = FakeStreamVolumes(musicIndex = 7)
+        val controller = DeviceVolumeController(volumes, prefs)
+        controller.restore()
+        val keys = VolumeKeyAdoption(controller)
+
+        keys.beforeKey(pressStart = true)
+        keys.afterKey(pressEnded = false) // not landed yet
+        volumes.current[music] = 6
+        keys.beforeKey(pressStart = false)
+        keys.afterKey(pressEnded = true)
+
+        assertEquals(6, prefs.deviceVolumeIndex)
+    }
+
+    @Test
+    fun `a key-up without its key-down adopts nothing`() {
+        val prefs = prefs()
+        val volumes = FakeStreamVolumes(musicIndex = 7)
+        val controller = DeviceVolumeController(volumes, prefs)
+        controller.restore()
+        controller.toggleMute()
+        volumes.current[music] = 4 // changed outside Swonal
+
+        val keys = VolumeKeyAdoption(controller)
+        keys.beforeKey(pressStart = false)
+        keys.afterKey(pressEnded = true)
+
+        assertTrue(prefs.deviceVolumeMuted)
     }
 
     @Test
