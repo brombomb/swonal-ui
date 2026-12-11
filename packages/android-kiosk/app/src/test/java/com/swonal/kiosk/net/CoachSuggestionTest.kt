@@ -12,6 +12,7 @@ import kotlinx.serialization.json.double
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
@@ -53,12 +54,59 @@ class CoachSuggestionTest {
         clear()
 
         repo.executeCoachAction(action)
-        awaitMessage("Disengage weight before applying Coach load change")
+        awaitMessage(COACH_LOAD_WEIGHT_ON)
         settle()
         assertEquals(emptyList<String>(), motorCommands())
         // Not applied, so still offered: the lifter can tap it once the weight is off.
         assertSame(action, repo.uiStateFlow.value.coachAction)
     }
+
+    @Test
+    fun `a load refused for a stale weight-on frame says the motor can't be reached while its software isn't answering`() =
+        withCoachRepo {
+            repo.askCoach("set weight to 50 pounds")
+            awaitCoachReply()
+            val action = repo.uiStateFlow.value.coachAction!!
+            reportWeightOn()
+            // The daemon's frames stop (its socket stays open): the last one still reads the weight on.
+            repo.motorUnansweredStartupGraceMs = 0L
+            withTimeoutUntil { repo.isMotorSoftwareUnreachable() }
+            assertTrue(repo.isWeightCurrentlyEngaged())
+            clear()
+
+            repo.executeCoachAction(action)
+            awaitMessage(MOTOR_UNREACHABLE_NOT_CHANGED)
+            settle()
+            assertFalse(COACH_LOAD_WEIGHT_ON in messages())
+            assertEquals(emptyList<String>(), motorCommands())
+            assertSame(action, repo.uiStateFlow.value.coachAction)
+        }
+
+    @Test
+    fun `a load refused after the engaged check says the motor can't be reached while its software isn't answering`() =
+        withCoachRepo {
+            repo.askCoach("set weight to 50 pounds")
+            awaitCoachReply()
+            val action = repo.uiStateFlow.value.coachAction!!
+            clear()
+            // The weight engages between executeCoachAction's own check and the send, and the daemon's
+            // frames then stop, the last one reading the weight on.
+            repo.beforeSetWeightForTest = {
+                repo.beforeSetWeightForTest = null
+                kotlinx.coroutines.runBlocking {
+                    reportWeightOn()
+                    repo.motorUnansweredStartupGraceMs = 0L
+                    withTimeoutUntil { repo.isMotorSoftwareUnreachable() }
+                }
+            }
+
+            repo.executeCoachAction(action)
+            awaitMessage(MOTOR_UNREACHABLE_NOT_CHANGED)
+            settle()
+            assertFalse(COACH_LOAD_WEIGHT_ON in messages())
+            assertEquals(emptyList<String>(), motorCommands())
+            assertSame(action, repo.uiStateFlow.value.coachAction)
+        }
 
     @Test
     fun `a load refused after the engaged check keeps its button`() = withCoachRepo {
@@ -71,7 +119,7 @@ class CoachSuggestionTest {
 
         repo.executeCoachAction(action)
         repo.beforeSetWeightForTest = null
-        awaitMessage("Disengage weight before applying Coach load change")
+        awaitMessage(COACH_LOAD_WEIGHT_ON)
         settle()
         assertEquals(emptyList<String>(), motorCommands())
         assertSame(action, repo.uiStateFlow.value.coachAction)

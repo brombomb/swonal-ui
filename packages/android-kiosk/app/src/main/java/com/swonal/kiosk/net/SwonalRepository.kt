@@ -329,6 +329,8 @@ const val REMOTE_SET_ALREADY_LOGGED = "This set is already logged. Tap Next on t
 const val REMOTE_SET_NO_LIFTER = "Choose who lifted this set."
 /** A step, exercise or workout change couldn't reach the motor, so nothing changed. */
 const val MOTOR_UNREACHABLE_NOT_CHANGED = "Can't reach the motor. Try again."
+/** A coach load tapped while the weight reads on ([SwonalRepository.executeCoachAction]): the suggestion stays. */
+const val COACH_LOAD_WEIGHT_ON = "Disengage weight before applying Coach load change"
 /**
  * A step, exercise or workout change to another attachment is held until a link can tell the motor
  * (no link for longer than the grace, after one was seen), so nothing changed: retrying alone won't help.
@@ -5418,8 +5420,9 @@ class SwonalRepository(
      *   itself: a step, exercise or workout change's own (see [sendAttachmentAndWeight]: the change
      *   is held, and the lifter told), the engine's Work-In partner weight (the set's log follows it
      *   up), a phone's Work-In partner weight ([applyWorkInWeight] owes it and tells the lifter
-     *   itself), one a refusal left owed ([deliverOwedWeight]), and a coach weight target
-     *   ([executeCoachAction]: approved for one lifter, and a held load can outlast them).
+     *   itself), one a refusal left owed ([deliverOwedWeight]), and a coach weight target, or a coach
+     *   step for a lifter only a server shows ([executeCoachAction]: approved for one lifter, and a
+     *   held load can outlast them).
      * @param byLifter true for a weight, mode or modifier the lifter set themselves (by default, a
      *   send allowed while engaged: the kiosk's own buttons): the launch restore never replaces it
      *   ([noteLifterTookOverLaunchRestore]).
@@ -10564,7 +10567,7 @@ class SwonalRepository(
         when (safe?.type) {
             "set_weight_delta", "set_weight_target" -> {
                 if (isWeightCurrentlyEngaged()) {
-                    _effectsFlow.tryEmit(KioskEffect.ShowMessage("Disengage weight before applying Coach load change"))
+                    _effectsFlow.tryEmit(KioskEffect.ShowMessage(coachWeightOnMessage()))
                     return
                 }
                 // sanitizeCoachAction keeps a step only with its deltaLb and a target only with a finite
@@ -10673,7 +10676,7 @@ class SwonalRepository(
                 // experimental mode is off, which shows its own message): keep it.
                 if (sent.result == MotorSend.REFUSED) {
                     if (isWeightCurrentlyEngaged()) {
-                        _effectsFlow.tryEmit(KioskEffect.ShowMessage("Disengage weight before applying Coach load change"))
+                        _effectsFlow.tryEmit(KioskEffect.ShowMessage(coachWeightOnMessage()))
                     }
                     return
                 }
@@ -10693,6 +10696,15 @@ class SwonalRepository(
         }
         clearCoachAction(action)
     }
+
+    /**
+     * What a coach load refused because the weight reads on tells the lifter: to turn it off first,
+     * or, while the motor software isn't answering ([isMotorSoftwareUnreachable]: the "on" is the
+     * last frame, and turning it off can't be confirmed), that the motor can't be reached, as a step
+     * change says ([changeRefusedMessage]).
+     */
+    private fun coachWeightOnMessage(): String =
+        if (isMotorSoftwareUnreachable()) MOTOR_UNREACHABLE_NOT_CHANGED else COACH_LOAD_WEIGHT_ON
 
     /**
      * Clears [action] from the screen, unless a different answer has already replaced it there (an
