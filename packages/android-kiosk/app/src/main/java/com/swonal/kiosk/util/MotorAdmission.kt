@@ -57,6 +57,15 @@ object MotorAdmission {
     fun startupGateInstalled(): Boolean = startupGate.get()
 
     /**
+     * Why a Restart / Shut Down tap can't start an attempt at all yet, or null. Checked before
+     * either kind of attempt (a first attempt, or a retry while locked until reboot): until startup
+     * has applied the restored state (the engage block and lock keeper for a restored hold), no
+     * attempt starts, so none sends a lock request ahead of it. A restored hold sets
+     * `lockedUntilReboot` before the gate is lifted, so a retry is never let through by that alone.
+     */
+    fun powerTapRefusal(): String? = if (startupGate.get()) POWER_ACTION_NOT_RESTORED_MESSAGE else null
+
+    /**
      * Why an app update can't take the motor maintenance lock now, or null. Called after the update
      * set its own flag (`AppUpdateManager.isUpdateInProgress`): a Restart / Shut Down sets its flag
      * before checking that one, so they can never both hold the lock.
@@ -125,6 +134,14 @@ const val UPDATE_BEFORE_RESTORE_MESSAGE = "Swonal is still starting up. Try the 
 
 /** Shown when weight is engaged before the kiosk applied its startup Restart / Shut Down state. */
 const val ENGAGE_BEFORE_RESTORE_MESSAGE = "Swonal is still starting up, so weight stays off. Try again in a moment."
+
+/**
+ * Shown when the startup restore couldn't be applied at all: the startup gate stays installed, so
+ * Restart / Shut Down, engaging and updates stay refused until Tonal is power-cycled.
+ */
+const val STARTUP_RESTORE_FAILED_MESSAGE =
+    "Swonal couldn't finish restoring its Restart / Shut Down state, so weight and updates stay locked. " +
+        "Use the power switch on the back of the Tonal."
 
 /** Shown when a Restart / Shut Down is tapped before the kiosk restored its Restart / Shut Down state. */
 const val POWER_ACTION_NOT_RESTORED_MESSAGE = "Swonal is still starting up. Try again in a moment."

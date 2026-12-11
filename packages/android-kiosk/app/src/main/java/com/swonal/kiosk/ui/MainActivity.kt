@@ -254,7 +254,8 @@ class MainActivity : AppCompatActivity() {
             } catch (e: Exception) {
                 // Fail closed: the startup gate stays installed, and nothing is released.
                 android.util.Log.e("SwonalPower", "The startup power-state restore failed; keeping weight and updates locked", e)
-                Toast.makeText(applicationContext, com.swonal.kiosk.util.DevicePower.RECORD_UNREADABLE_MESSAGE, Toast.LENGTH_LONG).show()
+                // Not RECORD_UNREADABLE_MESSAGE: Restart stays refused too while the gate is installed.
+                Toast.makeText(applicationContext, com.swonal.kiosk.util.STARTUP_RESTORE_FAILED_MESSAGE, Toast.LENGTH_LONG).show()
                 return@launch
             }
             if (restored && com.swonal.kiosk.util.DevicePower.lockedUntilReboot.get()) {
@@ -2636,6 +2637,13 @@ class MainActivity : AppCompatActivity() {
         val power = com.swonal.kiosk.util.DevicePower
         // A Restart waiting for its second tap (the daemon didn't answer): this tap answers it.
         if (action == com.swonal.kiosk.util.DevicePower.Action.RESTART && power.restartConfirmation.answer()) return
+        // Before either branch: until startup has applied the restored state (the engage block and
+        // the lock keeper for a restored hold), no attempt starts, a retry included, so none sends
+        // a lock request ahead of it (MotorAdmission's startup gate).
+        com.swonal.kiosk.util.MotorAdmission.powerTapRefusal()?.let {
+            Toast.makeText(this, it, Toast.LENGTH_LONG).show()
+            return
+        }
         // Locked until reboot after an earlier attempt: the lock stays held, so retrying is safe.
         val retryWhileLocked = power.lockedUntilReboot.get()
         // An earlier attempt is still running (e.g. a lock request or its release waiting on a
@@ -2692,6 +2700,8 @@ class MainActivity : AppCompatActivity() {
         }
         val ctx = applicationContext
         val repo = app.repository
+        // The generation first: a change saved after it refuses the attempt right before the command.
+        val endpointGeneration = com.swonal.kiosk.util.DaemonEndpoint.generation()
         val daemonUrl = app.prefs.localDaemonUrl
         // No expiry while confirming weight is off (that has its own timeout).
         repo.holdEngageBlockForPowerAction()
@@ -2799,6 +2809,8 @@ class MainActivity : AppCompatActivity() {
                     weightOnFrameSince = { mark -> repo.weightOnFrameSince(mark) },
                     attemptWeightMark = weightOnMark,
                     ownershipUncertain = { com.swonal.kiosk.util.StockTonalControl.ownershipUncertainty.isUncertain() },
+                    // Diagnostics saved another daemon URL since the tap: every check above used the old one.
+                    endpointChanged = { com.swonal.kiosk.util.DaemonEndpoint.generation() != endpointGeneration },
                     // From here the command may take the device down even if we stop waiting for it
                     // (a timed-out su client doesn't stop it: Magisk runs it in a shell of its own).
                     // Record that first.
@@ -2836,6 +2848,8 @@ class MainActivity : AppCompatActivity() {
                                 Toast.makeText(ctx, com.swonal.kiosk.util.PowerActionLockPolicy.recordNotSavedMessage(action), Toast.LENGTH_LONG).show()
                             com.swonal.kiosk.util.PowerActionLockPolicy.BeforeCommand.REFUSE_LOCK_NOT_CONFIRMED ->
                                 Toast.makeText(ctx, com.swonal.kiosk.util.PowerActionLockPolicy.lockNotConfirmedMessage(action), Toast.LENGTH_LONG).show()
+                            com.swonal.kiosk.util.PowerActionLockPolicy.BeforeCommand.REFUSE_ENDPOINT_CHANGED ->
+                                Toast.makeText(ctx, com.swonal.kiosk.util.PowerActionLockPolicy.endpointChangedMessage(action), Toast.LENGTH_LONG).show()
                             com.swonal.kiosk.util.PowerActionLockPolicy.BeforeCommand.REFUSE_WEIGHT_ON ->
                                 if (untilCommand.confirmedOff) {
                                     showPowerActionNotConfirmedOff(ctx, action, com.swonal.kiosk.util.WeightOffConfirmation.Result.STILL_ENGAGED)

@@ -158,7 +158,15 @@ class SwonalPreferences(context: Context) {
             prefs.getString(KEY_DAEMON_URL, DEFAULT_DAEMON_URL) ?: DEFAULT_DAEMON_URL
         )
         set(value) {
-            prefs.edit().putString(KEY_DAEMON_URL, normalizeLoopbackDaemonUrl(value)).apply()
+            val normalized = normalizeLoopbackDaemonUrl(value)
+            // One writer at a time, so the comparison and the save can't interleave with another.
+            synchronized(com.swonal.kiosk.util.DaemonEndpoint) {
+                val changed = normalized != localDaemonUrl
+                prefs.edit().putString(KEY_DAEMON_URL, normalized).apply()
+                // After the save: a Restart / Shut Down that reads the generation after this uses the
+                // new value throughout; one that read it before refuses (see DaemonEndpoint).
+                if (changed) com.swonal.kiosk.util.DaemonEndpoint.endpointChanged()
+            }
         }
 
     var apiToken: String?

@@ -64,6 +64,7 @@ class AttemptRecordGateTest {
             requestLock = { owner -> owner.request(url, locked = true) },
             confirmOff = { PowerActionLockPolicy.OffConfirmation(WeightOffConfirmation.Result.CONFIRMED_OFF, weightOnFrames) },
             weightEngagedNow = { false },
+            endpointChanged = { false },
             weightOnFrameSince = { mark -> weightOnFrames > mark },
             attemptWeightMark = 0,
             ownershipUncertain = { false },

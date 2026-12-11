@@ -107,4 +107,20 @@ class MotorAdmissionTest {
         }
         assertEquals("Tonal is restarting or shutting down", MotorAdmission.updateRefusal())
     }
+
+    @Test
+    fun `no Restart or Shut Down attempt starts before startup applied a restored hold, a retry included`() {
+        MotorAdmission.installStartupGate()
+        // The restore found a pending Restart / Shut Down: locked until reboot (a retry from here),
+        // but MainActivity hasn't applied it yet.
+        DevicePower.lockedUntilReboot.set(true)
+        DevicePower.actionInProgress.set(true)
+        try {
+            assertEquals(POWER_ACTION_NOT_RESTORED_MESSAGE, MotorAdmission.powerTapRefusal())
+            MotorAdmission.liftStartupGate()
+            assertNull(MotorAdmission.powerTapRefusal(), "applied: the retry may start")
+        } finally {
+            DevicePower.lockedUntilReboot.set(false)
+        }
+    }
 }
