@@ -390,9 +390,16 @@ data class PartnerRotation(
      * The kiosk's own routine log only, never in the payload: the partner's weight for the routine
      * step they lift next when it differs from the logged set (another exercise, mode or %), sent with
      * the advance to it in that step's mode and %. [targetWeightLb] is still the one for the logged
-     * set's exercise (sent at once, as on `server-app`). Null: no such step, or a remote log.
+     * set's exercise (sent at once, as on `server-app`). Null: no such step, a remote log, or a failed
+     * lookup ([nextStepLookupFailed]).
      */
-    @Transient val nextStepTargetLb: Double? = null
+    @Transient val nextStepTargetLb: Double? = null,
+    /**
+     * The kiosk's own routine log only, never in the payload: there is such a step, but the partner's
+     * weight for it couldn't be worked out ([nextStepTargetLb] is null for that reason). The kiosk then
+     * holds the logged step rather than show the next one over the logged set's load.
+     */
+    @Transient val nextStepLookupFailed: Boolean = false
 )
 
 @Serializable
