@@ -83,7 +83,9 @@ LINK_DISENGAGE_SETTLE_SAMPLES = 3
 # cutoff write would make it confirm again (with a stale heartbeat the watchdog fires every
 # telemetry tick, so the press would never finish). Their timers and the bar's dwell keep running,
 # so a cutoff that came due fires on the first tick after a press that ends in FAULT: at most this
-# long after the press's write, plus a write still draining. Resending sooner would not help: each
+# long after the press's write, plus the writes still outstanding then (the press's own, if it
+# hasn't returned, and at most two WEIGHT OFF writes sent past the lock: one in flight and its one
+# follow-up, _held_press_off_to_join()), sent one at a time. Resending sooner would not help: each
 # confirmation pass gives up LINK_DISENGAGE_CONFIRM_SEC after it starts, and every pass starts once
 # the latest disengage write has returned, so while the press confirms none is much older than that.
 HELD_PRESS_CONFIRM_CAP_SEC = 3 * LINK_DISENGAGE_CONFIRM_SEC
