@@ -2038,22 +2038,36 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
               </span>
             )}
             {/* A motor change owed or refused, or a start or finish that failed. Kept mounted (empty and visually
-                hidden with no notice), so the first notice is announced too. */}
-            <span
-              role="status"
-              aria-live="polite"
-              className={
-                swonal.motorNotice
-                  ? 'inline-flex items-center gap-2 px-4 py-2 rounded-xl font-black text-sm border'
-                  : 'sr-only'
-              }
-              style={swonal.motorNotice ? { borderColor: 'var(--accent-primary)' } : undefined}
-            >
-              {swonal.motorNotice && (
-                <>
-                  <AlertTriangle size={15} />
-                  <span>{swonal.motorNotice}</span>
-                </>
+                hidden with no notice), so the first notice is announced too. Its dismissal (a load that couldn't be
+                confirmed) stays beside it, outside the live region. */}
+            {/* With no notice the wrapper takes no room in the row (the live region is visually hidden). */}
+            <span className={swonal.motorNotice ? 'inline-flex items-center gap-2' : 'contents'}>
+              <span
+                role="status"
+                aria-live="polite"
+                className={
+                  swonal.motorNotice
+                    ? 'inline-flex items-center gap-2 px-4 py-2 rounded-xl font-black text-sm border'
+                    : 'sr-only'
+                }
+                style={swonal.motorNotice ? { borderColor: 'var(--accent-primary)' } : undefined}
+              >
+                {swonal.motorNotice && (
+                  <>
+                    <AlertTriangle size={15} />
+                    <span>{swonal.motorNotice}</span>
+                  </>
+                )}
+              </span>
+              {swonal.motorNoticeDismissable && (
+                <button
+                  type="button"
+                  onClick={swonal.dismissUnconfirmedLoad}
+                  className="elevated-pill min-w-[48px] min-h-[48px] inline-flex items-center justify-center rounded-xl hover:opacity-80"
+                  aria-label="Dismiss load notice"
+                >
+                  <X size={15} />
+                </button>
               )}
             </span>
             {overloadSuggestion?.ready && (

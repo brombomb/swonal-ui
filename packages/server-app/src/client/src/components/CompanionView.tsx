@@ -40,6 +40,7 @@ import {
   Trophy,
   Users,
   Volume2,
+  X,
 } from 'lucide-react';
 import { useSwonalState } from '../hooks/useSwonalState';
 import { MusicPickerDialog } from './MusicPickerDialog';
@@ -1363,6 +1364,16 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
               >
                 <AlertTriangle size={16} />
                 <span>{swonal.motorNotice}</span>
+                {swonal.motorNoticeDismissable && (
+                  <button
+                    type="button"
+                    onClick={swonal.dismissUnconfirmedLoad}
+                    className="ml-auto shrink-0 min-w-[48px] min-h-[48px] inline-flex items-center justify-center rounded-xl hover:opacity-80"
+                    aria-label="Dismiss load notice"
+                  >
+                    <X size={16} />
+                  </button>
+                )}
               </div>
             </div>
           )}

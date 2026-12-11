@@ -78,6 +78,7 @@ import {
   startFailedNotice,
   isStepLoadRefusal,
   STEP_LOAD_NOT_LOADED,
+  STEP_LOAD_UNCONFIRMED,
   STEP_LOAD_OWED_WEIGHT_ON,
   STEP_LOAD_REFUSED_LINK_LOST,
   STEP_LOAD_REFUSED_WEIGHT_ON,
@@ -492,15 +493,44 @@ export function useSwonalState() {
     if (!motorNoticeTimerRef.current) setMotorNotice(null);
   }, []);
   /**
+   * Only frames showed the owed load on the motor, from a daemon that doesn't answer a load once its write returned
+   * (OwedStepLoad: unconfirmed): whether it loaded isn't known, so its kept notice says so and to check the weight.
+   * It stays until the lifter dismisses it or a later delivery is confirmed, the step change included. Only replaces
+   * the owed notice.
+   */
+  const owedLoadUnconfirmed = useCallback(() => {
+    if (motorNoticeStickyRef.current !== STEP_LOAD_OWED_WEIGHT_ON) return;
+    motorNoticeStickyRef.current = STEP_LOAD_UNCONFIRMED;
+    if (!motorNoticeTimerRef.current) setMotorNotice(STEP_LOAD_UNCONFIRMED);
+  }, []);
+  /**
+   * The daemon confirmed a delivery loaded (its load_applied): the owed notice goes, and so does one saying an earlier
+   * delivery couldn't be confirmed.
+   */
+  const owedLoadConfirmed = useCallback(() => {
+    const sticky = motorNoticeStickyRef.current;
+    if (sticky !== STEP_LOAD_OWED_WEIGHT_ON && sticky !== STEP_LOAD_UNCONFIRMED) return;
+    motorNoticeStickyRef.current = null;
+    if (!motorNoticeTimerRef.current) setMotorNotice(null);
+  }, []);
+  /** The lifter dismissed the notice that a delivery couldn't be confirmed (nothing else dismisses a notice). */
+  const dismissUnconfirmedLoad = useCallback(() => {
+    if (motorNoticeStickyRef.current !== STEP_LOAD_UNCONFIRMED) return;
+    motorNoticeStickyRef.current = null;
+    if (!motorNoticeTimerRef.current) setMotorNotice(null);
+  }, []);
+  /**
    * Nothing is owed any more ([how]): all of it went, was replaced or was set by the lifter ('clean': its notice
-   * goes), or a part of it had been dropped first ('partial': the lifter is told it wasn't all loaded).
+   * goes), a part of it had been dropped first ('partial': the lifter is told it wasn't all loaded), or only frames
+   * showed a delivered part ('unconfirmed': the lifter is told it couldn't be confirmed).
    */
   const owedLoadEmptied = useCallback(
     (how: OwedEmptied) => {
       if (how === 'partial') owedLoadDropped(true, false);
+      else if (how === 'unconfirmed') owedLoadUnconfirmed();
       else if (how === 'clean') clearOwedNotice();
     },
-    [owedLoadDropped, clearOwedNotice]
+    [owedLoadDropped, owedLoadUnconfirmed, clearOwedNotice]
   );
   /**
    * The shared session is now [next] (a session_state, or a bootstrap reply no session_state came after, whichever
@@ -698,8 +728,11 @@ export function useSwonalState() {
     // New routine step or exercise, or a workout started or ended (new routineSteps, even on the same step index and
     // exercise): a notice that the previous step's load was refused no longer holds (not one about this step's own
     // loads, refused before this effect ran).
+    // One saying a delivery couldn't be confirmed stays: whether that load is on the motor still isn't known, and the
+    // lifter dismisses it.
     if (
       motorNoticeStickyRef.current &&
+      motorNoticeStickyRef.current !== STEP_LOAD_UNCONFIRMED &&
       stepChangeClearsStepLoadRefusal(motorNoticeStickySeqRef.current, appLoadSeqAtStepChangeRef.current)
     ) {
       motorNoticeStickyRef.current = null;
@@ -1310,14 +1343,19 @@ export function useSwonalState() {
       };
 
       /**
-       * What a reading or a load_applied did to a delivery's wait ([result]): it loaded (its notice goes), all that
-       * was owed was set by someone else, or it was dropped.
+       * What a reading, a load_applied ([confirmed]) or a refusal did to a delivery's wait ([result]): it loaded (its
+       * notice goes), only frames showed it, all that was owed was set by someone else, or it was dropped.
        */
-      const owedLoadEnded = (owed: OwedFrameResult) => {
+      const owedLoadEnded = (owed: OwedFrameResult, confirmed = false) => {
         if (owed && 'delivered' in owed) {
-          // The daemon answered it load_applied (or, from an older daemon, a live frame shows it on the motor): it
-          // loaded, so its notice goes.
-          clearOwedNotice();
+          // It loaded, so its notice goes. Only the daemon's load_applied confirms it: that also clears a notice
+          // saying an earlier delivery couldn't be confirmed.
+          if (confirmed) owedLoadConfirmed();
+          else clearOwedNotice();
+        } else if (owed && 'unconfirmed' in owed) {
+          // Only frames showed it, from a daemon that doesn't answer loads: not known to have loaded, and the lifter is
+          // told to check the weight. A frame never clears the notice on its own.
+          owedLoadUnconfirmed();
         } else if (owed && 'satisfied' in owed) {
           // Someone else set what it asks for: nothing is left to load, and nothing is wrong.
           clearOwedNotice();
@@ -1437,7 +1475,7 @@ export function useSwonalState() {
           } else if (msg.type === 'load_applied') {
             // The daemon's write of this client's flagged load returned (server-app sends it to its sender only):
             // a delivery's part it names loaded. A frame showing it first doesn't say so (OwedStepLoad.applied).
-            owedLoadEnded(owedStepLoad.applied(msg.command, msg.request));
+            owedLoadEnded(owedStepLoad.applied(msg.command, msg.request), true);
           } else if (msg.type === 'daemon_decision') {
             // The command daemon's own reading while a paired kiosk's frames are shown (server-app's daemonDecision).
             if (isCommandDaemonReading(msg, daemonLinkIdRef.current)) owedLoadReading(msg, messageSeq);
@@ -2756,6 +2794,9 @@ export function useSwonalState() {
     finishActiveWorkout,
     lastCompletedWorkoutSummary,
     motorNotice,
+    // The notice shown says a delivery couldn't be confirmed (STEP_LOAD_UNCONFIRMED): the lifter dismisses it.
+    motorNoticeDismissable: motorNotice === STEP_LOAD_UNCONFIRMED,
+    dismissUnconfirmedLoad,
     busy,
     dismissWorkoutSummary: () => setLastCompletedWorkoutSummary(null),
     skipRestTimer: () => sendWs({ type: 'skip_rest_timer' }),

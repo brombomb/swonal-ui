@@ -6,6 +6,7 @@ import {
   STEP_LOAD_NOT_LOADED,
   STEP_LOAD_OWED_WEIGHT_ON,
   STEP_LOAD_REFUSED_WEIGHT_ON,
+  STEP_LOAD_UNCONFIRMED,
 } from '../src/client/src/utils/motorCommands';
 
 // No React test harness: this pins how the hook wires OwedStepLoad (tests/owedStepLoad.test.ts covers its rules)
@@ -41,7 +42,7 @@ function reading(): string {
 
 /** The WebSocket effect's owedLoadEnded: what a reading's or a load_applied's result does to the lifter's notice. */
 function ended(): string {
-  const start = hook.indexOf('const owedLoadEnded = (owed: OwedFrameResult) => {');
+  const start = hook.indexOf('const owedLoadEnded = (owed: OwedFrameResult, confirmed = false) => {');
   expect(start, 'no owedLoadEnded').toBeGreaterThanOrEqual(0);
   return hook.slice(start, hook.indexOf('\n      };\n', start));
 }
@@ -183,7 +184,10 @@ describe('the web client owes a step load refused while the weight is on (server
     const end = ended();
     const shown = end.indexOf("if (owed && 'delivered' in owed) {");
     expect(shown).toBeGreaterThanOrEqual(0);
-    expect(end.slice(shown, end.indexOf('} else if (owed', shown + 1))).toContain('clearOwedNotice();');
+    // Loaded: its notice goes. Only a load_applied's (confirmed) also clears an earlier unconfirmed one.
+    const deliveredBody = end.slice(shown, end.indexOf('} else if (owed', shown + 1));
+    expect(deliveredBody).toContain('if (confirmed) owedLoadConfirmed();');
+    expect(deliveredBody).toContain('else clearOwedNotice();');
     // A drop says it won't load.
     expect(end).toContain("} else if (owed && 'dropped' in owed) {");
     expect(end).toContain("owedLoadDropped(true, owed.dropped === 'link');");
@@ -201,7 +205,9 @@ describe('the web client owes a step load refused while the weight is on (server
 
   it("takes the daemon's load_applied as a delivery's part loading, and nothing else does", () => {
     const applied = between('load_applied', 'daemon_decision');
-    expect(applied).toContain('owedLoadEnded(owedStepLoad.applied(msg.command, msg.request));');
+    expect(applied).toContain('owedLoadEnded(owedStepLoad.applied(msg.command, msg.request), true);');
+    // Nothing else confirms a delivery: every other end of a wait is reported unconfirmed (no second argument).
+    expect(hook.match(/owedLoadEnded\([^;]*, true\);/g)).toHaveLength(1);
     expect(hook.match(/owedStepLoad\.applied\(/g)).toHaveLength(1);
   });
 
@@ -348,6 +354,59 @@ describe('the web client owes a step load refused while the weight is on (server
     // already declared), the lifter's pick, a refusal or the workout ending moves it.
     expect(reading()).not.toMatch(/accessoryDeclaration|sendDeclaration/);
     expect(between('daemon_decision', 'daemon_status')).not.toMatch(/accessoryDeclaration|sendDeclaration/);
+  });
+
+  it("never clears the notice on an older daemon's frame: it says the load couldn't be confirmed", () => {
+    expect(STEP_LOAD_UNCONFIRMED).toBe(
+      "Couldn't confirm the load was applied (motor software too old to confirm). Check the weight before lifting."
+    );
+    expect(isStepLoadRefusal(STEP_LOAD_UNCONFIRMED)).toBe(false);
+    // A wait ended by frames alone replaces the owed notice with the unconfirmed one, never clears it.
+    const end = ended();
+    const unconfirmed = end.indexOf("} else if (owed && 'unconfirmed' in owed) {");
+    expect(unconfirmed).toBeGreaterThanOrEqual(0);
+    const body = end.slice(unconfirmed, end.indexOf('} else if (owed', unconfirmed + 1));
+    expect(body).toContain('owedLoadUnconfirmed();');
+    expect(body).not.toMatch(/clearOwedNotice|owedLoadConfirmed/);
+    const set = callback('owedLoadUnconfirmed');
+    expect(set).toContain('if (motorNoticeStickyRef.current !== STEP_LOAD_OWED_WEIGHT_ON) return;');
+    expect(set).toContain('motorNoticeStickyRef.current = STEP_LOAD_UNCONFIRMED;');
+    expect(set).toContain('if (!motorNoticeTimerRef.current) setMotorNotice(STEP_LOAD_UNCONFIRMED);');
+    // So does one a pick, another lifter or a newer load ends.
+    const emptied = callback('owedLoadEmptied');
+    expect(emptied).toContain("else if (how === 'unconfirmed') owedLoadUnconfirmed();");
+  });
+
+  it('keeps the unconfirmed notice across a step change, until the dismissal or a confirmed delivery', () => {
+    // clearOwedNotice (a frame or a refusal that ends a wait, someone else setting it) clears only the owed notice.
+    expect(callback('clearOwedNotice')).toContain(
+      'if (motorNoticeStickyRef.current !== STEP_LOAD_OWED_WEIGHT_ON) return;'
+    );
+    // A step change leaves it.
+    const stepChange = hook.indexOf('stepChangeClearsStepLoadRefusal(motorNoticeStickySeqRef.current');
+    expect(stepChange).toBeGreaterThanOrEqual(0);
+    const condition = hook.slice(hook.lastIndexOf('if (', stepChange), stepChange);
+    expect(condition).toContain('motorNoticeStickyRef.current !== STEP_LOAD_UNCONFIRMED &&');
+    // The lifter's dismissal clears it, and only it.
+    const dismiss = callback('dismissUnconfirmedLoad');
+    expect(dismiss).toContain('if (motorNoticeStickyRef.current !== STEP_LOAD_UNCONFIRMED) return;');
+    expect(dismiss).toContain('motorNoticeStickyRef.current = null;');
+    expect(hook).toContain('motorNoticeDismissable: motorNotice === STEP_LOAD_UNCONFIRMED,');
+    // A load_applied's delivery clears it, as it does the owed notice.
+    const confirmed = callback('owedLoadConfirmed');
+    expect(confirmed).toContain(
+      'if (sticky !== STEP_LOAD_OWED_WEIGHT_ON && sticky !== STEP_LOAD_UNCONFIRMED) return;'
+    );
+    expect(confirmed).toContain('motorNoticeStickyRef.current = null;');
+    // Both views show the dismissal with the notice.
+    for (const view of ['KioskView', 'CompanionView']) {
+      const source = fs.readFileSync(path.resolve(__dirname, `../src/client/src/components/${view}.tsx`), 'utf8');
+      const button = source.indexOf('{swonal.motorNoticeDismissable && (');
+      expect(button, view).toBeGreaterThanOrEqual(0);
+      expect(source.slice(button, source.indexOf('</button>', button))).toContain(
+        'onClick={swonal.dismissUnconfirmedLoad}'
+      );
+    }
   });
 
   it('clears the owed notice when someone else set all of what was owed', () => {

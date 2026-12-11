@@ -159,6 +159,14 @@ export const STEP_LOAD_OWED_WEIGHT_ON =
  */
 export const STEP_LOAD_NOT_LOADED =
   "The motor didn't take this step's attachment, weight or both. Set them yourself before lifting.";
+/**
+ * An owed load's delivery (see OwedStepLoad) that only a frame showed on the motor, from a daemon that doesn't answer
+ * a load once its write returned (no `load_acks`): its frames show a weight's target while the write is still in
+ * flight, and the write can still fail, so whether it loaded isn't known. Kept until the lifter dismisses it or a
+ * later delivery is confirmed (a daemon that answers loads), the step change included.
+ */
+export const STEP_LOAD_UNCONFIRMED =
+  "Couldn't confirm the load was applied (motor software too old to confirm). Check the weight before lifting.";
 /** As STEP_LOAD_REFUSED_WEIGHT_ON, for an app-made load refused because the motor was reconnecting. */
 export const STEP_LOAD_REFUSED_LINK_LOST =
   "The motor was reconnecting, so this step's attachment, weight or both were not loaded. Once it is back, with the weight off, set them yourself before lifting.";

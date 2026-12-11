@@ -73,13 +73,16 @@ export class OwedLoadSession {
  * What a frame did to the owed load: sent it ([partial]: a part of it was dropped since it was owed, by a lifter
  * change or a change someone else made, so not all of it loads), dropped it (and why), found all of it set to what
  * it asks by someone else ([satisfied]: nothing is left to send), showed all of a sent delivery on the motor
- * ([delivered]: it loaded, with nothing owed), or nothing.
+ * ([delivered]: it loaded, with nothing owed), or nothing. [unconfirmed]: as delivered or satisfied, but only frames
+ * showed it, from a daemon that doesn't answer loads (no `load_acks`), so whether it loaded isn't known: its frames
+ * show a weight's target while the write is still in flight.
  */
 export type OwedFrameResult =
   | { deliver: StepLoadParts; partial: boolean; requests: StepLoadRequests }
   | { dropped: 'link' | 'changed' | 'step' }
   | { satisfied: true }
   | { delivered: true }
+  | { unconfirmed: true }
   | null;
 
 /**
@@ -234,9 +237,11 @@ interface SentLoad extends StepLoadParts {
   /** What the motor held for each part when a delivery went out (null: not known, or not a delivery). */
   prior: Record<PartKey, string | null>;
   /**
-   * How a delivery's part ended without loading, kept apart from [awaiting]: 'changed' when a frame showed someone
-   * else's value land for it instead, 'failed' when an error answered it ([OwedStepLoad.deliveryFailed]). A part the
-   * lifter set themselves has none. What the end of the wait reports follows it ([waitEnd]).
+   * How a delivery's part ended without loading for sure, kept apart from [awaiting]: 'changed' when a frame showed
+   * someone else's value land for it instead, 'failed' when an error answered it ([OwedStepLoad.deliveryFailed]),
+   * 'unconfirmed' when only a frame showed it (a daemon that doesn't answer loads: its frames show a weight's target
+   * while the write is still in flight, and the write can still fail). A part its load_applied answered, or that the
+   * lifter set themselves, has none. What the end of the wait reports follows it ([waitEnd]).
    */
   outcome: Record<PartKey, PartOutcome>;
   /**
@@ -248,8 +253,8 @@ interface SentLoad extends StepLoadParts {
   request: Record<PartKey, string | null>;
 }
 
-/** How a delivery's part ended without loading ([SentLoad.outcome]); null when it didn't. */
-type PartOutcome = 'changed' | 'failed' | null;
+/** How a delivery's part ended without loading for sure ([SentLoad.outcome]); null when it loaded or is still awaited. */
+type PartOutcome = 'changed' | 'failed' | 'unconfirmed' | null;
 
 /**
  * How a delivery's wait that ended with nothing owed is told: not at all after a part an error answered (the lifter
@@ -259,6 +264,7 @@ type PartOutcome = 'changed' | 'failed' | null;
 function endOfWait(sent: SentLoad): OwedFrameResult {
   const end = waitEnd(sent);
   if (end === 'failed') return null;
+  if (end === 'unconfirmed') return { unconfirmed: true };
   return end === 'changed' ? { dropped: 'changed' } : { delivered: true };
 }
 
@@ -266,10 +272,11 @@ function endOfWait(sent: SentLoad): OwedFrameResult {
  * What a delivery's wait ended in: 'failed' when an error answered a part (the lifter was told already, and nothing
  * may say it loaded), 'changed' when someone else's value landed for a part (not all of it loaded), else 'loaded'.
  */
-function waitEnd(sent: SentLoad): 'failed' | 'changed' | 'loaded' {
+function waitEnd(sent: SentLoad): 'failed' | 'changed' | 'unconfirmed' | 'loaded' {
   const outcomes = [sent.outcome.accessory, sent.outcome.load];
   if (outcomes.includes('failed')) return 'failed';
   if (outcomes.includes('changed')) return 'changed';
+  if (outcomes.includes('unconfirmed')) return 'unconfirmed';
   return 'loaded';
 }
 
@@ -277,6 +284,7 @@ function waitEnd(sent: SentLoad): 'failed' | 'changed' | 'loaded' {
 function emptiedByWaitEnd(sent: SentLoad): OwedEmptied {
   const end = waitEnd(sent);
   if (end === 'failed') return false;
+  if (end === 'unconfirmed') return 'unconfirmed';
   return end === 'changed' ? 'partial' : 'clean';
 }
 
@@ -341,9 +349,10 @@ interface Owed extends StepLoadParts {
 /**
  * Whether a change left nothing owed of what was owed ([OwedStepLoad.sent], [OwedStepLoad.lifterPicked]): 'clean'
  * when all of it went, was replaced or was set by the lifter, 'partial' when a part of it had been dropped first (a
- * lifter change, a change someone else made) and nothing took its place, so not all of it loaded.
+ * lifter change, a change someone else made) and nothing took its place, so not all of it loaded, 'unconfirmed' when
+ * a delivery's part only a frame showed (no load_applied: [SentLoad.outcome]) ended the wait.
  */
-export type OwedEmptied = 'clean' | 'partial' | false;
+export type OwedEmptied = 'clean' | 'partial' | 'unconfirmed' | false;
 
 /** The weight fields of [frame] as one comparable value, or null when any is missing. */
 function weightOf(frame: OwedLoadFrame): string | null {
@@ -400,6 +409,9 @@ export class OwedStepLoad {
    */
   sent(accessory: AccessoryType | null, load: WeightLoad | null, stepSeq: number, nowMs: number): OwedEmptied {
     let emptied: OwedEmptied = false;
+    // What this send replaced of what is owed for the same step: whether that left nothing owed is said once it is
+    // the last send ([afterOwed] reads the parts it keeps).
+    let replacedOwed = false;
     if (this.owed !== null) {
       if (this.owed.stepSeq !== stepSeq) {
         this.owed = null;
@@ -407,7 +419,7 @@ export class OwedStepLoad {
       } else {
         if (accessory !== null) this.replacePart(this.owed, 'accessory');
         if (load !== null) this.replacePart(this.owed, 'load');
-        emptied = this.emptied();
+        replacedOwed = true;
       }
     }
     const before = this.lastSent !== null && this.lastSent.stepSeq === stepSeq ? this.lastSent : null;
@@ -437,6 +449,7 @@ export class OwedStepLoad {
     }
     this.lastSent = sent;
     this.refusedDeliveries = 0;
+    if (replacedOwed) emptied = this.emptied();
     // A delivery still to show on the motor, all of it replaced now, with nothing owed: its notice goes too, unless a
     // part this one doesn't carry ended without loading.
     if (emptied === false && this.owed === null && wasAwaiting && !isAwaiting(sent)) emptied = emptiedByWaitEnd(sent);
@@ -573,8 +586,10 @@ export class OwedStepLoad {
           // target while its write is still in flight, and puts the previous one back if the write fails.
           if (sent.request[key] !== null && sent.awaiting[key]) continue;
           // Shown after something else: it landed. Shown with nothing else seen since the send, it may be what the
-          // motor held before the daemon took it, so a refusal coming later can still be this send's.
+          // motor held before the daemon took it, so a refusal coming later can still be this send's. Either way only
+          // a frame showed it (no load_applied): not confirmed.
           if (sent.differed[key]) sent.seen[key] = true;
+          if (sent.awaiting[key]) sent.outcome[key] = 'unconfirmed';
           sent.awaiting[key] = false;
           continue;
         }
@@ -601,6 +616,7 @@ export class OwedStepLoad {
       if (accessory === owed.accessory) {
         // On the motor already (set by someone, or there when a stale reading owed it): nothing left to send.
         this.replacePart(owed, 'accessory');
+        this.shownOnly('accessory');
       } else if (owed.accessoryBaseline === null) {
         owed.accessoryBaseline = accessory;
       } else if (accessory !== owed.accessoryBaseline) {
@@ -612,6 +628,7 @@ export class OwedStepLoad {
     if (owed.load !== null) {
       if (weight !== null && weight === weightOfLoad(owed.load)) {
         this.replacePart(owed, 'load');
+        this.shownOnly('load');
       } else if (owed.weightBaseline === null) {
         owed.weightBaseline = weight;
       } else if (weight !== owed.weightBaseline) {
@@ -621,7 +638,11 @@ export class OwedStepLoad {
     }
     const emptied = this.emptied();
     if (emptied === 'partial') return { dropped: 'changed' };
+    if (emptied === 'unconfirmed') return { unconfirmed: true };
+    // From a daemon that doesn't answer loads, a part a frame settled is 'unconfirmed' ([shownOnly]), never clean.
     if (emptied === 'clean') return { satisfied: true };
+    // Nothing owed now, while a delivery's part is still awaited: the end of its wait says how it ended.
+    if (this.owed === null) return null;
     if (!linkUp || frame.weight_enabled !== false || frame.mode === 'STOCK') {
       owed.offSinceMs = null;
       return null;
@@ -803,6 +824,16 @@ export class OwedStepLoad {
     sent.request[key] = before.request[key];
   }
 
+  /**
+   * A frame showed owed [key] on the motor, which settled it: from a daemon that doesn't answer loads that may be a
+   * target whose write is still in flight, so the last send's part isn't known to have loaded ([SentLoad.outcome]),
+   * however the rest of its wait then ends. Leaves one that failed or someone else changed as it was.
+   */
+  private shownOnly(key: PartKey): void {
+    const sent = this.lastSent;
+    if (!this.loadAcks && sent !== null && sent.outcome[key] === null) sent.outcome[key] = 'unconfirmed';
+  }
+
   /** [key] of [owed] is no longer owed, and not dropped either: something newer (or the lifter) took its place. */
   private replacePart(owed: Owed, key: PartKey): void {
     if (key === 'accessory') owed.accessory = null;
@@ -821,6 +852,22 @@ export class OwedStepLoad {
     const owed = this.owed;
     if (owed === null || owed.accessory !== null || owed.load !== null) return false;
     this.owed = null;
-    return owed.dropped.accessory || owed.dropped.load ? 'partial' : 'clean';
+    if (owed.dropped.accessory || owed.dropped.load) return 'partial';
+    return this.afterOwed();
+  }
+
+  /**
+   * Nothing is owed any more, and nothing of it was dropped: how that ends, with the last send (always for the step
+   * owed: a send for another step drops what is owed first). A part of it that failed or that someone else changed means not all of it loaded ('partial'), one only
+   * a frame showed (no load_applied) isn't known to have loaded ('unconfirmed'), and one still awaited ends with its
+   * wait instead (false: [frame] or [applied] says how, with nothing owed).
+   */
+  private afterOwed(): OwedEmptied {
+    const sent = this.lastSent;
+    if (sent === null) return 'clean';
+    if (isAwaiting(sent)) return false;
+    const end = waitEnd(sent);
+    if (end === 'failed' || end === 'changed') return 'partial';
+    return end === 'unconfirmed' ? 'unconfirmed' : 'clean';
   }
 }
