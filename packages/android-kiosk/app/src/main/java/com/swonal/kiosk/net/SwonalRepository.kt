@@ -329,7 +329,10 @@ const val REMOTE_SET_ALREADY_LOGGED = "This set is already logged. Tap Next on t
 const val REMOTE_SET_NO_LIFTER = "Choose who lifted this set."
 /** A step, exercise or workout change couldn't reach the motor, so nothing changed. */
 const val MOTOR_UNREACHABLE_NOT_CHANGED = "Can't reach the motor. Try again."
-/** A coach load tapped while the weight reads on ([SwonalRepository.executeCoachAction]): the suggestion stays. */
+/**
+ * A coach load tapped while the weight reads on ([SwonalRepository.executeCoachAction]), while the motor software
+ * answers (else [MOTOR_UNREACHABLE_NOT_CHANGED]): the suggestion stays.
+ */
 const val COACH_LOAD_WEIGHT_ON = "Disengage weight before applying Coach load change"
 /**
  * A step, exercise or workout change to another attachment is held until a link can tell the motor
@@ -5421,8 +5424,8 @@ class SwonalRepository(
      *   is held, and the lifter told), the engine's Work-In partner weight (the set's log follows it
      *   up), a phone's Work-In partner weight ([applyWorkInWeight] owes it and tells the lifter
      *   itself), one a refusal left owed ([deliverOwedWeight]), and a coach weight target, or a coach
-     *   step for a lifter only a server shows ([executeCoachAction]: approved for one lifter, and a
-     *   held load can outlast them).
+     *   step not scoped to the engine's lifter (one only a server shows, or with no lifter active)
+     *   ([executeCoachAction]: approved for one lifter, and a held load can outlast them).
      * @param byLifter true for a weight, mode or modifier the lifter set themselves (by default, a
      *   send allowed while engaged: the kiosk's own buttons): the launch restore never replaces it
      *   ([noteLifterTookOverLaunchRestore]).

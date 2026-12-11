@@ -90,14 +90,16 @@ class CoachSuggestionTest {
             val action = repo.uiStateFlow.value.coachAction!!
             clear()
             // The weight engages between executeCoachAction's own check and the send, and the daemon's
-            // frames then stop, the last one reading the weight on.
+            // frames then stop, the last one reading the weight on: waited for once the send's lock is
+            // released, before its refusal is told.
             repo.beforeSetWeightForTest = {
                 repo.beforeSetWeightForTest = null
-                kotlinx.coroutines.runBlocking {
-                    reportWeightOn()
-                    repo.motorUnansweredStartupGraceMs = 0L
-                    withTimeoutUntil { repo.isMotorSoftwareUnreachable() }
-                }
+                kotlinx.coroutines.runBlocking { reportWeightOn() }
+            }
+            repo.afterCoachLoadSendForTest = {
+                repo.afterCoachLoadSendForTest = null
+                repo.motorUnansweredStartupGraceMs = 0L
+                kotlinx.coroutines.runBlocking { withTimeoutUntil { repo.isMotorSoftwareUnreachable() } }
             }
 
             repo.executeCoachAction(action)
