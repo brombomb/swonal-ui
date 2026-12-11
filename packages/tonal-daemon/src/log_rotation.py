@@ -21,8 +21,8 @@ something else, is left alone. The new file is put on fds 1 and 2 with dup2, so 
 this process (logging, uvicorn, print, a traceback at exit) goes on into it. A child process that
 inherited those fds keeps writing to LOG.1 until it exits. A rotation whose file operations fail
 (creating, linking or renaming) leaves LOG where it was, so the fds stay on it. A dup2 that fails
-once the new LOG is in place (EBADF, say) can't be undone: the fds it didn't move write to LOG.1,
-which the kiosk's bug report doesn't include, until a later check moves them. If something else
+once the new LOG is in place (EBADF, say) can't be undone: the fds it didn't move write to LOG.1
+until a later check moves them. If something else
 renames LOG to LOG.1 (a tool, or a daemon from before this scheme), fds 1 and 2 are left on LOG.1
 the same way. Each check first puts the current LOG on fds left on LOG.1, once it can be opened
 (reattach_stdio_log). Only LOG.1 is recognized: if something renames LOG to any other name (say
@@ -290,9 +290,8 @@ def rotate_stdio_log(
     it, under every logging handler's lock (see _move_stdio_to_new_file). Raises OSError if a step
     fails. If a file operation failed (creating, linking or renaming), `path` and the fds are where
     they were and the previous LOG.1 is kept (at LOG.1.prev if putting it back failed too). If only a
-    dup2 failed, after the new `path` was in place,
-    the fds it didn't move still write to LOG.1 (the old file), which the kiosk's bug report doesn't
-    include, until a later check reattaches them to `path` (reattach_stdio_log); the previous LOG.1
+    dup2 failed, after the new `path` was in place, the fds it didn't move still write to LOG.1 (the
+    old file) until a later check reattaches them to `path` (reattach_stdio_log); the previous LOG.1
     is kept as LOG.1.prev until a rotation completes.
     """
     try:

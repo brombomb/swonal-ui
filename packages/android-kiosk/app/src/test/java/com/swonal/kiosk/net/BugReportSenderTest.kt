@@ -11,6 +11,8 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.io.File
 
 class BugReportSenderTest {
 
@@ -167,5 +169,87 @@ class BugReportSenderTest {
         assertFalse(sanitized.contains("Jordan"))
         assertFalse(sanitized.contains("jordan@example.com"))
         assertFalse(sanitized.contains("supersecret123"))
+    }
+
+    @Test
+    fun `daemon log tail reads the rotated backup before the new log`(@TempDir dir: File) {
+        val log = File(dir, "daemon.log").apply { writeText("new 1\nnew 2\nnew 3\n") }
+        val backup = File(dir, "daemon.log.1").apply {
+            writeText((1..200).joinToString("\n", postfix = "\n") { "old $it" })
+        }
+
+        val tail = BugReportSender.readRotatedLogTail(log, backup)!!.lines()
+
+        assertEquals(BugReportSender.DAEMON_LOG_TAIL_LINES, tail.size)
+        assertEquals("old 84", tail.first())
+        assertEquals(listOf("old 200", "new 1", "new 2", "new 3"), tail.takeLast(4))
+    }
+
+    @Test
+    fun `daemon log tail without a backup is just the log`(@TempDir dir: File) {
+        val log = File(dir, "daemon.log").apply { writeText("line 1\nline 2\n") }
+
+        assertEquals("line 1\nline 2", BugReportSender.readRotatedLogTail(log, File(dir, "daemon.log.1")))
+    }
+
+    @Test
+    fun `daemon log tail leaves the backup out when the log alone fills it`(@TempDir dir: File) {
+        val log = File(dir, "daemon.log").apply {
+            writeText((1..150).joinToString("\n", postfix = "\n") { "new $it" })
+        }
+        val backup = File(dir, "daemon.log.1").apply { writeText("old\n") }
+
+        val tail = BugReportSender.readRotatedLogTail(log, backup)!!.lines()
+
+        assertEquals((31..150).map { "new $it" }, tail)
+    }
+
+    @Test
+    fun `daemon log tail falls back to the backup when the log is missing and is null with neither`(
+        @TempDir dir: File
+    ) {
+        val log = File(dir, "daemon.log")
+        val backup = File(dir, "daemon.log.1")
+        assertNull(BugReportSender.readRotatedLogTail(log, backup))
+
+        backup.writeText("old 1\nold 2\n")
+        assertEquals("old 1\nold 2", BugReportSender.readRotatedLogTail(log, backup))
+    }
+
+    @Test
+    fun `daemon log tail from the backup is still scrubbed`(@TempDir dir: File) {
+        val log = File(dir, "daemon.log").apply { writeText("new 1\n") }
+        val backup = File(dir, "daemon.log.1").apply {
+            writeText("ERROR lifter Jordan jordan@example.com from 192.168.1.50\n")
+        }
+        val snapshot = BugReportDiagnosticsSnapshot(
+            rootStatusLabel = "Granted (uid=0)",
+            daemonHealthLabel = "HTTP 200 OK",
+            lastBootLabel = "taken_over",
+            rootSystemSnapshot = "uid=0",
+            daemonLogTail = BugReportSender.readRotatedLogTail(log, backup)!!
+        )
+        val raw = BugReportSender.collectDiagnosticsText(
+            versionDisplay = "v2.31.0",
+            deviceDisplay = "Tonal",
+            ctx = BugReportContext(
+                userNote = "",
+                includeLogs = true,
+                syncModeLabel = "Standalone (On-Device)",
+                daemonConnected = true,
+                daemonState = "IDLE_WEIGHT_OFF",
+                pendingSyncCount = 0,
+                redactNames = listOf("Jordan")
+            ),
+            snapshot = snapshot,
+            logcatTail = ""
+        )
+        val sanitized = BugReportSanitizer.sanitize(raw, redactNames = listOf("Jordan"))
+
+        assertTrue(raw.contains("ERROR lifter Jordan"), "the backup's lines are in the report")
+        assertTrue(sanitized.contains("new 1"))
+        assertFalse(sanitized.contains("Jordan"))
+        assertFalse(sanitized.contains("jordan@example.com"))
+        assertFalse(sanitized.contains("192.168.1.50"))
     }
 }

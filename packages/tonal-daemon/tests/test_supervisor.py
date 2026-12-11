@@ -113,14 +113,29 @@ _RIG_GROUPS = set()
 
 
 def _group_alive(pgid):
-    """Whether any process of group `pgid` is left (a zombie still counts until its parent reaps it)."""
+    """Whether any live process of group `pgid` is left. A zombie doesn't count, as in _alive: it has exited and only
+    waits for its parent to reap it (killpg(pgid, 0) still finds it)."""
     try:
         os.killpg(pgid, 0)
     except ProcessLookupError:
         return False
     except PermissionError:
         return True
-    return True
+    try:
+        pids = [name for name in os.listdir("/proc") if name.isdigit()]
+    except OSError:
+        return True  # can't tell a zombie from a live process: count it
+    for pid in pids:
+        try:
+            with open(f"/proc/{pid}/stat") as f:
+                stat = f.read()
+        except OSError:
+            continue  # gone meanwhile
+        # "pid (comm) state ppid pgrp ...": comm may hold spaces and parentheses, so split after its last ")".
+        fields = stat[stat.rindex(")") + 2:].split()
+        if len(fields) >= 3 and int(fields[2]) == pgid and fields[0] != "Z":
+            return True
+    return False
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -270,6 +285,26 @@ def rig(request, tmp_path):
     r = Rig(tmp_path, request.param)
     yield r
     r.cleanup()
+
+
+def _state(pid):
+    with open(f"/proc/{pid}/stat") as f:
+        stat = f.read()
+    return stat[stat.rindex(")") + 2:].split()[0]
+
+
+def test_a_group_left_with_only_a_zombie_is_not_alive():
+    # The session check and the teardown wait must not take an exited, not yet reaped process for a survivor.
+    live = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    gone = subprocess.Popen(["true"], start_new_session=True)
+    try:
+        assert _group_alive(live.pid)
+        _wait_for(lambda: _state(gone.pid) == "Z", timeout=5, what="the exited child to be a zombie")
+        assert not _group_alive(gone.pid)
+    finally:
+        live.kill()
+        live.wait()
+        gone.wait()
 
 
 @pytest.mark.parametrize("shell", SHELLS)

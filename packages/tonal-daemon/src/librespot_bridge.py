@@ -454,29 +454,33 @@ class LibrespotBridge:
         try:
             log_file.write(line + "\n")
             log_file.flush()
-            # Only once a line has reached the file (an open can work and the write still fail).
-            if self._log_unwritable:
-                self._log_unwritable = False
-                logger.info("%s is written again", self.log_path)
-            if (
-                os.fstat(log_file.fileno()).st_size >= self.log_max_bytes
-                and self._clock() >= self._log_rotation_retry_at
-            ):
-                log_file, renamed = rename_and_reopen(log_file, self.log_path, warn=not self._log_rotation_failing)
-                if not renamed:
-                    self._log_rotation_retry_at = self._clock() + self.log_rotation_retry_after
-                    if not self._log_rotation_failing:
-                        self._log_rotation_failing = True
-                        logger.warning("%s could not be rotated; trying again after %g s",
-                                       self.log_path, self.log_rotation_retry_after)
-                elif self._log_rotation_failing:
-                    self._log_rotation_failing = False
-                    logger.info("%s rotated again", self.log_path)
         except Exception as exc:
             # A file that opened but can't be written (a full disk): said once, until a line reaches it again.
             if not self._log_unwritable:
                 self._log_unwritable = True
                 logger.warning("Could not write %s: %s", self.log_path, exc)
+        else:
+            # Only once a line has reached the file (an open can work and the write still fail).
+            if self._log_unwritable:
+                self._log_unwritable = False
+                logger.info("%s is written again", self.log_path)
+        # Checked whether or not this line reached the file, so a log at its cap is still rotated while
+        # writes to it fail.
+        try:
+            size = os.fstat(log_file.fileno()).st_size
+        except (OSError, ValueError):
+            return log_file  # nothing to measure: the next line checks again
+        if size >= self.log_max_bytes and self._clock() >= self._log_rotation_retry_at:
+            log_file, renamed = rename_and_reopen(log_file, self.log_path, warn=not self._log_rotation_failing)
+            if not renamed:
+                self._log_rotation_retry_at = self._clock() + self.log_rotation_retry_after
+                if not self._log_rotation_failing:
+                    self._log_rotation_failing = True
+                    logger.warning("%s could not be rotated; trying again after %g s",
+                                   self.log_path, self.log_rotation_retry_after)
+            elif self._log_rotation_failing:
+                self._log_rotation_failing = False
+                logger.info("%s rotated again", self.log_path)
         return log_file
 
     async def _watchdog_loop(self) -> None:

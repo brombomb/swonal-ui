@@ -139,6 +139,22 @@ def test_what_a_stream_buffered_before_the_swap_goes_to_the_old_file(log_fds):
     assert log.read_text() == "after\n"
 
 
+def _lock_free_in_another_thread(handler):
+    """Whether another thread can take `handler`'s lock now (its RLock is reentrant, so this thread can't tell)."""
+    result = []
+
+    def probe():
+        got = handler.lock.acquire(blocking=False)
+        if got:
+            handler.lock.release()
+        result.append(got)
+
+    t = threading.Thread(target=probe)
+    t.start()
+    t.join()
+    return result[0]
+
+
 def test_every_logging_handler_is_locked_during_the_swap_and_released_after(log_fds, monkeypatch):
     log, out, err = log_fds
     handler = logging.StreamHandler(io.StringIO())
@@ -149,21 +165,14 @@ def test_every_logging_handler_is_locked_during_the_swap_and_released_after(log_
 
     def checking_replace(src, dst):
         # Another thread can't take the lock while the descriptors move: no record is split across the two files.
-        result = []
-        t = threading.Thread(target=lambda: result.append(handler.lock.acquire(blocking=False)))
-        t.start()
-        t.join()
-        if result[0]:
-            handler.lock.release()
-        seen.append(result[0])
+        seen.append(_lock_free_in_another_thread(handler))
         return real_replace(src, dst)
 
     monkeypatch.setattr(log_rotation.os, "replace", checking_replace)
     try:
         assert rotate_stdio_log(str(log), CAP, fds=(out, err), streams=[]) is True
         assert seen == [False, False]
-        assert handler.lock.acquire(blocking=False), "released after the swap"
-        handler.lock.release()
+        assert _lock_free_in_another_thread(handler), "released after the swap"
     finally:
         victim.removeHandler(handler)
 
@@ -664,21 +673,14 @@ def test_every_logging_handler_is_locked_while_reattaching(log_fds, monkeypatch)
     real_open = os.open
 
     def checking_open(path, flags, mode=0o777):
-        result = []
-        t = threading.Thread(target=lambda: result.append(handler.lock.acquire(blocking=False)))
-        t.start()
-        t.join()
-        if result[0]:
-            handler.lock.release()
-        seen.append(result[0])
+        seen.append(_lock_free_in_another_thread(handler))
         return real_open(path, flags, mode)
 
     monkeypatch.setattr(log_rotation.os, "open", checking_open)
     try:
         assert reattach_stdio_log(str(log), fds=(out, err), streams=[]) is True
         assert seen == [False]
-        assert handler.lock.acquire(blocking=False), "released after"
-        handler.lock.release()
+        assert _lock_free_in_another_thread(handler), "released after"
     finally:
         victim.removeHandler(handler)
 
@@ -1388,6 +1390,34 @@ def test_librespots_log_that_opened_but_cannot_be_written_is_warned_about_once(t
     assert messages.count(f"Could not write {path}: [Errno 28] No space left on device") == 1, messages
     assert messages.count(f"{path} is written again") == 1
     assert path.read_text() == "written\n"
+
+
+def test_librespots_log_at_its_cap_is_rotated_even_while_its_writes_fail(tmp_path):
+    # A flush that keeps failing must not keep a log at its cap from rotating.
+    path = tmp_path / "swonal-librespot.log"
+    path.write_text("x" * 99 + "\n")
+    bridge = LibrespotBridge(log_path=str(path), mock_mode=True)
+    bridge.log_max_bytes = 100
+
+    class FlushFails:
+        def __init__(self, real):
+            self._real = real
+
+        def flush(self):
+            raise OSError(5, "Input/output error")
+
+        def __getattr__(self, name):
+            return getattr(self._real, name)
+
+    f = FlushFails(open(path, "a"))  # noqa: SIM115 - the rotation closes it
+    new = bridge._write_log_line(f, "line")
+    try:
+        assert new is not f and not new.closed, "rotated to a new file"
+        assert Path(rotated_path(str(path))).read_text().startswith("x" * 99 + "\n")
+        assert path.stat().st_size == 0
+        assert bridge._log_unwritable, "the failed write is still reported"
+    finally:
+        new.close()
 
 
 def test_librespots_log_is_written_again_only_once_a_line_reached_it(tmp_path, monkeypatch, caplog):

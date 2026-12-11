@@ -53,6 +53,9 @@ object BugReportSender {
     private const val ROOT_CHECK_TIMEOUT_MS = 3_000L
     private const val ROOT_DIAG_TIMEOUT_MS = 3_500L
     private const val DAEMON_LOG_PATH = "/data/swonal/daemon.log"
+    // Where the daemon's log rotation keeps the previous log (tonal-daemon/src/log_rotation.py).
+    private const val DAEMON_LOG_BACKUP_PATH = "$DAEMON_LOG_PATH.1"
+    internal const val DAEMON_LOG_TAIL_LINES = 120
 
     private val daemonProbeClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -308,7 +311,7 @@ object BugReportSender {
         sb.appendLine("--- App Logcat (last 250 lines) ---")
         sb.appendLine(logcatTail)
         sb.appendLine()
-        sb.appendLine("--- tonal-daemon.log (tail) ---")
+        sb.appendLine("--- tonal-daemon.log (last $DAEMON_LOG_TAIL_LINES lines, daemon.log.1 then daemon.log) ---")
         sb.appendLine(snapshot.daemonLogTail)
         return sb.toString()
     }
@@ -373,16 +376,17 @@ object BugReportSender {
     }
 
     private suspend fun readDaemonLogTail(rootStatus: RootShell.RootAccessStatus): String {
-        val direct = runCatching {
-            val file = File(DAEMON_LOG_PATH)
-            if (!file.exists() || !file.canRead()) return@runCatching ""
-            file.readLines().takeLast(120).joinToString("\n")
-        }.getOrDefault("")
+        val direct = readRotatedLogTail(File(DAEMON_LOG_PATH), File(DAEMON_LOG_BACKUP_PATH)).orEmpty()
         if (direct.isNotBlank()) return direct
 
         if (rootStatus.isGranted) {
+            val n = DAEMON_LOG_TAIL_LINES
+            val log = DAEMON_LOG_PATH
+            val backup = DAEMON_LOG_BACKUP_PATH
             val rootRes = RootShell.runWithTimeout(
-                "if [ -f '$DAEMON_LOG_PATH' ]; then tail -n 120 '$DAEMON_LOG_PATH'; else echo '(daemon.log not found)'; fi",
+                "if [ -f '$log' ] || [ -f '$backup' ]; then " +
+                    "{ if [ -f '$backup' ]; then tail -n $n '$backup'; fi; if [ -f '$log' ]; then tail -n $n '$log'; fi; } " +
+                    "| tail -n $n; else echo '(daemon.log not found)'; fi",
                 ROOT_CHECK_TIMEOUT_MS
             )
             if (rootRes != null && rootRes.isSuccess && rootRes.stdout.isNotBlank()) {
@@ -391,4 +395,31 @@ object BugReportSender {
         }
         return "(unreadable or missing; root=${rootStatus.summaryLabel})"
     }
+
+    /**
+     * The last [limit] lines of the daemon's log across a rotation: [backup] (daemon.log.1, the older lines), then
+     * [current] (daemon.log). The daemon renames its log to daemon.log.1 once it reaches 2.5 MiB, so right after a
+     * rotation daemon.log holds only a few lines and what led up to the report is in daemon.log.1. [backup] is read
+     * only when [current] has fewer than [limit] lines, and a missing one is normal (no rotation yet). Null if neither
+     * can be read. Scrubbing is left to the caller (the whole report goes through [BugReportSanitizer]).
+     */
+    internal fun readRotatedLogTail(current: File, backup: File, limit: Int = DAEMON_LOG_TAIL_LINES): String? {
+        val currentLines = readLastLines(current, limit)
+        val backupLines = if (currentLines != null && currentLines.size >= limit) null else readLastLines(backup, limit)
+        if (currentLines == null && backupLines == null) return null
+        return (backupLines.orEmpty() + currentLines.orEmpty()).takeLast(limit).joinToString("\n")
+    }
+
+    /** The last [limit] lines of [file], holding no more than that many at a time; null if it can't be read. */
+    private fun readLastLines(file: File, limit: Int): List<String>? = runCatching {
+        if (!file.isFile || !file.canRead()) return@runCatching null
+        val tail = ArrayDeque<String>(limit)
+        file.useLines { lines ->
+            lines.forEach { line ->
+                if (tail.size == limit) tail.removeFirst()
+                tail.addLast(line)
+            }
+        }
+        tail.toList()
+    }.getOrNull()
 }
