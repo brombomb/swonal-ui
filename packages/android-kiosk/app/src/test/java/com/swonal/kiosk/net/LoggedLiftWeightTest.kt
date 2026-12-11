@@ -34,6 +34,7 @@ import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -418,6 +419,41 @@ class LoggedLiftWeightTest {
             telemetry().let { it.targetWeightLb == 50.0 && it.profileMode == "standard" && it.modifierPct == 0 }
         }
         assertEquals(null, repo.owedLoadForTest())
+    }
+
+    @Test
+    fun `a Work-In partner's follow-up send goes out in standard when experimental modes are turned off just before it`() {
+        repo.setPartnerMode(true)
+        runBlocking {
+            repo.localEngine.createSession("u-alex", null)
+            repo.refreshAppState()
+        }
+        assertTrue(repo.setExperimentalModesEnabled(true))
+        liftAndRelease(50.0, reps = 8, mode = "bell_eccentric", pct = 20)
+        turnDial(60.0)
+        // The engine's send for Sam finds the weight on (refused); it reads off again before the log's
+        // follow-up, and experimental modes are turned off just before that send
+        repo.localEngine.beforeWorkInPartnerWeightForTest = {
+            repo.localEngine.beforeWorkInPartnerWeightForTest = null
+            frame(on = true, lb = 60.0)
+        }
+        repo.beforeLogSetAdvanceForTest = {
+            repo.beforeLogSetAdvanceForTest = null
+            frame(on = false, lb = 60.0)
+        }
+        val hookRan = AtomicBoolean(false)
+        repo.beforeFreeLiftPartnerSendForTest = {
+            repo.beforeFreeLiftPartnerSendForTest = null
+            assertTrue(repo.setExperimentalModesEnabled(false))
+            hookRan.set(true)
+        }
+        val set = logSet()
+        assertTrue(hookRan.get(), "the partner's weight was still owed")
+        assertEquals("bell_eccentric", set.mode())
+        assertEquals("u-sam", repo.localEngine.getSessionState().activeUserId)
+        awaitTrue("Sam's weight loaded in standard") {
+            telemetry().let { it.targetWeightLb == 50.0 && it.profileMode == "standard" && it.modifierPct == 0 }
+        }
     }
 
     // --- The overload pill ---

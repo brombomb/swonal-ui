@@ -9202,8 +9202,10 @@ class SwonalRepository(
                         // Sent, or owed while the board link is down: for the partner rotated to only,
                         // and only while the logged set is still shown, checked with the send under
                         // telemetryLock (an exercise change applies under it, and sends its own weight).
+                        // As it may go out now (deliverableCommand): experimental modes may have been turned off since.
                         sendLifterWeight(rotation.rotatedToUserId, workIn = true, stillValid = stillOnLoggedSet) {
-                            setWeightTracked(rotationLoad.weightLb, rotationLoad.mode, rotationLoad.modifierPct, allowWhileEngaged = false)
+                            val c = deliverableCommand(rotationLoad)
+                            setWeightTracked(c.weightLb, c.mode, c.modifierPct, allowWhileEngaged = false)
                         }
                     }
                 }
@@ -9298,8 +9300,10 @@ class SwonalRepository(
                                 }
                                 // For the partner rotated to only.
                                 rotationLoad != null && rotationWeightOwed && onRotatedLifter() -> sendLifterWeight(rotation.rotatedToUserId, workIn = true, stillValid = onRotatedLifter) {
+                                    // As it may go out now: experimental modes may have been turned off since
+                                    val c = deliverableCommand(rotationLoad)
                                     setWeightTracked(
-                                        rotationLoad.weightLb, rotationLoad.mode, rotationLoad.modifierPct,
+                                        c.weightLb, c.mode, c.modifierPct,
                                         allowWhileEngaged = false, owedIfLinkLost = false
                                     )
                                 }
