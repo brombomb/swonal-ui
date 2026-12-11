@@ -246,6 +246,12 @@ interface SentLoad extends StepLoadParts {
    * one back if the write fails. Null: a frame showing it on the motor ends the wait (an older daemon).
    */
   request: Record<PartKey, string | null>;
+  /**
+   * A refusal ended this delivery's wait for a part a fresh frame showed on the motor already ([refused]: someone
+   * else set it), and nothing has said how the wait ended yet: the next frame does, as [frame] does for a part it
+   * shows.
+   */
+  waitEndUnsaid: boolean;
 }
 
 /** How a delivery's part ended without loading ([SentLoad.outcome]); null when it didn't. */
@@ -415,6 +421,7 @@ export class OwedStepLoad {
       prior: unknown(),
       outcome: { accessory: null, load: null },
       request: { accessory: null, load: null },
+      waitEndUnsaid: false,
     };
     if (before !== null) {
       // A part this one doesn't carry is still the earlier send's (a lifter switch's weight leaves the step's
@@ -458,6 +465,12 @@ export class OwedStepLoad {
     if (sent.load === null && key === 'load') return false;
     const fresh = this.onMotor !== null && nowMs - this.onMotorAtMs >= 0 && nowMs - this.onMotorAtMs <= OWED_LOAD_FRESH_MS;
     if (fresh && (sent.seen[key] || this.isOnMotor(sent, key))) {
+      // Still awaited: a part that waits for its load_applied, which no frame lands ([frame]). With it on the motor
+      // and this refusal its answer, nothing is left to wait for. (A frame showing it ended any other's wait.)
+      if (sent.awaiting[key]) {
+        sent.awaiting[key] = false;
+        if (!isAwaiting(sent)) sent.waitEndUnsaid = true;
+      }
       if (key === 'accessory') sent.accessory = null;
       else sent.load = null;
       return 'applied';
@@ -564,11 +577,12 @@ export class OwedStepLoad {
           sent.outcome[key] = 'changed';
         }
       }
-      waitEnded = awaited && !isAwaiting(sent);
+      waitEnded = (awaited || sent.waitEndUnsaid) && !isAwaiting(sent);
     }
     const owed = this.owed;
     if (owed === null) {
       if (!waitEnded || sent === null) return null;
+      sent.waitEndUnsaid = false;
       const end = waitEnd(sent);
       // A part an error answered: the lifter was told it didn't load, and nothing says otherwise now.
       if (end === 'failed') return null;
@@ -637,6 +651,7 @@ export class OwedStepLoad {
       prior,
       outcome: { accessory: null, load: null },
       request: { ...requests },
+      waitEndUnsaid: false,
     };
     // A part this delivery doesn't carry, sent for the same step and not answered yet (a lifter switch's weight sent
     // while the attachment was owed), is still that send's: its refusal coming back after this still answers it.

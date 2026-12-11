@@ -1065,6 +1065,30 @@ describe("OwedStepLoad: with a daemon that answers loads, a delivery loads only 
     expect(engaged.refused('set_weight', 'ENGAGED', STEP, SETTLE + 20, next())).toBe('owed');
   });
 
+  it('a refusal of it while a fresh frame shows it set by someone else ends the wait as loaded, as with frames', () => {
+    // 60 lb owed and delivered while the motor holds 45; someone else sets 60 and engages before the daemon takes
+    // it, so the daemon refuses it ENGAGED. Nothing is left to load.
+    const owed = new OwedStepLoad();
+    expect(owed.refused('set_weight', 'ENGAGED', STEP, 0, next())).toBe(false);
+    owed.sent(null, LOAD, STEP, 0);
+    expect(owed.refused('set_weight', 'ENGAGED', STEP, 10, next())).toBe('owed');
+    const held = { target_weight_lb: 45, load_acks: true };
+    expect(owed.frame(off(held), STEP, true, 20, next())).toBeNull();
+    const delivered = owed.frame(off(held), STEP, true, 20 + SETTLE, next());
+    expect(delivered).toMatchObject({ deliver: { accessory: null, load: LOAD } });
+    const request = (delivered as { requests: { load: string | null } }).requests.load;
+    expect(typeof request).toBe('string');
+    const shown = { target_weight_lb: 60, load_acks: true };
+    expect(owed.frame(frame({ ...shown, weight_enabled: true }), STEP, true, SETTLE + 30, next())).toBeNull();
+    expect(owed.refused('set_weight', 'ENGAGED', STEP, SETTLE + 40, next())).toBe('applied');
+    expect(owed.frame(frame({ ...shown, weight_enabled: true }), STEP, true, SETTLE + 50, next())).toEqual({
+      delivered: true,
+    });
+    // Said once; no load_applied comes for it, and one naming it would change nothing.
+    expect(owed.frame(frame({ ...shown, weight_enabled: true }), STEP, true, SETTLE + 60, next())).toBeNull();
+    expect(owed.applied('set_weight', request)).toBeNull();
+  });
+
   it("takes only its own part's answer, and a refusal after it as someone else's", () => {
     const { owed, requests } = deliveredWithAcks();
     expect(owed.applied('set_weight', requests.accessory)).toBeNull();

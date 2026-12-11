@@ -123,10 +123,16 @@ describe("the daemon's load_applied goes to the client whose load it answers", (
     expect(appliedTo(gotB)).toEqual([]);
     await answer('set_weight', 'not-forwarded');
     expect([...appliedTo(gotA), ...appliedTo(gotB)]).toEqual([]);
-    // An unflagged pick's request isn't routed (it is never answered), nor one longer than a request may be.
+    // An unflagged load's request isn't routed: only a load the client flagged waits for an answer. The server sends
+    // every set_weight to the daemon flagged, so the daemon answers this one; it still goes to no one.
+    const unflagged = await load(a, { type: 'set_weight', weight_lb: 60, request: 'owed-a-u' });
+    expect(unflagged).toMatchObject({ require_disengaged: true, request: 'owed-a-u' });
+    await answer('set_weight', 'owed-a-u');
+    expect([...appliedTo(gotA), ...appliedTo(gotB)]).toEqual([]);
     await load(a, { type: 'set_accessory', accessory: 'ROPE', request: 'owed-a-2' });
     await answer('set_accessory', 'owed-a-2');
     expect(appliedTo(gotA)).toEqual([]);
+    // Nor one longer than a request may be.
     const long = 'x'.repeat(65);
     await load(a, { type: 'set_weight', weight_lb: 60, require_disengaged: true, request: long });
     await answer('set_weight', long);
@@ -150,6 +156,22 @@ describe("the daemon's load_applied goes to the client whose load it answers", (
     } finally {
       clock.mockRestore();
     }
+  });
+
+  it('sends no answer to a sender that has closed, nor to anyone else', async () => {
+    const gotC: Array<Record<string, unknown>> = [];
+    const c = await open(gotC);
+    await load(c, { type: 'set_weight', weight_lb: 60, require_disengaged: true, request: 'owed-c-1' });
+    await new Promise<void>((resolve) => {
+      c.on('close', () => resolve());
+      c.close();
+    });
+    await answer('set_weight', 'owed-c-1');
+    expect([...appliedTo(gotA), ...appliedTo(gotB), ...appliedTo(gotC)]).toEqual([]);
+    // The server is still up and routing.
+    await load(a, { type: 'set_weight', weight_lb: 60, require_disengaged: true, request: 'owed-a-after' });
+    await answer('set_weight', 'owed-a-after');
+    expect(appliedTo(gotA)).toHaveLength(1);
   });
 
   it('forgets the requests forwarded on a daemon link that dropped', async () => {

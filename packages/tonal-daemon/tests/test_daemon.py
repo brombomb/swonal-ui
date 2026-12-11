@@ -6569,6 +6569,76 @@ def test_ws_flagged_set_weight_whose_write_failed_is_never_answered_load_applied
             bridge.mock_mode = True
 
 
+def test_ws_flagged_set_weight_is_not_answered_load_applied_after_a_link_loss_during_its_write(monkeypatch):
+    """The telemetry loop declares a link loss without the command lock, so one can land while the
+    write runs: that write may not have reached the board, so it isn't answered load_applied."""
+    monkeypatch.setenv("MOCK_TONAL", "true")
+    monkeypatch.setattr(daemon_main, "_cli_mock_override", True)
+
+    with TestClient(daemon_main.app) as client:
+        bridge = daemon_main.motor
+        replies = []
+        monkeypatch.setattr(
+            daemon_main, "_load_applied_reply", lambda command, data: replies.append(command) or "{}"
+        )
+
+        class _LinkLostDuringWrite(_CapCheckingController):
+            def configure_resistance(self, profile):
+                super().configure_resistance(profile)
+                bridge._link_lost = True
+
+        try:
+            with client.websocket_connect("/ws") as ws:
+                ws.send_json({"type": "ping"})
+                _next_of(ws, "pong")
+                bridge.mock_mode = False
+                ctrl = _LinkLostDuringWrite()
+                bridge._controller = ctrl
+                bridge.weight_enabled = False
+                ws.send_json(
+                    {"type": "set_weight", "weight_lb": 60.0, "require_disengaged": True, "request": "w-1"}
+                )
+                ws.send_json({"type": "ping"})
+                assert _next_non_telemetry(ws) == {"type": "pong"}
+                assert len(ctrl.profiles) == 1  # the write returned
+                assert replies == []
+        finally:
+            bridge._link_lost = False
+            bridge._controller = None
+            bridge.mock_mode = True
+
+
+@pytest.mark.parametrize("command", ["toggle_weight", "enable_weight", "disable_weight"])
+def test_ws_failed_engage_or_disengage_error_names_its_command(monkeypatch, command):
+    """So no app takes it for an error answering one of its loads (those name no command)."""
+    monkeypatch.setenv("MOCK_TONAL", "true")
+    monkeypatch.setattr(daemon_main, "_cli_mock_override", True)
+
+    with TestClient(daemon_main.app) as client:
+        bridge = daemon_main.motor
+        method = {
+            "toggle_weight": "toggle_resistance",
+            "enable_weight": "enable_resistance",
+            "disable_weight": "disable_resistance",
+        }[command]
+
+        async def refuse(*args, **kwargs):
+            raise RuntimeError("Cannot enable resistance: system update maintenance lock active")
+
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "ping"})
+            _next_of(ws, "pong")
+            # Only for this command: the socket's close and the shutdown disengage as usual.
+            with monkeypatch.context() as patched:
+                patched.setattr(bridge, method, refuse)
+                ws.send_json({"type": command})
+                assert _next_non_telemetry(ws) == {
+                    "type": "error",
+                    "command": command,
+                    "message": "Cannot enable resistance: system update maintenance lock active",
+                }
+
+
 def test_daemon_says_it_answers_flagged_loads(monkeypatch):
     """Every telemetry frame and /health carry load_acks, so an app knows to wait for load_applied."""
     monkeypatch.setenv("MOCK_TONAL", "true")

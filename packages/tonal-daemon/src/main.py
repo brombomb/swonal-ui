@@ -365,6 +365,12 @@ def _load_refused_reply(command: str, exc: MotorLoadRefused) -> str:
     )
 
 
+def _engage_error_reply(command, exc):
+    """A failed toggle_weight / enable_weight / disable_weight, naming its command, so no app
+    takes it for an error answering a load of its own (one naming no command)."""
+    return json.dumps({"type": "error", "command": command, "message": str(exc)})
+
+
 def _load_applied_reply(command: str, data: dict) -> str:
     """The answer to a flagged set_weight / set_accessory that went to the motor.
 
@@ -436,29 +442,25 @@ async def websocket_endpoint(websocket: WebSocket):
                         json.dumps({"type": "error", "message": str(exc)})
                     )
                 else:
-                    if _requires_disengaged(data):
+                    # Not once the board link was declared lost during the write (the telemetry
+                    # loop does that without the command lock): it may not have reached the board.
+                    if _requires_disengaged(data) and not getattr(motor, "_link_lost", False):
                         await websocket.send_text(_load_applied_reply(msg_type, data))
             elif msg_type == "toggle_weight":
                 try:
                     await motor.toggle_resistance()
                 except RuntimeError as exc:
-                    await websocket.send_text(
-                        json.dumps({"type": "error", "message": str(exc)})
-                    )
+                    await websocket.send_text(_engage_error_reply(msg_type, exc))
             elif msg_type == "enable_weight":
                 try:
                     await motor.enable_resistance()
                 except RuntimeError as exc:
-                    await websocket.send_text(
-                        json.dumps({"type": "error", "message": str(exc)})
-                    )
+                    await websocket.send_text(_engage_error_reply(msg_type, exc))
             elif msg_type == "disable_weight":
                 try:
                     await motor.disable_resistance()
                 except RuntimeError as exc:  # e.g. motor board link lost
-                    await websocket.send_text(
-                        json.dumps({"type": "error", "message": str(exc)})
-                    )
+                    await websocket.send_text(_engage_error_reply(msg_type, exc))
             elif msg_type == "set_accessory":
                 try:
                     await motor.set_accessory(
