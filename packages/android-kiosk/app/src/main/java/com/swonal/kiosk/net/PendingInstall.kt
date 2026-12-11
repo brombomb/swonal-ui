@@ -124,7 +124,7 @@ internal object PendingInstall {
      * [UNREADABLE] (the read itself failed: nothing was seen, so nothing is rewritten).
      */
     fun isMalformed(raw: String?): Boolean {
-        if (raw == null || raw == UNREADABLE) return false
+        if (raw == null || raw === UNREADABLE) return false
         val parts = raw.split('|')
         return parts.size !in 5..6 || parts[0] != FORMAT
     }
@@ -187,8 +187,11 @@ internal object PendingInstall {
         }
     }
 
-    /** Stands for a record that couldn't be read at all ([readForStartup]); decodes as one with nothing known. */
-    internal const val UNREADABLE = "unreadable"
+    /**
+     * Stands for a record that couldn't be read at all ([readForStartup]); decodes as one with nothing
+     * known. Its own instance, compared by identity: a store that holds the same text is malformed.
+     */
+    internal val UNREADABLE: String = String("unreadable".toCharArray())
 
     /** How many times startup recovery tries to read the record ([readForStartup]). */
     const val READ_ATTEMPTS = 3
