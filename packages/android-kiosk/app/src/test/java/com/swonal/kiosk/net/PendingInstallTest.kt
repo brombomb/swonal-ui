@@ -621,6 +621,57 @@ class PendingInstallTest {
     }
 
     @Test
+    fun `a malformed record locks the boot it is found in, and the next boot clears it`() {
+        /** Startup as recovery runs it on [store], with the old APK installed: re-stamp, then decide. */
+        fun startupAt(store: PendingInstall.Store, bootId: String?, elapsedMs: Long): PendingInstall.Startup {
+            val raw = PendingInstall.restampMalformed(store, store.read(), bootId, elapsedMs)
+            val record = PendingInstall.decode(raw)
+            val sameBoot = record != null && PendingInstall.sameBoot(record, bootId, elapsedMs)
+            return PendingInstall.decideAtStartup(record, sameBoot, record?.let { AppUpdateManager.compareApkStamps(it.stampBefore, "10/1000") } ?: InstalledApk.UNKNOWN)
+        }
+
+        // Found in boot A: still locked for this boot (fail-closed), the relaunch kept armed...
+        val store = MapStore().apply { value = "garbage|from|an|older|kiosk|with|too|many|fields" }
+        assertEquals(PendingInstall.Startup.LOCK_UNTIL_REBOOT, startupAt(store, "boot-a", 6_000L))
+        assertFalse(PendingInstall.relaunchAlarmMayBeCancelled(PendingInstall.Startup.LOCK_UNTIL_REBOOT, false, false))
+        // ...and now a well-formed record of an unknown install in boot A, so a restart in this boot stays locked...
+        assertEquals(PendingInstall.Record("boot-a", 6_000L, null, restartDaemon = true), PendingInstall.decode(store.value))
+        assertEquals(PendingInstall.Startup.LOCK_UNTIL_REBOOT, startupAt(store, "boot-a", 9_000L))
+        // ...and the next boot drops it as an earlier boot's, so the lock goes with the reboot.
+        assertEquals(PendingInstall.Startup.CLEAR, startupAt(store, "boot-b", 4_000L))
+        // Without a boot id, the next boot's lower uptime tells it apart the same way.
+        val noBootId = MapStore().apply { value = "v0|unknown" }
+        assertEquals(PendingInstall.Startup.LOCK_UNTIL_REBOOT, startupAt(noBootId, null, 60_000L))
+        assertEquals(PendingInstall.Startup.CLEAR, startupAt(noBootId, null, 5_000L))
+
+        // A re-stamp that can't be written leaves this boot locked, and the next start tries again.
+        var writable = false
+        val stuck = object : PendingInstall.Store {
+            var value: String? = "garbage"
+            override fun read(): String? = value
+            override fun write(value: String): Boolean { if (writable) this.value = value; return writable }
+            override fun clear(): Boolean { value = null; return true }
+        }
+        assertEquals(PendingInstall.Startup.LOCK_UNTIL_REBOOT, startupAt(stuck, "boot-a", 6_000L))
+        assertEquals("garbage", stuck.value)
+        assertEquals(PendingInstall.Startup.LOCK_UNTIL_REBOOT, startupAt(stuck, "boot-b", 4_000L))
+        writable = true
+        assertEquals(PendingInstall.Startup.LOCK_UNTIL_REBOOT, startupAt(stuck, "boot-b", 4_000L))
+        assertEquals(PendingInstall.Startup.CLEAR, startupAt(stuck, "boot-c", 3_000L))
+
+        // Nothing else is rewritten: no record, a failed read, or a well-formed record.
+        val wellFormed = PendingInstall.encode(PendingInstall.Record("boot-a", 5_000L, "10/1000", restartDaemon = true))
+        val untouched = object : PendingInstall.Store {
+            override fun read(): String? = wellFormed
+            override fun write(value: String): Boolean = throw AssertionError("rewrote a record that wasn't malformed")
+            override fun clear(): Boolean = throw AssertionError("cleared")
+        }
+        assertNull(PendingInstall.restampMalformed(untouched, null, "boot-a", 6_000L))
+        assertEquals(PendingInstall.UNREADABLE, PendingInstall.restampMalformed(untouched, PendingInstall.UNREADABLE, "boot-a", 6_000L))
+        assertEquals(wellFormed, PendingInstall.restampMalformed(untouched, wellFormed, "boot-a", 6_000L))
+    }
+
+    @Test
     fun `a Restart the handoff left the lock to finishes the cleanup even when it aborts`() = runVirtual {
         val gate = PendingInstall.ReleaseGate(AtomicBoolean(false))
         var handoffInProgress = true
