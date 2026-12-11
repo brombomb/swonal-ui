@@ -1946,7 +1946,7 @@ async def test_a_stalled_lock_read_never_delays_the_startup_weight_off(
 async def test_an_engage_during_the_startup_lock_read_is_refused_not_queued(monkeypatch):
     """An engage asked for while the kept lock is read is refused at once (retryable), never
     queued: a queued engage could undo a WEIGHT OFF asked for meanwhile. Once the read answers
-    (no kept lock), an engage goes ahead."""
+    (no kept lock), the lock is released and no longer blocks engages."""
     go = _held_lock_read(monkeypatch)
     try:
         bridge = MotorBridge(_config(), read_lock_in_background=True)
