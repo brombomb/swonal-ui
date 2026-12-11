@@ -1675,7 +1675,8 @@ object AppUpdateManager {
         if (isUpdateInProgress.get() || daemonHandoffInProgress.get()) return
         val (store, raw, decision) = withContext(Dispatchers.IO) {
             val store = PendingInstall.store(context)
-            val raw = runCatching { store.read() }.getOrNull()
+            // A read that keeps failing reads as an unreadable record (locked), never as no record.
+            val raw = PendingInstall.readForStartup(store)
             val record = PendingInstall.decode(raw)
             val sameBoot = record != null &&
                 PendingInstall.sameBoot(record, PendingInstall.currentBootId(), PendingInstall.currentElapsedMs())

@@ -254,7 +254,7 @@ If the kiosk reports that it couldn't put the previous `tonal-daemon` back, it h
    `tonal-daemon.bak` is the previous daemon and `tonal-daemon.new` is the update's. `98-swonal-daemon.sh.bak` is the previous boot script. `98-swonal-daemon.sh.created` means the update installed a boot script on a Tonal that had none.
 2. **Put the previous daemon tree back:**
    - If `tonal-daemon` and `tonal-daemon.bak` both exist (the rollback stopped before moving anything), move the update's tree aside: `cd /data/swonal/packages && mv tonal-daemon tonal-daemon.failed && mv tonal-daemon.bak tonal-daemon`.
-   - If `tonal-daemon` is missing and both `tonal-daemon.bak` and `tonal-daemon.new` exist (the rollback stopped halfway): `cd /data/swonal/packages && mv tonal-daemon.bak tonal-daemon`. Leave `tonal-daemon.new` where it is.
+   - If `tonal-daemon` is missing and `tonal-daemon.bak` exists (a rollback stopped halfway, or a failed swap couldn't put the previous tree back): `cd /data/swonal/packages && mv tonal-daemon.bak tonal-daemon`. If `tonal-daemon.new` is there too, leave it where it is.
    - If there is no `tonal-daemon.bak`, there is no previous daemon to restore. If `tonal-daemon` is missing, put the update's tree back with `cd /data/swonal/packages && mv tonal-daemon.new tonal-daemon`, or reinstall with the installer (Step 1).
 3. **Put the previous boot script back:**
    - If `/data/adb/98-swonal-daemon.sh.bak` exists: `mv /data/adb/98-swonal-daemon.sh.bak /data/adb/service.d/98-swonal-daemon.sh && chmod 0700 /data/adb/service.d/98-swonal-daemon.sh`.

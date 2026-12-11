@@ -582,6 +582,45 @@ class PendingInstallTest {
     }
 
     @Test
+    fun `a record that can't be read keeps the motor locked and the relaunch armed, not released`() = runVirtual {
+        val recorded = PendingInstall.encode(PendingInstall.Record("boot-a", 5_000L, "10/1000", restartDaemon = true))
+        var failures = Int.MAX_VALUE
+        val store = object : PendingInstall.Store {
+            override fun read(): String? = if (failures-- > 0) throw IllegalStateException("prefs unreadable") else recorded
+            override fun write(value: String) = true
+            override fun clear() = true
+        }
+        /** The startup decision as recovery makes it from what was read, with the old APK installed. */
+        fun decide(raw: String?): PendingInstall.Startup {
+            val record = PendingInstall.decode(raw)
+            val sameBoot = record != null && PendingInstall.sameBoot(record, "boot-a", 6_000L)
+            return PendingInstall.decideAtStartup(record, sameBoot, record?.let { AppUpdateManager.compareApkStamps(it.stampBefore, "10/1000") } ?: InstalledApk.UNKNOWN)
+        }
+
+        // Every read fails: not "no record", but an unreadable one, so the motor stays locked until
+        // reboot, the relaunch fallback stays armed, and nothing releases the lock.
+        val start = testScheduler.currentTime
+        val unreadable = PendingInstall.readForStartup(store)
+        assertEquals(PendingInstall.UNREADABLE, unreadable)
+        assertEquals((PendingInstall.READ_ATTEMPTS - 1) * PendingInstall.READ_RETRY_MS, testScheduler.currentTime - start)
+        assertEquals(PendingInstall.Startup.LOCK_UNTIL_REBOOT, decide(unreadable))
+        assertFalse(PendingInstall.relaunchAlarmMayBeCancelled(decide(unreadable), updateInProgress = false, installMayCommit = false))
+
+        // A read that fails once and then works finds the record.
+        failures = 1
+        assertEquals(recorded, PendingInstall.readForStartup(store))
+
+        // A read that works and finds nothing is still "no record", as before.
+        val empty = object : PendingInstall.Store {
+            override fun read(): String? = null
+            override fun write(value: String) = true
+            override fun clear() = true
+        }
+        assertNull(PendingInstall.readForStartup(empty))
+        assertEquals(PendingInstall.Startup.NONE, decide(null))
+    }
+
+    @Test
     fun `a Restart the handoff left the lock to finishes the cleanup even when it aborts`() = runVirtual {
         val gate = PendingInstall.ReleaseGate(AtomicBoolean(false))
         var handoffInProgress = true
