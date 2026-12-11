@@ -6738,6 +6738,13 @@ class SwonalRepository(
                 localDaemon.currentSocket() == null && !canSendMotorViaServer() ->
                     status(StepLoadStatus.REFUSED, StepLoadStatus.REASON_NO_MOTOR)
                 userId != activeLifterKey() -> status(StepLoadStatus.DROPPED, StepLoadStatus.REASON_USER_CHANGED)
+                // An experimental mode while they are off: refused whole, with what to change, before any AUTO weight
+                // is worked out (and before it counts as the lifter's takeover), as applyRemoteStepLoad refuses it
+                Units.isExperimentalMode(profileMode ?: _telemetryFlow.value.profileMode) &&
+                    !prefs.experimentalModesEnabled -> StepLoadStatus(
+                    id, StepLoadStatus.REFUSED, StepLoadStatus.REASON_INVALID,
+                    StepLoadStatus.MESSAGE_EXPERIMENTAL_MODES_OFF
+                )
                 else -> null
             }
             afterRemoteAutoStepCheckForTest?.invoke()

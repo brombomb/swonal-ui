@@ -6750,6 +6750,32 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a Companion's AUTO step load in an experimental mode while they are off is refused for the mode first`() = withRepo {
+        startRepo()
+        repo.prefs.experimentalModesEnabled = false
+        repo.localEngine.setAutoAdjustWeights(userId("Alex"), true)
+        repo.refreshAppState()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            whileDaemonStreams(weightOn = false) {
+                val bench = repo.uiStateFlow.value.exercises.first { it.name == "Bench Press" }.id
+                // Nothing remembered at this goal and the records shown not Alex's: its AUTO weight can't be worked
+                // out yet, but the mode is refused first, with what to change, as any step load in it is
+                setShownRecordsOwner(null)
+                clearCommands()
+                ws.send(autoStepLoad("x1", 50.0, bench, 12, userId("Alex"), profile = "perturbation", modifierPct = 25))
+                val status = received.awaitStepLoad("x1", "refused")
+                assertEquals(StepLoadStatus.REASON_INVALID, status.str("reason"))
+                assertEquals(StepLoadStatus.MESSAGE_EXPERIMENTAL_MODES_OFF, status.str("message"))
+                delay(200)
+                assertEquals(emptyList<JsonObject>(), commands("set_weight"), "${motorLog()}")
+            }
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
     fun `a Companion's AUTO step load under load is owed at the lifter's AUTO weight and goes out once the weight is off`() = withRepo {
         startRepo()
         val bench = repo.uiStateFlow.value.exercises.first { it.name == "Bench Press" }
