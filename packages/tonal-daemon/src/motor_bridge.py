@@ -1267,6 +1267,9 @@ class MotorBridge:
             # be lost by a restart mid-update.
             lock_path = DEFAULT_MAINTENANCE_LOCK_PATH
         self._maintenance_lock_path: Optional[Path] = Path(lock_path) if lock_path else None
+        # Decided with the path, from the mode the daemon started in: a hardware daemon must keep
+        # the lock on disk to acknowledge an acquire (see set_maintenance_lock()).
+        self._maintenance_lock_file_required = not self.mock_mode
         # Set only for a lock kept from before a restart (see _load_maintenance_lock()): the
         # time.monotonic() at which it lapses unless a client acquires it again. A lock a client
         # acquired in this process holds until it is released.
@@ -2898,7 +2901,9 @@ class MotorBridge:
             raise MaintenanceLockNotKeptError(
                 "Maintenance lock released before it was saved: not acknowledged"
             )
-        if locked and (persisted is False or (persisted is None and not self.mock_mode)):
+        if locked and (
+            persisted is False or (persisted is None and self._maintenance_lock_file_required)
+        ):
             raise MaintenanceLockNotKeptError(
                 "Maintenance lock set, but it could not be kept for a daemon restart (lock file "
                 "not written): not acknowledged"
