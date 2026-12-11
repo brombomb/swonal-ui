@@ -149,6 +149,13 @@ def manual_checks(monkeypatch):
     monkeypatch.setattr(LoopStallWatchdog, "_run", lambda self: None)
 
 
+@pytest.fixture(autouse=True)
+def hardware_mode_by_default(monkeypatch):
+    """An exported MOCK_TONAL=true would override _config()'s hardware mode (the watchdog never
+    arms in mock mode); test_never_armed_in_mock_mode asks for mock mode through its config."""
+    monkeypatch.delenv("MOCK_TONAL", raising=False)
+
+
 async def _wait_for(pred, timeout: float = 3.0) -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
