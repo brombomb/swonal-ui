@@ -87,7 +87,8 @@ class SwonalApp : Application(), ImageLoaderFactory {
         // Silent Mode: hold the DEVICE volume at 0 while the active lifter (or a Work-In partner) has it on;
         // a lifter without it gets the saved level back. After restore() above, so the hold starts from it.
         appScope.followSilentMode(repository.uiStateFlow) { deviceVolume.setSilentHold(it) }
-        // ...and keep it there: a volume key in a window that doesn't consume it, or another app, can't raise it.
+        // ...and keep it there: a raise by a volume key in a window that doesn't consume it, or by another app,
+        // is undone as soon as Android reports it.
         undoVolumeRaisesWhileHeld(deviceVolume)
         bleHeartRateMonitor = com.swonal.kiosk.heartrate.BleHeartRateMonitor(
             context = this,

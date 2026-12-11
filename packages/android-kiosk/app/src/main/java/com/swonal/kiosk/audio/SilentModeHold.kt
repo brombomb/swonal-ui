@@ -32,9 +32,9 @@ internal fun CoroutineScope.followSilentMode(states: Flow<KioskUiState>, setHold
 
 /**
  * The broadcast Android's audio service sends after a stream's volume changes, and its extras. Hidden (`@hide`
- * in [AudioManager]) and undocumented, so named here; the Tonal's Android 6 sends it. Fail-safe if a build
- * never does: the kiosk screen and Swonal dialogs still consume the keys, and every return to the kiosk
- * screen ([DeviceVolumeController.restore]) puts the hold's 0 back.
+ * in [AudioManager]) and undocumented, so named here; the Tonal's Android 6 sends it. If a build never does,
+ * the kiosk falls back to what it does without it: the kiosk screen and Swonal dialogs still consume the
+ * keys, and every return to the kiosk screen ([DeviceVolumeController.restore]) puts the hold's 0 back.
  */
 internal const val VOLUME_CHANGED_ACTION = "android.media.VOLUME_CHANGED_ACTION"
 internal const val EXTRA_VOLUME_STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE"
@@ -70,7 +70,7 @@ internal fun DeviceVolumeController.undoHeldVolumeChange(streamType: Int, index:
  * Registered once, from [com.swonal.kiosk.SwonalApp.onCreate] in the main process, for the app's lifetime (so
  * never unregistered); it runs on the main thread (no handler given), as the controller requires.
  */
-internal fun Context.undoVolumeRaisesWhileHeld(controller: DeviceVolumeController): BroadcastReceiver {
+internal fun Context.undoVolumeRaisesWhileHeld(controller: DeviceVolumeController) {
     val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             controller.undoHeldVolumeChange(
@@ -85,5 +85,4 @@ internal fun Context.undoVolumeRaisesWhileHeld(controller: DeviceVolumeControlle
         IntentFilter(VOLUME_CHANGED_ACTION),
         ContextCompat.RECEIVER_EXPORTED
     )
-    return receiver
 }

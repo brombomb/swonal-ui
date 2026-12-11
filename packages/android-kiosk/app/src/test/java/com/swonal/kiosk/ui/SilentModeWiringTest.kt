@@ -30,7 +30,8 @@ class SilentModeWiringTest {
 
     @Test
     fun `the hold follows the kiosk state app-wide, not under an activity's lifecycle`() {
-        assertTrue(app.contains("private val appScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main) }"))
+        val scope = app.substringAfter("private val appScope by lazy").substringBefore("\n")
+        assertTrue("Dispatchers.Main" in scope && "SupervisorJob()" in scope, "a lazy main-thread app scope")
         val create = member(app, "override fun onCreate()")
         val restore = create.indexOf(".apply { restore() }")
         val repository = create.indexOf("repository = SwonalRepository(")
@@ -43,6 +44,21 @@ class SilentModeWiringTest {
         // Nothing lifecycle-bound drives it: a STARTED collector would stop while another screen is in front.
         assertFalse(main.contains("setSilentHold"), "MainActivity doesn't drive the hold")
         assertFalse(main.contains("silentModeActive"))
+    }
+
+    @Test
+    fun `the volume-changed receiver listens for Android's broadcast and passes the right extras`() {
+        val hold = source("audio/SilentModeHold.kt")
+        assertTrue("VOLUME_CHANGED_ACTION = \"android.media.VOLUME_CHANGED_ACTION\"" in hold)
+        assertTrue("EXTRA_VOLUME_STREAM_TYPE = \"android.media.EXTRA_VOLUME_STREAM_TYPE\"" in hold)
+        assertTrue("EXTRA_VOLUME_STREAM_VALUE = \"android.media.EXTRA_VOLUME_STREAM_VALUE\"" in hold)
+        assertTrue("streamType = intent.getIntExtra(EXTRA_VOLUME_STREAM_TYPE, NO_EXTRA)" in hold)
+        assertTrue("index = intent.getIntExtra(EXTRA_VOLUME_STREAM_VALUE, NO_EXTRA)" in hold)
+        assertTrue(
+            Regex("registerReceiver\\([\\s\\S]*?IntentFilter\\(VOLUME_CHANGED_ACTION\\)[\\s\\S]*?RECEIVER_EXPORTED")
+                .containsMatchIn(hold),
+            "registered for the action, with an explicit export flag"
+        )
     }
 
     @Test

@@ -243,17 +243,18 @@ class DeviceVolumeSilentHoldTest {
     }
 
     @Test
-    fun `a first run that adopts the level under the hold keeps the stream at 0`() {
+    fun `a hold during a pending first run adopts the stream's level before writing 0`() {
         val firstRunPrefs = SwonalPreferences(testContext(Files.createTempDirectory("swonal-silent-first-run-").toFile()))
         val fresh = FakeStreams(music = 9).apply { failingReads = 1 }
         val first = DeviceVolumeController(fresh, firstRunPrefs).apply { restore() } // read refused: still pending
         first.setSilentHold(true)
-        fresh.music = 6 // something raised the stream before the next restore()
-        first.restore()
-        assertEquals(6, firstRunPrefs.deviceVolumeIndex, "the stream's level is adopted as the lifter's")
-        assertEquals(0, fresh.music, "but the hold keeps the Tonal silent")
+        assertEquals(9, firstRunPrefs.deviceVolumeIndex, "the stream's level is adopted as the lifter's, not the hold's 0")
+        assertEquals(0, fresh.music, "and the hold keeps the Tonal silent")
+        first.restore() // back on screen: still held, the adopted level stays
+        assertEquals(0, fresh.music)
+        assertEquals(9, firstRunPrefs.deviceVolumeIndex)
         first.setSilentHold(false)
-        assertEquals(6, fresh.music)
+        assertEquals(9, fresh.music)
     }
 
     @Test

@@ -157,8 +157,9 @@ class DeviceVolumeController(
      * A hardware volume key changed the stream itself: keep that level as the lifter's choice. Call it
      * only for a key that changed the stream ([VolumeKeyAdoption] decides). A stream already at the
      * effective level changes nothing, so it can't turn a mute into a level of 0 that the coach would
-     * raise. While Silent Mode holds the Tonal silent, the change is undone instead (0 goes back on the
-     * stream, even before a level is known) and nothing is saved.
+     * raise. While Silent Mode holds the Tonal silent, any change (a key, or a raise the volume-changed
+     * receiver reports) is undone instead: 0 goes back on the stream, even before a level is known, and
+     * nothing is saved.
      */
     fun adoptCurrentLevel() {
         if (_state.value.silentHold) {
@@ -234,13 +235,16 @@ class DeviceVolumeController(
         val next = current.copy(silentHold = hold)
         // Not publish(): the hold doesn't make a placeholder level real.
         _state.value = next
-        if (hold || known) {
+        if (known) {
             applyToStreams(next)
-        } else {
-            // Released before a level is known: don't put the placeholder on the stream; restore() puts the
-            // saved level back once Android reports the range (until then the stream stays at the hold's 0).
-            restore()
+            return
         }
+        // No level known yet: try to get one first, so a first run adopts the stream's level before the hold's
+        // 0 replaces it (restore() carries the hold), and a release puts the saved level back rather than the
+        // placeholder. If Android still won't report it, the hold writes its 0 anyway and a release leaves
+        // the stream at that 0 for the next restore().
+        restore()
+        if (hold) applyToStreams(_state.value)
     }
 
     /** The `STREAM_MUSIC` index right now, or null when Android won't report it. */
