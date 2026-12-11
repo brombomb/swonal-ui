@@ -15,7 +15,7 @@ import struct
 import threading
 import time
 import weakref
-from typing import Any, Callable, Dict, Optional, Union
+from typing import Any, Callable, Dict, Optional, Tuple, Union
 
 from pydantic import BaseModel, Field
 
@@ -1259,7 +1259,11 @@ class MotorBridge:
             self._expected_persisted = self.expected_accessory != UNKNOWN_ACCESSORY
         self._expected_seq = 0
         lock_path = daemon_cfg.get("maintenance_lock_path")
-        if lock_path is None and not self.mock_mode:
+        if isinstance(lock_path, str):
+            lock_path = lock_path.strip()
+        if not lock_path and not self.mock_mode:
+            # Hardware mode always keeps it (an empty setting too): a lock that isn't kept would
+            # be lost by a restart mid-update.
             lock_path = DEFAULT_MAINTENANCE_LOCK_PATH
         self._maintenance_lock_path: Optional[Path] = Path(lock_path) if lock_path else None
         # Set only for a lock kept from before a restart (see _load_maintenance_lock()): the
@@ -2824,7 +2828,9 @@ class MotorBridge:
         or a telemetry tick (see _persist_maintenance_lock()). The reply's "persisted" says
         whether the file write worked (None with no file configured, as in mock mode); an acquire
         whose file could not be written is not acknowledged (MaintenanceLockNotKeptError, REST
-        503): it holds in this daemon, but a restart would lose it."""
+        503): it holds in this daemon, but a restart would lose it. Nor is an acquire a later
+        release superseded before its answer (its file write removed the lock, or the lock is no
+        longer held)."""
         persist = None
         try:
             async with self._cmd_lock:
@@ -2864,9 +2870,16 @@ class MotorBridge:
                 await asyncio.shield(persist)
             raise
         assert persist is not None  # a coroutine: always on a running loop
-        persisted = await asyncio.shield(persist)
+        written, persisted = await asyncio.shield(persist)
         reply["persisted"] = persisted
-        if locked and persisted is False:
+        if locked and (not written or not self.maintenance_locked):
+            # A release came after this acquire, before its answer: the file write this acquire
+            # waited for removed the lock (it writes the lock as it stands then), or the lock is
+            # no longer held. Not acknowledged: the caller must not take the motor for locked.
+            raise MaintenanceLockNotKeptError(
+                "Maintenance lock released before it was saved: not acknowledged"
+            )
+        if locked and (persisted is False or (persisted is None and not self.mock_mode)):
             raise MaintenanceLockNotKeptError(
                 "Maintenance lock set, but it could not be kept for a daemon restart (lock file "
                 "not written): not acknowledged"
@@ -2954,20 +2967,23 @@ class MotorBridge:
         task.add_done_callback(self._lock_persist_tasks.discard)
         return task
 
-    async def _persist_maintenance_lock(self) -> Optional[bool]:
+    async def _persist_maintenance_lock(self) -> Tuple[bool, Optional[bool]]:
         """One lock-file write, after any earlier one finished (_lock_persist_lock), for the lock
         as it stands when this write starts: a later acquire or release queues its own write
         behind this one, so a write that runs late can never bring back a released lock, and a
         release's removal always lands after an earlier acquire's write. The write runs in a
-        worker thread, never on the event loop, and never under _cmd_lock."""
+        worker thread, never on the event loop, and never under _cmd_lock. Returns the state it
+        wrote (held or released) with _save_maintenance_lock()'s result, so the request that
+        queued it can tell whether a later one superseded it."""
         async with self._lock_persist_lock:
             locked = self.maintenance_locked
             loop = asyncio.get_running_loop()
             # Even if this task is cancelled: the thread finishes its write anyway, and the next
             # write must not start beside it, so this one keeps _lock_persist_lock until it does.
-            return await _finish_even_if_cancelled(
+            result = await _finish_even_if_cancelled(
                 loop.run_in_executor(None, self._save_maintenance_lock, locked)
             )
+            return locked, result
 
     def _save_maintenance_lock(self, locked: bool) -> Optional[bool]:
         """Keep the maintenance lock for after a restart, or remove the kept one once released:

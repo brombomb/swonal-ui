@@ -1703,6 +1703,58 @@ async def test_a_slow_lock_file_write_never_delays_a_weight_off(manual_checks, e
         await _release(bridge)
 
 
+def _lock_waiters(bridge: MotorBridge) -> int:
+    """Lock-file writes queued on _lock_persist_lock (asyncio.Lock keeps its waiters there)."""
+    return len(bridge._lock_persist_lock._waiters or ())
+
+
+async def test_an_acquire_a_release_supersedes_before_its_answer_is_not_acknowledged():
+    """Two acquires and a release queue behind a slow write: the second acquire's write runs
+    after the release and removes the file, and the first one's lock is released before its
+    answer. Neither acquire is acknowledged; the release is, and the file ends removed."""
+    bridge = MotorBridge(_config())
+    path = bridge._maintenance_lock_path
+    go = _slow_lock_writes(bridge)
+    try:
+        first = asyncio.ensure_future(bridge.set_maintenance_lock(True))
+        assert await _wait_for(go.started.is_set)
+        second = asyncio.ensure_future(bridge.set_maintenance_lock(True))
+        assert await _wait_for(lambda: _lock_waiters(bridge) == 1)
+        release = asyncio.ensure_future(bridge.set_maintenance_lock(False))
+        assert await _wait_for(lambda: _lock_waiters(bridge) == 2)
+        go.set()
+        released = await asyncio.wait_for(release, timeout=3.0)
+        for acquire in (first, second):
+            with pytest.raises(MaintenanceLockNotKeptError, match="released before it was saved"):
+                await asyncio.wait_for(acquire, timeout=3.0)
+    finally:
+        go.set()
+    assert released["maintenance_locked"] is False and released["persisted"] is True
+    assert go.calls == [True, False, False]
+    assert not path.exists() and bridge.maintenance_locked is False
+
+
+async def test_an_empty_lock_path_keeps_the_lock_in_the_default_file_on_hardware():
+    config = _config()
+    config["daemon"]["maintenance_lock_path"] = "  "
+    bridge = MotorBridge(config)
+    assert bridge._maintenance_lock_path == MotorBridge(_config())._maintenance_lock_path
+    lock = await bridge.set_maintenance_lock(True)
+    assert lock["persisted"] is True and bridge._maintenance_lock_path.exists()
+    mock = _config(mock_mode=True)
+    mock["daemon"]["maintenance_lock_path"] = ""
+    assert MotorBridge(mock)._maintenance_lock_path is None  # mock mode: no file, as before
+    assert (await MotorBridge(mock).set_maintenance_lock(True))["persisted"] is None
+
+
+async def test_a_hardware_acquire_with_no_lock_file_is_not_acknowledged():
+    bridge = MotorBridge(_config())
+    bridge._maintenance_lock_path = None  # cannot happen from the config; refused all the same
+    with pytest.raises(MaintenanceLockNotKeptError, match="could not be kept"):
+        await bridge.set_maintenance_lock(True)
+    assert bridge._maintenance_lock_active()
+
+
 async def test_a_cancelled_lock_file_write_still_holds_off_the_next_one():
     """Cancelling a write (only the event loop's shutdown does) can't stop its worker thread, so
     the next write still waits for it: a release's removal can't land before a late rename."""
@@ -1714,9 +1766,13 @@ async def test_a_cancelled_lock_file_write_still_holds_off_the_next_one():
         assert await _wait_for(go.started.is_set)
         next(iter(bridge._lock_persist_tasks)).cancel()
         release = asyncio.ensure_future(bridge.set_maintenance_lock(False))
-        assert await _wait_for(lambda: bridge.maintenance_locked is False)
-        await asyncio.sleep(0.2)
-        assert go.calls == [True]  # the release's removal waits for the cancelled write
+        # The release's write reaches _lock_persist_lock and waits there (or, if the cancel let
+        # go of that lock, runs at once and shows up in go.calls).
+        assert await _wait_for(
+            lambda: _lock_waiters(bridge) == 1 or len(go.calls) > 1
+        )
+        assert go.calls == [True]  # it can't take the lock while the cancelled write runs
+        assert _lock_waiters(bridge) == 1 and bridge._lock_persist_lock.locked()
         go.set()
         await asyncio.wait_for(release, timeout=3.0)
         with pytest.raises(asyncio.CancelledError):
@@ -1740,7 +1796,8 @@ async def test_a_lock_file_that_keeps_failing_warns_once(tmp_path, caplog):
 
 async def test_a_late_lock_file_write_never_brings_back_a_released_lock():
     """An acquire's write still running when the lock is released: the release's removal runs
-    after it, so the file ends removed and a restarted daemon starts unlocked."""
+    after it, so the file ends removed and a restarted daemon starts unlocked. The acquire,
+    released before its answer, is not acknowledged."""
     bridge = MotorBridge(_config())
     path = bridge._maintenance_lock_path
     go = _slow_lock_writes(bridge)
@@ -1750,7 +1807,9 @@ async def test_a_late_lock_file_write_never_brings_back_a_released_lock():
         release = asyncio.ensure_future(bridge.set_maintenance_lock(False))
         assert await _wait_for(lambda: bridge.maintenance_locked is False)
         go.set()
-        await asyncio.wait_for(asyncio.gather(acquire, release), timeout=3.0)
+        await asyncio.wait_for(release, timeout=3.0)
+        with pytest.raises(MaintenanceLockNotKeptError, match="released before it was saved"):
+            await asyncio.wait_for(acquire, timeout=3.0)
     finally:
         go.set()
     assert go.calls == [True, False]  # in the order asked for
