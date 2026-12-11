@@ -65,9 +65,10 @@ describe('an AUTO routine step asks a kiosk for the lifter\'s AUTO weight', () =
     const hook = fs
       .readFileSync(path.resolve(__dirname, '../src/client/src/hooks/useSwonalState.ts'), 'utf8')
       .replace(/\r\n/g, '\n');
-    expect(hook).toContain('routineStepLoad(firstStep)');
-    expect(hook).toContain('routineStepLoad(nextStep)');
-    expect(hook).toContain('routineStepLoad(step)');
+    // Each with its routine's step count, so a one-step routine's AUTO_UNKNOWN notice is chosen as it was sent.
+    expect(hook).toContain('routineStepLoad(firstStep, steps.length)');
+    expect(hook).toContain('routineStepLoad(nextStep, routineSteps.length)');
+    expect(hook).toContain('routineStepLoad(step, routineSteps.length)');
     // No routine step's weight goes out as its stored targetWeightLb on its own.
     expect(hook).not.toMatch(/weightLb:\s*\w+\.targetWeightLb/);
   });
@@ -133,7 +134,7 @@ describe('an AUTO routine step asks a kiosk for the lifter\'s AUTO weight', () =
     const stepLoadBranch = hook.slice(branchStart, hook.indexOf('return true;', branchStart));
     const counted = stepLoadBranch.indexOf('appLoadSeqRef.current += 1;');
     expect(counted).toBeGreaterThan(-1);
-    expect(stepLoadBranch.indexOf('stepLoadsForStepRef.current = [{ id, seq: appLoadSeqRef.current }];')).toBeGreaterThan(
+    expect(stepLoadBranch.indexOf('stepLoadsForStepRef.current = [\n          { id, seq: appLoadSeqRef.current,')).toBeGreaterThan(
       counted
     );
     // A lifter switch's weight adds the loads it followed, only when a step load went out.
@@ -159,26 +160,39 @@ describe('an AUTO routine step asks a kiosk for the lifter\'s AUTO weight', () =
   });
 
   it("tells the lifter to set the step themselves in a one-step routine, where going to the step again can't be done", () => {
+    const step = {
+      targetWeightLb: 45,
+      mode: 'standard' as const,
+      modifierPct: 0,
+      autoWeight: true,
+      exerciseId: 'ex-bench',
+      targetReps: 8,
+    };
+    // Marked as the routine's only step when sent, and never sent to the kiosk
+    const oneStep = routineStepLoad(step, 1);
+    expect(oneStep.auto).toEqual({ exerciseId: 'ex-bench', targetReps: 8, oneStepRoutine: true });
+    expect(stepLoadMessage('id-1', 'u-alex', null, oneStep)).not.toHaveProperty('oneStepRoutine');
+    expect(routineStepLoad(step, 3).auto).toEqual({ exerciseId: 'ex-bench', targetReps: 8 });
     const message =
       "The kiosk was still loading this lifter's AUTO weight, so this step's attachment and weight were not loaded. Go to the step again in a moment, or set them yourself before lifting.";
     const status = { id: 'id-1', state: 'refused' as const, reason: 'AUTO_UNKNOWN' as const, message };
-    const stepLoads = [{ id: 'id-1', seq: 1 }];
-    expect(stepLoadAnswerEffect(status, 'id-1', null, stepLoads, true)).toEqual({
+    expect(stepLoadAnswerEffect(status, 'id-1', null, [{ id: 'id-1', seq: 1, oneStepRoutine: true }])).toEqual({
       show: AUTO_UNKNOWN_ONE_STEP,
       untilStepChanges: true,
       sentAtSeq: 1,
     });
     expect(AUTO_UNKNOWN_ONE_STEP).not.toMatch(/again/);
-    // A routine with another step keeps the kiosk's message
-    expect(stepLoadAnswerEffect(status, 'id-1', null, stepLoads, false)).toEqual({
+    // A load sent for a routine with another step keeps the kiosk's message
+    expect(stepLoadAnswerEffect(status, 'id-1', null, [{ id: 'id-1', seq: 1 }])).toEqual({
       show: message,
       untilStepChanges: true,
       sentAtSeq: 1,
     });
+    // The hook notes it on the load as sent, not from the routine shown when the answer comes back
     const hook = fs
       .readFileSync(path.resolve(__dirname, '../src/client/src/hooks/useSwonalState.ts'), 'utf8')
       .replace(/\r\n/g, '\n');
-    expect(hook).toContain('stepLoadsForStepRef.current,\n              routineStepCountRef.current === 1\n            );');
+    expect(hook).toContain('...(load?.auto?.oneStepRoutine ? { oneStepRoutine: true as const } : {})');
   });
 
   it('handles a step change in the commit that shows it, so a Next pressed right after keeps its own load', () => {
@@ -193,7 +207,6 @@ describe('an AUTO routine step asks a kiosk for the lifter\'s AUTO weight', () =
     expect(effect).toBeGreaterThan(-1);
     const opener = hook.lastIndexOf('Effect(() => {', effect);
     expect(hook.slice(opener - 'useLayout'.length, opener)).toBe('useLayout');
-    expect(hook.slice(opener, effect)).toContain('routineStepCountRef.current = routineSteps.length;');
     expect(hook.indexOf('}, [stepKey, routineSteps]);', effect)).toBeGreaterThan(effect);
   });
 });
