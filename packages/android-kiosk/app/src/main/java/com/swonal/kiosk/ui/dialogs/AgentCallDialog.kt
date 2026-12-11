@@ -675,6 +675,14 @@ class AgentCallDialog : BaseSwonalDialog() {
             }
 
             withContext(Dispatchers.Main) {
+                // Sound Mute, the speaker-icon mute or Silent Mode may have begun while the reply was synthesized:
+                // decide again right before playing. Silenced: play nothing and finish the sentence (true, so the
+                // caller doesn't fall back to Android TTS).
+                if (repo.uiStateFlow.value.soundMuted || app.deviceVolume.speechSilenced) {
+                    tmpFile.delete()
+                    onDone()
+                    return@withContext true
+                }
                 runCatching {
                     releaseMediaPlayer()
                     val mp = MediaPlayer().apply {

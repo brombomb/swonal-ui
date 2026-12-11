@@ -2,6 +2,7 @@ package com.swonal.kiosk.net
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.User
 import com.swonal.kiosk.util.IdleActivityTracker
 import com.swonal.kiosk.util.PlaintextTestCipher
@@ -12,7 +13,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -20,6 +23,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.nio.file.Files
+import java.util.Collections
 
 /** The per-profile Silent Mode setting: stored on this kiosk only, bound to the active lifter, and refreshed. */
 class SilentModeRepositoryTest {
@@ -134,13 +138,38 @@ class SilentModeRepositoryTest {
     }
 
     @Test
-    fun `a refresh reads the profiles shown when it applies`() {
-        // A profile published that no earlier read of the list (the engine's included) has: the refresh
-        // still gets its setting, because it reads the users shown as its update applies.
-        prefs.setSilentMode("u-late", true)
-        updateState { it.copy(users = it.users + User(id = "u-late", name = "Late")) }
-        repo.refreshSilentMode()
-        assertEquals(mapOf("u-alex" to false, "u-late" to true), repo.uiStateFlow.value.silentModeByUser)
+    fun `before the first refresh, the cached profiles' settings are already applied`() {
+        prefs.cachedUsersJson = SwonalJson.encodeToString(listOf(User(id = "u-cached", name = "Cached")))
+        prefs.setSilentMode("u-cached", true)
+        val starting = SwonalRepository(
+            prefs = prefs,
+            scope = scope,
+            localDaemonOverride = localDaemon,
+            localDbPath = ":memory:",
+            seedCatalogJson = SEED,
+            secretCipherOverride = PlaintextTestCipher
+        )
+        assertEquals(mapOf("u-cached" to true), starting.uiStateFlow.value.silentModeByUser)
+        assertTrue(starting.uiStateFlow.value.silentModeActive, "the cached lifter shown first is held silent")
+    }
+
+    @Test
+    fun `a refresh publishes each profile's setting in the same state as the profile`() {
+        val sam = runBlocking { repo.localEngine.createUser("Sam") }
+        prefs.setSilentMode(sam.id, true)
+        // Every state from here on: none may show Sam without Sam's setting.
+        val seen = Collections.synchronizedList(mutableListOf<KioskUiState>())
+        val watcher = CoroutineScope(Dispatchers.Unconfined).launch { repo.uiStateFlow.collect { seen += it } }
+        try {
+            runBlocking { repo.refreshAppState() }
+        } finally {
+            watcher.cancel()
+        }
+        val states = synchronized(seen) { seen.toList() }
+        assertTrue(states.any { st -> st.users.any { it.id == sam.id } }, "Sam was published")
+        for (st in states) {
+            if (st.users.any { it.id == sam.id }) assertEquals(true, st.silentModeByUser[sam.id], "Sam's setting with Sam")
+        }
     }
 
     /** Locks the kiosk (passcode required), as the startup lock check does. */

@@ -1058,6 +1058,9 @@ class SwonalRepository(
             developerMode = prefs.developerMode,
             experimentalModesEnabled = prefs.experimentalModesEnabled,
             users = initialCachedUsers,
+            // With the cached users, so a Silent Mode lifter shown before the first refresh (or when it fails)
+            // is already held silent.
+            silentModeByUser = silentModeFor(initialCachedUsers),
             exercises = initialCachedExercises,
             // Not a selection: [KioskUiState.activeExercise] already shows the first exercise while
             // nothing is selected, and the first refresh picks a default from the loaded library.
@@ -2115,9 +2118,13 @@ class SwonalRepository(
             // advance, another client's change), or a server daemon_status while those ran is newer
             // and must not be written over.
             _uiStateFlow.update {
+                val users = mergeRefreshedUsers(state.users, it.users, usersSavedSince(saveMark))
                 it.copy(
                     daemonConnected = localDaemon.connected.value || it.daemonConnected,
-                    users = mergeRefreshedUsers(state.users, it.users, usersSavedSince(saveMark)),
+                    users = users,
+                    // Published with the users and the session (as in the initial state), so no state shows a
+                    // lifter or Work-In partner without their Silent Mode setting; a deleted profile leaves the map.
+                    silentModeByUser = silentModeFor(users),
                     exercises = state.exercises,
                     exercisesLoaded = true,
                     templates = state.templates,
@@ -2134,9 +2141,6 @@ class SwonalRepository(
                     authRequired = false
                 )
             }
-            // Right after the users are published (prefs only, nothing here can fail), so Silent Mode
-            // applies even if a later step of this refresh throws.
-            refreshSilentMode()
             // A refresh follows sync pulls, restores and imports, which can bring in sets.
             _setsLoggedFlow.update { it + 1 }
             noteActiveLifterShown(_uiStateFlow.value.activeUser?.id)
@@ -7577,14 +7581,9 @@ class SwonalRepository(
         return true
     }
 
-    /**
-     * Reads every current profile's Silent Mode from preferences into [KioskUiState.silentModeByUser]. Built from
-     * the users inside the update, so a profile added meanwhile is not dropped; a deleted one leaves the map.
-     * Internal for tests.
-     */
-    internal fun refreshSilentMode() {
-        _uiStateFlow.update { s -> s.copy(silentModeByUser = s.users.associate { it.id to prefs.isSilentMode(it.id) }) }
-    }
+    /** Each of [users]' Silent Mode setting, read from preferences (Off when never set). */
+    private fun silentModeFor(users: List<User>): Map<String, Boolean> =
+        users.associate { it.id to prefs.isSilentMode(it.id) }
 
     fun toggleSoundMuted() {
         val next = !_uiStateFlow.value.soundMuted

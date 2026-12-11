@@ -62,6 +62,21 @@ class SilentModeWiringTest {
     }
 
     @Test
+    fun `the agent's cloud MP3 reply is checked again right before it plays`() {
+        val agent = source("ui/dialogs/AgentCallDialog.kt")
+        val play = member(agent, "private suspend fun playMp3Bytes(")
+        val onMain = play.indexOf("withContext(Dispatchers.Main)")
+        val check = play.indexOf("if (repo.uiStateFlow.value.soundMuted || app.deviceVolume.speechSilenced)", onMain)
+        val start = play.indexOf("start()", onMain)
+        assertTrue(onMain in 0 until check && check < start, "rechecked on Main before MediaPlayer.start()")
+        val playback = play.indexOf("runCatching", check)
+        assertTrue(playback > check, "the playback follows the check")
+        val refused = play.substring(check, playback)
+        assertTrue("tmpFile.delete()" in refused && "onDone()" in refused, "a refused reply is cleaned up and finished")
+        assertTrue("return@withContext true" in refused, "and no Android TTS fallback")
+    }
+
+    @Test
     fun `the kiosk screen labels and locks the volume bar while held`() {
         val render = member(main, "private fun renderDeviceVolume(")
         assertTrue(render.contains("if (state.silentHold) \"SILENT\" else \"DEVICE\""))
