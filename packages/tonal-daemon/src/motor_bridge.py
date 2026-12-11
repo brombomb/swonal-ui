@@ -2844,7 +2844,12 @@ class MotorBridge:
                     "until_monotonic": time.monotonic() + MAINTENANCE_LOCK_KEEP_SEC,
                 }
                 tmp = path.with_name(path.name + ".tmp")
-                tmp.write_text(json.dumps(kept), encoding="utf-8")
+                with open(str(tmp), "w", encoding="utf-8") as f:
+                    f.write(json.dumps(kept))
+                    f.flush()
+                    # On disk before the rename: a power cut must not leave an empty file, which
+                    # would read as unreadable (held) at the next boot.
+                    os.fsync(f.fileno())
                 os.replace(str(tmp), str(path))
         except Exception as exc:
             logger.warning("Could not keep the maintenance lock in %s: %s", path, exc)

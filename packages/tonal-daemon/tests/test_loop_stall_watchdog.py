@@ -27,6 +27,7 @@ from src.motor_bridge import (
     LOOP_STALL_TIMEOUT_SEC,
     LoopStallWatchdog,
     MotorBridge,
+    MotorPortReleasedError,
 )
 from swolectl.controller import Controller, ControllerError, SafetyPolicy
 from swolectl.frame import Frame
@@ -1516,26 +1517,55 @@ async def test_releasing_the_maintenance_lock_removes_the_kept_one():
     assert MotorBridge(_config()).maintenance_locked is False
 
 
-async def test_a_kept_maintenance_lock_lapses_but_a_live_one_does_not(monkeypatch):
-    monkeypatch.setattr(motor_bridge_mod, "MAINTENANCE_LOCK_KEEP_SEC", 0.5)
+async def test_a_kept_maintenance_lock_lapses_but_a_live_one_does_not():
     live = MotorBridge(_config())
     await live.set_maintenance_lock(True)
     successor = MotorBridge(_config())
     path = successor._maintenance_lock_path
     assert successor._maintenance_lock_active()
-    await asyncio.sleep(0.6)
-    assert live._maintenance_lock_active()  # acquired in its own process: held until released
+    left = successor._maintenance_lock_until - time.monotonic()
+    assert 0 < left <= motor_bridge_mod.MAINTENANCE_LOCK_KEEP_SEC  # the kept deadline
+    successor._maintenance_lock_until = time.monotonic() - 0.001  # its deadline passed
     assert not successor._maintenance_lock_active()  # kept: lapsed, and released
     assert successor.maintenance_locked is False and not path.exists()
+    assert live._maintenance_lock_until is None  # acquired in its own process: no deadline
+    assert live._maintenance_lock_active()
 
 
-async def test_a_daemon_started_after_the_kept_lock_lapsed_starts_unlocked(monkeypatch):
-    monkeypatch.setattr(motor_bridge_mod, "MAINTENANCE_LOCK_KEEP_SEC", 0.2)
-    await MotorBridge(_config()).set_maintenance_lock(True)
-    await asyncio.sleep(0.3)
+async def test_a_daemon_started_after_the_kept_lock_lapsed_starts_unlocked():
+    path = MotorBridge(_config())._maintenance_lock_path
+    path.write_text(
+        '{"boot_id": null, "until_monotonic": %r}' % (time.monotonic() - 1.0), encoding="utf-8"
+    )
     later = MotorBridge(_config())
     assert later.maintenance_locked is False
-    assert not later._maintenance_lock_path.exists()
+    assert not path.exists()
+
+
+async def test_an_acquire_whose_weight_off_fails_still_keeps_the_lock(monkeypatch):
+    """The acquire is not acknowledged (REST 503), but the lock holds, in this daemon and in a
+    restarted one: the file is written whatever the WEIGHT OFF did."""
+    bridge = MotorBridge(_config())
+    bridge.weight_enabled = True
+
+    async def port_released(*_args, **_kwargs):
+        raise MotorPortReleasedError("Stock mode")
+
+    monkeypatch.setattr(bridge, "_disable_resistance_unlocked", port_released)
+    with pytest.raises(MotorPortReleasedError):
+        await bridge.set_maintenance_lock(True)
+    assert bridge.maintenance_locked is True and bridge._maintenance_lock_path.exists()
+    assert MotorBridge(_config()).maintenance_locked is True
+
+
+async def test_a_lock_file_that_cannot_be_written_reports_not_persisted(tmp_path):
+    config = _config()
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("", encoding="utf-8")
+    config["daemon"]["maintenance_lock_path"] = str(blocker / "lock.json")
+    bridge = MotorBridge(config)
+    lock = await bridge.set_maintenance_lock(True)
+    assert lock["persisted"] is False and bridge._maintenance_lock_active()  # held in memory
 
 
 async def test_a_kept_maintenance_lock_never_outlives_a_reboot(monkeypatch):
