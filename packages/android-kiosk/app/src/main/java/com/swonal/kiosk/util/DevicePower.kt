@@ -8,7 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 
 /**
@@ -115,14 +115,35 @@ object DevicePower {
     /**
      * Remembers, across kiosk process restarts, that the motor lock must stay held until the next
      * reboot. Written synchronously, before the command runs, so a crash mid-command can't lose it.
+     * Returns whether it reached the disk. If it didn't, this process still holds the lock
+     * ([lockedUntilReboot] is set), but a later kiosk process won't restore it: a caller must keep
+     * any other record that keeps the motor locked.
      */
-    fun markLockedUntilReboot(context: Context) {
+    fun markLockedUntilReboot(context: Context): Boolean {
         lockedUntilReboot.set(true)
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(KEY_BOOT_ID, bootId() ?: "")
-            .putLong(KEY_ELAPSED, SystemClock.elapsedRealtime())
-            .commit()
+        return recordMarker(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE), bootId(), SystemClock.elapsedRealtime())
     }
+
+    /**
+     * Set while the last marker write didn't reach the disk. `commit()` puts the values in the
+     * in-memory map even when the disk write fails, so this process could read a marker that a
+     * later one won't find.
+     */
+    private val markerUnconfirmed = AtomicBoolean(false)
+
+    /** [writeMarker], remembering whether it reached the disk ([markerUnconfirmed]). */
+    internal fun recordMarker(prefs: android.content.SharedPreferences, bootId: String?, elapsedMs: Long): Boolean {
+        val written = runCatching { writeMarker(prefs, bootId, elapsedMs) }.getOrDefault(false)
+        markerUnconfirmed.set(!written)
+        return written
+    }
+
+    /** Writes the marker [restoreLockedUntilReboot] reads; returns `commit()`'s result. */
+    internal fun writeMarker(prefs: android.content.SharedPreferences, bootId: String?, elapsedMs: Long): Boolean =
+        prefs.edit()
+            .putString(KEY_BOOT_ID, bootId ?: "")
+            .putLong(KEY_ELAPSED, elapsedMs)
+            .commit()
 
     private var lockKeeper: Job? = null
 
@@ -130,16 +151,18 @@ object DevicePower {
      * While locked until reboot, keeps re-asserting the daemon maintenance lock (idempotent): the
      * daemon holds it in memory only, so it is lost if the daemon restarts, or not yet taken if the
      * daemon wasn't reachable when the kiosk restored this state. Retries every second until the
-     * daemon acknowledges, then every 5 s. Stops by itself once [lockedUntilReboot] is cleared.
-     * Main thread only.
+     * daemon acknowledges, then every 5 s, and at once whenever [daemonConnected] (the kiosk's link
+     * to the local daemon) changes ([MaintenanceLockKeeper]). Stops by itself once
+     * [lockedUntilReboot] is cleared. Main thread only.
      */
-    fun keepLockedUntilReboot(daemonUrl: String) {
+    fun keepLockedUntilReboot(daemonUrl: String, daemonConnected: Flow<Boolean>? = null) {
         if (lockKeeper?.isActive == true) return
         lockKeeper = scope.launch {
-            while (lockedUntilReboot.get()) {
-                val ok = com.swonal.kiosk.net.AppUpdateManager.setDaemonMaintenanceLock(daemonUrl, locked = true)
-                delay(if (ok) 5_000L else 1_000L)
-            }
+            MaintenanceLockKeeper.keep(
+                active = { lockedUntilReboot.get() },
+                lock = { com.swonal.kiosk.net.AppUpdateManager.setDaemonMaintenanceLock(daemonUrl, locked = true) },
+                daemonConnected = daemonConnected
+            )
         }
     }
 
@@ -180,6 +203,30 @@ object DevicePower {
         lockedUntilReboot.set(true)
         actionInProgress.set(true)
         return true
+    }
+
+    /**
+     * Whether this boot's locked-until-reboot marker is on disk, read as [restoreLockedUntilReboot]
+     * reads it but changing nothing. Not [lockedUntilReboot]: that is set in memory before the marker
+     * is written, also when writing it then fails. False while this process's last write of it
+     * failed, though the in-memory map may hold it ([markerUnconfirmed]).
+     */
+    fun markedLockedUntilReboot(context: Context): Boolean =
+        markedOnDisk(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE), bootId(), SystemClock.elapsedRealtime())
+
+    /** [markedLockedUntilReboot] on [prefs]: [markedThisBoot], unless the last marker write failed. */
+    internal fun markedOnDisk(prefs: android.content.SharedPreferences, currentBootId: String?, nowElapsedMs: Long): Boolean =
+        !markerUnconfirmed.get() && markedThisBoot(prefs, currentBootId, nowElapsedMs)
+
+    /** [markedLockedUntilReboot] on [prefs], with this boot's [currentBootId] and uptime [nowElapsedMs]. */
+    internal fun markedThisBoot(prefs: android.content.SharedPreferences, currentBootId: String?, nowElapsedMs: Long): Boolean {
+        if (!prefs.contains(KEY_ELAPSED)) return false
+        val storedBootId = prefs.getString(KEY_BOOT_ID, "").orEmpty()
+        return if (storedBootId.isNotEmpty() && currentBootId != null) {
+            storedBootId == currentBootId
+        } else {
+            nowElapsedMs >= prefs.getLong(KEY_ELAPSED, Long.MAX_VALUE)
+        }
     }
 
     const val LOCKED_UNTIL_REBOOT_MESSAGE =

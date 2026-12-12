@@ -3867,13 +3867,24 @@ class SwonalRepository(
             return
         }
 
+        // Read before the power-action block: a startup recovery that ends in between has already set
+        // the block it decided on, so one of the two reads refuses the engage.
+        val pendingInstallRecoveryRunning = AppUpdateManager.pendingInstallRecoveryRunning()
         if (isEngageBlockedForPowerAction()) {
             val message = if (com.swonal.kiosk.util.DevicePower.lockedUntilReboot.get()) {
                 com.swonal.kiosk.util.DevicePower.LOCKED_UNTIL_REBOOT_MESSAGE
+            } else if (AppUpdateManager.daemonHandoffInProgress.get()) {
+                "Finishing the update: weight stays off until the new tonal-daemon is running."
             } else {
                 "Tonal is restarting or shutting down"
             }
             _effectsFlow.tryEmit(KioskEffect.ShowMessage(message))
+            return
+        }
+        // An earlier process's update is still being settled at startup: it may lock the motor until
+        // reboot or hand off to a new daemon, so nothing engages until it has decided.
+        if (pendingInstallRecoveryRunning) {
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage(AppUpdateManager.PENDING_INSTALL_RECOVERY_MESSAGE))
             return
         }
         if (engageBlockedWhileAsleep) {
