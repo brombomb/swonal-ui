@@ -23,6 +23,7 @@ except ImportError:
     yaml = None
 
 from src.ble_handles import BLEHandleManager
+from src.motor_bridge import ModeSwitchEngageRefused
 from src.librespot_bridge import LibrespotBridge
 from src.mode_switcher import ModeSwitcher
 from src.motor_bridge import (
@@ -166,6 +167,21 @@ async def handle_ble_event(event: dict) -> None:
                 await motor.toggle_resistance(from_button=True)
             elif action == "emergency_stop":
                 await motor.disable_resistance()
+        except ModeSwitchEngageRefused as exc:
+            # A mode switch is under way (the motor is being handed over): engages are held until
+            # it finishes. Tell every client why the press did nothing.
+            logger.warning("Button engage refused: %s", exc)
+            await _broadcast_payload(
+                json.dumps(
+                    {
+                        "type": "safety_event",
+                        "reason": exc.code,
+                        "source": "button",
+                        "message": str(exc),
+                        "timestamp": time.time(),
+                    }
+                )
+            )
         except ButtonEngageHeld as exc:
             # ACCESSORY_PENDING: an app declared (expect_accessory) the attachment of the step it
             # shows and its set_accessory hasn't landed: engaging now would use the old one (on a
@@ -450,6 +466,12 @@ def _load_applied_reply(command: str, data: dict) -> str:
     )
 
 
+def _engage_refused_reply(command: str, exc: ModeSwitchEngageRefused) -> str:
+    return json.dumps(
+        {"type": "error", "code": exc.code, "command": command, "message": str(exc)}
+    )
+
+
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
     client_host = getattr(getattr(websocket, "client", None), "host", "")
@@ -505,6 +527,9 @@ async def websocket_endpoint(websocket: WebSocket):
             elif msg_type == "toggle_weight":
                 try:
                     await motor.toggle_resistance()
+                except ModeSwitchEngageRefused as exc:
+                    logger.warning("WebSocket %s refused: %s", msg_type, exc)
+                    await websocket.send_text(_engage_refused_reply(msg_type, exc))
                 except (RuntimeError, OSError) as exc:
                     if isinstance(exc, OSError) and motor._is_link_error(exc):
                         await motor._on_link_lost("WS toggle_weight: %s" % exc)
@@ -512,6 +537,9 @@ async def websocket_endpoint(websocket: WebSocket):
             elif msg_type == "enable_weight":
                 try:
                     await motor.enable_resistance()
+                except ModeSwitchEngageRefused as exc:
+                    logger.warning("WebSocket %s refused: %s", msg_type, exc)
+                    await websocket.send_text(_engage_refused_reply(msg_type, exc))
                 except (RuntimeError, OSError) as exc:
                     if isinstance(exc, OSError) and motor._is_link_error(exc):
                         await motor._on_link_lost("WS enable_weight: %s" % exc)
