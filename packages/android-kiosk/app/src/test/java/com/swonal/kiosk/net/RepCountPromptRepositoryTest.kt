@@ -727,6 +727,33 @@ class RepCountPromptRepositoryTest {
     }
 
     @Test
+    fun `a released lift's count taken back to 0, then entered after the dial moved - logged at the lift`() {
+        motorFrame(on = false, reps = 0, lb = 50.0, mode = "chains", pct = 20)
+        motorFrame(on = true, reps = 0, lb = 50.0, mode = "chains", pct = 20)
+        motorFrame(on = true, reps = 8, lb = 50.0, mode = "chains", pct = 20)
+        motorFrame(on = false, reps = 0, lb = 50.0, mode = "chains", pct = 20)
+        // The count taken back by hand, and the dial turned for the next set: Log asks for the count
+        repeat(8) { assertTrue(repo.adjustSetReps(-1)) }
+        motorFrame(on = false, reps = 0, lb = 70.0)
+        repo.logCompletedSet()
+        awaitTrue("ConfirmReps effect") { effects.any { it is KioskEffect.ConfirmReps } }
+        repo.confirmRepCount(6)
+        awaitTrue("set logged") { loggedSetLogs.isNotEmpty() }
+        val setLog = loggedSetLogs.single()
+        assertEquals(6, setLog["repsCompleted"]!!.jsonPrimitive.int)
+        assertEquals(50.0, setLog["weightLb"]!!.jsonPrimitive.double)
+        assertEquals("chains", setLog["mode"]!!.jsonPrimitive.content)
+        assertEquals(20, setLog["modifierPct"]!!.jsonPrimitive.int)
+        // Memory has the same lift, with the entered count
+        runBlocking { withTimeout(5_000) { repo.awaitRememberedSavesForTest() } }
+        val pref = savedPref(repo.uiStateFlow.value.activeExercise!!.id)
+        assertEquals(50.0, pref?.weightLb)
+        assertEquals("chains", pref?.mode)
+        assertEquals(20, pref?.modifierPct)
+        assertEquals(6, pref?.lastReps)
+    }
+
+    @Test
     fun `nothing counted with the weight off - the entered count is logged but nothing is remembered`() {
         val exerciseId = repo.uiStateFlow.value.activeExercise!!.id
         motorFrame(on = false, reps = 0, lb = 60.0)

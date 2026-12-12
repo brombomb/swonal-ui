@@ -176,6 +176,10 @@ class LocalWorkoutEngine(
     @Volatile
     internal var beforeWorkInPartnerWeightForTest: (suspend () -> Unit)? = null
 
+    /** Tests only: runs in a local Work-In log as the partner's weight for the routine's next step is worked out. */
+    @Volatile
+    internal var partnerNextStepWeightForTest: (suspend () -> Unit)? = null
+
     /** Tests only: runs in [prepareSession] before the session is saved (e.g. to make it fail). */
     @Volatile
     internal var beforePrepareSessionForTest: (suspend () -> Unit)? = null
@@ -806,6 +810,13 @@ class LocalWorkoutEngine(
      *   partner's remembered Free Lift weight on [exerciseId] (null: none), used for their weight
      *   before the PR-based target ([partnerTargetLb]). Null (the default) keeps the PR-based target,
      *   so Free Lift memory never reaches a routine step's partner.
+     * @param partnerNextStep the routine step the Work-In partner lifts next, set by the kiosk's own
+     *   routine log when there is one (never with [rememberedPartnerWeightLb]). If it differs from
+     *   this set ([PartnerNextStep.differsFrom]), the partner's weight for it (85% of their PR on its
+     *   exercise, else its prescribed weight, capped for its mode and %) is returned as
+     *   [PartnerRotation.nextStepTargetLb]; nothing is sent for it here. The weight sent is this
+     *   set's either way. Null (the default: Free Lift, a routine's last step): none. Ignored for a
+     *   [remote] log.
      */
     suspend fun logSet(
         sessionId: String,
@@ -827,6 +838,7 @@ class LocalWorkoutEngine(
         resetReps: () -> Unit = daemonResetReps,
         partnerWeightStillValid: () -> Boolean = { true },
         rememberedPartnerWeightLb: (suspend (userId: String, exerciseId: String) -> Double?)? = null,
+        partnerNextStep: PartnerNextStep? = null,
         /** The routine's plan for this set; [SetPlan.NONE] for a free lift. Bad values are stored as null. */
         plan: SetPlan = SetPlan.NONE
     ): SetLogResponse {
@@ -880,7 +892,13 @@ class LocalWorkoutEngine(
             startRestTimerSeconds(rest)
         }
 
-        // Partner "Work In" rotation matching server-app/apiRoutes.ts:514-553
+        // Partner "Work In" rotation matching server-app/apiRoutes.ts:514-553. The partner's weight is sent
+        // for this set's exercise, mode and %, as on server-app, so a step held after the log keeps a load
+        // that matches the step shown. When the kiosk's own routine log is followed by a step unlike this
+        // set, the partner's weight for that step is worked out too and returned with the rotation
+        // ([PartnerRotation.nextStepTargetLb]), for the repository to send with the advance to it. A
+        // remote log never does (server-app's log doesn't know the next step).
+        val partnerStep = partnerNextStep?.takeIf { !remote && it.differsFrom(exerciseId, mode, modifierPct) }
         var rotation: PartnerRotation? = null
         val curState = getSessionState()
         if (remote) {
@@ -923,7 +941,23 @@ class LocalWorkoutEngine(
                 val stillValid = { workInRevision() == revision && partnerWeightStillValid() }
                 if (setLifterWeight != null) setLifterWeight(nextUserId, partnerTargetLb, mode, modifierPct, stillValid)
                 else if (stillValid()) daemonSetWeight(partnerTargetLb, mode, modifierPct)
-                rotation = PartnerRotation(nextUserId, partnerTargetLb)
+                // Worked out after the send, which it doesn't hold up. Never Free Lift memory: a routine step's.
+                // The set is saved and the partner rotated by now: a failed lookup only leaves the partner
+                // with the weight just sent (null), flagged so the kiosk holds the logged step.
+                var nextStepLookupFailed = false
+                val nextStepTargetLb = partnerStep?.let { next ->
+                    try {
+                        partnerNextStepWeightForTest?.invoke()
+                        partnerTargetLb(nextUserId, next.exerciseId, safeWeight, next.mode, next.modifierPct, prescribedWeightLb = next.prescribedWeightLb)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        runCatching { android.util.Log.w("LocalWorkoutEngine", "Work-In partner's next-step weight not worked out: ${t.message}", t) }
+                        nextStepLookupFailed = true
+                        null
+                    }
+                }
+                rotation = PartnerRotation(nextUserId, partnerTargetLb, nextStepTargetLb, nextStepLookupFailed)
             }
         }
 
@@ -989,9 +1023,10 @@ class LocalWorkoutEngine(
     }
 
     /**
-     * A Work-In partner's weight: their remembered Free Lift weight on [exerciseId] when [remembered] is given
-     * and has one (a Free Lift set; weight only, the set's mode and modifier stay), else 85% of their PR on it
-     * (to 5 lb), else the set's own [setWeightLb].
+     * A Work-In partner's weight on [exerciseId], capped for [mode] and [modifierPct]: their remembered Free
+     * Lift weight on it when [remembered] is given and has one (a Free Lift set; weight only, the set's mode
+     * and modifier stay), else 85% of their PR on it (to 5 lb), else [prescribedWeightLb] for them when given
+     * (the routine step they lift next), else the set's own [setWeightLb].
      */
     private suspend fun partnerTargetLb(
         userId: String,
@@ -999,7 +1034,8 @@ class LocalWorkoutEngine(
         setWeightLb: Double,
         mode: String,
         modifierPct: Int,
-        remembered: (suspend (userId: String, exerciseId: String) -> Double?)? = null
+        remembered: (suspend (userId: String, exerciseId: String) -> Double?)? = null,
+        prescribedWeightLb: (suspend (userId: String) -> Double)? = null
     ): Double {
         val rememberedLb = remembered?.invoke(userId, exerciseId)
         val partnerPr = if (rememberedLb == null) db.getPrForExercise(userId, exerciseId) else null
@@ -1008,7 +1044,7 @@ class LocalWorkoutEngine(
         } else if (partnerPr != null && partnerPr.maxWeightLb > 0.0) {
             round((partnerPr.maxWeightLb * 0.85) / 5.0) * 5.0
         } else {
-            setWeightLb
+            prescribedWeightLb?.invoke(userId) ?: setWeightLb
         }
         return Units.clampWeightForDynamicMode(rawTarget, mode, modifierPct)
     }

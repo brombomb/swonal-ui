@@ -869,12 +869,8 @@ class MainActivity : AppCompatActivity() {
 
         // PR & Progressive Overload
         binding.prBadgePill.setOnClickListener { openServerWebPath("/history", "History & PRs") }
-        binding.overloadReadyPill.setOnClickListener {
-            val sug = repo.uiStateFlow.value.overloadSuggestion ?: return@setOnClickListener
-            if (sug.ready && sug.recommendedWeightLb >= Units.MIN_WEIGHT_LB) {
-                repo.setWeight(sug.recommendedWeightLb, allowWhileEngaged = false, byLifter = true)
-            }
-        }
+        // Only while it raises the dial (never lowers it): checked again at the tap
+        binding.overloadReadyPill.setOnClickListener { repo.applyOverloadSuggestion() }
 
         // VBT Fatigue Spotter Alert
         binding.btnEnableSpotterAlert.setOnClickListener { repo.setDynamicMode("spotter") }
@@ -1443,6 +1439,18 @@ class MainActivity : AppCompatActivity() {
             ui.experimentalModesEnabled
         )
         renderAutoCompleteCountdown(ui)
+        renderOverloadPillVisibility(ui, frame)
+    }
+
+    /**
+     * The "+N Ready" overload pill: shown only while the repository offers its hint against [frame]'s
+     * target ([SwonalRepository.overloadPillOffered]: never a "+5" that lowers the dial, nor on an AUTO
+     * step that Auto-Adjust handles), so it follows the dial. Visibility only (its label is set with the
+     * hint, in [renderDiscreteUiState]); diffed and allocation-free for the 30 Hz hot path.
+     */
+    private fun renderOverloadPillVisibility(ui: KioskUiState, frame: TelemetryFrame) {
+        val visibility = if (app.repository.overloadPillOffered(ui, frame)) View.VISIBLE else View.GONE
+        if (binding.overloadReadyPill.visibility != visibility) binding.overloadReadyPill.visibility = visibility
     }
 
     /**
@@ -1751,16 +1759,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         val overload = ui.overloadSuggestion
-        // On AUTO routine steps Auto-Adjust Weights already handles progression and the older +5 lb hint
-        // could contradict it. Everywhere else (Free Lift, fixed-weight steps) Auto-Adjust doesn't apply.
-        val autoAdjustHandles = ui.autoAdjustWeights && step?.autoWeight == true
-        if (overload != null && overload.ready && !autoAdjustHandles) {
-            binding.overloadReadyPill.visibility = View.VISIBLE
+        if (overload != null && overload.ready) {
             val bump = Units.formatCompactWeight(overload.recommendedBumpLb, ui.activeUnit)
             binding.tvOverloadReady.text = "+$bump ${ui.activeUnit} Ready"
-        } else {
-            binding.overloadReadyPill.visibility = View.GONE
         }
+        // Its visibility follows the dial: renderTelemetryHotPath (also re-run below)
 
         // 12. Set Control Deck
         if (step != null) {
