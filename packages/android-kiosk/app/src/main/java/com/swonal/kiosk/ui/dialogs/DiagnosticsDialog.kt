@@ -89,6 +89,7 @@ class DiagnosticsDialog : BaseSwonalDialog() {
         modeRow.addView(makePillButton("Emergency Weight OFF") {
             repo.disableWeight(reportIfUnanswered = true)
         }.apply {
+            typeface = SwonalFonts.interBold(requireContext())
             setTextColor(p.criticalText)
             layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginEnd = dp(6) }
         })

@@ -27,6 +27,7 @@ import com.swonal.kiosk.receiver.MotorBootOutcome
 import com.swonal.kiosk.social.LocalNostrSwocialEngine
 import com.swonal.kiosk.theme.SwonalPalette
 import com.swonal.kiosk.theme.SwonalThemeTokens
+import com.swonal.kiosk.theme.ThemePack
 import com.swonal.kiosk.theme.ThemePacks
 import com.swonal.kiosk.util.IsoTime
 import com.swonal.kiosk.util.PlaintextTestCipher
@@ -196,6 +197,10 @@ data class KioskUiState(
     /** The active lifter's theme pack id: a built-in pack's, Classic when unset or unknown. */
     val activeThemePackId: String
         get() = themePackIdFor(activeUser?.id)
+
+    /** The active lifter's theme pack (Classic when unset or unknown): its colors, font family and corners. */
+    val activeThemePack: ThemePack
+        get() = ThemePacks.byIdOrClassic(activeThemePackId)
 
     /** [userId]'s theme pack id: a built-in pack's, Classic when unset or unknown. */
     fun themePackIdFor(userId: String?): String =

@@ -331,7 +331,7 @@ class MusicPickerDialog : BaseSwonalDialog() {
                 text = "ACTIVE SPEAKER (${sortedDevices.size})"
                 textSize = 11f
                 letterSpacing = 0.08f
-                typeface = SwonalFonts.interExtraBold(requireContext())
+                typeface = SwonalFonts.sansExtraBold(requireContext())
                 setTextColor(p.textMuted)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })
@@ -393,7 +393,7 @@ class MusicPickerDialog : BaseSwonalDialog() {
                                 cleanSpeakerName
                             }
                             textSize = 13f
-                            typeface = SwonalFonts.interBold(requireContext())
+                            typeface = SwonalFonts.sansBold(requireContext())
                             setTextColor(if (active) p.accentInk else p.textPrimary)
                         })
                         addView(TextView(requireContext()).apply {
@@ -437,7 +437,7 @@ class MusicPickerDialog : BaseSwonalDialog() {
                 text = "WORKOUT PLAYLISTS"
                 textSize = 11f
                 letterSpacing = 0.08f
-                typeface = SwonalFonts.interExtraBold(requireContext())
+                typeface = SwonalFonts.sansExtraBold(requireContext())
                 setTextColor(p.textMuted)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })
@@ -541,7 +541,7 @@ class MusicPickerDialog : BaseSwonalDialog() {
                 addView(TextView(requireContext()).apply {
                     text = pl.name
                     textSize = 13.5f
-                    typeface = SwonalFonts.interBold(requireContext())
+                    typeface = SwonalFonts.sansBold(requireContext())
                     setTextColor(p.textPrimary)
                 })
                 addView(TextView(requireContext()).apply {
@@ -607,7 +607,7 @@ class MusicPickerDialog : BaseSwonalDialog() {
                                     addView(TextView(requireContext()).apply {
                                         text = tr.name
                                         textSize = 12f
-                                        typeface = SwonalFonts.interBold(requireContext())
+                                        typeface = SwonalFonts.sansBold(requireContext())
                                         setTextColor(p.textPrimary)
                                     })
                                     addView(TextView(requireContext()).apply {

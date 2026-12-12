@@ -33,10 +33,12 @@ import com.swonal.kiosk.net.SwonalPreferences
 import com.swonal.kiosk.net.SyncMode
 import com.swonal.kiosk.net.UpdateCheckResult
 import com.swonal.kiosk.server.EmbeddedSwonalServer
+import com.swonal.kiosk.theme.FontRole
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalThemeTokens
 import com.swonal.kiosk.theme.ThemeColorKey
 import com.swonal.kiosk.theme.ThemeContrast
+import com.swonal.kiosk.theme.ThemeCorners
 import com.swonal.kiosk.theme.ThemePackValidator
 import com.swonal.kiosk.theme.ThemePacks
 import com.swonal.kiosk.ui.MainActivity
@@ -659,17 +661,25 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                     }
                     bodyContainer.postDelayed({ if (isAdded) refreshChromeAndBody() }, 150L)
                 }
-                addView(makeThemePackPreview(pack.colorsFor(p.isDark), p.accentPrimary))
+                addView(makeThemePackPreview(pack.colorsFor(p.isDark), p.accentPrimary, pack.corners))
+                // The pack's name in its own font, then what it uses: "Barlow · Sharp corners".
                 addView(TextView(requireContext()).apply {
                     text = pack.name
                     textSize = 13f
-                    typeface = SwonalFonts.interBold(requireContext())
+                    typeface = SwonalFonts.sans(requireContext(), pack.fontFamily, FontRole.BOLD)
                     gravity = Gravity.CENTER
                     setTextColor(if (isSelected) p.accentInk else p.textPrimary)
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT
                     ).apply { topMargin = dp(6) }
+                })
+                addView(TextView(requireContext()).apply {
+                    text = "${pack.fontFamily.displayName} · ${pack.corners.displayName}"
+                    textSize = 11f
+                    gravity = Gravity.CENTER
+                    maxLines = 2
+                    setTextColor(p.textMuted)
                 })
                 if (pack.id in lowContrastPackIds) {
                     addView(TextView(requireContext()).apply {
@@ -690,7 +700,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                     "Your custom accent is hard to read with this theme pack. Pick a swatch below, or another pack."
                 }
                 textSize = 12.5f
-                typeface = SwonalFonts.interBold(requireContext())
+                typeface = SwonalFonts.sansBold(requireContext())
                 setTextColor(p.warningText)
                 background = p.warningPillDrawable(d, 10f)
                 setPadding(dp(12), dp(8), dp(12), dp(8))
@@ -701,7 +711,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             })
         }
         prefsCard.addView(TextView(requireContext()).apply {
-            text = "Colors for this profile on this Tonal. Light/dark mode and the accent below still apply. Warning and safety colors and the dial's WEIGHT ON / WEIGHT OFF look stay the same in every pack."
+            text = "Colors, font and corners for this profile on this Tonal. Light/dark mode and the accent below still apply. Warning and safety colors, the safety banners, and the dial's and WEIGHT OFF buttons' look and font stay the same in every pack."
             textSize = 12f
             setTextColor(p.textMuted)
             layoutParams = LinearLayout.LayoutParams(
@@ -867,7 +877,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                 addView(TextView(requireContext()).apply {
                     text = if (isActive) "${u.name}  •  Active" else u.name
                     textSize = 16.5f
-                    typeface = SwonalFonts.interExtraBold(requireContext())
+                    typeface = SwonalFonts.sansExtraBold(requireContext())
                     setTextColor(if (isActive) p.accentInk else p.textPrimary)
                 })
                 addView(TextView(requireContext()).apply {
@@ -959,8 +969,8 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         }
     }
 
-    /** A small picture of a theme pack variant: its canvas with a card, two text lines and an [accent] pill. */
-    private fun makeThemePackPreview(colors: Map<ThemeColorKey, Int>, accent: Int): View {
+    /** A small picture of a theme pack variant: its canvas with a card, two text lines and an [accent] pill, in its [corners]. */
+    private fun makeThemePackPreview(colors: Map<ThemeColorKey, Int>, accent: Int, corners: ThemeCorners): View {
         val d = resources.displayMetrics.density
         val canvas = colors.getValue(ThemeColorKey.CANVAS)
         fun bar(color: Int, widthDp: Int, heightDp: Int, topDp: Int) = View(requireContext()).apply {
@@ -974,7 +984,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
                 setColor(ThemeContrast.composite(colors.getValue(ThemeColorKey.SURFACE_SOLID), canvas))
-                cornerRadius = 5f * d
+                cornerRadius = corners.radiusDp(5f) * d
                 setStroke((1f * d).toInt().coerceAtLeast(1), colors.getValue(ThemeColorKey.BORDER_TOP_HIGHLIGHT))
             }
             setPadding(dp(5), dp(5), dp(5), dp(6))
@@ -986,7 +996,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
                 setColor(canvas)
-                cornerRadius = 8f * d
+                cornerRadius = corners.radiusDp(8f) * d
                 setStroke((1f * d).toInt().coerceAtLeast(1), colors.getValue(ThemeColorKey.BORDER_SUBTLE))
             }
             setPadding(dp(6), dp(6), dp(6), dp(6))
@@ -1019,7 +1029,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             addView(TextView(requireContext()).apply {
                 text = label
                 textSize = 15.5f
-                typeface = SwonalFonts.interBold(requireContext())
+                typeface = SwonalFonts.sansBold(requireContext())
                 setTextColor(p.textPrimary)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })
@@ -2011,7 +2021,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         brightnessHeader.addView(TextView(requireContext()).apply {
             text = "Screen brightness"
             textSize = 15f
-            typeface = SwonalFonts.interBold(requireContext())
+            typeface = SwonalFonts.sansBold(requireContext())
             setTextColor(p.textPrimary)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
@@ -2170,7 +2180,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         warningBox.addView(TextView(requireContext()).apply {
             text = "EXPERIMENTAL — UNVERIFIED FIRMWARE MODES"
             textSize = 12f
-            typeface = SwonalFonts.interExtraBold(requireContext())
+            typeface = SwonalFonts.sansExtraBold(requireContext())
             setTextColor(if (p.isDark) 0xFFFBBF24.toInt() else 0xFFB45309.toInt())
         })
         warningBox.addView(TextView(requireContext()).apply {
@@ -2626,6 +2636,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             Toast.makeText(requireContext(), "Weight OFF sent", Toast.LENGTH_SHORT).show()
         }.apply {
             textSize = 14f
+            typeface = SwonalFonts.interBold(requireContext())
             setTextColor(p.criticalText)
             layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(8) }
         })
@@ -3007,7 +3018,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                     addView(TextView(requireContext()).apply {
                         text = ex.name
                         textSize = 15.5f
-                        typeface = SwonalFonts.interExtraBold(requireContext())
+                        typeface = SwonalFonts.sansExtraBold(requireContext())
                         setTextColor(p.textPrimary)
                     })
                     addView(TextView(requireContext()).apply {

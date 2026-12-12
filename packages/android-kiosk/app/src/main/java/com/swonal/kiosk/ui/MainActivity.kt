@@ -79,9 +79,11 @@ import com.swonal.kiosk.net.MISSING_EXERCISE_HINT
 import com.swonal.kiosk.net.MISSING_EXERCISE_TITLE
 import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.net.TelemetryDisplayMode
+import com.swonal.kiosk.theme.FontRole
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalPalette
 import com.swonal.kiosk.theme.SwonalThemeTokens
+import com.swonal.kiosk.theme.ThemeFontFamily
 import com.swonal.kiosk.ui.dialogs.AppDrawerDialog
 import com.swonal.kiosk.ui.dialogs.AuthLockDialog
 import com.swonal.kiosk.ui.dialogs.CoachPromptDialog
@@ -135,6 +137,8 @@ class MainActivity : AppCompatActivity() {
      */
     private var workoutSummaries = SummaryQueue<KioskEffect.ShowWorkoutSummary>()
     private var lastPaletteKey: String = ""
+    /** The font family [applyUiFonts] last set on the main screen's views. */
+    private var appliedFontFamily: ThemeFontFamily? = null
     private var profileMenu: PopupWindow? = null
     private var lastUsersKey: String = ""
     private var lastMediaUrl: String? = null
@@ -823,34 +827,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyTypographyAndClipping() {
-        val interBold = SwonalFonts.interBold(this)
-        val interExtraBold = SwonalFonts.interExtraBold(this)
-        val interBlack = SwonalFonts.interBlack(this)
+        applyUiFonts(app.repository.uiStateFlow.value.activeThemePack.fontFamily)
         val monoBold = SwonalFonts.monoBold(this)
         val monoExtraBold = SwonalFonts.monoExtraBold(this)
-
-        // Display & label Inter weights
-        binding.tvExerciseTitle.typeface = interBlack
-        binding.tvRoutinePill.typeface = interExtraBold
-        binding.tvMuscleGroup.typeface = interBold
-        binding.tvSidesTag.typeface = interExtraBold
-        binding.tvExerciseSubtitle.typeface = interBold
-        binding.tvLastTime.typeface = interBold
-        binding.btnCompleteSet.typeface = interBlack
-        binding.btnFinishWorkout.typeface = interBold
-        binding.tvUpNextTitle.typeface = interExtraBold
-        binding.tvTrackTitle.typeface = interExtraBold
-        binding.tvActiveSpeaker.typeface = interBold
-        binding.tvSymmetryHeader.typeface = interBlack
-        binding.tvVelocityHeader.typeface = interBlack
-        listOf(
-            binding.btnModeStandard,
-            binding.btnModeEccentric,
-            binding.btnModeChains,
-            binding.btnModeSpotter,
-            binding.btnModeBurnout,
-            binding.btnModeSmartFlex
-        ).forEach { it.typeface = interExtraBold }
 
         // JetBrains Mono + tabular-nums (`tnum`) across all live numeric readouts & steppers
         listOf(
@@ -902,6 +881,42 @@ class MainActivity : AppCompatActivity() {
         val d = resources.displayMetrics.density
         applyRoundedClip(binding.albumArtFrame, 10f * d)
         applyRoundedClip(binding.formDemoMediaFrame, 10f * d)
+    }
+
+    /**
+     * The main screen's UI-text typefaces in the theme pack's [family]. Re-run in place when the
+     * family changes (see renderDiscreteUiState): it only sets typefaces, never visibility, enabled
+     * state or layout params. The load dial and the safety banners aren't here: the dial draws its
+     * labels in fixed Inter, and the banners keep the system font they've always had.
+     */
+    private fun applyUiFonts(family: ThemeFontFamily) {
+        appliedFontFamily = family
+        val sansBold = SwonalFonts.sans(this, family, FontRole.BOLD)
+        val sansExtraBold = SwonalFonts.sans(this, family, FontRole.EXTRABOLD)
+        val sansBlack = SwonalFonts.sans(this, family, FontRole.BLACK)
+
+        // Display & label weights
+        binding.tvExerciseTitle.typeface = sansBlack
+        binding.tvRoutinePill.typeface = sansExtraBold
+        binding.tvMuscleGroup.typeface = sansBold
+        binding.tvSidesTag.typeface = sansExtraBold
+        binding.tvExerciseSubtitle.typeface = sansBold
+        binding.tvLastTime.typeface = sansBold
+        binding.btnCompleteSet.typeface = sansBlack
+        binding.btnFinishWorkout.typeface = sansBold
+        binding.tvUpNextTitle.typeface = sansExtraBold
+        binding.tvTrackTitle.typeface = sansExtraBold
+        binding.tvActiveSpeaker.typeface = sansBold
+        binding.tvSymmetryHeader.typeface = sansBlack
+        binding.tvVelocityHeader.typeface = sansBlack
+        listOf(
+            binding.btnModeStandard,
+            binding.btnModeEccentric,
+            binding.btnModeChains,
+            binding.btnModeSpotter,
+            binding.btnModeBurnout,
+            binding.btnModeSmartFlex
+        ).forEach { it.typeface = sansExtraBold }
     }
 
     private fun applyRoundedClip(view: View, radiusPx: Float) {
@@ -2107,6 +2122,9 @@ class MainActivity : AppCompatActivity() {
             currentPalette = ui.palette(sysNight)
             resetHotPathCaches()
             applyPaletteToAllViews(currentPalette)
+            // A pack's font changes in place too (no recreate). Profile pills rebuild below
+            // (applyPaletteToAllViews cleared their key) and pick up the new font themselves.
+            if (currentPalette.fontFamily != appliedFontFamily) applyUiFonts(currentPalette.fontFamily)
         }
         val p = currentPalette
         val d = resources.displayMetrics.density
@@ -2777,7 +2795,7 @@ class MainActivity : AppCompatActivity() {
                 text = user.name.take(1).uppercase(Locale.US)
                 textSize = 12f
                 gravity = Gravity.CENTER
-                typeface = SwonalFonts.interBlack(this@MainActivity)
+                typeface = SwonalFonts.sansBlack(this@MainActivity)
                 setTextColor(ColorMath.getContrastTextColor(userAccent))
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
@@ -2789,7 +2807,7 @@ class MainActivity : AppCompatActivity() {
             addView(TextView(this@MainActivity).apply {
                 text = if (isTrigger && !isActive) "Select profile ▾" else if (isTrigger) "${user.name} ▾" else user.name
                 textSize = 13f
-                typeface = SwonalFonts.interBold(this@MainActivity)
+                typeface = SwonalFonts.sansBold(this@MainActivity)
                 setTextColor(p.textPrimary)
             })
         }.also { PressFeedback.attachSingle(it) }

@@ -1,0 +1,99 @@
+package com.swonal.kiosk.theme
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.io.File
+
+/** A theme pack's corner style: the factors, the limits, Classic unchanged, and which drawables use it. */
+class ThemeCornersTest {
+
+    /** Every design radius the kiosk passes to the palette's drawables today, plus the capsule ones. */
+    private val designRadii = listOf(0f, 1f, 4f, 6f, 8f, 9f, 10f, 12f, 14f, 16f, 18f, 20f, 24f, 28f, 40f, 99f, 999f)
+
+    @Test
+    fun `the allow-list ids are fixed and resolve`() {
+        assertEquals(listOf("sharp", "standard", "round"), ThemeCorners.values().map { it.id })
+        assertEquals(ThemeCorners.STANDARD, ThemeCorners.DEFAULT)
+        for (c in ThemeCorners.values()) assertEquals(c, ThemeCorners.fromId(c.id))
+        for (id in listOf("Round", "ROUND", "", " sharp", "rounded", "pill", "square")) assertNull(ThemeCorners.fromId(id), id)
+    }
+
+    @Test
+    fun `standard is today's radius exactly`() {
+        for (r in designRadii) assertEquals(r.toRawBits(), ThemeCorners.STANDARD.radiusDp(r).toRawBits(), "$r")
+        // And Classic's palette converts exactly as the drawables did before (radiusDp * dp).
+        val classic = SwonalThemeTokens.resolve("dark", "#00F0FF", true)
+        for (r in designRadii) for (dp in listOf(1f, 1.5f, 2f, 2.625f, 3f)) {
+            assertEquals((r * dp).toRawBits(), classic.cornerRadiusPx(r, dp).toRawBits(), "$r @ $dp")
+        }
+    }
+
+    @Test
+    fun `sharp scales down but keeps a little rounding`() {
+        assertEquals(12f * 0.35f, ThemeCorners.SHARP.radiusDp(12f))
+        assertEquals(18f * 0.35f, ThemeCorners.SHARP.radiusDp(18f))
+        assertEquals(2f, ThemeCorners.SHARP.radiusDp(4f)) // 1.4 -> the 2 dp floor
+        assertEquals(1f, ThemeCorners.SHARP.radiusDp(1f)) // never rounder than the design
+        assertEquals(0f, ThemeCorners.SHARP.radiusDp(0f))
+        for (r in designRadii) {
+            val s = ThemeCorners.SHARP.radiusDp(r)
+            assertTrue(s <= r, "$r -> $s")
+            if (r >= 6f) assertTrue(s >= 2f, "$r -> $s")
+        }
+    }
+
+    @Test
+    fun `round scales up to a cap and never touches a capsule`() {
+        assertEquals(15f, ThemeCorners.ROUND.radiusDp(10f))
+        assertEquals(18f, ThemeCorners.ROUND.radiusDp(12f))
+        assertEquals(27f, ThemeCorners.ROUND.radiusDp(18f))
+        assertEquals(28f, ThemeCorners.ROUND.radiusDp(20f)) // 30 -> capped
+        assertEquals(99f, ThemeCorners.ROUND.radiusDp(99f)) // capsules stay as they are
+        assertEquals(999f, ThemeCorners.ROUND.radiusDp(999f))
+        for (r in designRadii) {
+            val round = ThemeCorners.ROUND.radiusDp(r)
+            assertTrue(round >= r, "$r -> $round")
+            assertTrue(round <= maxOf(r, ThemeCorners.ROUND_MAX_DP), "$r -> $round")
+        }
+    }
+
+    @Test
+    fun `the palette carries the pack's corner style, and Classic is standard`() {
+        assertEquals(ThemeCorners.STANDARD, ThemePacks.CLASSIC.corners)
+        for (pack in ThemePacks.BUILT_IN) for (mode in listOf("dark", "light")) {
+            val p = SwonalThemeTokens.resolve(mode, "#00F0FF", mode == "dark", pack)
+            assertEquals(pack.corners, p.corners, pack.id)
+            assertEquals(pack.corners.radiusDp(14f) * 2f, p.cornerRadiusPx(14f, 2f), pack.id)
+        }
+    }
+
+    @Test
+    fun `every themed drawable scales its radius, the warning and critical ones never do`() {
+        val source = File("src/main/java/com/swonal/kiosk/theme/SwonalThemeTokens.kt").readText().replace("\r\n", "\n")
+        fun body(fn: String): String {
+            val start = source.indexOf("fun $fn(")
+            assertTrue(start >= 0, "no $fn")
+            val end = source.indexOf("\n    fun ", start + 1).let { if (it < 0) source.length else it }
+            return source.substring(start, end)
+        }
+        val themed = listOf(
+            "surfaceCardDrawable", "solidSurfaceDrawable", "secondaryBarDrawable", "elevatedPillDrawable",
+            "accentPillDrawable", "accentMutedDrawable", "successPillDrawable", "recessedStripDrawable", "dialogCardDrawable"
+        )
+        for (fn in themed) {
+            val b = body(fn)
+            assertTrue(b.contains("cornerRadiusPx(radiusDp, dp)"), fn)
+            assertTrue(!b.contains("radiusDp * dp"), "$fn converts a radius without the corner style")
+        }
+        for (fn in listOf("warningPillDrawable", "criticalBannerDrawable")) {
+            val b = body(fn)
+            assertTrue(b.contains("radiusDp * dp"), fn)
+            assertTrue(!b.contains("cornerRadiusPx") && !b.contains("corners"), "$fn must keep today's radius in every pack")
+        }
+        // Every palette drawable taking a radius is in one list or the other.
+        val all = Regex("""fun (\w+Drawable)\([^)]*radiusDp""").findAll(source).map { it.groupValues[1] }.toSet()
+        assertEquals(all, (themed + "warningPillDrawable" + "criticalBannerDrawable").toSet())
+    }
+}

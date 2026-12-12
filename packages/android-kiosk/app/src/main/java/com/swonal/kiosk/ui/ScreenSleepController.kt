@@ -377,7 +377,7 @@ private class ScreenSleepWarningDialog(
             addView(TextView(context).apply {
                 text = "Going to sleep"
                 textSize = 26f
-                typeface = SwonalFonts.interBold(context)
+                typeface = SwonalFonts.sansBold(context)
                 setTextColor(palette.textPrimary)
                 gravity = Gravity.CENTER
             })
@@ -385,7 +385,7 @@ private class ScreenSleepWarningDialog(
             addView(TextView(context).apply {
                 text = "Tap anywhere to stay awake"
                 textSize = 17f
-                typeface = SwonalFonts.interSemiBold(context)
+                typeface = SwonalFonts.sansSemiBold(context)
                 setTextColor(palette.textMuted)
                 gravity = Gravity.CENTER
             })

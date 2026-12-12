@@ -274,7 +274,7 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
                 addView(TextView(requireContext()).apply {
                     text = u.name
                     textSize = 14f
-                    typeface = SwonalFonts.interBold(requireContext())
+                    typeface = SwonalFonts.sansBold(requireContext())
                     gravity = Gravity.CENTER
                     setPadding(dp(18), dp(9), dp(18), dp(9))
                     if (isSelected) {
@@ -360,7 +360,7 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
         navBar.addView(TextView(requireContext()).apply {
             text = title
             textSize = 18f
-            typeface = SwonalFonts.interBlack(requireContext())
+            typeface = SwonalFonts.sansBlack(requireContext())
             setTextColor(palette.textPrimary)
         })
     }
