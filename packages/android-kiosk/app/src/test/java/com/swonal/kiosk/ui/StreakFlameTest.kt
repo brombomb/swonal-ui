@@ -394,7 +394,8 @@ class StreakFlameTest {
     @Test
     fun `MainActivity adds the flame right after the pills are rebuilt, never inside the pill builder`() {
         assertTrue(
-            Regex("""if \(usersKey != lastUsersKey\) \{\s*lastUsersKey = usersKey\s*rebuildProfilePills\(ui\)\s*StreakFlame\.onPillsRebuilt\(binding\.profilePillsContainer, ui, currentPalette\)\s*}""")
+            // The Strength Score badge (StrengthBadgeTest) may follow it: it places itself before the flame.
+            Regex("""if \(usersKey != lastUsersKey\) \{\s*lastUsersKey = usersKey\s*rebuildProfilePills\(ui\)\s*StreakFlame\.onPillsRebuilt\(binding\.profilePillsContainer, ui, currentPalette\)\s*(?:StrengthBadge\.onPillsRebuilt\(binding\.profilePillsContainer, ui, currentPalette\)\s*)?}""")
                 .containsMatchIn(main),
             "StreakFlame.onPillsRebuilt must follow rebuildProfilePills(ui) inside the usersKey check"
         )
@@ -412,7 +413,8 @@ class StreakFlameTest {
         assertTrue(lastTime >= 0 && autoComplete > lastTime, "expected the Last time collector before 5. Auto-Complete")
         assertTrue(collector > autoComplete, "the flame collector must come after 5. Auto-Complete")
         assertTrue(observe.substring(collector).contains("StreakFlame.show(pills, shown, currentPalette)"))
-        assertTrue("val pills = binding.profilePillsContainer" in observe.substring(autoComplete, collector))
+        // In the flame's own launch block (the Strength Score badge's block, before it, has its own `pills`).
+        assertTrue("val pills = binding.profilePillsContainer" in observe.substring(observe.lastIndexOf("launch {", collector), collector))
         assertEquals(1, Regex("""StreakFlame\.streaks\(""").findAll(main).count())
     }
 

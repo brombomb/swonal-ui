@@ -1271,6 +1271,14 @@ class MainActivity : AppCompatActivity() {
                         }
                 }
 
+                // 5b. Strength Score on the active lifter's pill, between the name and the streak flame:
+                // read on IO when the lifter, logged-set count or exercise list changes. Report-only.
+                launch {
+                    val pills = binding.profilePillsContainer
+                    StrengthBadge.scores(pills, repo.localDb, repo.uiStateFlow, repo.setsLoggedFlow)
+                        .collect { shown -> StrengthBadge.show(pills, shown, currentPalette) }
+                }
+
                 // 6. Weekly streak flame on the active lifter's pill ("Try new History" only): read on IO
                 // when the lifter, week start, logged-set count, local day, time zone or switch changes.
                 launch {
@@ -1605,6 +1613,7 @@ class MainActivity : AppCompatActivity() {
             lastUsersKey = usersKey
             rebuildProfilePills(ui)
             StreakFlame.onPillsRebuilt(binding.profilePillsContainer, ui, currentPalette)
+            StrengthBadge.onPillsRebuilt(binding.profilePillsContainer, ui, currentPalette)
         }
 
         // 4. Partner Work-In Toggle (diffed to avoid per-second drawable reallocations)
