@@ -61,3 +61,57 @@ export function estimateOneRepMaxLb(weightLb: number, reps: number): number {
   if (reps === 1) return Math.round(weightLb * 10) / 10;
   return Math.round(weightLb * (1 + reps / 30) * 10) / 10;
 }
+
+/** Modes whose modifier % adds load on top of the base weight (the daemon counts it toward the 200 lb max). */
+const LOAD_ADDING_MODES: readonly string[] = [
+  'eccentric',
+  'chains',
+  'smart_flex',
+  'bell_eccentric',
+  'reverse_chains_eccentric',
+  'chains_eccentric',
+  'quadratic_eccentric',
+  'perturbation',
+  'reverse_chains',
+  'eccentric_reduction',
+];
+
+/** The experimental modes: the daemon takes them only once the owner has opted in, as for a client's `set_weight`. */
+const EXPERIMENTAL_SET_MODES: readonly string[] = [
+  'bell_eccentric',
+  'reverse_chains_eccentric',
+  'chains_eccentric',
+  'quadratic_eccentric',
+  'perturbation',
+  'reverse_chains',
+  'eccentric_reduction',
+];
+
+/** Whether [mode] is an experimental one ([EXPERIMENTAL_SET_MODES]). */
+export function isExperimentalSetMode(mode: unknown): boolean {
+  return typeof mode === 'string' && EXPERIMENTAL_SET_MODES.includes(mode);
+}
+
+/**
+ * The modifier % a mode actually uses: 0-100 for Chains, 0-60 for the other load-adding modes, 0 for the rest.
+ * Same as the web client's effectiveModifierPct and the kiosk's Units.effectiveModifierPct.
+ */
+export function effectiveModifierPct(mode: string, modifierPct: number): number {
+  const pct = Number.isFinite(modifierPct) ? Math.round(modifierPct) : 0;
+  if (mode === 'chains') return Math.min(100, Math.max(0, pct));
+  if (LOAD_ADDING_MODES.includes(mode)) return Math.min(60, Math.max(0, pct));
+  return 0;
+}
+
+/**
+ * The base weight to send for `mode`: rounded to 0.5 lb within 5-200 lb, and lowered when the mode's added load
+ * (base x (1 + effective %)) would take the total over 200 lb, which the daemon refuses. Same as the web client's
+ * safeBaseWeightLb and the kiosk's Units.clampWeightForDynamicMode.
+ */
+export function safeBaseWeightLb(weightLb: number, mode: string, modifierPct: number): number {
+  const clamped = Math.min(MAX_WEIGHT_LB, Math.max(MIN_WEIGHT_LB, Math.round(weightLb * 2) / 2));
+  const multiplier = 1 + effectiveModifierPct(mode, modifierPct) / 100;
+  return clamped * multiplier > MAX_WEIGHT_LB
+    ? Math.max(MIN_WEIGHT_LB, Math.floor((MAX_WEIGHT_LB / multiplier) * 2) / 2)
+    : clamped;
+}

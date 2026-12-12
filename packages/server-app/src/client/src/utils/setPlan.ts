@@ -40,3 +40,34 @@ export function setPlanForStep(step: RoutineStep | null | undefined, exerciseId:
 export function restFieldForStep(step: RoutineStep | null | undefined): { restSeconds?: number } {
   return step ? { restSeconds: step.restSeconds } : {};
 }
+
+/** The routine step a logged set is followed by, sent with the log for a Work-In partner's weight. */
+export interface NextStepField {
+  nextStep?: {
+    exerciseId: string;
+    mode: RoutineStep['mode'];
+    modifierPct: number;
+    targetWeightLb: number;
+    targetReps: number;
+    autoWeight?: true;
+  };
+}
+
+/**
+ * The next routine step, sent with a logged set: if the log rotates Work-In, the partner gets a load for the step
+ * they lift next (its exercise, mode and %; an AUTO step's weight is worked out for them where the server can).
+ * Left out on the last step and in a free lift: the partner then gets one for the logged set, as before.
+ */
+export function nextStepFieldForLog(next: RoutineStep | null | undefined): NextStepField {
+  if (!next) return {};
+  return {
+    nextStep: {
+      exerciseId: next.exerciseId,
+      mode: next.mode,
+      modifierPct: next.modifierPct,
+      targetWeightLb: next.targetWeightLb,
+      targetReps: next.targetReps,
+      ...(next.autoWeight === true ? { autoWeight: true as const } : {}),
+    },
+  };
+}
