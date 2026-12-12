@@ -1,0 +1,613 @@
+{
+  "generatedBy": "see README.md (fixtures are hand-designed, written by a script, then committed)",
+  "fixtures": [
+    {
+      "file": "minimal.json",
+      "ok": true,
+      "warnings": [],
+      "note": "dark {} is Classic dark"
+    },
+    {
+      "file": "full.json",
+      "ok": true,
+      "warnings": []
+    },
+    {
+      "file": "barlow-sharp-dark-only.json",
+      "ok": true,
+      "warnings": []
+    },
+    {
+      "file": "no-author.json",
+      "ok": true,
+      "warnings": []
+    },
+    {
+      "file": "author-null.json",
+      "ok": true,
+      "warnings": []
+    },
+    {
+      "file": "light-empty.json",
+      "ok": true,
+      "warnings": [],
+      "note": "light {} means Classic light, and it is checked"
+    },
+    {
+      "file": "light-null.json",
+      "ok": true,
+      "warnings": []
+    },
+    {
+      "file": "unknown-font.json",
+      "ok": true,
+      "warnings": [
+        "typography.family is not a font this app has, so Inter is used"
+      ]
+    },
+    {
+      "file": "unknown-corners.json",
+      "ok": true,
+      "warnings": [
+        "shape.corners is not a corner style this app has, so standard corners are used"
+      ]
+    },
+    {
+      "file": "unknown-font-and-corners.json",
+      "ok": true,
+      "warnings": [
+        "typography.family is not a font this app has, so Inter is used",
+        "shape.corners is not a corner style this app has, so standard corners are used"
+      ],
+      "note": "font warning first whatever the key order"
+    },
+    {
+      "file": "font-uppercase-is-unknown.json",
+      "ok": true,
+      "warnings": [
+        "typography.family is not a font this app has, so Inter is used"
+      ]
+    },
+    {
+      "file": "font-padded-is-unknown.json",
+      "ok": true,
+      "warnings": [
+        "typography.family is not a font this app has, so Inter is used"
+      ]
+    },
+    {
+      "file": "font-empty-is-unknown.json",
+      "ok": true,
+      "warnings": [
+        "typography.family is not a font this app has, so Inter is used"
+      ]
+    },
+    {
+      "file": "typography-null.json",
+      "ok": true,
+      "warnings": []
+    },
+    {
+      "file": "typography-empty.json",
+      "ok": true,
+      "warnings": []
+    },
+    {
+      "file": "family-null.json",
+      "ok": true,
+      "warnings": []
+    },
+    {
+      "file": "unknown-keys-ignored.json",
+      "ok": true,
+      "warnings": [],
+      "note": "safety and accent keys are not pack keys, so they are ignored like any unknown key"
+    },
+    {
+      "file": "proto-keys.json",
+      "ok": true,
+      "warnings": [],
+      "note": "__proto__ / constructor are plain keys and constructor is not a reserved id"
+    },
+    {
+      "file": "duplicate-keys-last-wins.json",
+      "ok": true,
+      "warnings": [],
+      "note": "a repeated key keeps its last value: id second, version 2, a readable textMuted"
+    },
+    {
+      "file": "name-trimmed.json",
+      "ok": true,
+      "warnings": []
+    },
+    {
+      "file": "name-trim-kotlin-whitespace.json",
+      "ok": true,
+      "warnings": [],
+      "note": "Kotlin's trim removes U+001C and U+3000 (JavaScript's trim keeps U+001C)"
+    },
+    {
+      "file": "name-bom-kept.json",
+      "ok": true,
+      "warnings": [],
+      "note": "Kotlin's trim keeps U+FEFF (JavaScript's trim removes it); it isn't a hidden character the codec rejects"
+    },
+    {
+      "file": "name-lone-surrogate.json",
+      "ok": true,
+      "warnings": []
+    },
+    {
+      "file": "name-40-chars.json",
+      "ok": true,
+      "warnings": []
+    },
+    {
+      "file": "name-emoji.json",
+      "ok": true,
+      "warnings": []
+    },
+    {
+      "file": "hex-lowercase-and-alpha.json",
+      "ok": true,
+      "warnings": []
+    },
+    {
+      "file": "version-large.json",
+      "ok": true,
+      "warnings": []
+    },
+    {
+      "file": "compact-one-line.json",
+      "ok": true,
+      "warnings": [],
+      "note": "no newline at the end"
+    },
+    {
+      "file": "crlf-whitespace.json",
+      "ok": true,
+      "warnings": []
+    },
+    {
+      "file": "escaped-slash.json",
+      "ok": false,
+      "reason": "format must be \"swonal-theme\""
+    },
+    {
+      "file": "escaped-format.json",
+      "ok": true,
+      "warnings": []
+    },
+    {
+      "file": "not-json-trailing-comma.json",
+      "ok": false,
+      "reason": "not a JSON object"
+    },
+    {
+      "file": "not-json-unquoted-value.json",
+      "ok": false,
+      "reason": "not a JSON object",
+      "note": "kotlinx alone would read fast as a value"
+    },
+    {
+      "file": "not-json-raw-newline-in-string.json",
+      "ok": false,
+      "reason": "not a JSON object"
+    },
+    {
+      "file": "not-json-comment.json",
+      "ok": false,
+      "reason": "not a JSON object"
+    },
+    {
+      "file": "not-json-single-quotes.json",
+      "ok": false,
+      "reason": "not a JSON object"
+    },
+    {
+      "file": "not-json-bad-escape.json",
+      "ok": false,
+      "reason": "not a JSON object"
+    },
+    {
+      "file": "not-json-bom.json",
+      "ok": false,
+      "reason": "not a JSON object"
+    },
+    {
+      "file": "not-json-trailing-text.json",
+      "ok": false,
+      "reason": "not a JSON object"
+    },
+    {
+      "file": "not-json-nbsp-whitespace.json",
+      "ok": false,
+      "reason": "not a JSON object"
+    },
+    {
+      "file": "not-json-leading-zero.json",
+      "ok": false,
+      "reason": "not a JSON object"
+    },
+    {
+      "file": "not-json-nan.json",
+      "ok": false,
+      "reason": "not a JSON object"
+    },
+    {
+      "file": "not-json-empty.json",
+      "ok": false,
+      "reason": "not a JSON object"
+    },
+    {
+      "file": "not-an-object-array.json",
+      "ok": false,
+      "reason": "not a JSON object"
+    },
+    {
+      "file": "not-an-object-string.json",
+      "ok": false,
+      "reason": "not a JSON object"
+    },
+    {
+      "file": "too-deep.json",
+      "ok": false,
+      "reason": "not a JSON object",
+      "note": "nesting over 32 levels"
+    },
+    {
+      "file": "deep-31-ok.json",
+      "ok": true,
+      "warnings": [],
+      "note": "the root object is level 1, so 31 nested arrays make 32"
+    },
+    {
+      "file": "format-wrong.json",
+      "ok": false,
+      "reason": "format must be \"swonal-theme\""
+    },
+    {
+      "file": "schema-version-2.json",
+      "ok": false,
+      "reason": "schemaVersion must be 1"
+    },
+    {
+      "file": "schema-version-string.json",
+      "ok": false,
+      "reason": "schemaVersion must be 1"
+    },
+    {
+      "file": "schema-version-float.json",
+      "ok": false,
+      "reason": "schemaVersion must be 1"
+    },
+    {
+      "file": "version-exponent.json",
+      "ok": false,
+      "reason": "version must be a whole number of at least 1"
+    },
+    {
+      "file": "version-float.json",
+      "ok": false,
+      "reason": "version must be a whole number of at least 1"
+    },
+    {
+      "file": "version-zero.json",
+      "ok": false,
+      "reason": "version must be a whole number of at least 1"
+    },
+    {
+      "file": "version-too-big.json",
+      "ok": false,
+      "reason": "version must be a whole number of at least 1"
+    },
+    {
+      "file": "version-bool.json",
+      "ok": false,
+      "reason": "version must be a whole number of at least 1"
+    },
+    {
+      "file": "id-uppercase.json",
+      "ok": false,
+      "reason": "id must be 1-40 lowercase letters"
+    },
+    {
+      "file": "id-leading-dash.json",
+      "ok": false,
+      "reason": "id must be 1-40 lowercase letters"
+    },
+    {
+      "file": "id-41-chars.json",
+      "ok": false,
+      "reason": "id must be 1-40 lowercase letters"
+    },
+    {
+      "file": "id-trailing-newline.json",
+      "ok": false,
+      "reason": "id must be 1-40 lowercase letters"
+    },
+    {
+      "file": "id-proto.json",
+      "ok": false,
+      "reason": "id must be 1-40 lowercase letters"
+    },
+    {
+      "file": "id-missing.json",
+      "ok": false,
+      "reason": "id must be 1-40 lowercase letters"
+    },
+    {
+      "file": "id-reserved-classic.json",
+      "ok": false,
+      "reason": "id \"classic\" belongs to a built-in pack"
+    },
+    {
+      "file": "id-reserved-graphite.json",
+      "ok": false,
+      "reason": "id \"graphite\" belongs to a built-in pack"
+    },
+    {
+      "file": "id-reserved-midnight.json",
+      "ok": false,
+      "reason": "id \"midnight\" belongs to a built-in pack"
+    },
+    {
+      "file": "id-reserved-high-contrast.json",
+      "ok": false,
+      "reason": "id \"high-contrast\" belongs to a built-in pack"
+    },
+    {
+      "file": "name-blank.json",
+      "ok": false,
+      "reason": "name must be 1-40 characters"
+    },
+    {
+      "file": "name-41-chars.json",
+      "ok": false,
+      "reason": "name must be 1-40 characters"
+    },
+    {
+      "file": "name-number.json",
+      "ok": false,
+      "reason": "name must be 1-40 characters"
+    },
+    {
+      "file": "name-bidi-override.json",
+      "ok": false,
+      "reason": "name must not contain control or text-direction characters"
+    },
+    {
+      "file": "name-bidi-isolate.json",
+      "ok": false,
+      "reason": "name must not contain control or text-direction characters"
+    },
+    {
+      "file": "name-arabic-letter-mark.json",
+      "ok": false,
+      "reason": "name must not contain control or text-direction characters"
+    },
+    {
+      "file": "name-c1-control.json",
+      "ok": false,
+      "reason": "name must not contain control or text-direction characters"
+    },
+    {
+      "file": "name-tab-inside.json",
+      "ok": false,
+      "reason": "name must not contain control or text-direction characters"
+    },
+    {
+      "file": "author-number.json",
+      "ok": false,
+      "reason": "author must be text"
+    },
+    {
+      "file": "author-61-chars.json",
+      "ok": false,
+      "reason": "author must be at most 60 characters"
+    },
+    {
+      "file": "author-rtl-mark.json",
+      "ok": false,
+      "reason": "author must not contain control or text-direction characters"
+    },
+    {
+      "file": "dark-missing.json",
+      "ok": false,
+      "reason": "dark is required"
+    },
+    {
+      "file": "dark-null.json",
+      "ok": false,
+      "reason": "dark is required"
+    },
+    {
+      "file": "dark-array.json",
+      "ok": false,
+      "reason": "dark must be an object of colors"
+    },
+    {
+      "file": "dark-string.json",
+      "ok": false,
+      "reason": "dark must be an object of colors"
+    },
+    {
+      "file": "dark-color-null.json",
+      "ok": false,
+      "reason": "dark.canvas must be a #RRGGBB or #AARRGGBB color"
+    },
+    {
+      "file": "dark-color-short.json",
+      "ok": false,
+      "reason": "dark.canvas must be a #RRGGBB or #AARRGGBB color"
+    },
+    {
+      "file": "dark-color-no-hash.json",
+      "ok": false,
+      "reason": "dark.textPrimary must be a #RRGGBB or #AARRGGBB color"
+    },
+    {
+      "file": "dark-color-number.json",
+      "ok": false,
+      "reason": "dark.textMuted must be a #RRGGBB or #AARRGGBB color"
+    },
+    {
+      "file": "dark-color-fullwidth-digit.json",
+      "ok": false,
+      "reason": "dark.canvas must be a #RRGGBB or #AARRGGBB color"
+    },
+    {
+      "file": "dark-first-bad-color-reported.json",
+      "ok": false,
+      "reason": "dark.textMuted must be"
+    },
+    {
+      "file": "light-array.json",
+      "ok": false,
+      "reason": "light must be an object of colors"
+    },
+    {
+      "file": "light-bad-color.json",
+      "ok": false,
+      "reason": "light.dialog must be a #RRGGBB or #AARRGGBB color"
+    },
+    {
+      "file": "typography-number.json",
+      "ok": false,
+      "reason": "typography must be an object"
+    },
+    {
+      "file": "typography-array.json",
+      "ok": false,
+      "reason": "typography must be an object"
+    },
+    {
+      "file": "typography-string.json",
+      "ok": false,
+      "reason": "typography must be an object"
+    },
+    {
+      "file": "family-number.json",
+      "ok": false,
+      "reason": "typography.family must be text"
+    },
+    {
+      "file": "family-object.json",
+      "ok": false,
+      "reason": "typography.family must be text"
+    },
+    {
+      "file": "shape-string.json",
+      "ok": false,
+      "reason": "shape must be an object"
+    },
+    {
+      "file": "shape-array.json",
+      "ok": false,
+      "reason": "shape must be an object"
+    },
+    {
+      "file": "corners-bool.json",
+      "ok": false,
+      "reason": "shape.corners must be text"
+    },
+    {
+      "file": "order-color-before-shape.json",
+      "ok": false,
+      "reason": "dark.canvas must be",
+      "note": "colors are checked before typography and shape"
+    },
+    {
+      "file": "order-typography-before-shape.json",
+      "ok": false,
+      "reason": "typography must be an object"
+    },
+    {
+      "file": "order-shape-before-contrast.json",
+      "ok": false,
+      "reason": "shape must be an object"
+    },
+    {
+      "file": "contrast-unreadable-text.json",
+      "ok": false,
+      "reason": "contrast check failed: dark: textPrimary on canvas is",
+      "note": "many failures: the reason names three and counts the rest"
+    },
+    {
+      "file": "contrast-canvas-translucent.json",
+      "ok": false,
+      "reason": "contrast check failed: dark: canvas must be opaque"
+    },
+    {
+      "file": "contrast-dark-canvas-too-light.json",
+      "ok": false,
+      "reason": "dark: canvas is too light for a dark variant"
+    },
+    {
+      "file": "contrast-light-canvas-too-dark.json",
+      "ok": false,
+      "reason": "light: canvas is too dark for a light variant"
+    },
+    {
+      "file": "contrast-light-variant-fails.json",
+      "ok": false,
+      "reason": "contrast check failed: light: textMuted on canvas is"
+    },
+    {
+      "file": "contrast-translucent-text-composited.json",
+      "ok": false,
+      "reason": "contrast check failed: dark: textPrimary on canvas is",
+      "note": "#F8FAFC passes; at 25% alpha it is composited first and fails"
+    },
+    {
+      "file": "near-light-text-pass.json",
+      "ok": true,
+      "warnings": [],
+      "note": "textMuted on elevated is 4.506:1"
+    },
+    {
+      "file": "near-light-text-fail.json",
+      "ok": false,
+      "reason": "contrast check failed: light: textMuted on elevated is 4.50:1, needs 4.50:1",
+      "note": "4.4993:1, printed as 4.50"
+    },
+    {
+      "file": "near-alpha-pass.json",
+      "ok": true,
+      "warnings": [],
+      "note": "translucent text, composited before measuring"
+    },
+    {
+      "file": "near-alpha-fail.json",
+      "ok": false,
+      "reason": "contrast check failed: dark, Electric Cyan: dial weight on the engaged disk is 4.49:1, needs 4.50:1"
+    },
+    {
+      "file": "near-dial-pass.json",
+      "ok": true,
+      "warnings": []
+    },
+    {
+      "file": "near-dial-fail.json",
+      "ok": false,
+      "reason": "contrast check failed: dark: motor status pill on the idle disk center is 4.49:1, needs 4.50:1"
+    },
+    {
+      "file": "size-at-cap.json",
+      "ok": true,
+      "warnings": [],
+      "note": "exactly 65536 UTF-8 bytes"
+    },
+    {
+      "file": "size-one-over.json",
+      "ok": false,
+      "reason": "larger than 64 KiB"
+    },
+    {
+      "file": "size-multibyte-over.json",
+      "ok": false,
+      "reason": "larger than 64 KiB",
+      "note": "65536 characters but 65537 UTF-8 bytes"
+    }
+  ]
+}

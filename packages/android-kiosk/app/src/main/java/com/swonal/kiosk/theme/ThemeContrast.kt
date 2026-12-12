@@ -138,7 +138,7 @@ object ThemePackValidator {
     /** A dark variant's canvas must be at most this light, a light variant's at least (mid grey). */
     const val CANVAS_LUMINANCE_SPLIT = 0.18
 
-    private const val CLASSIC_SHARE = 0.9
+    internal const val CLASSIC_SHARE = 0.9
 
     /** Why [pack] fails, one line per failed check; empty when it passes. */
     fun failures(pack: ThemePack): List<String> {

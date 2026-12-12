@@ -30,6 +30,8 @@ import com.swonal.kiosk.net.REMOTE_START_WEIGHT_ON
 import com.swonal.kiosk.net.REMOTE_START_WEIGHT_UNKNOWN
 import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.sync.CloudSyncManager
+import com.swonal.kiosk.theme.ThemeApiResponse
+import com.swonal.kiosk.theme.ThemeLibraryApi
 import com.swonal.kiosk.util.IsoTime
 import com.swonal.kiosk.util.UrlSecurity
 import fi.iki.elonen.NanoHTTPD.IHTTPSession
@@ -55,6 +57,7 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.io.File
 import java.net.URLDecoder
@@ -125,6 +128,7 @@ class EmbeddedApiRouter(
             "music" -> handleMusic(session, m, segs)
             "agent-call" -> handleAgentCall(session, m, segs)
             "tls" -> handleTls(m, segs)
+            "themes" -> handleThemes(session, m, segs)
             else -> server.jsonError(Status.NOT_FOUND, "Unknown API route: $path")
         }
     }
@@ -177,6 +181,43 @@ class EmbeddedApiRouter(
         session.parameters[key]?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
 
     private fun jsonOk(json: String, status: Status = Status.OK): Response = server.jsonResponse(status, json)
+
+    /**
+     * The household theme library, answered like server-app's /api/themes ([ThemeLibraryApi]): the same
+     * paths, bodies, status codes and messages. In server sync mode this kiosk only mirrors the home
+     * server's library, so PUT and DELETE answer 409 `server_managed`; reads and validate still work.
+     */
+    private suspend fun handleThemes(session: IHTTPSession, m: Method, segs: List<String>): Response {
+        val store = repo.themeLibraryStore
+        val serverManaged = repo.prefs.syncMode == com.swonal.kiosk.net.SyncMode.SERVER_SYNC
+        val id = segs.getOrNull(2)
+        val r: ThemeApiResponse = when {
+            segs.size == 2 && m == Method.GET -> {
+                val list = ThemeLibraryApi.list(store)
+                val etag = "\"themes-${list.body["revision"]}\""
+                if (session.headers["if-none-match"]?.split(',')?.any { it.trim() == etag } == true) {
+                    return fi.iki.elonen.NanoHTTPD.newFixedLengthResponse(Status.NOT_MODIFIED, "application/json", "")
+                        .apply { addHeader("ETag", etag) }
+                }
+                return server.jsonResponse(Status.OK, SwonalJson.encodeToString(JsonObject.serializer(), list.body))
+                    .apply { addHeader("ETag", etag) }
+            }
+            segs.size == 3 && id == "validate" && m == Method.POST ->
+                ThemeLibraryApi.validate(server.readRequestBody(session))
+            segs.size == 3 && id != null && m == Method.GET -> ThemeLibraryApi.get(store, id)
+            segs.size == 3 && id != null && m == Method.PUT ->
+                ThemeLibraryApi.put(store, id, server.readRequestBody(session), serverManaged, IsoTime.nowIso())
+            segs.size == 3 && id != null && m == Method.DELETE -> ThemeLibraryApi.delete(store, id, serverManaged)
+            else -> return server.jsonError(Status.NOT_FOUND, "Unknown API route: /${segs.joinToString("/")}")
+        }
+        val changed = (r.body["changed"] as? JsonPrimitive)?.booleanOrNull == true
+        if (changed) {
+            val revision = (r.body["theme"] as? JsonObject)?.get("revision")?.jsonPrimitive?.longOrNull ?: 0L
+            repo.onThemeLibraryChanged(revision)
+        }
+        val status = Status.values().firstOrNull { it.requestStatus == r.status } ?: Status.INTERNAL_ERROR
+        return server.jsonResponse(status, SwonalJson.encodeToString(JsonObject.serializer(), r.body))
+    }
 
     private fun handleTls(m: Method, segs: List<String>): Response {
         if (m == Method.GET && segs.size == 3 && segs[2] == "ca.crt") {

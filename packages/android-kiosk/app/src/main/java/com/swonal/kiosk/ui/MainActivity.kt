@@ -896,7 +896,7 @@ class MainActivity : AppCompatActivity() {
     private fun renderThemePalette(ui: KioskUiState) {
         val style = ThemeStyleGate.update(ThemeStyle.of(ui.activeThemePack), app.repository.themeStyleMayChange())
         val sysNight = SwonalThemeTokens.isSystemNight(this)
-        val paletteKey = "${ui.activeThemeMode}|${ui.activeAccentHex}|$sysNight|${ui.activeThemePackId}|$style"
+        val paletteKey = "${ui.activeThemeMode}|${ui.activeAccentHex}|$sysNight|${ui.activeThemePackKey}|$style"
         if (paletteKey == lastPaletteKey) return
         lastPaletteKey = paletteKey
         currentPalette = ui.palette(sysNight).withStyle(style)

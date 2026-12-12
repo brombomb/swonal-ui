@@ -107,7 +107,7 @@ class MusicPickerDialog : BaseSwonalDialog() {
                             musicError = st.musicError,
                             themeMode = st.activeThemeMode,
                             accentHex = st.activeAccentHex,
-                            themePackId = st.activeThemePackId
+                            themePackId = st.activeThemePackKey
                         )
                     }
                     .distinctUntilChanged()
@@ -198,7 +198,7 @@ class MusicPickerDialog : BaseSwonalDialog() {
             musicError = st.musicError,
             themeMode = st.activeThemeMode,
             accentHex = st.activeAccentHex,
-            themePackId = st.activeThemePackId
+            themePackId = st.activeThemePackKey
         )
 
         val p = palette

@@ -1,0 +1,839 @@
+[
+    {
+        "file": "author-61-chars.json",
+        "ok": false,
+        "reason": "author must be at most 60 characters",
+        "failures": []
+    },
+    {
+        "file": "author-null.json",
+        "ok": true,
+        "warnings": [],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"\",\n    \"dark\": {}\n}"
+    },
+    {
+        "file": "author-number.json",
+        "ok": false,
+        "reason": "author must be text",
+        "failures": []
+    },
+    {
+        "file": "author-rtl-mark.json",
+        "ok": false,
+        "reason": "author must not contain control or text-direction characters",
+        "failures": []
+    },
+    {
+        "file": "barlow-sharp-dark-only.json",
+        "ok": true,
+        "warnings": [],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"night-shift\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {},\n    \"typography\": {\n        \"family\": \"barlow\"\n    },\n    \"shape\": {\n        \"corners\": \"sharp\"\n    }\n}"
+    },
+    {
+        "file": "compact-one-line.json",
+        "ok": true,
+        "warnings": [],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {}\n}"
+    },
+    {
+        "file": "contrast-canvas-translucent.json",
+        "ok": false,
+        "reason": "contrast check failed: dark: canvas must be opaque",
+        "failures": [
+            "dark: canvas must be opaque"
+        ]
+    },
+    {
+        "file": "contrast-dark-canvas-too-light.json",
+        "ok": false,
+        "reason": "contrast check failed: dark: canvas is too light for a dark variant; dark: textPrimary on canvas is 1.60:1, needs 4.50:1; dark: textMuted on canvas is 1.53:1, needs 4.50:1 (and 33 more)",
+        "failures": [
+            "dark: canvas is too light for a dark variant",
+            "dark: textPrimary on canvas is 1.60:1, needs 4.50:1",
+            "dark: textMuted on canvas is 1.53:1, needs 4.50:1",
+            "dark: textMuted on elevated is 3.07:1, needs 4.50:1",
+            "dark: textMuted on secondary bar is 4.05:1, needs 4.50:1",
+            "dark: idle tick ring on canvas is 1.15:1, needs 1.66:1",
+            "dark: warning text on canvas is 1.05:1, needs 4.50:1",
+            "dark: critical text on canvas is 1.02:1, needs 4.50:1",
+            "dark: success text on canvas is 1.26:1, needs 4.50:1",
+            "dark, Electric Cyan: dial weight on the engaged disk is 1.61:1, needs 4.50:1",
+            "dark, Electric Cyan: accent ink on canvas is 1.19:1, needs 3.00:1",
+            "dark, Hyper Pink: dial weight on the engaged disk is 1.98:1, needs 4.50:1",
+            "dark, Hyper Pink: WEIGHT ON pill label on the engaged disk center is 3.67:1, needs 4.50:1",
+            "dark, Hyper Pink: accent ink on canvas is 2.27:1, needs 3.00:1",
+            "dark, Hyper Pink: accent ink on a selected chip is 4.04:1, needs 4.07:1",
+            "dark, Volt Lime: dial weight on the engaged disk is 1.53:1, needs 4.50:1",
+            "dark, Volt Lime: accent ink on canvas is 1.42:1, needs 3.00:1",
+            "dark, Blaze Orange: dial weight on the engaged disk is 1.82:1, needs 4.50:1",
+            "dark, Blaze Orange: WEIGHT ON pill label on the engaged disk center is 2.84:1, needs 4.50:1",
+            "dark, Blaze Orange: accent ink on canvas is 1.92:1, needs 3.00:1",
+            "dark, Blaze Orange: accent ink on a selected chip is 4.46:1, needs 4.50:1",
+            "dark, Ultra Violet: dial weight on the engaged disk is 1.83:1, needs 4.50:1",
+            "dark, Ultra Violet: WEIGHT ON pill label on the engaged disk center is 3.20:1, needs 4.50:1",
+            "dark, Ultra Violet: accent ink on canvas is 2.53:1, needs 3.00:1",
+            "dark, Ultra Violet: accent ink on a selected chip is 3.40:1, needs 3.46:1",
+            "dark, Emerald Green: dial weight on the engaged disk is 1.73:1, needs 4.50:1",
+            "dark, Emerald Green: WEIGHT ON pill label on the engaged disk center is 2.31:1, needs 4.27:1",
+            "dark, Emerald Green: accent ink on canvas is 1.52:1, needs 3.00:1",
+            "dark, Crimson Red: dial weight on the engaged disk is 1.86:1, needs 4.50:1",
+            "dark, Crimson Red: WEIGHT ON pill label on the engaged disk center is 3.17:1, needs 4.50:1",
+            "dark, Crimson Red: accent ink on canvas is 2.25:1, needs 3.00:1",
+            "dark, Crimson Red: accent ink on a selected chip is 3.88:1, needs 3.93:1",
+            "dark, Dark Blue: dial weight on the engaged disk is 1.94:1, needs 4.50:1",
+            "dark, Dark Blue: WEIGHT ON pill label on the engaged disk center is 4.38:1, needs 4.50:1",
+            "dark, Dark Blue: accent ink on surface solid is 2.52:1, needs 2.53:1",
+            "dark, Dark Blue: accent ink on a selected chip is 2.29:1, needs 2.30:1"
+        ]
+    },
+    {
+        "file": "contrast-light-canvas-too-dark.json",
+        "ok": false,
+        "reason": "contrast check failed: light: canvas is too dark for a light variant; light: textPrimary on canvas is 1.10:1, needs 4.50:1; light: textMuted on canvas is 2.15:1, needs 4.50:1 (and 18 more)",
+        "failures": [
+            "light: canvas is too dark for a light variant",
+            "light: textPrimary on canvas is 1.10:1, needs 4.50:1",
+            "light: textMuted on canvas is 2.15:1, needs 4.50:1",
+            "light: idle tick ring on canvas is 1.26:1, needs 1.51:1",
+            "light: warning text on canvas is 1.27:1, needs 4.50:1",
+            "light: critical text on canvas is 1.70:1, needs 4.50:1",
+            "light: success text on canvas is 1.51:1, needs 4.50:1",
+            "light, Electric Cyan: dial weight on the engaged disk is 1.56:1, needs 4.50:1",
+            "light, Hyper Pink: dial weight on the engaged disk is 1.21:1, needs 4.50:1",
+            "light, Hyper Pink: accent ink on canvas is 1.78:1, needs 3.00:1",
+            "light, Volt Lime: dial weight on the engaged disk is 1.66:1, needs 4.50:1",
+            "light, Blaze Orange: dial weight on the engaged disk is 1.31:1, needs 4.50:1",
+            "light, Blaze Orange: accent ink on canvas is 2.07:1, needs 3.00:1",
+            "light, Ultra Violet: dial weight on the engaged disk is 1.29:1, needs 4.50:1",
+            "light, Ultra Violet: accent ink on canvas is 1.85:1, needs 3.00:1",
+            "light, Emerald Green: dial weight on the engaged disk is 1.40:1, needs 4.50:1",
+            "light, Emerald Green: accent ink on canvas is 2.53:1, needs 3.00:1",
+            "light, Crimson Red: dial weight on the engaged disk is 1.28:1, needs 4.50:1",
+            "light, Crimson Red: accent ink on canvas is 1.87:1, needs 3.00:1",
+            "light, Dark Blue: dial weight on the engaged disk is 1.20:1, needs 4.50:1",
+            "light, Dark Blue: accent ink on canvas is 1.44:1, needs 3.00:1"
+        ]
+    },
+    {
+        "file": "contrast-light-variant-fails.json",
+        "ok": false,
+        "reason": "contrast check failed: light: textMuted on canvas is 1.56:1, needs 4.50:1; light: textMuted on canvas center is 1.82:1, needs 4.50:1; light: textMuted on surface top is 1.81:1, needs 4.50:1 (and 7 more)",
+        "failures": [
+            "light: textMuted on canvas is 1.56:1, needs 4.50:1",
+            "light: textMuted on canvas center is 1.82:1, needs 4.50:1",
+            "light: textMuted on surface top is 1.81:1, needs 4.50:1",
+            "light: textMuted on surface bottom is 1.71:1, needs 4.50:1",
+            "light: textMuted on surface solid is 1.81:1, needs 4.50:1",
+            "light: textMuted on elevated is 1.49:1, needs 4.50:1",
+            "light: textMuted on elevated on a card is 1.52:1, needs 4.50:1",
+            "light: textMuted on secondary bar is 1.62:1, needs 4.50:1",
+            "light: textMuted on dialog is 1.81:1, needs 4.50:1",
+            "light: idle tick ring on canvas is 1.16:1, needs 1.51:1"
+        ]
+    },
+    {
+        "file": "contrast-translucent-text-composited.json",
+        "ok": false,
+        "reason": "contrast check failed: dark: textPrimary on canvas is 2.08:1, needs 4.50:1; dark: textPrimary on canvas center is 2.17:1, needs 4.50:1; dark: textPrimary on surface top is 2.19:1, needs 4.50:1 (and 17 more)",
+        "failures": [
+            "dark: textPrimary on canvas is 2.08:1, needs 4.50:1",
+            "dark: textPrimary on canvas center is 2.17:1, needs 4.50:1",
+            "dark: textPrimary on surface top is 2.19:1, needs 4.50:1",
+            "dark: textPrimary on surface bottom is 2.16:1, needs 4.50:1",
+            "dark: textPrimary on surface solid is 2.16:1, needs 4.50:1",
+            "dark: textPrimary on elevated is 2.23:1, needs 4.50:1",
+            "dark: textPrimary on elevated on a card is 2.23:1, needs 4.50:1",
+            "dark: textPrimary on secondary bar is 2.20:1, needs 4.50:1",
+            "dark: textPrimary on dialog is 2.16:1, needs 4.50:1",
+            "dark: dial weight on the idle disk center is 2.21:1, needs 4.50:1",
+            "dark: dial weight on the idle disk mid is 2.17:1, needs 4.50:1",
+            "dark: dial weight on the idle disk edge is 2.09:1, needs 4.50:1",
+            "dark, Electric Cyan: dial weight on the engaged disk is 2.19:1, needs 4.50:1",
+            "dark, Hyper Pink: dial weight on the engaged disk is 2.13:1, needs 4.50:1",
+            "dark, Volt Lime: dial weight on the engaged disk is 2.19:1, needs 4.50:1",
+            "dark, Blaze Orange: dial weight on the engaged disk is 2.20:1, needs 4.50:1",
+            "dark, Ultra Violet: dial weight on the engaged disk is 2.20:1, needs 4.50:1",
+            "dark, Emerald Green: dial weight on the engaged disk is 2.21:1, needs 4.50:1",
+            "dark, Crimson Red: dial weight on the engaged disk is 2.19:1, needs 4.50:1",
+            "dark, Dark Blue: dial weight on the engaged disk is 2.18:1, needs 4.50:1"
+        ]
+    },
+    {
+        "file": "contrast-unreadable-text.json",
+        "ok": false,
+        "reason": "contrast check failed: dark: textPrimary on canvas is 1.23:1, needs 4.50:1; dark: textMuted on canvas is 1.12:1, needs 4.50:1; dark: textPrimary on canvas center is 1.17:1, needs 4.50:1 (and 30 more)",
+        "failures": [
+            "dark: textPrimary on canvas is 1.23:1, needs 4.50:1",
+            "dark: textMuted on canvas is 1.12:1, needs 4.50:1",
+            "dark: textPrimary on canvas center is 1.17:1, needs 4.50:1",
+            "dark: textMuted on canvas center is 1.07:1, needs 4.50:1",
+            "dark: textPrimary on surface top is 1.12:1, needs 4.50:1",
+            "dark: textMuted on surface top is 1.03:1, needs 4.50:1",
+            "dark: textPrimary on surface bottom is 1.18:1, needs 4.50:1",
+            "dark: textMuted on surface bottom is 1.08:1, needs 4.50:1",
+            "dark: textPrimary on surface solid is 1.16:1, needs 4.50:1",
+            "dark: textMuted on surface solid is 1.06:1, needs 4.50:1",
+            "dark: textPrimary on elevated is 1.05:1, needs 4.50:1",
+            "dark: textMuted on elevated is 1.04:1, needs 4.50:1",
+            "dark: textPrimary on elevated on a card is 1.02:1, needs 4.50:1",
+            "dark: textMuted on elevated on a card is 1.08:1, needs 4.50:1",
+            "dark: textPrimary on secondary bar is 1.11:1, needs 4.50:1",
+            "dark: textMuted on secondary bar is 1.02:1, needs 4.50:1",
+            "dark: textPrimary on dialog is 1.18:1, needs 4.50:1",
+            "dark: textMuted on dialog is 1.08:1, needs 4.50:1",
+            "dark: dial weight on the idle disk center is 1.06:1, needs 4.50:1",
+            "dark: dial unit label on the idle disk center is 1.05:1, needs 4.50:1",
+            "dark: dial weight on the idle disk mid is 1.15:1, needs 4.50:1",
+            "dark: dial unit label on the idle disk mid is 1.11:1, needs 4.50:1",
+            "dark: dial weight on the idle disk edge is 1.22:1, needs 4.50:1",
+            "dark: dial unit label on the idle disk edge is 1.16:1, needs 4.50:1",
+            "dark: idle tick ring on canvas is 1.03:1, needs 1.66:1",
+            "dark, Electric Cyan: dial weight on the engaged disk is 1.08:1, needs 4.50:1",
+            "dark, Hyper Pink: dial weight on the engaged disk is 1.12:1, needs 4.50:1",
+            "dark, Volt Lime: dial weight on the engaged disk is 1.14:1, needs 4.50:1",
+            "dark, Blaze Orange: dial weight on the engaged disk is 1.07:1, needs 4.50:1",
+            "dark, Ultra Violet: dial weight on the engaged disk is 1.08:1, needs 4.50:1",
+            "dark, Emerald Green: dial weight on the engaged disk is 1.02:1, needs 4.50:1",
+            "dark, Crimson Red: dial weight on the engaged disk is 1.08:1, needs 4.50:1",
+            "dark, Dark Blue: dial weight on the engaged disk is 1.13:1, needs 4.50:1"
+        ]
+    },
+    {
+        "file": "corners-bool.json",
+        "ok": false,
+        "reason": "shape.corners must be text",
+        "failures": []
+    },
+    {
+        "file": "crlf-whitespace.json",
+        "ok": true,
+        "warnings": [],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {}\n}"
+    },
+    {
+        "file": "dark-array.json",
+        "ok": false,
+        "reason": "dark must be an object of colors",
+        "failures": []
+    },
+    {
+        "file": "dark-color-fullwidth-digit.json",
+        "ok": false,
+        "reason": "dark.canvas must be a #RRGGBB or #AARRGGBB color",
+        "failures": []
+    },
+    {
+        "file": "dark-color-no-hash.json",
+        "ok": false,
+        "reason": "dark.textPrimary must be a #RRGGBB or #AARRGGBB color",
+        "failures": []
+    },
+    {
+        "file": "dark-color-null.json",
+        "ok": false,
+        "reason": "dark.canvas must be a #RRGGBB or #AARRGGBB color",
+        "failures": []
+    },
+    {
+        "file": "dark-color-number.json",
+        "ok": false,
+        "reason": "dark.textMuted must be a #RRGGBB or #AARRGGBB color",
+        "failures": []
+    },
+    {
+        "file": "dark-color-short.json",
+        "ok": false,
+        "reason": "dark.canvas must be a #RRGGBB or #AARRGGBB color",
+        "failures": []
+    },
+    {
+        "file": "dark-first-bad-color-reported.json",
+        "ok": false,
+        "reason": "dark.textMuted must be a #RRGGBB or #AARRGGBB color",
+        "failures": []
+    },
+    {
+        "file": "dark-missing.json",
+        "ok": false,
+        "reason": "dark is required",
+        "failures": []
+    },
+    {
+        "file": "dark-null.json",
+        "ok": false,
+        "reason": "dark is required",
+        "failures": []
+    },
+    {
+        "file": "dark-string.json",
+        "ok": false,
+        "reason": "dark must be an object of colors",
+        "failures": []
+    },
+    {
+        "file": "deep-31-ok.json",
+        "ok": true,
+        "warnings": [],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"deep-ok\",\n    \"name\": \"A\",\n    \"version\": 1,\n    \"author\": \"\",\n    \"dark\": {}\n}"
+    },
+    {
+        "file": "duplicate-keys-last-wins.json",
+        "ok": true,
+        "warnings": [],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"second\",\n    \"name\": \"Dup\",\n    \"version\": 2,\n    \"author\": \"\",\n    \"dark\": {\n        \"textMuted\": \"#9AA8BD\"\n    }\n}"
+    },
+    {
+        "file": "escaped-format.json",
+        "ok": true,
+        "warnings": [],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"escaped\",\n    \"name\": \"Esc\",\n    \"version\": 1,\n    \"author\": \"\",\n    \"dark\": {}\n}"
+    },
+    {
+        "file": "escaped-slash.json",
+        "ok": false,
+        "reason": "format must be \"swonal-theme\"",
+        "failures": []
+    },
+    {
+        "file": "family-null.json",
+        "ok": true,
+        "warnings": [],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {}\n}"
+    },
+    {
+        "file": "family-number.json",
+        "ok": false,
+        "reason": "typography.family must be text",
+        "failures": []
+    },
+    {
+        "file": "family-object.json",
+        "ok": false,
+        "reason": "typography.family must be text",
+        "failures": []
+    },
+    {
+        "file": "font-empty-is-unknown.json",
+        "ok": true,
+        "warnings": [
+            "typography.family is not a font this app has, so Inter is used"
+        ],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {},\n    \"typography\": {\n        \"family\": \"\"\n    }\n}"
+    },
+    {
+        "file": "font-padded-is-unknown.json",
+        "ok": true,
+        "warnings": [
+            "typography.family is not a font this app has, so Inter is used"
+        ],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {},\n    \"typography\": {\n        \"family\": \" inter\"\n    }\n}"
+    },
+    {
+        "file": "font-uppercase-is-unknown.json",
+        "ok": true,
+        "warnings": [
+            "typography.family is not a font this app has, so Inter is used"
+        ],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {},\n    \"typography\": {\n        \"family\": \"Inter\"\n    }\n}"
+    },
+    {
+        "file": "format-wrong.json",
+        "ok": false,
+        "reason": "format must be \"swonal-theme\"",
+        "failures": []
+    },
+    {
+        "file": "full.json",
+        "ok": true,
+        "warnings": [],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"slate-studio\",\n    \"name\": \"Slate Studio\",\n    \"version\": 3,\n    \"author\": \"kudy\",\n    \"dark\": {\n        \"canvas\": \"#06090E\",\n        \"surfaceSolid\": \"#F00C121E\",\n        \"textMuted\": \"#9AA8BD\"\n    },\n    \"light\": {\n        \"textPrimary\": \"#0B1220\"\n    },\n    \"typography\": {\n        \"family\": \"atkinson-hyperlegible-next\"\n    },\n    \"shape\": {\n        \"corners\": \"round\"\n    }\n}"
+    },
+    {
+        "file": "hex-lowercase-and-alpha.json",
+        "ok": true,
+        "warnings": [],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {\n        \"canvas\": \"#06090E\",\n        \"elevated\": \"#B81A2438\"\n    }\n}"
+    },
+    {
+        "file": "id-41-chars.json",
+        "ok": false,
+        "reason": "id must be 1-40 lowercase letters, digits or dashes, starting with a letter or digit",
+        "failures": []
+    },
+    {
+        "file": "id-leading-dash.json",
+        "ok": false,
+        "reason": "id must be 1-40 lowercase letters, digits or dashes, starting with a letter or digit",
+        "failures": []
+    },
+    {
+        "file": "id-missing.json",
+        "ok": false,
+        "reason": "id must be 1-40 lowercase letters, digits or dashes, starting with a letter or digit",
+        "failures": []
+    },
+    {
+        "file": "id-proto.json",
+        "ok": false,
+        "reason": "id must be 1-40 lowercase letters, digits or dashes, starting with a letter or digit",
+        "failures": []
+    },
+    {
+        "file": "id-reserved-classic.json",
+        "ok": false,
+        "reason": "id \"classic\" belongs to a built-in pack",
+        "failures": []
+    },
+    {
+        "file": "id-reserved-graphite.json",
+        "ok": false,
+        "reason": "id \"graphite\" belongs to a built-in pack",
+        "failures": []
+    },
+    {
+        "file": "id-reserved-high-contrast.json",
+        "ok": false,
+        "reason": "id \"high-contrast\" belongs to a built-in pack",
+        "failures": []
+    },
+    {
+        "file": "id-reserved-midnight.json",
+        "ok": false,
+        "reason": "id \"midnight\" belongs to a built-in pack",
+        "failures": []
+    },
+    {
+        "file": "id-trailing-newline.json",
+        "ok": false,
+        "reason": "id must be 1-40 lowercase letters, digits or dashes, starting with a letter or digit",
+        "failures": []
+    },
+    {
+        "file": "id-uppercase.json",
+        "ok": false,
+        "reason": "id must be 1-40 lowercase letters, digits or dashes, starting with a letter or digit",
+        "failures": []
+    },
+    {
+        "file": "light-array.json",
+        "ok": false,
+        "reason": "light must be an object of colors",
+        "failures": []
+    },
+    {
+        "file": "light-bad-color.json",
+        "ok": false,
+        "reason": "light.dialog must be a #RRGGBB or #AARRGGBB color",
+        "failures": []
+    },
+    {
+        "file": "light-empty.json",
+        "ok": true,
+        "warnings": [],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {},\n    \"light\": {}\n}"
+    },
+    {
+        "file": "light-null.json",
+        "ok": true,
+        "warnings": [],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {}\n}"
+    },
+    {
+        "file": "minimal.json",
+        "ok": true,
+        "warnings": [],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {}\n}"
+    },
+    {
+        "file": "name-40-chars.json",
+        "ok": true,
+        "warnings": [],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {}\n}"
+    },
+    {
+        "file": "name-41-chars.json",
+        "ok": false,
+        "reason": "name must be 1-40 characters",
+        "failures": []
+    },
+    {
+        "file": "name-arabic-letter-mark.json",
+        "ok": false,
+        "reason": "name must not contain control or text-direction characters",
+        "failures": []
+    },
+    {
+        "file": "name-bidi-isolate.json",
+        "ok": false,
+        "reason": "name must not contain control or text-direction characters",
+        "failures": []
+    },
+    {
+        "file": "name-bidi-override.json",
+        "ok": false,
+        "reason": "name must not contain control or text-direction characters",
+        "failures": []
+    },
+    {
+        "file": "name-blank.json",
+        "ok": false,
+        "reason": "name must be 1-40 characters",
+        "failures": []
+    },
+    {
+        "file": "name-bom-kept.json",
+        "ok": true,
+        "warnings": [],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"bom-test\",\n    \"name\": \"﻿Sunrise\",\n    \"version\": 1,\n    \"author\": \"\",\n    \"dark\": {}\n}"
+    },
+    {
+        "file": "name-c1-control.json",
+        "ok": false,
+        "reason": "name must not contain control or text-direction characters",
+        "failures": []
+    },
+    {
+        "file": "name-emoji.json",
+        "ok": true,
+        "warnings": [],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise 🌅\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {}\n}"
+    },
+    {
+        "file": "name-lone-surrogate.json",
+        "ok": true,
+        "warnings": [],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"surrogate\",\n    \"name\": \"A\ud800\",\n    \"version\": 1,\n    \"author\": \"\",\n    \"dark\": {}\n}"
+    },
+    {
+        "file": "name-number.json",
+        "ok": false,
+        "reason": "name must be 1-40 characters",
+        "failures": []
+    },
+    {
+        "file": "name-tab-inside.json",
+        "ok": false,
+        "reason": "name must not contain control or text-direction characters",
+        "failures": []
+    },
+    {
+        "file": "name-trim-kotlin-whitespace.json",
+        "ok": true,
+        "warnings": [],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"trim-test\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"\",\n    \"dark\": {}\n}"
+    },
+    {
+        "file": "name-trimmed.json",
+        "ok": true,
+        "warnings": [],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {}\n}"
+    },
+    {
+        "file": "near-alpha-fail.json",
+        "ok": false,
+        "reason": "contrast check failed: dark, Electric Cyan: dial weight on the engaged disk is 4.49:1, needs 4.50:1; dark, Volt Lime: dial weight on the engaged disk is 4.45:1, needs 4.50:1",
+        "failures": [
+            "dark, Electric Cyan: dial weight on the engaged disk is 4.49:1, needs 4.50:1",
+            "dark, Volt Lime: dial weight on the engaged disk is 4.45:1, needs 4.50:1"
+        ]
+    },
+    {
+        "file": "near-alpha-pass.json",
+        "ok": true,
+        "warnings": [],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {\n        \"textPrimary\": \"#7EF8FAFC\"\n    }\n}"
+    },
+    {
+        "file": "near-dial-fail.json",
+        "ok": false,
+        "reason": "contrast check failed: dark: motor status pill on the idle disk center is 4.49:1, needs 4.50:1",
+        "failures": [
+            "dark: motor status pill on the idle disk center is 4.49:1, needs 4.50:1"
+        ]
+    },
+    {
+        "file": "near-dial-pass.json",
+        "ok": true,
+        "warnings": [],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {\n        \"dialIdleCenter\": \"#454545\"\n    }\n}"
+    },
+    {
+        "file": "near-light-text-fail.json",
+        "ok": false,
+        "reason": "contrast check failed: light: textMuted on elevated is 4.50:1, needs 4.50:1",
+        "failures": [
+            "light: textMuted on elevated is 4.50:1, needs 4.50:1"
+        ]
+    },
+    {
+        "file": "near-light-text-pass.json",
+        "ok": true,
+        "warnings": [],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {},\n    \"light\": {\n        \"textMuted\": \"#666687\"\n    }\n}"
+    },
+    {
+        "file": "no-author.json",
+        "ok": true,
+        "warnings": [],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"\",\n    \"dark\": {}\n}"
+    },
+    {
+        "file": "not-an-object-array.json",
+        "ok": false,
+        "reason": "not a JSON object",
+        "failures": []
+    },
+    {
+        "file": "not-an-object-string.json",
+        "ok": false,
+        "reason": "not a JSON object",
+        "failures": []
+    },
+    {
+        "file": "not-json-bad-escape.json",
+        "ok": false,
+        "reason": "not a JSON object",
+        "failures": []
+    },
+    {
+        "file": "not-json-bom.json",
+        "ok": false,
+        "reason": "not a JSON object",
+        "failures": []
+    },
+    {
+        "file": "not-json-comment.json",
+        "ok": false,
+        "reason": "not a JSON object",
+        "failures": []
+    },
+    {
+        "file": "not-json-empty.json",
+        "ok": false,
+        "reason": "not a JSON object",
+        "failures": []
+    },
+    {
+        "file": "not-json-leading-zero.json",
+        "ok": false,
+        "reason": "not a JSON object",
+        "failures": []
+    },
+    {
+        "file": "not-json-nan.json",
+        "ok": false,
+        "reason": "not a JSON object",
+        "failures": []
+    },
+    {
+        "file": "not-json-nbsp-whitespace.json",
+        "ok": false,
+        "reason": "not a JSON object",
+        "failures": []
+    },
+    {
+        "file": "not-json-raw-newline-in-string.json",
+        "ok": false,
+        "reason": "not a JSON object",
+        "failures": []
+    },
+    {
+        "file": "not-json-single-quotes.json",
+        "ok": false,
+        "reason": "not a JSON object",
+        "failures": []
+    },
+    {
+        "file": "not-json-trailing-comma.json",
+        "ok": false,
+        "reason": "not a JSON object",
+        "failures": []
+    },
+    {
+        "file": "not-json-trailing-text.json",
+        "ok": false,
+        "reason": "not a JSON object",
+        "failures": []
+    },
+    {
+        "file": "not-json-unquoted-value.json",
+        "ok": false,
+        "reason": "not a JSON object",
+        "failures": []
+    },
+    {
+        "file": "order-color-before-shape.json",
+        "ok": false,
+        "reason": "dark.canvas must be a #RRGGBB or #AARRGGBB color",
+        "failures": []
+    },
+    {
+        "file": "order-shape-before-contrast.json",
+        "ok": false,
+        "reason": "shape must be an object",
+        "failures": []
+    },
+    {
+        "file": "order-typography-before-shape.json",
+        "ok": false,
+        "reason": "typography must be an object",
+        "failures": []
+    },
+    {
+        "file": "proto-keys.json",
+        "ok": true,
+        "warnings": [],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"constructor\",\n    \"name\": \"Proto\",\n    \"version\": 1,\n    \"author\": \"\",\n    \"dark\": {}\n}"
+    },
+    {
+        "file": "schema-version-2.json",
+        "ok": false,
+        "reason": "schemaVersion must be 1",
+        "failures": []
+    },
+    {
+        "file": "schema-version-float.json",
+        "ok": false,
+        "reason": "schemaVersion must be 1",
+        "failures": []
+    },
+    {
+        "file": "schema-version-string.json",
+        "ok": false,
+        "reason": "schemaVersion must be 1",
+        "failures": []
+    },
+    {
+        "file": "shape-array.json",
+        "ok": false,
+        "reason": "shape must be an object",
+        "failures": []
+    },
+    {
+        "file": "shape-string.json",
+        "ok": false,
+        "reason": "shape must be an object",
+        "failures": []
+    },
+    {
+        "file": "size-at-cap.json",
+        "ok": true,
+        "warnings": [],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"padded\",\n    \"name\": \"Pad\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {}\n}"
+    },
+    {
+        "file": "size-multibyte-over.json",
+        "ok": false,
+        "reason": "larger than 64 KiB",
+        "failures": []
+    },
+    {
+        "file": "size-one-over.json",
+        "ok": false,
+        "reason": "larger than 64 KiB",
+        "failures": []
+    },
+    {
+        "file": "too-deep.json",
+        "ok": false,
+        "reason": "not a JSON object",
+        "failures": []
+    },
+    {
+        "file": "typography-array.json",
+        "ok": false,
+        "reason": "typography must be an object",
+        "failures": []
+    },
+    {
+        "file": "typography-empty.json",
+        "ok": true,
+        "warnings": [],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {}\n}"
+    },
+    {
+        "file": "typography-null.json",
+        "ok": true,
+        "warnings": [],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {}\n}"
+    },
+    {
+        "file": "typography-number.json",
+        "ok": false,
+        "reason": "typography must be an object",
+        "failures": []
+    },
+    {
+        "file": "typography-string.json",
+        "ok": false,
+        "reason": "typography must be an object",
+        "failures": []
+    },
+    {
+        "file": "unknown-corners.json",
+        "ok": true,
+        "warnings": [
+            "shape.corners is not a corner style this app has, so standard corners are used"
+        ],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {},\n    \"shape\": {\n        \"corners\": \"squircle\"\n    }\n}"
+    },
+    {
+        "file": "unknown-font-and-corners.json",
+        "ok": true,
+        "warnings": [
+            "typography.family is not a font this app has, so Inter is used",
+            "shape.corners is not a corner style this app has, so standard corners are used"
+        ],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {},\n    \"typography\": {\n        \"family\": \"papyrus\"\n    },\n    \"shape\": {\n        \"corners\": \"blob\"\n    }\n}"
+    },
+    {
+        "file": "unknown-font.json",
+        "ok": true,
+        "warnings": [
+            "typography.family is not a font this app has, so Inter is used"
+        ],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {},\n    \"typography\": {\n        \"family\": \"comic-sans\"\n    }\n}"
+    },
+    {
+        "file": "unknown-keys-ignored.json",
+        "ok": true,
+        "warnings": [],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {\n        \"canvas\": \"#06090E\"\n    },\n    \"typography\": {\n        \"family\": \"barlow\"\n    },\n    \"shape\": {\n        \"corners\": \"round\"\n    }\n}"
+    },
+    {
+        "file": "version-bool.json",
+        "ok": false,
+        "reason": "version must be a whole number of at least 1",
+        "failures": []
+    },
+    {
+        "file": "version-exponent.json",
+        "ok": false,
+        "reason": "version must be a whole number of at least 1",
+        "failures": []
+    },
+    {
+        "file": "version-float.json",
+        "ok": false,
+        "reason": "version must be a whole number of at least 1",
+        "failures": []
+    },
+    {
+        "file": "version-large.json",
+        "ok": true,
+        "warnings": [],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 2147483647,\n    \"author\": \"Kevin\",\n    \"dark\": {}\n}"
+    },
+    {
+        "file": "version-too-big.json",
+        "ok": false,
+        "reason": "version must be a whole number of at least 1",
+        "failures": []
+    },
+    {
+        "file": "version-zero.json",
+        "ok": false,
+        "reason": "version must be a whole number of at least 1",
+        "failures": []
+    }
+]

@@ -6,7 +6,6 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import java.util.Locale
 
@@ -16,7 +15,15 @@ sealed class ThemePackParseResult {
      * from a newer app, say): each such field fell back to its default and the pack still applies.
      */
     data class Ok(val pack: ThemePack, val warnings: List<String> = emptyList()) : ThemePackParseResult()
-    data class Rejected(val reason: String) : ThemePackParseResult()
+    /**
+     * A rejected pack: [reason] is one line saying why. When the contrast check failed, [failures] lists
+     * every failed check ([reason] names the first three); otherwise it is empty.
+     */
+    data class Rejected(val reason: String, val failures: List<String> = emptyList()) : ThemePackParseResult() {
+        /** Every reason, one per line: the failed contrast checks, else [reason]. */
+        val reasons: List<String>
+            get() = failures.ifEmpty { listOf(reason) }
+    }
 }
 
 /**
@@ -27,6 +34,10 @@ sealed class ThemePackParseResult {
  *  "author":"swonal","dark":{"canvas":"#0F0E0C",…},"light":{…},
  *  "typography":{"family":"inter"},"shape":{"corners":"round"}}
  * ```
+ *
+ * The text must be strict JSON ([StrictJson]: what any JSON parser reads, the same way), and
+ * `schemaVersion` and `version` plain integers (`1`, not `1.0` or `1e0`), so the home server's port of
+ * this codec (server-app `themePackCodec.ts`) accepts exactly the same files.
  *
  * Colors are `#RRGGBB` or `#AARRGGBB` (alpha first, as Android writes them). `dark` is required and
  * `light` optional; each sets any of the [ThemeColorKey] colors. Unknown keys are ignored anywhere.
@@ -82,6 +93,7 @@ object ThemePackCodec {
         if (text.length > MAX_BYTES || text.toByteArray(Charsets.UTF_8).size > MAX_BYTES) {
             return rejected("larger than 64 KiB")
         }
+        if (!StrictJson.isValid(text)) return rejected("not a JSON object")
         val root = runCatching { Json.parseToJsonElement(text) }.getOrNull() as? JsonObject
             ?: return rejected("not a JSON object")
 
@@ -147,7 +159,7 @@ object ThemePackCodec {
         val failures = ThemePackValidator.failures(pack)
         if (failures.isNotEmpty()) {
             val more = if (failures.size > 3) " (and ${failures.size - 3} more)" else ""
-            return rejected("contrast check failed: " + failures.take(3).joinToString("; ") + more)
+            return ThemePackParseResult.Rejected("contrast check failed: " + failures.take(3).joinToString("; ") + more, failures)
         }
         return ThemePackParseResult.Ok(pack, warnings)
     }
@@ -253,8 +265,9 @@ object ThemePackCodec {
     private fun JsonObject.string(key: String): String? =
         (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
 
+    /** A plain integer literal (`3`, not `3.0`, `3e0` or `"3"`) in Int range, else null. */
     private fun JsonObject.int(key: String): Int? =
-        (this[key] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+        (this[key] as? JsonPrimitive)?.takeIf { !it.isString && it !is JsonNull }?.let { StrictJson.plainInt(it.content) }
 
     private fun rejected(reason: String) = ThemePackParseResult.Rejected(reason)
 }

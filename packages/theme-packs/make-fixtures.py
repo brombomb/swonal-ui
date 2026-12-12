@@ -1,0 +1,185 @@
+"""Writes fixtures/*.json and fixtures/expectations.json (see README.md). Run from anywhere:
+python3 packages/theme-packs/make-fixtures.py, then regenerate results.json on the kiosk side."""
+import json, os, sys
+D = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
+os.makedirs(D, exist_ok=True)
+for f in os.listdir(D):
+    if f.endswith('.json') and f not in ('expectations.json', 'results.json'):
+        os.remove(os.path.join(D, f))
+B = chr(92)
+exp = []
+def base(**over):
+    d = {"format": "swonal-theme", "schemaVersion": 1, "id": "sunrise", "name": "Sunrise", "version": 1, "author": "Kevin", "dark": {}}
+    d.update(over)
+    return d
+def dump(obj, indent=2):
+    return json.dumps(obj, indent=indent, ensure_ascii=False) + "\n"
+def add(name, text, ok, reason=None, warnings=None, note=""):
+    with open(os.path.join(D, name + ".json"), "w", encoding="utf-8", newline="") as fh:
+        fh.write(text)
+    e = {"file": name + ".json", "ok": ok}
+    if reason is not None: e["reason"] = reason
+    if ok: e["warnings"] = warnings or []
+    if note: e["note"] = note
+    exp.append(e)
+
+FONT_W = "typography.family is not a font this app has, so Inter is used"
+CORN_W = "shape.corners is not a corner style this app has, so standard corners are used"
+
+# --- accepted
+add("minimal", dump(base()), True, note="dark {} is Classic dark")
+add("full", dump(base(id="slate-studio", name="Slate Studio", version=3, author="kudy",
+    dark={"canvas": "#06090E", "surfaceSolid": "#F00C121E", "textMuted": "#9AA8BD"},
+    light={"textPrimary": "#0B1220"},
+    typography={"family": "atkinson-hyperlegible-next"}, shape={"corners": "round"})), True)
+add("barlow-sharp-dark-only", dump(base(id="night-shift", typography={"family": "barlow"}, shape={"corners": "sharp"})), True)
+add("no-author", dump({k: v for k, v in base().items() if k != "author"}), True)
+add("author-null", dump(base(author=None)), True)
+add("light-empty", dump(base(light={})), True, note="light {} means Classic light, and it is checked")
+add("light-null", dump(base(light=None)), True)
+add("unknown-font", dump(base(typography={"family": "comic-sans"})), True, warnings=[FONT_W])
+add("unknown-corners", dump(base(shape={"corners": "squircle"})), True, warnings=[CORN_W])
+add("unknown-font-and-corners", dump(base(shape={"corners": "blob"}, typography={"family": "papyrus"})), True,
+    warnings=[FONT_W, CORN_W], note="font warning first whatever the key order")
+add("font-uppercase-is-unknown", dump(base(typography={"family": "Inter"})), True, warnings=[FONT_W])
+add("font-padded-is-unknown", dump(base(typography={"family": " inter"})), True, warnings=[FONT_W])
+add("font-empty-is-unknown", dump(base(typography={"family": ""})), True, warnings=[FONT_W])
+add("typography-null", dump(base(typography=None, shape=None)), True)
+add("typography-empty", dump(base(typography={}, shape={})), True)
+add("family-null", dump(base(typography={"family": None}, shape={"corners": None})), True)
+add("unknown-keys-ignored", dump(base(motion={"speed": 2}, dark={"canvas": "#06090E", "glow": 5, "accentPrimary": "#FF0000"},
+    typography={"family": "barlow", "size": 3}, shape={"corners": "round", "density": "compact"})), True,
+    note="safety and accent keys are not pack keys, so they are ignored like any unknown key")
+add("proto-keys", '{"__proto__": {"x": 1}, "constructor": 5, "format": "swonal-theme", "schemaVersion": 1, "id": "constructor", "name": "Proto", "version": 1, "dark": {"__proto__": "#000000", "toString": 1}}\n', True,
+    note="__proto__ / constructor are plain keys and constructor is not a reserved id")
+add("duplicate-keys-last-wins", '{"format": "swonal-theme", "schemaVersion": 1, "id": "first", "id": "second", "name": "Dup", "version": 1, "version": 2, "dark": {"textMuted": "#000000", "textMuted": "#9AA8BD"}}\n', True,
+    note="a repeated key keeps its last value: id second, version 2, a readable textMuted")
+add("name-trimmed", dump(base(name="  Sunrise  ", author=" Kevin ")), True)
+add("name-trim-kotlin-whitespace", '{"format":"swonal-theme","schemaVersion":1,"id":"trim-test","name":"' + B + 'u001cSunrise' + B + 'u3000","version":1,"dark":{}}\n', True,
+    note="Kotlin's trim removes U+001C and U+3000 (JavaScript's trim keeps U+001C)")
+add("name-bom-kept", '{"format":"swonal-theme","schemaVersion":1,"id":"bom-test","name":"' + B + 'ufeffSunrise","version":1,"dark":{}}\n', True,
+    note="Kotlin's trim keeps U+FEFF (JavaScript's trim removes it); it isn't a hidden character the codec rejects")
+add("name-lone-surrogate", '{"format":"swonal-theme","schemaVersion":1,"id":"surrogate","name":"A' + B + 'ud800","version":1,"dark":{}}\n', True)
+add("name-40-chars", dump(base(name="N" * 40)), True)
+add("name-emoji", dump(base(name="Sunrise " + chr(0x1F305))), True)
+add("hex-lowercase-and-alpha", dump(base(dark={"canvas": "#06090e", "elevated": "#b81a2438"})), True)
+add("version-large", dump(base(version=2147483647)), True)
+add("compact-one-line", json.dumps(base(), separators=(",", ":")), True, note="no newline at the end")
+add("crlf-whitespace", dump(base()).replace("\n", "\r\n"), True)
+add("escaped-slash", '{"format":"swonal' + B + '/theme","schemaVersion":1,"id":"x","name":"A' + B + '/B","version":1,"dark":{}}\n', False, reason='format must be "swonal-theme"')
+add("escaped-format", '{"format":"swonal-' + B + 'u0074heme","schemaVersion":1,"id":"escaped","name":"Esc","version":1,"dark":{}}\n', True)
+
+# --- not strict JSON
+add("not-json-trailing-comma", '{"format":"swonal-theme","schemaVersion":1,"id":"a","name":"A","version":1,"dark":{},}\n', False, reason="not a JSON object")
+add("not-json-unquoted-value", '{"format":"swonal-theme","schemaVersion":1,"id":"a","name":"A","version":1,"dark":{},"motion":fast}\n', False, reason="not a JSON object",
+    note="kotlinx alone would read fast as a value")
+add("not-json-raw-newline-in-string", '{"format":"swonal-theme","schemaVersion":1,"id":"a","name":"A\nB","version":1,"dark":{}}\n', False, reason="not a JSON object")
+add("not-json-comment", '{"format":"swonal-theme", /* c */ "schemaVersion":1,"id":"a","name":"A","version":1,"dark":{}}\n', False, reason="not a JSON object")
+add("not-json-single-quotes", "{'format':'swonal-theme'}\n", False, reason="not a JSON object")
+add("not-json-bad-escape", '{"format":"swonal-theme","schemaVersion":1,"id":"a","name":"A' + B + 'x","version":1,"dark":{}}\n', False, reason="not a JSON object")
+add("not-json-bom", chr(0xFEFF) + json.dumps(base()), False, reason="not a JSON object")
+add("not-json-trailing-text", json.dumps(base()) + " x", False, reason="not a JSON object")
+add("not-json-nbsp-whitespace", json.dumps(base()) + chr(0xA0), False, reason="not a JSON object")
+add("not-json-leading-zero", '{"format":"swonal-theme","schemaVersion":1,"id":"a","name":"A","version":01,"dark":{}}\n', False, reason="not a JSON object")
+add("not-json-nan", '{"format":"swonal-theme","schemaVersion":1,"id":"a","name":"A","version":NaN,"dark":{}}\n', False, reason="not a JSON object")
+add("not-json-empty", "", False, reason="not a JSON object")
+add("not-an-object-array", "[" + json.dumps(base()) + "]", False, reason="not a JSON object")
+add("not-an-object-string", '"swonal-theme"', False, reason="not a JSON object")
+deep = '{"format":"swonal-theme","schemaVersion":1,"id":"a","name":"A","version":1,"dark":{},"deep":' + "[" * 40 + "]" * 40 + "}"
+add("too-deep", deep, False, reason="not a JSON object", note="nesting over 32 levels")
+ok_deep = '{"format":"swonal-theme","schemaVersion":1,"id":"deep-ok","name":"A","version":1,"dark":{},"deep":' + "[" * 31 + "]" * 31 + "}"
+add("deep-31-ok", ok_deep, True, note="the root object is level 1, so 31 nested arrays make 32")
+
+# --- fields
+add("format-wrong", dump(base(format="swonal-skin")), False, reason='format must be "swonal-theme"')
+add("schema-version-2", dump(base(schemaVersion=2)), False, reason="schemaVersion must be 1")
+add("schema-version-string", dump(base(schemaVersion="1")), False, reason="schemaVersion must be 1")
+add("schema-version-float", '{"format":"swonal-theme","schemaVersion":1.0,"id":"a","name":"A","version":1,"dark":{}}\n', False, reason="schemaVersion must be 1")
+add("version-exponent", '{"format":"swonal-theme","schemaVersion":1,"id":"a","name":"A","version":1e0,"dark":{}}\n', False, reason="version must be a whole number of at least 1")
+add("version-float", '{"format":"swonal-theme","schemaVersion":1,"id":"a","name":"A","version":2.0,"dark":{}}\n', False, reason="version must be a whole number of at least 1")
+add("version-zero", dump(base(version=0)), False, reason="version must be a whole number of at least 1")
+add("version-too-big", dump(base(version=2147483648)), False, reason="version must be a whole number of at least 1")
+add("version-bool", dump(base(version=True)), False, reason="version must be a whole number of at least 1")
+add("id-uppercase", dump(base(id="Sunrise")), False, reason="id must be 1-40 lowercase letters")
+add("id-leading-dash", dump(base(id="-sunrise")), False, reason="id must be 1-40 lowercase letters")
+add("id-41-chars", dump(base(id="a" * 41)), False, reason="id must be 1-40 lowercase letters")
+add("id-trailing-newline", dump(base(id="sunrise\n")), False, reason="id must be 1-40 lowercase letters")
+add("id-proto", dump(base(id="__proto__")), False, reason="id must be 1-40 lowercase letters")
+add("id-missing", dump({k: v for k, v in base().items() if k != "id"}), False, reason="id must be 1-40 lowercase letters")
+for rid in ["classic", "graphite", "midnight", "high-contrast"]:
+    add("id-reserved-" + rid, dump(base(id=rid)), False, reason='id "%s" belongs to a built-in pack' % rid)
+add("name-blank", dump(base(name="   ")), False, reason="name must be 1-40 characters")
+add("name-41-chars", dump(base(name="N" * 41)), False, reason="name must be 1-40 characters")
+add("name-number", dump(base(name=5)), False, reason="name must be 1-40 characters")
+add("name-bidi-override", '{"format":"swonal-theme","schemaVersion":1,"id":"a","name":"Sun' + B + 'u202erise","version":1,"dark":{}}\n', False, reason="name must not contain control or text-direction characters")
+add("name-bidi-isolate", '{"format":"swonal-theme","schemaVersion":1,"id":"a","name":"Sun' + B + 'u2067rise","version":1,"dark":{}}\n', False, reason="name must not contain control or text-direction characters")
+add("name-arabic-letter-mark", '{"format":"swonal-theme","schemaVersion":1,"id":"a","name":"Sun' + B + 'u061crise","version":1,"dark":{}}\n', False, reason="name must not contain control or text-direction characters")
+add("name-c1-control", '{"format":"swonal-theme","schemaVersion":1,"id":"a","name":"Sun' + B + 'u0085rise","version":1,"dark":{}}\n', False, reason="name must not contain control or text-direction characters")
+add("name-tab-inside", '{"format":"swonal-theme","schemaVersion":1,"id":"a","name":"Sun' + B + 'trise","version":1,"dark":{}}\n', False, reason="name must not contain control or text-direction characters")
+add("author-number", dump(base(author=7)), False, reason="author must be text")
+add("author-61-chars", dump(base(author="a" * 61)), False, reason="author must be at most 60 characters")
+add("author-rtl-mark", '{"format":"swonal-theme","schemaVersion":1,"id":"a","name":"A","author":"Ke' + B + 'u200fvin","version":1,"dark":{}}\n', False, reason="author must not contain control or text-direction characters")
+add("dark-missing", dump({k: v for k, v in base().items() if k != "dark"}), False, reason="dark is required")
+add("dark-null", dump(base(dark=None)), False, reason="dark is required")
+add("dark-array", dump(base(dark=[])), False, reason="dark must be an object of colors")
+add("dark-string", dump(base(dark="#000000")), False, reason="dark must be an object of colors")
+add("dark-color-null", dump(base(dark={"canvas": None})), False, reason="dark.canvas must be a #RRGGBB or #AARRGGBB color")
+add("dark-color-short", dump(base(dark={"canvas": "#FFF"})), False, reason="dark.canvas must be a #RRGGBB or #AARRGGBB color")
+add("dark-color-no-hash", dump(base(dark={"textPrimary": "FFFFFF"})), False, reason="dark.textPrimary must be a #RRGGBB or #AARRGGBB color")
+add("dark-color-number", dump(base(dark={"textMuted": 16777215})), False, reason="dark.textMuted must be a #RRGGBB or #AARRGGBB color")
+add("dark-color-fullwidth-digit", '{"format":"swonal-theme","schemaVersion":1,"id":"a","name":"A","version":1,"dark":{"canvas":"#00000' + B + 'uff10"}}\n', False, reason="dark.canvas must be a #RRGGBB or #AARRGGBB color")
+add("dark-first-bad-color-reported", dump(base(dark={"canvas": "#06090E", "textMuted": "bad", "textPrimary": "worse"})), False, reason="dark.textMuted must be")
+add("light-array", dump(base(light=["#000000"])), False, reason="light must be an object of colors")
+add("light-bad-color", dump(base(light={"dialog": "#12345"})), False, reason="light.dialog must be a #RRGGBB or #AARRGGBB color")
+add("typography-number", dump(base(typography=5)), False, reason="typography must be an object")
+add("typography-array", dump(base(typography=["inter"])), False, reason="typography must be an object")
+add("typography-string", dump(base(typography="inter")), False, reason="typography must be an object")
+add("family-number", dump(base(typography={"family": 1})), False, reason="typography.family must be text")
+add("family-object", dump(base(typography={"family": {"id": "inter"}})), False, reason="typography.family must be text")
+add("shape-string", dump(base(shape="round")), False, reason="shape must be an object")
+add("shape-array", dump(base(shape=[])), False, reason="shape must be an object")
+add("corners-bool", dump(base(shape={"corners": True})), False, reason="shape.corners must be text")
+add("order-color-before-shape", dump(base(shape=5, dark={"canvas": "nope"})), False, reason="dark.canvas must be", note="colors are checked before typography and shape")
+add("order-typography-before-shape", dump(base(shape=5, typography=5)), False, reason="typography must be an object")
+add("order-shape-before-contrast", dump(base(shape=5, dark={"textPrimary": "#06090E"})), False, reason="shape must be an object")
+
+# --- contrast
+add("contrast-unreadable-text", dump(base(dark={"textPrimary": "#1A2030", "textMuted": "#141820"})), False,
+    reason="contrast check failed: dark: textPrimary on canvas is", note="many failures: the reason names three and counts the rest")
+add("contrast-canvas-translucent", dump(base(dark={"canvas": "#8006090E"})), False, reason="contrast check failed: dark: canvas must be opaque")
+add("contrast-dark-canvas-too-light", dump(base(dark={"canvas": "#C8C8C8"})), False, reason="dark: canvas is too light for a dark variant")
+add("contrast-light-canvas-too-dark", dump(base(light={"canvas": "#202020"})), False, reason="light: canvas is too dark for a light variant")
+add("contrast-light-variant-fails", dump(base(light={"textMuted": "#C0C0C0"})), False, reason="contrast check failed: light: textMuted on canvas is")
+add("contrast-translucent-text-composited", dump(base(dark={"textPrimary": "#40F8FAFC"})), False,
+    reason="contrast check failed: dark: textPrimary on canvas is", note="#F8FAFC passes; at 25% alpha it is composited first and fails")
+
+# Near the 4.5:1 line, computed so both implementations must agree to the last digit of the colors.
+add("near-light-text-pass", dump(base(light={"textMuted": "#666687"})), True, note="textMuted on elevated is 4.506:1")
+add("near-light-text-fail", dump(base(light={"textMuted": "#666688"})), False,
+    reason="contrast check failed: light: textMuted on elevated is 4.50:1, needs 4.50:1", note="4.4993:1, printed as 4.50")
+add("near-alpha-pass", dump(base(dark={"textPrimary": "#7EF8FAFC"})), True, note="translucent text, composited before measuring")
+add("near-alpha-fail", dump(base(dark={"textPrimary": "#7DF8FAFC"})), False,
+    reason="contrast check failed: dark, Electric Cyan: dial weight on the engaged disk is 4.49:1, needs 4.50:1")
+add("near-dial-pass", dump(base(dark={"dialIdleCenter": "#454545"})), True)
+add("near-dial-fail", dump(base(dark={"dialIdleCenter": "#464646"})), False,
+    reason="contrast check failed: dark: motor status pill on the idle disk center is 4.49:1, needs 4.50:1")
+
+# --- size
+def padded(total, name="Pad"):
+    head = json.dumps(base(id="padded", name=name), separators=(",", ":"), ensure_ascii=False)
+    # pad with spaces inside the object, before the closing brace
+    body = head[:-1]
+    tail = "}"
+    pad = total - len((body + tail).encode("utf-8"))
+    assert pad >= 0
+    return body + " " * pad + tail
+add("size-at-cap", padded(65536), True, note="exactly 65536 UTF-8 bytes")
+add("size-one-over", padded(65537), False, reason="larger than 64 KiB")
+t = padded(65537, name="Pad" + chr(0xE9))  # e-acute is 2 UTF-8 bytes, 1 UTF-16 unit
+assert len(t) == 65536
+add("size-multibyte-over", t, False, reason="larger than 64 KiB", note="65536 characters but 65537 UTF-8 bytes")
+
+json.dump({"generatedBy": "see README.md (fixtures are hand-designed, written by a script, then committed)", "fixtures": exp},
+          open(os.path.join(D, "expectations.json"), "w"), indent=2, ensure_ascii=True)
+open(os.path.join(D, "expectations.json"), "a").write("\n")
+print(len(exp))

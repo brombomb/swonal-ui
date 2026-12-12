@@ -4,7 +4,9 @@ import android.os.SystemClock
 import com.swonal.kiosk.audio.SwonalSoundEngine
 import com.swonal.kiosk.db.ExerciseCatalog
 import com.swonal.kiosk.db.SwonalDatabase
+import com.swonal.kiosk.db.DbThemeLibraryStore
 import com.swonal.kiosk.db.countDirtySyncRows
+import com.swonal.kiosk.db.themeLibrarySnapshot
 import com.swonal.kiosk.db.history.prEventsForSession
 import com.swonal.kiosk.engine.LocalAiCoachEngine
 import com.swonal.kiosk.engine.LocalWorkoutEngine
@@ -27,7 +29,11 @@ import com.swonal.kiosk.receiver.MotorBootOutcome
 import com.swonal.kiosk.social.LocalNostrSwocialEngine
 import com.swonal.kiosk.theme.SwonalPalette
 import com.swonal.kiosk.theme.SwonalThemeTokens
+import com.swonal.kiosk.theme.ThemeChoices
+import com.swonal.kiosk.theme.ThemeLibraryEntry
 import com.swonal.kiosk.theme.ThemePack
+import com.swonal.kiosk.theme.ThemePackCodec
+import com.swonal.kiosk.theme.ThemePackParseResult
 import com.swonal.kiosk.theme.ThemePacks
 import com.swonal.kiosk.util.IsoTime
 import com.swonal.kiosk.util.PlaintextTestCipher
@@ -161,7 +167,12 @@ data class KioskUiState(
     /** Each lifter's workout-screen layout (kiosk-local), keyed by user id; absent = today's layout. */
     val workoutLayoutByUser: Map<String, com.swonal.kiosk.model.WorkoutLayout> = emptyMap(),
     /** Per-profile theme pack ids as stored on this kiosk, keyed by user id (missing = Classic). */
-    val themePackByUser: Map<String, String> = emptyMap()
+    val themePackByUser: Map<String, String> = emptyMap(),
+    /**
+     * The household theme library's live themes, each re-validated by this kiosk's codec (one it
+     * can't use has no pack). The home server's copy in server sync mode, this kiosk's own otherwise.
+     */
+    val themeLibrary: List<ThemeLibraryEntry> = emptyList()
 ) {
     val activeUser: User?
         get() = users.firstOrNull { it.id == sessionState.activeUserId } ?: users.firstOrNull()
@@ -194,21 +205,34 @@ data class KioskUiState(
     val activeAccentHex: String
         get() = activeUser?.accentColor ?: "#00F0FF"
 
-    /** The active lifter's theme pack id: a built-in pack's, Classic when unset or unknown. */
+    /**
+     * The active lifter's theme pack id: a built-in pack's or a usable library theme's; Classic when
+     * unset, unknown, deleted or rejected by this kiosk (the stored id is kept, see [themePackByUser]).
+     */
     val activeThemePackId: String
-        get() = themePackIdFor(activeUser?.id)
+        get() = activeThemePack.id
 
-    /** The active lifter's theme pack (Classic when unset or unknown): its colors, font family and corners. */
+    /** The active lifter's theme pack (Classic when unset or unusable): its colors, font family and corners. */
     val activeThemePack: ThemePack
-        get() = ThemePacks.byIdOrClassic(activeThemePackId)
+        get() = themePackFor(activeUser?.id)
 
-    /** [userId]'s theme pack id: a built-in pack's, Classic when unset or unknown. */
-    fun themePackIdFor(userId: String?): String =
-        ThemePacks.byIdOrClassic(userId?.let { themePackByUser[it] }).id
+    /**
+     * Changes whenever what the active lifter's pack looks like may have changed: its id, and for a
+     * library theme its version and content (an update to the selected theme applies in place).
+     */
+    val activeThemePackKey: String
+        get() = activeThemePack.let { "${it.id}@${it.version}#${it.hashCode()}" }
+
+    /** [userId]'s theme pack (see [ThemeChoices.resolve]). */
+    fun themePackFor(userId: String?): ThemePack =
+        ThemeChoices.resolve(userId?.let { themePackByUser[it] }, themeLibrary)
+
+    /** [userId]'s theme pack id: a built-in pack's or a usable library theme's, Classic otherwise. */
+    fun themePackIdFor(userId: String?): String = themePackFor(userId).id
 
     /** The active lifter's palette: their mode (with [systemNight]), accent and theme pack. */
     fun palette(systemNight: Boolean): SwonalPalette =
-        SwonalThemeTokens.resolve(activeThemeMode, activeAccentHex, systemNight, activeThemePackId)
+        SwonalThemeTokens.resolve(activeThemeMode, activeAccentHex, systemNight, activeThemePack)
 
     val preferredMusicProvider: String
         get() = activeUser?.preferredMusicProvider?.ifBlank { "spotify" } ?: "spotify"
@@ -1024,7 +1048,8 @@ class SwonalRepository(
             refreshAppState()
             syncMotorAccessoryAfterHydration()
         },
-        onWorkoutQueued = { payload -> deliverSyncedQueuedWorkout(payload) }
+        onWorkoutQueued = { payload -> deliverSyncedQueuedWorkout(payload) },
+        onThemeLibraryChanged = { revision -> onThemeLibraryChanged(revision) }
     )
 
     init {
@@ -2308,6 +2333,7 @@ class SwonalRepository(
             noteActiveLifterShown(_uiStateFlow.value.activeUser?.id)
             refreshAutoCompleteSettings(state.users)
             refreshRestTimerSettings(state.users)
+            refreshThemeLibrary()
             // Every lifter's default, so starting another lifter's routine or a partner rotation
             // resolves their attachment without waiting for them to become the active user first.
             loadPreferredAccessories(state.users.map { it.id })
@@ -8739,21 +8765,54 @@ class SwonalRepository(
     /**
      * Saves [packId] as the theme pack of [forUserId], the lifter the settings card shows (kiosk only,
      * not synced). Applies at once, like an accent change: the main screen and every dialog re-resolve
-     * the palette. Refused (false) while the kiosk is locked, with no lifter active, once another lifter
-     * is active (a Work-In rotation or a switch since the card was drawn), or for an unknown id.
+     * the palette. [packId] is a built-in's or a usable library theme's. Refused (false) while the kiosk
+     * is locked, with no lifter active, once another lifter is active (a Work-In rotation or a switch
+     * since the card was drawn), or for any other id.
      */
     fun setThemePack(forUserId: String?, packId: String): Boolean {
         val ui = _uiStateFlow.value
         if (ui.authRequired) return false
         val uid = ui.activeUser?.id ?: return false
         if (forUserId != uid) return false
-        val pack = ThemePacks.byIdOrNull(packId) ?: return false
+        val pack = ThemePacks.byIdOrNull(packId)
+            ?: ui.themeLibrary.firstOrNull { it.id == packId }?.pack
+            ?: return false
         prefs.setThemePackId(uid, pack.id)
         _uiStateFlow.update {
             val next = if (pack.id == ThemePacks.CLASSIC_ID) it.themePackByUser - uid else it.themePackByUser + (uid to pack.id)
             it.copy(themePackByUser = next)
         }
         return true
+    }
+
+    /** The household theme library on this kiosk's database (see [DbThemeLibraryStore]). */
+    val themeLibraryStore: DbThemeLibraryStore by lazy { DbThemeLibraryStore(localDb) }
+
+    // Each stored pack text's parse result, so a refresh only re-validates what changed.
+    private val themeParseCache = java.util.concurrent.ConcurrentHashMap<String, ThemePackParseResult>()
+
+    /**
+     * Reads the library from this kiosk's database and publishes it, each theme re-validated with
+     * this app's codec. When the active lifter's selected theme changed (an update, a deletion, a
+     * theme that no longer passes), the palette key changes and the main screen applies it in place,
+     * the same way a pick from the picker does.
+     */
+    suspend fun refreshThemeLibrary() {
+        val snapshot = runCatching { localDb.themeLibrarySnapshot() }.getOrNull() ?: return
+        val entries = withContext(Dispatchers.Default) {
+            val live = snapshot.themes.filter { !it.deleted }
+            themeParseCache.keys.retainAll(live.mapNotNull { it.json }.toSet())
+            live.mapNotNull { record ->
+                ThemeLibraryEntry.of(record) { json -> themeParseCache.getOrPut(json) { ThemePackCodec.parse(json) } }
+            }
+        }
+        _uiStateFlow.update { if (it.themeLibrary == entries) it else it.copy(themeLibrary = entries) }
+    }
+
+    /** After the library changed here or was fetched from the home server: publish it and tell the local Companion. */
+    suspend fun onThemeLibraryChanged(revision: Long) {
+        refreshThemeLibrary()
+        emitLocalBroadcast("themes_updated") { put("revision", revision) }
     }
 
     fun createHouseholdUser(name: String, accentHex: String) {

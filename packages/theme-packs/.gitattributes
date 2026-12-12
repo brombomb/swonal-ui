@@ -1,0 +1,2 @@
+# The fixtures are compared byte for byte (line endings, BOMs and all): never convert them.
+* -text

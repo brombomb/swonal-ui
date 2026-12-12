@@ -169,6 +169,41 @@ export async function runStartupSchemaUpgrades(
     logError('[schema] adding User columns failed; not starting:', err);
     throw err;
   }
+  try {
+    await ensureHouseholdThemeTable(client, log);
+  } catch (err) {
+    // Only the theme library needs it: everything else still works.
+    logError('[schema] adding the HouseholdTheme table failed:', err);
+  }
+}
+
+/**
+ * The HouseholdTheme table (the theme library), exactly as `prisma db push` creates it. Added to an
+ * existing database (one with a User table) that updated without `db push`; a database without the
+ * User table is left alone (a fresh install gets everything from `db push`). Returns whether it was
+ * added. IF NOT EXISTS: the other process (HTTP server or MCP stdio) may add it at the same time.
+ */
+export async function ensureHouseholdThemeTable(
+  client: PrismaClient,
+  log: (message: string) => void = console.log
+): Promise<boolean> {
+  const user = await client.$queryRawUnsafe<Array<{ name: string }>>('PRAGMA table_info("User")');
+  if (user.length === 0) return false;
+  const existing = await client.$queryRawUnsafe<Array<{ name: string }>>('PRAGMA table_info("HouseholdTheme")');
+  if (existing.length > 0) return false;
+  await client.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS "HouseholdTheme" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "version" INTEGER NOT NULL,
+    "name" TEXT NOT NULL,
+    "author" TEXT NOT NULL DEFAULT '',
+    "json" TEXT,
+    "deleted" BOOLEAN NOT NULL DEFAULT false,
+    "revision" INTEGER NOT NULL,
+    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" DATETIME NOT NULL
+)`);
+  log('[schema] added table HouseholdTheme');
+  return true;
 }
 
 /** WorkoutTemplate columns added after the first release, as `prisma db push` creates them (nullable). */
