@@ -1,10 +1,10 @@
 package com.swonal.kiosk.receiver
 
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
-import org.junit.Test
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
 
 class DaemonDeployerTest {
     private val hash = "a".repeat(64)
@@ -33,17 +33,9 @@ class DaemonDeployerTest {
     @Test
     fun rejectsUnsafeInput() {
         for (bad in listOf("/tmp/x; rm -rf /", "/tmp/../x", "relative")) {
-            try {
-                DaemonDeployer.deployCommand(bad, hash, false)
-                fail("accepted $bad")
-            } catch (_: IllegalArgumentException) {
-            }
+            assertThrows(IllegalArgumentException::class.java, { DaemonDeployer.deployCommand(bad, hash, false) }, "accepted $bad")
         }
-        try {
-            DaemonDeployer.deployCommand(stage, "abc'; reboot", false)
-            fail("accepted bad hash")
-        } catch (_: IllegalArgumentException) {
-        }
+        assertThrows(IllegalArgumentException::class.java) { DaemonDeployer.deployCommand(stage, "abc'; reboot", false) }
     }
 
     @Test
