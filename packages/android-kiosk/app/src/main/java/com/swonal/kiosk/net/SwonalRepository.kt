@@ -9670,10 +9670,10 @@ class SwonalRepository(
         if (stockHandoffBlockedByBoot()) return false
         var ok = localDaemon.switchToStockModeDirect()
         if (!ok && localDaemon.fetchDirectHealth() == null) {
-            // The daemon is not running (never installed, or stopped), so nothing of ours holds the
-            // motor and there is nothing to hand off. Re-enable the stock motor service and apps
-            // with root and open Stock Tonal, as the daemon's handoff would. A daemon that answers
-            // but refuses (e.g. weight engaged) never reaches this path.
+            // The daemon doesn't answer. If it isn't installed (or stock already has the motor),
+            // nothing of ours holds the motor: re-enable the stock motor service and apps with root
+            // and open Stock Tonal, as the daemon's handoff would. A daemon that answers but refuses
+            // (e.g. weight engaged), or one that is installed and may be restarting, never gets this.
             ok = withContext(Dispatchers.IO) {
                 runCatching {
                     StockHandoffFallback.returnMotorToStock(

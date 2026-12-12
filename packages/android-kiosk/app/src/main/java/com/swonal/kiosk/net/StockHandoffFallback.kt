@@ -1,6 +1,7 @@
 package com.swonal.kiosk.net
 
 import com.swonal.kiosk.receiver.BootPlanner
+import com.swonal.kiosk.receiver.DaemonPresence
 import com.swonal.kiosk.receiver.MotorStateCheck
 import com.swonal.kiosk.receiver.StockServiceState
 import com.swonal.kiosk.util.BoundedShell
@@ -32,10 +33,39 @@ object StockHandoffFallback {
     fun returnedToStock(check: MotorStateCheck?): Boolean = check?.stockService == StockServiceState.ENABLED
 
     /**
+     * Whether the kiosk may give the motor back to stock itself. A silent `/health` is not enough: a
+     * daemon that crashed is silent while its supervisor restarts it, and re-enabling the stock service
+     * under it can put two owners on the motor port (see swonal PR #245). So one of:
+     * - the install probe positively found no daemon ([DaemonPresence.NOT_FOUND]; UNKNOWN, i.e. su failed
+     *   or timed out, is not enough);
+     * - the stock motor service already reads enabled ([before]), so `pm enable` changes nothing about who
+     *   owns the motor, and the supervisor doesn't restart a daemon while it is. That is "Take over motor
+     *   on boot" off with a daemon installed but not running.
+     */
+    fun mayReturnMotorToStock(daemon: DaemonPresence, before: MotorStateCheck?): Boolean =
+        daemon == DaemonPresence.NOT_FOUND || returnedToStock(before)
+
+    /** The boot hook's read-only install probe ([BootPlanner.daemonProbeCommand]). */
+    fun probeDaemonInstall(su: (String) -> BoundedShell.Result): DaemonPresence {
+        val result = su(BootPlanner.daemonProbeCommand())
+        return BootPlanner.parseDaemonProbe(result.exitCode, result.stdout, result.timedOut)
+    }
+
+    /**
      * Re-enables the stock motor service and apps, reads the state back, and launches Stock Tonal
-     * only when the stock service reads enabled. True when it does.
+     * only when the stock service reads enabled. True when it does. Does nothing unless
+     * [mayReturnMotorToStock].
      */
     fun returnMotorToStock(su: (String) -> BoundedShell.Result, log: (String) -> Unit): Boolean {
+        val daemon = probeDaemonInstall(su)
+        val before = if (daemon == DaemonPresence.NOT_FOUND) null else readMotorState(su)
+        if (!mayReturnMotorToStock(daemon, before)) {
+            log(
+                "Daemon not answering but install probe says $daemon and the stock motor service reads " +
+                    "${before?.stockService}: not re-enabling stock under a daemon that may be restarting"
+            )
+            return false
+        }
         // TODO(device check): this doesn't reset /dev/ttyACM0, which an earlier take-over left root 0600
         // (the daemon's handoff runs `chmod 0666` on it). Check on a Tonal whether the stock motor service
         // can open the port after this without a reboot.

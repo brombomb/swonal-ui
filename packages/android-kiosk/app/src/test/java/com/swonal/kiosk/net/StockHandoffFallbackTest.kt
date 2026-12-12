@@ -1,6 +1,7 @@
 package com.swonal.kiosk.net
 
 import com.swonal.kiosk.receiver.BootPlanner
+import com.swonal.kiosk.receiver.DaemonPresence
 import com.swonal.kiosk.util.BoundedShell
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -12,6 +13,9 @@ class StockHandoffFallbackTest {
 
     private val ok = BoundedShell.Result(0, "", "", timedOut = false)
     private val timedOut = BoundedShell.Result(-1, "", "", timedOut = true)
+    private val probeAbsent = BoundedShell.Result(0, "swonal-daemon-probe:absent", "", false)
+    private val probeInstalled =
+        BoundedShell.Result(0, "swonal-daemon-probe:found:/data/swonal/packages/tonal-daemon/src/main.py", "", false)
 
     private fun check(stock: String) = BoundedShell.Result(
         0,
@@ -33,10 +37,21 @@ class StockHandoffFallbackTest {
 
     @Test
     fun `launches Stock Tonal only after the stock service reads enabled`() {
-        val su = FakeSu { if (it == BootPlanner.motorStateCheckCommand()) check("enabled") else ok }
+        val su = FakeSu {
+            when (it) {
+                BootPlanner.daemonProbeCommand() -> probeAbsent
+                BootPlanner.motorStateCheckCommand() -> check("enabled")
+                else -> ok
+            }
+        }
         assertTrue(run(su))
         assertEquals(
-            listOf(BootPlanner.RETURN_MOTOR_TO_STOCK, BootPlanner.motorStateCheckCommand(), StockHandoffFallback.LAUNCH_STOCK_TONAL),
+            listOf(
+                BootPlanner.daemonProbeCommand(),
+                BootPlanner.RETURN_MOTOR_TO_STOCK,
+                BootPlanner.motorStateCheckCommand(),
+                StockHandoffFallback.LAUNCH_STOCK_TONAL
+            ),
             su.commands
         )
     }
@@ -45,7 +60,13 @@ class StockHandoffFallbackTest {
     fun `pm enable exiting 0 is not success when the stock service still reads disabled`() {
         // RETURN_MOTOR_TO_STOCK ends in `|| true`: it exits 0 even when `pm enable` failed.
         for (after in listOf(check("disabled"), check("unknown"), timedOut, BoundedShell.Result(2, "swonal-motor-check:not-root", "", false))) {
-            val su = FakeSu { if (it == BootPlanner.motorStateCheckCommand()) after else ok }
+            val su = FakeSu {
+                when (it) {
+                    BootPlanner.daemonProbeCommand() -> probeAbsent
+                    BootPlanner.motorStateCheckCommand() -> after
+                    else -> ok
+                }
+            }
             assertFalse(run(su), "$after")
             assertFalse(StockHandoffFallback.LAUNCH_STOCK_TONAL in su.commands, "launched Stock Tonal after $after")
         }
@@ -55,6 +76,7 @@ class StockHandoffFallbackTest {
     fun `a failed launch still reports the motor returned to stock`() {
         val su = FakeSu {
             when (it) {
+                BootPlanner.daemonProbeCommand() -> probeAbsent
                 BootPlanner.motorStateCheckCommand() -> check("enabled")
                 StockHandoffFallback.LAUNCH_STOCK_TONAL -> BoundedShell.Result(1, "", "monkey: not found", false)
                 else -> ok
@@ -69,5 +91,51 @@ class StockHandoffFallbackTest {
         assertTrue(launch.contains("monkey -p ${BootPlanner.STOCK_APP_PACKAGE} -c android.intent.category.LAUNCHER 1"))
         assertTrue(launch.contains("appops set com.swonal.kiosk SYSTEM_ALERT_WINDOW allow"))
         assertFalse(launch.contains("pm "), "launch must not change package state")
+    }
+
+    @Test
+    fun `an installed daemon that is silent never gets the stock service re-enabled under it`() {
+        // e.g. crashed, with its supervisor about to restart it; and a probe that failed is no answer either
+        val unknown = BoundedShell.Result(2, "swonal-daemon-probe:not-root", "", false)
+        for (probe in listOf(probeInstalled, unknown, timedOut)) {
+            for (stock in listOf("disabled", "unknown")) {
+                val su = FakeSu {
+                    when (it) {
+                        BootPlanner.daemonProbeCommand() -> probe
+                        BootPlanner.motorStateCheckCommand() -> check(stock)
+                        else -> ok
+                    }
+                }
+                assertFalse(run(su), "probe=$probe stock=$stock")
+                assertEquals(listOf(BootPlanner.daemonProbeCommand(), BootPlanner.motorStateCheckCommand()), su.commands)
+            }
+        }
+    }
+
+    @Test
+    fun `an installed daemon with the stock service already enabled can still open Stock Tonal`() {
+        // "Take over motor on boot" off: the boot hook re-enabled stock and the daemon isn't running.
+        val su = FakeSu {
+            when (it) {
+                BootPlanner.daemonProbeCommand() -> probeInstalled
+                BootPlanner.motorStateCheckCommand() -> check("enabled")
+                else -> ok
+            }
+        }
+        assertTrue(run(su))
+        assertTrue(StockHandoffFallback.LAUNCH_STOCK_TONAL in su.commands)
+    }
+
+    @Test
+    fun `may return to stock only when no daemon is installed or stock already has the motor`() {
+        val enabled = BootPlanner.parseMotorStateCheck(0, check("enabled").stdout)
+        val disabled = BootPlanner.parseMotorStateCheck(0, check("disabled").stdout)
+        assertTrue(StockHandoffFallback.mayReturnMotorToStock(DaemonPresence.NOT_FOUND, null))
+        assertTrue(StockHandoffFallback.mayReturnMotorToStock(DaemonPresence.NOT_FOUND, disabled))
+        assertTrue(StockHandoffFallback.mayReturnMotorToStock(DaemonPresence.INSTALLED, enabled))
+        assertFalse(StockHandoffFallback.mayReturnMotorToStock(DaemonPresence.INSTALLED, disabled))
+        assertFalse(StockHandoffFallback.mayReturnMotorToStock(DaemonPresence.INSTALLED, null))
+        assertFalse(StockHandoffFallback.mayReturnMotorToStock(DaemonPresence.UNKNOWN, disabled))
+        assertFalse(StockHandoffFallback.mayReturnMotorToStock(DaemonPresence.UNKNOWN, null))
     }
 }
