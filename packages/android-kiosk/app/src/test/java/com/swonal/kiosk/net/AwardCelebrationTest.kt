@@ -3,6 +3,7 @@ package com.swonal.kiosk.net
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.sqlite.execSQL
+import com.swonal.kiosk.achievements.AwardIcons
 import com.swonal.kiosk.achievements.AwardId
 import com.swonal.kiosk.achievements.AwardText
 import com.swonal.kiosk.achievements.EarnedAward
@@ -140,7 +141,7 @@ class AwardCelebrationTest {
             listOf<PrCelebration.Event>(
                 PrCelebration.Award(
                     title = "10 workouts done", points = 25, moreCount = 1, scoreFrom = 10, scoreTo = 45,
-                    big = true, lifterName = null, accentHex = ACCENT, key = "set-1"
+                    big = true, lifterName = null, accentHex = ACCENT, key = "set-1", icon = WORKOUTS_ICON
                 )
             ),
             checks.emitted
@@ -155,7 +156,7 @@ class AwardCelebrationTest {
         assertEquals(
             listOf<PrCelebration.Event>(
                 pr.copy(key = "set-1"),
-                pr.copy(award = PrCelebration.AwardSummary("10 workouts done", 25, 0), key = "set-1")
+                pr.copy(award = PrCelebration.AwardSummary("10 workouts done", 25, 0, WORKOUTS_ICON), key = "set-1")
             ),
             checks.emitted
         )
@@ -547,7 +548,7 @@ class AwardCelebrationTest {
 
     private fun awardCard(setId: String, accent: String, lifterName: String? = null) = PrCelebration.Award(
         title = "10 workouts done", points = 25, moreCount = 1, scoreFrom = 10, scoreTo = 60,
-        big = true, lifterName = lifterName, accentHex = accent, key = setId
+        big = true, lifterName = lifterName, accentHex = accent, key = setId, icon = WORKOUTS_ICON
     )
 
     @Test
@@ -573,7 +574,7 @@ class AwardCelebrationTest {
         assertEquals("New PR!", prCard.headline)
         assertEquals(setId, prCard.key)
         assertNull(prCard.award)
-        assertEquals(prCard.copy(award = PrCelebration.AwardSummary("10 workouts done", 25, 1)), shown[1])
+        assertEquals(prCard.copy(award = PrCelebration.AwardSummary("10 workouts done", 25, 1, WORKOUTS_ICON)), shown[1])
     }
 
     @Test
@@ -625,7 +626,7 @@ class AwardCelebrationTest {
         val prCard = shown[0] as PrCelebration.Celebrate
         assertEquals(res.setLog.id, prCard.key)
         assertNull(prCard.award)
-        assertEquals(prCard.copy(award = PrCelebration.AwardSummary("10 workouts done", 25, 1)), shown[1])
+        assertEquals(prCard.copy(award = PrCelebration.AwardSummary("10 workouts done", 25, 1, WORKOUTS_ICON)), shown[1])
     }
 
     @Test
@@ -734,6 +735,9 @@ class AwardCelebrationTest {
         const val BENCH = "ex-bench"
         const val WORKOUT = "w-today"
         const val ACCENT = "#FF007A"
+
+        /** The top award's icon in these celebrations (10 workouts), which the overlay draws. */
+        val WORKOUTS_ICON = AwardIcons.of(AwardId.WORKOUTS)
         /** As `PrCelebrationOverlay`'s: how many replaced keys it remembers. */
         const val OVERLAY_EARLIER_KEYS = 8
 

@@ -32,8 +32,9 @@ import java.util.TimeZone
 
 /**
  * Awards tab, top to bottom: the lifter's score as the headline of the "Awards" title row; the Weekly
- * streak section (current and longest streak, and what this week still needs); the awards closest to
- * done ("Next up"); then every ladder and badge ([AwardsCollection]). Everything is computed from
+ * streak section (current and longest streak, and what this week still needs); the trophy case, every
+ * award earned so far ([AwardsTrophyCase]); the awards closest to done ("Next up"); then every ladder and
+ * badge ([AwardsCollection]). Every award shows its round icon badge ([awardIconBadge]). Everything is computed from
  * History data by [awardsFor]; a failed read shows an error row, never zeros.
  */
 class AwardsTab : HistoryPage {
@@ -287,7 +288,8 @@ private class AwardsPanel(
         memory.beginView()
         body.removeAllViews()
         renderHeader(AwardsTabModel.header(state, key.weekStart))
-        renderNextUp(AwardsTabModel.nextUp(state.progress, key.unit))
+        AwardsTrophyCase(host, ::sectionTitle).render(body, state, key)
+        renderNextUp(AwardsTabModel.nextUp(state.progress, state.earned, key.unit))
         AwardsCollection(host, ::sectionTitle).render(body, state, key)
         hasContent = true
         // After layout, so the content is tall enough to scroll back to where it was.
@@ -364,9 +366,14 @@ private class AwardsPanel(
         rows.forEach { body.addView(nextUpRow(it)) }
     }
 
-    /** Name and points on top, the progress bar under them, the numbers at the end of the bar. */
+    /**
+     * The award's icon badge, then its name and points over the progress bar, with the numbers at the end
+     * of the bar.
+     */
     private fun nextUpRow(r: AwardsTabModel.NextUp): View = LinearLayout(ctx).apply {
-        orientation = LinearLayout.VERTICAL
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        isBaselineAligned = false
         background = p.surfaceCardDrawable(density, 16f)
         setPadding(host.dp(16), host.dp(12), host.dp(16), host.dp(12))
         minimumHeight = host.dp(56)
@@ -376,38 +383,50 @@ private class AwardsPanel(
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             .apply { bottomMargin = host.dp(10) }
+        addView(awardIconBadge(ctx, p, density, r.badge, host.dp(ICON_DP)),
+            LinearLayout.LayoutParams(host.dp(ICON_DP), host.dp(ICON_DP)).apply { marginEnd = host.dp(ICON_GAP_DP) })
         addView(LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.VERTICAL
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-            addView(TextView(ctx).apply {
-                text = r.name
-                textSize = 16f
-                typeface = SwonalFonts.interBold(ctx)
-                setTextColor(p.textPrimary)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addView(mutedText(r.pointsText, 14f).apply {
-                typeface = SwonalFonts.interBold(ctx)
-                maxLines = 1
-            })
+            addView(nextUpText(r))
+            addView(nextUpBar(r))
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+    }
+
+    /** A Next up row's name and points. */
+    private fun nextUpText(r: AwardsTabModel.NextUp): View = LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        addView(TextView(ctx).apply {
+            text = r.name
+            textSize = 16f
+            typeface = SwonalFonts.interBold(ctx)
+            setTextColor(p.textPrimary)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        addView(mutedText(r.pointsText, 14f).apply {
+            typeface = SwonalFonts.interBold(ctx)
+            maxLines = 1
         })
-        addView(LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, host.dp(8), 0, 0)
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-            addView(progressBar(r.fraction), LinearLayout.LayoutParams(0, host.dp(BAR_HEIGHT_DP), 1f))
-            addView(TextView(ctx).apply {
-                text = r.progressText
-                textSize = 14f
-                typeface = SwonalFonts.monoBold(ctx)
-                setTextColor(p.textPrimary)
-                gravity = Gravity.END
-                maxLines = 1
-                setPadding(host.dp(12), 0, 0, 0)
-            })
+    }
+
+    /** A Next up row's progress bar with its numbers at the end. */
+    private fun nextUpBar(r: AwardsTabModel.NextUp): View = LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(0, host.dp(8), 0, 0)
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        addView(progressBar(r.fraction), LinearLayout.LayoutParams(0, host.dp(BAR_HEIGHT_DP), 1f))
+        addView(TextView(ctx).apply {
+            text = r.progressText
+            textSize = 14f
+            typeface = SwonalFonts.monoBold(ctx)
+            setTextColor(p.textPrimary)
+            gravity = Gravity.END
+            maxLines = 1
+            setPadding(host.dp(12), 0, 0, 0)
         })
     }
 
@@ -479,5 +498,9 @@ private class AwardsPanel(
         const val TAG = "AwardsTab"
         const val BAR_HEIGHT_DP = 10
         const val BAR_RADIUS_DP = 5f
+
+        /** A Next up row's icon badge, and the gap after it. */
+        const val ICON_DP = 40
+        const val ICON_GAP_DP = 12
     }
 }

@@ -74,12 +74,14 @@ object PrCelebration {
         val big: Boolean,
         val lifterName: String?,
         override val accentHex: String?,
-        override val key: String? = null
+        override val key: String? = null,
+        /** The top award's icon ([com.swonal.kiosk.achievements.AwardIcons]), drawn only; "" for none. */
+        val icon: String = ""
     ) : Event {
         private val lifter: String? get() = lifterName?.trim()?.takeIf { it.isNotEmpty() }
         val headline: String get() = lifter?.let { "$it: $AWARD_UNLOCKED" } ?: AWARD_UNLOCKED
         /** The detail line in parts: the title (the overlay shortens only this) and its suffix. */
-        val summary: AwardSummary get() = AwardSummary(title, points, moreCount)
+        val summary: AwardSummary get() = AwardSummary(title, points, moreCount, icon)
         /** "Big day · +5 pts · +2 more" */
         val detail: String get() = summary.text
         override val announcement: String
@@ -92,18 +94,26 @@ object PrCelebration {
 
     /**
      * The top award as a card line shows it, in parts: [title] (which the overlay ellipsizes to fit)
-     * and [suffix] (points and "+K more", always shown whole).
+     * and [suffix] (points and "+K more", always shown whole). [icon] is the award's emoji
+     * ([com.swonal.kiosk.achievements.AwardIcons]), which the overlay draws before the title ("" for
+     * none); it is decorative, so neither [text] nor any announcement contains it.
      */
-    data class AwardSummary(val title: String, val points: Int, val moreCount: Int) {
+    data class AwardSummary(val title: String, val points: Int, val moreCount: Int, val icon: String = "") {
         /** " · +25 pts · +2 more" */
         val suffix: String
             get() = SEPARATOR + pointsText(points) + (if (moreCount > 0) "$SEPARATOR+$moreCount more" else "")
         /** "Big day · +25 pts · +2 more" */
         val text: String get() = title + suffix
+
+        /** What the overlay draws before [title]: the icon and a space ("" without an icon). */
+        val iconPrefix: String get() = if (icon.isEmpty()) "" else "$icon "
     }
 
-    /** One award a set earned, as the awards check reports it ([title] already in the lifter's unit). */
-    data class AwardLine(val title: String, val points: Int)
+    /**
+     * One award a set earned, as the awards check reports it ([title] already in the lifter's unit), with
+     * its [icon] ([com.swonal.kiosk.achievements.AwardIcons]; "" for none).
+     */
+    data class AwardLine(val title: String, val points: Int, val icon: String = "")
 
     /**
      * The celebration for a set that earned [awards] on top of what the PR log decided ([pr]):
@@ -131,7 +141,7 @@ object PrCelebration {
         val more = ordered.size - 1
         return when (pr) {
             is Celebrate -> pr.copy(
-                award = AwardSummary(top.title, top.points, more),
+                award = AwardSummary(top.title, top.points, more, top.icon),
                 key = pr.key ?: key
             )
             is FirstTime, is Award, null -> Award(
@@ -143,7 +153,8 @@ object PrCelebration {
                 big = top.points >= AWARD_BIG_POINTS,
                 lifterName = lifterName?.trim()?.takeIf { it.isNotEmpty() },
                 accentHex = accentHex ?: pr?.accentHex,
-                key = pr?.key ?: key
+                key = pr?.key ?: key,
+                icon = top.icon
             )
         }
     }
