@@ -37,6 +37,7 @@ import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalThemeTokens
 import com.swonal.kiosk.theme.ThemeColorKey
 import com.swonal.kiosk.theme.ThemeContrast
+import com.swonal.kiosk.theme.ThemePackValidator
 import com.swonal.kiosk.theme.ThemePacks
 import com.swonal.kiosk.ui.MainActivity
 import com.swonal.kiosk.ui.PressFeedback
@@ -599,6 +600,18 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         // Theme Pack (colors only, this kiosk only): light/dark mode and the accent still apply on top
         prefsCard.addView(makeSectionLabel("Theme Pack"))
         val activePackId = ui.activeThemePackId
+        // Packs are checked with the eight swatches. A custom hex accent is checked here, per pack: a
+        // pack it reads poorly with is marked, and picking one shows a note. Nothing is blocked and the
+        // accent is never changed for the lifter.
+        val customAccent = ui.activeAccentHex.takeIf { hex ->
+            SwonalThemeTokens.ACCENT_SWATCHES.none { it.hex.equals(hex, ignoreCase = true) }
+        }
+        val lowContrastPackIds = if (customAccent == null) {
+            emptySet()
+        } else {
+            ThemePacks.BUILT_IN.filter { ThemePackValidator.accentFailures(it, p.isDark, customAccent).isNotEmpty() }
+                .map { it.id }.toSet()
+        }
         val packRow = LinearLayout(requireContext()).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -608,7 +621,6 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         }
         ThemePacks.BUILT_IN.forEach { pack ->
             val isSelected = pack.id == activePackId
-            val showsClassic = !p.isDark && !pack.hasLight
             packRow.addView(LinearLayout(requireContext()).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
@@ -639,16 +651,31 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                         ViewGroup.LayoutParams.WRAP_CONTENT
                     ).apply { topMargin = dp(6) }
                 })
-                if (showsClassic) {
+                if (pack.id in lowContrastPackIds) {
                     addView(TextView(requireContext()).apply {
-                        text = "Dark only"
+                        text = "Low contrast"
                         textSize = 11f
+                        gravity = Gravity.CENTER
                         setTextColor(p.textMuted)
                     })
                 }
             })
         }
         prefsCard.addView(packRow)
+        if (activePackId in lowContrastPackIds) {
+            prefsCard.addView(TextView(requireContext()).apply {
+                text = "Your custom accent is hard to read with this theme pack. Pick a swatch below, or another pack."
+                textSize = 12.5f
+                typeface = SwonalFonts.interBold(requireContext())
+                setTextColor(p.warningText)
+                background = p.warningPillDrawable(d, 10f)
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8) }
+            })
+        }
         prefsCard.addView(TextView(requireContext()).apply {
             text = "Colors for this profile on this Tonal. Light/dark mode and the accent below still apply. Warning and safety colors and the dial's WEIGHT ON / WEIGHT OFF look stay the same in every pack."
             textSize = 12f
@@ -820,7 +847,10 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                     setTextColor(if (isActive) p.accentInk else p.textPrimary)
                 })
                 addView(TextView(requireContext()).apply {
-                    text = "${u.weightUnit}  •  ${ThemePacks.byIdOrClassic(ui.themePackIdFor(u.id)).name} ${u.themeMode} theme  •  ${u.accentColor}"
+                    // The pack is named only when it isn't Classic, so the default line reads as before.
+                    val packId = ui.themePackIdFor(u.id)
+                    val packName = if (packId == ThemePacks.CLASSIC_ID) "" else "${ThemePacks.byIdOrClassic(packId).name} "
+                    text = "${u.weightUnit}  •  $packName${u.themeMode} theme  •  ${u.accentColor}"
                     textSize = 13f
                     setTextColor(p.textMuted)
                 })

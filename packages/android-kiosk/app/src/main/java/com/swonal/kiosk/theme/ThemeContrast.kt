@@ -46,27 +46,31 @@ object ThemeContrast {
 
 /**
  * The contrast check a theme pack must pass, on what the kiosk actually draws: every variant the pack
- * has, with every accent swatch. All backgrounds are composited onto the pack's canvas first.
+ * has, with every accent swatch. All backgrounds are composited onto the pack's canvas first, and the
+ * dial is measured with [DialLook], the colors and alphas `LoadDialView` draws with.
  *
  * - textPrimary and textMuted: 4.5:1 on the canvas (and its center glow), the card gradient, surface
  *   solid, elevated pills (on the canvas and on a card), the secondary bar and dialogs.
- * - The dial, at each idle disk color: the weight number (textPrimary) and unit label (textPrimary at
- *   80%), the WEIGHT OFF pill label on its pill, and the motor-status-unknown warning pill: 4.5:1.
- *   Engaged, the weight number on the accent-tinted disk and its surface-solid edge: 4.5:1.
+ * - The dial, at each idle disk color: the weight number (textPrimary) and unit label, the WEIGHT OFF
+ *   pill label on its pill, and the motor-status-unknown warning pill: 4.5:1. The idle tick ring
+ *   against the canvas: at least 90% of Classic's ratio (it isn't text).
  * - The fixed warning / critical / success text on its own tint over the pack's canvas, cards,
  *   elevated pills and dialogs: 4.5:1. Award gold ink on a dialog: 3:1 (large text).
- * - Accent ink (icons and accent text) on the canvas, surface solid and elevated pills: 3:1, or within
- *   90% of Classic's ratio for that swatch where Classic itself is below 3:1 (Dark Blue on dark, Volt
- *   Lime on light), so a pack never makes an accent much harder to see than Classic does.
  *
- * Not measured, because no pack can change them: the accent text on an accent fill (it depends on the
- * accent alone) and the WEIGHT ON pill (accent fill, accent text).
+ * With each accent ("vs Classic" = at least the target, or 90% of Classic's ratio with the same
+ * accent when Classic itself is below the target, so a pack is never much worse than Classic):
+ * - The weight number on the engaged disk's accent-tinted center: 4.5:1.
+ * - The WEIGHT ON pill label at the low point of its pulse, when the pill's fill is most translucent
+ *   and the engaged disk under it (accent-tinted center to the pack's surface solid edge) shows through
+ *   most: 4.5:1 vs Classic. The pill's colors are the accent's, but what shows through is the pack's.
+ * - Accent ink (icons and accent text) on the canvas, surface solid and elevated pills: 3:1 vs Classic.
+ * - Accent ink on a selected chip (the accent tint on a card): 4.5:1 vs Classic.
  */
 object ThemePackValidator {
     /** A dark variant's canvas must be at most this light, a light variant's at least (mid grey). */
     const val CANVAS_LUMINANCE_SPLIT = 0.18
 
-    private const val ACCENT_INK_CLASSIC_SHARE = 0.9
+    private const val CLASSIC_SHARE = 0.9
 
     /** Why [pack] fails, one line per failed check; empty when it passes. */
     fun failures(pack: ThemePack): List<String> {
@@ -74,6 +78,17 @@ object ThemePackValidator {
         out += variantFailures(pack, isDark = true)
         if (pack.hasLight) out += variantFailures(pack, isDark = false)
         return out
+    }
+
+    /**
+     * Why the accent [accentHex] (for example a custom hex that isn't a swatch) is hard to read with
+     * [pack] in the dark ([isDark]) or light variant the profile sees; empty when it reads as well as
+     * this check asks. Packs are only validated with the swatches, so this is advice, not a rejection.
+     */
+    fun accentFailures(pack: ThemePack, isDark: Boolean, accentHex: String): List<String> {
+        val p = SwonalThemeTokens.resolveVariant(isDark, accentHex, pack)
+        val classic = SwonalThemeTokens.resolveVariant(isDark, accentHex, ThemePacks.CLASSIC)
+        return accentFailures(if (isDark) "dark, $accentHex" else "light, $accentHex", p, classic)
     }
 
     private fun variantFailures(pack: ThemePack, isDark: Boolean): List<String> {
@@ -86,7 +101,11 @@ object ThemePackValidator {
         if (!isDark && lum < CANVAS_LUMINANCE_SPLIT) out += "$variant: canvas is too dark for a light variant"
 
         val swatches = SwonalThemeTokens.ACCENT_SWATCHES
-        out += surfaceFailures(variant, SwonalThemeTokens.resolveVariant(isDark, swatches.first().hex, pack))
+        out += surfaceFailures(
+            variant,
+            SwonalThemeTokens.resolveVariant(isDark, swatches.first().hex, pack),
+            SwonalThemeTokens.resolveVariant(isDark, swatches.first().hex, ThemePacks.CLASSIC)
+        )
         swatches.forEach { swatch ->
             val p = SwonalThemeTokens.resolveVariant(isDark, swatch.hex, pack)
             val classic = SwonalThemeTokens.resolveVariant(isDark, swatch.hex, ThemePacks.CLASSIC)
@@ -96,7 +115,7 @@ object ThemePackValidator {
     }
 
     /** The checks that don't depend on the accent. */
-    private fun surfaceFailures(variant: String, p: SwonalPalette): List<String> {
+    private fun surfaceFailures(variant: String, p: SwonalPalette, classic: SwonalPalette): List<String> {
         val out = mutableListOf<String>()
         fun need(what: String, ratio: Double, min: Double) {
             if (ratio < min) out += "$variant: $what is ${fmt(ratio)}:1, needs ${fmt(min)}:1"
@@ -117,26 +136,28 @@ object ThemePackValidator {
             need("textMuted on $name", textRatio(p.textMuted, color), ThemeContrast.MIN_TEXT)
         }
 
-        listOf(
-            "center" to p.dialIdleCenter,
-            "mid" to p.dialIdleMid,
-            "edge" to p.dialIdleEdge
-        ).forEach { (name, stop) ->
+        val unitLabel = ColorMath.withAlpha(p.textPrimary, DialLook.UNIT_LABEL_ALPHA)
+        val weightOffFill = DialLook.pillFill(p, engaged = false, statusUnknown = false, pulseAlpha = 1f)
+        val weightOffText = DialLook.pillText(p, engaged = false, statusUnknown = false)
+        val unknownFill = DialLook.pillFill(p, engaged = false, statusUnknown = true, pulseAlpha = 1f)
+        val unknownText = DialLook.pillText(p, engaged = false, statusUnknown = true)
+        listOf("center", "mid", "edge").zip(DialLook.idleDiskColors(p).toList()).forEach { (name, stop) ->
             val disk = ThemeContrast.composite(stop, bg.canvas)
             need("dial weight on the idle disk $name", textRatio(p.textPrimary, disk), ThemeContrast.MIN_TEXT)
-            val unitLabel = ColorMath.withAlpha(p.textPrimary, 0.80f) // as LoadDialView draws it
             need("dial unit label on the idle disk $name", textRatio(unitLabel, disk), ThemeContrast.MIN_TEXT)
             need(
                 "WEIGHT OFF pill label on the idle disk $name",
-                textRatio(p.dialPillIdleText, ThemeContrast.composite(p.dialPillIdleBg, disk)),
+                textRatio(weightOffText, ThemeContrast.composite(weightOffFill, disk)),
                 ThemeContrast.MIN_TEXT
             )
             need(
                 "motor status pill on the idle disk $name",
-                textRatio(p.warningText, ThemeContrast.composite(p.warningBg, disk)),
+                textRatio(unknownText, ThemeContrast.composite(unknownFill, disk)),
                 ThemeContrast.MIN_TEXT
             )
         }
+        fun tickRing(q: SwonalPalette) = textRatio(ColorMath.withAlpha(q.textMuted, DialLook.IDLE_MAJOR_TICK_ALPHA), q.bgCanvas)
+        need("idle tick ring on canvas", tickRing(p), tickRing(classic) * CLASSIC_SHARE)
 
         listOf(
             "canvas" to bg.canvas,
@@ -153,28 +174,58 @@ object ThemePackValidator {
         return out
     }
 
-    /** The checks that depend on the accent swatch. */
+    /** The checks that depend on the accent. [classic] is Classic's palette with the same accent and mode. */
     private fun accentFailures(label: String, p: SwonalPalette, classic: SwonalPalette): List<String> {
         val out = mutableListOf<String>()
         fun need(what: String, ratio: Double, min: Double) {
             if (ratio < min) out += "$label: $what is ${fmt(ratio)}:1, needs ${fmt(min)}:1"
         }
+        /** At least [target], or [CLASSIC_SHARE] of Classic's ratio where that is lower. */
+        fun needVsClassic(what: String, ratio: Double, classicRatio: Double, target: Double) =
+            need(what, ratio, minOf(target, classicRatio * CLASSIC_SHARE))
+
         val bg = Backgrounds(p)
+        val classicBg = Backgrounds(classic)
         need(
             "dial weight on the engaged disk",
             textRatio(p.textPrimary, ThemeContrast.composite(p.accentMuted, bg.canvas)),
             ThemeContrast.MIN_TEXT
         )
-        val classicBg = Backgrounds(classic)
+
+        fun weightOnPill(q: SwonalPalette, stop: Int): Double {
+            val disk = ThemeContrast.composite(stop, q.bgCanvas)
+            val fill = DialLook.pillFill(q, engaged = true, statusUnknown = false, pulseAlpha = DialLook.PILL_PULSE_MIN_ALPHA)
+            return textRatio(DialLook.pillText(q, engaged = true, statusUnknown = false), ThemeContrast.composite(fill, disk))
+        }
+        val stops = DialLook.engagedDiskColors(p)
+        val classicStops = DialLook.engagedDiskColors(classic)
+        listOf("center", "edge").forEachIndexed { i, name ->
+            needVsClassic(
+                "WEIGHT ON pill label on the engaged disk $name",
+                weightOnPill(p, stops[i]),
+                weightOnPill(classic, classicStops[i]),
+                ThemeContrast.MIN_TEXT
+            )
+        }
+
         listOf(
             Triple("canvas", bg.canvas, classicBg.canvas),
             Triple("surface solid", bg.surfaceSolid, classicBg.surfaceSolid),
             Triple("elevated on a card", bg.elevatedOnCard, classicBg.elevatedOnCard)
         ).forEach { (name, color, classicColor) ->
-            val classicRatio = textRatio(classic.accentInk, classicColor)
-            val min = minOf(ThemeContrast.MIN_LARGE, classicRatio * ACCENT_INK_CLASSIC_SHARE)
-            need("accent ink on $name", textRatio(p.accentInk, color), min)
+            needVsClassic(
+                "accent ink on $name",
+                textRatio(p.accentInk, color),
+                textRatio(classic.accentInk, classicColor),
+                ThemeContrast.MIN_LARGE
+            )
         }
+        needVsClassic(
+            "accent ink on a selected chip",
+            textRatio(p.accentInk, ThemeContrast.composite(p.accentMuted, bg.surfaceSolid)),
+            textRatio(classic.accentInk, ThemeContrast.composite(classic.accentMuted, classicBg.surfaceSolid)),
+            ThemeContrast.MIN_TEXT
+        )
         return out
     }
 

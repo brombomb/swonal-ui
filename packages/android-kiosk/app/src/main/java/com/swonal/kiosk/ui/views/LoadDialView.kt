@@ -16,6 +16,7 @@ import android.view.View
 import android.view.animation.DecelerateInterpolator
 import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.model.Units
+import com.swonal.kiosk.theme.DialLook
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalPalette
 import com.swonal.kiosk.theme.SwonalThemeTokens
@@ -336,7 +337,7 @@ class LoadDialView @JvmOverloads constructor(
                 cachedCx,
                 cachedCy - cachedDiskRadius * 0.28f,
                 cachedDiskRadius * 1.25f,
-                intArrayOf(palette.accentMuted, palette.bgSurfaceSolid),
+                DialLook.engagedDiskColors(palette),
                 floatArrayOf(0f, 1f),
                 Shader.TileMode.CLAMP
             )
@@ -345,7 +346,7 @@ class LoadDialView @JvmOverloads constructor(
                 cachedCx,
                 cachedCy - cachedDiskRadius * 0.34f,
                 cachedDiskRadius * 1.28f,
-                intArrayOf(palette.dialIdleCenter, palette.dialIdleMid, palette.dialIdleEdge),
+                DialLook.idleDiskColors(palette),
                 floatArrayOf(0f, 0.68f, 1f),
                 Shader.TileMode.CLAMP
             )
@@ -393,11 +394,11 @@ class LoadDialView @JvmOverloads constructor(
         // 3. 60-Tick concentric compass ring (2 batched drawLines calls)
         val baseTickColor = if (engaged) palette.accentPrimary else palette.textMuted
         majorTickPaint.strokeWidth = 2.2f * scale
-        majorTickPaint.color = ColorMath.withAlpha(baseTickColor, if (engaged) 0.58f else 0.34f)
+        majorTickPaint.color = ColorMath.withAlpha(baseTickColor, if (engaged) 0.58f else DialLook.IDLE_MAJOR_TICK_ALPHA)
         canvas.drawLines(majorTickPts, majorTickPaint)
 
         minorTickPaint.strokeWidth = 1.1f * scale
-        minorTickPaint.color = ColorMath.withAlpha(baseTickColor, 0.17f)
+        minorTickPaint.color = ColorMath.withAlpha(baseTickColor, DialLook.MINOR_TICK_ALPHA)
         canvas.drawLines(minorTickPts, minorTickPaint)
 
         // 4. Progress arc
@@ -447,7 +448,7 @@ class LoadDialView @JvmOverloads constructor(
 
         // 7. Unit label
         unitLabelPaint.textSize = 20f * scale
-        unitLabelPaint.color = ColorMath.withAlpha(palette.textPrimary, 0.80f)
+        unitLabelPaint.color = ColorMath.withAlpha(palette.textPrimary, DialLook.UNIT_LABEL_ALPHA)
         val unitBaseline = weightBaseline + 38f * scale
         canvas.drawText(cachedUnitLabel, cx, unitBaseline, unitLabelPaint)
 
@@ -460,32 +461,20 @@ class LoadDialView @JvmOverloads constructor(
         val pillPulseAlpha = if (engaged) {
             needsNextFrame = true
             val phase = (nowMs % 1600L) / 1600.0 * 2.0 * PI
-            (0.82 + 0.18 * sin(phase)).toFloat()
+            (DialLook.PILL_PULSE_CENTER + DialLook.PILL_PULSE_AMPLITUDE * sin(phase)).toFloat()
         } else {
             1f
         }
 
-        // No theme pack changes the pill: WEIGHT ON is the accent, WEIGHT OFF Classic's dialPillIdle* colors.
-        pillBgPaint.color = when {
-            engaged -> ColorMath.withAlpha(palette.accentPrimary, pillPulseAlpha)
-            statusUnknown -> palette.warningBg
-            else -> palette.dialPillIdleBg
-        }
+        // No theme pack sets the pill's colors: WEIGHT ON is the accent, WEIGHT OFF Classic's dialPillIdle* colors.
+        pillBgPaint.color = DialLook.pillFill(palette, engaged, statusUnknown, pillPulseAlpha)
         canvas.drawRoundRect(pillRect, pillH * 0.5f, pillH * 0.5f, pillBgPaint)
 
         pillBorderPaint.strokeWidth = 2f * scale
-        pillBorderPaint.color = when {
-            engaged -> palette.accentPrimary
-            statusUnknown -> palette.warningBorder
-            else -> palette.dialPillIdleBorder
-        }
+        pillBorderPaint.color = DialLook.pillBorder(palette, engaged, statusUnknown)
         canvas.drawRoundRect(pillRect, pillH * 0.5f, pillH * 0.5f, pillBorderPaint)
 
-        pillTextPaint.color = when {
-            engaged -> palette.accentTextColor
-            statusUnknown -> palette.warningText
-            else -> palette.dialPillIdleText
-        }
+        pillTextPaint.color = DialLook.pillText(palette, engaged, statusUnknown)
         val pillTextY = pillRect.centerY() - (pillFm.ascent + pillFm.descent) * 0.5f
         canvas.drawText(cachedPillLabel, cx, pillTextY, pillTextPaint)
 

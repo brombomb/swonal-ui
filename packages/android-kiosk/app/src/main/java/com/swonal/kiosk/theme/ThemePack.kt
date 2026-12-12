@@ -50,13 +50,14 @@ data class ThemePack(
     val hasLight: Boolean
         get() = light != null
 
+    // Merged once per pack and variant (not part of equals/hashCode): every palette resolve reads these.
+    private val mergedDark: Map<ThemeColorKey, Int> by lazy { ThemePacks.CLASSIC_DARK + dark }
+    private val mergedLight: Map<ThemeColorKey, Int> by lazy {
+        light?.let { ThemePacks.CLASSIC_LIGHT + it } ?: ThemePacks.CLASSIC_LIGHT
+    }
+
     /** Every [ThemeColorKey] for the dark ([isDark]) or light variant: this pack's, else Classic's. */
-    fun colorsFor(isDark: Boolean): Map<ThemeColorKey, Int> =
-        if (isDark) {
-            ThemePacks.CLASSIC_DARK + dark
-        } else {
-            light?.let { ThemePacks.CLASSIC_LIGHT + it } ?: ThemePacks.CLASSIC_LIGHT
-        }
+    fun colorsFor(isDark: Boolean): Map<ThemeColorKey, Int> = if (isDark) mergedDark else mergedLight
 }
 
 /** The built-in theme packs. Classic (the default) is today's palette; it sets no colors of its own. */
@@ -262,6 +263,9 @@ object ThemePacks {
     val BUILT_IN: List<ThemePack> = listOf(CLASSIC, GRAPHITE, MIDNIGHT, HIGH_CONTRAST)
 
     private val byId: Map<String, ThemePack> = BUILT_IN.associateBy { it.id }
+
+    /** Ids a pack file may not use, so a file can never stand in for a built-in. */
+    val BUILT_IN_IDS: Set<String> = byId.keys
 
     fun byIdOrNull(id: String?): ThemePack? = id?.let { byId[it.trim()] }
 

@@ -145,6 +145,29 @@ class ThemePackCodecTest {
     }
 
     @Test
+    fun `a built-in pack's id is reserved`() {
+        for (id in ThemePacks.BUILT_IN_IDS) rejected(with("id", "\"$id\""), "belongs to a built-in pack")
+    }
+
+    @Test
+    fun `control and text-direction characters in the name or author are rejected`() {
+        for (bad in listOf("\\n", "\\t", "\\u0000", "\\u200E", "\\u200F", "\\u202E", "\\u2066", "\\u2069", "\\u061C")) {
+            rejected(with("name", "\"Slate${bad}Studio\""), "name must not contain")
+            rejected(with("author", "\"ku${bad}dy\""), "author must not contain")
+        }
+        // Ordinary non-ASCII text is fine.
+        assertEquals("Ardoise Café ✦", ok(with("name", "\"Ardoise Café ✦\"")).name)
+    }
+
+    @Test
+    fun `the name and author are trimmed, so a padded name round-trips as the trimmed one`() {
+        val pack = ok(with("name", "\"  Slate Studio  \"").replace("\"author\": \"kudy\"", "\"author\": \" kudy \""))
+        assertEquals("Slate Studio", pack.name)
+        assertEquals("kudy", pack.author)
+        assertEquals(pack, ok(ThemePackCodec.serialize(pack)!!))
+    }
+
+    @Test
     fun `a missing author is allowed`() {
         assertEquals("", ok(with("author", null)).author)
     }

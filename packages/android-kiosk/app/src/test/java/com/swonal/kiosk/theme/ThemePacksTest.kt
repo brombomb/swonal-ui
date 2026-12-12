@@ -52,10 +52,18 @@ class ThemePacksTest {
         for (pack in ThemePacks.BUILT_IN) {
             assertTrue(pack.hasLight, "${pack.id} has a light variant")
             assertEquals(emptyList<String>(), ThemePackValidator.failures(pack), pack.id)
-            // And as a file: serialize, parse (which runs the same check), get the same pack back.
-            val text = ThemePackCodec.serialize(pack)
+            // And as a file under another id (built-in ids are reserved): serialize, parse (which runs
+            // the same check), get the same pack back.
+            val renamed = pack.copy(id = "my-${pack.id}")
+            val text = ThemePackCodec.serialize(renamed)
             assertNotNull(text, pack.id)
-            assertEquals(ThemePackParseResult.Ok(pack), ThemePackCodec.parse(text!!), pack.id)
+            assertEquals(ThemePackParseResult.Ok(renamed), ThemePackCodec.parse(text!!), pack.id)
+            // Under its own id, a file can't stand in for the built-in.
+            assertTrue(ThemePackCodec.parse(ThemePackCodec.serialize(pack)!!) is ThemePackParseResult.Rejected, pack.id)
+            // A custom accent check with a swatch agrees with the pack check.
+            for (swatch in SwonalThemeTokens.ACCENT_SWATCHES) for (isDark in listOf(true, false)) {
+                assertEquals(emptyList<String>(), ThemePackValidator.accentFailures(pack, isDark, swatch.hex), "${pack.id} ${swatch.name}")
+            }
         }
     }
 

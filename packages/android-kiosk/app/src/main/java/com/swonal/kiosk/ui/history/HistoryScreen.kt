@@ -22,9 +22,9 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.swonal.kiosk.SwonalApp
 import com.swonal.kiosk.history.HistoryCalendar.PeriodKind
 import com.swonal.kiosk.net.SwonalRepository
+import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalPalette
-import com.swonal.kiosk.theme.SwonalThemeTokens
 import com.swonal.kiosk.ui.dialogs.BaseSwonalDialog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -256,7 +256,7 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
                     if (isSelected) {
                         val accent = runCatching { Color.parseColor(u.accentColor) }.getOrDefault(p.accentPrimary)
                         background = GradientDrawable().apply { setColor(accent); cornerRadius = 999f }
-                        setTextColor(SwonalThemeTokens.resolve(ui.activeThemeMode, u.accentColor, !p.isDark, ui.activeThemePackId).accentTextColor)
+                        setTextColor(ColorMath.getContrastTextColor(ColorMath.parseHexColor(u.accentColor)))
                     } else {
                         background = p.elevatedPillDrawable(d, 999f)
                         setTextColor(p.textPrimary)

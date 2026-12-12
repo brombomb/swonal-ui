@@ -25,8 +25,10 @@ sealed class ThemePackParseResult {
  *
  * Colors are `#RRGGBB` or `#AARRGGBB` (alpha first, as Android writes them). `dark` is required and
  * `light` optional; each sets any of the [ThemeColorKey] colors. Unknown keys are ignored anywhere.
- * A pack fails as a whole: over [MAX_BYTES], a missing or malformed field, any invalid color, or any
- * failed [ThemePackValidator] check rejects it.
+ * A pack fails as a whole: over [MAX_BYTES], a missing or malformed field, an id a built-in pack uses,
+ * control or bidi characters in the name or author, any invalid color, or any failed
+ * [ThemePackValidator] check rejects it. The name and author are trimmed of surrounding spaces when
+ * read, so a parsed pack (and anything serialized from it) has none.
  */
 object ThemePackCodec {
     const val FORMAT = "swonal-theme"
@@ -58,7 +60,10 @@ object ThemePackCodec {
         }
 
     fun parse(text: String): ThemePackParseResult {
-        if (text.toByteArray(Charsets.UTF_8).size > MAX_BYTES) return rejected("larger than 64 KiB")
+        // Every character is at least one UTF-8 byte, so a long text is over the cap without encoding it.
+        if (text.length > MAX_BYTES || text.toByteArray(Charsets.UTF_8).size > MAX_BYTES) {
+            return rejected("larger than 64 KiB")
+        }
         val root = runCatching { Json.parseToJsonElement(text) }.getOrNull() as? JsonObject
             ?: return rejected("not a JSON object")
 
@@ -69,8 +74,10 @@ object ThemePackCodec {
         if (id == null || !ID_PATTERN.matches(id)) {
             return rejected("id must be 1-40 lowercase letters, digits or dashes, starting with a letter or digit")
         }
+        if (id in ThemePacks.BUILT_IN_IDS) return rejected("id \"$id\" belongs to a built-in pack")
         val name = root.string("name")?.trim()
         if (name.isNullOrEmpty() || name.length > MAX_NAME_LENGTH) return rejected("name must be 1-$MAX_NAME_LENGTH characters")
+        if (hasHiddenCharacters(name)) return rejected("name must not contain control or text-direction characters")
         val version = root.int("version")
         if (version == null || version < 1) return rejected("version must be a whole number of at least 1")
         val author = when (val a = root["author"]) {
@@ -79,6 +86,7 @@ object ThemePackCodec {
                 ?: return rejected("author must be text")
         }
         if (author.length > MAX_AUTHOR_LENGTH) return rejected("author must be at most $MAX_AUTHOR_LENGTH characters")
+        if (hasHiddenCharacters(author)) return rejected("author must not contain control or text-direction characters")
 
         val dark = when (val v = parseVariant(root["dark"], "dark")) {
             is VariantResult.Ok -> v.colors ?: return rejected("dark is required")
@@ -138,6 +146,12 @@ object ThemePackCodec {
             colors[key] = color
         }
         return VariantResult.Ok(colors)
+    }
+
+    /** Control characters (newlines, tabs, ...) and the bidi marks, embeddings, overrides and isolates. */
+    private fun hasHiddenCharacters(text: String): Boolean = text.any { c ->
+        Character.isISOControl(c) || c == '\u061C' || c == '\u200E' || c == '\u200F' ||
+            c in '\u202A'..'\u202E' || c in '\u2066'..'\u2069'
     }
 
     private fun JsonObject.string(key: String): String? =

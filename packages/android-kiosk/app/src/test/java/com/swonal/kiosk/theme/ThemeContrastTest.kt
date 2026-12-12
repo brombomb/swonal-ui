@@ -72,6 +72,38 @@ class ThemeContrastTest {
         )
         assertTrue(failures.any { it.contains("textMuted on canvas") }, failures.toString())
         assertTrue(failures.any { it.contains("textMuted on surface solid") }, failures.toString())
+        // The idle tick ring is drawn in faint muted grey: it fades too.
+        assertTrue(failures.any { it.contains("idle tick ring on canvas") }, failures.toString())
+    }
+
+    @Test
+    fun `the WEIGHT ON pill is measured at the low point of its pulse, over the pack's engaged disk`() {
+        assertEquals(0.64f, DialLook.PILL_PULSE_MIN_ALPHA, 1e-6f)
+        // A light surface solid shows through the pill's translucent accent fill and washes out the
+        // white label of the darker swatches (the engaged disk's edge is surface solid).
+        val failures = ThemePackValidator.failures(
+            ThemePack(id = "t", name = "T", dark = mapOf(ThemeColorKey.SURFACE_SOLID to 0xFFC0C0C0.toInt()))
+        )
+        assertTrue(failures.any { it.startsWith("dark, Ultra Violet: WEIGHT ON pill label on the engaged disk edge") }, failures.toString())
+        // Classic's own pill passes (where Classic is under 4.5:1, a pack is held to 90% of it).
+        assertTrue(ThemePackValidator.failures(ThemePacks.CLASSIC).none { it.contains("WEIGHT ON") })
+    }
+
+    @Test
+    fun `a custom accent is checked per pack and never fails with Classic`() {
+        val blueCanvas = ThemePack(
+            id = "t",
+            name = "T",
+            dark = mapOf(ThemeColorKey.CANVAS to 0xFF0A1A60.toInt(), ThemeColorKey.CANVAS_CENTER to 0xFF0A1A60.toInt())
+        )
+        val custom = "#2040C0" // not a swatch
+        assertTrue(SwonalThemeTokens.ACCENT_SWATCHES.none { it.hex.equals(custom, ignoreCase = true) })
+        assertEquals(emptyList<String>(), ThemePackValidator.accentFailures(ThemePacks.CLASSIC, true, custom))
+        assertEquals(emptyList<String>(), ThemePackValidator.accentFailures(ThemePacks.CLASSIC, false, custom))
+        val failures = ThemePackValidator.accentFailures(blueCanvas, true, custom)
+        assertTrue(failures.any { it.startsWith("dark, #2040C0: accent ink on canvas") }, failures.toString())
+        // The light variant the lifter would see is Classic light (the pack has none): fine.
+        assertEquals(emptyList<String>(), ThemePackValidator.accentFailures(blueCanvas, false, custom))
     }
 
     @Test
