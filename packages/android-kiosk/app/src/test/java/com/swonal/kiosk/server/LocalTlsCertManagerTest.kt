@@ -9,6 +9,8 @@ import java.io.File
 import java.io.FileInputStream
 import java.security.KeyStore
 import java.security.cert.X509Certificate
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
 
 class LocalTlsCertManagerTest {
 
@@ -50,5 +52,174 @@ class LocalTlsCertManagerTest {
 
         val factory = manager.createServerSocketFactory(listOf("192.168.0.140"))
         assertNotNull(factory)
+    }
+
+    // ---- #294: boot before the clock is set / before Wi-Fi has an address ----
+
+    private val day = 24L * 60L * 60L * 1000L
+    private val realNow = 1_796_000_000_000L // 2026-11-30
+    private val boot2009 = 1_230_768_000_000L // 2009-01-01, what the Tonal reads before NTP
+
+    private class Clock(var now: Long) : () -> Long {
+        override fun invoke(): Long = now
+    }
+
+    private fun chain(tlsDir: File): List<X509Certificate> {
+        val ks = KeyStore.getInstance("PKCS12")
+        FileInputStream(File(tlsDir, "swonal-local-https.p12")).use { ks.load(it, "swonal-local-tls".toCharArray()) }
+        return ks.getCertificateChain("swonal").map { it as X509Certificate }
+    }
+
+    private fun ipSans(cert: X509Certificate): Set<String> =
+        cert.subjectAlternativeNames.orEmpty().filter { it[0] == 7 }.map { it[1].toString() }.toSet()
+
+    private fun caPem(tlsDir: File) = File(tlsDir, "swonal-local-ca.crt").readText()
+
+    @Test
+    fun rebootWithUnsetClockAndNoWifiKeepsCaAndServerCertificate(@TempDir tempDir: File) {
+        val tlsDir = File(tempDir, "tls")
+        val clock = Clock(realNow)
+        LocalTlsCertManager(tlsDir, clock).ensureKeystore(listOf("192.168.0.140"))
+        val pem = caPem(tlsDir)
+        val leaf = chain(tlsDir)[0]
+
+        // Power cycle: new process, clock reads 2009, Wi-Fi has no address yet.
+        clock.now = boot2009
+        val afterBoot = LocalTlsCertManager(tlsDir, clock)
+        assertFalse(afterBoot.isClockSet())
+        afterBoot.ensureKeystore(emptyList())
+        assertEquals(pem, caPem(tlsDir))
+        assertEquals(leaf, chain(tlsDir)[0])
+        assertTrue(ipSans(chain(tlsDir)[0]).contains("192.168.0.140"))
+    }
+
+    @Test
+    fun ipChangeReissuesOnlyTheServerCertificate(@TempDir tempDir: File) {
+        val tlsDir = File(tempDir, "tls")
+        val clock = Clock(realNow)
+        val manager = LocalTlsCertManager(tlsDir, clock)
+        manager.ensureKeystore(listOf("192.168.0.140"))
+        val pem = caPem(tlsDir)
+        val oldLeaf = chain(tlsDir)[0]
+
+        // Even with the clock unset, a new address gets a new server certificate from the same CA.
+        clock.now = boot2009
+        manager.ensureKeystore(listOf("192.168.0.155"))
+        val newChain = chain(tlsDir)
+        assertEquals(pem, caPem(tlsDir))
+        assertNotEquals(oldLeaf, newChain[0])
+        assertEquals(setOf("127.0.0.1", "192.168.0.155"), ipSans(newChain[0]))
+        newChain[0].verify(newChain[1].publicKey)
+        assertEquals(pem, LocalTlsCertManager.toPem(newChain[1]))
+        // Dated from real time (a day after the CA was made), never from the 2009 clock.
+        assertTrue(newChain[0].notBefore.time >= newChain[1].notBefore.time)
+        assertTrue(newChain[0].notAfter.time > realNow + 365L * day)
+    }
+
+    @Test
+    fun firstStartOnUnsetClockDatesCertificatesFromTheFloor(@TempDir tempDir: File) {
+        val tlsDir = File(tempDir, "tls")
+        LocalTlsCertManager(tlsDir, Clock(boot2009)).ensureKeystore(listOf("192.168.0.140"))
+        val (leaf, ca) = chain(tlsDir)
+        val floor = LocalTlsCertManager.MIN_PLAUSIBLE_TIME_MS
+        assertTrue(ca.notBefore.time >= floor - day, "CA notBefore ${ca.notBefore}")
+        assertTrue(leaf.notBefore.time >= floor - day, "leaf notBefore ${leaf.notBefore}")
+        assertTrue(ca.notAfter.time > floor + 9L * 365L * day)
+    }
+
+    @Test
+    fun expiredCertificatesFromAnOlderBuildAreReplaced(@TempDir tempDir: File) {
+        val tlsDir = File(tempDir, "tls")
+        // What older builds wrote on a 2009 clock: CA + leaf valid 2009-2011ish, no CA keystore.
+        LocalTlsCertManager(tlsDir, Clock(boot2009), minPlausibleTimeMs = 0L).ensureKeystore(emptyList())
+        File(tlsDir, "swonal-local-ca.p12").delete()
+        val oldPem = caPem(tlsDir)
+
+        // Even before the clock is set, a certificate that ended before 2026 is never reused.
+        LocalTlsCertManager(tlsDir, Clock(boot2009)).ensureKeystore(listOf("192.168.0.140"))
+        val (leaf, ca) = chain(tlsDir)
+        assertNotEquals(oldPem, caPem(tlsDir))
+        assertTrue(ca.notAfter.time > realNow)
+        assertTrue(leaf.notAfter.time > realNow)
+        assertTrue(File(tlsDir, "swonal-local-ca.p12").exists())
+    }
+
+    @Test
+    fun setupFromAnOlderBuildGetsANewCaOnceThenKeepsIt(@TempDir tempDir: File) {
+        val tlsDir = File(tempDir, "tls")
+        val clock = Clock(realNow)
+        LocalTlsCertManager(tlsDir, clock).ensureKeystore(listOf("192.168.0.140"))
+        File(tlsDir, "swonal-local-ca.p12").delete() // older builds never kept the CA key
+        File(tlsDir, "san-ips.txt").writeText("127.0.0.1,192.168.0.140")
+        val legacyPem = caPem(tlsDir)
+
+        val upgraded = LocalTlsCertManager(tlsDir, clock)
+        upgraded.ensureKeystore(listOf("192.168.0.140"))
+        val newPem = caPem(tlsDir)
+        assertNotEquals(legacyPem, newPem)
+        assertTrue(File(tlsDir, "swonal-local-ca.p12").exists())
+        assertFalse(File(tlsDir, "san-ips.txt").exists())
+        val (leaf, ca) = chain(tlsDir)
+        leaf.verify(ca.publicKey)
+        assertEquals(newPem, LocalTlsCertManager.toPem(ca))
+
+        // From then on a reboot (2009 clock, no Wi-Fi yet) keeps it.
+        clock.now = boot2009
+        LocalTlsCertManager(tlsDir, clock).ensureKeystore(emptyList())
+        assertEquals(newPem, caPem(tlsDir))
+        assertEquals(leaf, chain(tlsDir)[0])
+    }
+
+    @Test
+    fun lostCaPemIsRewrittenFromTheCaThatSignedTheServerCertificate(@TempDir tempDir: File) {
+        val tlsDir = File(tempDir, "tls")
+        val manager = LocalTlsCertManager(tlsDir, Clock(realNow))
+        manager.ensureKeystore(listOf("192.168.0.140"))
+        val pem = caPem(tlsDir)
+        File(tlsDir, "swonal-local-ca.crt").writeText("stale")
+        assertEquals(pem, manager.getCaCertificatePem(listOf("192.168.0.140")))
+        assertEquals(pem, LocalTlsCertManager.toPem(chain(tlsDir)[1]))
+    }
+
+    @Test
+    fun serverCertificateNearExpiryIsRenewedWithTheSameCa(@TempDir tempDir: File) {
+        val tlsDir = File(tempDir, "tls")
+        val clock = Clock(realNow)
+        val manager = LocalTlsCertManager(tlsDir, clock)
+        manager.ensureKeystore(listOf("192.168.0.140"))
+        val pem = caPem(tlsDir)
+        val leaf = chain(tlsDir)[0]
+
+        clock.now = leaf.notAfter.time - 10L * day
+        manager.ensureKeystore(listOf("192.168.0.140"))
+        val renewed = chain(tlsDir)[0]
+        assertNotEquals(leaf, renewed)
+        assertEquals(pem, caPem(tlsDir))
+        assertTrue(renewed.notAfter.time > clock.now + 365L * day)
+    }
+
+    @Test
+    fun serverCertificateMeetsIosRules(@TempDir tempDir: File) {
+        val tlsDir = File(tempDir, "tls")
+        LocalTlsCertManager(tlsDir, Clock(realNow)).ensureKeystore(listOf("192.168.0.140"))
+        val leaf = chain(tlsDir)[0]
+        assertTrue(leaf.extendedKeyUsage.contains("1.3.6.1.5.5.7.3.1"), "serverAuth EKU")
+        assertTrue(leaf.notAfter.time - leaf.notBefore.time <= 825L * day)
+    }
+
+    @Test
+    fun listenerRefreshIsAskedForOnlyWhenTheServedCertificateChanged(@TempDir tempDir: File) {
+        val tlsDir = File(tempDir, "tls")
+        val manager = LocalTlsCertManager(tlsDir, Clock(boot2009))
+        assertFalse(manager.listenerNeedsRefresh(listOf("192.168.0.140")), "nothing served yet")
+
+        // Boot: listener started before Wi-Fi had an address.
+        manager.createServerSocketFactory(emptyList())
+        assertFalse(manager.listenerNeedsRefresh(emptyList()))
+        // Wi-Fi comes up.
+        assertTrue(manager.listenerNeedsRefresh(listOf("192.168.0.140")))
+        manager.createServerSocketFactory(listOf("192.168.0.140"))
+        assertFalse(manager.listenerNeedsRefresh(listOf("192.168.0.140")))
+        assertFalse(manager.listenerNeedsRefresh(emptyList()), "Wi-Fi drop keeps the certificate")
     }
 }

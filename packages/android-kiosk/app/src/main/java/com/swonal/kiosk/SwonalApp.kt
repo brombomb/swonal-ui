@@ -172,12 +172,29 @@ class SwonalApp : Application(), ImageLoaderFactory {
         }
     }
 
+    /** Bumped on every (re)start of the HTTPS listener; a start that is no longer the latest one gives up. */
+    private var localHttpsGeneration = 0
+    private var localHttpsStarting = false
+    private var localHttpsWatcherStarted = false
+
     @Synchronized
     fun reconfigureLocalHttps(enabled: Boolean) {
         prefs.localHttpsEnabled = enabled
+        restartLocalHttpsLocked(waitForReady = true)
+    }
+
+    /**
+     * Stops the HTTPS listener and, if HTTPS is on, starts a new one off the main thread. The caller
+     * holds the app lock. [waitForReady]: give the clock and Wi-Fi a short while first (boot, toggle).
+     */
+    private fun restartLocalHttpsLocked(waitForReady: Boolean) {
+        val generation = ++localHttpsGeneration
         runCatching { embeddedHttpsServer?.stopServer() }
         embeddedHttpsServer = null
-        if (!enabled) return
+        localHttpsStarting = false
+        if (!prefs.localHttpsEnabled) return
+        startLocalHttpsWatcher()
+        localHttpsStarting = true
 
         val mediaDir = java.io.File(filesDir, "media").apply { mkdirs() }
         val caProvider: () -> String = {
@@ -185,10 +202,25 @@ class SwonalApp : Application(), ImageLoaderFactory {
                 com.swonal.kiosk.server.EmbeddedSwonalServer.discoverLanIpv4s()
             )
         }
+        fun stillWanted() = synchronized(this@SwonalApp) {
+            prefs.localHttpsEnabled && generation == localHttpsGeneration
+        }
         Thread({
             runCatching {
-                val lanIps = com.swonal.kiosk.server.EmbeddedSwonalServer.discoverLanIpv4s()
-                val sslFactory = localTlsCertManager.createServerSocketFactory(lanIps)
+                // At boot the clock may still read ~2009 and Wi-Fi may have no address yet (#294).
+                // Give both a short while; the certificate manager copes if they never arrive.
+                val deadline = android.os.SystemClock.elapsedRealtime() + LOCAL_HTTPS_READY_WAIT_MS
+                while (waitForReady && stillWanted() &&
+                    android.os.SystemClock.elapsedRealtime() < deadline &&
+                    !(localTlsCertManager.isClockSet() &&
+                        com.swonal.kiosk.server.EmbeddedSwonalServer.discoverLanIpv4s().isNotEmpty())
+                ) {
+                    Thread.sleep(2_000L)
+                }
+                if (!stillWanted()) return@runCatching
+                val tls = localTlsCertManager.createServerTls(
+                    com.swonal.kiosk.server.EmbeddedSwonalServer.discoverLanIpv4s()
+                )
                 val httpsSrv = com.swonal.kiosk.server.EmbeddedSwonalServer(
                     repo = repository,
                     port = SwonalPreferences.DEFAULT_EMBEDDED_HTTPS_PORT,
@@ -197,16 +229,59 @@ class SwonalApp : Application(), ImageLoaderFactory {
                     mediaAssetOpener = { name -> runCatching { assets.open("media/$name") }.getOrNull() },
                     caCertPemProvider = caProvider
                 )
-                httpsSrv.makeSecure(sslFactory, null)
-                httpsSrv.startServer()
                 synchronized(this@SwonalApp) {
-                    if (prefs.localHttpsEnabled) {
-                        embeddedHttpsServer = httpsSrv
-                    } else {
-                        httpsSrv.stopServer()
+                    if (!stillWanted()) return@runCatching
+                    httpsSrv.makeSecure(tls.socketFactory, null)
+                    httpsSrv.startServer()
+                    embeddedHttpsServer = httpsSrv
+                    localTlsCertManager.noteServed(tls)
+                }
+            }.onFailure { android.util.Log.w("SwonalApp", "On-device HTTPS failed to start", it) }
+            synchronized(this@SwonalApp) {
+                if (generation == localHttpsGeneration) localHttpsStarting = false
+            }
+        }, "swonal-local-https-init").start()
+    }
+
+    /**
+     * While on-device HTTPS is on, re-checks once a minute: restarts the listener when its
+     * certificate no longer names the Tonal's LAN IP (DHCP change, or Wi-Fi came up after it
+     * started) or was renewed, and retries a start that failed. The Root CA the phone trusts stays
+     * the same. Never turns HTTPS on: a user who turns it off meanwhile wins.
+     */
+    @Synchronized
+    private fun startLocalHttpsWatcher() {
+        if (localHttpsWatcherStarted) return
+        localHttpsWatcherStarted = true
+        java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "swonal-local-https-watch").apply { isDaemon = true }
+        }.scheduleWithFixedDelay({
+            runCatching {
+                val (generation, running, failed) = synchronized(this@SwonalApp) {
+                    val on = prefs.localHttpsEnabled
+                    Triple(
+                        localHttpsGeneration,
+                        on && embeddedHttpsServer != null,
+                        on && embeddedHttpsServer == null && !localHttpsStarting
+                    )
+                }
+                val restart = failed || (running && localTlsCertManager.listenerNeedsRefresh(
+                    com.swonal.kiosk.server.EmbeddedSwonalServer.discoverLanIpv4s()
+                ))
+                if (restart) {
+                    synchronized(this@SwonalApp) {
+                        // Only if nothing changed while the certificate was being checked or made.
+                        if (prefs.localHttpsEnabled && generation == localHttpsGeneration) {
+                            restartLocalHttpsLocked(waitForReady = false)
+                        }
                     }
                 }
             }
-        }, "swonal-local-https-init").start()
+        }, LOCAL_HTTPS_WATCH_PERIOD_S, LOCAL_HTTPS_WATCH_PERIOD_S, TimeUnit.SECONDS)
+    }
+
+    private companion object {
+        const val LOCAL_HTTPS_READY_WAIT_MS = 90_000L
+        const val LOCAL_HTTPS_WATCH_PERIOD_S = 60L
     }
 }
