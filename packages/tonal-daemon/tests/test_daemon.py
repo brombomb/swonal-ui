@@ -14262,6 +14262,35 @@ async def test_weight_off_during_a_switch_does_not_wait_for_the_transition_lock(
         await _stop_loop_if_running(bridge)
 
 
+async def test_a_hold_that_begins_during_the_profile_write_stops_the_enable():
+    """enable_resistance() checks the hold, then (on a controller with no profile yet, e.g. after a
+    reconnect) writes the profile in a worker thread, then the enable. A mode switch's hold that
+    begins while the profile write runs (it doesn't wait for _cmd_lock) must still stop the
+    enable: nothing is written after the profile (deploy 12 review)."""
+    ctrl = ProfileFakeController(configured=False)
+    bridge = _live_bridge(ctrl)
+    bridge.target_weight_lb = 20.0
+    in_write = threading.Event()
+    go_on = threading.Event()
+    real_configure = ctrl.configure_resistance
+
+    def slow_configure(profile):
+        in_write.set()
+        go_on.wait(2.0)
+        return real_configure(profile)
+
+    ctrl.configure_resistance = slow_configure
+    enable = asyncio.ensure_future(bridge.enable_resistance())
+    assert await asyncio.get_running_loop().run_in_executor(None, in_write.wait, 2.0)
+    bridge.begin_engage_block("mode switch to Stock")  # the switch starts during the write
+    go_on.set()
+    with pytest.raises(ModeSwitchEngageRefused):
+        await enable
+    assert ctrl.calls == [("profile", 20.0)]  # no enable written
+    assert bridge.weight_enabled is False
+    bridge.end_engage_block("mode switch to Stock")
+
+
 async def test_a_press_during_a_switch_in_fault_with_the_latch_on_is_a_weight_off():
     """kevin-deploy-12 merge of #125 eccf8c78 with the mode switch's hold: in FAULT while the
     board reads its latch on (e.g. the switch's own disengage wasn't confirmed and a WEIGHT OFF
