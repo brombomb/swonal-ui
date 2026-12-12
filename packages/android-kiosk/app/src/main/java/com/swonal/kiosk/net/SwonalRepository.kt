@@ -9665,20 +9665,37 @@ class SwonalRepository(
         return true
     }
 
+    /**
+     * Whether the Swonal daemon is installed on this Tonal (the boot hook's read-only probe, one bounded
+     * root call). [com.swonal.kiosk.receiver.DaemonPresence.UNKNOWN] when root failed or timed out.
+     */
+    suspend fun probeDaemonInstall(): com.swonal.kiosk.receiver.DaemonPresence = withContext(Dispatchers.IO) {
+        runCatching {
+            StockHandoffFallback.probeDaemonInstall { com.swonal.kiosk.util.BoundedShell.su(it, StockHandoffFallback.ROOT_TIMEOUT_MS) }
+        }.getOrDefault(com.swonal.kiosk.receiver.DaemonPresence.UNKNOWN)
+    }
+
     suspend fun switchToStockMode(): Boolean {
         if (_uiStateFlow.value.authRequired) return false
         if (stockHandoffBlockedByBoot()) return false
         var ok = localDaemon.switchToStockModeDirect()
         if (!ok && localDaemon.fetchDirectHealth() == null) {
-            // The daemon is not running (never installed, or stopped), so nothing of ours holds the
-            // motor and there is nothing to hand off. Re-enable the stock motor service and apps
-            // with root so Stock Tonal can still be launched. A daemon that answers but refuses
-            // (e.g. weight engaged) never reaches this path.
-            ok = runCatching {
-                com.swonal.kiosk.util.RootShell.run(com.swonal.kiosk.receiver.BootPlanner.RETURN_MOTOR_TO_STOCK).exitCode == 0
-            }.getOrDefault(false)
+            // The daemon doesn't answer. If it isn't installed (or stock already has the motor),
+            // nothing of ours holds the motor: re-enable the stock motor service and apps with root
+            // and open Stock Tonal, as the daemon's handoff would. A daemon that answers but refuses
+            // (e.g. weight engaged), or one that is installed and may be restarting, never gets this.
+            ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    StockHandoffFallback.returnMotorToStock(
+                        su = { com.swonal.kiosk.util.BoundedShell.su(it, StockHandoffFallback.ROOT_TIMEOUT_MS) },
+                        log = { android.util.Log.w("SwonalRepo", it) }
+                    )
+                }.getOrDefault(false)
+            }
         }
-        if (!ok) ok = runCatching { api.switchToStockMode(); true }.getOrDefault(false)
+        // The embedded route answers 200 with "ok": false when its own daemon switch failed: only an
+        // answer that says the switch happened counts, so a refused fallback stays refused.
+        if (!ok) ok = runCatching { StockHandoffFallback.stockApiAccepted(api.switchToStockMode()) }.getOrDefault(false)
         if (ok) {
             _effectsFlow.tryEmit(KioskEffect.ShowMessage("Handed motor daemon to Stock Tonal mode"))
         } else {
