@@ -111,7 +111,9 @@ class WorkoutLayout private constructor(private val modes: Map<WorkoutCard, Card
 
     /**
      * Whether the screen offers the Voice toggle (in the dock's audio row, or behind the speaker
-     * button): Voice may only run while it does, so the lifter always has a way to stop it.
+     * button): Voice is only started while it does. Behind the speaker button the toggle is in the
+     * popup, which opens only while the weight is confirmed off, so mid-set Voice may keep running
+     * until then (it only sends speech to the coach, which suggests and never acts).
      */
     val offersVoiceToggle: Boolean get() = !isHidden(WorkoutCard.AUDIO)
 
