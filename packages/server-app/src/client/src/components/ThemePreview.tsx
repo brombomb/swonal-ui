@@ -109,9 +109,9 @@ export const ThemePreview: React.FC<ThemePreviewProps> = ({ pack, isDark, accent
               className="w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-black"
               style={{ background: c.accent, color: c.accentText }}
             >
-              K
+              A
             </span>
-            <span className="text-[11px] font-bold">Kevin</span>
+            <span className="text-[11px] font-bold">Alex</span>
           </div>
           <div className="px-2.5 py-1 text-[11px] font-bold opacity-75" style={raised(12)}>
             Guest

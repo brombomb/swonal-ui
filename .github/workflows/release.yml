@@ -361,7 +361,6 @@ jobs:
           file: packages/server-app/Dockerfile
           build-contexts: |
             catalog=packages/catalog
-            theme-packs=packages/theme-packs
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}

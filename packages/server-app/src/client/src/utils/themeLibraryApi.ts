@@ -188,7 +188,8 @@ export async function saveThemeText(text: string, fetchImpl: FetchLike = fetch):
   }
   if (resp.status === 409 && body?.code === 'library_full') return { kind: 'full', message };
   if (resp.status === 409 && body?.code === 'server_managed') return { kind: 'server_managed', message };
-  if (resp.status === 400 && body?.code) {
+  // 400 for the pack itself; any other 4xx the server reports as bad_request (a 415, say) is the request's.
+  if (body?.code && (resp.status === 400 || (resp.status > 400 && resp.status < 500 && body.code === 'bad_request'))) {
     return { kind: 'invalid', code: body.code, message, reasons: Array.isArray(body.reasons) ? body.reasons : [message] };
   }
   if (resp.status === 404) return { kind: 'failed', message: 'This server has no theme library yet. Update it to a version with themes.' };
@@ -214,10 +215,14 @@ export async function deleteTheme(id: string, fetchImpl: FetchLike = fetch): Pro
 
 // --- Editing the text ------------------------------------------------------------------------
 
+/** The highest version a pack can have (the kiosk reads it as a Kotlin Int). */
+export const MAX_VERSION = 2147483647;
+
 /**
  * [text] with the top-level [key]'s number replaced by [value], everything else (formatting, key
  * order, other keys called the same inside nested objects) left as it was; null when the text has no
- * top-level number under that key.
+ * top-level number under that key. With the key more than once at the top level it edits the last
+ * one, the one the codec reads (duplicate keys: last wins).
  */
 export function setTopLevelNumber(text: string, key: string, value: number): string | null {
   let depth = 0;
@@ -228,6 +233,7 @@ export function setTopLevelNumber(text: string, key: string, value: number): str
     while (j < n && /\s/.test(text[j])) j++;
     return j;
   };
+  let last: { start: number; end: number } | null = null;
   while (i < n) {
     const ch = text[i];
     if (ch === '"') {
@@ -248,23 +254,37 @@ export function setTopLevelNumber(text: string, key: string, value: number): str
       if (name !== key) continue;
       const valueStart = skipWs(colon + 1);
       const m = /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(text.slice(valueStart));
-      if (!m) return null;
-      return text.slice(0, valueStart) + String(value) + text.slice(valueStart + m[0].length);
+      // The last occurrence wins; one that isn't a number leaves nothing to edit in place.
+      last = m ? { start: valueStart, end: valueStart + m[0].length } : null;
+      i = colon + 1;
+      continue;
     }
     if (ch === '{' || ch === '[') depth++;
     else if (ch === '}' || ch === ']') depth--;
     i++;
   }
-  return null;
+  return last ? text.slice(0, last.start) + String(value) + text.slice(last.end) : null;
 }
 
-/** [text] with its "version" set to [version], keeping the author's formatting when it can. */
+/**
+ * [text] with its "version" set to [version], keeping the author's formatting when it can. Throws a
+ * RangeError above [MAX_VERSION]: such a theme can only be saved under a new id.
+ */
 export function bumpVersionText(text: string, version: number): string {
+  if (!Number.isInteger(version) || version < 1 || version > MAX_VERSION) {
+    throw new RangeError(`version can't go above ${MAX_VERSION}: save it under a new id instead`);
+  }
   const edited = setTopLevelNumber(text, 'version', version);
   if (edited !== null) return edited;
   const value = JSON.parse(text) as Record<string, unknown>;
   value.version = version;
   return JSON.stringify(value, null, 4);
+}
+
+/** The version "Save as version N+1" offers after a conflict, or null when the stored one is the maximum. */
+export function nextVersion(stored: number | null): number | null {
+  if (stored === null || !Number.isInteger(stored)) return null;
+  return stored < MAX_VERSION ? Math.max(1, stored + 1) : null;
 }
 
 const ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,39}$/;
@@ -291,10 +311,20 @@ export function duplicateAsNew(text: string, takenIds: Iterable<string>): string
   return JSON.stringify(copy, null, 4);
 }
 
-/** The JSON inside a Markdown code fence (as AI chats reply), or null when [text] isn't fenced. */
+/**
+ * The JSON inside a Markdown code fence (as AI chats reply), or null when there's nothing to take
+ * out: the text is already JSON, or it doesn't hold exactly one fenced block. Chatter around a single
+ * block ("Here you go: ```json ... ``` Enjoy!") is dropped with the fence.
+ */
 export function stripCodeFence(text: string): string | null {
-  const m = /^\s*```[A-Za-z0-9_-]*[^\S\n]*\n([\s\S]*?)\n[^\S\n]*```\s*$/.exec(text);
-  return m ? m[1] : null;
+  try {
+    JSON.parse(text);
+    return null;
+  } catch {
+    // not JSON as it is
+  }
+  const blocks = [...text.matchAll(/(?:^|\n)[^\S\n]*```[A-Za-z0-9_-]*[^\S\n]*\n([\s\S]*?)\n[^\S\n]*```/g)];
+  return blocks.length === 1 ? blocks[0][1] : null;
 }
 
 /** The AI prompt as copied: the source file without its HTML comments (the GENERATED markers too). */
@@ -458,7 +488,9 @@ export function saveOutcomeMessage(outcome: Exclude<SaveOutcome, { kind: 'saved'
     case 'conflict':
       return outcome.deleted
         ? `This theme was deleted at version ${outcome.storedVersion ?? '?'}. To add it back, save it with a higher version.`
-        : `The library already has "${outcome.id}" at version ${outcome.storedVersion ?? '?'}, with different content. Save it as a new version to replace it, or change its id to keep both.`;
+        : outcome.storedVersion !== null && nextVersion(outcome.storedVersion) === null
+          ? `The library already has "${outcome.id}" at the highest version there is (${MAX_VERSION}). Change its id to save it as a new theme.`
+          : `The library already has "${outcome.id}" at version ${outcome.storedVersion ?? '?'}, with different content. Save it as a new version to replace it, or change its id to keep both.`;
     case 'full':
       return 'The theme library is full. Delete a theme you don\'t use, then save again.';
     case 'server_managed':

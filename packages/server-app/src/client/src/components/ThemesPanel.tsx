@@ -19,7 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { accentAdvice } from '../../../server/themes/themePackCodec';
-import { ACCENT_SWATCHES, MAX_BYTES } from '../../../server/themes/themePackConstants';
+import { ACCENT_SWATCHES } from '../../../server/themes/themePackConstants';
 import {
   bumpVersionText,
   cornersLabel,
@@ -28,6 +28,7 @@ import {
   errorHint,
   fontLabel,
   listThemes,
+  nextVersion,
   readableFailures,
   saveOutcomeMessage,
   saveThemeText,
@@ -42,6 +43,7 @@ import { builtInEntries, libraryEntries, takenIds, ThemeEntry } from '../utils/t
 import { AI_PROMPT, BUILT_IN_TEXTS, COLOR_KEY_DESCRIPTIONS } from '../utils/themeAssets';
 import { asThemePack, previewPackFromText, swatchStrip } from '../utils/themePreview';
 import { ThemePreview } from './ThemePreview';
+import { copyToClipboard, createLiveValidator, readUpload } from '../utils/themeUi';
 
 /**
  * Settings → Profiles → Themes: the household theme library. List the built-ins and the library, check a
@@ -59,37 +61,7 @@ interface ThemesPanelProps {
   accentTextColor: string;
 }
 
-const VALIDATE_DELAY_MS = 450;
-/** A file this much larger than a theme can be isn't read at all. */
-const MAX_UPLOAD_BYTES = MAX_BYTES * 4;
-
 type Selection = { kind: 'editor' } | { kind: 'entry'; key: string };
-
-async function copyToClipboard(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard && window.isSecureContext) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // fall back below
-  }
-  try {
-    const area = document.createElement('textarea');
-    area.value = text;
-    area.setAttribute('readonly', '');
-    area.style.position = 'fixed';
-    area.style.top = '0';
-    area.style.opacity = '0';
-    document.body.appendChild(area);
-    area.select();
-    const ok = document.execCommand('copy');
-    document.body.removeChild(area);
-    return ok;
-  } catch {
-    return false;
-  }
-}
 
 function downloadText(fileName: string, text: string) {
   const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
@@ -132,7 +104,16 @@ export const ThemesPanel: React.FC<ThemesPanelProps> = ({ themesRevision, accent
 
   const editorRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  const validateSeq = useRef(0);
+  const validatorRef = useRef<ReturnType<typeof createLiveValidator> | null>(null);
+  if (validatorRef.current === null) {
+    validatorRef.current = createLiveValidator(
+      (t) => validateThemeText(t),
+      (t, result) => {
+        setValidation({ text: t, result });
+        setValidating(false);
+      }
+    );
+  }
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -150,25 +131,20 @@ export const ThemesPanel: React.FC<ThemesPanelProps> = ({ themesRevision, accent
     void refresh();
   }, [refresh, themesRevision]);
 
-  // Live check, debounced; a reply for text that has changed since is ignored.
+  // Live check, debounced; a reply for text that has changed since is dropped (createLiveValidator).
   useEffect(() => {
-    if (!editorOpen) return;
-    if (!text.trim()) {
+    const validator = validatorRef.current!;
+    if (!editorOpen || !text.trim()) {
+      validator.cancel();
       setValidation(null);
       setValidating(false);
       return;
     }
-    const seq = ++validateSeq.current;
     setValidating(true);
-    const timer = setTimeout(() => {
-      void validateThemeText(text).then((result) => {
-        if (seq !== validateSeq.current) return;
-        setValidation({ text, result });
-        setValidating(false);
-      });
-    }, VALIDATE_DELAY_MS);
-    return () => clearTimeout(timer);
+    validator.schedule(text);
   }, [text, editorOpen]);
+
+  useEffect(() => () => validatorRef.current?.cancel(), []);
 
   const builtIns = useMemo(() => builtInEntries(BUILT_IN_TEXTS), []);
   const library = useMemo(() => libraryEntries(listing), [listing]);
@@ -230,11 +206,9 @@ export const ThemesPanel: React.FC<ThemesPanelProps> = ({ themesRevision, accent
 
   const onUpload = async (file: File | undefined) => {
     if (!file) return;
-    if (file.size > MAX_UPLOAD_BYTES) {
-      say(`"${file.name}" is too big to be a theme (a theme is at most 64 KiB).`, 'error');
-      return;
-    }
-    openEditor(await file.text());
+    const upload = await readUpload(file);
+    if (upload.ok) openEditor(upload.text);
+    else say(upload.message, 'error');
   };
 
   const save = async (value: string) => {
@@ -259,8 +233,10 @@ export const ThemesPanel: React.FC<ThemesPanelProps> = ({ themesRevision, accent
   };
 
   const saveAsNextVersion = async () => {
-    if (saveOutcome?.kind !== 'conflict' || saveOutcome.storedVersion === null) return;
-    const next = bumpVersionText(text, saveOutcome.storedVersion + 1);
+    if (saveOutcome?.kind !== 'conflict') return;
+    const version = nextVersion(saveOutcome.storedVersion);
+    if (version === null) return;
+    const next = bumpVersionText(text, version);
     setText(next);
     await save(next);
   };
@@ -300,6 +276,20 @@ export const ThemesPanel: React.FC<ThemesPanelProps> = ({ themesRevision, accent
   const canSave = editorOpen && !!current?.ok && !validating && !saving;
   const failures = current && !current.ok ? readableFailures(current.reasons.length > 0 ? current.reasons : current.error ? [current.error] : []) : [];
   const liveCount = library.length;
+  const problemCount = current && !current.ok ? Math.max(1, current.reasons.length) : 0;
+  // One short line for screen readers (the editor's description and a polite live region); the
+  // full list stays on screen.
+  const checkSummary = saveOutcome
+    ? saveOutcomeMessage(saveOutcome)
+    : !text.trim()
+    ? 'Paste or type a theme; it is checked as you type.'
+    : validating || !current
+      ? 'Checking…'
+      : current.ok
+        ? `Ready to save: "${current.theme?.name}", version ${current.theme?.version}.${current.warnings.length ? ` ${current.warnings.length} warning${current.warnings.length === 1 ? '' : 's'}.` : ''}`
+        : current.unreachable
+          ? current.error ?? 'The check did not run.'
+          : `Not accepted yet: ${problemCount} problem${problemCount === 1 ? '' : 's'}, listed after the editor.`;
 
   return (
     <div className="space-y-6">
@@ -353,7 +343,7 @@ export const ThemesPanel: React.FC<ThemesPanelProps> = ({ themesRevision, accent
 
         <div role="status" aria-live="polite" className="min-h-[1rem]">
           {notice && (
-            <p className={`text-xs font-bold ${notice.tone === 'ok' ? 'text-emerald-400' : 'text-rose-400'}`}>{notice.text}</p>
+            <p className={`text-xs font-bold ${notice.tone === 'ok' ? 'text-emerald-400 theme-status-ok' : 'text-rose-400 theme-status-error'}`}>{notice.text}</p>
           )}
         </div>
 
@@ -403,7 +393,7 @@ export const ThemesPanel: React.FC<ThemesPanelProps> = ({ themesRevision, accent
             </span>
           </h3>
           {listError ? (
-            <p className="mt-2 text-xs font-bold text-rose-400" role="alert">
+            <p className="mt-2 text-xs font-bold text-rose-400 theme-status-error" role="alert">
               {listError}
             </p>
           ) : library.length === 0 ? (
@@ -454,7 +444,7 @@ export const ThemesPanel: React.FC<ThemesPanelProps> = ({ themesRevision, accent
                 spellCheck={false}
                 autoCapitalize="off"
                 autoCorrect="off"
-                aria-describedby="theme-check"
+                aria-describedby="theme-check-summary"
                 placeholder={'Paste a theme here, for example the JSON an AI chat made for you.\n\n{\n    "format": "swonal-theme",\n    ...\n}'}
                 className="w-full h-72 md:h-96 rounded-2xl p-3 text-[12px] leading-snug font-mono bg-transparent border border-[var(--border-subtle)] focus:border-[var(--accent-primary)] outline-none"
               />
@@ -477,24 +467,27 @@ export const ThemesPanel: React.FC<ThemesPanelProps> = ({ themesRevision, accent
               </div>
             </div>
 
-            <div id="theme-check" className="space-y-2 text-xs" aria-live="polite">
+            <div id="theme-check" className="space-y-2 text-xs">
               <p className="font-bold">Check</p>
+              <p id="theme-check-summary" className="sr-only" aria-live="polite">
+                {checkSummary}
+              </p>
               {!text.trim() ? (
                 <p className="opacity-70">Paste or type a theme; it&apos;s checked as you type, with the same rules the Tonal uses.</p>
               ) : validating || !current ? (
                 <p className="opacity-70">Checking…</p>
               ) : current.ok ? (
-                <p className="font-bold text-emerald-400">
+                <p className="font-bold text-emerald-400 theme-status-ok">
                   <Check size={13} className="inline -mt-0.5 mr-1" />
                   Ready to save: &quot;{current.theme?.name}&quot;, version {current.theme?.version}.
                 </p>
               ) : current.unreachable ? (
-                <p className="font-bold text-rose-400" role="alert">
+                <p className="font-bold text-rose-400 theme-status-error">
                   {current.error}
                 </p>
               ) : (
-                <div className="space-y-2" role="alert">
-                  <p className="font-bold text-rose-400">
+                <div className="space-y-2">
+                  <p className="font-bold text-rose-400 theme-status-error">
                     <AlertTriangle size={13} className="inline -mt-0.5 mr-1" />
                     {/^contrast check failed/.test(current.error ?? '')
                       ? `Not accepted yet: ${current.reasons.length} readability ${current.reasons.length === 1 ? 'check' : 'checks'} failed.`
@@ -527,19 +520,19 @@ export const ThemesPanel: React.FC<ThemesPanelProps> = ({ themesRevision, accent
               {current?.warnings && current.warnings.length > 0 && (
                 <ul className="space-y-1">
                   {current.warnings.map((w) => (
-                    <li key={w} className="font-bold text-amber-400">
+                    <li key={w} className="font-bold text-amber-400 theme-status-warn">
                       Warning: {w}.
                     </li>
                   ))}
                 </ul>
               )}
               {saveOutcome && (
-                <div className="space-y-2 pt-1" role="alert">
-                  <p className={`font-bold ${saveOutcome.kind === 'conflict' ? 'text-amber-400' : 'text-rose-400'}`}>{saveOutcomeMessage(saveOutcome)}</p>
-                  {saveOutcome.kind === 'conflict' && saveOutcome.storedVersion !== null && (
+                <div className="space-y-2 pt-1">
+                  <p className={`font-bold ${saveOutcome.kind === 'conflict' ? 'text-amber-400 theme-status-warn' : 'text-rose-400 theme-status-error'}`}>{saveOutcomeMessage(saveOutcome)}</p>
+                  {saveOutcome.kind === 'conflict' && nextVersion(saveOutcome.storedVersion) !== null && (
                     <button type="button" className={pill} disabled={saving} onClick={() => void saveAsNextVersion()}>
                       <Save size={14} />
-                      <span>Save as version {saveOutcome.storedVersion + 1}</span>
+                      <span>Save as version {nextVersion(saveOutcome.storedVersion)}</span>
                     </button>
                   )}
                   {saveOutcome.kind === 'invalid' && saveOutcome.reasons.length > 1 && (
@@ -569,11 +562,11 @@ export const ThemesPanel: React.FC<ThemesPanelProps> = ({ themesRevision, accent
 
         <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
           <div className="flex items-center gap-1.5" role="group" aria-label="Mode">
-            <button type="button" aria-pressed={previewDark} onClick={() => setPreviewDark(true)} className={smallPill} style={previewDark ? activeToggle : undefined}>
+            <button type="button" aria-pressed={previewDark} onClick={() => setPreviewDark(true)} className={`${smallPill} min-h-11 px-3.5`} style={previewDark ? activeToggle : undefined}>
               <Moon size={12} />
               <span>Dark</span>
             </button>
-            <button type="button" aria-pressed={!previewDark} onClick={() => setPreviewDark(false)} className={smallPill} style={!previewDark ? activeToggle : undefined}>
+            <button type="button" aria-pressed={!previewDark} onClick={() => setPreviewDark(false)} className={`${smallPill} min-h-11 px-3.5`} style={!previewDark ? activeToggle : undefined}>
               <Sun size={12} />
               <span>Light</span>
             </button>
@@ -587,7 +580,7 @@ export const ThemesPanel: React.FC<ThemesPanelProps> = ({ themesRevision, accent
                 aria-label={s.name}
                 title={s.name}
                 onClick={() => setAccentHex(s.hex)}
-                className="w-7 h-7 rounded-full border-2"
+                className="w-11 h-11 rounded-full border-2"
                 style={{
                   backgroundColor: s.hex,
                   borderColor: accentHex === s.hex ? 'var(--text-primary)' : 'transparent',
@@ -602,7 +595,7 @@ export const ThemesPanel: React.FC<ThemesPanelProps> = ({ themesRevision, accent
                 aria-label={`Your accent ${ownAccent}`}
                 title={`Your accent ${ownAccent}`}
                 onClick={() => setAccentHex(ownAccent)}
-                className="h-7 px-2 rounded-full border-2 text-[10px] font-bold"
+                className="h-11 px-3 rounded-full border-2 text-[11px] font-bold"
                 style={{ borderColor: accentHex === ownAccent ? 'var(--text-primary)' : 'var(--border-subtle)' }}
               >
                 <span className="inline-block w-3 h-3 rounded-full align-[-2px] mr-1" style={{ backgroundColor: ownAccent }} />
@@ -628,7 +621,7 @@ export const ThemesPanel: React.FC<ThemesPanelProps> = ({ themesRevision, accent
               )}
               {advice.length > 0 && (
                 <div className="space-y-1">
-                  <p className="font-bold text-amber-400">Hard to read with your accent {ownAccent}:</p>
+                  <p className="font-bold text-amber-400 theme-status-warn">Hard to read with your accent {ownAccent}:</p>
                   <ul className="list-disc pl-4 space-y-1 opacity-85">
                     {advice.map((a, i) => (
                       <li key={i}>{a.text}</li>
@@ -709,7 +702,7 @@ function ThemeRow({ entry, selected, copied, onPreview, onCopy, onDownload, onDu
             )}
             {entry.warnings.length > 0 && (
               <span
-                className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-amber-500/15 text-amber-400 border border-amber-500/35"
+                className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-amber-500/15 text-amber-400 theme-status-warn border border-amber-500/35"
                 title={entry.warnings.join('\n')}
               >
                 {entry.warnings.length === 1 ? '1 warning' : `${entry.warnings.length} warnings`}
@@ -717,8 +710,8 @@ function ThemeRow({ entry, selected, copied, onPreview, onCopy, onDownload, onDu
             )}
           </p>
           <p className="text-[11px] opacity-70 break-words">{meta}</p>
-          {entry.warnings.length > 0 && <p className="text-[11px] text-amber-400">{entry.warnings.join('. ')}.</p>}
-          {entry.loadError && <p className="text-[11px] font-bold text-rose-400">Couldn&apos;t load: {entry.loadError}</p>}
+          {entry.warnings.length > 0 && <p className="text-[11px] text-amber-400 theme-status-warn">{entry.warnings.join('. ')}.</p>}
+          {entry.loadError && <p className="text-[11px] font-bold text-rose-400 theme-status-error">Couldn&apos;t load: {entry.loadError}</p>}
         </div>
       </div>
       <div className="flex flex-wrap gap-1.5">
@@ -745,7 +738,7 @@ function ThemeRow({ entry, selected, copied, onPreview, onCopy, onDownload, onDu
           </button>
         )}
         {onDelete && (
-          <button type="button" className={`${smallPill} text-rose-400`} onClick={onDelete} aria-label={`Delete ${entry.name}`}>
+          <button type="button" className={`${smallPill} text-rose-400 theme-status-error`} onClick={onDelete} aria-label={`Delete ${entry.name}`}>
             <Trash2 size={12} />
             <span>Delete</span>
           </button>

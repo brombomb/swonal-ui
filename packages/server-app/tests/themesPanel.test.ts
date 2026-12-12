@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseThemePack } from '../src/server/themes/themePackCodec';
 import * as C from '../src/server/themes/themePackConstants';
 import {
@@ -9,6 +9,8 @@ import {
   duplicateAsNew,
   FetchLike,
   listThemes,
+  MAX_VERSION,
+  nextVersion,
   promptForCopy,
   readableFailures,
   saveOutcomeMessage,
@@ -19,7 +21,8 @@ import {
   validateThemeText,
 } from '../src/client/src/utils/themeLibraryApi';
 import { builtInEntries, libraryEntries, takenIds } from '../src/client/src/utils/themeEntries';
-import { CORNER_RULES, cornerRadius, previewColors, previewPackFromText } from '../src/client/src/utils/themePreview';
+import { CORNER_RULES, cornerRadius, previewColors, previewPackFromText, WARNING_BORDER } from '../src/client/src/utils/themePreview';
+import { copyToClipboard, createLiveValidator, MAX_UPLOAD_BYTES, readUpload } from '../src/client/src/utils/themeUi';
 import { AI_PROMPT, BUILT_IN_TEXTS, COLOR_KEY_DESCRIPTIONS } from '../src/client/src/utils/themeAssets';
 
 // No React test harness: the Themes page's flows live in plain functions over a fetch
@@ -208,6 +211,9 @@ describe('save', () => {
     expect(big).toMatchObject({ kind: 'failed', message: expect.stringMatching(/too large/) });
     const internal = await saveThemeText(SUNRISE, mockFetch({ 'PUT /api/themes/sunrise': [500, { error: 'Internal server error', code: 'internal', reasons: [], warnings: [] }] }).fetchImpl);
     expect(internal).toEqual({ kind: 'failed', message: 'Internal server error' });
+    const body = 'body must be a JSON object with the theme pack\'s JSON text in "json"';
+    const unsupported = await saveThemeText(SUNRISE, mockFetch({ 'PUT /api/themes/sunrise': [415, { error: body, code: 'bad_request', reasons: [body], warnings: [] }] }).fetchImpl);
+    expect(unsupported).toEqual({ kind: 'invalid', code: 'bad_request', message: body, reasons: [body] });
     expect(await saveThemeText('{"no": "id"}', mockFetch({}).fetchImpl)).toMatchObject({ kind: 'invalid' });
   });
 });
@@ -285,11 +291,39 @@ describe('editing helpers', () => {
     expect(JSON.parse(bumpVersionText('{"version":"1"}', 2)).version).toBe(2);
   });
 
-  it('a pasted code fence (as AI chats reply) is removed', () => {
+  it('with "version" twice at the top level, the bump edits the last one (the codec reads the last)', () => {
+    const dup = '{"format":"swonal-theme","schemaVersion":1,"id":"dup","name":"Dup","version":1,"dark":{},"version":5}';
+    const bumped = bumpVersionText(dup, 6);
+    expect(bumped).toBe(dup.replace('"version":5', '"version":6'));
+    const parsed = parseThemePack(bumped);
+    expect(parsed.ok && parsed.pack.version).toBe(6);
+    // The shared fixture with duplicate keys: the codec's version after the bump is the new one.
+    const fixture = read(path.join(SHARED, 'fixtures/duplicate-keys-last-wins.json'));
+    const before = parseThemePack(fixture);
+    const after = parseThemePack(bumpVersionText(fixture, 99));
+    expect(before.ok && after.ok && after.pack.version).toBe(99);
+  });
+
+  it('the version stops at 2147483647', () => {
+    expect(MAX_VERSION).toBe(2147483647);
+    expect(nextVersion(3)).toBe(4);
+    expect(nextVersion(MAX_VERSION - 1)).toBe(MAX_VERSION);
+    expect(nextVersion(MAX_VERSION)).toBeNull();
+    expect(nextVersion(null)).toBeNull();
+    expect(() => bumpVersionText(SUNRISE, MAX_VERSION + 1)).toThrow(RangeError);
+    expect(JSON.parse(bumpVersionText(SUNRISE, MAX_VERSION)).version).toBe(MAX_VERSION);
+    const atMax = { kind: 'conflict' as const, id: 'sunrise', message: '', storedVersion: MAX_VERSION, deleted: false };
+    expect(saveOutcomeMessage(atMax)).toMatch(/highest version there is .*Change its id/);
+  });
+
+  it('a pasted code fence (as AI chats reply) is removed, chatter around one block too', () => {
     expect(stripCodeFence('```json\n{"a": 1}\n```')).toBe('{"a": 1}');
     expect(stripCodeFence('  ```\n{"a": 1}\n```  \n')).toBe('{"a": 1}');
     expect(stripCodeFence('{"a": 1}')).toBeNull();
-    expect(stripCodeFence('Here you go:\n```json\n{}\n```')).toBeNull();
+    expect(stripCodeFence('Here you go:\n```json\n{"a": 1}\n```\nEnjoy your theme!')).toBe('{"a": 1}');
+    // Two blocks: which one is meant isn't clear, so nothing is taken out.
+    expect(stripCodeFence('```json\n{"a": 1}\n```\nor\n```json\n{"b": 2}\n```')).toBeNull();
+    expect(stripCodeFence('no fence, not JSON')).toBeNull();
   });
 });
 
@@ -372,6 +406,76 @@ describe('the preview', () => {
   });
 });
 
+describe('the page\'s browser helpers', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('checks once the typing stops, and drops a slow reply for text that has changed since', async () => {
+    vi.useFakeTimers();
+    const pending: Array<{ text: string; resolve: (r: { ok: boolean; reasons: string[]; warnings: string[] }) => void }> = [];
+    const results: string[] = [];
+    const live = createLiveValidator(
+      (text) => new Promise((resolve) => pending.push({ text, resolve })),
+      (text, r) => results.push(`${text}:${r.ok}`),
+      450
+    );
+    live.schedule('a');
+    vi.advanceTimersByTime(300);
+    live.schedule('ab');
+    vi.advanceTimersByTime(449);
+    expect(pending).toHaveLength(0); // debounced: nothing sent while typing
+    vi.advanceTimersByTime(1);
+    expect(pending.map((p) => p.text)).toEqual(['ab']);
+    live.schedule('abc'); // typed again while 'ab' is being checked
+    vi.advanceTimersByTime(450);
+    pending[1].resolve({ ok: true, reasons: [], warnings: [] });
+    pending[0].resolve({ ok: false, reasons: ['x'], warnings: [] }); // the stale reply arrives last
+    await vi.runAllTimersAsync();
+    expect(results).toEqual(['abc:true']);
+    live.schedule('abcd');
+    live.cancel();
+    await vi.runAllTimersAsync();
+    expect(pending).toHaveLength(2);
+  });
+
+  it('an upload far bigger than a theme is not read', async () => {
+    let read = 0;
+    const file = (size: number) => ({ name: 'theme.json', size, text: async () => { read++; return '{}'; } });
+    expect(await readUpload(file(MAX_UPLOAD_BYTES + 1))).toEqual({ ok: false, message: expect.stringMatching(/too big to be a theme/) });
+    expect(read).toBe(0);
+    expect(await readUpload(file(2000))).toEqual({ ok: true, text: '{}' });
+  });
+
+  it('copying falls back from the Clipboard API to execCommand, then reports failure', async () => {
+    const written: string[] = [];
+    const clipboard = { writeText: async (t: string) => { written.push(t); } };
+    const fakeDocument = (ok: boolean) => {
+      const area = { value: '', style: {} as Record<string, string>, setAttribute() {}, select() {} };
+      return {
+        area,
+        doc: {
+          createElement: () => area,
+          execCommand: (cmd: string) => cmd === 'copy' && ok,
+          body: { appendChild: () => area, removeChild: () => area },
+        } as unknown as NonNullable<Parameters<typeof copyToClipboard>[1]>['document'],
+      };
+    };
+    expect(await copyToClipboard('secure', { isSecureContext: true, clipboard })).toBe(true);
+    expect(written).toEqual(['secure']);
+    // Plain HTTP on the LAN: no Clipboard API, the text box route.
+    const lan = fakeDocument(true);
+    expect(await copyToClipboard('lan', { isSecureContext: false, clipboard, document: lan.doc })).toBe(true);
+    expect(lan.area.value).toBe('lan');
+    expect(written).toEqual(['secure']);
+    // A Clipboard API that throws also falls back.
+    const refused = { writeText: async () => { throw new Error('denied'); } };
+    expect(await copyToClipboard('x', { isSecureContext: true, clipboard: refused, document: fakeDocument(true).doc })).toBe(true);
+    expect(await copyToClipboard('x', { isSecureContext: false, document: fakeDocument(false).doc })).toBe(false);
+    expect(await copyToClipboard('x', { isSecureContext: false })).toBe(false);
+  });
+});
+
 describe('the AI prompt the Copy button copies', () => {
   it('is the source file without its comments and markers, and mentions every key', () => {
     expect(AI_PROMPT).toBe(promptForCopy(read(path.join(SHARED, 'ai-prompt.md'))));
@@ -404,18 +508,16 @@ describe('the page\'s wiring (from source)', () => {
     expect(src('components/ThemesPanel.tsx')).toContain('}, [refresh, themesRevision]);');
   });
 
-  it('the panel validates live, saves the same text, offers the bump, and confirms deletes', () => {
+  it('the editor is described by a one-line summary, and nothing inside the polite region is an alert', () => {
     const panel = src('components/ThemesPanel.tsx');
-    expect(panel).toContain('validateThemeText(text)');
-    expect(panel).toContain('onClick={() => void save(text)}');
-    expect(panel).toContain('bumpVersionText(text, saveOutcome.storedVersion + 1)');
-    expect(panel).toMatch(/Save as version \{saveOutcome\.storedVersion \+ 1\}/);
+    expect(panel).toContain('<label htmlFor="theme-json"');
+    expect(panel).toContain('aria-describedby="theme-check-summary"');
+    expect(panel).toMatch(/<p id="theme-check-summary" className="sr-only" aria-live="polite">/);
+    const check = panel.slice(panel.indexOf('<div id="theme-check"'), panel.indexOf('{/* The preview */}'));
+    expect(check).not.toContain('role="alert"');
+    expect(check).not.toMatch(/<div id="theme-check"[^>]*aria-live/);
     expect(panel).toContain('window.confirm(');
     expect(panel).toContain('Classic until a theme with the id');
-    // The editor and the check are labelled, and the check is announced.
-    expect(panel).toContain('<label htmlFor="theme-json"');
-    expect(panel).toContain('aria-describedby="theme-check"');
-    expect(panel).toMatch(/id="theme-check"[^>]*aria-live="polite"/);
   });
 
   it('the preview draws the locked parts from constants, not from the pack', () => {
@@ -426,5 +528,9 @@ describe('the page\'s wiring (from source)', () => {
     const helpers = src('utils/themePreview.ts');
     expect(helpers).toContain('weightOffBg: cssColor(hex(fixed.dialPillIdleBg))');
     expect(helpers).toContain('warningText: cssColor(hex(fixed.warningText))');
+    // The banner border is the kiosk's own value (not a shared constant).
+    const tokens = read(path.resolve(__dirname, '../../android-kiosk/app/src/main/java/com/swonal/kiosk/theme/SwonalThemeTokens.kt'));
+    const m = /warningBorder = if \(isDark\) (0x[0-9A-F]{8}) else (0x[0-9A-F]{8})/.exec(tokens)!;
+    expect([WARNING_BORDER.dark, WARNING_BORDER.light]).toEqual([Number(m[1]), Number(m[2])]);
   });
 });

@@ -90,6 +90,12 @@ export function cssColor(c: Color): string {
 
 const hex = (text: string): Color => parseHexColor(text)!;
 
+/**
+ * The warning banner's border (SwonalThemeTokens' warningBorder), which isn't in constants.json;
+ * tests/themesPanel.test.ts checks these against the Kotlin source.
+ */
+export const WARNING_BORDER = { dark: 0x66f59e0b, light: 0x73d97706 } as const;
+
 export interface PreviewColors {
   /** Every key the pack can set: the pack's, else Classic's. */
   keys: Record<ColorKey, string>;
@@ -135,8 +141,7 @@ export function previewColors(pack: PreviewPack, isDark: boolean, accentHex: str
     weightOffBorder: cssColor(hex(classic.borderTopHighlight)),
     weightOffText: cssColor(hex(fixed.dialPillIdleText)),
     warningBg: cssColor(hex(fixed.warningBg)),
-    // The kiosk's warning border isn't a shared constant; the warning text at 40% stands in for it.
-    warningBorder: cssColor(withAlpha(hex(fixed.warningText), 0.4)),
+    warningBorder: cssColor(isDark ? WARNING_BORDER.dark : WARNING_BORDER.light),
     warningText: cssColor(hex(fixed.warningText)),
   };
 }

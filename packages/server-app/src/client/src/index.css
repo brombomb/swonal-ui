@@ -261,3 +261,14 @@ dialog::backdrop {
   overscroll-behavior: contain;
   background: rgba(7, 9, 14, 0.78);
 }
+
+/* Settings → Profiles → Themes status text: the -400 shades read on dark surfaces; light mode gets the -700 ones. */
+[data-theme='light'] .theme-status-ok {
+  color: #047857;
+}
+[data-theme='light'] .theme-status-error {
+  color: #be123c;
+}
+[data-theme='light'] .theme-status-warn {
+  color: #b45309;
+}

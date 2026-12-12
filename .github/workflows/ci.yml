@@ -196,7 +196,6 @@ jobs:
           file: packages/server-app/Dockerfile
           build-contexts: |
             catalog=packages/catalog
-            theme-packs=packages/theme-packs
           load: true
           push: false
           tags: swonal-server:ci
