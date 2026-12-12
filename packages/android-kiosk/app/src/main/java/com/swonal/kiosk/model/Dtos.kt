@@ -7,6 +7,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.SerialDescriptor
@@ -384,7 +385,23 @@ data class WorkoutSession(
 @Serializable
 data class PartnerRotation(
     val rotatedToUserId: String,
-    val targetWeightLb: Double
+    val targetWeightLb: Double,
+    /**
+     * Never in the payload: the partner's weight for the routine step they lift next when it differs
+     * from the logged set (another exercise, mode or %), in that step's mode and %: for the kiosk's own
+     * log, sent with the advance to it; for a Companion's log that names its next step, sent with the
+     * switch to the partner while the kiosk runs no routine of its own. In the engine's result
+     * [targetWeightLb] is still the one for the logged set's exercise (the kiosk's own log sends it at
+     * once; the answer to a Companion's log carries the weight loaded). Null: no such step, or a failed
+     * lookup (on the kiosk's own log, flagged with [nextStepLookupFailed]).
+     */
+    @Transient val nextStepTargetLb: Double? = null,
+    /**
+     * The kiosk's own routine log only, never in the payload: there is such a step, but the partner's
+     * weight for it couldn't be worked out ([nextStepTargetLb] is null for that reason). The kiosk then
+     * holds the logged step rather than show the next one over the logged set's load.
+     */
+    @Transient val nextStepLookupFailed: Boolean = false
 )
 
 @Serializable

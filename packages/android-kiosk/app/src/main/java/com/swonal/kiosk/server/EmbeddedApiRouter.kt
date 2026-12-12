@@ -7,6 +7,7 @@ import com.swonal.kiosk.db.exportRestoreBundle
 import com.swonal.kiosk.db.getFriendActivityByEventId
 import com.swonal.kiosk.db.history.muscleReadiness
 import com.swonal.kiosk.engine.LocalWorkoutEngine
+import com.swonal.kiosk.engine.PartnerNextStep
 import com.swonal.kiosk.heartrate.HeartRateLiveSnapshot
 import com.swonal.kiosk.heartrate.HeartRateZones
 import com.swonal.kiosk.model.AppStateResponse
@@ -16,6 +17,7 @@ import com.swonal.kiosk.model.ExerciseFields
 import com.swonal.kiosk.model.NetworkInfo
 import com.swonal.kiosk.model.PersonalRecord
 import com.swonal.kiosk.model.RoutineSort
+import com.swonal.kiosk.model.RoutineStep
 import com.swonal.kiosk.model.SetPlan
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.Units
@@ -740,12 +742,32 @@ class EmbeddedApiRouter(
         // Absent (a Free Lift set from the Companion) = the lifter's Default Rest; their rest timer
         // setting can also turn it off (see LocalWorkoutEngine.logSet).
         val restSeconds = (b["restSeconds"] as? JsonPrimitive)?.intOrNull
+        // The routine's plan (server-app's SetPlanSchema); absent, null or not a number = no plan, and an
+        // out-of-range value none (sanitized, as the log keeps it): a Free Lift set doesn't count as a routine's.
+        val plan = SetPlan(
+            targetReps = (b["targetReps"] as? JsonPrimitive)?.intOrNull,
+            targetWeightLb = (b["targetWeightLb"] as? JsonPrimitive)?.doubleOrNull,
+            blockIndex = (b["blockIndex"] as? JsonPrimitive)?.intOrNull,
+            stepIndex = (b["stepIndex"] as? JsonPrimitive)?.intOrNull
+        ).sanitized()
+        // The step this set is followed by, when the Companion runs a routine (server-app's NextStepSchema): a
+        // Work-In partner's weight is for it. Missing or malformed = none, as from an older client.
+        val partnerNextStep = (b["nextStep"] as? JsonObject)?.let(::companionNextStep)
+        // The AUTO step this set was lifted on, when the Companion runs a routine: its lift is remembered there
+        // too, as the kiosk's own AUTO sets are. Missing, malformed or another rep goal than the set's plan = none,
+        // as from an older client (the set's history and the memory never disagree on the rep goal).
+        val autoStep = (b["autoStep"] as? JsonObject)?.let { companionAutoStep(exerciseId, it) }
+            ?.takeIf { it.targetReps == plan.targetReps }
+        // A set of a routine (it names its next step, or its plan places it) never gives the partner Free Lift memory.
+        val inRoutine = partnerNextStep != null || plan.blockIndex != null || plan.stepIndex != null
         // Logged like the kiosk's own sets (one at a time, under logSetMutex), and scoped to what the
         // kiosk shows. On its own it never disengages, advances or changes the exercise. Only if this
         // is the set shown does it end that set (held reps and the board's rep counter reset,
         // Auto-Complete cancelled). A due Work-In rotation then switches the lifter like a profile
         // tap, and the partner's weight is sent, or owed until the weight is off (see logRemoteSet).
-        val res = repo.logRemoteSet(sessionId, exerciseId, b["userId"]?.jsonPrimitive?.contentOrNull, setNumber) { lifterId ->
+        val res = repo.logRemoteSet(
+            sessionId, exerciseId, b["userId"]?.jsonPrimitive?.contentOrNull, setNumber, partnerNextStep, autoStep
+        ) { lifterId ->
             val logged = engine.logSet(
                 sessionId = sessionId,
                 userId = lifterId,
@@ -758,14 +780,9 @@ class EmbeddedApiRouter(
                 rpe = rpe,
                 restSeconds = restSeconds,
                 remote = true,
-                rememberedPartnerWeightLb = repo.remoteFreeLiftPartnerWeightLb(sessionId, exerciseId),
-                // The routine's plan (server-app's SetPlanSchema); absent, null or not a number = no plan.
-                plan = SetPlan(
-                    targetReps = (b["targetReps"] as? JsonPrimitive)?.intOrNull,
-                    targetWeightLb = (b["targetWeightLb"] as? JsonPrimitive)?.doubleOrNull,
-                    blockIndex = (b["blockIndex"] as? JsonPrimitive)?.intOrNull,
-                    stepIndex = (b["stepIndex"] as? JsonPrimitive)?.intOrNull
-                )
+                rememberedPartnerWeightLb = if (inRoutine) null else repo.remoteFreeLiftPartnerWeightLb(sessionId, exerciseId),
+                partnerNextStep = partnerNextStep,
+                plan = plan
             )
             kioskLocked = kioskLocked || repo.uiStateFlow.value.authRequired
             logged
@@ -774,6 +791,46 @@ class EmbeddedApiRouter(
         repo.noteSetLoggedElsewhere(res, kioskLocked)
         repo.notifyDirtySync()
         return jsonOk(SwonalJson.encodeToString(res), Status.CREATED)
+    }
+
+    /**
+     * A logged set's `nextStep` ({exerciseId, mode, modifierPct, targetWeightLb, targetReps?, autoWeight?}), or
+     * null if one of its first four fields is missing, of the wrong type or out of range. Its mode is one a
+     * `set_weight` may name (an experimental one only when opted in), since the partner's weight goes out in it.
+     * Only JSON `true` makes it AUTO, and only with a rep goal a routine's plan takes and an exercise the kiosk has
+     * (as a `step_load`'s AUTO step); otherwise it loads the step's own weight, as server-app loads every step.
+     */
+    private fun companionNextStep(o: JsonObject): PartnerNextStep? {
+        val exerciseId = (o["exerciseId"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() } ?: return null
+        val mode = (o["mode"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.uppercase(Locale.US)
+            ?.takeIf { it in EmbeddedSwonalServer.VALID_WEIGHT_PROFILES }?.lowercase(Locale.US) ?: return null
+        if (Units.isExperimentalMode(mode) && !repo.prefs.experimentalModesEnabled) return null
+        val modifierPct = (o["modifierPct"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull?.takeIf { it in 0..100 } ?: return null
+        val targetWeightLb = (o["targetWeightLb"] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull?.takeIf { it.isFinite() } ?: return null
+        val autoRepGoal = if ((o["autoWeight"] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull == true) {
+            (o["targetReps"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+                ?.takeIf { it in 1..SetPlan.MAX_TARGET_REPS && repo.uiStateFlow.value.exercises.any { ex -> ex.id == exerciseId } }
+        } else {
+            null
+        }
+        return repo.companionPartnerNextStep(exerciseId, mode, modifierPct, targetWeightLb, autoRepGoal)
+    }
+
+    /**
+     * A logged set's `autoStep` ({targetReps, mode, modifierPct}: the AUTO routine step the set was lifted on), or
+     * null if one of them is missing, of the wrong type or out of range: a rep goal of 1 to [SetPlan.MAX_TARGET_REPS], a mode
+     * a `set_weight` may name (an experimental one only when opted in, as the step could only run then) and a % in
+     * 0..100, on an exercise the kiosk has.
+     */
+    private fun companionAutoStep(exerciseId: String, o: JsonObject): RoutineStep? {
+        if (repo.uiStateFlow.value.exercises.none { it.id == exerciseId }) return null
+        val targetReps = (o["targetReps"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+            ?.takeIf { it in 1..SetPlan.MAX_TARGET_REPS } ?: return null
+        val mode = (o["mode"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.uppercase(Locale.US)
+            ?.takeIf { it in EmbeddedSwonalServer.VALID_WEIGHT_PROFILES }?.lowercase(Locale.US) ?: return null
+        if (Units.isExperimentalMode(mode) && !repo.prefs.experimentalModesEnabled) return null
+        val modifierPct = (o["modifierPct"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull?.takeIf { it in 0..100 } ?: return null
+        return repo.companionAutoStep(exerciseId, targetReps, mode, modifierPct)
     }
 
     private suspend fun handlePrs(m: Method, segs: List<String>): Response {
