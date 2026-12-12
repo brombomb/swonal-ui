@@ -11,6 +11,7 @@ import java.security.KeyStore
 import java.security.cert.X509Certificate
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertThrows
 
 class LocalTlsCertManagerTest {
 
@@ -221,5 +222,92 @@ class LocalTlsCertManagerTest {
         manager.createServerSocketFactory(listOf("192.168.0.140"))
         assertFalse(manager.listenerNeedsRefresh(listOf("192.168.0.140")))
         assertFalse(manager.listenerNeedsRefresh(emptyList()), "Wi-Fi drop keeps the certificate")
+    }
+
+    @Test
+    fun caDownloadMatchesTheRunningListenerWhileARenewalIsPrepared(@TempDir tempDir: File) {
+        val tlsDir = File(tempDir, "tls")
+        val clock = Clock(realNow)
+        val manager = LocalTlsCertManager(tlsDir, clock)
+        manager.createServerSocketFactory(listOf("192.168.0.140"))
+        val servedPem = caPem(tlsDir)
+
+        // The CA enters its renewal window: the watcher's check makes a new CA on disk...
+        val ca = chain(tlsDir)[1]
+        clock.now = ca.notAfter.time - 10L * day
+        assertTrue(manager.listenerNeedsRefresh(listOf("192.168.0.140")))
+        assertNotEquals(servedPem, caPem(tlsDir))
+        // ...but phones keep getting the CA the running listener presents until it restarts.
+        assertEquals(servedPem, manager.getCaCertificatePem(listOf("192.168.0.140")))
+        manager.createServerSocketFactory(listOf("192.168.0.140"))
+        assertEquals(caPem(tlsDir), manager.getCaCertificatePem(listOf("192.168.0.140")))
+    }
+
+    @Test
+    fun unsetClockDatesFromTheLastRealTimeSeen(@TempDir tempDir: File) {
+        val tlsDir = File(tempDir, "tls")
+        val clock = Clock(realNow)
+        val manager = LocalTlsCertManager(tlsDir, clock)
+        manager.ensureKeystore(listOf("192.168.0.140"))
+        val later = realNow + 400L * day
+        clock.now = later
+        manager.ensureKeystore(listOf("192.168.0.140")) // clock set: remembered
+
+        clock.now = boot2009
+        manager.ensureKeystore(listOf("10.0.0.7"))
+        val leaf = chain(tlsDir)[0]
+        assertTrue(leaf.notBefore.time >= later - day, "leaf notBefore ${leaf.notBefore}")
+        assertTrue(leaf.notAfter.time > later + 800L * day)
+    }
+
+    @Test
+    fun unsetClockStillRenewsACertificateThatRanOutByTheLastRealTimeSeen(@TempDir tempDir: File) {
+        val tlsDir = File(tempDir, "tls")
+        val clock = Clock(realNow)
+        val manager = LocalTlsCertManager(tlsDir, clock)
+        manager.ensureKeystore(listOf("192.168.0.140"))
+        val leaf = chain(tlsDir)[0]
+        // Last seen set after the leaf had run out but before the renewal check got to run.
+        val dir = tlsDir
+        File(dir, "last-real-time.txt").writeText((leaf.notAfter.time + day).toString())
+
+        clock.now = boot2009
+        manager.ensureKeystore(listOf("192.168.0.140"))
+        val renewed = chain(tlsDir)[0]
+        assertNotEquals(leaf, renewed)
+        assertTrue(renewed.notAfter.time > leaf.notAfter.time + 365L * day)
+    }
+
+    @Test
+    fun caFileThatCantBeReadIsLeftAloneAndTheStartFails(@TempDir tempDir: File) {
+        val tlsDir = File(tempDir, "tls")
+        val manager = LocalTlsCertManager(tlsDir, Clock(realNow))
+        manager.ensureKeystore(listOf("192.168.0.140"))
+        val caFile = File(tlsDir, "swonal-local-ca.p12")
+        val before = caFile.readBytes()
+        val pem = caPem(tlsDir)
+        assertTrue(caFile.setReadable(false))
+        try {
+            assertThrows(java.io.IOException::class.java) { manager.ensureKeystore(listOf("10.0.0.7")) }
+        } finally {
+            caFile.setReadable(true)
+        }
+        assertTrue(before.contentEquals(caFile.readBytes()))
+        assertEquals(pem, caPem(tlsDir))
+        // Readable again: the same CA signs the new address.
+        manager.ensureKeystore(listOf("10.0.0.7"))
+        assertEquals(pem, caPem(tlsDir))
+    }
+
+    @Test
+    fun caFileThatDoesntParseIsReplaced(@TempDir tempDir: File) {
+        val tlsDir = File(tempDir, "tls")
+        val manager = LocalTlsCertManager(tlsDir, Clock(realNow))
+        manager.ensureKeystore(listOf("192.168.0.140"))
+        val pem = caPem(tlsDir)
+        File(tlsDir, "swonal-local-ca.p12").writeBytes(byteArrayOf(1, 2, 3))
+        manager.ensureKeystore(listOf("192.168.0.140"))
+        assertNotEquals(pem, caPem(tlsDir))
+        chain(tlsDir).let { (leaf, ca) -> leaf.verify(ca.publicKey) }
     }
 }

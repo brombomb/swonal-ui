@@ -56,11 +56,16 @@ class LocalTlsCertManager(
     private val caKeystoreFile = File(tlsDir, "swonal-local-ca.p12")
     private val caCertPemFile = File(tlsDir, "swonal-local-ca.crt")
     private val legacySanStampFile = File(tlsDir, "san-ips.txt")
+    private val lastRealTimeFile = File(tlsDir, "last-real-time.txt")
     private val storePassword = "swonal-local-tls".toCharArray()
 
     /** SHA-256 of the server certificate the running listener presents ([noteServed]). */
     @Volatile
     private var servedFingerprint: String? = null
+
+    /** PEM of the CA that signed the running listener's certificate ([noteServed]). */
+    @Volatile
+    private var servedCaPem: String? = null
 
     /** True when the device clock reads a plausible date (it has been set since boot). */
     fun isClockSet(): Boolean = clock() >= minPlausibleTimeMs
@@ -71,6 +76,7 @@ class LocalTlsCertManager(
         val now = clock()
         val clockSet = now >= minPlausibleTimeMs
         val wantedIps = (lanIps.map { it.trim() }.filter { it.isNotEmpty() } + LOOPBACK_IP).distinct().sorted()
+        if (clockSet) rememberRealTime(now)
 
         // Builds before #294 never kept the CA's key, so their CA can't sign a new server
         // certificate (and their server certificates lack what iOS needs): they get a new CA once.
@@ -85,7 +91,7 @@ class LocalTlsCertManager(
     }
 
     /** A server socket factory plus the SHA-256 of the server certificate it presents. */
-    class ServerTls(val socketFactory: SSLServerSocketFactory, val fingerprint: String?)
+    class ServerTls(val socketFactory: SSLServerSocketFactory, val fingerprint: String?, val caPem: String?)
 
     @Synchronized
     fun createServerTls(lanIps: List<String>): ServerTls {
@@ -96,12 +102,18 @@ class LocalTlsCertManager(
         kmf.init(ks, storePassword)
         val ctx = SSLContext.getInstance("TLS")
         ctx.init(kmf.keyManagers, null, SecureRandom())
-        return ServerTls(ctx.serverSocketFactory, (ks.getCertificate(ALIAS) as? X509Certificate)?.let(::fingerprint))
+        val chain = ks.getCertificateChain(ALIAS)?.map { it as X509Certificate }
+        return ServerTls(
+            ctx.serverSocketFactory,
+            chain?.firstOrNull()?.let(::fingerprint),
+            chain?.getOrNull(1)?.let(::toPem)
+        )
     }
 
     /** Records which certificate the running listener presents (call once it has started). */
     fun noteServed(tls: ServerTls) {
         servedFingerprint = tls.fingerprint
+        servedCaPem = tls.caPem
     }
 
     fun createServerSocketFactory(lanIps: List<String>): SSLServerSocketFactory =
@@ -121,8 +133,14 @@ class LocalTlsCertManager(
         return current != null && current != served
     }
 
+    /**
+     * The Root CA for phones to trust: the one that signed the running listener's certificate, so a
+     * CA renewal being prepared is never handed out before the listener presents it. With no
+     * listener running yet, the CA the next listener will use.
+     */
     @Synchronized
     fun getCaCertificatePem(lanIps: List<String>): String {
+        servedCaPem?.let { return it }
         ensureKeystore(lanIps)
         return caCertPemFile.readText()
     }
@@ -161,6 +179,9 @@ class LocalTlsCertManager(
         if (clockSet && !(leaf.notBefore.time <= now && now < leaf.notAfter.time - LEAF_RENEW_MARGIN_MS)) {
             return false
         }
+        // Unset clock: the last real time seen is a lower bound for today, so a certificate that had
+        // already (nearly) run out by then is renewed anyway.
+        if (!clockSet && readRememberedRealTime() >= leaf.notAfter.time - LEAF_RENEW_MARGIN_MS) return false
         val sanIps = runCatching {
             leaf.subjectAlternativeNames
                 ?.filter { (it[0] as? Int) == GeneralName.iPAddress }
@@ -174,23 +195,39 @@ class LocalTlsCertManager(
 
     /**
      * The time new certificates are dated from: the clock when it is set, otherwise the latest
-     * time known to be real (the build floor, or a day after the existing CA was made).
+     * time known to be real (the build floor, a day after the existing CA was made, or the last time
+     * the clock was seen set).
      */
     private fun referenceTime(now: Long, ca: X509Certificate?): Long {
         if (now >= minPlausibleTimeMs) return now
         val caFloor = ca?.let { it.notBefore.time + DAY_MS } ?: 0L
-        return maxOf(minPlausibleTimeMs, caFloor)
+        return maxOf(minPlausibleTimeMs, caFloor, readRememberedRealTime())
     }
+
+    /** Last time the clock was seen set, kept to the day so the flash isn't written every minute. */
+    private fun rememberRealTime(now: Long) {
+        if (now - readRememberedRealTime() < DAY_MS) return
+        runCatching { writeAtomically(lastRealTimeFile) { out -> out.write(now.toString().toByteArray()) } }
+    }
+
+    private fun readRememberedRealTime(): Long =
+        runCatching { lastRealTimeFile.readText().trim().toLong() }.getOrDefault(0L)
 
     // ---------------------------------------------------------------- storage
 
     private class CaMaterial(val key: PrivateKey, val cert: X509Certificate)
 
+    /**
+     * Null when there is no usable CA keystore (none yet, or one that doesn't parse), so a new CA is
+     * made. A failure to *read* the file (e.g. out of file descriptors) throws instead: this start
+     * fails and the next one tries again, rather than replacing a CA the phone trusts.
+     */
     private fun loadCa(): CaMaterial? {
         if (!caKeystoreFile.exists()) return null
+        val bytes = caKeystoreFile.readBytes()
         return runCatching {
             val ks = KeyStore.getInstance("PKCS12")
-            FileInputStream(caKeystoreFile).use { ks.load(it, storePassword) }
+            ks.load(bytes.inputStream(), storePassword)
             val key = ks.getKey(ALIAS_CA, storePassword) as PrivateKey
             val cert = ks.getCertificate(ALIAS_CA) as X509Certificate
             CaMaterial(key, cert)
