@@ -33,7 +33,7 @@ To let you use the **Mic** toggle in the Phone Companion (great for wearing AirP
 
 ### How On-Device HTTPS Works
 - When enabled, the Tonal tablet generates a **device-local RSA-2048 Root CA** and a server certificate containing your Tonal's LAN IP address(es) + `127.0.0.1` + `localhost` in its Subject Alternative Names (SAN).
-- The private key never leaves the Tonal's app-private storage (`filesDir/tls/swonal-local-https.p12`).
+- The private keys never leave the Tonal's app-private storage (`filesDir/tls/`: `swonal-local-ca.p12` for the Root CA, `swonal-local-https.p12` for the server certificate).
 - Your existing HTTP Companion stays running on **`http://<TONAL_IP>:53013/companion`**, while the encrypted HTTPS Companion runs side-by-side on **`https://<TONAL_IP>:53443/companion`** (with `wss://` WebSockets).
 - The public Root CA certificate is served over HTTP at **`http://<TONAL_IP>:53013/api/tls/ca.crt`** so your phone can download and trust it once.
 
@@ -66,7 +66,9 @@ To let you use the **Mic** toggle in the Phone Companion (great for wearing AirP
 3. Speak commands through your phone or AirPods — the phone browser transcribes speech via the Web Speech API and sends the command over encrypted HTTPS/WSS to the Tonal's AI Coach engine, which executes weight, mode, and exercise changes in real time.
 
 > [!NOTE]
-> If your Tonal's LAN IP address changes later (e.g. DHCP lease change), Swonal automatically regenerates the server certificate with the new LAN IP SAN. Setting a static DHCP reservation for your Tonal in your router is recommended so you never need to re-trust the CA.
+> You trust the Root CA once. The Tonal keeps the same Root CA across restarts and only re-issues the server certificate it signs: when the Tonal's LAN IP changes (e.g. a DHCP lease change; checked once a minute) or the server certificate nears the end of its 825-day life. Neither needs anything on your phone. The Root CA itself lasts 10 years; about 30 days before it ends the Tonal makes a new one, and you trust that once more (same download and trust steps as above). A static DHCP reservation for your Tonal is still handy so the Companion address never changes.
+>
+> The Tonal's clock reads a date around 2009 after a power cycle until it reaches the internet, and Wi-Fi may not have an address yet when the kiosk starts. On-device HTTPS waits up to 90 seconds for both, and never judges or dates a certificate by an unset clock. (Builds up to v2.31.0 made a new, already-expired Root CA at boot in this case, see [#294](https://github.com/brombomb/swonal-ui/issues/294); after updating, install the Root CA on your phone once more.)
 
 ---
 
@@ -91,3 +93,5 @@ On the Tonal's **On-Device Vosk** mic, only the weight-off phrases act directly;
 - **On-device Voice stays on `Loading...`:** Ensure the Tonal has Wi-Fi internet access for the one-time ~40 MB Vosk model download from `alphacephei.com`. After it finishes once, it works 100% offline.
 - **Phone Companion mic says "Microphone requires HTTPS":** Make sure you opened `https://<TONAL_IP>:53443/companion` (not `http://...:53013/companion`) and completed the CA trust step (especially iOS **Certificate Trust Settings**).
 - **HTTPS page shows a certificate warning on iOS:** Confirm you toggled **ON** trust under **Settings → General → About → Certificate Trust Settings** after installing the profile.
+- **HTTPS worked, then broke after the Tonal restarted (v2.31.0 or older):** the kiosk replaced the Root CA at boot ([#294](https://github.com/brombomb/swonal-ui/issues/294)). Update the kiosk, remove the old **Swonal Local Root CA** from your phone, then download and trust `http://<TONAL_IP>:53013/api/tls/ca.crt` again. From then on it survives restarts.
+- **HTTPS broke after rolling the kiosk back to v2.31.0 or older:** older builds don't read the Root CA this version keeps, so they make a new one on their next HTTPS start. Treat it like a first setup: remove the **Swonal Local Root CA** your phone trusts now, download and trust `http://<TONAL_IP>:53013/api/tls/ca.crt` from the rolled-back kiosk, and check that `https://<TONAL_IP>:53443/companion` loads. Updating again later means one more re-trust.
