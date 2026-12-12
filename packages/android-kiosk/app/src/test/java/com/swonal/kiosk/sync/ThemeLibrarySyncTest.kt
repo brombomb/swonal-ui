@@ -16,6 +16,7 @@ import fi.iki.elonen.NanoHTTPD
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
@@ -106,7 +107,7 @@ class ThemeLibrarySyncTest {
 
     private fun record(id: String, version: Int, revision: Long, json: String? = pack(id, version), deleted: Boolean = false): String {
         val jsonField = if (json == null) "null" else "\"" + json.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
-        return """{"id":"$id","version":$version,"name":"${id.replaceFirstChar { it.uppercase() }}","author":"Kevin","updatedAt":"2026-12-12T10:00:00.000Z","deleted":$deleted,"revision":$revision,"json":$jsonField}"""
+        return """{"id":"$id","version":$version,"name":"${id.replaceFirstChar { it.uppercase() }}","author":"Alex","updatedAt":"2026-12-12T10:00:00.000Z","deleted":$deleted,"revision":$revision,"json":$jsonField}"""
     }
 
     private lateinit var dir: File
@@ -265,6 +266,48 @@ class ThemeLibrarySyncTest {
         prefs.syncMode = SyncMode.STANDALONE
         store.delete("dawn")
         assertEquals(null to null, db.themeLibrarySource())
+    }
+
+    @Test
+    fun `an answer that lands after a switch to standalone and a local theme changes nothing`() = runBlocking {
+        fake.library(3, record("dawn", 1, 3))
+        fake.themesDelayMs = 1_500L
+        val inFlight = async(Dispatchers.IO) { sync.syncThemeLibrary() }
+        Thread.sleep(400)
+        // Meanwhile: switched to standalone, and a theme added in the kiosk's Companion.
+        prefs.syncMode = SyncMode.STANDALONE
+        val store = com.swonal.kiosk.db.DbThemeLibraryStore(db)
+        val mine = com.swonal.kiosk.theme.LibraryThemeRecord("mine", 1, "Mine", "", pack("mine", 1), false, "2026-12-12T11:00:00.000Z", 0L)
+        store.put(mine) { _, _ -> com.swonal.kiosk.theme.ThemePutDecision.Create }
+        assertEquals(ThemeSyncOutcome.SKIPPED, inFlight.await())
+        assertEquals(listOf("mine"), library().themes.map { it.id })
+        assertEquals(null to null, db.themeLibrarySource())
+        assertTrue(changes.isEmpty())
+    }
+
+    @Test
+    fun `a local write while a fetch is in flight wins even if the mode didn't change`() = runBlocking {
+        fake.library(3, record("dawn", 1, 3))
+        fake.themesDelayMs = 1_000L
+        val inFlight = async(Dispatchers.IO) { sync.syncThemeLibrary() }
+        Thread.sleep(300)
+        val store = com.swonal.kiosk.db.DbThemeLibraryStore(db)
+        val mine = com.swonal.kiosk.theme.LibraryThemeRecord("mine", 1, "Mine", "", pack("mine", 1), false, "2026-12-12T11:00:00.000Z", 0L)
+        store.put(mine) { _, _ -> com.swonal.kiosk.theme.ThemePutDecision.Create }
+        assertEquals(ThemeSyncOutcome.SKIPPED, inFlight.await())
+        assertEquals(listOf("mine"), library().themes.map { it.id })
+    }
+
+    @Test
+    fun `stop cancels a fetch in flight`() {
+        fake.library(3, record("dawn", 1, 3))
+        fake.themesDelayMs = 1_000L
+        sync.requestThemeLibrarySync()
+        waitFor { fake.requests.isNotEmpty() }
+        sync.stop()
+        Thread.sleep(1_500)
+        assertTrue(library().themes.isEmpty())
+        assertTrue(changes.isEmpty())
     }
 
     @Test

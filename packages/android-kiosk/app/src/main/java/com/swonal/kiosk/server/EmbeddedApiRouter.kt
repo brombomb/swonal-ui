@@ -192,13 +192,13 @@ class EmbeddedApiRouter(
         // As server-app's express.json(): a body counts only when sent as application/json.
         // (Read either way, so a keep-alive connection's next request starts where it should.)
         fun body(): String {
-            val raw = server.readRequestBody(session)
+            val raw = server.readRequestBody(session) // PayloadTooLargeException -> 413 below
             val type = session.headers["content-type"]?.substringBefore(';')?.trim()?.lowercase(Locale.US)
             return if (type == "application/json") raw else ""
         }
         val serverManaged = repo.prefs.syncMode == com.swonal.kiosk.net.SyncMode.SERVER_SYNC
         val id = segs.getOrNull(2)
-        val r: ThemeApiResponse = when {
+        val r: ThemeApiResponse = try { when {
             segs.size == 2 && m == Method.GET -> {
                 val list = ThemeLibraryApi.list(store)
                 val etag = "\"themes-${list.body["revision"]}\""
@@ -216,6 +216,9 @@ class EmbeddedApiRouter(
                 ThemeLibraryApi.put(store, id, body(), serverManaged, IsoTime.nowIso())
             segs.size == 3 && id != null && m == Method.DELETE -> ThemeLibraryApi.delete(store, id, serverManaged)
             else -> return server.jsonError(Status.NOT_FOUND, "Unknown API route: /${segs.joinToString("/")}")
+        } } catch (tooBig: PayloadTooLargeException) {
+            // The same body as server-app's for /api/themes.
+            ThemeLibraryApi.error(413, "too_large", "Body exceeds max limit")
         }
         val changed = (r.body["changed"] as? JsonPrimitive)?.booleanOrNull == true
         if (changed) {

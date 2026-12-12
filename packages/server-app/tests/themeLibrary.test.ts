@@ -167,7 +167,7 @@ describe('theme library API', () => {
     const text = JSON.stringify(CONTRACT.packs.sunrise, null, 3);
     const put = await call('PUT', `${base}/sunrise`, { json: text });
     expect(put.status).toBe(201);
-    expect(put.body.theme).toMatchObject({ id: 'sunrise', version: 1, name: 'Sunrise', author: 'Kevin', deleted: false, json: text });
+    expect(put.body.theme).toMatchObject({ id: 'sunrise', version: 1, name: 'Sunrise', author: 'Alex', deleted: false, json: text });
     expect(new Date(put.body.theme.updatedAt).toISOString()).toBe(put.body.theme.updatedAt);
     const list = await call('GET', base);
     expect(list.body.maxThemes).toBe(24);
@@ -246,14 +246,22 @@ describe('theme library API', () => {
     expect(await prisma.householdTheme.count({ where: { deleted: false } })).toBe(24);
   });
 
-  it('the list revision is the highest revision among the themes it returns', async () => {
-    await call('PUT', `${base}/dusk`, { json: JSON.stringify(CONTRACT.packs.dusk) });
-    await call('PUT', `${base}/sunrise`, { json: JSON.stringify(CONTRACT.packs.sunrise) });
-    await call('DELETE', `${base}/dusk`);
-    const list = await fetch(base);
-    const body = (await list.json()) as { revision: number; themes: Array<{ revision: number }> };
-    expect(body.revision).toBe(Math.max(...body.themes.map((t) => t.revision)));
-    expect(list.headers.get('etag')).toBe(`"themes-${body.revision}"`);
+  it('the list revision is the highest revision among the themes it returns, even during writes', async () => {
+    // Lists read while writes land: every answer's revision and ETag match the themes it carries.
+    const writes = (async () => {
+      for (let v = 1; v <= 12; v++) {
+        await call('PUT', `${base}/dusk`, { json: JSON.stringify({ ...CONTRACT.packs.dusk, version: v }) });
+        if (v % 3 === 0) await call('DELETE', `${base}/dusk`);
+      }
+    })();
+    const reads = Array.from({ length: 30 }, async (_, i) => {
+      await new Promise((r) => setTimeout(r, i * 5));
+      const list = await fetch(base);
+      const body = (await list.json()) as { revision: number; themes: Array<{ revision: number }> };
+      expect(body.revision).toBe(body.themes.reduce((m, t) => Math.max(m, t.revision), 0));
+      expect(list.headers.get('etag')).toBe(`"themes-${body.revision}"`);
+    });
+    await Promise.all([writes, ...reads]);
   });
 
   it('unknown paths and methods under /api/themes are JSON 404s', async () => {

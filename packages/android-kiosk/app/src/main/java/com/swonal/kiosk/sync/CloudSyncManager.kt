@@ -8,6 +8,7 @@ import com.swonal.kiosk.db.markAllLocalDataDirtyForInitialPush
 import com.swonal.kiosk.db.countDirtySyncRows
 import com.swonal.kiosk.db.markPushedClean
 import com.swonal.kiosk.db.replaceThemeLibrary
+import com.swonal.kiosk.db.themeLibraryLocalWrites
 import com.swonal.kiosk.db.themeLibrarySnapshot
 import com.swonal.kiosk.db.themeLibrarySource
 import com.swonal.kiosk.theme.LibraryThemeRecord
@@ -151,6 +152,12 @@ class CloudSyncManager(
         running.set(false)
         themeDebounceJob?.cancel()
         themeDebounceJob = null
+        synchronized(themeJobLock) {
+            themeJob?.cancel()
+            themeJob = null
+            themeAgain = false
+            themeAgainForce = false
+        }
         debounceJob?.cancel()
         periodicJob?.cancel()
         wsLoopJob?.cancel()
@@ -258,7 +265,13 @@ class CloudSyncManager(
             themeJob = scope.launch(Dispatchers.IO) {
                 var nextForce = force
                 while (true) {
-                    runCatching { syncThemeLibrary(nextForce) }
+                    try {
+                        syncThemeLibrary(nextForce)
+                    } catch (cancel: kotlinx.coroutines.CancellationException) {
+                        throw cancel
+                    } catch (_: Throwable) {
+                        // Failures are silent; the next sync asks again.
+                    }
                     synchronized(themeJobLock) {
                         if (!themeAgain) {
                             themeJob = null
@@ -312,6 +325,7 @@ class CloudSyncManager(
             if (url == base && elapsedMs() < until && !force) return ThemeSyncOutcome.SKIPPED
         }
         val (source, storedEtag) = db.themeLibrarySource()
+        val localWrites = db.themeLibraryLocalWrites()
         val req = buildAuthedRequest("$base/api/themes").get().apply {
             if (source == base && storedEtag != null) header("If-None-Match", storedEtag)
         }.build()
@@ -328,7 +342,15 @@ class CloudSyncManager(
                     }
                 }
             }
-        }.getOrElse { ThemeFetch.Failed }
+        }.getOrElse { err ->
+            if (err is kotlinx.coroutines.CancellationException) throw err
+            ThemeFetch.Failed
+        }
+        // The answer is about [base] in server sync mode: if the kiosk switched to standalone or to
+        // another server while it was on its way, it no longer applies (and must not touch the ETag,
+        // the source or the library). replaceThemeLibrary also refuses if the library was written
+        // here meanwhile.
+        if (!isEnabled() || serverBaseUrl() != base) return ThemeSyncOutcome.SKIPPED
         when (outcome) {
             ThemeFetch.NotModified -> ThemeSyncOutcome.UNCHANGED
             ThemeFetch.Failed -> ThemeSyncOutcome.FAILED
@@ -339,7 +361,7 @@ class CloudSyncManager(
                 // server actually sends (a 200) replaces them.
                 if (source != null) {
                     val hadThemes = db.themeLibrarySnapshot().themes.isNotEmpty()
-                    db.replaceThemeLibrary(emptyList(), base, null)
+                    if (!db.replaceThemeLibrary(emptyList(), base, null, ifLocalWrites = localWrites)) return ThemeSyncOutcome.SKIPPED
                     if (hadThemes) onThemeLibraryChanged(0L)
                 }
                 ThemeSyncOutcome.UNSUPPORTED
@@ -349,7 +371,9 @@ class CloudSyncManager(
                 if (source == base && outcome.etag != null && outcome.etag == storedEtag) {
                     ThemeSyncOutcome.UNCHANGED
                 } else {
-                    db.replaceThemeLibrary(outcome.themes, base, outcome.etag)
+                    if (!db.replaceThemeLibrary(outcome.themes, base, outcome.etag, ifLocalWrites = localWrites)) {
+                        return ThemeSyncOutcome.SKIPPED
+                    }
                     onThemeLibraryChanged(outcome.revision)
                     ThemeSyncOutcome.UPDATED
                 }

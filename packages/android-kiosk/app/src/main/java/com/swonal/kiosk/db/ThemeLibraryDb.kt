@@ -86,12 +86,30 @@ suspend fun SwonalDatabase.themeLibrarySnapshot(): ThemeLibrarySnapshot = withDb
  * Replaces the whole library with the home server's ([records], tombstones included) and remembers
  * where it came from ([source], the server URL, and its [etag]) in one transaction.
  */
-suspend fun SwonalDatabase.replaceThemeLibrary(records: List<LibraryThemeRecord>, source: String, etag: String?) = withTx { c ->
+suspend fun SwonalDatabase.replaceThemeLibrary(
+    records: List<LibraryThemeRecord>,
+    source: String,
+    etag: String?,
+    ifLocalWrites: Long? = null
+): Boolean = withTx { c ->
+    // A local write since the caller looked (a theme added on this kiosk after a switch to
+    // standalone, while a fetch was in flight) wins: nothing is replaced.
+    if (ifLocalWrites != null && localWritesUnlocked(c) != ifLocalWrites) return@withTx false
     c.execSQL("DELETE FROM theme_library")
     records.forEach { writeThemeUnlocked(c, it) }
     setSettingUnlocked(c, THEME_LIBRARY_SOURCE_SETTING, source)
     setSettingUnlocked(c, THEME_LIBRARY_ETAG_SETTING, etag.orEmpty())
+    true
 }
+
+private fun SwonalDatabase.localWritesUnlocked(c: SQLiteConnection): Long =
+    c.prepare("SELECT value_json FROM app_settings WHERE key = ?").useStmt { s ->
+        s.bindText(1, THEME_LIBRARY_LOCAL_WRITES_SETTING)
+        if (s.step()) s.getText(0).toLongOrNull() ?: 0L else 0L
+    }
+
+/** How many times the library was written here (PUT/DELETE); a fetch replaces it only if unchanged. */
+suspend fun SwonalDatabase.themeLibraryLocalWrites(): Long = withDb { c -> localWritesUnlocked(c) }
 
 /**
  * The server URL the library is a copy of and its ETag; both null once the library was written here
@@ -105,10 +123,12 @@ suspend fun SwonalDatabase.themeLibrarySource(): Pair<String?, String?> =
 private fun SwonalDatabase.forgetThemeSourceUnlocked(c: SQLiteConnection) {
     setSettingUnlocked(c, THEME_LIBRARY_SOURCE_SETTING, "")
     setSettingUnlocked(c, THEME_LIBRARY_ETAG_SETTING, "")
+    setSettingUnlocked(c, THEME_LIBRARY_LOCAL_WRITES_SETTING, (localWritesUnlocked(c) + 1).toString())
 }
 
 internal const val THEME_LIBRARY_SOURCE_SETTING = "theme_library_source"
 internal const val THEME_LIBRARY_ETAG_SETTING = "theme_library_etag"
+internal const val THEME_LIBRARY_LOCAL_WRITES_SETTING = "theme_library_local_writes"
 
 /** [ThemeLibraryStore] on this kiosk's database (standalone mode, and reads in server sync mode). */
 class DbThemeLibraryStore(private val db: SwonalDatabase) : ThemeLibraryStore {

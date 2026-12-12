@@ -9,7 +9,7 @@ for f in os.listdir(D):
 B = chr(92)
 exp = []
 def base(**over):
-    d = {"format": "swonal-theme", "schemaVersion": 1, "id": "sunrise", "name": "Sunrise", "version": 1, "author": "Kevin", "dark": {}}
+    d = {"format": "swonal-theme", "schemaVersion": 1, "id": "sunrise", "name": "Sunrise", "version": 1, "author": "Alex", "dark": {}}
     d.update(over)
     return d
 def dump(obj, indent=2):
@@ -54,7 +54,7 @@ add("proto-keys", '{"__proto__": {"x": 1}, "constructor": 5, "format": "swonal-t
     note="__proto__ / constructor are plain keys and constructor is not a reserved id")
 add("duplicate-keys-last-wins", '{"format": "swonal-theme", "schemaVersion": 1, "id": "first", "id": "second", "name": "Dup", "version": 1, "version": 2, "dark": {"textMuted": "#000000", "textMuted": "#9AA8BD"}}\n', True,
     note="a repeated key keeps its last value: id second, version 2, a readable textMuted")
-add("name-trimmed", dump(base(name="  Sunrise  ", author=" Kevin ")), True)
+add("name-trimmed", dump(base(name="  Sunrise  ", author="  Alex ")), True)
 add("name-trim-kotlin-whitespace", '{"format":"swonal-theme","schemaVersion":1,"id":"trim-test","name":"' + B + 'u001cSunrise' + B + 'u3000","version":1,"dark":{}}\n', True,
     note="Kotlin's trim removes U+001C and U+3000 (JavaScript's trim keeps U+001C)")
 add("name-bom-kept", '{"format":"swonal-theme","schemaVersion":1,"id":"bom-test","name":"' + B + 'ufeffSunrise","version":1,"dark":{}}\n', True,
@@ -124,7 +124,7 @@ add("name-c1-control", '{"format":"swonal-theme","schemaVersion":1,"id":"a","nam
 add("name-tab-inside", '{"format":"swonal-theme","schemaVersion":1,"id":"a","name":"Sun' + B + 'trise","version":1,"dark":{}}\n', False, reason="name must not contain control or text-direction characters")
 add("author-number", dump(base(author=7)), False, reason="author must be text")
 add("author-61-chars", dump(base(author="a" * 61)), False, reason="author must be at most 60 characters")
-add("author-rtl-mark", '{"format":"swonal-theme","schemaVersion":1,"id":"a","name":"A","author":"Ke' + B + 'u200fvin","version":1,"dark":{}}\n', False, reason="author must not contain control or text-direction characters")
+add("author-rtl-mark", '{"format":"swonal-theme","schemaVersion":1,"id":"a","name":"A","author":"Al' + B + 'u200fex","version":1,"dark":{}}\n', False, reason="author must not contain control or text-direction characters")
 add("dark-missing", dump({k: v for k, v in base().items() if k != "dark"}), False, reason="dark is required")
 add("dark-null", dump(base(dark=None)), False, reason="dark is required")
 add("dark-array", dump(base(dark=[])), False, reason="dark must be an object of colors")

@@ -27,13 +27,13 @@
         "file": "barlow-sharp-dark-only.json",
         "ok": true,
         "warnings": [],
-        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"night-shift\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {},\n    \"typography\": {\n        \"family\": \"barlow\"\n    },\n    \"shape\": {\n        \"corners\": \"sharp\"\n    }\n}"
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"night-shift\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Alex\",\n    \"dark\": {},\n    \"typography\": {\n        \"family\": \"barlow\"\n    },\n    \"shape\": {\n        \"corners\": \"sharp\"\n    }\n}"
     },
     {
         "file": "compact-one-line.json",
         "ok": true,
         "warnings": [],
-        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {}\n}"
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Alex\",\n    \"dark\": {}\n}"
     },
     {
         "file": "contrast-canvas-translucent.json",
@@ -208,7 +208,7 @@
         "file": "crlf-whitespace.json",
         "ok": true,
         "warnings": [],
-        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {}\n}"
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Alex\",\n    \"dark\": {}\n}"
     },
     {
         "file": "dark-array.json",
@@ -298,7 +298,7 @@
         "file": "family-null.json",
         "ok": true,
         "warnings": [],
-        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {}\n}"
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Alex\",\n    \"dark\": {}\n}"
     },
     {
         "file": "family-number.json",
@@ -318,7 +318,7 @@
         "warnings": [
             "typography.family is not a font this app has, so Inter is used"
         ],
-        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {},\n    \"typography\": {\n        \"family\": \"\"\n    }\n}"
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Alex\",\n    \"dark\": {},\n    \"typography\": {\n        \"family\": \"\"\n    }\n}"
     },
     {
         "file": "font-padded-is-unknown.json",
@@ -326,7 +326,7 @@
         "warnings": [
             "typography.family is not a font this app has, so Inter is used"
         ],
-        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {},\n    \"typography\": {\n        \"family\": \" inter\"\n    }\n}"
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Alex\",\n    \"dark\": {},\n    \"typography\": {\n        \"family\": \" inter\"\n    }\n}"
     },
     {
         "file": "font-uppercase-is-unknown.json",
@@ -334,7 +334,7 @@
         "warnings": [
             "typography.family is not a font this app has, so Inter is used"
         ],
-        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {},\n    \"typography\": {\n        \"family\": \"Inter\"\n    }\n}"
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Alex\",\n    \"dark\": {},\n    \"typography\": {\n        \"family\": \"Inter\"\n    }\n}"
     },
     {
         "file": "format-wrong.json",
@@ -352,7 +352,7 @@
         "file": "hex-lowercase-and-alpha.json",
         "ok": true,
         "warnings": [],
-        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {\n        \"canvas\": \"#06090E\",\n        \"elevated\": \"#B81A2438\"\n    }\n}"
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Alex\",\n    \"dark\": {\n        \"canvas\": \"#06090E\",\n        \"elevated\": \"#B81A2438\"\n    }\n}"
     },
     {
         "file": "id-41-chars.json",
@@ -430,13 +430,13 @@
         "file": "light-empty.json",
         "ok": true,
         "warnings": [],
-        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {},\n    \"light\": {}\n}"
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Alex\",\n    \"dark\": {},\n    \"light\": {}\n}"
     },
     {
         "file": "light-null.json",
         "ok": true,
         "warnings": [],
-        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {}\n}"
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Alex\",\n    \"dark\": {}\n}"
     },
     {
         "file": "lone-low-surrogate-in-unknown-key.json",
@@ -454,13 +454,13 @@
         "file": "minimal.json",
         "ok": true,
         "warnings": [],
-        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {}\n}"
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Alex\",\n    \"dark\": {}\n}"
     },
     {
         "file": "name-40-chars.json",
         "ok": true,
         "warnings": [],
-        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {}\n}"
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN\",\n    \"version\": 1,\n    \"author\": \"Alex\",\n    \"dark\": {}\n}"
     },
     {
         "file": "name-41-chars.json",
@@ -508,7 +508,7 @@
         "file": "name-emoji.json",
         "ok": true,
         "warnings": [],
-        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise 🌅\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {}\n}"
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise 🌅\",\n    \"version\": 1,\n    \"author\": \"Alex\",\n    \"dark\": {}\n}"
     },
     {
         "file": "name-lone-surrogate.json",
@@ -538,7 +538,7 @@
         "file": "name-trimmed.json",
         "ok": true,
         "warnings": [],
-        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {}\n}"
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Alex\",\n    \"dark\": {}\n}"
     },
     {
         "file": "near-alpha-fail.json",
@@ -553,7 +553,7 @@
         "file": "near-alpha-pass.json",
         "ok": true,
         "warnings": [],
-        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {\n        \"textPrimary\": \"#7EF8FAFC\"\n    }\n}"
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Alex\",\n    \"dark\": {\n        \"textPrimary\": \"#7EF8FAFC\"\n    }\n}"
     },
     {
         "file": "near-dial-fail.json",
@@ -567,7 +567,7 @@
         "file": "near-dial-pass.json",
         "ok": true,
         "warnings": [],
-        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {\n        \"dialIdleCenter\": \"#454545\"\n    }\n}"
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Alex\",\n    \"dark\": {\n        \"dialIdleCenter\": \"#454545\"\n    }\n}"
     },
     {
         "file": "near-light-text-fail.json",
@@ -581,7 +581,7 @@
         "file": "near-light-text-pass.json",
         "ok": true,
         "warnings": [],
-        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {},\n    \"light\": {\n        \"textMuted\": \"#666687\"\n    }\n}"
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Alex\",\n    \"dark\": {},\n    \"light\": {\n        \"textMuted\": \"#666687\"\n    }\n}"
     },
     {
         "file": "no-author.json",
@@ -731,7 +731,7 @@
         "file": "size-at-cap.json",
         "ok": true,
         "warnings": [],
-        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"padded\",\n    \"name\": \"Pad\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {}\n}"
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"padded\",\n    \"name\": \"Pad\",\n    \"version\": 1,\n    \"author\": \"Alex\",\n    \"dark\": {}\n}"
     },
     {
         "file": "size-multibyte-over.json",
@@ -767,13 +767,13 @@
         "file": "typography-empty.json",
         "ok": true,
         "warnings": [],
-        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {}\n}"
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Alex\",\n    \"dark\": {}\n}"
     },
     {
         "file": "typography-null.json",
         "ok": true,
         "warnings": [],
-        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {}\n}"
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Alex\",\n    \"dark\": {}\n}"
     },
     {
         "file": "typography-number.json",
@@ -793,7 +793,7 @@
         "warnings": [
             "shape.corners is not a corner style this app has, so standard corners are used"
         ],
-        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {},\n    \"shape\": {\n        \"corners\": \"squircle\"\n    }\n}"
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Alex\",\n    \"dark\": {},\n    \"shape\": {\n        \"corners\": \"squircle\"\n    }\n}"
     },
     {
         "file": "unknown-font-and-corners.json",
@@ -802,7 +802,7 @@
             "typography.family is not a font this app has, so Inter is used",
             "shape.corners is not a corner style this app has, so standard corners are used"
         ],
-        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {},\n    \"typography\": {\n        \"family\": \"papyrus\"\n    },\n    \"shape\": {\n        \"corners\": \"blob\"\n    }\n}"
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Alex\",\n    \"dark\": {},\n    \"typography\": {\n        \"family\": \"papyrus\"\n    },\n    \"shape\": {\n        \"corners\": \"blob\"\n    }\n}"
     },
     {
         "file": "unknown-font.json",
@@ -810,13 +810,13 @@
         "warnings": [
             "typography.family is not a font this app has, so Inter is used"
         ],
-        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {},\n    \"typography\": {\n        \"family\": \"comic-sans\"\n    }\n}"
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Alex\",\n    \"dark\": {},\n    \"typography\": {\n        \"family\": \"comic-sans\"\n    }\n}"
     },
     {
         "file": "unknown-keys-ignored.json",
         "ok": true,
         "warnings": [],
-        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {\n        \"canvas\": \"#06090E\"\n    },\n    \"typography\": {\n        \"family\": \"barlow\"\n    },\n    \"shape\": {\n        \"corners\": \"round\"\n    }\n}"
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Alex\",\n    \"dark\": {\n        \"canvas\": \"#06090E\"\n    },\n    \"typography\": {\n        \"family\": \"barlow\"\n    },\n    \"shape\": {\n        \"corners\": \"round\"\n    }\n}"
     },
     {
         "file": "version-bool.json",
@@ -840,7 +840,7 @@
         "file": "version-large.json",
         "ok": true,
         "warnings": [],
-        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 2147483647,\n    \"author\": \"Kevin\",\n    \"dark\": {}\n}"
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 2147483647,\n    \"author\": \"Alex\",\n    \"dark\": {}\n}"
     },
     {
         "file": "version-too-big.json",

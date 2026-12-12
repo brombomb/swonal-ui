@@ -96,7 +96,16 @@ export function themeBodyErrorHandler(err: unknown, req: Request, res: Response,
     return;
   }
   if (type === 'entity.too.large') {
-    res.status(413).json({ error: 'Body exceeds max limit', code: 'too_large', reasons: ['Body exceeds max limit'], warnings: [] });
+    const r = errorResponse(413, 'too_large', 'Body exceeds max limit');
+    res.status(r.status).json(r.body);
+    return;
+  }
+  // Other request errors body-parser reports with a 4xx (an unsupported charset, a bad encoding):
+  // that status, as a bad request.
+  const status = Number((err as { status?: unknown; statusCode?: unknown } | null)?.status ?? (err as { statusCode?: unknown } | null)?.statusCode);
+  if (Number.isInteger(status) && status >= 400 && status < 500) {
+    const r = errorResponse(status, 'bad_request', BODY_ERROR);
+    res.status(r.status).json(r.body);
     return;
   }
   // Anything else: logged here, and a plain 500 that doesn't echo internals (paths, SQL) to the client.
