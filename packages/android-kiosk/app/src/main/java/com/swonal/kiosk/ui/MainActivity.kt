@@ -2099,12 +2099,12 @@ class MainActivity : AppCompatActivity() {
             showDialogOnce("auth_lock") { AuthLockDialog() }
         }
 
-        // 2. Theme & Accent Palette (honors "dark" | "light" | "system")
+        // 2. Theme, Accent & Theme Pack Palette (honors "dark" | "light" | "system")
         val sysNight = SwonalThemeTokens.isSystemNight(this)
-        val paletteKey = "${ui.activeThemeMode}|${ui.activeAccentHex}|$sysNight"
+        val paletteKey = "${ui.activeThemeMode}|${ui.activeAccentHex}|$sysNight|${ui.activeThemePackId}"
         if (paletteKey != lastPaletteKey) {
             lastPaletteKey = paletteKey
-            currentPalette = SwonalThemeTokens.resolve(ui.activeThemeMode, ui.activeAccentHex, sysNight)
+            currentPalette = ui.palette(sysNight)
             resetHotPathCaches()
             applyPaletteToAllViews(currentPalette)
         }

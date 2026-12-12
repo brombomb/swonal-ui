@@ -35,6 +35,9 @@ import com.swonal.kiosk.net.UpdateCheckResult
 import com.swonal.kiosk.server.EmbeddedSwonalServer
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalThemeTokens
+import com.swonal.kiosk.theme.ThemeColorKey
+import com.swonal.kiosk.theme.ThemeContrast
+import com.swonal.kiosk.theme.ThemePacks
 import com.swonal.kiosk.ui.MainActivity
 import com.swonal.kiosk.ui.PressFeedback
 import com.swonal.kiosk.util.IsoTime
@@ -47,7 +50,7 @@ import java.util.Locale
 /**
  * Full-page native Kiosk Application Settings & Hardware Admin screen
  * (replaces GeckoView /settings and /admin on-device with zero nested modal jumps):
- *   - Tab 0: Profiles (Active lifter Units, Theme, VBT & Symmetry, Accent swatches, Workout Screen cards, Household roster)
+ *   - Tab 0: Profiles (Active lifter Units, Theme, VBT & Symmetry, Theme pack, Accent swatches, Workout Screen cards, Household roster)
  *   - Tab 1: AI Coach (Local Offline or BYOK OpenAI / Anthropic / Gemini / Ollama + Vosk info)
  *   - Tab 2: Network & TLS (Embedded :53013 HTTP, opt-in :53443 HTTPS + /api/tls/ca.crt)
  *   - Tab 3: Admin & System (Latest main release check, Boot & Motor Handoff, embedded Hardware Diagnostics & Motor Controls,
@@ -384,7 +387,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         val prefsCard = createSurfaceCard()
         prefsCard.addView(makeCardHeading(
             "Personal Preferences — ${activeUser?.name ?: "Active Lifter"}",
-            "Units, theme, default accessory, VBT/symmetry telemetry, auto-complete set timer, rest timer, auto-adjust weights, and accent color"
+            "Units, theme, default accessory, VBT/symmetry telemetry, auto-complete set timer, rest timer, auto-adjust weights, theme pack, and accent color"
         ))
 
         // Toggle rows: Theme, Units, VBT & Symmetry (Form Demo Video is in the Workout Screen card)
@@ -593,6 +596,69 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         firstSetOnlyRow = FirstSetOnlyRow(firstSetRow, firstSetNote)
         syncFirstSetOnlyRow(ui.autoAdjustWeights)
 
+        // Theme Pack (colors only, this kiosk only): light/dark mode and the accent still apply on top
+        prefsCard.addView(makeSectionLabel("Theme Pack"))
+        val activePackId = ui.activeThemePackId
+        val packRow = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        }
+        ThemePacks.BUILT_IN.forEach { pack ->
+            val isSelected = pack.id == activePackId
+            val showsClassic = !p.isDark && !pack.hasLight
+            packRow.addView(LinearLayout(requireContext()).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                minimumHeight = dp(48)
+                background = if (isSelected) p.accentMutedDrawable(d, 14f, 1.5f) else p.elevatedPillDrawable(d, 14f)
+                setPadding(dp(8), dp(10), dp(8), dp(10))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = dp(4)
+                    marginEnd = dp(4)
+                }
+                isClickable = true
+                isFocusable = true
+                contentDescription = "${pack.name} theme pack" + if (isSelected) ", selected" else ""
+                setOnClickListener {
+                    if (pack.id == repo.uiStateFlow.value.activeThemePackId) return@setOnClickListener
+                    repo.setThemePack(pack.id)
+                    bodyContainer.postDelayed({ if (isAdded) refreshChromeAndBody() }, 150L)
+                }
+                addView(makeThemePackPreview(pack.colorsFor(p.isDark), p.accentPrimary))
+                addView(TextView(requireContext()).apply {
+                    text = pack.name
+                    textSize = 13f
+                    typeface = SwonalFonts.interBold(requireContext())
+                    gravity = Gravity.CENTER
+                    setTextColor(if (isSelected) p.accentInk else p.textPrimary)
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(6) }
+                })
+                if (showsClassic) {
+                    addView(TextView(requireContext()).apply {
+                        text = "Dark only"
+                        textSize = 11f
+                        setTextColor(p.textMuted)
+                    })
+                }
+            })
+        }
+        prefsCard.addView(packRow)
+        prefsCard.addView(TextView(requireContext()).apply {
+            text = "Colors for this profile on this Tonal. Light/dark mode and the accent below still apply. Warning and safety colors and the dial's WEIGHT ON / WEIGHT OFF look stay the same in every pack."
+            textSize = 12f
+            setTextColor(p.textMuted)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        })
+
         // Accent Color Swatches
         prefsCard.addView(makeSectionLabel("Accent Color"))
         SwonalThemeTokens.ACCENT_SWATCHES.chunked(4).forEach { rowSwatches ->
@@ -754,7 +820,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                     setTextColor(if (isActive) p.accentInk else p.textPrimary)
                 })
                 addView(TextView(requireContext()).apply {
-                    text = "${u.weightUnit}  •  ${u.themeMode} theme  •  ${u.accentColor}"
+                    text = "${u.weightUnit}  •  ${ThemePacks.byIdOrClassic(ui.themePackIdFor(u.id)).name} ${u.themeMode} theme  •  ${u.accentColor}"
                     textSize = 13f
                     setTextColor(p.textMuted)
                 })
@@ -836,6 +902,41 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             bottomMargin = dp(10)
             marginStart = dp(4)
             marginEnd = dp(4)
+        }
+    }
+
+    /** A small picture of a theme pack variant: its canvas with a card, two text lines and an [accent] pill. */
+    private fun makeThemePackPreview(colors: Map<ThemeColorKey, Int>, accent: Int): View {
+        val d = resources.displayMetrics.density
+        val canvas = colors.getValue(ThemeColorKey.CANVAS)
+        fun bar(color: Int, widthDp: Int, heightDp: Int, topDp: Int) = View(requireContext()).apply {
+            background = GradientDrawable().apply {
+                setColor(color)
+                cornerRadius = heightDp * d
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(widthDp), dp(heightDp)).apply { topMargin = dp(topDp) }
+        }
+        val card = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(ThemeContrast.composite(colors.getValue(ThemeColorKey.SURFACE_SOLID), canvas))
+                cornerRadius = 5f * d
+                setStroke((1f * d).toInt().coerceAtLeast(1), colors.getValue(ThemeColorKey.BORDER_TOP_HIGHLIGHT))
+            }
+            setPadding(dp(5), dp(5), dp(5), dp(6))
+            addView(bar(colors.getValue(ThemeColorKey.TEXT_PRIMARY), 40, 4, 0))
+            addView(bar(colors.getValue(ThemeColorKey.TEXT_MUTED), 28, 3, 4))
+            addView(bar(accent, 18, 5, 5))
+        }
+        return LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(canvas)
+                cornerRadius = 8f * d
+                setStroke((1f * d).toInt().coerceAtLeast(1), colors.getValue(ThemeColorKey.BORDER_SUBTLE))
+            }
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            addView(card)
         }
     }
 

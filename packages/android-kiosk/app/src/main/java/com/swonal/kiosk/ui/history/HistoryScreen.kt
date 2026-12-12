@@ -256,7 +256,7 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
                     if (isSelected) {
                         val accent = runCatching { Color.parseColor(u.accentColor) }.getOrDefault(p.accentPrimary)
                         background = GradientDrawable().apply { setColor(accent); cornerRadius = 999f }
-                        setTextColor(SwonalThemeTokens.resolve(ui.activeThemeMode, u.accentColor, !p.isDark).accentTextColor)
+                        setTextColor(SwonalThemeTokens.resolve(ui.activeThemeMode, u.accentColor, !p.isDark, ui.activeThemePackId).accentTextColor)
                     } else {
                         background = p.elevatedPillDrawable(d, 999f)
                         setTextColor(p.textPrimary)

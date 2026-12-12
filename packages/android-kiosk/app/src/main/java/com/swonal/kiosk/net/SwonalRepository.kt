@@ -25,6 +25,9 @@ import com.swonal.kiosk.music.LocalLanMusicProviders
 import com.swonal.kiosk.music.LocalSpotifyController
 import com.swonal.kiosk.receiver.MotorBootOutcome
 import com.swonal.kiosk.social.LocalNostrSwocialEngine
+import com.swonal.kiosk.theme.SwonalPalette
+import com.swonal.kiosk.theme.SwonalThemeTokens
+import com.swonal.kiosk.theme.ThemePacks
 import com.swonal.kiosk.util.IsoTime
 import com.swonal.kiosk.util.PlaintextTestCipher
 import com.swonal.kiosk.util.SecretCipher
@@ -155,7 +158,9 @@ data class KioskUiState(
     /** Per-profile rest-timer preferences, keyed by user id (missing = On, 60 s). */
     val restTimerPrefsByUser: Map<String, RestTimerPrefs> = emptyMap(),
     /** Each lifter's workout-screen layout (kiosk-local), keyed by user id; absent = today's layout. */
-    val workoutLayoutByUser: Map<String, com.swonal.kiosk.model.WorkoutLayout> = emptyMap()
+    val workoutLayoutByUser: Map<String, com.swonal.kiosk.model.WorkoutLayout> = emptyMap(),
+    /** Per-profile theme pack ids as stored on this kiosk, keyed by user id (missing = Classic). */
+    val themePackByUser: Map<String, String> = emptyMap()
 ) {
     val activeUser: User?
         get() = users.firstOrNull { it.id == sessionState.activeUserId } ?: users.firstOrNull()
@@ -187,6 +192,18 @@ data class KioskUiState(
 
     val activeAccentHex: String
         get() = activeUser?.accentColor ?: "#00F0FF"
+
+    /** The active lifter's theme pack id: a built-in pack's, Classic when unset or unknown. */
+    val activeThemePackId: String
+        get() = themePackIdFor(activeUser?.id)
+
+    /** [userId]'s theme pack id: a built-in pack's, Classic when unset or unknown. */
+    fun themePackIdFor(userId: String?): String =
+        ThemePacks.byIdOrClassic(userId?.let { themePackByUser[it] }).id
+
+    /** The active lifter's palette: their mode (with [systemNight]), accent and theme pack. */
+    fun palette(systemNight: Boolean): SwonalPalette =
+        SwonalThemeTokens.resolve(activeThemeMode, activeAccentHex, systemNight, activeThemePackId)
 
     val preferredMusicProvider: String
         get() = activeUser?.preferredMusicProvider?.ifBlank { "spotify" } ?: "spotify"
@@ -1135,6 +1152,7 @@ class SwonalRepository(
             developerMode = prefs.developerMode,
             experimentalModesEnabled = prefs.experimentalModesEnabled,
             workoutLayoutByUser = loadWorkoutLayouts(prefs),
+            themePackByUser = prefs.themePackIdsByUser(),
             users = initialCachedUsers,
             exercises = initialCachedExercises,
             // Not a selection: [KioskUiState.activeExercise] already shows the first exercise while
@@ -8664,6 +8682,22 @@ class SwonalRepository(
                 }
                 notifyDirtySync()
             }
+        }
+    }
+
+    /**
+     * Saves [packId] as the active lifter's theme pack (kiosk only, not synced). Applies at once,
+     * like an accent change: the main screen and every dialog re-resolve the palette. Unknown ids
+     * are ignored.
+     */
+    fun setThemePack(packId: String) {
+        if (_uiStateFlow.value.authRequired) return
+        val user = _uiStateFlow.value.activeUser ?: return
+        val pack = ThemePacks.byIdOrNull(packId) ?: return
+        prefs.setThemePackId(user.id, pack.id)
+        _uiStateFlow.update {
+            val next = if (pack.id == ThemePacks.CLASSIC_ID) it.themePackByUser - user.id else it.themePackByUser + (user.id to pack.id)
+            it.copy(themePackByUser = next)
         }
     }
 

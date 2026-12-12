@@ -50,7 +50,8 @@ class MusicPickerDialog : BaseSwonalDialog() {
         val favoriteIds: Set<String>,
         val musicError: String?,
         val themeMode: String,
-        val accentHex: String
+        val accentHex: String,
+        val themePackId: String
     )
 
     override val maxDialogWidthDp: Int = 580
@@ -100,7 +101,8 @@ class MusicPickerDialog : BaseSwonalDialog() {
                             favoriteIds = st.favoritePlaylistIds,
                             musicError = st.musicError,
                             themeMode = st.activeThemeMode,
-                            accentHex = st.activeAccentHex
+                            accentHex = st.activeAccentHex,
+                            themePackId = st.activeThemePackId
                         )
                     }
                     .distinctUntilChanged()
@@ -177,7 +179,8 @@ class MusicPickerDialog : BaseSwonalDialog() {
             favoriteIds = st.favoritePlaylistIds,
             musicError = st.musicError,
             themeMode = st.activeThemeMode,
-            accentHex = st.activeAccentHex
+            accentHex = st.activeAccentHex,
+            themePackId = st.activeThemePackId
         )
 
         val p = palette

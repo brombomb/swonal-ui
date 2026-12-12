@@ -465,10 +465,11 @@ class LoadDialView @JvmOverloads constructor(
             1f
         }
 
+        // No theme pack changes the pill: WEIGHT ON is the accent, WEIGHT OFF Classic's dialPillIdle* colors.
         pillBgPaint.color = when {
             engaged -> ColorMath.withAlpha(palette.accentPrimary, pillPulseAlpha)
             statusUnknown -> palette.warningBg
-            else -> palette.bgElevated
+            else -> palette.dialPillIdleBg
         }
         canvas.drawRoundRect(pillRect, pillH * 0.5f, pillH * 0.5f, pillBgPaint)
 
@@ -476,14 +477,14 @@ class LoadDialView @JvmOverloads constructor(
         pillBorderPaint.color = when {
             engaged -> palette.accentPrimary
             statusUnknown -> palette.warningBorder
-            else -> palette.borderTopHighlight
+            else -> palette.dialPillIdleBorder
         }
         canvas.drawRoundRect(pillRect, pillH * 0.5f, pillH * 0.5f, pillBorderPaint)
 
         pillTextPaint.color = when {
             engaged -> palette.accentTextColor
             statusUnknown -> palette.warningText
-            else -> palette.textPrimary
+            else -> palette.dialPillIdleText
         }
         val pillTextY = pillRect.centerY() - (pillFm.ascent + pillFm.descent) * 0.5f
         canvas.drawText(cachedPillLabel, cx, pillTextY, pillTextPaint)

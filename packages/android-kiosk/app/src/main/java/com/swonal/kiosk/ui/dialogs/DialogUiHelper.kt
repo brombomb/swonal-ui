@@ -56,14 +56,7 @@ abstract class BaseSwonalDialog : DialogFragment() {
         get() = app.repository
 
     protected val palette: SwonalPalette
-        get() {
-            val st = repo.uiStateFlow.value
-            return SwonalThemeTokens.resolve(
-                st.activeThemeMode,
-                st.activeAccentHex,
-                SwonalThemeTokens.isSystemNight(requireContext())
-            )
-        }
+        get() = repo.uiStateFlow.value.palette(SwonalThemeTokens.isSystemNight(requireContext()))
 
     protected open val maxDialogWidthDp: Int = 460
     protected open val cancelableOnOutside: Boolean = true
