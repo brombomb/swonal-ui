@@ -76,7 +76,7 @@ jobs:
             printf '%s\n' "$CHANGED" | grep -qE "$1"
           }
 
-          if has_match '^(packages/server-app/|packages/catalog/|packages/theme-packs/|docker-compose(\.server)?\.yml$|version\.properties$|\.github/workflows/ci\.yml$)'; then
+          if has_match '^(packages/server-app/|packages/catalog/|packages/theme-packs/|docs/THEMES\.md$|docker-compose(\.server)?\.yml$|version\.properties$|\.github/workflows/ci\.yml$)'; then
             echo "server_app=true" >> "$GITHUB_OUTPUT"
           else
             echo "server_app=false" >> "$GITHUB_OUTPUT"
