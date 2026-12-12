@@ -85,6 +85,15 @@ abstract class BaseSwonalDialog : DialogFragment() {
                 IdleActivityTracker.noteActivity()
                 return super.dispatchKeyEvent(event)
             }
+
+            // A dialog shown over this one (History's award panel, say) takes focus without immersive
+            // flags, so the nav bar shows and the system clears this window's hide flags too. Its layout
+            // flags stay, so this screen would sit under the nav bar after the other dialog closed.
+            // Hiding the bars again when focus comes back is what MainActivity does for its own window.
+            override fun onWindowFocusChanged(hasFocus: Boolean) {
+                super.onWindowFocusChanged(hasFocus)
+                if (hasFocus && isFullScreen) window?.let { applyImmersiveFlags(it) }
+            }
         }
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.setCanceledOnTouchOutside(if (isFullScreen) false else cancelableOnOutside)
@@ -92,7 +101,6 @@ abstract class BaseSwonalDialog : DialogFragment() {
         return dialog
     }
 
-    @Suppress("DEPRECATION")
     override fun onStart() {
         super.onStart()
         val window = dialog?.window ?: return
@@ -100,20 +108,26 @@ abstract class BaseSwonalDialog : DialogFragment() {
             window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             window.setBackgroundDrawable(ColorDrawable(palette.bgCanvas))
             window.setDimAmount(0f)
-            window.decorView.systemUiVisibility = (
-                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                    or View.SYSTEM_UI_FLAG_FULLSCREEN
-                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                    or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                    or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                    or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                )
+            applyImmersiveFlags(window)
         } else {
             val dm = resources.displayMetrics
             val maxW = (maxDialogWidthDp * dm.density).toInt().coerceAtMost((dm.widthPixels * 0.92f).toInt())
             window.setLayout(maxW, ViewGroup.LayoutParams.WRAP_CONTENT)
             window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         }
+    }
+
+    /** Hides the status and nav bars on a full-screen dialog's window (sticky: a swipe shows them for a moment). */
+    @Suppress("DEPRECATION")
+    private fun applyImmersiveFlags(window: Window) {
+        window.decorView.systemUiVisibility = (
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                or View.SYSTEM_UI_FLAG_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+            )
     }
 
     override fun onDismiss(dialog: android.content.DialogInterface) {
