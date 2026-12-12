@@ -644,11 +644,8 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             val note = when (card) {
                 WorkoutCard.VELOCITY ->
                     "Symmetry and Velocity show only while VBT & Symmetry Telemetry is On. Hiding Velocity also hides its fatigue prompt to switch on Spotter."
-                WorkoutCard.AUDIO -> if (!ui.musicConfigured) {
-                    "Shown only when an audio provider is set up."
-                } else {
-                    "Speaker button: a top-bar button opens the volume and Voice while the weight is off; it closes on its own, on a tap elsewhere or when the weight comes on. Hidden: no volume control on screen."
-                }
+                WorkoutCard.AUDIO ->
+                    "Speaker button: a top-bar button opens the volume, Voice and Call Agent while the weight is off; it closes on its own, on a tap elsewhere or when the weight comes on. Hidden: no volume control on screen."
                 else -> null
             }
             if (note != null) screenCard.addView(makeRowNote(note))

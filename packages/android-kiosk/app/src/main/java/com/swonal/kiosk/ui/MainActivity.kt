@@ -1972,25 +1972,24 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderMusicDock(ui: KioskUiState) {
         // The lifter's audio layout: the DEVICE volume + Voice row in the dock (today), behind a
-        // top-bar speaker button (popup), or hidden. A music error still shows in the dock.
+        // top-bar speaker button (popup), or hidden. The row shows with or without a music provider
+        // set up; a music error still shows in the dock.
         val audioMode = shownLayout.modeOf(WorkoutCard.AUDIO)
-        val showAudioButton = ui.musicConfigured && audioMode == CardMode.BUTTON
+        val showAudioButton = audioMode == CardMode.BUTTON
         binding.btnAudioControls.visibility = if (showAudioButton) View.VISIBLE else View.GONE
         if (!showAudioButton) audioPopup?.dismiss()
+        val showRow = audioMode == CardMode.SHOWN
+        val hasError = ui.musicConfigured && !ui.musicError.isNullOrBlank()
+        binding.musicDock.visibility = if (showRow || hasError) View.VISIBLE else View.GONE
+        if (audioPopup?.isShowing != true) {
+            binding.deviceVolumeRow.visibility = if (showRow) View.VISIBLE else View.GONE
+        }
         if (!ui.musicConfigured) {
-            binding.musicDock.visibility = View.VISIBLE
-            binding.deviceVolumeRow.visibility = View.VISIBLE
             binding.musicErrorRow.visibility = View.GONE
             binding.ivMuteChimes.setImageResource(if (ui.soundMuted) R.drawable.ic_volume_x else R.drawable.ic_activity)
             binding.ivMuteChimes.setColorFilter(if (ui.soundMuted) currentPalette.textMuted else currentPalette.accentInk)
             syncDeviceVolumeSlider()
             return
-        }
-        val showRow = audioMode == CardMode.SHOWN
-        val hasError = !ui.musicError.isNullOrBlank()
-        binding.musicDock.visibility = if (showRow || hasError) View.VISIBLE else View.GONE
-        if (audioPopup?.isShowing != true) {
-            binding.deviceVolumeRow.visibility = if (showRow) View.VISIBLE else View.GONE
         }
         val ms = ui.musicState
 
