@@ -97,11 +97,19 @@ class ThemePackTypeShapeCodecTest {
         val root = Json.parseToJsonElement(written).jsonObject
         assertEquals("future-sans", (root["typography"] as JsonObject)["family"]!!.jsonPrimitive.content)
         assertEquals("squircle", (root["shape"] as JsonObject)["corners"]!!.jsonPrimitive.content)
-        assertEquals(first, ThemePackCodec.parse(written))
-        // A known value is never stored as unknown; choosing a family replaces the unknown one.
+        val again = ok(written)
+        assertEquals(first, again)
+        assertEquals("future-sans", again.pack.unknownFontFamilyId)
+        assertEquals("squircle", again.pack.unknownCornersId)
+        // A known value is never stored as unknown.
         assertEquals(null, ok(pack(""", "typography": { "family": "barlow" }""")).pack.unknownFontFamilyId)
+        // Any edit (copy) drops the unknown values, so a choice is never overwritten by one, even
+        // choosing the default explicitly.
         val chosen = ThemePackCodec.serialize(first.pack.copy(fontFamily = ThemeFontFamily.BARLOW))!!
-        assertTrue(chosen.contains("\"family\": \"barlow\"") && !chosen.contains("future-sans"))
+        assertTrue(chosen.contains("\"family\": \"barlow\"") && !chosen.contains("future-sans") && !chosen.contains("squircle"))
+        val inter = first.pack.copy(fontFamily = ThemeFontFamily.INTER, corners = ThemeCorners.STANDARD)
+        assertEquals(null, inter.unknownFontFamilyId)
+        assertFalse(ThemePackCodec.serialize(inter)!!.contains("typography"))
     }
 
     @Test

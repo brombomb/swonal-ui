@@ -49,15 +49,21 @@ data class ThemePack(
     val dark: Map<ThemeColorKey, Int> = emptyMap(),
     val light: Map<ThemeColorKey, Int>? = null,
     val fontFamily: ThemeFontFamily = ThemeFontFamily.DEFAULT,
-    val corners: ThemeCorners = ThemeCorners.DEFAULT,
+    val corners: ThemeCorners = ThemeCorners.DEFAULT
+) {
     /**
      * A `typography.family` / `shape.corners` value from the file that this app doesn't know (a pack
      * from a newer app): [fontFamily] / [corners] fell back to the default, and `ThemePackCodec.serialize`
-     * writes the value back while they still are the default, so the pack round-trips unchanged.
+     * writes the value back, so a parsed pack round-trips unchanged. Only the codec sets them, on the
+     * pack it parsed. They aren't constructor properties on purpose: `copy()` (any edit, such as
+     * choosing a font or corners) drops them, so an edited pack can never write an unknown value back
+     * over a choice; they're not part of equals either.
      */
-    val unknownFontFamilyId: String? = null,
-    val unknownCornersId: String? = null
-) {
+    var unknownFontFamilyId: String? = null
+        internal set
+    var unknownCornersId: String? = null
+        internal set
+
     val hasLight: Boolean
         get() = light != null
 

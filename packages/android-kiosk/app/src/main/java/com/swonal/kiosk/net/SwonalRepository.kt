@@ -4047,6 +4047,26 @@ class SwonalRepository(
     }
 
     /**
+     * Whether a theme pack's font and corners may change the screens' layout now (`ThemeStyleGate`):
+     * a new font changes text heights, which can resize the load dial and its WEIGHT OFF tap area, so
+     * this is the strictest weight-off reading the kiosk has, and fails closed. All of:
+     * - [weightOffConfirmed]: a fresh frame that may speak for the motor now reads off, newer than the
+     *   last engage request (a Weight On tap, a Smart Handle press) and past its settle window; a
+     *   local link that (re)connected and hasn't reconciled its first frame counts as no frame.
+     * - [isWeightConfirmedOff] and not [isWeightCurrentlyEngaged]: live telemetry reads off.
+     * - not [weightOffUnvouched]: the daemon's motor board link is up and the frame isn't a replay.
+     * - not [loadBlockedNow]: no engage request is unresolved.
+     * - [workoutScreenMayChange]: with a daemon on this Tonal, the fresh frame is this Tonal's own and
+     *   resolves any engage request (a relayed server frame may be another Tonal's; see there). A font
+     *   change can relayout the dial, so this gate is at least as strict as the workout-screen layout's.
+     * The conditions the "No reps counted" prompt needs, plus a fresh frame after any engage request.
+     * Lock-free and never suspends.
+     */
+    fun themeStyleMayChange(nowMs: Long = monotonicNowMs()): Boolean =
+        !isWeightCurrentlyEngaged() && isWeightConfirmedOff() && !weightOffUnvouched() &&
+            weightOffConfirmed(nowMs) && !loadBlockedNow(nowMs) && workoutScreenMayChange(nowMs)
+
+    /**
      * Whether the motor software isn't answering: [start] ran more than
      * [motorUnansweredStartupGraceMs] ago (time for the daemon to come up at boot), and no telemetry
      * frame from the motor this kiosk drives came within the last [TELEMETRY_LIVE_MS] (the window

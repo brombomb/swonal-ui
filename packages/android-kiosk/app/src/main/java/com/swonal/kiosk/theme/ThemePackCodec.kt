@@ -139,10 +139,11 @@ object ThemePackCodec {
             dark = dark,
             light = light,
             fontFamily = fontFamily ?: ThemeFontFamily.DEFAULT,
-            corners = corners ?: ThemeCorners.DEFAULT,
-            unknownFontFamilyId = familyValue?.takeIf { fontFamily == null },
+            corners = corners ?: ThemeCorners.DEFAULT
+        ).apply {
+            unknownFontFamilyId = familyValue?.takeIf { fontFamily == null }
             unknownCornersId = cornersValue?.takeIf { corners == null }
-        )
+        }
         val failures = ThemePackValidator.failures(pack)
         if (failures.isNotEmpty()) {
             val more = if (failures.size > 3) " (and ${failures.size - 3} more)" else ""
@@ -162,8 +163,8 @@ object ThemePackCodec {
             put("author", pack.author)
             put("dark", variantJson(pack.dark))
             pack.light?.let { put("light", variantJson(it)) }
-            // An unknown value read from the file is written back while the field is still the
-            // default it fell back to, so a pack from a newer app round-trips unchanged.
+            // An unknown value read from the file is written back (only a parsed, unedited pack has
+            // one: copy() drops it), so a pack from a newer app round-trips unchanged.
             val family = if (pack.fontFamily != ThemeFontFamily.DEFAULT) pack.fontFamily.id else pack.unknownFontFamilyId
             family?.let { put("typography", buildJsonObject { put("family", it) }) }
             val corners = if (pack.corners != ThemeCorners.DEFAULT) pack.corners.id else pack.unknownCornersId

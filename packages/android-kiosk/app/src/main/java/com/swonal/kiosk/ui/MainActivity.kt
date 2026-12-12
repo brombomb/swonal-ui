@@ -888,12 +888,13 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * The palette for [ui]: mode, accent and theme pack colors at once; the pack's font and corners
-     * only as [ThemeStyleGate] allows (while live telemetry confirms the weight off), since they can
+     * only as [ThemeStyleGate] allows (while `themeStyleMayChange()` holds: weight confirmed off, no
+     * engage request unresolved), since they can
      * relayout the screen around the dial. Everything is re-applied in place (no recreate). Called
      * on every UI state and, while a style is held back, on telemetry frames that may confirm off.
      */
     private fun renderThemePalette(ui: KioskUiState) {
-        val style = ThemeStyleGate.update(ThemeStyle.of(ui.activeThemePack), app.repository.isWeightConfirmedOff())
+        val style = ThemeStyleGate.update(ThemeStyle.of(ui.activeThemePack), app.repository.themeStyleMayChange())
         val sysNight = SwonalThemeTokens.isSystemNight(this)
         val paletteKey = "${ui.activeThemeMode}|${ui.activeAccentHex}|$sysNight|${ui.activeThemePackId}|$style"
         if (paletteKey == lastPaletteKey) return
@@ -906,13 +907,16 @@ class MainActivity : AppCompatActivity() {
         if (currentPalette.fontFamily != appliedFontFamily) applyUiFonts(currentPalette.fontFamily)
     }
 
-    /** On a telemetry frame: applies a held-back pack font / corner style once the weight is confirmed off. */
+    /**
+     * On a telemetry frame: applies a held-back pack font / corner style once the weight may change
+     * it, through a full discrete render so every keyed drawable (profile pills, the Work-In toggle,
+     * ...) picks up the new corners with this frame, not the next UI state.
+     */
     private fun applyHeldThemeStyle() {
         val ui = app.repository.uiStateFlow.value
         if (ThemeStyleGate.shown == ThemeStyle.of(ui.activeThemePack)) return
-        if (!app.repository.isWeightConfirmedOff()) return
-        renderThemePalette(ui)
-        renderProfilePillsIfChanged(ui)
+        if (!app.repository.themeStyleMayChange()) return
+        renderDiscreteUiState(ui, app.repository.telemetryFlow.value)
     }
 
     /** Rebuilds the profile pills when the lifters, the active one or the palette (which clears the key) changed. */

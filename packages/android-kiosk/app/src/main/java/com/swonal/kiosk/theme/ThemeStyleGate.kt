@@ -22,14 +22,15 @@ fun SwonalPalette.withStyle(style: ThemeStyle): SwonalPalette =
  * above the load stage is wrap_content, and the dial sizes to the height left, so the dial and its
  * WEIGHT OFF tap target could shrink or move under a lifter's hand. The active lifter's pack can
  * change without anyone touching Settings (Work-In rotation switches lifters after a set, possibly
- * with the weight still on), so the style the screens show changes only while live telemetry
- * confirms the weight off (`SwonalRepository.isWeightConfirmedOff`). Colors don't move anything and
- * still change at once.
+ * with the weight still on), so the style the screens show changes only while
+ * `SwonalRepository.themeStyleMayChange()` holds: a fresh frame reads the weight off, newer than any
+ * Weight On tap or Smart Handle press and past its settle window, on a link that has reconciled its
+ * first frame. Colors don't move anything and still change at once.
  *
  * Before the first confirmed-off frame of this process, nothing has been shown yet and the kiosk may
  * have restarted mid-set, so the screens show [ThemeStyle.DEFAULT] (Inter, standard corners: the
  * layout the safety work was checked against) and switch to the pack's style at the first frame that
- * confirms the weight off.
+ * allows it.
  *
  * State lives for the process, so a recreated activity shows the same style as before.
  */

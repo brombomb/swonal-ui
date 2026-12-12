@@ -33,16 +33,24 @@ class SafetySpineFontsTest {
 
     private val funDecl = Regex("""(?m)^( *)(?:(?:private|internal|override|protected|inline) )*fun (?:<[^>]*> )?(?:[\w.]+\.)?(\w+)\(""")
 
-    /** Every function in [text] by name (first one for a repeated name) with its body. */
-    private fun functions(text: String): List<Pair<String, String>> = funDecl.findAll(text).map { m ->
+    /** Every function in [text]: its name and the range of its body. */
+    private fun functionRanges(text: String): List<Pair<String, IntRange>> = funDecl.findAll(text).map { m ->
         val indent = m.groupValues[1]
         // Ends at its closing brace, or at the next declaration at the same or a lower indent
         // (an expression body has no brace of its own).
         val close = Regex("""(?m)^$indent}$""").find(text, m.range.last)?.range?.last ?: text.length
         val next = Regex("""(?m)^ {0,${indent.length}}(?:(?:private|internal|override|protected|inline) )*(?:fun|val|var|class|object) """)
             .find(text, m.range.last)?.range?.first ?: text.length
-        m.groupValues[2] to text.substring(m.range.first, minOf(close, next))
+        m.groupValues[2] to (m.range.first until minOf(close, next))
     }.toList()
+
+    /** Every function in [text] by name with its body. */
+    private fun functions(text: String): List<Pair<String, String>> =
+        functionRanges(text).map { (name, range) -> name to text.substring(range) }
+
+    /** The innermost function around [offset] in [text], or "<top>" outside any. */
+    private fun enclosing(text: String, offset: Int): String =
+        functionRanges(text).filter { offset in it.second }.maxByOrNull { it.second.first }?.first ?: "<top>"
 
     private fun body(text: String, name: String): String =
         functions(text).firstOrNull { it.first == name }?.second ?: error("no fun $name")
@@ -179,7 +187,7 @@ class SafetySpineFontsTest {
         assertTrue(body(activity, "applyTypographyAndClipping").contains("applyUiFonts(ThemeStyleGate.shown.fontFamily)"))
         // The main screen's palette takes the gate's style, decided with the confirmed-off signal.
         val render = body(activity, "renderThemePalette")
-        assertTrue(Regex("""ThemeStyleGate\.update\(.*isWeightConfirmedOff\(\)\)""").containsMatchIn(render))
+        assertTrue(Regex("""ThemeStyleGate\.update\(.*themeStyleMayChange\(\)\)""").containsMatchIn(render))
         assertTrue(render.contains(".withStyle(style)"))
         assertFalse(Regex("""currentPalette = ui\.palette\([^)]*\)\s*$""", RegexOption.MULTILINE).containsMatchIn(activity))
         // A held style is retried on telemetry frames, only when they read the weight off.
@@ -190,7 +198,10 @@ class SafetySpineFontsTest {
         val hook = observed.indexOf("if (!engagedNow) applyHeldThemeStyle()")
         assertTrue(hook >= 0 && (observed.indexOf("return").let { it < 0 || it > hook }), "onWeightObserved retries the held style first")
         assertEquals(3, Regex("""\.collect \{[^{}]*?onWeightObserved\(""").findAll(activity).count())
-        assertTrue(body(activity, "applyHeldThemeStyle").contains("if (!app.repository.isWeightConfirmedOff()) return"))
+        val held = body(activity, "applyHeldThemeStyle")
+        assertTrue(held.contains("if (!app.repository.themeStyleMayChange()) return"))
+        assertTrue(held.contains("renderDiscreteUiState(ui, "), "a held style applies with a full render (keyed drawables)")
+        assertFalse(activity.contains("isWeightConfirmedOff()"), "the gate uses the stricter themeStyleMayChange()")
         // applyUiFonts only sets typefaces.
         val fonts = body(activity, "applyUiFonts")
         for (word in listOf("visibility", "isEnabled", "layoutParams", "setOnClickListener", "isClickable", "alpha")) {
@@ -214,6 +225,42 @@ class SafetySpineFontsTest {
                 assertTrue(after.startsWith(".withStyle(ThemeStyleGate.shown)"), "$path: .palette( without the gate")
             }
         }
+    }
+
+    /**
+     * Outside the theme package and the repository, a pack's font or corners may only be read in
+     * the places listed here: the gated main-screen palette, the fonts it applies, and the picker's
+     * per-pack previews. Anything else (reading the active pack's style, resolving a palette by pack,
+     * a pack-family face) could show a pack's style that hasn't passed the weight-off gate.
+     */
+    @Test
+    fun `a pack's style is read only in the allowed places`() {
+        val main = "ui/MainActivity.kt"
+        val settings = "ui/dialogs/AppSettingsDialog.kt"
+        val rules = listOf(
+            Triple("the active pack", Regex("""activeThemePack\b"""), setOf("$main:renderThemePalette", "$main:applyHeldThemeStyle")),
+            Triple("a palette resolved by mode, accent and pack", Regex("""SwonalThemeTokens\.resolve\((?!"dark", "#00F0FF"\))|resolveVariant\("""), emptySet()),
+            Triple("a face from a given family", Regex("""SwonalFonts\.sans\("""), setOf("$main:applyUiFonts", "$main:profilePill", "$settings:renderProfilesTab")),
+            Triple("a pack's font or corners", Regex("""\bpack\.(fontFamily|corners)\b|ThemePacks\.\w+(\([^)]*\))?\.(fontFamily|corners)\b|ThemeStyle\.of\("""),
+                setOf("$main:renderThemePalette", "$main:applyHeldThemeStyle", "$settings:renderProfilesTab")),
+            Triple("a scaled radius", Regex("""\.radiusDp\("""), setOf("$settings:makeThemePackPreview")),
+            Triple("the gate's decision", Regex("""ThemeStyleGate\.update\("""), setOf("$main:renderThemePalette"))
+        )
+        val seen = mutableSetOf<String>()
+        for ((path, text) in sources) {
+            if (path.startsWith("theme/") || path == "net/SwonalRepository.kt") continue
+            for ((what, pattern, allowed) in rules) for (m in pattern.findAll(text)) {
+                val where = "$path:${enclosing(text, m.range.first)}"
+                assertTrue(where in allowed, "$what at $where (line ${text.substring(0, m.range.first).count { it == '\n' } + 1})")
+                seen += where
+            }
+        }
+        // The allow-list is used (a stale entry would hide nothing, but says the code moved).
+        assertTrue(seen.containsAll(setOf("$main:renderThemePalette", "$main:applyUiFonts", "$main:profilePill", "$settings:renderProfilesTab", "$settings:makeThemePackPreview")), "$seen")
+        // In the repository, only KioskUiState resolves by pack, for palette() (which callers gate).
+        val repo = source("net/SwonalRepository.kt")
+        assertEquals(1, Regex("""SwonalThemeTokens\.resolve\(""").findAll(repo).count())
+        assertEquals("palette", enclosing(repo, repo.indexOf("SwonalThemeTokens.resolve(")))
     }
 
     @Test

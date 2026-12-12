@@ -243,6 +243,7 @@ class WorkoutScreenSettingsRepositoryTest {
                 }
                 // ...but they don't speak for this Tonal.
                 assertFalse(r.workoutScreenMayChange(), "a relayed server frame let the screen change")
+                assertFalse(r.themeStyleMayChange(), "a relayed server frame let a theme font/corners change")
             }
         } finally {
             daemon.stop()
@@ -282,6 +283,7 @@ class WorkoutScreenSettingsRepositoryTest {
                     !r.loadBlockedNow() && r.isWeightConfirmedOff()
                 }
                 val mayChange = r.workoutScreenMayChange()
+                val styleMayChange = r.themeStyleMayChange()
                 // The case needs the pre-request local frame still inside its freshness window (about a
                 // 250 ms slot after the settle window). A machine too slow to land in it can't test it:
                 // skip rather than fail, since a stale frame blocks the change anyway.
@@ -290,6 +292,7 @@ class WorkoutScreenSettingsRepositoryTest {
                     "too slow to keep the local frame fresh past the settle window; case not reached"
                 )
                 assertFalse(mayChange, "a relayed server frame resolved an engage request this Tonal's frames never answered")
+                assertFalse(styleMayChange, "a relayed server frame let a theme font/corners change after an unanswered engage request")
 
                 // This Tonal's own off frame after the request lets it change.
                 sendFrame(weightEnabled = false)
