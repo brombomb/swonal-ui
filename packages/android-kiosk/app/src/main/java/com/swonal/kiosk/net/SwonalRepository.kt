@@ -3881,7 +3881,10 @@ class SwonalRepository(
      * relays any synced tablet's telemetry (as for [isMotorSoftwareUnreachable]), so with the local
      * link down a fresh server frame may be another Tonal's; and the repository's own local stamp
      * ([lastLocalTelemetryAtMs], used by [weightOffConfirmed]) is when its collector handled a
-     * frame, so a collector that stalled would renew an old frame. Otherwise (the kiosk reaches a
+     * frame, so a collector that stalled would renew an old frame. That local frame must also
+     * resolve any engage request ([localFrameResolvesEngage]): [loadBlockedNow] takes the later of
+     * the local and server stamps, so a relayed server frame after the request would otherwise
+     * resolve it while this Tonal's own last frame came before it. Otherwise (the kiosk reaches a
      * motor only through the server) [weightOffConfirmed]: a server frame within the window, on an
      * open server link. [isWeightConfirmedOff] alone accepts the local link's last frame as soon as
      * the link is up again, even one kept from before a disconnect, and [loadBlockedNow] only checks
@@ -3889,7 +3892,22 @@ class SwonalRepository(
      */
     fun workoutScreenMayChange(nowMs: Long = monotonicNowMs()): Boolean =
         isWeightConfirmedOff() && !weightOffUnvouched() &&
-            (if (localDaemonExpected()) localFrameFresh() else weightOffConfirmed(nowMs)) && !loadBlockedNow(nowMs)
+            (if (localDaemonExpected()) localFrameFresh() && localFrameResolvesEngage(nowMs) else weightOffConfirmed(nowMs)) &&
+            !loadBlockedNow(nowMs)
+
+    /**
+     * For [workoutScreenMayChange] with a daemon on this Tonal: the last engage request (a Weight On
+     * tap, a Smart Handle press) is resolved by the local daemon's own frames alone
+     * ([MotorAccessoryGate.enableUnresolved] against the daemon client's receipt stamp, not the
+     * server's), so a stalled local stream whose last frame came before the request keeps it
+     * unresolved however many relayed server frames follow. Lock-free.
+     */
+    private fun localFrameResolvesEngage(nowMs: Long): Boolean =
+        !MotorAccessoryGate.enableUnresolved(nowMs, localTelemetryReceivedAtMs(), lastEngageRequestAtMs())
+
+    /** When the local daemon client last received a telemetry frame, on [monotonicNowMs]'s clock, or 0 for none. */
+    private fun localTelemetryReceivedAtMs(): Long =
+        localDaemon.lastTelemetryReceivedNanoTime()?.let { (it - MONOTONIC_BASE_NS) / 1_000_000L + MONOTONIC_OFFSET_MS } ?: 0L
 
     /**
      * Explicit idempotent engage/disengage:

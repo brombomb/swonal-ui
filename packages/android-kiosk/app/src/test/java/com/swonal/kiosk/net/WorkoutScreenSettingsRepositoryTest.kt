@@ -19,6 +19,7 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.io.File
@@ -215,6 +216,57 @@ class WorkoutScreenSettingsRepositoryTest {
                 }
                 // ...but they don't speak for this Tonal.
                 assertFalse(r.workoutScreenMayChange(), "a relayed server frame let the screen change")
+            }
+        } finally {
+            daemon.stop()
+        }
+    }
+
+    @Test
+    fun `with a daemon on this Tonal, a relayed server frame doesn't resolve an engage request`() {
+        // loadBlockedNow resolves an engage request on the later of the local and server stamps. A
+        // relayed server frame (maybe another Tonal's) after the request must not stand in for this
+        // Tonal's own frame: its last local frame came before the request, and its stream stalled.
+        val daemon = LocalDaemonFailSafeClient(
+            daemonBaseUrlProvider = { "http://127.0.0.1:${mockDaemon.listeningPort}" }, scope = scope, uiAliveCheck = { true }
+        )
+        try {
+            withServerRepo(daemon) { r, server ->
+                awaitTrue("the daemon socket open") { sockets.isNotEmpty() && daemon.connected.value }
+                awaitTrue("fresh off frames on both links") {
+                    sendFrame(weightEnabled = false)
+                    server.send(SERVER_OFF)
+                    Thread.sleep(50)
+                    r.workoutScreenMayChange()
+                }
+
+                // This Tonal's last off frame, then a Smart Handle press (an engage request) on the
+                // same socket, then nothing more from its daemon: the stream stalls, the socket stays open.
+                sendFrame(weightEnabled = false)
+                awaitTrue("the last local frame in") { daemon.isLastTelemetryFresh(50L) }
+                sendLocal("""{"type":"handle_event","action":"toggle_weight","source":"ble"}""")
+                awaitTrue("the engage request noted") { !r.workoutScreenMayChange() }
+
+                // Relayed off frames after the request resolve it for loadBlockedNow once the settle
+                // window passes, while this Tonal's pre-request frame is still inside the freshness window.
+                awaitTrue("a relayed frame resolving the engage request") {
+                    server.send(SERVER_OFF)
+                    Thread.sleep(20)
+                    !r.loadBlockedNow() && r.isWeightConfirmedOff()
+                }
+                val mayChange = r.workoutScreenMayChange()
+                // The case needs the pre-request local frame still inside its freshness window (about a
+                // 250 ms slot after the settle window). A machine too slow to land in it can't test it:
+                // skip rather than fail, since a stale frame blocks the change anyway.
+                assumeTrue(
+                    daemon.connected.value && daemon.isLastTelemetryFresh(MotorAccessoryGate.TELEMETRY_FRESH_MS),
+                    "too slow to keep the local frame fresh past the settle window; case not reached"
+                )
+                assertFalse(mayChange, "a relayed server frame resolved an engage request this Tonal's frames never answered")
+
+                // This Tonal's own off frame after the request lets it change.
+                sendFrame(weightEnabled = false)
+                awaitTrue("a local off frame after the request lets it change") { r.workoutScreenMayChange() }
             }
         } finally {
             daemon.stop()
@@ -420,8 +472,10 @@ class WorkoutScreenSettingsRepositoryTest {
 
     private fun sendFrame(weightEnabled: Boolean, targetLb: Double? = null) {
         val target = targetLb?.let { ""","target_weight_lb":$it""" } ?: ""
-        sockets.forEach { runCatching { it.send("""{"type":"telemetry","weight_enabled":$weightEnabled$target}""") } }
+        sendLocal("""{"type":"telemetry","weight_enabled":$weightEnabled$target}""")
     }
+
+    private fun sendLocal(text: String) = sockets.forEach { runCatching { it.send(text) } }
 
     private fun awaitTrue(what: String, condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + 5_000L
