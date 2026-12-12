@@ -5,6 +5,7 @@ import com.swonal.kiosk.receiver.DaemonPresence
 import com.swonal.kiosk.receiver.MotorStateCheck
 import com.swonal.kiosk.receiver.StockServiceState
 import com.swonal.kiosk.util.BoundedShell
+import com.swonal.kiosk.util.WeightOffConfirmation
 
 /**
  * Switch to Stock Tonal when the Swonal daemon doesn't answer ([SwonalRepository.switchToStockMode]):
@@ -44,6 +45,26 @@ object StockHandoffFallback {
      */
     fun mayReturnMotorToStock(daemon: DaemonPresence, before: MotorStateCheck?): Boolean =
         daemon == DaemonPresence.NOT_FOUND || returnedToStock(before)
+
+    /**
+     * Quick Preferences' weight check before Stock Tonal ([com.swonal.kiosk.ui.MainActivity]). Weight that
+     * reads engaged always stops it. Otherwise it needs fresh daemon telemetry saying off
+     * ([WeightOffConfirmation.Result.CONFIRMED_OFF]). No answer at all
+     * ([WeightOffConfirmation.Result.NO_RESPONSE]) passes only when the install probe found no daemon
+     * ([daemon] is [DaemonPresence.NOT_FOUND]): then nothing of ours can be holding resistance, and nothing
+     * could ever confirm. A daemon that is installed but quiet, or a probe that failed (null or UNKNOWN),
+     * keeps the check.
+     */
+    fun weightCheckAllowsHandoff(
+        result: WeightOffConfirmation.Result,
+        weightEngaged: Boolean,
+        daemon: DaemonPresence?
+    ): Boolean = when {
+        weightEngaged -> false
+        result == WeightOffConfirmation.Result.CONFIRMED_OFF -> true
+        result == WeightOffConfirmation.Result.NO_RESPONSE -> daemon == DaemonPresence.NOT_FOUND
+        else -> false
+    }
 
     /** The boot hook's read-only install probe ([BootPlanner.daemonProbeCommand]). */
     fun probeDaemonInstall(su: (String) -> BoundedShell.Result): DaemonPresence {

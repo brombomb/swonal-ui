@@ -3,10 +3,12 @@ package com.swonal.kiosk.net
 import com.swonal.kiosk.receiver.BootPlanner
 import com.swonal.kiosk.receiver.DaemonPresence
 import com.swonal.kiosk.util.BoundedShell
+import com.swonal.kiosk.util.WeightOffConfirmation
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.io.File
 
 /** The kiosk's own switch to Stock Tonal when the daemon doesn't answer. */
 class StockHandoffFallbackTest {
@@ -137,5 +139,32 @@ class StockHandoffFallbackTest {
         assertFalse(StockHandoffFallback.mayReturnMotorToStock(DaemonPresence.INSTALLED, null))
         assertFalse(StockHandoffFallback.mayReturnMotorToStock(DaemonPresence.UNKNOWN, disabled))
         assertFalse(StockHandoffFallback.mayReturnMotorToStock(DaemonPresence.UNKNOWN, null))
+    }
+
+    @Test
+    fun `quick preferences passes an unconfirmed disengage only when no daemon is installed`() {
+        fun allows(result: WeightOffConfirmation.Result, engaged: Boolean, daemon: DaemonPresence?) =
+            StockHandoffFallback.weightCheckAllowsHandoff(result, engaged, daemon)
+        val noResponse = WeightOffConfirmation.Result.NO_RESPONSE
+        assertTrue(allows(WeightOffConfirmation.Result.CONFIRMED_OFF, false, null))
+        assertTrue(allows(noResponse, false, DaemonPresence.NOT_FOUND))
+        // installed but quiet, or no answer from the probe: keep the check
+        assertFalse(allows(noResponse, false, DaemonPresence.INSTALLED))
+        assertFalse(allows(noResponse, false, DaemonPresence.UNKNOWN))
+        assertFalse(allows(noResponse, false, null))
+        // weight that reads engaged always stops it
+        assertFalse(allows(noResponse, true, DaemonPresence.NOT_FOUND))
+        assertFalse(allows(WeightOffConfirmation.Result.CONFIRMED_OFF, true, null))
+        assertFalse(allows(WeightOffConfirmation.Result.STILL_ENGAGED, false, DaemonPresence.NOT_FOUND))
+    }
+
+    @Test
+    fun `quick preferences uses that check and probes only on no response`() {
+        val main = File("src/main/java/com/swonal/kiosk/ui/MainActivity.kt").readText()
+        val handoff = main.substring(main.indexOf("private fun launchStockTonalUi()"))
+            .let { it.substring(0, it.indexOf("repo.switchToStockMode()")) }
+        assertTrue(handoff.contains("StockHandoffFallback.weightCheckAllowsHandoff("))
+        assertTrue(handoff.contains("Result.NO_RESPONSE) {\n                    repo.probeDaemonInstall()"))
+        assertFalse(handoff.contains("!= com.swonal.kiosk.util.WeightOffConfirmation.Result.CONFIRMED_OFF"))
     }
 }

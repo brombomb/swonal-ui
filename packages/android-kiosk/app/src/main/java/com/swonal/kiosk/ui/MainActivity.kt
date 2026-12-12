@@ -2435,8 +2435,18 @@ class MainActivity : AppCompatActivity() {
                     return@launch
                 }
                 val confirmResult = repo.disableWeightAndConfirmOff()
-                if (confirmResult != com.swonal.kiosk.util.WeightOffConfirmation.Result.CONFIRMED_OFF ||
-                    repo.isWeightCurrentlyEngaged()
+                // With no daemon installed nothing can confirm the disengage (and nothing of ours drives
+                // the motor), so NO_RESPONSE then passes; an installed daemon that is quiet still stops here.
+                val daemon = if (confirmResult == com.swonal.kiosk.util.WeightOffConfirmation.Result.NO_RESPONSE) {
+                    repo.probeDaemonInstall()
+                } else {
+                    null
+                }
+                if (!com.swonal.kiosk.net.StockHandoffFallback.weightCheckAllowsHandoff(
+                        confirmResult,
+                        repo.isWeightCurrentlyEngaged(),
+                        daemon
+                    )
                 ) {
                     Toast.makeText(
                         applicationContext,

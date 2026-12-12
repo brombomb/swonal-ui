@@ -9665,6 +9665,16 @@ class SwonalRepository(
         return true
     }
 
+    /**
+     * Whether the Swonal daemon is installed on this Tonal (the boot hook's read-only probe, one bounded
+     * root call). [com.swonal.kiosk.receiver.DaemonPresence.UNKNOWN] when root failed or timed out.
+     */
+    suspend fun probeDaemonInstall(): com.swonal.kiosk.receiver.DaemonPresence = withContext(Dispatchers.IO) {
+        runCatching {
+            StockHandoffFallback.probeDaemonInstall { com.swonal.kiosk.util.BoundedShell.su(it, StockHandoffFallback.ROOT_TIMEOUT_MS) }
+        }.getOrDefault(com.swonal.kiosk.receiver.DaemonPresence.UNKNOWN)
+    }
+
     suspend fun switchToStockMode(): Boolean {
         if (_uiStateFlow.value.authRequired) return false
         if (stockHandoffBlockedByBoot()) return false
