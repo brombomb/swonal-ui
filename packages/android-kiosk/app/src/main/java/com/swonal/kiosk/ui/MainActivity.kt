@@ -132,7 +132,9 @@ class MainActivity : AppCompatActivity() {
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            startInlineVoiceControl()
+            // The lifter's layout may have hidden the Voice toggle while the permission prompt was
+            // up (a profile handover): don't start Voice with no way to stop it.
+            if (shownLayout.offersVoiceToggle) startInlineVoiceControl()
         } else {
             Toast.makeText(this, "Microphone permission denied", Toast.LENGTH_SHORT).show()
         }
@@ -1940,7 +1942,7 @@ class MainActivity : AppCompatActivity() {
         binding.tvUpNextLabel.visibility =
             if (layout.modeOf(WorkoutCard.UP_NEXT) == CardMode.SHOWN) View.VISIBLE else View.GONE
         binding.prBadgePill.visibility = if (layout.isHidden(WorkoutCard.PR_LINE)) View.GONE else View.VISIBLE
-        if (layout.isHidden(WorkoutCard.AUDIO) && inlineVoiceActive) stopInlineVoiceControl()
+        if (!layout.offersVoiceToggle && inlineVoiceActive) stopInlineVoiceControl()
         renderLastTime()
     }
 

@@ -3875,17 +3875,21 @@ class SwonalRepository(
      * ([weightOffUnvouched]), it comes from a fresh frame on the current connection, and no engage
      * request is still unresolved ([loadBlockedNow]).
      *
-     * The fresh-frame part is the "No reps counted" prompt's rule: [weightOffConfirmed] (a frame
-     * within [MotorAccessoryGate.TELEMETRY_FRESH_MS] from a link that may speak for the motor now,
-     * nothing while a reopened local connection awaits its first frame) or [localFrameFresh] (the
-     * daemon client's own stamp on the current, reconciled connection, which can be ahead of the
-     * repository's). [isWeightConfirmedOff] alone accepts the local link's last frame as soon as the
-     * link is up again, even one kept from before a disconnect, and [loadBlockedNow] only checks
+     * The fresh frame must be this Tonal's own. With a daemon on this Tonal ([localDaemonExpected]),
+     * only [localFrameFresh]: a frame received on the current, reconciled connection within
+     * [MotorAccessoryGate.TELEMETRY_FRESH_MS], by the daemon client's receipt stamp. The server
+     * relays any synced tablet's telemetry (as for [isMotorSoftwareUnreachable]), so with the local
+     * link down a fresh server frame may be another Tonal's; and the repository's own local stamp
+     * ([lastLocalTelemetryAtMs], used by [weightOffConfirmed]) is when its collector handled a
+     * frame, so a collector that stalled would renew an old frame. Otherwise (the kiosk reaches a
+     * motor only through the server) [weightOffConfirmed]: a server frame within the window, on an
+     * open server link. [isWeightConfirmedOff] alone accepts the local link's last frame as soon as
+     * the link is up again, even one kept from before a disconnect, and [loadBlockedNow] only checks
      * frame times against an engage request, so with none it doesn't ask for a current frame.
      */
     fun workoutScreenMayChange(nowMs: Long = monotonicNowMs()): Boolean =
         isWeightConfirmedOff() && !weightOffUnvouched() &&
-            (weightOffConfirmed(nowMs) || localFrameFresh()) && !loadBlockedNow(nowMs)
+            (if (localDaemonExpected()) localFrameFresh() else weightOffConfirmed(nowMs)) && !loadBlockedNow(nowMs)
 
     /**
      * Explicit idempotent engage/disengage:

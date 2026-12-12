@@ -146,6 +146,82 @@ class WorkoutScreenSettingsRepositoryTest {
     }
 
     @Test
+    fun `a local frame its collector handles late doesn't count as fresh`() {
+        repo.start()
+        try {
+            awaitTrue("the daemon socket open") { sockets.isNotEmpty() && localDaemon.connected.value }
+            awaitTrue("live weight-off telemetry") {
+                sendFrame(weightEnabled = false, targetLb = 80.0)
+                Thread.sleep(50)
+                repo.workoutScreenMayChange()
+            }
+            // The repository's collector stalls on a frame for longer than the freshness window, and
+            // the daemon's next (and, for now, last) frame waits behind it: the collector stamps that
+            // frame when it gets to it, long after it came in.
+            val seenOnLateFrame = CopyOnWriteArrayList<Pair<Boolean, Boolean>>()
+            repo.afterFrameArrivedForTest = { frame ->
+                when (frame.targetWeightLb) {
+                    81.0 -> Thread.sleep(MotorAccessoryGate.TELEMETRY_FRESH_MS + 300L)
+                    82.0 -> seenOnLateFrame += repo.weightOffConfirmedForTest() to repo.workoutScreenMayChange()
+                }
+            }
+            sendFrame(weightEnabled = false, targetLb = 81.0)
+            sendFrame(weightEnabled = false, targetLb = 82.0)
+            awaitTrue("the late frame handled") { seenOnLateFrame.isNotEmpty() }
+            val (stampFresh, mayChange) = seenOnLateFrame.single()
+            assertTrue(stampFresh, "the collector's stamp should read fresh (the case under test)")
+            assertFalse(mayChange, "a frame that came in over the freshness window ago let the screen change")
+
+            // A frame that is fresh when it comes in still does.
+            repo.afterFrameArrivedForTest = null
+            sendFrame(weightEnabled = false, targetLb = 83.0)
+            awaitTrue("a fresh frame lets it change again") { repo.workoutScreenMayChange() }
+        } finally {
+            repo.afterFrameArrivedForTest = null
+            runCatching { repo.stop() }
+        }
+    }
+
+    @Test
+    fun `with a daemon on this Tonal, a relayed server frame alone doesn't let it change`() {
+        // The server relays any synced tablet's telemetry: with this Tonal's own link down, a fresh
+        // server frame reading the weight off may be another Tonal's.
+        val daemon = LocalDaemonFailSafeClient(
+            daemonBaseUrlProvider = { "http://127.0.0.1:${mockDaemon.listeningPort}" }, scope = scope, uiAliveCheck = { true }
+        )
+        try {
+            withServerRepo(daemon) { r, server ->
+                awaitTrue("the daemon socket open") { sockets.isNotEmpty() && daemon.connected.value }
+                // Both links live and reading the weight off: this Tonal's own fresh frames let it change.
+                awaitTrue("fresh off frames on both links") {
+                    sendFrame(weightEnabled = false)
+                    server.send(SERVER_OFF)
+                    Thread.sleep(50)
+                    r.workoutScreenMayChange()
+                }
+
+                // This Tonal's weight comes on, then its daemon link goes down and that "on" goes stale.
+                sendFrame(weightEnabled = true)
+                awaitTrue("the weight-on frame in") { daemon.lastLocalTelemetry.value?.weightEnabled == true }
+                mockDaemon.stop()
+                awaitTrue("the local link down") { !daemon.connected.value }
+                Thread.sleep(MotorAccessoryGate.TELEMETRY_FRESH_MS + 200L)
+
+                // Relayed frames reading the weight off now confirm "off" by themselves...
+                awaitTrue("a relayed off frame confirming off") {
+                    server.send(SERVER_OFF)
+                    Thread.sleep(50)
+                    !r.isWeightCurrentlyEngaged() && r.isWeightConfirmedOff() && r.weightOffConfirmedForTest()
+                }
+                // ...but they don't speak for this Tonal.
+                assertFalse(r.workoutScreenMayChange(), "a relayed server frame let the screen change")
+            }
+        } finally {
+            daemon.stop()
+        }
+    }
+
+    @Test
     fun `saving AI coach settings publishes them at once`() = runBlocking {
         assertFalse(repo.uiStateFlow.value.coachConfigured)
         repo.updateCoachConfig(provider = "openai", model = "gpt-4o-mini", apiKey = "sk-test", baseUrl = "")
@@ -249,11 +325,23 @@ class WorkoutScreenSettingsRepositoryTest {
      * server link up and its daemon reported connected, and no frame stamped since.
      */
     private fun withServerOnlyRepo(block: (SwonalRepository, FakeSwonalServer) -> Unit) {
-        val server = FakeSwonalServer()
         val deadPort = java.net.ServerSocket(0).use { it.localPort }
         val deadDaemon = LocalDaemonFailSafeClient(
             daemonBaseUrlProvider = { "http://127.0.0.1:$deadPort" }, scope = scope, uiAliveCheck = { true }
         )
+        try {
+            withServerRepo(deadDaemon, block)
+        } finally {
+            deadDaemon.stop()
+        }
+    }
+
+    /**
+     * A repository in server sync mode on [daemon] as its local link, with the server link up and its
+     * daemon reported connected, and no frame stamped since.
+     */
+    private fun withServerRepo(daemon: LocalDaemonFailSafeClient, block: (SwonalRepository, FakeSwonalServer) -> Unit) {
+        val server = FakeSwonalServer()
         val dir = Files.createTempDirectory("swonal-workout-screen-server-test-").toFile()
         val prefs = SwonalPreferences(testContext(dir)).also {
             it.syncMode = SyncMode.SERVER_SYNC
@@ -263,7 +351,7 @@ class WorkoutScreenSettingsRepositoryTest {
             prefs = prefs,
             scope = scope,
             apiClientOverride = SwonalApiClient(baseUrlProvider = { server.baseUrl }),
-            localDaemonOverride = deadDaemon,
+            localDaemonOverride = daemon,
             localDbPath = ":memory:",
             seedCatalogJson = SEED,
             secretCipherOverride = PlaintextTestCipher
@@ -283,7 +371,6 @@ class WorkoutScreenSettingsRepositoryTest {
             block(r, server)
         } finally {
             runCatching { r.stop() }
-            deadDaemon.stop()
             server.close()
             dir.deleteRecursively()
         }
@@ -331,8 +418,9 @@ class WorkoutScreenSettingsRepositoryTest {
         }
     }
 
-    private fun sendFrame(weightEnabled: Boolean) {
-        sockets.forEach { runCatching { it.send("""{"type":"telemetry","weight_enabled":$weightEnabled}""") } }
+    private fun sendFrame(weightEnabled: Boolean, targetLb: Double? = null) {
+        val target = targetLb?.let { ""","target_weight_lb":$it""" } ?: ""
+        sockets.forEach { runCatching { it.send("""{"type":"telemetry","weight_enabled":$weightEnabled$target}""") } }
     }
 
     private fun awaitTrue(what: String, condition: () -> Boolean) {
@@ -383,6 +471,8 @@ class WorkoutScreenSettingsRepositoryTest {
     }
 
     private companion object {
+        const val SERVER_OFF = """{"type":"telemetry","weight_enabled":false}"""
+
         val SEED = """
             {
               "users": [ { "id": "u-alex", "name": "Alex", "avatarColor": "#3B82F6", "weightUnit": "LB" } ],

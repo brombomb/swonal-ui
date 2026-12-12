@@ -109,6 +109,12 @@ class WorkoutLayout private constructor(private val modes: Map<WorkoutCard, Card
 
     val isDefault: Boolean get() = modes.isEmpty()
 
+    /**
+     * Whether the screen offers the Voice toggle (in the dock's audio row, or behind the speaker
+     * button): Voice may only run while it does, so the lifter always has a way to stop it.
+     */
+    val offersVoiceToggle: Boolean get() = !isHidden(WorkoutCard.AUDIO)
+
     /** This layout with [card] set to [mode]; a mode the card doesn't offer is refused. */
     fun with(card: WorkoutCard, mode: CardMode): WorkoutLayout {
         require(mode in card.modes) { "${card.wire} has no ${mode.wire} mode" }

@@ -73,6 +73,15 @@ class WorkoutLayoutTest {
     }
 
     @Test
+    fun `the Voice toggle is offered unless the audio bar is hidden`() {
+        assertTrue(WorkoutLayout.DEFAULT.offersVoiceToggle)
+        assertTrue(WorkoutLayout.DEFAULT.with(WorkoutCard.AUDIO, CardMode.BUTTON).offersVoiceToggle)
+        assertFalse(WorkoutLayout.DEFAULT.with(WorkoutCard.AUDIO, CardMode.HIDDEN).offersVoiceToggle)
+        // Other cards don't take it away.
+        assertTrue(WorkoutLayout.DEFAULT.with(WorkoutCard.COACH, CardMode.HIDDEN).offersVoiceToggle)
+    }
+
+    @Test
     fun `setting a card back to its default is the default layout`() {
         val layout = WorkoutLayout.DEFAULT.with(WorkoutCard.PR_LINE, CardMode.HIDDEN).with(WorkoutCard.PR_LINE, CardMode.SHOWN)
         assertTrue(layout.isDefault)
