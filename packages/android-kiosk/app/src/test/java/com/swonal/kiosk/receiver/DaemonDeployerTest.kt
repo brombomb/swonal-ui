@@ -260,4 +260,59 @@ class DaemonDeployerTest {
         assertEquals(DaemonDeployer.Outcome.DEPLOYED, tonal.deploy(takeOver = false, bundleHash = hash2))
         assertEquals("# daemon 2\n", File(tonal.daemonDir, "src/main.py").readText())
     }
+
+    /** The state a deploy cut off between its two renames leaves: marker "pending", old tree only in .bak. */
+    private fun interruptSwap(tonal: FakeTonal) {
+        tonal.marker.writeText("pending\n")
+        assertTrue(tonal.daemonDir.renameTo(File(tonal.daemonDir.path + ".bak")))
+        assertFalse(tonal.daemonDir.exists())
+    }
+
+    @Test
+    fun `a swap cut off between its renames is recovered and the lifter's config kept`(@TempDir dir: File) {
+        val tonal = FakeTonal(dir)
+        assertEquals(DaemonDeployer.Outcome.DEPLOYED, tonal.deploy(takeOver = false, bundleHash = hash))
+        val mine = "server:\n  host: \"0.0.0.0\"\n# mine\n"
+        File(tonal.daemonDir, "config.yaml").writeText(mine)
+        interruptSwap(tonal)
+
+        tonal.stageBundle("2")
+        val hash2 = "b".repeat(64)
+        assertEquals(DaemonDeployer.Outcome.DEPLOYED, tonal.deploy(takeOver = false, bundleHash = hash2))
+        assertEquals("# daemon 2\n", File(tonal.daemonDir, "src/main.py").readText())
+        assertEquals(mine, File(tonal.daemonDir, "config.yaml").readText(), "config replaced by the default")
+        assertEquals(hash2, tonal.marker.readText().trim())
+    }
+
+    @Test
+    fun `a tree deleted by hand after a finished deploy is redeployed, not replaced by the older backup`(@TempDir dir: File) {
+        val tonal = FakeTonal(dir)
+        assertEquals(DaemonDeployer.Outcome.DEPLOYED, tonal.deploy(takeOver = false, bundleHash = hash))
+        tonal.stageBundle("2")
+        val hash2 = "b".repeat(64)
+        assertEquals(DaemonDeployer.Outcome.DEPLOYED, tonal.deploy(takeOver = false, bundleHash = hash2))
+        assertTrue(File(tonal.daemonDir.path + ".bak").isDirectory, "precondition: a finished deploy keeps .bak")
+        assertTrue(tonal.daemonDir.deleteRecursively())
+
+        tonal.stageBundle("2")
+        assertEquals(DaemonDeployer.Outcome.DEPLOYED, tonal.deploy(takeOver = false, bundleHash = hash2))
+        assertEquals("# daemon 2\n", File(tonal.daemonDir, "src/main.py").readText())
+    }
+
+    @Test
+    fun `a swap cut off is recovered even when this boot can't deploy`(@TempDir dir: File) {
+        val tonal = FakeTonal(dir)
+        assertEquals(DaemonDeployer.Outcome.DEPLOYED, tonal.deploy(takeOver = false, bundleHash = hash))
+        val mine = "server:\n  port: 9000\n# mine\n"
+        File(tonal.daemonDir, "config.yaml").writeText(mine)
+        interruptSwap(tonal)
+
+        tonal.python(importsOk = false)
+        tonal.stageBundle("2")
+        assertEquals(DaemonDeployer.Outcome.MISSING_DEPENDENCIES, tonal.deploy(takeOver = false, bundleHash = "b".repeat(64)))
+        // The tree that was live is back where the boot script and the probe look for it.
+        assertEquals("# daemon 1\n", File(tonal.daemonDir, "src/main.py").readText())
+        assertEquals(mine, File(tonal.daemonDir, "config.yaml").readText())
+        assertFalse(File(tonal.daemonDir.path + ".bak").exists())
+    }
 }

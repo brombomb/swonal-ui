@@ -6,8 +6,12 @@ import com.swonal.kiosk.util.BoundedShell
 import com.swonal.kiosk.util.WeightOffConfirmation
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
 import java.io.File
 
 /** The kiosk's own switch to Stock Tonal when the daemon doesn't answer. */
@@ -18,6 +22,13 @@ class StockHandoffFallbackTest {
     private val probeAbsent = BoundedShell.Result(0, "swonal-daemon-probe:absent", "", false)
     private val probeInstalled =
         BoundedShell.Result(0, "swonal-daemon-probe:found:/data/swonal/packages/tonal-daemon/src/main.py", "", false)
+
+    private val portOpen = BoundedShell.Result(
+        0,
+        "swonal-stock-port:port=crw-rw-rw- root     root     166,   0 2026-12-12 09:00 ttyACM0",
+        "",
+        false
+    )
 
     private fun check(stock: String) = BoundedShell.Result(
         0,
@@ -43,6 +54,7 @@ class StockHandoffFallbackTest {
             when (it) {
                 BootPlanner.daemonProbeCommand() -> probeAbsent
                 BootPlanner.motorStateCheckCommand() -> check("enabled")
+                StockHandoffFallback.OPEN_MOTOR_PORT_FOR_STOCK -> portOpen
                 else -> ok
             }
         }
@@ -82,6 +94,7 @@ class StockHandoffFallbackTest {
             when (it) {
                 BootPlanner.daemonProbeCommand() -> probeAbsent
                 BootPlanner.motorStateCheckCommand() -> check("enabled")
+                StockHandoffFallback.OPEN_MOTOR_PORT_FOR_STOCK -> portOpen
                 StockHandoffFallback.LAUNCH_STOCK_TONAL -> BoundedShell.Result(1, "", "monkey: not found", false)
                 else -> ok
             }
@@ -95,6 +108,135 @@ class StockHandoffFallbackTest {
         assertTrue(launch.contains("monkey -p ${BootPlanner.STOCK_APP_PACKAGE} -c android.intent.category.LAUNCHER 1"))
         assertTrue(launch.contains("appops set com.swonal.kiosk SYSTEM_ALERT_WINDOW allow"))
         assertFalse(launch.contains("pm "), "launch must not change package state")
+    }
+
+    @Test
+    fun `an enabled stock service is not a handoff unless the motor port reads open`() {
+        val answers = listOf(
+            BoundedShell.Result(0, "swonal-stock-port:stock-not-enabled", "", false),
+            BoundedShell.Result(0, "swonal-stock-port:missing", "", false),
+            BoundedShell.Result(0, "swonal-stock-port:port=crw------- root     root     166,   0 2026-12-12 09:00 ttyACM0", "", false),
+            BoundedShell.Result(2, "swonal-stock-port:not-root", "", false),
+            timedOut,
+            ok
+        )
+        for (answer in answers) {
+            val su = FakeSu {
+                when (it) {
+                    BootPlanner.daemonProbeCommand() -> probeAbsent
+                    BootPlanner.motorStateCheckCommand() -> check("enabled")
+                    StockHandoffFallback.OPEN_MOTOR_PORT_FOR_STOCK -> answer
+                    else -> ok
+                }
+            }
+            assertFalse(run(su), "$answer")
+            assertFalse(StockHandoffFallback.LAUNCH_STOCK_TONAL in su.commands, "launched Stock Tonal after $answer")
+        }
+    }
+
+    @Test
+    fun `reads the port answer in toolbox and toybox form and never guesses open`() {
+        fun p(code: Int, out: String, t: Boolean = false) = StockHandoffFallback.parsePortHandoff(code, out, t)
+        val open = StockHandoffFallback.PortHandoff.OPEN
+        assertEquals(open, p(0, "swonal-stock-port:port=crw-rw-rw- root     root     166,   0 2026-12-12 09:00 ttyACM0"))
+        assertEquals(open, p(0, "swonal-stock-port:port=crw-rw-rw- 1 root root 166, 0 2026-12-12 09:00 /dev/ttyACM0\n"))
+        assertEquals(StockHandoffFallback.PortHandoff.NOT_OPEN, p(0, "swonal-stock-port:port=crw-rw---- system system 166, 0 ttyACM0"))
+        assertEquals(StockHandoffFallback.PortHandoff.NOT_OPEN, p(0, "swonal-stock-port:port="))
+        assertEquals(StockHandoffFallback.PortHandoff.STOCK_NOT_ENABLED, p(0, "swonal-stock-port:stock-not-enabled"))
+        assertEquals(StockHandoffFallback.PortHandoff.MISSING, p(0, "swonal-stock-port:missing"))
+        assertEquals(StockHandoffFallback.PortHandoff.UNKNOWN, p(0, "swonal-stock-port:port=crw-rw-rw- root root", t = true))
+        assertEquals(StockHandoffFallback.PortHandoff.UNKNOWN, p(1, "swonal-stock-port:port=crw-rw-rw- root root"))
+        assertEquals(StockHandoffFallback.PortHandoff.UNKNOWN, p(2, "swonal-stock-port:not-root"))
+        assertEquals(StockHandoffFallback.PortHandoff.UNKNOWN, p(0, ""))
+    }
+
+    /**
+     * Runs the real port command in host `sh` against [port], with stand-ins on PATH: `id` (root), a `pm`
+     * that answers the stock motor service's state from [stockStates] one call at a time, `chmod`/`chown`
+     * that only record their arguments (the real ones never run) and an `ls` that prints a 0666 line.
+     */
+    private fun runPortCommand(dir: File, port: String, vararg stockStates: String): Pair<StockHandoffFallback.PortHandoff, List<String>> {
+        val bin = File(dir, "bin").apply { mkdirs() }
+        val log = File(dir, "calls.log")
+        val states = File(dir, "states").apply { writeText(stockStates.joinToString("\n", postfix = "\n")) }
+        fun script(name: String, body: String) = File(bin, name).apply { writeText("#!/bin/sh\n$body\n"); setExecutable(true) }
+        script("id", "echo 0")
+        script(
+            "pm",
+            "s=\$(head -n 1 '${states.absolutePath}'); tail -n +2 '${states.absolutePath}' > '${states.absolutePath}.t'; " +
+                "mv '${states.absolutePath}.t' '${states.absolutePath}'; echo \"pm \$s\" >> '${log.absolutePath}'; " +
+                "echo package:com.example.other; " +
+                "if [ \"\$s\" = enabled ]; then echo package:${BootPlanner.MCB_SERVICE_PACKAGE}; fi"
+        )
+        script("chmod", "echo \"chmod \$*\" >> '${log.absolutePath}'")
+        script("chown", "echo \"chown \$*\" >> '${log.absolutePath}'")
+        script("ls", "echo 'crw-rw-rw- root     root     166,   0 2026-12-12 09:00 ttyACM0'")
+        val cmd = StockHandoffFallback.openMotorPortForStockCommand(port)
+        val result = BoundedShell.run(arrayOf("env", "PATH=${bin.absolutePath}:${System.getenv("PATH")}", "sh", "-c", cmd), 10_000)
+        val calls = if (log.exists()) log.readLines() else emptyList()
+        return StockHandoffFallback.parsePortHandoff(result.exitCode, result.stdout, result.timedOut) to calls
+    }
+
+    @Test
+    fun `the port is opened only while the stock service reads enabled, and put back root-only if it stops`(@TempDir dir: File) {
+        // A character device every host has; chmod and chown are stand-ins, so nothing touches it.
+        val port = "/dev/null"
+
+        val (open, openCalls) = runPortCommand(File(dir, "open"), port, "enabled", "enabled")
+        assertEquals(StockHandoffFallback.PortHandoff.OPEN, open)
+        assertEquals(listOf("pm enabled", "chmod 0666 $port", "pm enabled"), openCalls)
+
+        // Ran late: the daemon took the motor back (stock service disabled) before this got to run.
+        val (late, lateCalls) = runPortCommand(File(dir, "late"), port, "disabled")
+        assertEquals(StockHandoffFallback.PortHandoff.STOCK_NOT_ENABLED, late)
+        assertEquals(listOf("pm disabled"), lateCalls, "touched the port while stock didn't have the motor")
+
+        // The daemon disabled the stock service between the first read and the chmod: root-only goes back.
+        val (raced, racedCalls) = runPortCommand(File(dir, "raced"), port, "enabled", "disabled")
+        assertEquals(StockHandoffFallback.PortHandoff.STOCK_NOT_ENABLED, raced)
+        assertEquals(listOf("pm enabled", "chmod 0666 $port", "pm disabled", "chown 0:0 $port", "chmod 0600 $port"), racedCalls)
+
+        val (missing, missingCalls) = runPortCommand(File(dir, "missing"), File(dir, "no-such-port").absolutePath, "enabled", "enabled")
+        assertEquals(StockHandoffFallback.PortHandoff.MISSING, missing)
+        assertFalse(missingCalls.any { it.startsWith("chmod") })
+    }
+
+    @Test
+    fun `the port command refuses unsafe paths`() {
+        for (bad in listOf("/dev/ttyACM0; reboot", "/dev/../x", "relative")) {
+            assertThrows(IllegalArgumentException::class.java, { StockHandoffFallback.openMotorPortForStockCommand(bad) }, bad)
+        }
+    }
+
+    @Test
+    fun `the Return-to-Swonal overlay starts before Stock Tonal opens`() {
+        val launch = StockHandoffFallback.LAUNCH_STOCK_TONAL
+        val overlay = launch.indexOf("am startservice com.swonal.kiosk/.service.StockOverlayService")
+        val monkey = launch.indexOf("monkey -p")
+        assertTrue(overlay in 0 until monkey, launch)
+    }
+
+    @Test
+    fun `a stock-mode API answer counts only when it says the switch happened`() {
+        fun accepted(json: String) = StockHandoffFallback.stockApiAccepted(Json.parseToJsonElement(json).jsonObject)
+        assertTrue(accepted("""{"ok":true,"mode":"STOCK"}"""))
+        assertTrue(accepted("""{"status":"success","mode":"STOCK","detail":""}"""))
+        // the embedded route's answer when its daemon switch failed
+        assertFalse(accepted("""{"ok":false,"mode":"STOCK"}"""))
+        assertFalse(accepted("""{"status":"error","message":"x"}"""))
+        assertFalse(accepted("""{"status":"offline"}"""))
+        assertFalse(accepted("""{"ok":"true"}"""))
+        assertFalse(accepted("""{"mode":"STOCK"}"""))
+        assertFalse(accepted("{}"))
+    }
+
+    @Test
+    fun `the repository keeps a negative stock-mode API answer`() {
+        val repo = File("src/main/java/com/swonal/kiosk/net/SwonalRepository.kt").readText()
+        val fn = repo.substring(repo.indexOf("suspend fun switchToStockMode()"))
+            .let { it.substring(0, it.indexOf("fun switchToCustomMode()")) }
+        assertTrue(fn.contains("StockHandoffFallback.stockApiAccepted(api.switchToStockMode())"))
+        assertFalse(fn.contains("api.switchToStockMode(); true"))
     }
 
     @Test
@@ -123,6 +265,7 @@ class StockHandoffFallbackTest {
             when (it) {
                 BootPlanner.daemonProbeCommand() -> probeInstalled
                 BootPlanner.motorStateCheckCommand() -> check("enabled")
+                StockHandoffFallback.OPEN_MOTOR_PORT_FOR_STOCK -> portOpen
                 else -> ok
             }
         }

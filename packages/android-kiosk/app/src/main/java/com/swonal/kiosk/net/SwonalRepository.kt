@@ -9693,7 +9693,9 @@ class SwonalRepository(
                 }.getOrDefault(false)
             }
         }
-        if (!ok) ok = runCatching { api.switchToStockMode(); true }.getOrDefault(false)
+        // The embedded route answers 200 with "ok": false when its own daemon switch failed: only an
+        // answer that says the switch happened counts, so a refused fallback stays refused.
+        if (!ok) ok = runCatching { StockHandoffFallback.stockApiAccepted(api.switchToStockMode()) }.getOrDefault(false)
         if (ok) {
             _effectsFlow.tryEmit(KioskEffect.ShowMessage("Handed motor daemon to Stock Tonal mode"))
         } else {

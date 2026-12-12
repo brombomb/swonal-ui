@@ -86,6 +86,14 @@ object DaemonDeployer {
         return listOf(
             "if [ \"\$(id -u)\" != \"0\" ]; then echo '${PREFIX}not-root'; exit 2; fi",
             "if [ ! -f '$stageDir/src/main.py' ]; then echo '${PREFIX}failed:no-stage'; exit 1; fi",
+            // An earlier deploy cut off between its two renames below (reboot, power loss) leaves the old tree,
+            // with the lifter's config.yaml, only in $bakDir. Put it back before anything else: everything after
+            // this (ownership check, config copy, `rm -rf $bakDir`) expects the live tree where it belongs. Only
+            // this path creates $bakDir, so this restores the tree that was live, nothing new. Only while the
+            // marker reads "pending" (a swap in progress): $bakDir also stays after a finished deploy, and a tree
+            // deleted by hand later must be redeployed, not replaced by that older copy.
+            "if [ ! -e $d ] && [ -d $bakDir ] && [ \"\$(cat $marker 2>/dev/null)\" = pending ]; then " +
+                "mv $bakDir $d || { echo '${PREFIX}failed:restore'; exit 1; }; fi",
             // Whose install is it? Only this path writes [HASH_MARKER]. Without it, any daemon install the
             // boot probe would find (install-device.sh, the RUNBOOK, the OTA daemon sync) is left alone.
             "if [ -f $marker ]; then code=stale; " +
