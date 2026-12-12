@@ -2,6 +2,37 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Theme preview fonts (Settings → Profiles → Themes): Latin subsets of fonts the kiosk bundles; see
+   public/fonts/theme-preview/README.md. Downloaded only when a preview uses them. */
+@font-face {
+  font-family: 'Swonal Preview Atkinson Hyperlegible Next';
+  src: url('/fonts/theme-preview/atkinson_hyperlegible_next_400.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Swonal Preview Atkinson Hyperlegible Next';
+  src: url('/fonts/theme-preview/atkinson_hyperlegible_next_700.woff2') format('woff2');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Swonal Preview Barlow';
+  src: url('/fonts/theme-preview/barlow_400.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Swonal Preview Barlow';
+  src: url('/fonts/theme-preview/barlow_700.woff2') format('woff2');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
   --accent-primary: #00f0ff;
   --accent-glow: rgba(0, 240, 255, 0.35);

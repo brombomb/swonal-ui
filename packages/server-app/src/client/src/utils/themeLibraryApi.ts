@@ -1,0 +1,471 @@
+/**
+ * The Companion's side of the household theme library (`/api/themes`, see the server's
+ * routes/themeRoutes.ts). The same endpoints answer on the home server and on a kiosk's embedded
+ * server; a kiosk in server-sync mode refuses PUT and DELETE with 409 `server_managed`.
+ *
+ * Everything here is plain functions over a fetch, so tests can run the page's flows (validate,
+ * save, version conflict and bump, delete) against a mocked fetch without a browser.
+ */
+import { BUILT_IN_IDS, CORNERS, FONT_FAMILIES, MAX_NAME_LENGTH } from '../../../server/themes/themePackConstants';
+
+export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+
+export interface ThemeRecord {
+  id: string;
+  version: number;
+  name: string;
+  author: string;
+  updatedAt: string;
+  deleted: boolean;
+  revision: number;
+  /** The pack file exactly as uploaded; null for a deleted theme. */
+  json: string | null;
+}
+
+export interface ThemeLibraryListing {
+  revision: number;
+  maxThemes: number;
+  themes: ThemeRecord[];
+}
+
+export interface ValidateResult {
+  ok: boolean;
+  /** One line; set when ok is false. */
+  error?: string;
+  /** Every reason (each failed contrast check) when ok is false. */
+  reasons: string[];
+  warnings: string[];
+  theme?: { id: string; version: number; name: string; author: string };
+  /** The request itself failed (network, server error): nothing was checked. */
+  unreachable?: boolean;
+}
+
+export type SaveOutcome =
+  | { kind: 'saved'; created: boolean; changed: boolean; theme: ThemeRecord; warnings: string[] }
+  | { kind: 'conflict'; id: string; message: string; storedVersion: number | null; deleted: boolean }
+  | { kind: 'full'; message: string }
+  | { kind: 'server_managed'; message: string }
+  | { kind: 'invalid'; code: string; message: string; reasons: string[] }
+  | { kind: 'failed'; message: string };
+
+export type DeleteOutcome =
+  | { kind: 'deleted'; changed: boolean }
+  | { kind: 'missing'; message: string }
+  | { kind: 'server_managed'; message: string }
+  | { kind: 'failed'; message: string };
+
+interface ErrorBody {
+  error?: string;
+  code?: string;
+  reasons?: string[];
+  warnings?: string[];
+}
+
+// Always JSON: the kiosk's embedded server reads a body only when it's sent as application/json.
+const JSON_HEADERS = { 'Content-Type': 'application/json' };
+const TOO_LARGE = 'This text is too large to be a theme (a theme is at most 64 KiB).';
+const themeUrl = (id: string) => `/api/themes/${encodeURIComponent(id)}`;
+
+async function readJson<T>(resp: Response): Promise<T | null> {
+  try {
+    return (await resp.json()) as T;
+  } catch {
+    return null;
+  }
+}
+
+function networkMessage(err: unknown): string {
+  const detail = err instanceof Error && err.message ? ` (${err.message})` : '';
+  return `Couldn't reach the server${detail}. Check the connection and try again.`;
+}
+
+/** The library: every theme, deleted ones (tombstones) included. Throws with a readable message. */
+export async function listThemes(fetchImpl: FetchLike = fetch): Promise<ThemeLibraryListing> {
+  let resp: Response;
+  try {
+    resp = await fetchImpl('/api/themes', { cache: 'no-store' });
+  } catch (err) {
+    throw new Error(networkMessage(err));
+  }
+  if (resp.status === 404) {
+    throw new Error('This server has no theme library yet. Update it to a version with themes.');
+  }
+  const body = await readJson<ThemeLibraryListing>(resp);
+  if (!resp.ok || !body || !Array.isArray(body.themes)) {
+    throw new Error(`Couldn't load the theme library (HTTP ${resp.status}).`);
+  }
+  return body;
+}
+
+/** Checks [text] with the server's validator (the kiosk's codec on a kiosk); stores nothing. */
+export async function validateThemeText(text: string, fetchImpl: FetchLike = fetch): Promise<ValidateResult> {
+  let resp: Response;
+  try {
+    resp = await fetchImpl('/api/themes/validate', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ json: text }),
+    });
+  } catch (err) {
+    return { ok: false, error: networkMessage(err), reasons: [], warnings: [], unreachable: true };
+  }
+  const body = await readJson<ValidateResult & ErrorBody>(resp);
+  if (resp.status === 200 && body && typeof body.ok === 'boolean') {
+    return {
+      ok: body.ok,
+      error: body.error,
+      reasons: Array.isArray(body.reasons) ? body.reasons : [],
+      warnings: Array.isArray(body.warnings) ? body.warnings : [],
+      theme: body.theme,
+    };
+  }
+  const error =
+    resp.status === 404
+      ? 'This server has no theme library yet. Update it to a version with themes.'
+      : resp.status === 413
+        ? TOO_LARGE
+        : body?.error ?? `The check didn't run (HTTP ${resp.status}).`;
+  return { ok: false, error, reasons: [], warnings: [], unreachable: true };
+}
+
+/** The top-level "id" of a pack text, or null when the text isn't a JSON object with a string id. */
+export function packIdOf(text: string): string | null {
+  try {
+    const value: unknown = JSON.parse(text);
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      const id = (value as Record<string, unknown>).id;
+      return typeof id === 'string' && id.length > 0 ? id : null;
+    }
+  } catch {
+    // not JSON
+  }
+  return null;
+}
+
+/** The version the library holds for [id] (a tombstone's too), for "Save as version N+1". */
+async function storedVersion(id: string, message: string, fetchImpl: FetchLike): Promise<{ version: number | null; deleted: boolean }> {
+  try {
+    const resp = await fetchImpl(themeUrl(id), { cache: 'no-store' });
+    if (resp.ok) {
+      const body = await readJson<{ theme?: ThemeRecord }>(resp);
+      if (body?.theme && Number.isInteger(body.theme.version)) {
+        return { version: body.theme.version, deleted: Boolean(body.theme.deleted) };
+      }
+    }
+  } catch {
+    // fall back to the message
+  }
+  const m = /at version (\d+)/.exec(message);
+  return { version: m ? Number(m[1]) : null, deleted: /was deleted/.test(message) };
+}
+
+/** Stores [text] under its own id (`PUT /api/themes/:id` with the text as is). */
+export async function saveThemeText(text: string, fetchImpl: FetchLike = fetch): Promise<SaveOutcome> {
+  const id = packIdOf(text);
+  if (id === null) {
+    return { kind: 'invalid', code: 'invalid', message: 'The theme needs an "id" before it can be saved.', reasons: [] };
+  }
+  let resp: Response;
+  try {
+    resp = await fetchImpl(themeUrl(id), { method: 'PUT', headers: JSON_HEADERS, body: JSON.stringify({ json: text }) });
+  } catch (err) {
+    return { kind: 'failed', message: networkMessage(err) };
+  }
+  const body = await readJson<{ theme?: ThemeRecord; changed?: boolean; warnings?: string[] } & ErrorBody>(resp);
+  if ((resp.status === 200 || resp.status === 201) && body?.theme) {
+    return {
+      kind: 'saved',
+      created: resp.status === 201,
+      changed: body.changed !== false,
+      theme: body.theme,
+      warnings: Array.isArray(body.warnings) ? body.warnings : [],
+    };
+  }
+  const message = body?.error ?? `Saving failed (HTTP ${resp.status}).`;
+  if (resp.status === 409 && body?.code === 'version_conflict') {
+    const stored = await storedVersion(id, message, fetchImpl);
+    return { kind: 'conflict', id, message, storedVersion: stored.version, deleted: stored.deleted };
+  }
+  if (resp.status === 409 && body?.code === 'library_full') return { kind: 'full', message };
+  if (resp.status === 409 && body?.code === 'server_managed') return { kind: 'server_managed', message };
+  if (resp.status === 400 && body?.code) {
+    return { kind: 'invalid', code: body.code, message, reasons: Array.isArray(body.reasons) ? body.reasons : [message] };
+  }
+  if (resp.status === 404) return { kind: 'failed', message: 'This server has no theme library yet. Update it to a version with themes.' };
+  if (resp.status === 413) return { kind: 'failed', message: TOO_LARGE };
+  return { kind: 'failed', message };
+}
+
+/** Deletes a library theme (it leaves a tombstone: re-adding it takes a higher version). */
+export async function deleteTheme(id: string, fetchImpl: FetchLike = fetch): Promise<DeleteOutcome> {
+  let resp: Response;
+  try {
+    resp = await fetchImpl(themeUrl(id), { method: 'DELETE' });
+  } catch (err) {
+    return { kind: 'failed', message: networkMessage(err) };
+  }
+  const body = await readJson<{ changed?: boolean } & ErrorBody>(resp);
+  if (resp.status === 200) return { kind: 'deleted', changed: body?.changed !== false };
+  const message = body?.error ?? `Deleting failed (HTTP ${resp.status}).`;
+  if (resp.status === 404) return { kind: 'missing', message };
+  if (resp.status === 409 && body?.code === 'server_managed') return { kind: 'server_managed', message };
+  return { kind: 'failed', message };
+}
+
+// --- Editing the text ------------------------------------------------------------------------
+
+/**
+ * [text] with the top-level [key]'s number replaced by [value], everything else (formatting, key
+ * order, other keys called the same inside nested objects) left as it was; null when the text has no
+ * top-level number under that key.
+ */
+export function setTopLevelNumber(text: string, key: string, value: number): string | null {
+  let depth = 0;
+  let i = 0;
+  const n = text.length;
+  const skipWs = (from: number) => {
+    let j = from;
+    while (j < n && /\s/.test(text[j])) j++;
+    return j;
+  };
+  while (i < n) {
+    const ch = text[i];
+    if (ch === '"') {
+      const start = i;
+      i++;
+      while (i < n && text[i] !== '"') i += text[i] === '\\' ? 2 : 1;
+      const end = i; // the closing quote
+      i++;
+      if (depth !== 1) continue;
+      const colon = skipWs(i);
+      if (text[colon] !== ':') continue;
+      let name: string;
+      try {
+        name = JSON.parse(text.slice(start, end + 1)) as string;
+      } catch {
+        continue;
+      }
+      if (name !== key) continue;
+      const valueStart = skipWs(colon + 1);
+      const m = /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(text.slice(valueStart));
+      if (!m) return null;
+      return text.slice(0, valueStart) + String(value) + text.slice(valueStart + m[0].length);
+    }
+    if (ch === '{' || ch === '[') depth++;
+    else if (ch === '}' || ch === ']') depth--;
+    i++;
+  }
+  return null;
+}
+
+/** [text] with its "version" set to [version], keeping the author's formatting when it can. */
+export function bumpVersionText(text: string, version: number): string {
+  const edited = setTopLevelNumber(text, 'version', version);
+  if (edited !== null) return edited;
+  const value = JSON.parse(text) as Record<string, unknown>;
+  value.version = version;
+  return JSON.stringify(value, null, 4);
+}
+
+const ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,39}$/;
+
+/**
+ * A copy of the pack [text] to start a new theme from: a new id (not in [takenIds] or a built-in's),
+ * the name with " copy", version 1 and no author; colors, font and corners kept.
+ */
+export function duplicateAsNew(text: string, takenIds: Iterable<string>): string {
+  const source = JSON.parse(text) as Record<string, unknown>;
+  if (!source || typeof source !== 'object' || Array.isArray(source)) throw new Error('not a JSON object');
+  const taken = new Set<string>([...BUILT_IN_IDS, ...takenIds]);
+  const baseId = typeof source.id === 'string' && ID_PATTERN.test(source.id) ? source.id : 'my-theme';
+  let id = '';
+  for (let n = 1; ; n++) {
+    const suffix = n === 1 ? '-copy' : `-copy-${n}`;
+    id = baseId.slice(0, 40 - suffix.length) + suffix;
+    if (!taken.has(id)) break;
+  }
+  const baseName = typeof source.name === 'string' && source.name.trim() ? source.name.trim() : 'Theme';
+  const name = `${baseName.slice(0, MAX_NAME_LENGTH - ' copy'.length).trim()} copy`;
+  const { id: _id, name: _name, version: _version, author: _author, format, schemaVersion, ...rest } = source;
+  const copy = { format: format ?? 'swonal-theme', schemaVersion: schemaVersion ?? 1, id, name, version: 1, author: '', ...rest };
+  return JSON.stringify(copy, null, 4);
+}
+
+/** The JSON inside a Markdown code fence (as AI chats reply), or null when [text] isn't fenced. */
+export function stripCodeFence(text: string): string | null {
+  const m = /^\s*```[A-Za-z0-9_-]*[^\S\n]*\n([\s\S]*?)\n[^\S\n]*```\s*$/.exec(text);
+  return m ? m[1] : null;
+}
+
+/** The AI prompt as copied: the source file without its HTML comments (the GENERATED markers too). */
+export function promptForCopy(source: string): string {
+  return source
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim() + '\n';
+}
+
+/** A download file name for a theme id. */
+export function themeFileName(id: string): string {
+  return ID_PATTERN.test(id) ? `${id}.json` : 'theme.json';
+}
+
+export function fontLabel(id: string): string {
+  return FONT_FAMILIES.find((f) => f.id === id)?.displayName ?? 'Inter';
+}
+
+export function cornersLabel(id: string): string {
+  return CORNERS.find((c) => c.id === id)?.displayName ?? 'Standard corners';
+}
+
+// --- Messages in plain language --------------------------------------------------------------
+
+const SURFACES: Record<string, string> = {
+  canvas: 'the background (canvas)',
+  'canvas center': 'the background glow (canvasCenter)',
+  'surface top': 'the top of cards (surfaceTop)',
+  'surface bottom': 'the bottom of cards (surfaceBottom)',
+  'surface solid': 'solid panels (surfaceSolid)',
+  elevated: 'raised buttons (elevated)',
+  'elevated on a card': 'raised buttons on a panel (elevated over surfaceSolid)',
+  'secondary bar': 'secondary bars (secondaryBar)',
+  dialog: 'dialogs (dialog)',
+  'a dialog': 'dialogs (dialog)',
+  'the idle disk center': "the idle dial's center (dialIdleCenter)",
+  'the idle disk mid': "the idle dial's middle (dialIdleMid)",
+  'the idle disk edge': "the idle dial's edge (dialIdleEdge)",
+  'the engaged disk': 'the accent-tinted dial (accent over canvas)',
+  'the engaged disk center': "the accent-tinted dial's center (accent over canvas)",
+  'the engaged disk edge': "the accent-tinted dial's edge (surfaceSolid)",
+  'a selected chip': 'a selected chip (accent tint over surfaceSolid)',
+};
+
+const SUBJECTS: Array<[string, string]> = [
+  ['textPrimary', 'Main text (textPrimary)'],
+  ['textMuted', 'Secondary text (textMuted)'],
+  ['dial weight', "The dial's weight number (textPrimary)"],
+  ['dial unit label', "The dial's unit label (textPrimary at 80%)"],
+  ['WEIGHT OFF pill label', 'The fixed WEIGHT OFF pill'],
+  ['WEIGHT ON pill label', 'The WEIGHT ON pill label'],
+  ['motor status pill', 'The fixed amber motor-status pill'],
+  ['warning text', 'The fixed amber warning text'],
+  ['critical text', 'The fixed red error text'],
+  ['success text', 'The fixed green success text'],
+  ['award gold', 'The fixed award gold'],
+  ['accent ink', 'Accent-colored text'],
+  ['idle tick ring', "The dial's tick ring (textMuted at 34%)"],
+];
+
+function plainWhat(what: string): string {
+  const m = /^(.*?) on (.*)$/.exec(what);
+  if (!m) return what;
+  const subject = SUBJECTS.find(([k]) => k === m[1])?.[1] ?? m[1];
+  const surface = SURFACES[m[2]] ?? m[2];
+  return `${subject} on ${surface}`;
+}
+
+export interface ReadableFailure {
+  /** The plain-language sentence. */
+  text: string;
+  /** The validator's own lines it stands for. */
+  lines: string[];
+}
+
+const RATIO_LINE = /^(dark|light)(?:, (.+?))?: (.+) is ([\d.]+):1, needs ([\d.]+):1$/;
+
+/**
+ * The validator's reasons as plain sentences. A contrast check that fails with several accent
+ * swatches is one sentence listing each swatch and its ratio; anything not recognised is kept as is.
+ */
+export function readableFailures(lines: string[]): ReadableFailure[] {
+  const out: ReadableFailure[] = [];
+  const grouped = new Map<string, { mode: string; what: string; needs: string; items: Array<{ accent: string | null; ratio: string; line: string }> }>();
+  for (const line of lines) {
+    const m = RATIO_LINE.exec(line);
+    if (m) {
+      const [, mode, accent, what, ratioText, needs] = m;
+      const key = `${mode}|${what}|${needs}`;
+      let g = grouped.get(key);
+      if (!g) {
+        g = { mode, what, needs, items: [] };
+        grouped.set(key, g);
+        out.push({ text: key, lines: [] }); // placeholder, keeps the order
+      }
+      g.items.push({ accent: accent ?? null, ratio: ratioText, line });
+      continue;
+    }
+    const opaque = /^(dark|light): canvas must be opaque$/.exec(line);
+    if (opaque) {
+      out.push({ text: `${cap(opaque[1])} mode: the background (canvas) must be fully opaque: use #RRGGBB, or an alpha of FF.`, lines: [line] });
+      continue;
+    }
+    const tone = /^(dark|light): canvas is too (light|dark) for a (?:dark|light) variant$/.exec(line);
+    if (tone) {
+      const fix = tone[2] === 'light' ? 'darker' : 'lighter';
+      out.push({ text: `${cap(tone[1])} mode: the background (canvas) is too ${tone[2]} for ${tone[1]} mode; make it ${fix}.`, lines: [line] });
+      continue;
+    }
+    out.push({ text: line, lines: [line] });
+  }
+  return out.map((entry) => {
+    const g = grouped.get(entry.text);
+    if (!g || entry.lines.length > 0) return entry;
+    const subject = plainWhat(g.what);
+    const withAccent = g.items.filter((i) => i.accent !== null);
+    if (withAccent.length === 0) {
+      return {
+        text: `${cap(g.mode)} mode: ${lowerFirst(subject)} is ${g.items[0].ratio}:1; it needs at least ${g.needs}:1.`,
+        lines: g.items.map((i) => i.line),
+      };
+    }
+    const accents = withAccent.map((i) => `${i.accent} (${i.ratio}:1)`).join(', ');
+    return {
+      text: `${cap(g.mode)} mode: ${lowerFirst(subject)} needs at least ${g.needs}:1, and is lower with ${withAccent.length === 1 ? 'the accent' : 'the accents'} ${accents}.`,
+      lines: g.items.map((i) => i.line),
+    };
+  });
+}
+
+function cap(s: string): string {
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+function lowerFirst(s: string): string {
+  // Keep names like "WEIGHT OFF" as they are.
+  return /^[A-Z][a-z]/.test(s) ? s.charAt(0).toLowerCase() + s.slice(1) : s;
+}
+
+/** A hint for the validator's one-line error (the first reason), in plain language. */
+export function errorHint(error: string): string | null {
+  if (error === 'not a JSON object') {
+    return 'This isn\'t valid JSON yet. Paste only from the first { to the last }, without comments, trailing commas or "smart" quotes.';
+  }
+  if (error === 'larger than 64 KiB') return 'A theme is a few KB; this text has something else in it.';
+  if (/lone surrogate/.test(error)) return 'A character is broken (half of an emoji written as a \\u escape). Retype the name or author.';
+  if (/^id ".*" belongs to a built-in pack$/.test(error)) return 'Built-in ids are taken: change "id" to a name of your own.';
+  if (/^id must be/.test(error)) return 'Use lowercase letters, digits and dashes, like "forest-night".';
+  if (/^(dark|light)\.\w+ must be a #RRGGBB or #AARRGGBB color$/.test(error)) {
+    return 'Colors are "#RRGGBB", or "#AARRGGBB" with the alpha first ("#80FFFFFF" is white at 50%).';
+  }
+  if (error === 'dark is required') return 'Add a "dark": { ... } object; it can be {} to keep the default dark colors.';
+  if (/^contrast check failed/.test(error)) return 'Some colors are too close together to read. Each failed check is listed below.';
+  return null;
+}
+
+/** What the page says for an outcome that isn't a plain success. */
+export function saveOutcomeMessage(outcome: Exclude<SaveOutcome, { kind: 'saved' }>): string {
+  switch (outcome.kind) {
+    case 'conflict':
+      return outcome.deleted
+        ? `This theme was deleted at version ${outcome.storedVersion ?? '?'}. To add it back, save it with a higher version.`
+        : `The library already has "${outcome.id}" at version ${outcome.storedVersion ?? '?'}, with different content. Save it as a new version to replace it, or change its id to keep both.`;
+    case 'full':
+      return 'The theme library is full. Delete a theme you don\'t use, then save again.';
+    case 'server_managed':
+      return 'This Tonal gets its themes from your home server, so they can\'t be changed here. Open the Companion on your home server (its Settings → Profiles → Themes) and make the change there.';
+    case 'invalid':
+      return outcome.message;
+    case 'failed':
+      return outcome.message;
+  }
+}

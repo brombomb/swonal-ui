@@ -1,0 +1,430 @@
+import fs from 'fs';
+import path from 'path';
+import { describe, expect, it } from 'vitest';
+import { parseThemePack } from '../src/server/themes/themePackCodec';
+import * as C from '../src/server/themes/themePackConstants';
+import {
+  bumpVersionText,
+  deleteTheme,
+  duplicateAsNew,
+  FetchLike,
+  listThemes,
+  promptForCopy,
+  readableFailures,
+  saveOutcomeMessage,
+  saveThemeText,
+  setTopLevelNumber,
+  stripCodeFence,
+  ThemeRecord,
+  validateThemeText,
+} from '../src/client/src/utils/themeLibraryApi';
+import { builtInEntries, libraryEntries, takenIds } from '../src/client/src/utils/themeEntries';
+import { CORNER_RULES, cornerRadius, previewColors, previewPackFromText } from '../src/client/src/utils/themePreview';
+import { AI_PROMPT, BUILT_IN_TEXTS, COLOR_KEY_DESCRIPTIONS } from '../src/client/src/utils/themeAssets';
+
+// No React test harness: the Themes page's flows live in plain functions over a fetch
+// (utils/themeLibraryApi.ts), run here against a mocked fetch that answers like /api/themes; the
+// component's wiring is pinned from its source at the end.
+const SHARED = path.resolve(__dirname, '../../theme-packs');
+const read = (p: string) => fs.readFileSync(p, 'utf8');
+const src = (rel: string) => read(path.resolve(__dirname, '../src/client/src', rel)).replace(/\r\n/g, '\n');
+
+const SUNRISE = `{
+    "format": "swonal-theme",
+    "schemaVersion": 1,
+    "id": "sunrise",
+    "name": "Sunrise",
+    "version": 3,
+    "author": "Sam",
+    "dark": {
+        "canvas": "#0B0A08",
+        "textMuted": "#A8A29E"
+    },
+    "notes": { "version": 99 },
+    "shape": { "corners": "round" }
+}`;
+
+function record(over: Partial<ThemeRecord> = {}): ThemeRecord {
+  return {
+    id: 'sunrise',
+    version: 3,
+    name: 'Sunrise',
+    author: 'Sam',
+    updatedAt: '2026-12-12T00:00:00.000Z',
+    deleted: false,
+    revision: 1,
+    json: SUNRISE,
+    ...over,
+  };
+}
+
+interface Call {
+  url: string;
+  method: string;
+  body: unknown;
+}
+
+/** A fetch that answers from [routes] (`"METHOD url"` -> status and body, or a function of the call), recording every call. */
+function mockFetch(routes: Record<string, [number, unknown] | ((call: Call) => [number, unknown])>) {
+  const calls: Call[] = [];
+  const fetchImpl: FetchLike = async (url, init) => {
+    const call: Call = { url, method: init?.method ?? 'GET', body: init?.body ? JSON.parse(String(init.body)) : undefined };
+    calls.push(call);
+    const route = routes[`${call.method} ${url}`];
+    if (!route) throw new TypeError('Failed to fetch');
+    const [status, body] = typeof route === 'function' ? route(call) : route;
+    return new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+  };
+  return { fetchImpl, calls };
+}
+
+describe('validate', () => {
+  it('posts the text as is and returns the reasons and warnings', async () => {
+    const reasons = ['dark: textMuted on canvas is 1.56:1, needs 4.50:1'];
+    const { fetchImpl, calls } = mockFetch({
+      'POST /api/themes/validate': [200, { ok: false, error: `contrast check failed: ${reasons[0]}`, reasons, warnings: [] }],
+    });
+    const r = await validateThemeText(SUNRISE, fetchImpl);
+    expect(calls).toEqual([{ url: '/api/themes/validate', method: 'POST', body: { json: SUNRISE } }]);
+    expect(r).toMatchObject({ ok: false, reasons, warnings: [] });
+    expect(r.unreachable).toBeUndefined();
+  });
+
+  it('a passing theme carries its warnings', async () => {
+    const warnings = [C.UNKNOWN_FONT_WARNING];
+    const { fetchImpl } = mockFetch({
+      'POST /api/themes/validate': [200, { ok: true, reasons: [], warnings, theme: { id: 'sunrise', version: 3, name: 'Sunrise', author: 'Sam' } }],
+    });
+    expect(await validateThemeText(SUNRISE, fetchImpl)).toMatchObject({ ok: true, warnings, theme: { name: 'Sunrise' } });
+  });
+
+  it('a network failure or an older server (404) is "unreachable", not a rejection', async () => {
+    const down = await validateThemeText(SUNRISE, mockFetch({}).fetchImpl);
+    expect(down).toMatchObject({ ok: false, unreachable: true });
+    expect(down.error).toMatch(/Couldn't reach the server/);
+    const old = await validateThemeText(SUNRISE, mockFetch({ 'POST /api/themes/validate': [404, { error: 'Not found' }] }).fetchImpl);
+    expect(old).toMatchObject({ ok: false, unreachable: true });
+    expect(old.error).toMatch(/no theme library/);
+  });
+});
+
+describe('save', () => {
+  it('PUTs the exact text to its own id', async () => {
+    const headers: unknown[] = [];
+    const { fetchImpl: inner, calls } = mockFetch({
+      'PUT /api/themes/sunrise': [201, { theme: record(), changed: true, warnings: [] }],
+    });
+    const fetchImpl: FetchLike = (url, init) => {
+      headers.push(init?.headers);
+      return inner(url, init);
+    };
+    const r = await saveThemeText(SUNRISE, fetchImpl);
+    // The kiosk reads a body only when it's sent as JSON.
+    expect(headers).toEqual([{ 'Content-Type': 'application/json' }]);
+    expect(r).toMatchObject({ kind: 'saved', created: true, changed: true });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toEqual({ url: '/api/themes/sunrise', method: 'PUT', body: { json: SUNRISE } });
+    expect((calls[0].body as { json: string }).json).toBe(SUNRISE);
+  });
+
+  it('the same version and content again is a no-op save', async () => {
+    const { fetchImpl } = mockFetch({ 'PUT /api/themes/sunrise': [200, { theme: record(), changed: false, warnings: [] }] });
+    expect(await saveThemeText(SUNRISE, fetchImpl)).toMatchObject({ kind: 'saved', created: false, changed: false });
+  });
+
+  it('a version conflict reads the stored version, and "Save as version N+1" bumps only the top-level version', async () => {
+    const message = 'theme "sunrise" is already at version 3: raise "version" above 3 to replace it';
+    let stored = record();
+    const { fetchImpl, calls } = mockFetch({
+      'PUT /api/themes/sunrise': (call) => {
+        const text = (call.body as { json: string }).json;
+        const version = JSON.parse(text).version as number;
+        if (version <= stored.version) return [409, { error: message, code: 'version_conflict', reasons: [message], warnings: [] }];
+        stored = record({ version, json: text, revision: 2 });
+        return [200, { theme: stored, changed: true, warnings: [] }];
+      },
+      'GET /api/themes/sunrise': () => [200, { theme: stored }],
+    });
+    const edited = SUNRISE.replace('#A8A29E', '#B8B2AE');
+    const first = await saveThemeText(edited, fetchImpl);
+    expect(first).toEqual({ kind: 'conflict', id: 'sunrise', message, storedVersion: 3, deleted: false });
+    expect(saveOutcomeMessage(first as Exclude<typeof first, { kind: 'saved' }>)).toMatch(/already has "sunrise" at version 3/);
+
+    const bumped = bumpVersionText(edited, 3 + 1);
+    expect(bumped).toBe(edited.replace('"version": 3,', '"version": 4,'));
+    expect(bumped).toContain('"schemaVersion": 1');
+    expect(bumped).toContain('"notes": { "version": 99 }');
+    const second = await saveThemeText(bumped, fetchImpl);
+    expect(second).toMatchObject({ kind: 'saved', theme: { version: 4 } });
+    expect(stored.json).toBe(bumped);
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      'PUT /api/themes/sunrise',
+      'GET /api/themes/sunrise',
+      'PUT /api/themes/sunrise',
+    ]);
+  });
+
+  it('a conflict with a deleted theme says so', async () => {
+    const message = 'theme "sunrise" was deleted at version 3: raise "version" above 3 to add it again';
+    const { fetchImpl } = mockFetch({
+      'PUT /api/themes/sunrise': [409, { error: message, code: 'version_conflict', reasons: [message], warnings: [] }],
+      'GET /api/themes/sunrise': [200, { theme: record({ deleted: true, json: null }) }],
+    });
+    const r = await saveThemeText(SUNRISE, fetchImpl);
+    expect(r).toMatchObject({ kind: 'conflict', storedVersion: 3, deleted: true });
+    expect(saveOutcomeMessage(r as Exclude<typeof r, { kind: 'saved' }>)).toMatch(/deleted at version 3/);
+  });
+
+  it('without the GET, the stored version comes from the message', async () => {
+    const message = 'theme "sunrise" is already at version 7: raise "version" above 7 to replace it';
+    const { fetchImpl } = mockFetch({ 'PUT /api/themes/sunrise': [409, { error: message, code: 'version_conflict', reasons: [message], warnings: [] }] });
+    expect(await saveThemeText(SUNRISE, fetchImpl)).toMatchObject({ kind: 'conflict', storedVersion: 7 });
+  });
+
+  it('a full library, a kiosk following a home server and a rejected pack each get their own outcome', async () => {
+    const full = await saveThemeText(
+      SUNRISE,
+      mockFetch({ 'PUT /api/themes/sunrise': [409, { error: 'the theme library is full (24 themes): delete one first', code: 'library_full', reasons: [], warnings: [] }] }).fetchImpl
+    );
+    expect(full.kind).toBe('full');
+    expect(saveOutcomeMessage(full as Exclude<typeof full, { kind: 'saved' }>)).toMatch(/library is full/);
+
+    const managed = await saveThemeText(
+      SUNRISE,
+      mockFetch({ 'PUT /api/themes/sunrise': [409, { error: 'this kiosk gets its themes from the home server: add or delete them there', code: 'server_managed', reasons: [], warnings: [] }] }).fetchImpl
+    );
+    expect(managed.kind).toBe('server_managed');
+    expect(saveOutcomeMessage(managed as Exclude<typeof managed, { kind: 'saved' }>)).toMatch(/home server/);
+
+    const reasons = ['dark: textMuted on canvas is 1.56:1, needs 4.50:1', 'dark: textMuted on dialog is 1.50:1, needs 4.50:1'];
+    const invalid = await saveThemeText(
+      SUNRISE,
+      mockFetch({ 'PUT /api/themes/sunrise': [400, { error: 'contrast check failed: ...', code: 'invalid', reasons, warnings: [] }] }).fetchImpl
+    );
+    expect(invalid).toMatchObject({ kind: 'invalid', code: 'invalid', reasons });
+
+    expect(await saveThemeText(SUNRISE, mockFetch({}).fetchImpl)).toMatchObject({ kind: 'failed' });
+    const big = await saveThemeText(SUNRISE, mockFetch({ 'PUT /api/themes/sunrise': [413, { error: 'Body exceeds max limit', code: 'too_large', reasons: [], warnings: [] }] }).fetchImpl);
+    expect(big).toMatchObject({ kind: 'failed', message: expect.stringMatching(/too large/) });
+    const internal = await saveThemeText(SUNRISE, mockFetch({ 'PUT /api/themes/sunrise': [500, { error: 'Internal server error', code: 'internal', reasons: [], warnings: [] }] }).fetchImpl);
+    expect(internal).toEqual({ kind: 'failed', message: 'Internal server error' });
+    expect(await saveThemeText('{"no": "id"}', mockFetch({}).fetchImpl)).toMatchObject({ kind: 'invalid' });
+  });
+});
+
+describe('delete and list', () => {
+  it('DELETE by id; a kiosk following a home server refuses', async () => {
+    const ok = mockFetch({ 'DELETE /api/themes/sunrise': [200, { theme: record({ deleted: true, json: null }), changed: true }] });
+    expect(await deleteTheme('sunrise', ok.fetchImpl)).toEqual({ kind: 'deleted', changed: true });
+    expect(ok.calls).toEqual([{ url: '/api/themes/sunrise', method: 'DELETE', body: undefined }]);
+    const managed = mockFetch({ 'DELETE /api/themes/sunrise': [409, { error: 'x', code: 'server_managed', reasons: [], warnings: [] }] });
+    expect(await deleteTheme('sunrise', managed.fetchImpl)).toMatchObject({ kind: 'server_managed' });
+    const gone = mockFetch({ 'DELETE /api/themes/sunrise': [404, { error: 'no theme "sunrise" in the library', code: 'not_found', reasons: [], warnings: [] }] });
+    expect(await deleteTheme('sunrise', gone.fetchImpl)).toMatchObject({ kind: 'missing' });
+  });
+
+  it('the list hides tombstones, but their ids stay taken', async () => {
+    const { fetchImpl } = mockFetch({
+      'GET /api/themes': [200, { revision: 4, maxThemes: 24, themes: [record(), record({ id: 'old', name: 'Old', deleted: true, json: null })] }],
+    });
+    const listing = await listThemes(fetchImpl);
+    expect(libraryEntries(listing).map((e) => e.id)).toEqual(['sunrise']);
+    expect(takenIds(listing)).toEqual(['sunrise', 'old']);
+    await expect(listThemes(mockFetch({ 'GET /api/themes': [404, {}] }).fetchImpl)).rejects.toThrow(/no theme library/);
+  });
+});
+
+describe('export and duplicate', () => {
+  it('a library theme exports its stored text byte for byte, a built-in its generated file', () => {
+    const odd = '{"format":"swonal-theme","schemaVersion":1,"id":"odd","name":"Odd  ","version":1,"dark":{},\r\n"zz":"é"}';
+    const [entry] = libraryEntries({ revision: 1, maxThemes: 24, themes: [record({ id: 'odd', name: 'Odd', json: odd })] });
+    expect(entry.text).toBe(odd);
+    for (const b of builtInEntries(BUILT_IN_TEXTS)) {
+      expect(b.text).toBe(read(path.join(SHARED, 'builtins', `${b.id}.json`)));
+      expect(b.builtIn).toBe(true);
+    }
+  });
+
+  it('the built-ins are every file in builtins/, in the kiosk\'s order', () => {
+    expect(BUILT_IN_TEXTS.map((b) => b.id)).toEqual([...C.BUILT_IN_IDS]);
+    expect(fs.readdirSync(path.join(SHARED, 'builtins')).sort()).toEqual(C.BUILT_IN_IDS.map((id) => `${id}.json`).sort());
+  });
+
+  it.each([...C.BUILT_IN_IDS])('duplicating %s gives a new id, version 1, no author, and a valid theme', (id) => {
+    const text = read(path.join(SHARED, 'builtins', `${id}.json`));
+    const copy = JSON.parse(duplicateAsNew(text, []));
+    const source = JSON.parse(text);
+    expect(copy.id).toBe(`${id}-copy`);
+    expect(copy.version).toBe(1);
+    expect(copy.author).toBe('');
+    expect(copy.name).toBe(`${source.name} copy`);
+    expect(copy.dark).toEqual(source.dark);
+    expect(copy.light).toEqual(source.light);
+    expect(copy.typography).toEqual(source.typography);
+    expect(copy.shape).toEqual(source.shape);
+    expect(parseThemePack(duplicateAsNew(text, [])).ok).toBe(true);
+  });
+
+  it('a duplicate avoids taken ids (tombstones included) and keeps the name within 40 characters', () => {
+    expect(JSON.parse(duplicateAsNew(SUNRISE, ['sunrise-copy'])).id).toBe('sunrise-copy-2');
+    const long = JSON.parse(duplicateAsNew(SUNRISE.replace('"Sunrise"', `"${'N'.repeat(40)}"`).replace('"sunrise"', `"${'a'.repeat(40)}"`), []));
+    expect(long.id).toHaveLength(40);
+    expect(long.id.endsWith('-copy')).toBe(true);
+    expect(long.name.length).toBeLessThanOrEqual(C.MAX_NAME_LENGTH);
+  });
+});
+
+describe('editing helpers', () => {
+  it('setTopLevelNumber changes only the top level, and only numbers', () => {
+    const t = '{"dark":{"version":5},"name":"version","version" :  2 }';
+    expect(setTopLevelNumber(t, 'version', 3)).toBe('{"dark":{"version":5},"name":"version","version" :  3 }');
+    expect(setTopLevelNumber('{"version":"2"}', 'version', 3)).toBeNull();
+    expect(setTopLevelNumber('{"a":1}', 'version', 3)).toBeNull();
+    expect(setTopLevelNumber('{"a\\"version":1,"version":1}', 'version', 2)).toBe('{"a\\"version":1,"version":2}');
+    // Not a number at the top level: the text is rewritten rather than left wrong.
+    expect(JSON.parse(bumpVersionText('{"version":"1"}', 2)).version).toBe(2);
+  });
+
+  it('a pasted code fence (as AI chats reply) is removed', () => {
+    expect(stripCodeFence('```json\n{"a": 1}\n```')).toBe('{"a": 1}');
+    expect(stripCodeFence('  ```\n{"a": 1}\n```  \n')).toBe('{"a": 1}');
+    expect(stripCodeFence('{"a": 1}')).toBeNull();
+    expect(stripCodeFence('Here you go:\n```json\n{}\n```')).toBeNull();
+  });
+});
+
+describe('plain-language reasons', () => {
+  it('lists each failed pair, one sentence per check, swatches grouped', () => {
+    const lines = [
+      'dark: textMuted on surface top is 3.90:1, needs 4.50:1',
+      'dark, Hyper Pink: accent ink on canvas is 2.10:1, needs 3.00:1',
+      'dark, Dark Blue: accent ink on canvas is 1.80:1, needs 3.00:1',
+      'light: canvas is too dark for a light variant',
+      'dark: canvas must be opaque',
+      'something new',
+    ];
+    const out = readableFailures(lines);
+    expect(out.map((o) => o.text)).toEqual([
+      'Dark mode: secondary text (textMuted) on the top of cards (surfaceTop) is 3.90:1; it needs at least 4.50:1.',
+      'Dark mode: accent-colored text on the background (canvas) needs at least 3.00:1, and is lower with the accents Hyper Pink (2.10:1), Dark Blue (1.80:1).',
+      'Light mode: the background (canvas) is too dark for light mode; make it lighter.',
+      'Dark mode: the background (canvas) must be fully opaque: use #RRGGBB, or an alpha of FF.',
+      'something new',
+    ]);
+    expect(out.flatMap((o) => o.lines).sort()).toEqual([...lines].sort());
+  });
+
+  it('every contrast line the kiosk gives for the fixtures reads as a sentence', () => {
+    const results: Array<{ ok: boolean; failures?: string[] }> = JSON.parse(read(path.join(SHARED, 'fixtures/results.json')));
+    const lines = [...new Set(results.flatMap((r) => r.failures ?? []))];
+    expect(lines.length).toBeGreaterThan(10);
+    for (const f of readableFailures(lines)) {
+      // Recognised: rewritten, and no raw validator wording left.
+      expect(f.text, f.lines[0]).toMatch(/^(Dark|Light) mode: /);
+      expect(f.text).not.toMatch(/ on (surface top|surface solid|canvas center|secondary bar(?!s)|the idle disk)/);
+    }
+  });
+});
+
+describe('the preview', () => {
+  it('uses Classic for colors a pack leaves out, and never a pack\'s own WEIGHT OFF colors', () => {
+    const pack = previewPackFromText(SUNRISE)!;
+    expect(pack.corners).toBe('round');
+    const dark = previewColors(pack, true, C.ACCENT_SWATCHES[0].hex);
+    expect(dark.keys.canvas).toBe('rgba(11, 10, 8, 1)');
+    expect(dark.keys.dialog).toBe('rgba(10, 15, 25, 0.961)'); // Classic dark dialog #F50A0F19
+    // Light mode with no light variant: Classic light.
+    expect(previewColors(pack, false, C.ACCENT_SWATCHES[0].hex).keys.canvas).toBe('rgba(233, 238, 245, 1)');
+    // A pack that tries to set the pill or the accent changes nothing.
+    const sneaky = previewPackFromText(SUNRISE.replace('"canvas": "#0B0A08",', '"canvas": "#0B0A08", "dialPillIdleBg": "#FF0000", "accentPrimary": "#FF0000",'))!;
+    const s = previewColors(sneaky, true, C.ACCENT_SWATCHES[0].hex);
+    expect(s.weightOffBg).toBe(dark.weightOffBg);
+    expect(s.accent).toBe('rgba(0, 240, 255, 1)');
+    expect(s.weightOffBg).toBe('rgba(26, 36, 56, 0.722)'); // fixed dialPillIdleBg #B81A2438
+  });
+
+  it('reads a broken pack leniently, so a rejected theme still previews', () => {
+    const p = previewPackFromText('{"dark": {"canvas": "red", "textPrimary": "#FFFFFF"}, "typography": {"family": "comic-sans"}}')!;
+    expect([...p.dark.keys()]).toEqual(['textPrimary']);
+    expect(p.fontFamily).toBe(C.DEFAULT_FONT_FAMILY);
+    expect(previewPackFromText('not json')).toBeNull();
+  });
+
+  it('corner rules match the kiosk\'s ThemeCorners', () => {
+    const kotlin = read(path.resolve(__dirname, '../../android-kiosk/app/src/main/java/com/swonal/kiosk/theme/ThemeFontFamily.kt'));
+    const constant = (name: string) => Number(new RegExp(`const val ${name} = ([\\d.]+)f`).exec(kotlin)![1]);
+    expect(CORNER_RULES).toEqual({
+      sharpFactor: constant('SHARP_FACTOR'),
+      sharpMinDp: constant('SHARP_MIN_DP'),
+      roundFactor: constant('ROUND_FACTOR'),
+      roundMaxDp: constant('ROUND_MAX_DP'),
+    });
+    expect(cornerRadius(12, 'standard')).toBe(12);
+    expect(cornerRadius(12, 'sharp')).toBeCloseTo(4.2);
+    expect(cornerRadius(4, 'sharp')).toBe(2);
+    expect(cornerRadius(12, 'round')).toBe(18);
+    expect(cornerRadius(24, 'round')).toBe(28);
+    expect(cornerRadius(999, 'round')).toBe(999);
+  });
+
+  it('describes every color key', () => {
+    expect(Object.keys(COLOR_KEY_DESCRIPTIONS)).toEqual([...C.COLOR_KEYS]);
+  });
+});
+
+describe('the AI prompt the Copy button copies', () => {
+  it('is the source file without its comments and markers, and mentions every key', () => {
+    expect(AI_PROMPT).toBe(promptForCopy(read(path.join(SHARED, 'ai-prompt.md'))));
+    expect(AI_PROMPT.length).toBeGreaterThan(2000);
+    expect(AI_PROMPT).not.toContain('<!--');
+    expect(AI_PROMPT).not.toContain('GENERATED');
+    for (const key of C.COLOR_KEYS) expect(AI_PROMPT).toContain(`\`${key}\``);
+    for (const f of C.FONT_FAMILIES) expect(AI_PROMPT).toContain(`\`${f.id}\``);
+    for (const c of C.CORNERS) expect(AI_PROMPT).toContain(`\`${c.id}\``);
+  });
+});
+
+describe('the page\'s wiring (from source)', () => {
+  it('Settings → Profiles has the theme library, loaded lazily once opened', () => {
+    const view = src('components/SettingsView.tsx');
+    // The tabs mirror the kiosk's App Settings 1:1; themes live under Profiles like its theme picker.
+    expect(view).not.toContain("id: 'themes'");
+    expect(view).toContain("if (raw === 'users' || raw === 'profiles' || raw === 'themes') return 'profiles';");
+    expect(view).toContain("const ThemesPanel = lazy(() => import('./ThemesPanel')");
+    const profiles = view.slice(view.indexOf("{activeTab === 'profiles' && ("), view.indexOf('{/* SWOCIAL TAB */}'));
+    expect(profiles).toMatch(/<div id="themes"[^>]*>\s*\{themesOpen \? \(\s*<Suspense/);
+    expect(profiles).toContain('themesRevision={swonal.themesRevision}');
+    expect(view).toContain("() => new URLSearchParams(window.location.search).get('tab') === 'themes'");
+  });
+
+  it('a themes_updated broadcast refreshes the list', () => {
+    const hook = src('hooks/useSwonalState.ts');
+    expect(hook).toMatch(/msg\.type === 'themes_updated'\) \{\s*setThemesRevision\(/);
+    expect(hook).toMatch(/\n    themesRevision,\n/);
+    expect(src('components/ThemesPanel.tsx')).toContain('}, [refresh, themesRevision]);');
+  });
+
+  it('the panel validates live, saves the same text, offers the bump, and confirms deletes', () => {
+    const panel = src('components/ThemesPanel.tsx');
+    expect(panel).toContain('validateThemeText(text)');
+    expect(panel).toContain('onClick={() => void save(text)}');
+    expect(panel).toContain('bumpVersionText(text, saveOutcome.storedVersion + 1)');
+    expect(panel).toMatch(/Save as version \{saveOutcome\.storedVersion \+ 1\}/);
+    expect(panel).toContain('window.confirm(');
+    expect(panel).toContain('Classic until a theme with the id');
+    // The editor and the check are labelled, and the check is announced.
+    expect(panel).toContain('<label htmlFor="theme-json"');
+    expect(panel).toContain('aria-describedby="theme-check"');
+    expect(panel).toMatch(/id="theme-check"[^>]*aria-live="polite"/);
+  });
+
+  it('the preview draws the locked parts from constants, not from the pack', () => {
+    const preview = src('components/ThemePreview.tsx');
+    expect(preview).toContain('fill={c.weightOffBg}');
+    expect(preview).toContain('fill={c.weightOffText}');
+    expect(preview).not.toMatch(/k\.dialPill|k\.warning|keys\.accent/);
+    const helpers = src('utils/themePreview.ts');
+    expect(helpers).toContain('weightOffBg: cssColor(hex(fixed.dialPillIdleBg))');
+    expect(helpers).toContain('warningText: cssColor(hex(fixed.warningText))');
+  });
+});

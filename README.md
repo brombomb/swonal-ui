@@ -223,7 +223,7 @@ cp .env.example .env
 docker compose -f docker-compose.server.yml up -d
 ```
 
-To build locally from source instead of pulling `ghcr.io/brombomb/swonal-ui:latest`, uncomment the `build:` block in `docker-compose.server.yml` (or use `docker compose up -d --build server-app` with `docker-compose.yml`). Building from source needs Docker Compose v2.17+ (it passes `packages/catalog` as a second build context); with plain Docker (BuildKit), from the repo root: `docker build --build-context catalog=packages/catalog packages/server-app`.
+To build locally from source instead of pulling `ghcr.io/brombomb/swonal-ui:latest`, uncomment the `build:` block in `docker-compose.server.yml` (or use `docker compose up -d --build server-app` with `docker-compose.yml`). Building from source needs Docker Compose v2.17+ (it passes `packages/catalog` and `packages/theme-packs` as extra build contexts); with plain Docker (BuildKit), from the repo root: `docker build --build-context catalog=packages/catalog --build-context theme-packs=packages/theme-packs packages/server-app`.
 
 #### Option B: Bare-Metal Node.js
 

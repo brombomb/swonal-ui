@@ -18,9 +18,10 @@ services:
     build:
       context: ./packages/server-app
       dockerfile: Dockerfile
-      # Built-in exercise catalog, a second build context (needs Docker Compose v2.17+).
+      # Built-in exercise catalog and theme pack files, extra build contexts (needs Docker Compose v2.17+).
       additional_contexts:
         catalog: ./packages/catalog
+        theme-packs: ./packages/theme-packs
     container_name: swonal-server
     restart: unless-stopped
     depends_on:

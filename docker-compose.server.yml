@@ -24,6 +24,7 @@ services:
     #   dockerfile: Dockerfile
     #   additional_contexts:
     #     catalog: ./packages/catalog
+    #     theme-packs: ./packages/theme-packs
     container_name: swonal-server
     restart: unless-stopped
     ports:

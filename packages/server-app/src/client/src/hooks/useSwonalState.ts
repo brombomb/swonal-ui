@@ -405,6 +405,8 @@ export function useSwonalState() {
   const [lastPrBanner, setLastPrBanner] = useState<string | null>(null);
   const [soundMuted, setSoundMuted] = useState(false);
   const [demoPipMap, setDemoPipMap] = useState<Record<string, boolean>>({});
+  // Bumped on every `themes_updated` broadcast, so the Themes page refetches the household theme library.
+  const [themesRevision, setThemesRevision] = useState(0);
   const [overloadSuggestion, setOverloadSuggestion] = useState<OverloadSuggestion | null>(null);
   const [vbtMetrics, setVbtMetrics] = useState<VbtMetrics>({
     currentVelocity: 0,
@@ -1765,6 +1767,8 @@ export function useSwonalState() {
             msg.type === 'exercises_updated'
           ) {
             void refreshBootstrapRef.current();
+          } else if (msg.type === 'themes_updated') {
+            setThemesRevision((n) => n + 1);
           } else if (msg.type === 'music_updated') {
             if (activeUserIdRef.current) {
               void refreshMusicRef.current(activeUserIdRef.current, activeProviderIdRef.current);
@@ -3063,6 +3067,7 @@ export function useSwonalState() {
     exercisesLoaded,
     serverMode,
     isSyncHub: serverMode === 'sync-hub',
+    themesRevision,
     tonalSyncConnected,
     experimentalModesEnabled,
     setExperimentalModesEnabled,

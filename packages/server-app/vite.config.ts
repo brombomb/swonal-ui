@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite';
+import { defineConfig, searchForWorkspaceRoot } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 
@@ -12,6 +12,10 @@ export default defineConfig({
   },
   server: {
     port: 5173,
+    // The Themes page imports the built-in packs and the AI prompt from packages/theme-packs.
+    fs: {
+      allow: [searchForWorkspaceRoot(process.cwd()), path.resolve(__dirname, '../theme-packs')],
+    },
     proxy: {
       '/api': 'http://localhost:3000',
       '/mcp': 'http://localhost:3000',

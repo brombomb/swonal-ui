@@ -22,6 +22,11 @@ COPY src ./src
 # Compose v2.17+); plain BuildKit from the repo root:
 #   docker build --build-context catalog=packages/catalog packages/server-app
 COPY --from=catalog . /catalog
+# Theme pack files (packages/theme-packs, shared with the kiosk): the Companion's Themes page
+# imports the built-in packs and the AI prompt from there at build time. The named build context
+# "theme-packs" lands at /theme-packs, the same relative path as in the repo:
+#   docker build --build-context catalog=packages/catalog --build-context theme-packs=packages/theme-packs packages/server-app
+COPY --from=theme-packs . /theme-packs
 
 RUN npm run build
 
