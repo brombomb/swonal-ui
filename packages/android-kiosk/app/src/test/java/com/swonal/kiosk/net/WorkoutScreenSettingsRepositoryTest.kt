@@ -176,10 +176,79 @@ class WorkoutScreenSettingsRepositoryTest {
     }
 
     @Test
-    fun `a change held for the weight to go off applies once a server frame is reconciled`() {
+    fun `a change held for the weight to go off applies once a server frame is reconciled`() = withServerOnlyRepo { r, server ->
         // Server telemetry only (no local link). telemetryFlow publishes a server frame before its
         // timestamp is stamped, so a check made as it arrives can't count it yet; the same frame
         // again doesn't emit, so the held change is checked again on serverFrameReconciledFlow.
+
+        // MainActivity's coach bar gate: a coach was set up mid-set, so the bar waits.
+        val gate = WeightOffGate(false)
+        gate.offer(true, weightEngaged = true)
+        val seenOnFrame = CopyOnWriteArrayList<Boolean>()
+        val appliedOnSignal = CopyOnWriteArrayList<Boolean>()
+        fun recheck(): Boolean = synchronized(gate) {
+            if (gate.pending == null || !r.workoutScreenMayChange()) return false
+            gate.offer(true, weightEngaged = false)
+        }
+        // Unconfined: each runs on the socket's thread as the frame is handled, like the
+        // Activity's collectors at their earliest.
+        val frames = scope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            r.telemetryFlow.collect { frame ->
+                if (frame.targetWeightLb == 77.0) seenOnFrame += r.workoutScreenMayChange()
+                recheck()
+            }
+        }
+        val signals = scope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            r.serverFrameReconciledFlow.collect { if (recheck()) appliedOnSignal += true }
+        }
+        try {
+            server.send("""{"type":"telemetry","weight_enabled":false,"target_weight_lb":77}""")
+            awaitTrue("the frame in") { seenOnFrame.isNotEmpty() }
+            assertEquals(listOf(false), seenOnFrame.toList(), "the frame counted before it was reconciled")
+            awaitTrue("the held change applied") { gate.applied }
+            // recheck() marks the gate applied before the collector records it: wait for the record too.
+            awaitTrue("the reconciled signal recorded") { appliedOnSignal.isNotEmpty() }
+            assertEquals(listOf(true), appliedOnSignal.toList(), "applied, but not on the reconciled signal")
+            assertTrue(r.workoutScreenMayChange())
+        } finally {
+            frames.cancel()
+            signals.cancel()
+        }
+    }
+
+    @Test
+    fun `a server frame held up past the freshness window doesn't signal a recheck`() = withServerOnlyRepo { r, server ->
+        // The frame's reconciliation stamp is fresh, but it came in more than TELEMETRY_FRESH_MS
+        // before (held up before the admission lock): a newer frame reading the weight on could still
+        // be waiting behind it, so a held screen change isn't checked again on it.
+        val signals = java.util.concurrent.atomic.AtomicInteger()
+        val reconciled = scope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            r.serverFrameReconciledFlow.collect { signals.incrementAndGet() }
+        }
+        r.afterFrameArrivedForTest = { frame ->
+            if (frame.targetWeightLb == 78.0) Thread.sleep(MotorAccessoryGate.TELEMETRY_FRESH_MS + 300L)
+        }
+        try {
+            server.send("""{"type":"telemetry","weight_enabled":false,"target_weight_lb":78}""")
+            awaitTrue("the late frame reconciled") { r.telemetryFlow.value.targetWeightLb == 78.0 && r.workoutScreenMayChange() }
+            Thread.sleep(200)
+            assertEquals(0, signals.get(), "a late frame signalled a recheck")
+
+            // A fresh frame after it still signals.
+            r.afterFrameArrivedForTest = null
+            server.send("""{"type":"telemetry","weight_enabled":false,"target_weight_lb":79}""")
+            awaitTrue("the fresh frame signalled") { signals.get() > 0 }
+        } finally {
+            r.afterFrameArrivedForTest = null
+            reconciled.cancel()
+        }
+    }
+
+    /**
+     * A repository on server telemetry only (no local link: its daemon port is closed), with the
+     * server link up and its daemon reported connected, and no frame stamped since.
+     */
+    private fun withServerOnlyRepo(block: (SwonalRepository, FakeSwonalServer) -> Unit) {
         val server = FakeSwonalServer()
         val deadPort = java.net.ServerSocket(0).use { it.localPort }
         val deadDaemon = LocalDaemonFailSafeClient(
@@ -211,38 +280,7 @@ class WorkoutScreenSettingsRepositoryTest {
                 r.uiStateFlow.value.daemonConnected
             }
             assertFalse(r.workoutScreenMayChange(), "no frame since the daemon_status")
-
-            // MainActivity's coach bar gate: a coach was set up mid-set, so the bar waits.
-            val gate = WeightOffGate(false)
-            gate.offer(true, weightEngaged = true)
-            val seenOnFrame = CopyOnWriteArrayList<Boolean>()
-            val appliedOnSignal = CopyOnWriteArrayList<Boolean>()
-            fun recheck(): Boolean = synchronized(gate) {
-                if (gate.pending == null || !r.workoutScreenMayChange()) return false
-                gate.offer(true, weightEngaged = false)
-            }
-            // Unconfined: each runs on the socket's thread as the frame is handled, like the
-            // Activity's collectors at their earliest.
-            val frames = scope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
-                r.telemetryFlow.collect { frame ->
-                    if (frame.targetWeightLb == 77.0) seenOnFrame += r.workoutScreenMayChange()
-                    recheck()
-                }
-            }
-            val signals = scope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
-                r.serverFrameReconciledFlow.collect { if (recheck()) appliedOnSignal += true }
-            }
-            try {
-                server.send("""{"type":"telemetry","weight_enabled":false,"target_weight_lb":77}""")
-                awaitTrue("the frame in") { seenOnFrame.isNotEmpty() }
-                assertEquals(listOf(false), seenOnFrame.toList(), "the frame counted before it was reconciled")
-                awaitTrue("the held change applied") { gate.applied }
-                assertEquals(listOf(true), appliedOnSignal.toList(), "applied, but not on the reconciled signal")
-                assertTrue(r.workoutScreenMayChange())
-            } finally {
-                frames.cancel()
-                signals.cancel()
-            }
+            block(r, server)
         } finally {
             runCatching { r.stop() }
             deadDaemon.stop()

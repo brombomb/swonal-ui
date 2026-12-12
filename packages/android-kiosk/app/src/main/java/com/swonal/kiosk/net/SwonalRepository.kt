@@ -1022,7 +1022,9 @@ class SwonalRepository(
      * Emits once a live server frame reading the weight off has been reconciled and its timestamp
      * stamped. [telemetryFlow] publishes the frame before then, so a check made as it arrives (such
      * as [workoutScreenMayChange]) can't count it yet, and a following frame that is the same doesn't
-     * emit again: a change held for the weight to go off is checked again here. Conflated.
+     * emit again: a change held for the weight to go off is checked again here. Not for a frame that
+     * came in more than [MotorAccessoryGate.TELEMETRY_FRESH_MS] before (held up behind the locks) or
+     * before the last engage request: the stamp alone would pass it as live. Conflated.
      */
     private val _serverFrameReconciledFlow =
         MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
@@ -3028,21 +3030,26 @@ class SwonalRepository(
                 reconcilingServerFrame = false
             }
         }
-        if (source == TelemetrySource.SERVER && !frame.weightEnabled) _serverFrameReconciledFlow.tryEmit(Unit)
+        // Whether this reconciled server frame came in fresh and after the last engage request. Its stamp (above) is
+        // the time it was reconciled, so a frame held up behind the locks would pass as fresh on the stamp alone
+        // while a newer frame, maybe reading the weight on, still waits behind it.
+        fun reconciledFrameFresh() = (monotonicNowMs() - arrivedAtMs) in 0L..MotorAccessoryGate.TELEMETRY_FRESH_MS &&
+            arrivedAtMs > lastEngageRequestAtMs()
+        // A held screen change is checked again only on a fresh frame; a late one leaves it for the next frame.
+        if (source == TelemetrySource.SERVER && !frame.weightEnabled && reconciledFrameFresh()) {
+            _serverFrameReconciledFlow.tryEmit(Unit)
+        }
         // A server frame's "off" confirms nothing until its timestamp is stamped (above), so a Companion's owed
         // step attachment (and its weight, which waits for it) found no send on it then: tried again now, under the
-        // same gates, still before any newer frame (frameAdmissionLock). Only for a frame that came in fresh and after
-        // the last engage request: the stamp is the time it was reconciled, and one held up behind the locks would
-        // pass as fresh on it. A late one leaves the step owed for the next frame. Checked again once telemetryLock is
-        // held: the wait for it can make the frame late too.
-        fun owedStepRetryFresh() = (monotonicNowMs() - arrivedAtMs) in 0L..MotorAccessoryGate.TELEMETRY_FRESH_MS &&
-            arrivedAtMs > lastEngageRequestAtMs()
+        // same gates, still before any newer frame (frameAdmissionLock). Only on a fresh frame
+        // ([reconciledFrameFresh]); a late one leaves the step owed for the next frame. Checked again once
+        // telemetryLock is held: the wait for it can make the frame late too.
         if (source == TelemetrySource.SERVER && !frame.weightEnabled && remoteStepLoad?.accessory != null &&
-            owedStepRetryFresh()
+            reconciledFrameFresh()
         ) {
             beforeOwedStepRetryLockForTest?.invoke()
             synchronized(telemetryLock) {
-                if (owedStepRetryFresh()) {
+                if (reconciledFrameFresh()) {
                     deliverOwedRemoteAttachment(frame, frameSourceSwitched)
                     deliverOwedWeight(frame, frameSourceSwitched, arrivedAtMs)
                     settleRemoteStepLoad(frame, live = true)
