@@ -543,7 +543,7 @@ class AgentCallDialog : BaseSwonalDialog() {
         } else {
             null
         }
-        manager?.sendSpokenText(text, ctxString, unit)
+        manager?.sendSpokenText(text, ctxString)
     }
 
     private fun ensureMicOrRequestAndListen() {

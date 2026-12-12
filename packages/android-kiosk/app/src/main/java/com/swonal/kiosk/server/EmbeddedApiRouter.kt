@@ -1019,7 +1019,7 @@ class EmbeddedApiRouter(
                     baseUrl = b["baseUrl"]?.jsonPrimitive?.contentOrNull,
                     clearApiKey = b["clearApiKey"]?.jsonPrimitive?.booleanOrNull == true
                 )
-                repo.notifyDirtySync()
+                repo.coachConfigSaved(cfg)
                 jsonOk(SwonalJson.encodeToString(cfg))
             }
             m == Method.POST && segs.getOrNull(2) == "test" -> {
@@ -1042,7 +1042,8 @@ class EmbeddedApiRouter(
                     currentWeightLb = b["currentWeightLb"]?.jsonPrimitive?.doubleOrNull ?: telemetry.targetWeightLb,
                     repCount = b["repCount"]?.jsonPrimitive?.intOrNull ?: telemetry.repCount,
                     meanVelocity = b["meanVelocity"]?.jsonPrimitive?.doubleOrNull,
-                    velocityDropPct = b["velocityDropPct"]?.jsonPrimitive?.doubleOrNull
+                    velocityDropPct = b["velocityDropPct"]?.jsonPrimitive?.doubleOrNull,
+                    weightLimits = repo.coachWeightLimits()
                 )
                 // Clamp / sanitize HTTP-returned Coach actions against sudden load spikes or remote motor engagement
                 val rawAct = res["suggestedAction"] as? JsonObject
