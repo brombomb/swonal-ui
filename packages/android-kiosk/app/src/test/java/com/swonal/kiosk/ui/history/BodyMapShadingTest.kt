@@ -3,10 +3,11 @@ package com.swonal.kiosk.ui.history
 import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.theme.SwonalPalette
 import com.swonal.kiosk.theme.SwonalThemeTokens
+import com.swonal.kiosk.ui.history.ContrastMath.contrast
+import com.swonal.kiosk.ui.history.ContrastMath.over
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
-import kotlin.math.pow
 
 class BodyMapShadingTest {
 
@@ -50,20 +51,18 @@ class BodyMapShadingTest {
     }
 
     @Test
-    fun `the shade strengthens with each level`() {
-        assertEquals(0f, BodyMapShading.alpha(0))
-        val alphas = (1..BodyMapShading.LEVELS).map { BodyMapShading.alpha(it) }
-        assertEquals(alphas.sorted(), alphas)
-        assertEquals(alphas.size, alphas.toSet().size)
-        assertEquals(1f, BodyMapShading.alpha(BodyMapShading.LEVELS))
+    fun `an untrained muscle has no shade, a trained one History's load color for its level`() {
+        for (p in palettes()) {
+            assertEquals(0, BodyMapShading.shade(p, 0))
+            for (level in 1..BodyMapShading.LEVELS) assertEquals(p.historyLoadLevel(level), BodyMapShading.shade(p, level))
+        }
     }
 
     @Test
-    fun `colors come from the palette`() {
+    fun `silhouette colors come from the palette`() {
         for (p in palettes()) {
             val c = BodyMapShading.colors(p)
             assertEquals(p.bgElevated, c.body)
-            assertEquals(p.accentInk, c.accent)
             assertEquals(p.bgSurfaceSolid, c.separator)
             assertEquals(ColorMath.withAlpha(p.textMuted, BodyMapShading.MUSCLE_TONE_ALPHA), c.muscleTone)
             assertEquals(ColorMath.withAlpha(p.textMuted, BodyMapShading.OUTLINE_ALPHA), c.outline)
@@ -71,23 +70,15 @@ class BodyMapShadingTest {
     }
 
     @Test
-    fun `the default accent's heaviest shade stands out in both themes`() {
-        for (dark in listOf(true, false)) {
-            val p = SwonalThemeTokens.resolve(if (dark) "dark" else "light", "#00F0FF", systemNight = dark)
-            val s = Shown(p)
-            // Graphics need 3:1 against what is next to them (WCAG 1.4.11): the silhouette around a muscle.
-            assertTrue(contrast(s.level(4), s.body) >= 3.0, "dark=$dark: ${contrast(s.level(4), s.body)}")
-            assertTrue(contrast(s.level(4), s.tone) >= 2.0, "dark=$dark: ${contrast(s.level(4), s.tone)}")
-        }
-    }
-
-    @Test
-    fun `with every accent each level moves further from the muscle tone, and the tone shows on the body`() {
+    fun `every level stands out from the silhouette and the muscle tone in both themes`() {
         for (p in palettes()) {
             val s = Shown(p)
             assertTrue(contrast(s.tone, s.body) >= 1.5, "tone on body: ${contrast(s.tone, s.body)}")
-            val steps = (1..BodyMapShading.LEVELS).map { contrast(s.level(it), s.tone) }
-            for (i in 1 until steps.size) assertTrue(steps[i] > steps[i - 1], "isDark=${p.isDark} accent=${p.accentPrimary}: $steps")
+            for (level in 1..BodyMapShading.LEVELS) {
+                // Graphics need 3:1 against what is next to them (WCAG 1.4.11): the silhouette around a muscle.
+                assertTrue(contrast(s.level(level), s.body) >= 3.0, "isDark=${p.isDark} level $level on body: ${contrast(s.level(level), s.body)}")
+                assertTrue(contrast(s.level(level), s.tone) >= 2.0, "isDark=${p.isDark} level $level on tone: ${contrast(s.level(level), s.tone)}")
+            }
         }
     }
 
@@ -99,34 +90,12 @@ class BodyMapShadingTest {
     }
 
     /** The map's colors as they show: each layer drawn over the one below, on the Summary card. */
-    private class Shown(p: SwonalPalette) {
+    private class Shown(private val p: SwonalPalette) {
         private val c = BodyMapShading.colors(p)
         // The card: its top fill over the canvas.
         private val card = over(p.bgSurfaceTop, 0xFF000000.toInt() or p.bgCanvas)
         val body = over(c.body, card)
         val tone = over(c.muscleTone, body)
-        fun level(level: Int): Int = over(ColorMath.withAlpha(c.accent, BodyMapShading.alpha(level)), tone)
-    }
-
-    private companion object {
-        fun over(top: Int, under: Int): Int {
-            val a = ((top ushr 24) and 0xFF) / 255.0
-            fun ch(shift: Int) = Math.round(((top shr shift) and 0xFF) * a + ((under shr shift) and 0xFF) * (1 - a)).toInt()
-            return (0xFF shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
-        }
-
-        fun luminance(c: Int): Double {
-            fun lin(v: Int): Double {
-                val s = v / 255.0
-                return if (s <= 0.03928) s / 12.92 else ((s + 0.055) / 1.055).pow(2.4)
-            }
-            return 0.2126 * lin((c shr 16) and 0xFF) + 0.7152 * lin((c shr 8) and 0xFF) + 0.0722 * lin(c and 0xFF)
-        }
-
-        fun contrast(a: Int, b: Int): Double {
-            val la = luminance(a)
-            val lb = luminance(b)
-            return (maxOf(la, lb) + 0.05) / (minOf(la, lb) + 0.05)
-        }
+        fun level(level: Int): Int = over(BodyMapShading.shade(p, level), tone)
     }
 }

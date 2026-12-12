@@ -17,8 +17,8 @@ import kotlin.math.ceil
 /** Pure rules for the Summary body map, kept apart from the view so they can be unit-tested. */
 internal object BodyMapShading {
 
-    /** Shading strengths for a trained muscle; [LEVELS] is the period's heaviest. */
-    const val LEVELS = 4
+    /** Shading levels for a trained muscle (History's load scale); [LEVELS] is the period's heaviest. */
+    const val LEVELS = SwonalPalette.HISTORY_LOAD_LEVELS
 
     /** At most this many muscles are named in the map's description, heaviest first. */
     const val DESCRIBED_MUSCLES = 5
@@ -28,15 +28,6 @@ internal object BodyMapShading {
 
     /** The silhouette's outline: the palette's muted text color at this alpha. */
     const val OUTLINE_ALPHA = 0.5f
-
-    /**
-     * The accent laid over the muscle tone at each level, 1..[LEVELS] (index 0 unused). The values
-     * match the Calendar's day shades (CalendarTab), so the two History heat scales read alike.
-     */
-    private val LEVEL_ALPHAS = floatArrayOf(0f, 0.25f, 0.45f, 0.7f, 1f)
-
-    /** The accent's alpha at [level] (1..[LEVELS]); 0 for an untrained muscle. */
-    fun alpha(level: Int): Float = LEVEL_ALPHAS[level.coerceIn(0, LEVELS)]
 
     /**
      * 0 for no load, else 1..[LEVELS] by [load]'s share of [max] (the period's heaviest shaded
@@ -75,20 +66,24 @@ internal object BodyMapShading {
         return if (more > 0) "Muscles trained: $named, and $more more" else "Muscles trained: $named"
     }
 
-    /** The map's colors, from the palette only. */
-    data class Colors(val body: Int, val outline: Int, val muscleTone: Int, val separator: Int, val accent: Int)
+    /** The silhouette's colors, from the palette only; the shading is [shade]. */
+    data class Colors(val body: Int, val outline: Int, val muscleTone: Int, val separator: Int)
+
+    /**
+     * A muscle's shade at [level]: History's load color ([SwonalPalette.historyLoadLevel], shared with
+     * the Calendar and the same for every accent), or 0 (none) for an untrained muscle.
+     */
+    fun shade(p: SwonalPalette, level: Int): Int = if (level <= 0) 0 else p.historyLoadLevel(level)
 
     /**
      * The silhouette uses the elevated surface, the muscle tone and outline the muted text color,
-     * the lines between muscles the card's own surface, and shading the accent ink (the accent on
-     * dark, darkened for contrast on light).
+     * and the lines between muscles the card's own surface.
      */
     fun colors(p: SwonalPalette): Colors = Colors(
         body = p.bgElevated,
         outline = ColorMath.withAlpha(p.textMuted, OUTLINE_ALPHA),
         muscleTone = ColorMath.withAlpha(p.textMuted, MUSCLE_TONE_ALPHA),
-        separator = p.bgSurfaceSolid,
-        accent = p.accentInk
+        separator = p.bgSurfaceSolid
     )
 }
 
@@ -100,7 +95,7 @@ internal object BodyMapShading {
  * changes, so drawing allocates nothing.
  */
 @SuppressLint("ViewConstructor") // Built in code only, with its palette.
-internal class BodyMapView(context: Context, palette: SwonalPalette) : View(context) {
+internal class BodyMapView(context: Context, private val palette: SwonalPalette) : View(context) {
 
     private val density = context.resources.displayMetrics.density
     private val colors = BodyMapShading.colors(palette)
@@ -115,7 +110,7 @@ internal class BodyMapView(context: Context, palette: SwonalPalette) : View(cont
     private val neutralPaths = Array(neutralSrc.size * 2) { Path() }
     private val regionPaths = Array(regionSrc.size * 2) { Path() }
 
-    /** The accent's color laid over each region (0 = untrained), by [regionSrc] index; set by [setLoad]. */
+    /** The level color laid over each region (0 = untrained), by [regionSrc] index; set by [setLoad]. */
     private val regionShade = IntArray(regionSrc.size)
 
     private val figureMatrix = Matrix()
@@ -148,7 +143,7 @@ internal class BodyMapView(context: Context, palette: SwonalPalette) : View(cont
     private val moreWidth = legendPaint.measureText(MORE)
 
     /** The legend's swatch shades, level 1..LEVELS at index level - 1. */
-    private val legendShades = IntArray(BodyMapShading.LEVELS) { ColorMath.withAlpha(colors.accent, BodyMapShading.alpha(it + 1)) }
+    private val legendShades = IntArray(BodyMapShading.LEVELS) { BodyMapShading.shade(palette, it + 1) }
 
     // Layout, set by onSizeChanged.
     private var figureWidth = 0f
@@ -173,7 +168,7 @@ internal class BodyMapView(context: Context, palette: SwonalPalette) : View(cont
         val levels = BodyMapShading.levels(load)
         regionSrc.forEachIndexed { i, region ->
             val level = levels[region.muscle] ?: 0
-            regionShade[i] = if (level == 0) 0 else ColorMath.withAlpha(colors.accent, BodyMapShading.alpha(level))
+            regionShade[i] = BodyMapShading.shade(palette, level)
         }
         contentDescription = BodyMapShading.description(load, hasSets)
         invalidate()
@@ -261,7 +256,7 @@ internal class BodyMapView(context: Context, palette: SwonalPalette) : View(cont
         drawLegend(canvas)
     }
 
-    /** "Lighter ■■■■ More": each swatch is the muscle tone with that level's shade over it, as on the figure. */
+    /** "Lighter ■■■■ More": each swatch is that level's shade, as on the figure. */
     private fun drawLegend(canvas: Canvas) {
         val textBaseline = legendTop + legendHeight / 2f - legendCenterOffset
         canvas.drawText(LIGHTER, legendLeft, textBaseline, legendPaint)
@@ -269,10 +264,6 @@ internal class BodyMapView(context: Context, palette: SwonalPalette) : View(cont
         val top = legendTop + (legendHeight - swatch) / 2f
         val radius = swatch * SWATCH_CORNER_FRACTION
         for (shade in legendShades) {
-            fill.color = colors.body
-            canvas.drawRoundRect(x, top, x + swatch, top + swatch, radius, radius, fill)
-            fill.color = colors.muscleTone
-            canvas.drawRoundRect(x, top, x + swatch, top + swatch, radius, radius, fill)
             fill.color = shade
             canvas.drawRoundRect(x, top, x + swatch, top + swatch, radius, radius, fill)
             x += swatch + swatchGap

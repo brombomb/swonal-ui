@@ -195,11 +195,11 @@ class CalendarTab : HistoryPage {
             val level = day?.level ?: 0
             val label = text((dayKey % 100).toString(), 18f,
                 if (isToday || level > 0) SwonalFonts.interExtraBold(ctx) else SwonalFonts.interBold(ctx),
-                if (level == CalendarShading.LEVELS) p.accentTextColor else p.textPrimary)
+                if (level > 0) p.historyLoadLevelText else p.textPrimary)
             label.gravity = Gravity.CENTER
             label.background = GradientDrawable().apply {
                 cornerRadius = 12f * density
-                setColor(if (level > 0) shade(level) else p.bgElevated)
+                setColor(if (level > 0) p.historyLoadLevel(level) else p.bgElevated)
                 if (isToday) setStroke((3f * density).toInt(), p.accentPrimary)
             }
             if (isFuture) label.alpha = 0.35f
@@ -214,13 +214,6 @@ class CalendarTab : HistoryPage {
             }
             medals.attach(label, dayKey, todayKey, hasWorkout = day != null)
             return label
-        }
-
-        /** The accent at four strengths; level 4 is the full accent. */
-        private fun shade(level: Int): Int {
-            val alpha = when (level) { 1 -> 0.25f; 2 -> 0.45f; 3 -> 0.7f; else -> 1f }
-            val a = p.accentPrimary
-            return Color.argb((alpha * 255).toInt(), Color.red(a), Color.green(a), Color.blue(a))
         }
 
         private fun openDay(day: CalendarDay) {
@@ -355,10 +348,10 @@ internal object CalendarGrid {
         return when {
             month == null -> "Couldn't load this month."
             month.days.isEmpty() -> "No workouts this month."
-            month.graded -> "Darker days had more volume than your usual day over the last $days days."
+            month.graded -> "Day colors run from mint (less volume) to pink-red (more), compared with your usual day over the last $days days."
             month.baselineDays < CalendarShading.MIN_BASELINE_DAYS ->
-                "Shading by volume starts once you have a few more workouts in the last $days days."
-            else -> "Your workout days over the last $days days all had the same volume, so they share one shade."
+                "Coloring by volume starts once you have a few more workouts in the last $days days."
+            else -> "Your workout days over the last $days days all had the same volume, so they share one color."
         }
     }
 

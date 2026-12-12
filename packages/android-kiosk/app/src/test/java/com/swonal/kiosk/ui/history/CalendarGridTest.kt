@@ -49,7 +49,10 @@ class CalendarGridTest {
         fun month(days: Map<Int, CalendarDay>, graded: Boolean, baseline: Int) = CalendarMonth(0, 1, days, graded, baseline)
         assertEquals("Couldn't load this month.", CalendarGrid.footnote(null))
         assertEquals("No workouts this month.", CalendarGrid.footnote(month(emptyMap(), true, 20)))
-        assertTrue(CalendarGrid.footnote(month(day, true, 20)).startsWith("Darker days"))
+        assertEquals(
+            "Day colors run from mint (less volume) to pink-red (more), compared with your usual day over the last 90 days.",
+            CalendarGrid.footnote(month(day, true, 20))
+        )
         assertTrue(CalendarGrid.footnote(month(day, false, CalendarShading.MIN_BASELINE_DAYS - 1)).contains("a few more workouts"))
         assertTrue(CalendarGrid.footnote(month(day, false, 20)).contains("all had the same volume"))
     }
