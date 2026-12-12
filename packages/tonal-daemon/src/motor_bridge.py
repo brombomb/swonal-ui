@@ -228,9 +228,11 @@ class MotorLoadRefused(ValueError):
     lifter would get a different weight in hand, and on the BAR the attachment drives the bar-tilt
     cutout. The lifter's own +/- and mode buttons don't set it and still adjust the lift in hand.
 
-    ``code`` is ``"ENGAGED"`` (the weight is on) or ``"LINK_LOST"`` (the motor board link is down,
-    so the weight state isn't known). A ValueError, so callers that only catch ValueError still
-    report it instead of dropping the client.
+    ``code`` is ``"ENGAGED"`` (the weight is on, or Stock mode owns the motor: either way not now,
+    so an app owes it until the motor is its own again with the weight off) or ``"LINK_LOST"``
+    (the motor board link is down, or there is no controller to write to, so the weight state
+    isn't known). A ValueError, so callers that only catch ValueError still report it instead of
+    dropping the client.
     """
 
     def __init__(self, code: str, message: str) -> None:
@@ -1292,6 +1294,14 @@ class MotorBridge:
             raise MotorLoadRefused("LINK_LOST", "Refused: motor board link lost (reconnecting)")
         if self.weight_enabled or self._hardware_reports_engaged():
             raise MotorLoadRefused("ENGAGED", "Refused: weight is engaged")
+        if not self.mock_mode and self._controller is None:
+            # No controller to write to: a set_weight would change only the daemon's own state, and
+            # its load_applied would say it reached the motor. Stock mode owns the motor after its
+            # handoff released the port: not now, owed until Custom mode is back. Otherwise the
+            # link never came up (or is being brought up again): nothing is known of the motor.
+            if self.state == "STOCK_MODE":
+                raise MotorLoadRefused("ENGAGED", "Refused: Stock mode owns the motor")
+            raise MotorLoadRefused("LINK_LOST", "Refused: no motor board link")
 
     def _hardware_reports_engaged(self) -> bool:
         """The motor board's own enable latch (device_enabled) is on.

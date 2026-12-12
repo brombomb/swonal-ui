@@ -474,6 +474,41 @@ async def test_flagged_loads_refused_while_link_lost():
         assert bridge.active_accessory == "HANDLES"
 
 
+@pytest.mark.asyncio
+async def test_flagged_loads_refused_with_no_controller_to_write_to():
+    """After a Stock handoff (release_port: no controller, link not lost, weight off) a flagged
+    load would change only the daemon's state, and be answered load_applied: refused instead,
+    ENGAGED while Stock owns the motor (owed until Custom is back), LINK_LOST with no link."""
+    for state, code, words in (
+        ("STOCK_MODE", "ENGAGED", "Stock mode owns the motor"),
+        ("IDLE_WEIGHT_OFF", "LINK_LOST", "no motor board link"),
+    ):
+        bridge = MotorBridge(make_test_config(mock_mode=True))
+        await bridge.set_target_weight(50.0)
+        bridge.mock_mode = False
+        bridge._controller = None
+        bridge._link_lost = False
+        bridge.weight_enabled = False
+        bridge.state = state
+
+        with pytest.raises(MotorLoadRefused, match=words) as weight_exc:
+            await bridge.set_target_weight(90.0, require_disengaged=True)
+        assert weight_exc.value.code == code
+        with pytest.raises(MotorLoadRefused) as acc_exc:
+            await bridge.set_accessory("BAR", require_disengaged=True)
+        assert acc_exc.value.code == code
+        assert bridge.target_weight_lb == 50.0
+        assert bridge.active_accessory == "HANDLES"
+
+    # Mock mode has no controller and still takes them.
+    mock = MotorBridge(make_test_config(mock_mode=True))
+    assert mock._controller is None
+    await mock.set_target_weight(70.0, require_disengaged=True)
+    await mock.set_accessory("ROPE", require_disengaged=True)
+    assert mock.target_weight_lb == 70.0
+    assert mock.active_accessory == "ROPE"
+
+
 def _receive_until(ws, pred, limit: int = 30):
     for _ in range(limit):
         msg = ws.receive_json()
@@ -6444,6 +6479,253 @@ def test_ws_set_weight_link_error_still_drops_link_and_disengages(monkeypatch, f
             bridge._controller = None
             bridge.weight_enabled = False
             bridge.mock_mode = True
+
+
+def _next_non_telemetry(ws, timeout_sec: float = 5.0) -> dict:
+    deadline = time.monotonic() + timeout_sec
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise AssertionError(f"nothing but telemetry in {timeout_sec:.0f} s")
+        msg = _receive_json_within(ws, remaining)
+        if msg.get("type") != "telemetry":
+            return msg
+
+
+def test_ws_flagged_load_is_answered_load_applied_after_its_write_returned(monkeypatch):
+    """A flagged set_weight is answered load_applied naming its request, only once the
+    controller write returned; a flagged set_accessory too. An unflagged one gets no answer."""
+    monkeypatch.setenv("MOCK_TONAL", "true")
+    monkeypatch.setattr(daemon_main, "_cli_mock_override", True)
+
+    with TestClient(daemon_main.app) as client:
+        bridge = daemon_main.motor
+        ctrl = _CapCheckingController()
+        written_at_reply = []
+        reply = daemon_main._load_applied_reply
+
+        def recording_reply(command, data):
+            written_at_reply.append((command, len(ctrl.profiles)))
+            return reply(command, data)
+
+        monkeypatch.setattr(daemon_main, "_load_applied_reply", recording_reply)
+        try:
+            with client.websocket_connect("/ws") as ws:
+                ws.send_json({"type": "ping"})
+                _next_of(ws, "pong")
+                bridge.mock_mode = False
+                bridge._controller = ctrl
+                bridge.weight_enabled = False
+
+                ws.send_json(
+                    {"type": "set_weight", "weight_lb": 60.0, "require_disengaged": True, "request": "w-1"}
+                )
+                assert _next_non_telemetry(ws) == {
+                    "type": "load_applied",
+                    "command": "set_weight",
+                    "request": "w-1",
+                }
+                assert written_at_reply == [("set_weight", 1)]  # the write had returned
+                ws.send_json(
+                    {"type": "set_accessory", "accessory": "BAR", "require_disengaged": True, "request": "a-1"}
+                )
+                assert _next_non_telemetry(ws) == {
+                    "type": "load_applied",
+                    "command": "set_accessory",
+                    "request": "a-1",
+                }
+                assert bridge.active_accessory == "BAR"
+                # No request, or an invalid one: answered naming none.
+                ws.send_json({"type": "set_weight", "weight_lb": 70.0, "require_disengaged": True})
+                assert _next_non_telemetry(ws)["request"] is None
+                ws.send_json(
+                    {"type": "set_weight", "weight_lb": 70.0, "require_disengaged": True, "request": "x" * 65}
+                )
+                assert _next_non_telemetry(ws)["request"] is None
+                ws.send_json(
+                    {"type": "set_accessory", "accessory": "ROPE", "require_disengaged": True, "request": 7}
+                )
+                assert _next_non_telemetry(ws)["request"] is None
+                # Unflagged: nothing comes back before the pong.
+                ws.send_json({"type": "set_weight", "weight_lb": 80.0, "request": "w-2"})
+                ws.send_json({"type": "set_accessory", "accessory": "HANDLES", "request": "a-2"})
+                ws.send_json({"type": "ping"})
+                assert _next_non_telemetry(ws) == {"type": "pong"}
+                assert bridge.target_weight_lb == 80.0
+        finally:
+            bridge._controller = None
+            bridge.mock_mode = True
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        SafetyError("motor-controller firmware is unknown"),  # refused before the write
+        OSError(5, "write failed: [Errno 5] I/O error"),
+        ControllerError("short write: 7/18"),  # puts the previous target back, drops the link
+    ],
+    ids=["refused_before_write", "serial_error", "short_write"],
+)
+def test_ws_flagged_set_weight_whose_write_failed_is_never_answered_load_applied(monkeypatch, failure):
+    monkeypatch.setenv("MOCK_TONAL", "true")
+    monkeypatch.setattr(daemon_main, "_cli_mock_override", True)
+
+    with TestClient(daemon_main.app) as client:
+        bridge = daemon_main.motor
+        replies = []
+        monkeypatch.setattr(
+            daemon_main, "_load_applied_reply", lambda command, data: replies.append(command) or "{}"
+        )
+        try:
+            with client.websocket_connect("/ws") as ws:
+                ws.send_json({"type": "ping"})
+                _next_of(ws, "pong")
+                bridge.mock_mode = False
+                bridge._controller = _CapCheckingController(fail=failure)
+                bridge.weight_enabled = False
+                before = (bridge.target_weight_lb, bridge.profile_mode, bridge.modifier_pct)
+
+                ws.send_json(
+                    {"type": "set_weight", "weight_lb": 60.0, "require_disengaged": True, "request": "w-1"}
+                )
+                if isinstance(failure, SafetyError):
+                    assert _next_non_telemetry(ws)["type"] == "error"
+                else:
+                    # The link drops (see the test above): wait for the cleanup, don't receive.
+                    deadline = time.monotonic() + 5.0
+                    while daemon_main.active_websockets and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    assert daemon_main.active_websockets == []
+            assert replies == []
+            assert (bridge.target_weight_lb, bridge.profile_mode, bridge.modifier_pct) == before
+        finally:
+            bridge._controller = None
+            bridge.weight_enabled = False
+            bridge.mock_mode = True
+
+
+def test_ws_flagged_set_weight_is_not_answered_load_applied_after_a_link_loss_during_its_write(monkeypatch):
+    """The telemetry loop declares a link loss without the command lock, so one can land while the
+    write runs: that write may not have reached the board, so it isn't answered load_applied."""
+    monkeypatch.setenv("MOCK_TONAL", "true")
+    monkeypatch.setattr(daemon_main, "_cli_mock_override", True)
+
+    with TestClient(daemon_main.app) as client:
+        bridge = daemon_main.motor
+        replies = []
+        monkeypatch.setattr(
+            daemon_main, "_load_applied_reply", lambda command, data: replies.append(command) or "{}"
+        )
+
+        class _LinkLostDuringWrite(_CapCheckingController):
+            def configure_resistance(self, profile):
+                super().configure_resistance(profile)
+                bridge._link_lost = True
+
+        try:
+            with client.websocket_connect("/ws") as ws:
+                ws.send_json({"type": "ping"})
+                _next_of(ws, "pong")
+                bridge.mock_mode = False
+                ctrl = _LinkLostDuringWrite()
+                bridge._controller = ctrl
+                bridge.weight_enabled = False
+                ws.send_json(
+                    {"type": "set_weight", "weight_lb": 60.0, "require_disengaged": True, "request": "w-1"}
+                )
+                ws.send_json({"type": "ping"})
+                assert _next_non_telemetry(ws) == {"type": "pong"}
+                assert len(ctrl.profiles) == 1  # the write returned
+                assert replies == []
+        finally:
+            bridge._link_lost = False
+            bridge._controller = None
+            bridge.mock_mode = True
+
+
+def test_ws_flagged_load_after_a_stock_handoff_is_refused_never_answered_load_applied(monkeypatch):
+    """A Stock handoff released the port (no controller, link not lost, weight off): a flagged
+    set_weight must not be answered load_applied, as nothing was written to the motor. It is
+    refused ENGAGED, which an app owes until Custom mode is back with the weight off."""
+    monkeypatch.setenv("MOCK_TONAL", "true")
+    monkeypatch.setattr(daemon_main, "_cli_mock_override", True)
+
+    with TestClient(daemon_main.app) as client:
+        bridge = daemon_main.motor
+        replies = []
+        monkeypatch.setattr(
+            daemon_main, "_load_applied_reply", lambda command, data: replies.append(command) or "{}"
+        )
+        before = (bridge.target_weight_lb, bridge.state)
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "ping"})
+            _next_of(ws, "pong")
+            # Restored before the socket closes, so its cleanup runs on the mock motor as usual.
+            try:
+                bridge.mock_mode = False
+                bridge._controller = None
+                bridge._link_lost = False
+                bridge.weight_enabled = False
+                bridge.state = "STOCK_MODE"
+                ws.send_json(
+                    {"type": "set_weight", "weight_lb": 60.0, "require_disengaged": True, "request": "w-1"}
+                )
+                assert _next_non_telemetry(ws) == {
+                    "type": "error",
+                    "code": "ENGAGED",
+                    "command": "set_weight",
+                    "message": "Refused: Stock mode owns the motor",
+                }
+                assert replies == []
+                assert bridge.target_weight_lb == before[0]
+            finally:
+                bridge._controller = None
+                bridge.mock_mode = True
+                bridge.state = before[1]
+
+
+@pytest.mark.parametrize("command", ["toggle_weight", "enable_weight", "disable_weight"])
+def test_ws_failed_engage_or_disengage_error_names_its_command(monkeypatch, command):
+    """So no app takes it for an error answering one of its loads (those name no command)."""
+    monkeypatch.setenv("MOCK_TONAL", "true")
+    monkeypatch.setattr(daemon_main, "_cli_mock_override", True)
+
+    with TestClient(daemon_main.app) as client:
+        bridge = daemon_main.motor
+        method = {
+            "toggle_weight": "toggle_resistance",
+            "enable_weight": "enable_resistance",
+            "disable_weight": "disable_resistance",
+        }[command]
+
+        async def refuse(*args, **kwargs):
+            raise RuntimeError("refused for this test")
+
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "ping"})
+            _next_of(ws, "pong")
+            # Only for this command: the socket's close and the shutdown disengage as usual.
+            with monkeypatch.context() as patched:
+                patched.setattr(bridge, method, refuse)
+                ws.send_json({"type": command})
+                assert _next_non_telemetry(ws) == {
+                    "type": "error",
+                    "command": command,
+                    "message": "refused for this test",
+                }
+
+
+def test_daemon_says_it_answers_flagged_loads(monkeypatch):
+    """Every telemetry frame and /health carry load_acks, so an app knows to wait for load_applied."""
+    monkeypatch.setenv("MOCK_TONAL", "true")
+    monkeypatch.setattr(daemon_main, "_cli_mock_override", True)
+
+    with TestClient(daemon_main.app) as client:
+        assert client.get("/health").json()["load_acks"] is True
+        with client.websocket_connect("/ws") as ws:
+            frame = _receive_until(ws, lambda m: m.get("type") == "telemetry")
+            assert frame is not None
+            assert frame["load_acks"] is True
 
 
 @pytest.mark.parametrize("mock_mode", [True, False])

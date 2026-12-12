@@ -8,6 +8,7 @@ import {
   sessionEndClearsDeclaration,
   STEP_LOAD_PENDING_FALLBACK,
   UNSAVED_CLEAR,
+  UNSAVED_CLEAR_PENDING,
 } from '../src/client/src/utils/accessoryDeclaration';
 import { declarationOwnerOf, declarationRequestOf, expectedAccessoryOf } from '../src/server/accessories';
 
@@ -65,6 +66,7 @@ describe('AccessoryDeclaration', () => {
         'stepAttachmentRefused',
         'stepAttachmentSent',
         'unsavedClear',
+        'unsavedRetry',
         'workoutEnded',
       ].sort()
     );
@@ -287,7 +289,7 @@ describe('AccessoryDeclaration', () => {
     expect(d.reconnected()).toBeNull();
   });
 
-  it('keeps the stored unsaved clear while its resend is in flight, past a reply to an earlier declaration', () => {
+  it('keeps the unsaved clear stored as pending while its resend is in flight, past a reply to an earlier declaration', () => {
     const kept: Array<string | null> = [];
     const d = new AccessoryDeclaration((declared) => kept.push(declared), 'mount-1');
     d.stepAttachmentSent('BAR');
@@ -295,9 +297,20 @@ describe('AccessoryDeclaration', () => {
     d.workoutEnded();
     d.replied(null, false);
     d.linkDropped(true);
-    expect(d.reconnected()).toEqual({ ...declare(null), owner: 'mount-1' });
+    const resend = d.reconnected()!;
+    expect(resend).toEqual({ ...declare(null), owner: 'mount-1' });
+    // Stored pending while it is out: a reload before its reply sends it again.
+    expect(kept.at(-1)).toBe(UNSAVED_CLEAR_PENDING);
     d.replied('ROPE', true);
-    expect(kept.at(-1)).toBe(UNSAVED_CLEAR);
+    expect(kept.at(-1)).toBe(UNSAVED_CLEAR_PENDING);
+    // The resend's own reply settles it: nothing is stored or sent any more.
+    d.replied(null, true, false, resend.request);
+    expect(kept.at(-1)).toBeNull();
+    // A reload after a saved write ruled its owner out, before the link came up: nothing owed, nothing sent.
+    const e = new AccessoryDeclaration(() => {}, 'mount-2');
+    e.leftBehind('', ['mount-1'], false, true);
+    e.replied('BAR', true, false, null);
+    expect(e.reconnected()).toBeNull();
   });
 
   it("owes an unsaved clear left behind by a reload only after a daemon link drop, naming its owner", () => {
@@ -779,7 +792,7 @@ describe('AccessoryDeclaration', () => {
     // Refused for A's bar, held saved: B's clear is dropped, but A's goes out now, naming A.
     const retry = d.clearRefused('mount-b', ropeClear.request, true);
     expect(retry).toEqual({ ...declare(null), owner: 'mount-a' });
-    expect(kept.at(-1)).toEqual([UNSAVED_CLEAR, ['mount-a']]);
+    expect(kept.at(-1)).toEqual([UNSAVED_CLEAR_PENDING, ['mount-a']]);
     // Its own saved reply settles it.
     d.replied(null, true, false, retry!.request);
     expect(kept.at(-1)).toEqual([null, null]);
@@ -830,7 +843,7 @@ describe('AccessoryDeclaration', () => {
     expect(first).toEqual({ ...declare(null), owner: 'mount-a' });
     const second = e.clearRefused('mount-a', first.request, true)!;
     expect(second).toEqual({ ...declare(null), owner: 'mount-b' });
-    expect(kept.at(-1)).toEqual([UNSAVED_CLEAR, ['mount-b']]);
+    expect(kept.at(-1)).toEqual([UNSAVED_CLEAR_PENDING, ['mount-b']]);
     e.replied(null, true, false, second.request);
     expect(kept.at(-1)).toEqual([null, null]);
     // Refused with the declaration held unsaved: kept, and nothing more is sent until the next daemon link drop.
@@ -914,6 +927,50 @@ describe('AccessoryDeclaration', () => {
     e.stepAttachmentRefused();
     expect(e.clearRefused('mount-2', refused.request, true)).toBeNull();
     expect(kept.at(-1)).toEqual(['BAR', null]);
+  });
+
+  it('stores a resend going out as pending, which a reload sends again on the same daemon link', () => {
+    const kept: Array<[string | null, string[] | null]> = [];
+    const mount = (id: string) => new AccessoryDeclaration((declared, owners) => kept.push([declared, owners]), id);
+    // The daemon restored B's rope and refused A's clear, with the rope saved: B's clear is stored pending before it
+    // goes out.
+    const d = mount('mount-c');
+    d.leftBehind('', ['mount-a', 'mount-b'], false);
+    d.linkDropped(true);
+    const first = d.reconnected()!;
+    expect(first).toEqual({ ...declare(null), owner: 'mount-a' });
+    expect(kept.at(-1)).toEqual([UNSAVED_CLEAR_PENDING, ['mount-a', 'mount-b']]);
+    const second = d.clearRefused('mount-a', first.request, true)!;
+    expect(second).toEqual({ ...declare(null), owner: 'mount-b' });
+    expect(kept.at(-1)).toEqual([UNSAVED_CLEAR_PENDING, ['mount-b']]);
+    // A reload before its reply: the next mount sends it once the link is up, with no link drop seen.
+    const reloaded = mount('mount-d');
+    reloaded.leftBehind('', ['mount-b'], false, true);
+    const resent = reloaded.reconnected()!;
+    expect(resent).toEqual({ ...declare(null), owner: 'mount-b' });
+    // Not pending: it waits for a daemon link drop, as before.
+    const waiting = mount('mount-e');
+    waiting.leftBehind('', ['mount-b'], false, false);
+    expect(waiting.reconnected()).toBeNull();
+    // Its reply that it couldn't be saved: stored as an unsaved clear again, which a reload sends only on another link.
+    reloaded.replied(null, false, false, resent.request);
+    expect(kept.at(-1)).toEqual([UNSAVED_CLEAR, ['mount-b']]);
+    // So is a refusal with the declaration held unsaved; with it saved and none left, nothing is owed.
+    const f = mount('mount-f');
+    f.leftBehind('', ['mount-b'], false, true);
+    const tried = f.reconnected()!;
+    expect(kept.at(-1)).toEqual([UNSAVED_CLEAR_PENDING, ['mount-b']]);
+    expect(f.clearRefused('mount-b', tried.request, false)).toBeNull();
+    expect(kept.at(-1)).toEqual([UNSAVED_CLEAR, ['mount-b']]);
+    const g = mount('mount-g');
+    g.leftBehind('', ['mount-b'], false, true);
+    const last = g.reconnected()!;
+    expect(g.clearRefused('mount-b', last.request, true)).toBeNull();
+    expect(kept.at(-1)).toEqual([null, null]);
+    // Pending with nothing owed (no owners kept) sends nothing.
+    const h = mount('mount-h');
+    h.leftBehind('', null, false, true);
+    expect(h.reconnected()).toBeNull();
   });
 
   it('with a declaration and an unsaved clear both left behind, clears the declaration first, naming its owner', () => {

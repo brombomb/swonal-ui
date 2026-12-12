@@ -70,16 +70,39 @@ import {
   NEXT_LOAD_NOT_SENT,
   NOT_CONNECTED,
   refusalNotice,
+  routineStepLoad,
+  SentStepLoad,
   setAccessoryMessage,
   setWeightMessage,
   START_UNREACHABLE,
   startFailedNotice,
   isStepLoadRefusal,
+  STEP_LOAD_NOT_LOADED,
+  STEP_LOAD_UNCONFIRMED,
+  STEP_LOAD_UNCONFIRMED_REFUSED,
+  isUnconfirmedLoadNotice,
+  STEP_LOAD_OWED_WEIGHT_ON,
+  STEP_LOAD_REFUSED_LINK_LOST,
+  STEP_LOAD_REFUSED_WEIGHT_ON,
   stepChangeClearsStepLoadRefusal,
   stepLoadMessage,
   stepLoadAnswerEffect,
   WeightLoad,
 } from '../utils/motorCommands';
+import {
+  flaggedStepLoadMessages,
+  noteOwnSession,
+  OwedLoadSession,
+  OwedStepLoad,
+  isCommandDaemonReading,
+  weightForChosenLifter,
+  type OwedEmptied,
+  type OwedFrameResult,
+  type OwedLoadFrame,
+  type OwnSessionChanges,
+  type StepLoadParts,
+  type StepLoadRequests,
+} from '../utils/owedStepLoad';
 import {
   autoLogReps,
   decideRepsToLog,
@@ -323,7 +346,8 @@ export function useSwonalState() {
   const tonalSyncWsSeqRef = useRef(0);
   /**
    * session_state messages received: a bootstrap reply older than one of them doesn't apply its session (an older
-   * snapshot's session would undo the newer one, and its end could clear a live declaration).
+   * snapshot's session would undo the newer one, its end could clear a live declaration, and it can't move the
+   * owed step load's session, sessionSeenForOwedLoad).
    */
   const sessionStateWsSeqRef = useRef(0);
   const serverModeRef = useRef<'kiosk' | 'sync-hub'>('kiosk');
@@ -408,23 +432,130 @@ export function useSwonalState() {
   // a voice "complete set") or a step taken meanwhile must not move it on, or the start's reply would find the seq
   // moved and leave the old routine shown over the new workout's session.
   const startsInFlightRef = useRef(0);
+  /** The sessions this client started or finished itself: another client's session change drops the owed load. */
+  const ownSessionChangesRef = useRef<OwnSessionChanges>({ started: [], finished: [] });
+  /** The shared session the owed step load was last checked against (sessionSeenForOwedLoad). */
+  const [owedLoadSession] = useState(() => new OwedLoadSession());
   // What the lifter is told about a motor change the kiosk owes or the server refused, or a start or finish that
   // failed.
   const [motorNotice, setMotorNotice] = useState<string | null>(null);
   const motorNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // The step_load id a shown notice is about, so the step load going out later clears that notice and no other.
   const motorNoticeStepLoadIdRef = useRef<string | null>(null);
-  // The notice kept until the step changes (a step's load that was refused and nothing loads later), or null. A
-  // passing notice shown over it gives way to it again when it clears.
+  // The step loads sent for the step shown, newest first: each step load starts it again, a lifter switch's weight
+  // (same step) adds the ones it followed, and a step change drops those sent before it. An AUTO_UNKNOWN refusal of
+  // any of them is shown, whatever order the answers come in: a newer weight-only load doesn't load the attachment
+  // the refused one didn't.
+  const stepLoadsForStepRef = useRef<readonly SentStepLoad[]>([]);
+  // The notice kept until the step changes (a step's load that was refused, or is owed until the weight is off), or
+  // null. A passing notice shown over it gives way to it again when it clears.
   const motorNoticeStickyRef = useRef<string | null>(null);
-  // App loads sent flagged so far (appLoadSeqRef), when the kept notice was shown and when the last step change was
-  // handled: a step change clears only a kept notice about loads sent before it (stepChangeClearsStepLoadRefusal).
+  // App loads sent so far, flagged or as step loads (appLoadSeqRef), when the kept notice was shown and when the last
+  // step change was handled: a step change clears only a kept notice about loads sent before it
+  // (stepChangeClearsStepLoadRefusal).
   const appLoadSeqRef = useRef(0);
   const motorNoticeStickySeqRef = useRef(0);
   const appLoadSeqAtStepChangeRef = useRef(0);
+  // Where step loads go out flagged (server-app): a step's attachment or weight refused because the weight was on,
+  // owed until live frames received after the refusal have read the weight off for a moment (see OwedStepLoad). Made
+  // once, like the declaration below.
+  const owedStepLoadRef = useRef<OwedStepLoad | null>(null);
+  if (owedStepLoadRef.current === null) owedStepLoadRef.current = new OwedStepLoad();
+  const owedStepLoad = owedStepLoadRef.current;
+  // Messages received on the socket so far: a frame owes its delivery only to a refusal received before it.
+  const wsMessageSeqRef = useRef(0);
+  /**
+   * The owed step load was dropped before it went out ([dropped]: something was owed): its kept notice now says
+   * it won't load, [linkLost] after a link loss. Only replaces the owed notice, keeping when it was shown.
+   */
+  const owedLoadDropped = useCallback((dropped: boolean, linkLost: boolean) => {
+    if (!dropped || motorNoticeStickyRef.current !== STEP_LOAD_OWED_WEIGHT_ON) return;
+    const notice = linkLost ? STEP_LOAD_REFUSED_LINK_LOST : STEP_LOAD_REFUSED_WEIGHT_ON;
+    motorNoticeStickyRef.current = notice;
+    // A passing notice shown over it gives way to it on its own timer.
+    if (!motorNoticeTimerRef.current) setMotorNotice(notice);
+  }, []);
+  /**
+   * An owed load's delivery the motor didn't take for another reason than the weight being on (OwedStepLoad
+   * deliveryFailed): its kept notice now says it didn't load and to set it by hand. Only replaces the owed notice.
+   */
+  const owedLoadFailed = useCallback(() => {
+    if (motorNoticeStickyRef.current !== STEP_LOAD_OWED_WEIGHT_ON) return;
+    motorNoticeStickyRef.current = STEP_LOAD_NOT_LOADED;
+    // A passing notice shown over it (the refusal's own, say) gives way to it on its own timer.
+    if (!motorNoticeTimerRef.current) setMotorNotice(STEP_LOAD_NOT_LOADED);
+  }, []);
+  /**
+   * Nothing is owed any more and nothing is wrong (it loaded, the lifter set it, or a newer step replaced it):
+   * the kept notice that it loads once the weight is off no longer holds.
+   */
+  const clearOwedNotice = useCallback(() => {
+    if (motorNoticeStickyRef.current !== STEP_LOAD_OWED_WEIGHT_ON) return;
+    motorNoticeStickyRef.current = null;
+    // A passing notice shown over it is left to its own timer.
+    if (!motorNoticeTimerRef.current) setMotorNotice(null);
+  }, []);
+  /**
+   * Only frames showed the owed load on the motor (OwedStepLoad: unconfirmed): a value someone else set after this
+   * client's was refused, or (only should a daemon's frames stop saying load_acks once something is owed: nothing is
+   * owed with a daemon that doesn't say it) a delivery that named no request: whether it is on the motor isn't known,
+   * so its kept notice says so and to check the weight.
+   * It stays until the lifter dismisses it or a later delivery is confirmed, the step change included. Only replaces
+   * the owed notice.
+   */
+  const owedLoadUnconfirmed = useCallback(() => {
+    if (motorNoticeStickyRef.current !== STEP_LOAD_OWED_WEIGHT_ON) return;
+    // From a daemon that answers loads, only a value someone else set after this client's was refused leaves one
+    // unconfirmed (a refusal while a frame showed it, or a frame settling what was owed).
+    const notice = owedStepLoad.answersLoads ? STEP_LOAD_UNCONFIRMED_REFUSED : STEP_LOAD_UNCONFIRMED;
+    motorNoticeStickyRef.current = notice;
+    if (!motorNoticeTimerRef.current) setMotorNotice(notice);
+  }, [owedStepLoad]);
+  /**
+   * The daemon confirmed a delivery loaded (its load_applied): the owed notice goes, and so does one saying an earlier
+   * delivery couldn't be confirmed.
+   */
+  const owedLoadConfirmed = useCallback(() => {
+    const sticky = motorNoticeStickyRef.current;
+    if (sticky !== STEP_LOAD_OWED_WEIGHT_ON && !isUnconfirmedLoadNotice(sticky)) return;
+    motorNoticeStickyRef.current = null;
+    if (!motorNoticeTimerRef.current) setMotorNotice(null);
+  }, []);
+  /** The lifter dismissed the notice that a delivery couldn't be confirmed (nothing else dismisses a notice). */
+  const dismissUnconfirmedLoad = useCallback(() => {
+    if (!isUnconfirmedLoadNotice(motorNoticeStickyRef.current)) return;
+    motorNoticeStickyRef.current = null;
+    if (!motorNoticeTimerRef.current) setMotorNotice(null);
+  }, []);
+  /**
+   * Nothing is owed any more ([how]): all of it went, was replaced or was set by the lifter ('clean': its notice
+   * goes), a part of it had been dropped first ('partial': the lifter is told it wasn't all loaded), or only frames
+   * showed a delivered part ('unconfirmed': the lifter is told it couldn't be confirmed).
+   */
+  const owedLoadEmptied = useCallback(
+    (how: OwedEmptied) => {
+      if (how === 'partial') owedLoadDropped(true, false);
+      else if (how === 'unconfirmed') owedLoadUnconfirmed();
+      else if (how === 'clean') clearOwedNotice();
+    },
+    [owedLoadDropped, owedLoadUnconfirmed, clearOwedNotice]
+  );
+  /**
+   * The shared session is now [next] (a session_state, or a bootstrap reply no session_state came after, whichever
+   * comes first). When another client ended the one seen before (finished it, or started another in its place), a
+   * step load owed here was for that workout, so it is dropped (sessionChangeDropsOwedLoad).
+   */
+  const sessionSeenForOwedLoad = useCallback(
+    (next: string | null) => {
+      if (owedLoadSession.seen(next, ownSessionChangesRef.current)) {
+        owedLoadDropped(owedStepLoad.clear(), false);
+      }
+    },
+    [owedLoadSession, owedStepLoad, owedLoadDropped]
+  );
   // Whether the server that served this page holds step loads (its daemon_status says stepLoads): a kiosk does.
   // server-app (and an older kiosk) doesn't: the app's loads then go to it as flagged set_accessory and set_weight,
-  // refused while the weight is on and never sent later.
+  // refused while the weight is on; a refused part is owed until the weight is off ([owedStepLoad]).
   const stepLoadsSupportedRef = useRef(false);
   // Whether the last set_weight and the last set_accessory this client sent were each an app-made one sent flagged
   // (not the lifter's own pick), so a refusal of it says the step's load was not loaded rather than "turn the weight
@@ -602,18 +733,80 @@ export function useSwonalState() {
   // The step shown, without the lifter: a lifter switch leaves the step, and a refused load of it, as they were.
   const stepKey = `${currentStepIdx}:${activeExercise?.id ?? 'none'}`;
   useEffect(() => {
-    // New routine step or exercise: a notice that the previous step's load was refused no longer holds (not one
-    // about this step's own loads, refused before this effect ran).
+    // New routine step or exercise, or a workout started or ended (new routineSteps, even on the same step index and
+    // exercise): a notice that the previous step's load was refused no longer holds (not one about this step's own
+    // loads, refused before this effect ran).
+    // One saying a delivery couldn't be confirmed stays: whether that load is on the motor still isn't known, and the
+    // lifter dismisses it.
     if (
       motorNoticeStickyRef.current &&
+      !isUnconfirmedLoadNotice(motorNoticeStickyRef.current) &&
       stepChangeClearsStepLoadRefusal(motorNoticeStickySeqRef.current, appLoadSeqAtStepChangeRef.current)
     ) {
       motorNoticeStickyRef.current = null;
       // A passing notice shown over it clears on its own timer.
       if (!motorNoticeTimerRef.current) setMotorNotice(null);
     }
+    // Step loads sent before the step change before this one were for a step no longer shown. A step change that sends
+    // none (a partner rotation's) keeps only those sent since that one: a lifter switch's, which carry no AUTO step and
+    // are never refused AUTO_UNKNOWN.
+    stepLoadsForStepRef.current = stepLoadsForStepRef.current.filter(
+      (load) => load.seq > appLoadSeqAtStepChangeRef.current
+    );
     appLoadSeqAtStepChangeRef.current = appLoadSeqRef.current;
-  }, [stepKey]);
+  }, [stepKey, routineSteps]);
+  // Another lifter is active: a step weight owed since the weight was on was the previous lifter's, so it is
+  // dropped (server-app would refuse it too, as its weight names that lifter). The step's owed attachment stays. The lifter the server
+  // last named: wherever a new one comes in (a session_state, the bootstrap's snapshot) it is dropped there, before
+  // the render (sessionLifterSeen); this effect covers the rest.
+  const sessionLifterRef = useRef(sessionState.activeUserId);
+  /**
+   * The lifter last chosen, by this client's own switch (before the server reports it) or named by the server, and
+   * how many times that changed. A set log takes both before it is posted: a step load it records after another
+   * lifter was chosen meanwhile is not that lifter's to owe ([sendStepIntent]'s lifterSeq).
+   */
+  const chosenLifterRef = useRef<string | null>(
+    typeof sessionState.activeUserId === 'string' && sessionState.activeUserId !== '' ? sessionState.activeUserId : null
+  );
+  const lifterChangeSeqRef = useRef(0);
+  const lifterChosen = useCallback(
+    (next: string) => {
+      // None named yet ('' until the bootstrap): nothing chosen.
+      if (next === '' || chosenLifterRef.current === next) return;
+      chosenLifterRef.current = next;
+      lifterChangeSeqRef.current += 1;
+      // The owed step weight was the previous lifter's: dropped here, in the same call, before anything is awaited or
+      // rendered, so a weight-off reading already on its way can't send it for this lifter (the server checks only
+      // that the weight is off, not whose load it is). The owed attachment stays; a switch's own suggested weight
+      // for this lifter goes out after this.
+      owedLoadEmptied(owedStepLoad.lifterChanged());
+    },
+    [owedStepLoad, owedLoadEmptied]
+  );
+  const sessionLifter = sessionState.activeUserId;
+  useEffect(() => {
+    if (sessionLifterRef.current === sessionLifter) return;
+    sessionLifterRef.current = sessionLifter;
+    if (typeof sessionLifter === 'string') lifterChosen(sessionLifter);
+    owedLoadEmptied(owedStepLoad.lifterChanged());
+  }, [sessionLifter, owedStepLoad, owedLoadEmptied, lifterChosen]);
+  /**
+   * The server named [next] as the active lifter (a session_state, or the bootstrap's snapshot applied): another one
+   * than it last named drops the owed step weight at once, before a weight-off frame handled ahead of the render (and
+   * the effect above) could send the previous lifter's weight for the new one.
+   */
+  const sessionLifterSeen = useCallback(
+    (next: unknown) => {
+      if (typeof next !== 'string') return;
+      // Chosen again even when the server names the lifter it last named: a switch made here that never reached it
+      // (the socket dropped, say) leaves this lifter the chosen one, so their own set logs' weights still load.
+      lifterChosen(next);
+      if (next === sessionLifterRef.current) return;
+      sessionLifterRef.current = next;
+      owedLoadEmptied(owedStepLoad.lifterChanged());
+    },
+    [owedStepLoad, owedLoadEmptied, lifterChosen]
+  );
   // The shared session as last reported by the server (bootstrap or `session_state`).
   const sharedSessionIdRef = useRef<string | null>(null);
   // The session this client's own finish ends, noted before that finish goes out (and restored if it fails): its
@@ -776,8 +969,11 @@ export function useSwonalState() {
       noteOwnerOpen(storage, declarationOwnerId);
       void takeOverIfLeftBehind(storage, channel, declarationOwnerId, () => cancelled).then((leftBehind) => {
         if (!leftBehind || cancelled) return;
-        const { owner, held, unsavedClearLink, unsavedClearOwners } = leftBehindDeclaration(storage);
-        accessoryDeclaration.leftBehind(owner, unsavedClearOwners, held);
+        const { owner, held, unsavedClearLink, unsavedClearOwners, unsavedClearPending } =
+          leftBehindDeclaration(storage);
+        // One whose clear went out with no reply yet (unsavedClearPending) is sent again once the link is up, the
+        // same one included: it may never have reached the daemon.
+        accessoryDeclaration.leftBehind(owner, unsavedClearOwners, held, unsavedClearPending);
         // A clear the daemon couldn't save is sent again only once a daemon link other than the one it failed on is
         // seen: now, if one is up already, or else on the next daemon_status (see missedDaemonLinkDrop).
         if (unsavedClearLink) {
@@ -800,24 +996,29 @@ export function useSwonalState() {
   /**
    * Shows [notice] for a few seconds; [stepLoadId] when it is about that step load (see stepLoadStatusNotice).
    * [untilStepChanges]: kept until the step changes (or another kept notice replaces it) instead; a passing
-   * notice shown meanwhile gives way to it again after its few seconds.
+   * notice shown meanwhile gives way to it again after its few seconds. [stickySeq]: appLoadSeqRef when the load it
+   * is about was sent (stepChangeClearsStepLoadRefusal); defaults to now.
    */
-  const showMotorNotice = useCallback((notice: string, stepLoadId: string | null = null, untilStepChanges = false) => {
-    if (motorNoticeTimerRef.current) clearTimeout(motorNoticeTimerRef.current);
-    motorNoticeTimerRef.current = null;
-    motorNoticeStepLoadIdRef.current = stepLoadId;
-    setMotorNotice(notice);
-    if (untilStepChanges) {
-      motorNoticeStickyRef.current = notice;
-      motorNoticeStickySeqRef.current = appLoadSeqRef.current;
-      return;
-    }
-    motorNoticeTimerRef.current = setTimeout(() => {
+  const showMotorNotice = useCallback(
+    (notice: string, stepLoadId: string | null = null, untilStepChanges = false, stickySeq?: number) => {
+      if (motorNoticeTimerRef.current) clearTimeout(motorNoticeTimerRef.current);
       motorNoticeTimerRef.current = null;
-      motorNoticeStepLoadIdRef.current = null;
-      setMotorNotice(motorNoticeStickyRef.current);
-    }, 5000);
-  }, []);
+      motorNoticeStepLoadIdRef.current = stepLoadId;
+      setMotorNotice(notice);
+      if (untilStepChanges) {
+        motorNoticeStickyRef.current = notice;
+        // appLoadSeqRef when the load it is about was sent ([stickySeq]), else now.
+        motorNoticeStickySeqRef.current = stickySeq ?? appLoadSeqRef.current;
+        return;
+      }
+      motorNoticeTimerRef.current = setTimeout(() => {
+        motorNoticeTimerRef.current = null;
+        motorNoticeStepLoadIdRef.current = null;
+        setMotorNotice(motorNoticeStickyRef.current);
+      }, 5000);
+    },
+    []
+  );
   useEffect(
     () => () => {
       if (motorNoticeTimerRef.current) clearTimeout(motorNoticeTimerRef.current);
@@ -826,16 +1027,46 @@ export function useSwonalState() {
   );
 
   /**
+   * Sends a step's attachment and weight (either may be null) flagged require_disengaged on [ws], as server-app
+   * (or an older kiosk) gets them: a step load, or the delivery of an owed one. Refused while the weight is on. A
+   * delivery isn't counted as a new app load (appLoadSeqRef): a refusal of it keeps its step load's notice seq, so
+   * the next step change clears that notice.
+   */
+  const sendFlaggedStepLoad = useCallback(
+    (ws: WebSocket, { accessory, load }: StepLoadParts, requests?: StepLoadRequests) => {
+      if (accessory) lastLoadWasAppRef.current.set_accessory = true;
+      if (load) lastLoadWasAppRef.current.set_weight = true;
+      if (accessory) {
+        // A declaration this client holds moves to this step's attachment before the attachment goes out.
+        const declaration = accessoryDeclaration.stepAttachmentSent(accessory);
+        if (declaration) ws.send(JSON.stringify(declaration));
+      }
+      // The attachment, then the weight, each flagged: never an enable (flaggedStepLoadMessages).
+      for (const message of flaggedStepLoadMessages({ accessory, load }, requests)) ws.send(JSON.stringify(message));
+    },
+    [accessoryDeclaration]
+  );
+
+  /**
    * Asks for a step's attachment and weight (either may be null): the app's own loads all go out this way, and
    * this client never turns the weight off for one. A kiosk sends it while the weight is off and owes it while the
    * weight is on; [userId]: the lifter it is for, so the kiosk drops it if another lifter is active by then.
-   * server-app gets the two loads flagged and refuses them while the weight is on: the lifter is told the step's
-   * load was not loaded, and a refused attachment is declared to the daemon ([accessoryDeclaration]) so a button
-   * press can't engage on the old one. Either way this client keeps no load of its own: no load is resent (a
-   * reconnect re-sends only a held attachment declaration). False when the socket is closed (nothing was sent).
+   * server-app gets the two loads flagged and refuses them while the weight is on: a refused part is owed
+   * ([owedStepLoad]) and sent once live frames have read the weight off for a moment (the lifter is told it loads
+   * then), and a refused attachment is declared to the daemon ([accessoryDeclaration]) so a button press can't
+   * engage on the old one meanwhile. Nothing owed survives a step change, a finish or a link loss, and a reconnect
+   * re-sends only a held attachment declaration. [sessionId]: the workout it is for (null: Free Lift), when the caller
+   * knows it ahead of the server's report (a workout start's reply, a set log's own); server-app refuses a weight for a
+   * lifter or workout no longer current when it receives it. False when the socket is closed (nothing was sent).
    */
   const sendStepIntent = useCallback(
-    (accessory: AccessoryType | null, load: WeightLoad | null, userId?: string): boolean => {
+    (
+      accessory: AccessoryType | null,
+      load: WeightLoad | null,
+      userId?: string,
+      lifterSeq?: number,
+      sessionId?: string | null
+    ): boolean => {
       const ws = wsRef.current;
       if (!ws || ws.readyState !== WebSocket.OPEN) return false;
       // A Docker Sync Hub has no local motor daemon; workouts are queued for the Tonal kiosk instead,
@@ -847,24 +1078,36 @@ export function useSwonalState() {
         stepLoadCounterRef.current += 1;
         const id = `${STEP_LOAD_ID_PREFIX}-${stepLoadCounterRef.current}`;
         lastStepLoadIdRef.current = id;
+        // Counted as a flagged load is: a refusal kept until the step changes (AUTO_UNKNOWN) can come back before
+        // the step change that sent it is handled, and must outlast it.
+        appLoadSeqRef.current += 1;
+        stepLoadsForStepRef.current = [{ id, seq: appLoadSeqRef.current }];
         ws.send(JSON.stringify(stepLoadMessage(id, userId, accessory, load)));
         return true;
       }
       // server-app or an older kiosk: flagged, so it refuses them under load instead of turning the weight off.
       lastStepLoadIdRef.current = null;
-      if (accessory) lastLoadWasAppRef.current.set_accessory = true;
-      if (load) lastLoadWasAppRef.current.set_weight = true;
+      // For the step shown (workoutStartSeqRef, bumped before a step change sends its load): a part refused because
+      // the weight is on is owed for it. It replaces what this step owed of those parts, or all another step owed.
+      // What it replaced was owed and isn't now: its "loads once the weight is off" notice goes with it.
+      // A weight asked for across an await (a set log's next step, a workout start's first, a switch's suggested
+      // weight: lifterSeq) with another lifter chosen since is left out: never sent, nor owed, for a lifter who
+      // didn't choose it. The step's attachment still goes.
+      const forLifter = weightForChosenLifter(load, userId, lifterSeq, lifterChangeSeqRef.current, chosenLifterRef.current);
+      // Named for what it is for, owed or not: its lifter (the one asked for, else the one chosen here) and workout
+      // (the one asked for, else the one the server last reported; null: Free Lift). server-app refuses it on receipt
+      // (NOT_CURRENT) if either isn't the current one there by then, so a delivery that reaches it after a switch or
+      // another workout is committed never loads; one it forwarded before that isn't undone (known limit).
+      const lifter = userId || chosenLifterRef.current;
+      const forSessionId = sessionId !== undefined ? sessionId : sharedSessionIdRef.current;
+      const sentLoad = forLifter && lifter ? { ...forLifter, forUserId: lifter, forSessionId } : forLifter;
+      owedLoadEmptied(owedStepLoad.sent(accessory, sentLoad, workoutStartSeqRef.current, performance.now()));
+      if (!accessory && !sentLoad) return true;
       appLoadSeqRef.current += 1;
-      if (accessory) {
-        // A declaration this client holds moves to this step's attachment before the attachment goes out.
-        const declaration = accessoryDeclaration.stepAttachmentSent(accessory);
-        if (declaration) ws.send(JSON.stringify(declaration));
-        ws.send(JSON.stringify(setAccessoryMessage(accessory, true)));
-      }
-      if (load) ws.send(JSON.stringify(setWeightMessage(load.weightLb, load.mode, load.modifierPct, true)));
+      sendFlaggedStepLoad(ws, { accessory, load: sentLoad });
       return true;
     },
-    [accessoryDeclaration]
+    [owedStepLoad, sendFlaggedStepLoad, owedLoadEmptied]
   );
 
   const refreshBootstrap = useCallback(async () => {
@@ -927,8 +1170,12 @@ export function useSwonalState() {
       setExercisesLoaded(true);
       setTemplates(data.templates);
       // A session_state since this was asked for may be newer, and was applied as it came: this snapshot's session
-      // would undo it, and an older snapshot's end (none yet) would clear a declaration made since for that session.
+      // (its workout and lifter) would undo it, its older lifter would drop the newer one's owed weight, and an older
+      // snapshot's end (none yet) would clear a declaration made since for that session.
       if (sessionStateWsSeqRef.current === sessionStateSeqAtStart) {
+        // Its lifter, if another, drops the owed step weight before it is committed (sessionLifterSeen).
+        sessionLifterSeen(data.sessionState?.activeUserId);
+        sessionSeenForOwedLoad(data.sessionState?.activeSessionId ?? null);
         applySharedSessionId(data.sessionState?.activeSessionId);
         setSessionState(data.sessionState);
       }
@@ -966,7 +1213,7 @@ export function useSwonalState() {
         }
       }
     }
-  }, [applySharedSessionId, applyHeartRate]);
+  }, [applySharedSessionId, applyHeartRate, sessionSeenForOwedLoad, sessionLifterSeen]);
 
   const refreshUserHistory = useCallback(async (userId: string) => {
     if (!userId) return;
@@ -1141,7 +1388,58 @@ export function useSwonalState() {
         }, 2000);
       };
 
+      /**
+       * A live reading of the command daemon (isCommandDaemonReading: its relayed frame, or a daemon_decision while a
+       * paired kiosk's frames are shown) at message [messageSeq]: what it does to the step load owed here.
+       */
+      const owedLoadReading = (reading: OwedLoadFrame, messageSeq: number) => {
+        // A step load owed since the weight was on goes out once live frames received after the refusal have
+        // read the weight off with the board link up for a moment, while this socket and the server's daemon
+        // link are up (OwedStepLoad). Flagged again: the daemon still refuses it if the weight came on since.
+        const owed = owedStepLoad.frame(
+          reading,
+          workoutStartSeqRef.current,
+          declarationLinkUpRef.current && ws.readyState === WebSocket.OPEN,
+          performance.now(),
+          messageSeq
+        );
+        if (owed && 'deliver' in owed) {
+          // Each part names the request the daemon's load_applied for it echoes, if it sends one (load_acks).
+          sendFlaggedStepLoad(ws, owed.deliver, owed.requests);
+          // Part of it was dropped since (a lifter change, or someone set it): not all of it loads. Otherwise its
+          // notice stays until it loaded (delivered below): the daemon may still refuse it.
+          if (owed.partial) owedLoadDropped(true, false);
+          return;
+        }
+        owedLoadEnded(owed);
+      };
+
+      /**
+       * What a reading, a load_applied ([confirmed]) or a refusal did to a delivery's wait ([result]): it loaded (its
+       * notice goes), only frames showed it, or it was dropped.
+       */
+      const owedLoadEnded = (owed: OwedFrameResult, confirmed = false) => {
+        if (owed && 'delivered' in owed) {
+          // It loaded, so its notice goes. Only the daemon's load_applied confirms it: that also clears a notice
+          // saying an earlier delivery couldn't be confirmed.
+          if (confirmed) owedLoadConfirmed();
+          else clearOwedNotice();
+        } else if (owed && 'unconfirmed' in owed) {
+          // Only frames showed it (an older daemon's, or someone else's value after this client's was refused): not
+          // known to be on the motor, and the lifter is told to check the weight. A frame never clears the notice.
+          owedLoadUnconfirmed();
+        } else if (owed && 'satisfied' in owed) {
+          // Someone else set the owed attachment, which a frame shows for sure: nothing left to load, nothing wrong.
+          clearOwedNotice();
+        } else if (owed && 'dropped' in owed) {
+          // Dropped. Also on a tapped Start or Finish (it moves the step on before its request goes out): if
+          // that fails and the step stays, the lifter is told it won't load. A real step change clears it.
+          owedLoadDropped(true, owed.dropped === 'link');
+        }
+      };
+
       ws.onmessage = (event) => {
+        const messageSeq = ++wsMessageSeqRef.current;
         try {
           const msg = JSON.parse(event.data);
           if (msg.type === 'telemetry') {
@@ -1156,6 +1454,8 @@ export function useSwonalState() {
             if (!frame.snapshot) {
               // A frame's attachment never clears this client's declaration (see AccessoryDeclaration): with a
               // paired kiosk streaming, it can be the kiosk's view rather than the daemon's.
+              // Only the command daemon's own frame counts for the owed step load (a paired kiosk's doesn't).
+              if (isCommandDaemonReading(frame, daemonLinkIdRef.current)) owedLoadReading(frame, messageSeq);
               if (frame.weight_enabled && !prevWeightEnabledRef.current) {
                 soundEngine.playWeightEngage();
               } else if (!frame.weight_enabled && prevWeightEnabledRef.current) {
@@ -1244,6 +1544,13 @@ export function useSwonalState() {
               lastTelemetryCommitMsRef.current = now;
               setTelemetry(frame);
             }
+          } else if (msg.type === 'load_applied') {
+            // The daemon's write of this client's flagged load returned (server-app sends it to its sender only):
+            // a delivery's part it names loaded. A frame showing it first doesn't say so (OwedStepLoad.applied).
+            owedLoadEnded(owedStepLoad.applied(msg.command, msg.request), true);
+          } else if (msg.type === 'daemon_decision') {
+            // The command daemon's own reading while a paired kiosk's frames are shown (server-app's daemonDecision).
+            if (isCommandDaemonReading(msg, daemonLinkIdRef.current)) owedLoadReading(msg, messageSeq);
           } else if (msg.type === 'daemon_status') {
             setDaemonConnected(Boolean(msg.connected));
             stepLoadsSupportedRef.current = msg.stepLoads === true;
@@ -1256,6 +1563,8 @@ export function useSwonalState() {
               // that drop is noted now, as if seen ([missedDaemonLinkDrop]).
               if (missedDaemonLinkDrop(daemonLinkIdRef.current, msg.daemonLinkId)) {
                 accessoryDeclaration.linkDropped(true);
+                // Nothing owed survives a link drop: the daemon that came back may have restarted.
+                owedLoadDropped(owedStepLoad.clear(), true);
               }
               daemonLinkIdRef.current = typeof msg.daemonLinkId === 'string' ? msg.daemonLinkId : null;
               const declaration = accessoryDeclaration.reconnected();
@@ -1264,6 +1573,8 @@ export function useSwonalState() {
               declarationLinkUpRef.current = false;
               daemonLinkIdRef.current = null;
               accessoryDeclaration.linkDropped(true);
+              // The server's daemon link is down (or a kiosk holds step loads itself): nothing stays owed.
+              owedLoadDropped(owedStepLoad.clear(), true);
             }
           } else if (msg.type === 'accessory_expectation') {
             // The daemon's reply to a declaration (any client's: the server relays it to all). NOT_OWNER: it
@@ -1281,19 +1592,25 @@ export function useSwonalState() {
           } else if (msg.type === 'heart_rate') {
             applyHeartRate((msg.heartRate as HeartRateLive | null | undefined) ?? null, true);
           } else if (msg.type === 'step_load_status') {
-            // Only the answer to this client's newest step load: an older one was replaced by it here.
+            // Only the answer to this client's newest step load: an older one was replaced by it here. Except an
+            // AUTO_UNKNOWN refusal of one sent for the step shown (stepLoadsForStepRef), which still holds.
             const status = msg as StepLoadStatus;
-            const effect = stepLoadAnswerEffect(status, lastStepLoadIdRef.current, motorNoticeStepLoadIdRef.current);
+            const effect = stepLoadAnswerEffect(
+              status,
+              lastStepLoadIdRef.current,
+              motorNoticeStepLoadIdRef.current,
+              stepLoadsForStepRef.current
+            );
             if (effect === 'clear') {
               // The newest load went out: a "loads when you turn the weight off" for it, or for one it replaced,
-              // no longer holds.
+              // no longer holds. A refusal kept until the step changes (AUTO_UNKNOWN) stays: a newer load for the
+              // same step (a lifter switch's weight) doesn't load what the refused one didn't.
               if (motorNoticeTimerRef.current) clearTimeout(motorNoticeTimerRef.current);
               motorNoticeTimerRef.current = null;
               motorNoticeStepLoadIdRef.current = null;
-              motorNoticeStickyRef.current = null;
-              setMotorNotice(null);
+              setMotorNotice(motorNoticeStickyRef.current);
             } else if (effect) {
-              showMotorNotice(effect.show, status.id);
+              showMotorNotice(effect.show, status.id, effect.untilStepChanges === true, effect.sentAtSeq);
             }
           } else if (msg.type === 'error') {
             if (msg.command === 'expect_accessory') {
@@ -1302,10 +1619,59 @@ export function useSwonalState() {
               if (msg.code === 'LINK_LOST') accessoryDeclaration.notSent();
               return;
             }
-            const notice = refusalNotice(msg, lastLoadWasAppRef.current);
-            // A step's load refused (under load, or the link down): nothing loads it later, so the lifter is told
-            // until the step changes.
-            if (notice) showMotorNotice(notice, null, isStepLoadRefusal(notice));
+            // Any load refused because the motor link is down (this client's or not): nothing owed survives it.
+            if (msg.code === 'LINK_LOST' && (msg.command === 'set_weight' || msg.command === 'set_accessory')) {
+              owedLoadDropped(owedStepLoad.clear(), true);
+            }
+            // An owed load's delivery the motor didn't take for another reason than the weight being on (an error
+            // naming no command, as for a weight outside the daemon's bounds, or another code): not loaded, never
+            // sent again, and the lifter is told to set it.
+            const otherError = msg.code !== 'ENGAGED' && msg.code !== 'LINK_LOST';
+            if (otherError && msg.origin === undefined) {
+              const part = msg.command === 'set_weight' || msg.command === 'set_accessory' ? msg.command : null;
+              if (
+                (part !== null || msg.command === undefined) &&
+                owedStepLoad.deliveryFailed(part, workoutStartSeqRef.current, performance.now())
+              ) {
+                owedLoadFailed();
+              }
+            }
+            let notice = refusalNotice(msg, lastLoadWasAppRef.current);
+            // A step's load refused because the weight is on is owed for the step shown: it goes out once the
+            // weight is off (OwedStepLoad), and the lifter is told so. A part a live frame already shows on the
+            // motor (a step that keeps the weight, refused anyway under load, or someone else's write) has nothing
+            // to load: an attachment it shows is set, but for a weight only that frame shows it, so the lifter is told
+            // to check the weight. Only with
+            // a daemon link id (server-app's daemon_status): an older kiosk serving this page sends none, and its
+            // readings never count (isCommandDaemonReading), so the lifter is told to set it instead. And only with
+            // a daemon that answers loads (load_acks, added after require_disengaged, so one that sends it honours
+            // the flag): a delivery is a send of its own, and a daemon older than the flag would run it even if the
+            // weight came on just before it, so with one that doesn't say so nothing is owed and the lifter sets it.
+            if (
+              notice === STEP_LOAD_REFUSED_WEIGHT_ON &&
+              daemonLinkIdRef.current !== null &&
+              owedStepLoad.answersLoads
+            ) {
+              const owed = owedStepLoad.refused(
+                msg.command,
+                msg.code,
+                workoutStartSeqRef.current,
+                performance.now(),
+                messageSeq
+              );
+              // Unconfirmed: kept as a delivery's unconfirmed notice is, until dismissed or a delivery is confirmed.
+              if (owed === 'owed') notice = STEP_LOAD_OWED_WEIGHT_ON;
+              else if (owed === 'unconfirmed') notice = STEP_LOAD_UNCONFIRMED_REFUSED;
+              else if (owed === 'applied') {
+                notice = null;
+                // It ended a delivery's wait for a part that waited for its load_applied (someone else set it first):
+                // unconfirmed, as this one's own write never ran.
+                owedLoadEnded(owedStepLoad.takeRefusalEnd());
+              }
+            }
+            // A step's load refused (under load, or the link down): the lifter is told until the step changes, or
+            // (owed) until it goes out; one only a frame shows, until it is dismissed or a delivery confirmed.
+            if (notice) showMotorNotice(notice, null, isStepLoadRefusal(notice) || isUnconfirmedLoadNotice(notice));
             // A step's attachment refused: declared (until the step changes, the lifter picks one, or the workout
             // ends), so a Smart Handle / Bar press can't start the step on the old one.
             if (notice && isStepLoadRefusal(notice) && msg.command === 'set_accessory') {
@@ -1313,8 +1679,14 @@ export function useSwonalState() {
               if (declaration) ws.send(JSON.stringify(declaration));
             }
           } else if (msg.type === 'session_state') {
+            // Another lifter: an owed step weight was the previous one's. Dropped now, before a weight-off frame
+            // handled ahead of the render could send it (the effect on the shown lifter covers other changes).
+            // Compared with the lifter the server last named, not the one shown (that falls back to the first).
+            sessionLifterSeen((msg.state as SharedSessionState | undefined)?.activeUserId);
+            const nextSessionId = (msg.state as SharedSessionState | undefined)?.activeSessionId ?? null;
             sessionStateWsSeqRef.current += 1;
-            applySharedSessionId((msg.state as SharedSessionState | undefined)?.activeSessionId);
+            sessionSeenForOwedLoad(nextSessionId);
+            applySharedSessionId(nextSessionId);
             setSessionState(msg.state);
           } else if (msg.type === 'workout_queued') {
             setSessionState((prev) => ({ ...prev, queuedWorkout: msg.workout }));
@@ -1383,6 +1755,8 @@ export function useSwonalState() {
         setWsConnected(false);
         declarationLinkUpRef.current = false;
         accessoryDeclaration.linkDropped();
+        // This client's link is gone: nothing stays owed (a reconnect would need fresh telemetry anyway).
+        owedLoadDropped(owedStepLoad.clear(), false);
         if (pingTimer) clearInterval(pingTimer);
         if (!closed) {
           reconnectTimer = setTimeout(connect, 2000);
@@ -1403,9 +1777,11 @@ export function useSwonalState() {
   const setWeight = useCallback(
     (weightLb: number, profile: DynamicMode = telemetry.profile_mode, modifierPct = telemetry.modifier_pct) => {
       lastLoadWasAppRef.current.set_weight = false;
+      // The lifter's own weight cancels a step weight owed since the weight was on.
+      owedLoadEmptied(owedStepLoad.lifterPicked('set_weight'));
       sendWs(setWeightMessage(weightLb, profile, modifierPct));
     },
-    [sendWs, telemetry.profile_mode, telemetry.modifier_pct]
+    [sendWs, owedStepLoad, owedLoadEmptied, telemetry.profile_mode, telemetry.modifier_pct]
   );
 
   const toggleWeight = useCallback(() => {
@@ -1433,11 +1809,13 @@ export function useSwonalState() {
       lastLoadWasAppRef.current.set_accessory = false;
       // The lifter's choice: a declaration this client holds moves to the pick, before the pick goes out.
       sendDeclaration(accessoryDeclaration.lifterPicked(accessory));
+      // It cancels a step attachment owed since the weight was on.
+      owedLoadEmptied(owedStepLoad.lifterPicked('set_accessory'));
       // Flagged: a remote pick changes the attachment only while the weight is off, and is refused under load
       // instead of turning the weight off (only the kiosk touchscreen's own pick does that).
       sendWs(setAccessoryMessage(accessory, true));
     },
-    [sendWs, sendDeclaration, accessoryDeclaration]
+    [sendWs, sendDeclaration, accessoryDeclaration, owedStepLoad, owedLoadEmptied]
   );
 
   const alignMockArmsToExercise = useCallback(
@@ -1469,6 +1847,11 @@ export function useSwonalState() {
         showMotorNotice(NOT_CONNECTED);
         return;
       }
+      // Chosen here before the server says so: a set log still out for the previous lifter owes nothing for this one.
+      lifterChosen(userId);
+      // Taken after that, so only a later change drops this lifter's suggested weight: another lifter chosen while the
+      // records load, or a stale report of the previous one that the server's confirmation hasn't followed yet.
+      const lifterSeq = lifterChangeSeqRef.current;
       sendWs({ type: 'set_active_user', userId });
       // A step, exercise or workout change made while the records load moves this on: its weight is for an
       // exercise no longer shown, and as a step load it would replace that change's newer one.
@@ -1483,12 +1866,19 @@ export function useSwonalState() {
           const matchedPr = prs.find((p) => p.exerciseId === activeExercise.id);
           if (matchedPr && seq === workoutStartSeqRef.current && switchSeq === switchUserSeqRef.current) {
             const suggested = Math.max(5, Math.min(200, Math.round((matchedPr.maxWeightLb * 0.85) / 5) * 5));
+            const sameStepLoads = stepLoadsForStepRef.current;
             // For this lifter only: a kiosk drops it if another lifter is active by the time it arrives.
             const asked = sendStepIntent(
               null,
               { weightLb: suggested, mode: telemetry.profile_mode, modifierPct: telemetry.modifier_pct },
-              userId
+              userId,
+              lifterSeq
             );
+            // The same step: a refusal of a load it followed still speaks for this step. Only when a step load went
+            // out (it started the list again): a flagged load or a Sync Hub's no-op leaves the list as it was.
+            if (asked && stepLoadsForStepRef.current !== sameStepLoads) {
+              stepLoadsForStepRef.current = [...stepLoadsForStepRef.current, ...sameStepLoads];
+            }
             // The socket closed while the lifter's records were fetched: the switch went, its weight didn't.
             if (!asked) showMotorNotice(LOAD_NOT_SENT);
           }
@@ -1504,6 +1894,7 @@ export function useSwonalState() {
       showMotorNotice,
       telemetry.profile_mode,
       telemetry.modifier_pct,
+      lifterChosen,
     ]
   );
 
@@ -1592,6 +1983,12 @@ export function useSwonalState() {
       // Moved on before anything is awaited, as main did: a pick made while the start is out (the exercise library,
       // a voice change) is newer, and the start then leaves it alone; a set log already waiting doesn't advance.
       const seq = ++workoutStartSeqRef.current;
+      // Lifter changes counted before the start is out: another lifter chosen while it is (not the one it starts for,
+      // which the server makes active) means its first step's weight is never loaded or owed for them.
+      const lifterSeq = lifterChangeSeqRef.current;
+      // The workout the server last reported before the start went out: if it still is when the reply comes, the reply's
+      // workout is taken as the server's at once (below), as its session_state may come later.
+      const sessionBefore = sharedSessionIdRef.current;
       // The queued workout shown when the start was tapped: cleared once the start is accepted, by its queuedAt, so a
       // workout queued while the start was out (by another client or the coach) stays queued.
       const queuedWhenTapped = sessionState.queuedWorkout;
@@ -1625,6 +2022,12 @@ export function useSwonalState() {
         return 'failed';
       }
       const session = body as WorkoutSession | null;
+      if (session?.id) noteOwnSession(ownSessionChangesRef.current, 'started', session.id);
+      // The server made it the current workout before replying. Taken now, also when the lifter moved on meanwhile
+      // (below), so a step's load sent before its session_state arrives (Next, an exercise picked) names it, not the
+      // workout before, which server-app would refuse (NOT_CURRENT). Not if a session_state since already named another
+      // (a later start elsewhere): that one stays.
+      if (session?.id && sharedSessionIdRef.current === sessionBefore) applySharedSessionId(session.id);
       // The lifter moved on while it was out: the server started it (its session_state brings the session in), but
       // this client keeps the newer pick and asks for no load.
       if (seq !== workoutStartSeqRef.current) return 'started';
@@ -1652,8 +2055,11 @@ export function useSwonalState() {
         // For the lifter the workout was started for: dropped if another lifter is active by the time it arrives.
         const asked = sendStepIntent(
           ex ? resolveAccessory(ex.accessory, firstStep.accessory) : null,
-          { weightLb: firstStep.targetWeightLb, mode: firstStep.mode, modifierPct: firstStep.modifierPct },
-          targetUserId
+          routineStepLoad(firstStep),
+          targetUserId,
+          lifterSeq,
+          // The workout this reply started: its session_state may not be here yet.
+          session?.id ?? null
         );
         // The socket closed while the server started it: the workout stands, its first load wasn't asked for.
         if (!asked) showMotorNotice(LOAD_NOT_SENT);
@@ -1662,7 +2068,16 @@ export function useSwonalState() {
       }
       return 'started';
     },
-    [activeUser?.id, exercises, sessionState.queuedWorkout, sendWs, sendStepIntent, showMotorNotice, resetSetReps]
+    [
+      activeUser?.id,
+      exercises,
+      sessionState.queuedWorkout,
+      sendWs,
+      sendStepIntent,
+      showMotorNotice,
+      resetSetReps,
+      applySharedSessionId,
+    ]
   );
 
   /**
@@ -1723,6 +2138,7 @@ export function useSwonalState() {
           return false;
         }
         completed = body as WorkoutSession | null;
+        noteOwnSession(ownSessionChangesRef.current, 'finished', sessionId);
       }
       // Settled for every finish the server took, also one this client moved on from: its PRs never show in a
       // later workout's summary, and the routine list gets its last-done date. Only this session's PRs: one logged
@@ -1737,6 +2153,8 @@ export function useSwonalState() {
       // The workout is left: an attachment one of its steps owed is no longer shown, so its declaration is cleared
       // (the exercise's own attachment asked for below is declared again only if it is refused).
       sendDeclaration(accessoryDeclaration.workoutEnded());
+      // Nor is a step load the workout owed sent once the weight is off (the step change drops it too).
+      owedStepLoad.clear();
       // Back to a free lift: the exercise's own attachment instead of the routine item's pick. A free-lift
       // session keeps whatever attachment the lifter chose. Not once another client started a newer workout while
       // this finish was out (its session_state came first): that workout's first step's load stands.
@@ -1763,6 +2181,7 @@ export function useSwonalState() {
       sendStepIntent,
       sendDeclaration,
       accessoryDeclaration,
+      owedStepLoad,
       showMotorNotice,
       resetSetReps,
     ]
@@ -1782,6 +2201,11 @@ export function useSwonalState() {
       if (finishesInFlightRef.current > 0) return 'not_logged';
       // Who lifted it, taken before any await: the next step's load is for them only.
       const lifterId = activeUser.id;
+      // Lifter changes counted so far: one before the next step's load is recorded means it isn't owed for whoever
+      // is chosen then. Already one if another lifter was chosen than the one this set is logged for (a switch
+      // here, or one the server named, not rendered yet).
+      const chosen = chosenLifterRef.current;
+      const lifterSeq = chosen === null || chosen === lifterId ? lifterChangeSeqRef.current : -1;
       // The set this log is for: the prompt's, or the current one now (taken before any await, and in
       // the same tick as completeSet's single-flight key). If it ends while a request runs (another
       // client logs it, a routine starts, the exercise changes), this log applies nothing.
@@ -1909,18 +2333,22 @@ export function useSwonalState() {
           const nextStep = routineSteps[nextIdx];
           setSelectedExerciseId(nextStep.exerciseId);
           // The next step's load is asked for even with the weight on: a kiosk owes it until the weight is off,
-          // server-app refuses it (the lifter is told). On a partner rotation nothing is asked for, as on main: the server already set the next lifter's
-          // weight. Also when the response body was unreadable: a rotation can't be ruled out then.
+          // server-app refuses it and this client owes it until then. On a partner rotation nothing is asked for,
+          // as on main: the server already set the next lifter's weight. Also when the response body was unreadable:
+          // a rotation can't be ruled out then.
           if (!result.partnerRotation) {
             const ex = exercises.find((e) => e.id === nextStep.exerciseId);
             // For the lifter who logged the set: if another lifter became active while it was logged (a switch
             // keeps the session), a kiosk drops it instead of loading this lifter's next step for them. On
-            // server-app (or a kiosk without step loads) the two flagged loads name no lifter and go to whoever is
-            // active, only with the weight off on a daemon at v2.10.0 or later (known limit 19).
+            // server-app the flagged weight names this lifter and workout and is refused on receipt if either isn't
+            // the current one there by then; a kiosk without step loads doesn't check it (known limit 19). With another lifter
+            // chosen since this log began (lifterSeq), the weight is left out, never sent or owed for them.
             const asked = sendStepIntent(
               ex ? resolveAccessory(ex.accessory, nextStep.accessory) : null,
-              { weightLb: nextStep.targetWeightLb, mode: nextStep.mode, modifierPct: nextStep.modifierPct },
-              lifterId
+              routineStepLoad(nextStep),
+              lifterId,
+              lifterSeq,
+              sessionId
             );
             if (!asked) showMotorNotice(NEXT_LOAD_NOT_SENT);
           }
@@ -2176,13 +2604,13 @@ export function useSwonalState() {
         setCurrentStepIdx(nextIdx);
         const step = routineSteps[nextIdx];
         setSelectedExerciseId(step.exerciseId);
-        // Asked for even with the weight on: a kiosk owes it until the weight is off, server-app refuses it (the
-        // lifter is told, and taps again once the weight is off). For the lifter shown, so
+        // Asked for even with the weight on: a kiosk owes it until the weight is off, server-app refuses it (this
+        // client then owes it until the weight is off, and the lifter is told). For the lifter shown, so
         // a lifter switch this client hasn't heard of yet drops it rather than loading this step for another.
         const ex = exercises.find((e) => e.id === step.exerciseId);
         sendStepIntent(
           ex ? resolveAccessory(ex.accessory, step.accessory) : null,
-          { weightLb: step.targetWeightLb, mode: step.mode, modifierPct: step.modifierPct },
+          routineStepLoad(step),
           activeUser?.id
         );
         return;
@@ -2484,6 +2912,9 @@ export function useSwonalState() {
     finishActiveWorkout,
     lastCompletedWorkoutSummary,
     motorNotice,
+    // The notice shown says a delivery couldn't be confirmed (isUnconfirmedLoadNotice): the lifter dismisses it.
+    motorNoticeDismissable: isUnconfirmedLoadNotice(motorNotice),
+    dismissUnconfirmedLoad,
     busy,
     dismissWorkoutSummary: () => setLastCompletedWorkoutSummary(null),
     skipRestTimer: () => sendWs({ type: 'skip_rest_timer' }),

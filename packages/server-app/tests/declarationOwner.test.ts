@@ -18,8 +18,9 @@ import {
   takeOverLeftBehind,
   UNSAVED_CLEAR_LINK_KEY,
   UNSAVED_CLEAR_OWNER_KEY,
+  UNSAVED_CLEAR_PENDING_KEY,
 } from '../src/client/src/utils/declarationOwner';
-import { UNSAVED_CLEAR } from '../src/client/src/utils/accessoryDeclaration';
+import { UNSAVED_CLEAR, UNSAVED_CLEAR_PENDING } from '../src/client/src/utils/accessoryDeclaration';
 
 // A reload, a remount (Lock Now) and a duplicated tab all start with the tab's sessionStorage: an owner (one mount of
 // the page's state hook) clears a declaration as left behind only once the owner that stored it noted itself closed
@@ -112,6 +113,7 @@ describe('storeDeclaration and leftBehindDeclaration', () => {
       held: true,
       unsavedClearLink: null,
       unsavedClearOwners: null,
+      unsavedClearPending: false,
     });
   });
 
@@ -126,6 +128,7 @@ describe('storeDeclaration and leftBehindDeclaration', () => {
       held: false,
       unsavedClearLink: 'link-a',
       unsavedClearOwners: ['mount-1'],
+      unsavedClearPending: false,
     });
     // Failed with no daemon link id known: '' (sent again only after a drop seen).
     storeDeclaration(s, UNSAVED_CLEAR, 'mount-1', null, ['mount-1']);
@@ -139,6 +142,7 @@ describe('storeDeclaration and leftBehindDeclaration', () => {
       held: true,
       unsavedClearLink: 'link-a',
       unsavedClearOwners: ['mount-1'],
+      unsavedClearPending: false,
     });
     // Retired (a declaration seen saved after it): only the declaration is left.
     storeDeclaration(s, 'HANDLES', 'mount-2', 'link-b', null);
@@ -147,6 +151,7 @@ describe('storeDeclaration and leftBehindDeclaration', () => {
       held: true,
       unsavedClearLink: null,
       unsavedClearOwners: null,
+      unsavedClearPending: false,
     });
     // Settled: nothing is left.
     storeDeclaration(s, UNSAVED_CLEAR, 'mount-2', 'link-a', ['mount-2']);
@@ -164,6 +169,7 @@ describe('storeDeclaration and leftBehindDeclaration', () => {
       held: true,
       unsavedClearLink: 'link-a',
       unsavedClearOwners: ['mount-1', 'mount-2'],
+      unsavedClearPending: false,
     });
     for (const unreadable of ['not json', '[]', '[7]', '"mount-1"']) {
       s.map.set(UNSAVED_CLEAR_OWNER_KEY, unreadable);
@@ -171,8 +177,33 @@ describe('storeDeclaration and leftBehindDeclaration', () => {
     }
   });
 
+  it('keeps a resend going out as pending until a reply stores the unsaved clear again or a declaration replaces it', () => {
+    const s = storage();
+    storeDeclaration(s, UNSAVED_CLEAR_PENDING, 'mount-2', 'link-a', ['mount-1']);
+    expect(s.map.get(DECLARED_ACCESSORY_KEY)).toBe(UNSAVED_CLEAR);
+    expect(leftBehindDeclaration(s)).toEqual({
+      owner: '',
+      held: false,
+      unsavedClearLink: 'link-a',
+      unsavedClearOwners: ['mount-1'],
+      unsavedClearPending: true,
+    });
+    storeDeclaration(s, UNSAVED_CLEAR, 'mount-2', 'link-a', ['mount-1']);
+    expect(leftBehindDeclaration(s).unsavedClearPending).toBe(false);
+    storeDeclaration(s, UNSAVED_CLEAR_PENDING, 'mount-2', 'link-a', ['mount-1']);
+    storeDeclaration(s, 'BAR', 'mount-2', 'link-a', ['mount-1']);
+    expect(leftBehindDeclaration(s).unsavedClearPending).toBe(false);
+    storeDeclaration(s, UNSAVED_CLEAR_PENDING, 'mount-2', 'link-a', ['mount-1']);
+    storeDeclaration(s, null, 'mount-2', 'link-a');
+    expect(s.map.has(UNSAVED_CLEAR_PENDING_KEY)).toBe(false);
+    // A stray marker with no unsaved clear stored (its link) is no pending clear.
+    s.map.set(UNSAVED_CLEAR_PENDING_KEY, '1');
+    s.map.set(DECLARED_ACCESSORY_KEY, 'BAR');
+    expect(leftBehindDeclaration(s).unsavedClearPending).toBe(false);
+  });
+
   it('reads one stored by an earlier version, or unreadable storage, as a declaration naming no owner', () => {
-    const none = { owner: '', held: true, unsavedClearLink: null, unsavedClearOwners: null };
+    const none = { owner: '', held: true, unsavedClearLink: null, unsavedClearOwners: null, unsavedClearPending: false };
     expect(leftBehindDeclaration(storage({ [DECLARED_ACCESSORY_KEY]: 'BAR' }))).toEqual(none);
     expect(leftBehindDeclaration(storage({}, true))).toEqual(none);
   });
