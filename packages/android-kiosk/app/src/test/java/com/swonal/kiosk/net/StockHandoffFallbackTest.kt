@@ -52,6 +52,7 @@ class StockHandoffFallbackTest {
                 BootPlanner.daemonProbeCommand(),
                 BootPlanner.RETURN_MOTOR_TO_STOCK,
                 BootPlanner.motorStateCheckCommand(),
+                StockHandoffFallback.OPEN_MOTOR_PORT_FOR_STOCK,
                 StockHandoffFallback.LAUNCH_STOCK_TONAL
             ),
             su.commands
@@ -71,6 +72,7 @@ class StockHandoffFallbackTest {
             }
             assertFalse(run(su), "$after")
             assertFalse(StockHandoffFallback.LAUNCH_STOCK_TONAL in su.commands, "launched Stock Tonal after $after")
+            assertFalse(StockHandoffFallback.OPEN_MOTOR_PORT_FOR_STOCK in su.commands, "opened the motor port after $after")
         }
     }
 

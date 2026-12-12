@@ -20,6 +20,13 @@ object StockHandoffFallback {
     const val ROOT_TIMEOUT_MS = 15_000L
 
     /**
+     * Lets the stock motor service open the motor port again, as the daemon's own Stock handoff does
+     * (`mode_switcher.py`). A take-over at boot leaves `/dev/ttyACM0` root-only (0600); without this,
+     * Stock Tonal stays on "Getting things ready" until a reboot (seen on a V1, 12-12).
+     */
+    const val OPEN_MOTOR_PORT_FOR_STOCK = "chmod 0666 /dev/ttyACM0 2>/dev/null || true"
+
+    /**
      * Opens Stock Tonal the way the daemon's handoff does: allow the kiosk's Return-to-Swonal overlay,
      * then launch the stock app. Only run once [returnedToStock] says the stock service has the motor.
      */
@@ -87,9 +94,6 @@ object StockHandoffFallback {
             )
             return false
         }
-        // TODO(device check): this doesn't reset /dev/ttyACM0, which an earlier take-over left root 0600
-        // (the daemon's handoff runs `chmod 0666` on it). Check on a Tonal whether the stock motor service
-        // can open the port after this without a reboot.
         val enable = su(BootPlanner.RETURN_MOTOR_TO_STOCK)
         val after = readMotorState(su)
         if (!returnedToStock(after)) {
@@ -99,6 +103,9 @@ object StockHandoffFallback {
             )
             return false
         }
+        // Only now: the stock service owns the motor, so the port is opened for it, not for anyone else.
+        val port = su(OPEN_MOTOR_PORT_FOR_STOCK)
+        if (!port.isSuccess) log("Opening the motor port for Stock exited ${port.exitCode} (timedOut=${port.timedOut})")
         val launch = su(LAUNCH_STOCK_TONAL)
         if (!launch.isSuccess) {
             log("Stock Tonal launch exited ${launch.exitCode} (timedOut=${launch.timedOut}): '${launch.stderr}'")
