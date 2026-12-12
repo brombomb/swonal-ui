@@ -187,6 +187,44 @@ async def _to_thread(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     return await loop.run_in_executor(None, functools.partial(fn, *args, **kwargs))
 
 
+async def _in_daemon_thread(fn: Callable[[], Any]) -> Any:
+    """Run the blocking ``fn`` in a daemon thread of its own and wait for its result. For the
+    firmware record's reads and writes: Python joins the default executor's workers when the
+    interpreter exits, so one that storage never answers would keep the daemon process alive
+    after its shutdown (and its supervisor from restarting it); a daemon thread is abandoned
+    instead. A save replaces the record atomically (see _write_json_atomically()), so a
+    process that ends mid-save leaves the old file or the new one. An in-place invalidation
+    (see _invalidate_file_in_place()) cut short once it has started writing leaves a file that
+    doesn't parse, which counts as no usable record (fail closed); one that ends before it
+    writes anything leaves the old record, as a daemon that dies before the record is changed
+    does (a residual risk: see DECISIONS.md)."""
+    loop = asyncio.get_running_loop()
+    future = loop.create_future()
+
+    def settle(result: Any, exc: Optional[BaseException]) -> None:
+        if future.done():  # the waiter was cancelled
+            return
+        if exc is not None:
+            future.set_exception(exc)
+        else:
+            future.set_result(result)
+
+    def run() -> None:
+        result: Any = None
+        error: Optional[BaseException] = None
+        try:
+            result = fn()
+        except Exception as exc:
+            error = exc
+        try:
+            loop.call_soon_threadsafe(settle, result, error)
+        except Exception:
+            pass  # the event loop has closed (daemon shutdown): nobody is waiting
+
+    threading.Thread(target=run, name="swonal-firmware-record", daemon=True).start()
+    return await future
+
+
 async def _invoke_controller(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     """Invoke either an async mock method or a blocking synchronous swolectl method."""
     if inspect.iscoroutinefunction(fn):
@@ -195,6 +233,77 @@ async def _invoke_controller(fn: Callable[..., Any], *args: Any, **kwargs: Any) 
     if inspect.isawaitable(result):
         return await result
     return result
+
+
+def _write_json_atomically(path: Path, data: dict) -> None:
+    """Write ``data`` as JSON to ``path`` through a temporary file in the same directory and
+    os.replace(), so a crash or a full disk leaves the old file or the new one, never a torn one;
+    then sync the directory so the rename survives a power loss. Blocking: run it in a worker
+    thread."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        with open(str(tmp), "w", encoding="utf-8") as f:
+            json.dump(data, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(str(tmp), str(path))
+    except BaseException:
+        try:
+            os.unlink(str(tmp))
+        except OSError:
+            pass
+        raise
+    _fsync_directory(path.parent)
+
+
+def _remove_file_if_present(path: Path) -> Optional[OSError]:
+    """Delete ``path``; raise FileNotFoundError if there was none, or another OSError if it
+    can't be deleted (e.g. no permission: never mistaken for absence). After a deletion, return
+    the error that kept it from being synced to storage (see _fsync_directory()), or None.
+    Blocking: run it in a worker thread."""
+    os.unlink(str(path))
+    return _fsync_directory(path.parent)
+
+
+def _invalidate_file_in_place(path: Path, data: dict) -> None:
+    """Overwrite the existing file ``path`` in place with ``data`` as JSON, for when it can't be
+    deleted: needs read and write permission on the file, not write permission on its
+    directory. Never creates the file (FileNotFoundError if it is gone) and never follows a
+    symlink (an unlink would only have removed the link). The file is flushed and synced; until
+    then a power loss can leave the old contents, as an unsynced deletion can. Raises OSError if
+    it can't be written. Blocking: run it in a worker thread."""
+    encoded = json.dumps(data).encode("utf-8")
+    fd = os.open(str(path), os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
+    with os.fdopen(fd, "r+b") as handle:
+        handle.write(encoded)
+        handle.truncate()
+        handle.flush()
+        os.fsync(handle.fileno())
+    _fsync_directory(path.parent)  # best effort: nothing in the directory itself changed
+
+
+def _fsync_directory(directory: Path) -> Optional[OSError]:
+    """Best effort: make a rename or deletion in ``directory`` survive a power loss. Not every
+    platform can open a directory (Windows can't); the file operation itself has happened.
+    Returns the error that kept it from being synced (None once synced), for callers that
+    report it."""
+    if os.name == "nt":
+        return None  # a directory can't be opened there (development only)
+    try:
+        fd = os.open(str(directory), os.O_RDONLY)
+    except OSError as exc:
+        return exc
+    try:
+        os.fsync(fd)
+    except OSError as exc:
+        return exc
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    return None
 
 
 async def _finish_even_if_cancelled(awaitable: Any) -> Any:
@@ -291,6 +400,26 @@ UNKNOWN_ACCESSORY = "UNKNOWN"
 # MotorBridge.set_expected_accessory).
 MAX_DECLARATION_OWNER_LEN = 64
 
+# Where the motor firmware verified from the board's cold-start version announcement (0x1000) is
+# kept, so a warm link (the board already streaming, which never announces) can be checked against
+# it. Next to the arm-position and expected-accessory files. See _verify_link_firmware().
+DEFAULT_FIRMWARE_RECORD_PATH = "/data/local/swonal-motor-firmware.json"
+# How the firmware on the current motor link was verified (/health "firmware_verified_by").
+FIRMWARE_VERIFIED_BY_ANNOUNCEMENT = "announcement"
+FIRMWARE_VERIFIED_BY_LAST_COLD_START = "last_cold_start"
+FIRMWARE_VERIFIED_BY_NONE = "none"
+# How long a daemon shutdown waits for firmware-record writes still queued (see
+# MotorBridge.finish_record_writes()); nothing is waiting on the motor by then.
+FIRMWARE_RECORD_SHUTDOWN_WAIT_SEC = 5.0
+_NO_RECORD_PATH = "no firmware record is kept (daemon.firmware_record_path is not set)"
+
+FIRMWARE_POWER_CYCLE_HINT = "power-cycle the Tonal to verify motor firmware"
+# firmware_problem from the start of a bring-up until its firmware check: a bring-up that fails
+# before that check (e.g. swolectl's handshake times out) leaves the link unverified.
+FIRMWARE_NOT_CHECKED_PROBLEM = (
+    "Motor firmware not verified: this link's bring-up did not get as far as its firmware check"
+)
+
 
 class ButtonEngageRefused(RuntimeError):
     """A Smart Handle / Bar button press asked to engage while the app still owes an attachment.
@@ -328,6 +457,34 @@ class LinkLostDuringBringUpError(RuntimeError):
     The bridge is left in FAULT with _link_lost set, so the telemetry loop reconnects the way it
     does after any link loss (new link, disengage first and confirmed).
     """
+
+
+class BringUpProfileNotWrittenError(DisengageNotConfirmedError):
+    """The board confirmed resistance off, but the bring-up could not write its minimum-weight
+    profile (see MotorBridge._write_bring_up_profile()), so the board may still hold a stale one
+    that a handle button it handles in firmware would engage.
+
+    Handled like DisengageNotConfirmedError (its base): the bridge is left in FAULT, enables are
+    refused, and weight_enabled is set True (counted as possibly on; a WEIGHT OFF sent during the
+    bring-up that completes as it ends turns it off again). A later bring-up tries again:
+    initialize() (Switch to Custom Mode), or the reconnect after a later link loss. A reconnect
+    whose link still works keeps it in FAULT (see _try_reconnect()); one whose link died retries.
+    """
+
+
+class MotorFirmwareNotVerifiedError(DisengageNotConfirmedError):
+    """The board confirmed resistance off (or its latch read off), but the motor firmware on this
+    link could not be verified (see MotorBridge._verify_link_firmware()): the board was already
+    running, so it sent no usable version announcement, and no matching record from an earlier
+    cold start was found. The message says why and to power-cycle the Tonal.
+
+    Handled like DisengageNotConfirmedError (its base): the bridge is left in FAULT, enables are
+    refused, and weight_enabled is set True (counted as possibly on; a WEIGHT OFF sent during the
+    bring-up that completes as it ends turns it off again). The link is kept (telemetry, the
+    watchdog, the uncommanded-engage guard and WEIGHT OFF keep working), also after a reconnect:
+    only a power cycle changes the answer. A later initialize() checks again.
+    """
+
 
 class _LatchSampleTap:
     """Collects the board's enable latch from every motor telemetry frame while capturing.
@@ -379,6 +536,34 @@ class _LatchSampleTap:
         return samples
 
 
+
+def _same_observation(a: Optional[Dict[str, Any]], b: Dict[str, Any]) -> bool:
+    """Whether two firmware records keep the same announcement (verified_at aside)."""
+    if a is None:
+        return False
+    return {k: v for k, v in a.items() if k != "verified_at"} == {
+        k: v for k, v in b.items() if k != "verified_at"
+    }
+
+
+class _RecordStorageError(ValueError):
+    """The firmware record couldn't be read because storage failed (permissions, I/O): no
+    answer about the record itself, so the next bring-up reads it again."""
+
+
+def _log_record_write_failure(future: "asyncio.Future") -> None:
+    """Done callback of a queued firmware-record write: each write logs its own outcome, so
+    this only reports what escaped it (e.g. the event loop ended before the write did)."""
+    if future.cancelled():
+        logger.critical(
+            "A motor firmware record write did not finish before the daemon stopped (dropped, "
+            "or cut short in its thread): the record may not reflect the last cold start"
+        )
+        return
+    exc = future.exception()
+    if exc is not None:
+        logger.critical("A motor firmware record write failed: %s", exc)
+
 class MotorBridge:
     """Manages communication with Tonal V1 Luminary Micro controller or offline mock."""
 
@@ -419,6 +604,8 @@ class MotorBridge:
         self.maintenance_locked = False
         # Start at the configured minimum, not a fixed 45 lb: a handle/bar press right after the
         # daemon starts (or the board engaging on its own) must not apply a weight nobody chose.
+        # This is only the daemon's record: the board keeps the last profile it was sent, so every
+        # hardware bring-up also writes this minimum to it (see _write_bring_up_profile()).
         self.target_weight_lb = self.min_weight
         self.profile_mode = "standard"
         self.modifier_pct = 0
@@ -448,6 +635,40 @@ class MotorBridge:
         else:
             self._expected_persisted = self.expected_accessory != UNKNOWN_ACCESSORY
         self._expected_seq = 0
+        # The firmware record (see _verify_link_firmware()): /data/local by default on hardware.
+        # --mock never reads or writes it (it has no hardware bring-up).
+        firmware_path = daemon_cfg.get("firmware_record_path")
+        if firmware_path is None and not self.mock_mode:
+            firmware_path = DEFAULT_FIRMWARE_RECORD_PATH
+        self._firmware_record_path: Optional[Path] = Path(firmware_path) if firmware_path else None
+        # Set by every hardware bring-up: how the current link's firmware was verified, the
+        # version, and why it couldn't be (None when verified). See firmware_status().
+        self._firmware_verified_by = FIRMWARE_VERIFIED_BY_NONE
+        self._firmware_version: Optional[str] = None
+        self._firmware_problem: Optional[str] = None
+        # Why the firmware record can't be trusted (it couldn't be deleted after the board
+        # reported other firmware), until a matching cold announcement verifies the board again.
+        self._firmware_record_distrusted: Optional[str] = None
+        # The firmware record's writes (saves, deletions, invalidations), run one after another
+        # in worker threads and never awaited under _cmd_lock: the tail of that chain (see
+        # _chain_record_io()). A task nobody awaits must stay referenced.
+        self._record_io: "Optional[asyncio.Future]" = None
+        self._record_deletion: "Optional[asyncio.Future]" = None  # the last deletion queued
+        self._record_save: "Optional[asyncio.Future]" = None  # the last save queued
+        self._record_save_value: Optional[Dict[str, Any]] = None  # and what it writes
+        self._record_save_started = threading.Event()  # set once that save's thread runs it
+        # The daemon is the record's only writer, so it keeps a copy (see _firmware_record()):
+        # loaded by the first read in this process that gets an answer (see
+        # _start_loading_firmware_record()), then updated with every write it starts.
+        self._record_known = False
+        self._record_value: Optional[Dict[str, Any]] = None  # None: no usable record
+        self._record_problem: Optional[str] = None  # why there is none, when known
+        self._record_read: "Optional[asyncio.Future]" = None  # the latest read
+        # The link's latest bring-up got past its firmware refusal (no other firmware announced),
+        # so it writes the minimum profile there itself: see set_experimental_modes_enabled().
+        self._link_takes_minimum_profile = False
+        # Why the last reconnect kept its link in FAULT (see _try_reconnect()), for initialize().
+        self._retained_link_fault: Optional[DisengageNotConfirmedError] = None
         self.cable_zero_offsets = {"left": 0.0, "right": 0.0}
         self.last_calibrated_at: Optional[float] = None
 
@@ -794,6 +1015,8 @@ class MotorBridge:
                 self._loop_task = asyncio.create_task(self._mock_telemetry_loop())
             return
 
+        # Started, not awaited: the bring-up's disengage and firmware check never wait on storage.
+        self._start_loading_firmware_record()
         if not self._link_lost:
             async with self._cmd_lock:
                 if not self._link_lost:
@@ -818,11 +1041,21 @@ class MotorBridge:
                 # A read-only reconnect keeps a link whose latch reads on or unknown, but stays in
                 # FAULT with the weight counted as possibly on. Link and telemetry are kept; this
                 # is not a success. (Another caller's reconnect can also have ended in FAULT.)
-                if not self._motor_commands_allowed():
+                fault = self._retained_link_fault
+                if not self._motor_commands_allowed() and not (
+                    fault is not None and self._read_only_latch_off()
+                ):
                     raise DisengageNotConfirmedError(
                         "Motor board link restored, but its latch is not reported off "
-                        "(read-only: no disengage can be sent)"
+                        "(read-only: no disengage can be sent)%s"
+                        % ("" if fault is None else "; also: %s" % fault)
                     )
+                if fault is not None:
+                    # The reconnect kept the link (firmware not verified, or no minimum profile):
+                    # keep its reason and recovery hint for the caller.
+                    raise type(fault)(
+                        "Motor board link restored, but staying in FAULT: %s" % fault
+                    ) from fault
                 raise DisengageNotConfirmedError(
                     "Motor board link restored, but the motor is still in FAULT"
                 )
@@ -913,7 +1146,11 @@ class MotorBridge:
                 # failed WEIGHT OFF and the checks after it pass. A WEIGHT OFF that fails during
                 # the bring-up sets FAULT, and nothing here overwrites it. (A bring-up that started
                 # idle with the weight off keeps that state; one that may find it on is in FAULT.)
-                await self._bring_up_finish(publish_idle=False)
+                # After a disengage that wasn't confirmed no profile is written: the weight may
+                # be on, and a load change must never reach an engaged motor.
+                await self._bring_up_finish(
+                    publish_idle=False, write_profile=disengage_error is None
+                )
             finally:
                 self._bring_up_disengaging = False  # also when the handshake raised
                 # Before anything is committed or the lock is released: no more WEIGHT OFF past
@@ -939,7 +1176,7 @@ class MotorBridge:
         except Exception as exc:
             logger.error("Failed to bind motor controller hardware: %s", exc)
             self.state = "FAULT"
-            if off_error is not None or (
+            if off_error is not None or disengage_error is not None or (
                 possibly_on
                 and ((counted_on and not confirmed_off) or self._hardware_reports_engaged())
             ):
@@ -956,6 +1193,29 @@ class MotorBridge:
                 raise LinkLostDuringBringUpError(
                     "Motor board link did not come up at daemon startup (%s); reconnecting, and "
                     "the reconnect disengages first" % detail
+                ) from exc
+            if isinstance(exc, MotorFirmwareNotVerifiedError) and (
+                disengage_error is not None or off_error is not None
+            ):
+                # The weight may be on: say that first (its firmware reason stays in /health).
+                if disengage_error is not None:
+                    what, cause = "did not confirm resistance off", disengage_error
+                else:
+                    what, cause = "WEIGHT OFF sent during the bring-up FAILED", off_error
+                raise DisengageNotConfirmedError(
+                    "Motor board %s: %s (and %s)" % (what, cause, exc)
+                ) from cause
+            if (
+                isinstance(exc, MotorFirmwareNotVerifiedError)
+                and possibly_on
+                and not checked
+                and not self._read_only_latch_off()
+            ):
+                # Read-only, and the latch doesn't read off: say that first, as a reconnect does
+                # (see initialize()); with the latch off, the firmware reason alone is raised.
+                raise DisengageNotConfirmedError(
+                    "Motor board latch not reported off (read-only: no disengage can be sent); "
+                    "also: %s" % exc
                 ) from exc
             raise
         except asyncio.CancelledError:
@@ -1073,6 +1333,9 @@ class MotorBridge:
         if "compatible_firmware_versions" in sig_params:
             safety_kwargs["compatible_firmware_versions"] = frozenset({expected_fw})
         if "allow_unverified_firmware" in sig_params:
+            # The daemon checks the firmware itself (see _verify_link_firmware()): swolectl's own
+            # check would refuse every motor command on a warm link (the board doesn't announce
+            # its version again), WEIGHT OFF aside, with no way to verify it there.
             safety_kwargs["allow_unverified_firmware"] = True
         safety = SafetyPolicy(**safety_kwargs)
         return Controller(port=port, safety=safety)
@@ -1098,6 +1361,10 @@ class MotorBridge:
 
     async def _bring_up_handshake(self) -> None:
         """Board/firmware check and swolectl's bring-up (no motor command)."""
+        # Nothing verified on this link yet (see firmware_status()): until _verify_link_firmware()
+        # says otherwise, loads are refused (see _check_firmware_verified_for_load()).
+        self._set_firmware_status(FIRMWARE_VERIFIED_BY_NONE, None, FIRMWARE_NOT_CHECKED_PROBLEM)
+        self._link_takes_minimum_profile = False
         expected_board = self.config.get("serial", {}).get(
             "expected_board", "501-0100_rev004"
         )
@@ -1113,17 +1380,62 @@ class MotorBridge:
             )
             if board_info.board != expected_board or board_info.firmware != expected_fw:
                 self.state = "FAULT"
+                self._refuse_detected_firmware(
+                    "the board reports %s %s, expected %s %s"
+                    % (board_info.board, board_info.firmware, expected_board, expected_fw)
+                )
                 raise RuntimeError(
                     f"Firmware mismatch: Detected {board_info.board} {board_info.firmware}"
                 )
 
-        await _finish_even_if_cancelled(_invoke_controller(self._controller.bring_up))
+        # swolectl keeps a cold board's version announcement as it arrives, before the rest of the
+        # handshake: one naming other firmware, or none readable, starts the record's deletion as
+        # soon as the handshake ends, so no failure or cancellation of the handshake or of what
+        # follows it can leave the record for a later warm link to the same board (see
+        # _verify_link_firmware(), which then refuses the link). A matching one neither saves nor
+        # deletes the record here. A handshake failure is still raised.
+        try:
+            await _finish_even_if_cancelled(_invoke_controller(self._controller.bring_up))
+        finally:
+            problem = self._contradicting_announcement_problem(expected_fw)
+            if problem is not None:
+                # Not waited for (see _refuse_detected_firmware()): the bring-up's disengage
+                # comes next. _bring_up_finish() (or _verify_link_firmware()) refuses the link
+                # after it, with the final reason.
+                self._refuse_detected_firmware(problem)
 
-    async def _bring_up_finish(self, publish_idle: bool = True) -> None:
-        """Frame callback, arm-sensor queries, announced-firmware check, telemetry loop.
+    def _contradicting_announcement_problem(self, expected_fw: str) -> Optional[str]:
+        """The firmware problem of a cold-start announcement on this link that names other
+        firmware or no readable version, or None (no announcement, or a matching one)."""
+        announcement = getattr(self._controller, "last_announcement", None)
+        if announcement is None:
+            return None
+        announced = getattr(announcement, "firmware_version", None)
+        if announced == expected_fw:
+            return None
+        if isinstance(announced, str) and announced:
+            what = "announced firmware %s, expected %s" % (announced, expected_fw)
+        else:
+            what = "started cold without a readable firmware version"
+        return "Motor firmware not verified: the board %s; %s" % (what, FIRMWARE_POWER_CYCLE_HINT)
+
+    async def _bring_up_finish(self, publish_idle: bool = True, write_profile: bool = True) -> None:
+        """Frame callback, arm-sensor queries, firmware check (the board's announcement, or the
+        record of an earlier cold start on a warm link: see _verify_link_firmware()),
+        minimum-weight profile (see _write_bring_up_profile()), telemetry loop.
 
         With publish_idle False the state is left to the caller, which publishes IDLE_WEIGHT_OFF
-        only once the whole bring-up has succeeded."""
+        only once the whole bring-up has succeeded. With write_profile False (the caller's
+        disengage wasn't confirmed, so the weight may be on) no profile is written.
+
+        An announced firmware mismatch raises RuntimeError, as before, and forgets the record.
+        Otherwise the telemetry loop is always started (telemetry, the watchdog, the
+        uncommanded-engage guard and WEIGHT OFF keep working); if the firmware isn't verified or
+        the profile isn't written, the bridge is then left in FAULT with weight_enabled True and
+        MotorFirmwareNotVerifiedError or BringUpProfileNotWrittenError is raised (the firmware
+        first: only a power cycle clears it). If the latch read on again before or after the profile
+        write and a re-sent disengage wasn't confirmed, that DisengageNotConfirmedError is raised
+        instead."""
         expected_fw = self.config.get("serial", {}).get("expected_firmware", "5.2.18.0")
         if (
             self._frame_callback_ctrl is not self._controller
@@ -1136,17 +1448,595 @@ class MotorBridge:
         await self.poll_arm_sensors()
 
         announcement = getattr(self._controller, "last_announcement", None)
-        if announcement is not None:
-            detected_fw = getattr(announcement, "firmware_version", None)
-            if isinstance(detected_fw, str) and detected_fw and detected_fw != expected_fw:
-                self.state = "FAULT"
-                raise RuntimeError(
-                    f"Firmware mismatch: Detected {detected_fw} (expected {expected_fw})"
-                )
-
-        if publish_idle:
+        self._refuse_announced_mismatch(announcement, expected_fw)
+        firmware_problem = await self._verify_link_firmware(announcement, expected_fw)
+        # No other firmware version announced on this link (none, the expected one, or one
+        # without a readable version): the bring-up writes the minimum here itself.
+        self._link_takes_minimum_profile = True
+        profile_error: Optional[Exception] = None
+        redisengage_error: Optional[DisengageNotConfirmedError] = None
+        if write_profile:
+            # Also when the firmware isn't verified (a warm link with no usable record): the
+            # disengage already went to that firmware, and the stale profile the board may hold
+            # is what a handle button would engage. An announced mismatch was refused above.
+            try:
+                await self._write_bring_up_profile()
+            except DisengageNotConfirmedError as exc:
+                redisengage_error = exc
+            except Exception as exc:
+                profile_error = exc
+        late = getattr(self._controller, "last_announcement", None)
+        if late is not None and late is not announcement:
+            # The board started cold (reset) after its announcement was read above, e.g. while
+            # the profile was written, also when that first announcement matched: the newer
+            # announcement decides, not the earlier one or the record of an earlier cold start.
+            if getattr(late, "firmware_version", None) != expected_fw:
+                self._link_takes_minimum_profile = False
+            self._refuse_announced_mismatch(late, expected_fw)
+            firmware_problem = await self._verify_link_firmware(late, expected_fw)
+        failed = (
+            firmware_problem is not None or profile_error is not None or redisengage_error is not None
+        )
+        if publish_idle and not failed:
             self.state = "IDLE_WEIGHT_OFF"
         self._ensure_hardware_loop()
+        if not failed:
+            return
+        self.state = "FAULT"
+        self.weight_enabled = True  # counts as possibly on (a stale profile, or not confirmed off)
+        if redisengage_error is not None:
+            logger.critical(
+                "Motor bring-up: the latch read on again (before or after the minimum-weight "
+                "profile) and the disengage was NOT confirmed (%s). Staying in FAULT; enables are "
+                "refused.",
+                redisengage_error,
+            )
+            raise redisengage_error
+        if profile_error is not None:
+            logger.critical(
+                "Motor bring-up: minimum-weight profile NOT written (%s). Staying in FAULT; "
+                "enables are refused. The next bring-up (Switch to Custom Mode, or the reconnect "
+                "after a later link loss) tries again.",
+                profile_error,
+            )
+            if firmware_problem is None:
+                raise BringUpProfileNotWrittenError(
+                    "Motor board did not take the bring-up's minimum-weight profile: %s"
+                    % profile_error
+                ) from profile_error
+            raise MotorFirmwareNotVerifiedError(
+                "%s (and the minimum-weight profile was not written: %s)"
+                % (firmware_problem, profile_error)
+            ) from profile_error
+        raise MotorFirmwareNotVerifiedError(firmware_problem)
+
+    def _refuse_announced_mismatch(self, announcement: Any, expected_fw: str) -> None:
+        """Raise RuntimeError, in FAULT and with the record distrusted, if ``announcement`` names
+        firmware other than ``expected_fw``: nothing is written to that firmware."""
+        if announcement is None:
+            return
+        detected_fw = getattr(announcement, "firmware_version", None)
+        if isinstance(detected_fw, str) and detected_fw and detected_fw != expected_fw:
+            self.state = "FAULT"
+            self._refuse_detected_firmware(
+                "the board announced firmware %s, expected %s" % (detected_fw, expected_fw)
+            )
+            raise RuntimeError(
+                f"Firmware mismatch: Detected {detected_fw} (expected {expected_fw})"
+            )
+
+    async def _verify_link_firmware(self, announcement: Any, expected_fw: str) -> Optional[str]:
+        """Check the motor firmware on this link. Returns None if verified, else the reason, which
+        tells the lifter to power-cycle the Tonal (fail closed).
+
+        A board that starts cold announces its firmware (0x1000) when the port opens; a matching
+        announcement (a mismatch was refused before this) verifies the link, and is kept in the
+        firmware record (see _start_saving_firmware_record()). A board that was already running
+        (a daemon restart, Stock -> Custom, a link reconnect without a board reset) streams telemetry
+        without announcing, and swolectl offers no version query. Such a warm link is accepted
+        only when the record exists, can be read and names expected_firmware. The record is kept
+        across a hand-off to Stock: if the Stock app reflashed the board meanwhile, that isn't
+        caught until the next cold start (power cycle). An announcement without a readable
+        version is refused too, and deletes the record as one naming other firmware does: the
+        board just started cold, so the record describes an earlier start, not the firmware now
+        running, and a later warm link to it must not be accepted from it.
+        """
+        detected = getattr(announcement, "firmware_version", None)
+        if isinstance(detected, str) and detected:
+            self._set_firmware_status(FIRMWARE_VERIFIED_BY_ANNOUNCEMENT, detected, None)
+            logger.info("Motor firmware %s verified from the board's version announcement", detected)
+            self._firmware_record_distrusted = None  # the board runs the expected firmware again
+            # Not waited for: the save runs after any deletion still running from an earlier
+            # bring-up (see _chain_record_io()), so that can't remove it.
+            self._start_saving_firmware_record(announcement)
+            return None
+        if announcement is not None:
+            problem = (
+                "Motor firmware not verified: the board's version announcement carried no "
+                "readable firmware version; %s" % FIRMWARE_POWER_CYCLE_HINT
+            )
+            self._refuse_detected_firmware(problem)
+            logger.critical("%s. Staying in FAULT; enables are refused.", problem)
+            return problem
+        try:
+            if self._firmware_record_distrusted is not None:
+                raise ValueError(
+                    "the firmware record isn't trusted: %s" % self._firmware_record_distrusted
+                )
+            record = self._firmware_record()
+            recorded = record["firmware_version"]
+            if recorded != expected_fw:
+                raise ValueError(
+                    "the firmware record names %s, expected %s" % (recorded, expected_fw)
+                )
+        except ValueError as exc:
+            problem = (
+                "Motor firmware not verified: the board was already running, so it sent no "
+                "version announcement, and %s; %s" % (exc, FIRMWARE_POWER_CYCLE_HINT)
+            )
+            self._set_firmware_status(FIRMWARE_VERIFIED_BY_NONE, None, problem)
+            logger.critical("%s. Staying in FAULT; enables are refused.", problem)
+            return problem
+        self._set_firmware_status(FIRMWARE_VERIFIED_BY_LAST_COLD_START, recorded, None)
+        logger.warning(
+            "Motor firmware not announced on this link (the board was already running); "
+            "accepting %s from the record of an earlier cold start (verified at %s)",
+            recorded,
+            record.get("verified_at"),
+        )
+        return None
+
+    def _set_firmware_status(
+        self, verified_by: str, version: Optional[str], problem: Optional[str]
+    ) -> None:
+        self._firmware_verified_by = verified_by
+        self._firmware_version = version
+        self._firmware_problem = problem
+
+    def _chain_record_io(self, fn: Callable[[], Any]) -> "asyncio.Future":
+        """Run the blocking record write ``fn`` in a worker thread once every write started
+        before it has ended (so a save can't land before an earlier deletion, nor a deletion
+        before an earlier save). Never awaited under _cmd_lock: a write runs to its end, and logs
+        its outcome, even if the bring-up that started it is cancelled. Returns its future."""
+        previous = self._record_io
+
+        async def run() -> Any:
+            if previous is not None and not previous.done():
+                await asyncio.wait([previous])  # its outcome is its own (logged there)
+            return await _in_daemon_thread(fn)
+
+        future = asyncio.ensure_future(run())
+        future.add_done_callback(_log_record_write_failure)
+        self._record_io = future
+        return future
+
+    async def finish_record_writes(self, timeout: float = FIRMWARE_RECORD_SHUTDOWN_WAIT_SEC) -> bool:
+        """Wait (at most ``timeout``) for the firmware-record writes still queued, for a daemon
+        shutdown: a write still waiting its turn in the chain would otherwise be dropped when
+        the event loop ends, and one in its thread abandoned when the process exits (see
+        _in_daemon_thread()). Never called under _cmd_lock. Returns whether they all finished;
+        if not, logs it as critical."""
+        tail = self._record_io
+        if tail is None or tail.done():
+            return True
+        done, _ = await asyncio.wait([tail], timeout=timeout)
+        if tail in done:
+            return True
+        logger.critical(
+            "Motor firmware record writes did not finish within %.1f s of shutdown (storage "
+            "did not answer): the record may not reflect the last cold start; power-cycle the "
+            "Tonal before the next daemon start if the board's firmware changed",
+            timeout,
+        )
+        return False
+
+    def _set_record_copy(self, value: Optional[Dict[str, Any]], problem: Optional[str]) -> None:
+        self._record_known = True
+        self._record_value = value
+        self._record_problem = problem
+
+    def _start_loading_firmware_record(self) -> None:
+        """Start reading the firmware record into this process's copy, unless the copy is known
+        or a read is already running; never waits for it. Every bring-up calls this before it
+        takes _cmd_lock (initialize(), _try_reconnect()), so the read runs alongside the
+        handshake and the disengage, which never wait on storage (on a warm restart with the
+        weight on, that disengage is the bring-up's first write). Its firmware check then only
+        looks at the copy (see _firmware_record()): a read that hasn't ended by then fails that
+        bring-up closed, and once it ends it fills in the copy (unless a write was started
+        meanwhile) for the next bring-up. A read that storage failed (see _RecordStorageError)
+        is started again here."""
+        if self._record_known:
+            return
+        read = self._record_read
+        if read is not None and read.done():
+            self._note_record_read(read)  # in case its done callback hasn't run yet
+            if self._record_known:
+                return
+        if read is None or read.done():
+            self._start_record_read()
+
+    def _start_record_read(self) -> "asyncio.Future":
+        read = asyncio.ensure_future(_in_daemon_thread(self._read_firmware_record))
+        read.add_done_callback(self._note_record_read)
+        self._record_read = read
+        return read
+
+    def _firmware_record(self) -> Dict[str, Any]:
+        """The firmware record, for a warm link: this process's copy, so only the first read in
+        a process that gets an answer touches storage (see _start_loading_firmware_record()).
+        Never waits: the caller holds _cmd_lock. Raises ValueError saying why there is no usable
+        record, a read that hasn't ended or that storage failed included (the next bring-up
+        uses the read once it has ended, or reads again)."""
+        if self._record_known:
+            if self._record_value is None:
+                raise ValueError(self._record_problem or "there is no usable firmware record")
+            return self._record_value
+        read = self._record_read
+        if read is None:
+            self._start_record_read()  # for the next bring-up
+            raise ValueError("the firmware record has not been read yet")
+        if not read.done():
+            raise ValueError(
+                "the firmware record was not read in time (storage had not answered by the "
+                "firmware check; Switch to Custom Mode checks again once it has been read)"
+            )
+        if read.cancelled():
+            raise ValueError("the firmware record read was cancelled")
+        exc = read.exception()
+        if isinstance(exc, ValueError):
+            raise ValueError(str(exc))
+        if exc is not None:
+            raise ValueError("the firmware record can't be read (%s)" % exc)
+        return read.result()
+
+    def _note_record_read(self, read: "asyncio.Future") -> None:
+        """Fill in the record copy from a finished read, unless a write was started meanwhile
+        (that write set the copy already). A read that storage failed leaves no copy, so the
+        next bring-up reads again."""
+        if read.cancelled():
+            return
+        exc = read.exception()  # retrieved even when unused, so it isn't logged as unhandled
+        if self._record_known:
+            return
+        if exc is None:
+            self._set_record_copy(read.result(), None)
+        elif isinstance(exc, ValueError) and not isinstance(exc, _RecordStorageError):
+            self._set_record_copy(None, str(exc))
+
+    def _refuse_detected_firmware(self, problem: str) -> "Optional[asyncio.Future]":
+        """The board reported firmware (or a board) other than the one expected, or started cold
+        without a readable version. Report it, distrust the firmware record at once, and start
+        deleting it in a worker thread: it describes an earlier cold start, so a later warm link
+        to this board must not be accepted from it. Returns the deletion's future (None without
+        a record path).
+
+        Not waited for by the bring-up that refuses the link: a reconnect holds _cmd_lock while
+        its link is still marked lost, so WEIGHT OFF waits for that lock and must not wait on
+        this deletion too. The deletion completes, and logs its outcome, even if the bring-up is
+        cancelled. Nothing waits for it under the lock: a fresh record that a later matching
+        cold announcement saves is written after it (see _chain_record_io()).
+
+        On hardware only the cold-start announcement gets here (from _bring_up_handshake() as
+        soon as swolectl's handshake ends, and again from _bring_up_finish(),
+        _verify_link_firmware() or _write_bring_up_profile(), which set the final reason): the board-info check in
+        _bring_up_handshake() needs a controller get_board_info(), which swolectl's Controller
+        doesn't have."""
+        self._set_firmware_status(FIRMWARE_VERIFIED_BY_NONE, None, problem)
+        # Until this daemon sees a matching cold announcement, no warm link is accepted from the
+        # record (see _verify_link_firmware()), whether or not the deletion completes: set
+        # before anything is awaited, so a cancelled bring-up can't skip it.
+        self._firmware_record_distrusted = "a later cold start of the board didn't confirm it"
+        path = self._firmware_record_path
+        if path is None:
+            self._set_record_copy(None, _NO_RECORD_PATH)
+            return None
+        self._set_record_copy(None, "it was deleted: a later cold start didn't confirm it")
+        pending = self._record_io
+        if pending is not None and not pending.done() and pending is self._record_deletion:
+            return pending  # the last queued write already deletes it
+
+        def delete_record() -> Optional[BaseException]:
+            # Logged here, so a failure is reported even if the bring-up is cancelled meanwhile.
+            try:
+                sync_error = _remove_file_if_present(path)
+            except FileNotFoundError:
+                return None  # e.g. already deleted earlier in this bring-up
+            except Exception as exc:
+                # A restart wouldn't know the record is distrusted: overwrite it in place with a
+                # body _read_firmware_record() refuses, so a restart on a warm board fails closed.
+                try:
+                    _invalidate_file_in_place(path, {"invalid": "distrusted: %s" % problem})
+                except FileNotFoundError:
+                    return None  # gone meanwhile
+                except Exception as overwrite_exc:
+                    logger.critical(
+                        "Could not delete the motor firmware record %s after %s (%s), nor "
+                        "overwrite it as invalid (%s): it isn't trusted until a power cycle "
+                        "verifies the board; delete it by hand before restarting the daemon "
+                        "without a power cycle",
+                        path,
+                        problem,
+                        exc,
+                        overwrite_exc,
+                    )
+                    return OSError(
+                        "%s; overwriting it as invalid failed too: %s" % (exc, overwrite_exc)
+                    )
+                logger.critical(
+                    "Could not delete the motor firmware record %s after %s (%s); overwrote it "
+                    "in place as invalid instead, so no warm link is accepted from it until a "
+                    "power cycle verifies the board",
+                    path,
+                    problem,
+                    exc,
+                )
+                return None
+            if sync_error is not None:
+                logger.critical(
+                    "Motor firmware record %s deleted after %s, but the deletion could not be "
+                    "synced to storage (%s): if the Tonal loses power before it is written out, "
+                    "the record may come back; check it is gone after a power loss",
+                    path,
+                    problem,
+                    sync_error,
+                )
+            else:
+                logger.warning("Motor firmware record %s deleted: %s", path, problem)
+            return None
+
+        def note_failed_delete(future: "asyncio.Future") -> None:
+            if future.cancelled() or future.exception() is not None:
+                return
+            if future is not self._record_io or self._firmware_record_distrusted is None:
+                return  # superseded: a later write, e.g. a cold start that verified the board
+            if future.result() is not None:
+                self._firmware_record_distrusted = (
+                    "a later cold start of the board didn't confirm it, and it couldn't be "
+                    "deleted (%s)" % future.result()
+                )
+
+        deletion = self._chain_record_io(delete_record)
+        deletion.add_done_callback(note_failed_delete)
+        self._record_deletion = deletion
+        return deletion
+
+    def firmware_status(self) -> dict:
+        """How the firmware on the current motor link was verified, for /health and calibration
+        status: "announcement" (this link's cold-start announcement), "last_cold_start" (a warm
+        link checked against the record of an earlier cold start) or "none". With no live hardware
+        link (mock, Stock mode, link lost) it is "none"."""
+        live = (
+            not self.mock_mode
+            and self._controller is not None
+            and not self._link_lost
+            and self.state != "STOCK_MODE"
+        )
+        if not live:
+            return {
+                "firmware_verified_by": FIRMWARE_VERIFIED_BY_NONE,
+                "firmware_version": None,
+                "firmware_problem": None,
+            }
+        return {
+            "firmware_verified_by": self._firmware_verified_by,
+            "firmware_version": self._firmware_version,
+            "firmware_problem": self._firmware_problem,
+        }
+
+    def _read_firmware_record(self) -> dict:
+        """The kept firmware record (blocking: run it in a worker thread). Raises ValueError
+        saying why there is none that can be used."""
+        path = self._firmware_record_path
+        if path is None:
+            raise ValueError(_NO_RECORD_PATH)
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            raise ValueError("there is no record of an earlier cold start") from None
+        except OSError as exc:
+            raise _RecordStorageError(
+                "the firmware record %s can't be read (%s)" % (path, exc)
+            ) from exc
+        except ValueError as exc:  # not UTF-8
+            raise ValueError("the firmware record %s can't be read (%s)" % (path, exc)) from exc
+        try:
+            raw = json.loads(text)
+        except ValueError as exc:
+            raise ValueError("the firmware record %s can't be read (%s)" % (path, exc)) from exc
+        if isinstance(raw, dict) and "invalid" in raw:
+            # Overwritten as invalid when it couldn't be deleted (see _refuse_detected_firmware()).
+            raise ValueError("the firmware record %s was invalidated (%s)" % (path, raw["invalid"]))
+        version = raw.get("firmware_version") if isinstance(raw, dict) else None
+        if not isinstance(version, str) or not version:
+            raise ValueError("the firmware record %s is malformed" % path)
+        return raw
+
+    def _start_saving_firmware_record(self, announcement: Any) -> None:
+        """Keep a verified cold-start announcement for later warm links: its firmware version and
+        whatever else it identifies (part number, serial number, build date, revision). Only
+        called for an announcement that matched expected_firmware. The copy this process keeps
+        (see _firmware_record()) takes it at once; the file is written in a worker after any
+        earlier record write (see _chain_record_io()), not waited for. A failed save is logged,
+        not raised: this link is verified, and so are this process's later warm links to the
+        board; a warm link after a restart would then ask for a power cycle."""
+        path = self._firmware_record_path
+        record: Dict[str, Any] = {
+            "firmware_version": announcement.firmware_version,
+            "verified_at": time.time(),
+        }
+        for field in ("part_number", "serial_number", "build_date", "revision"):
+            value = getattr(announcement, field, None)
+            if isinstance(value, str) and value:
+                record[field] = value
+        if path is None:
+            self._set_record_copy(None, _NO_RECORD_PATH)  # nothing is kept, so no copy either
+            return
+        pending = self._record_save
+        if (
+            pending is not None
+            and pending is self._record_io
+            and not self._record_save_started.is_set()
+            and _same_observation(self._record_save_value, record)
+        ):
+            # A re-init on the same controller sees the same announcement again: the save still
+            # queued, with no write after it, keeps it. (One that has started may yet fail: a
+            # fresh save is queued after it.)
+            self._set_record_copy(self._record_save_value, None)
+            return
+        self._set_record_copy(record, None)
+        started = threading.Event()
+
+        def save_record() -> None:
+            started.set()
+            try:
+                _write_json_atomically(path, record)
+            except Exception as exc:
+                logger.warning(
+                    "Could not save the motor firmware record to %s (%s): a warm restart will "
+                    "ask for a power cycle",
+                    path,
+                    exc,
+                )
+
+        self._record_save = self._chain_record_io(save_record)
+        self._record_save_value = record
+        self._record_save_started = started
+
+    async def _write_bring_up_profile(self) -> bool:
+        """Write a standard profile at the configured minimum weight, and report it as the target.
+        Returns whether it was written (False: mock, no controller, read-only, a controller
+        that takes no profile, or a board that has announced other firmware by this check just
+        before the write, e.g. after a reset during the re-sent disengage: refused here). One
+        announced after this check, while the write goes out, is refused by the bring-up's
+        check before the link is reported ready, after the minimum was sent.
+
+        The board keeps the last profile it was sent (by a daemon that crashed or was restarted,
+        or by the Stock app) and a handle button it handles in firmware engages with it until the
+        uncommanded-engage guard disengages it (UNCOMMANDED_LATCH_GRACE_SEC at the earliest). The
+        daemon's own enable writes its target first only when swolectl has no profile on record
+        (configured_profile None), which doesn't cover such a press. So every bring-up writes the
+        minimum, the weight the daemon reports at startup, once the weight is off.
+
+        Caller holds _cmd_lock; the board confirmed the weight off, or its latch read off and no
+        disengage was needed. The profile is not written while the latest latch sample reads on:
+        if it reads on again (e.g. a handle press during the bring-up's arm-sensor queries), the
+        disengage is sent again and must be confirmed first, else DisengageNotConfirmedError is
+        raised. The latch is known only from samples, as for every load change (see
+        _check_disengaged_for_load()), and swolectl has no write that applies only while the
+        board is off: a press after the last sample can engage the board before the write lands.
+        The write then changes that engaged load to the configured minimum, which is no more
+        than any load the daemon itself sends (only a profile left by another writer, e.g. Stock,
+        below a raised minimum, is raised by it). Once the write has returned, the latch is
+        checked again the same way: a press that a sample shows by then is disengaged and must be
+        confirmed before the caller releases the lock (else DisengageNotConfirmedError). A press
+        after that last check is left, as on main, to a WEIGHT OFF waiting for the lock and to
+        the uncommanded-engage guard. On a read-only link (allow_motor_commands False) swolectl refuses the write, as it
+        refuses the daemon's enables there, so it is skipped and logged.
+        """
+        ctrl = self._controller
+        if self.mock_mode or ctrl is None:
+            return False
+        if not self._motor_commands_allowed():
+            logger.warning(
+                "Read-only: no minimum-weight profile written at bring-up; the board keeps the "
+                "profile it holds"
+            )
+            return False
+        configure = getattr(ctrl, "configure_resistance", None)
+        set_profile = getattr(ctrl, "set_profile", None)
+        if not callable(configure) and not callable(set_profile):
+            logger.warning(
+                "Motor controller %s takes no resistance profile: none written at bring-up",
+                type(ctrl).__name__,
+            )
+            return False
+        await self._disengage_if_latched_on("before the minimum-weight profile")
+        expected_fw = self.config.get("serial", {}).get("expected_firmware", "5.2.18.0")
+        detected_fw = getattr(getattr(ctrl, "last_announcement", None), "firmware_version", None)
+        if isinstance(detected_fw, str) and detected_fw and detected_fw != expected_fw:
+            # The board announced other firmware after the caller's firmware check (it reset,
+            # e.g. during the re-sent disengage above): nothing is written to it, and it is
+            # refused here for every caller (the record distrusted and deleted); a bring-up then
+            # also raises for it (see _bring_up_finish()).
+            self._link_takes_minimum_profile = False
+            logger.warning(
+                "Motor board announced firmware %s (expected %s) before the minimum-weight "
+                "profile: none written",
+                detected_fw,
+                expected_fw,
+            )
+            self._refuse_detected_firmware(
+                "the board announced firmware %s, expected %s" % (detected_fw, expected_fw)
+            )
+            return False
+        # The minimum to one decimal, rounded up so it never falls below a configured minimum
+        # with more decimals (swolectl and set_weight refuse a weight under it).
+        weight_lb = math.ceil(float(self.min_weight) * 10 - 1e-9) / 10.0
+        # Not _set_target_weight_unlocked(): a reconnect runs this before it clears _link_lost,
+        # which that refuses. The profile is the one set_weight sends for "standard".
+        if callable(configure):
+            try:
+                from swolectl.messages import ResistanceMode, ResistanceProfile
+            except ImportError:
+                # As set_weight does: a controller without swolectl's messages takes the weight.
+                await _finish_even_if_cancelled(_invoke_controller(configure, weight_lb))
+            else:
+                profile = ResistanceProfile.for_mode(weight_lb, ResistanceMode.BASIC)
+                await _finish_even_if_cancelled(_invoke_controller(configure, profile))
+        else:
+            await _finish_even_if_cancelled(
+                _invoke_controller(set_profile, weight_lb=weight_lb, mode="standard", modifier_pct=0)
+            )
+        self.target_weight_lb = weight_lb
+        self.profile_mode = "standard"
+        self.modifier_pct = 0
+        # The standard profile replaces any experimental one an earlier revert still owed.
+        self._pending_experimental_revert = False
+        # A press the firmware handles can land while the write goes out (the check above reads
+        # the newest sample before it): turn that off too before the caller releases the lock,
+        # instead of leaving it to a queued WEIGHT OFF or the uncommanded-engage guard.
+        await self._disengage_if_latched_on("after the minimum-weight profile")
+        return True
+
+    async def _disengage_if_latched_on(self, when: str) -> None:
+        """If the newest latch sample reads on (e.g. a handle button the firmware handles),
+        disengage and wait for the board to confirm it, for _write_bring_up_profile() (caller
+        holds _cmd_lock). Raises DisengageNotConfirmedError if the disengage isn't confirmed or
+        the latch still reads on after it.
+
+        Like any bring-up that disengages, it bumps _off_epoch, before the disengage and again
+        once the board's confirmation has ended, so an enable (or a button press read as one:
+        the weight is still recorded off) asked for before or during it is refused once it gets
+        the lock, even when the caller started with the weight known off (an idle re-init, which
+        bumps nothing itself). One asked for after it is not. If it is cancelled before the board confirms the
+        disengage, the bridge stays in FAULT with the weight counted as possibly on: the latch
+        read on, and nothing has confirmed it off since."""
+        if not self._hardware_reports_engaged():
+            return
+        logger.warning(
+            "Motor board latched on after the bring-up confirmed it off (e.g. a handle button "
+            "the firmware handles): disengaging again %s",
+            when,
+        )
+        self._off_epoch += 1
+        try:
+            await self._send_disengage_after_reconnect()
+        except asyncio.CancelledError:
+            self.state = "FAULT"
+            self.weight_enabled = True
+            raise
+        except Exception as exc:
+            raise DisengageNotConfirmedError(
+                "Motor board latched on again during the bring-up (%s) and the disengage was not "
+                "confirmed: %s" % (when, exc)
+            ) from exc
+        finally:
+            self._off_epoch += 1  # also refuse what was asked for during the confirmation
+        if self._hardware_reports_engaged():
+            raise DisengageNotConfirmedError(
+                "Motor board latched on again during the bring-up (%s) and its latch still reads "
+                "on after the disengage: it may be engaged" % when
+            )
 
     async def poll_arm_sensors(self) -> None:
         """Query router component 9 (0x1005 / 0x1026) and component 1 so static arm height/rotation/angle sensors report immediately."""
@@ -1318,15 +2208,46 @@ class MotorBridge:
         engaged or the motor board link is lost when it runs under the command lock, so an app
         load queued behind an enable can never change the lift in hand. Without it (the lifter's
         own adjustments) it behaves as before.
+
+        While the motor firmware on the live link isn't verified, every change (weight, mode or
+        modifier) is refused with ValueError (see _check_firmware_verified_for_load()), before the
+        ``require_disengaged`` check: that refusal is coded, so its load would be owed and re-sent.
+        A change sent during a bring-up waits for its firmware check (under the command lock)
+        instead of being refused by the bring-up's "not checked yet". A ``require_disengaged``
+        one is still refused at once if the weight counts as on: /ws handles a connection's
+        messages one at a time, so a load waiting on the lock would hold up that client's WEIGHT
+        OFF.
         """
+        if not self._bring_up_active:
+            self._check_firmware_verified_for_load()
         if require_disengaged:  # refuse now, don't queue behind a reconnect
             self._check_disengaged_for_load()
         if self._link_lost and not self.mock_mode:  # refuse now, don't queue behind a reconnect
             raise ValueError("Cannot change resistance: motor board link lost (reconnecting)")
         async with self._cmd_lock:
+            self._check_firmware_verified_for_load()
             if require_disengaged:
                 self._check_disengaged_for_load()
             await self._set_target_weight_unlocked(weight_lb, profile, modifier_pct)
+
+    def _check_firmware_verified_for_load(self) -> None:
+        """Raise ValueError while the motor firmware on the live link isn't verified (/health
+        firmware_problem: see _verify_link_firmware(); set from the start of every bring-up, so a
+        bring-up that fails before its check leaves it set too). The bring-up wrote the minimum
+        to that board, and no load may replace it there: a handle button the firmware handles
+        would engage it. WEIGHT OFF, telemetry and the bring-up's own write are not affected.
+        Checked again under _cmd_lock.
+
+        ValueError, not MotorLoadRefused: its reply has no code, so no client owes the load or
+        re-sends it (a coded refusal, ENGAGED or LINK_LOST, is re-sent once the weight is off or
+        the link is back; this one clears only with a power cycle or a passing bring-up). The
+        kiosk shows the message; the web UI shows no code-less error."""
+        problem = self.firmware_status()["firmware_problem"]
+        if problem is None:
+            return
+        if FIRMWARE_POWER_CYCLE_HINT not in problem:
+            problem = "%s; %s" % (problem, FIRMWARE_POWER_CYCLE_HINT)
+        raise ValueError("Cannot change resistance: %s" % problem)
 
     def _board_disengage_confirmed(self) -> bool:
         """True only when resistance is confirmed disengaged (including a fresh board frame after disable)."""
@@ -1478,7 +2399,8 @@ class MotorBridge:
         # Otherwise wait for the lock. Unlike enable/toggle/set_target, this deliberately does NOT
         # fail fast on _link_lost first. If a reconnect holds the lock, waiting lets it finish
         # (bounded by bring_up()'s per-step timeouts, 3 s each, plus LINK_DISENGAGE_CONFIRM_SEC
-        # while it waits for the board to report resistance off), so a disengage during an outage
+        # while it waits for the board to report resistance off, plus the minimum-profile write
+        # and any re-sent disengage around it: see DECISIONS.md §3), so a disengage during an outage
         # is then sent on the new link and confirmed instead of refused: the old link is dead, and
         # the board may keep its last resistance until a disengage reaches it. If the link is
         # still down once we hold the lock, _disable_resistance_unlocked() raises.
@@ -1590,8 +2512,23 @@ class MotorBridge:
         automatically reverts the active profile back to ``standard``. If weight is engaged
         or the revert write fails, marks ``_pending_experimental_revert`` so the next enable
         must successfully configure ``standard`` before engaging.
+
+        While the link's motor firmware isn't verified (firmware_problem set; see
+        _check_firmware_verified_for_load()) the revert never sends the retained target, which
+        after a Stock hand-off can be more than the profile the board holds, and nothing more
+        than the configured minimum. On a link the bring-up itself writes to (no other firmware
+        announced: a warm board without a usable record) it makes the bring-up's own
+        minimum-profile write (_write_bring_up_profile(), on the same terms: disengage confirmed,
+        motor commands allowed), so the board doesn't keep an experimental curve that a press the
+        firmware handles would engage. On a link refused for other firmware it writes nothing,
+        as the bring-up didn't. If nothing was written, the setting still applies and the revert
+        stays owed: enables stay refused in FAULT, and the next bring-up that passes with motor
+        commands allowed writes the minimum standard profile, which settles it. The reply says
+        so in ``revert_deferred``, with HTTP 200, so the clients' sync of the setting (which only
+        looks at the status code) doesn't keep failing until a power cycle.
         """
         async with self._cmd_lock:
+            deferred: Optional[str] = None
             self.experimental_modes_enabled = bool(enabled)
             if self.experimental_modes_enabled:
                 if self.profile_mode in EXPERIMENTAL_PROFILES:
@@ -1603,14 +2540,59 @@ class MotorBridge:
                 )
                 if self.profile_mode in EXPERIMENTAL_PROFILES or configured_is_exp:
                     self._pending_experimental_revert = True
-                    if self._board_disengage_confirmed():
+                    problem = self.firmware_status()["firmware_problem"]
+                    if problem is not None:
+                        deferred = problem
+                        if (
+                            self._link_takes_minimum_profile
+                            and self._motor_commands_allowed()
+                            and self._board_disengage_confirmed()
+                        ):
+                            try:
+                                if await self._write_bring_up_profile():
+                                    deferred = None  # settled at the minimum (see the docstring)
+                            except DisengageNotConfirmedError as exc:
+                                # The latch read on again (before or after the write) and its
+                                # disengage wasn't confirmed: count the weight as possibly on, as
+                                # the bring-up does, and keep the revert owed (the next bring-up
+                                # writes the minimum again).
+                                self.weight_enabled = True
+                                self._pending_experimental_revert = True
+                                deferred = (
+                                    "the minimum-weight standard profile was not settled (%s); %s"
+                                    % (exc, problem)
+                                )
+                            except Exception as exc:
+                                deferred = (
+                                    "the minimum-weight standard profile was not written (%s); %s"
+                                    % (exc, problem)
+                                )
+                    if deferred is not None and FIRMWARE_POWER_CYCLE_HINT not in deferred:
+                        deferred = "%s; %s" % (deferred, FIRMWARE_POWER_CYCLE_HINT)
+                    if deferred is not None:
+                        logger.warning(
+                            "Experimental modes disabled; the revert to standard was not written "
+                            "and stays owed (%s)",
+                            deferred,
+                        )
+                    elif problem is not None:
+                        logger.warning(
+                            "Experimental modes disabled; the motor firmware isn't verified, so "
+                            "the revert wrote the minimum-weight standard profile (%s lb), not the "
+                            "retained target",
+                            self.target_weight_lb,
+                        )
+                    elif self._board_disengage_confirmed():
                         await self._set_target_weight_unlocked(self.target_weight_lb, "standard", 0)
                         self._pending_experimental_revert = False
-            return {
+            reply: Dict[str, Any] = {
                 "status": "ok",
                 "experimental_modes_enabled": self.experimental_modes_enabled,
                 "profile_mode": self.profile_mode,
             }
+            if deferred is not None:
+                reply["revert_deferred"] = deferred
+            return reply
 
     async def toggle_resistance(self, from_button: bool = False) -> bool:
         """Toggle weight ON/OFF and return resulting enabled state.
@@ -1853,6 +2835,7 @@ class MotorBridge:
             "port": self.port,
             "expected_board": self.config.get("serial", {}).get("expected_board", "501-0100_rev004"),
             "expected_firmware": self.config.get("serial", {}).get("expected_firmware", "5.2.18.0"),
+            **self.firmware_status(),
             "zero_offsets": dict(self.cable_zero_offsets),
             "last_calibrated_at": self.last_calibrated_at,
             "bar_tilt_threshold_delta": self.bar_tilt_threshold,
@@ -2260,6 +3243,9 @@ class MotorBridge:
 
     async def _try_reconnect(self) -> bool:
         """Close the dead controller, reopen the (re-enumerated) port, disengage first."""
+        # Started, not awaited: the reconnect's disengage and firmware check never wait on storage
+        # (see _start_loading_firmware_record()).
+        self._start_loading_firmware_record()
         async with self._cmd_lock:
             if not self._link_lost:
                 return True  # another caller (initialize() or the loop) reconnected while we waited
@@ -2270,6 +3256,7 @@ class MotorBridge:
                 except Exception as exc:
                     logger.warning("Closing dead motor link failed (ignored): %s", exc)
             port = self._detect_port()
+            self._retained_link_fault = None
             try:
                 self._controller = self._make_controller(port)
                 self.port = port
@@ -2278,6 +3265,35 @@ class MotorBridge:
                     # poll_arm_sensors() swallows write errors, so check the new reader directly.
                     raise RuntimeError("serial reader stopped during reconnect bring-up")
             except Exception as exc:
+                if isinstance(
+                    exc, (MotorFirmwareNotVerifiedError, BringUpProfileNotWrittenError)
+                ) and not self._controller_link_dead():
+                    # The new link works and the board confirmed the weight off, but its firmware
+                    # can't be verified (only a power cycle changes that) or it didn't take the
+                    # minimum-weight profile. Keep it, in FAULT, as at startup: closing it would
+                    # stop telemetry, the watchdog and the uncommanded-engage guard, and leave
+                    # WEIGHT OFF nothing to send on, until a reconnect succeeds. /health shows a
+                    # firmware reason, the log a profile one; Switch to Custom Mode tries the
+                    # bring-up again (a profile failure is no longer retried every interval). A
+                    # link that fails later is caught by the telemetry loop, as any link is.
+                    # _bring_up_finish() set FAULT and weight_enabled True and started the
+                    # telemetry loop.
+                    self._link_lost = False
+                    self._link_io_errors = 0
+                    self._retained_link_fault = exc
+                    logger.critical(
+                        "Motor board link restored on %s, but staying in FAULT: %s", port, exc
+                    )
+                    self._emit_event(
+                        {
+                            "type": "motor_link",
+                            "status": "restored",
+                            "port": port,
+                            "disengaged": False,  # bring_up() raised before returning it
+                            "timestamp": time.time(),
+                        }
+                    )
+                    return True
                 logger.warning("Motor link reconnect on %s failed: %s", port, exc)
                 failed, self._controller = self._controller, None
                 if failed is not None and hasattr(failed, "close"):

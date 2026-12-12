@@ -241,20 +241,13 @@ async def lifespan(_: FastAPI):
     motor.register_telemetry_callback(broadcast_telemetry)
     motor.register_ble_button_callback(on_mcb_ble_button)
     try:
-        await motor.initialize(startup=True)
-    except DisengageNotConfirmedError as exc:
-        # Link is up but the board didn't confirm resistance off: keep the daemon running in FAULT
-        # (enables refused; /health, telemetry, the watchdog and WEIGHT OFF work) so it can be
-        # cleared the safe way with Switch to Custom Mode, instead of exiting with the weight unknown.
-        logger.critical("Daemon starting with the motor in FAULT: %s", exc)
-    except LinkLostDuringBringUpError as exc:
-        # The link dropped during the first bring-up, or never came up (port open error, swolectl
-        # BringUpError, handshake timeout): the telemetry loop is already reconnecting (disengage
-        # first), as after any link loss. Stay up in FAULT rather than exit.
-        logger.critical("Daemon starting with the motor link lost: %s", exc)
-    await ble.start()
-    librespot = LibrespotBridge(mock_mode=motor.mock_mode)
-    await librespot.start()
+        await _start_services()
+    except BaseException:
+        # The startup failed (e.g. a cold start announcing other firmware raises): the record
+        # deletion that refusal queued must reach storage before the process exits, or a
+        # supervised restart on the still-warm board could accept the old record.
+        await motor.finish_record_writes()
+        raise
 
     try:
         yield
@@ -264,7 +257,34 @@ async def lifespan(_: FastAPI):
         if ble is not None:
             await ble.disconnect_all()
         if motor is not None:
-            await motor.release_port()
+            try:
+                await motor.release_port()
+            finally:
+                # A firmware-record write still queued would be dropped when the loop ends, also
+                # when the release failed (its error still propagates).
+                await motor.finish_record_writes()
+
+
+async def _start_services() -> None:
+    """Bring up the motor, then BLE handles and librespot (see lifespan())."""
+    global librespot
+    try:
+        await motor.initialize(startup=True)
+    except DisengageNotConfirmedError as exc:
+        # Link is up but the board didn't confirm resistance off, or (subclasses) the bring-up
+        # couldn't write its minimum-weight profile or verify the motor firmware: keep the daemon
+        # running in FAULT (enables refused; /health, telemetry, the watchdog and WEIGHT OFF work)
+        # so it can be cleared the safe way with Switch to Custom Mode (a firmware refusal needs a
+        # power cycle first), instead of exiting with the weight unknown.
+        logger.critical("Daemon starting with the motor in FAULT: %s", exc)
+    except LinkLostDuringBringUpError as exc:
+        # The link dropped during the first bring-up, or never came up (port open error, swolectl
+        # BringUpError, handshake timeout): the telemetry loop is already reconnecting (disengage
+        # first), as after any link loss. Stay up in FAULT rather than exit.
+        logger.critical("Daemon starting with the motor link lost: %s", exc)
+    await ble.start()
+    librespot = LibrespotBridge(mock_mode=motor.mock_mode)
+    await librespot.start()
 
 
 app = FastAPI(title="Swonal Tonal Hardware Daemon", lifespan=lifespan)
@@ -342,6 +362,9 @@ async def get_health():
         "minimum_resistance_lb": motor.min_weight,
         "maximum_resistance_lb": motor.max_weight,
         "experimental_modes_enabled": motor.experimental_modes_enabled,
+        # How the motor firmware on the current link was verified (announcement, last_cold_start
+        # or none), its version, and why it couldn't be (the bridge is then in FAULT).
+        **motor.firmware_status(),
     }
 
 

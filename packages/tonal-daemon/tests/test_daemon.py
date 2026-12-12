@@ -1581,6 +1581,8 @@ async def test_mode_switcher_mock_and_hardware_transitions():
     fake_ctrl.disable_power = AsyncMock()
     fake_ctrl.close = AsyncMock()
     fake_ctrl.read_telemetry_frame = AsyncMock(return_value={})
+    # A cold board: its firmware is verified from its announcement (a MagicMock's isn't a version)
+    fake_ctrl.last_announcement = SimpleNamespace(firmware_version="5.2.18.0")
 
     hw_bridge = MotorBridge(make_test_config(mock_mode=False), controller=fake_ctrl)
     stream = _SampleStream(fake_ctrl, device_enabled=False)
@@ -2203,6 +2205,8 @@ async def test_single_io_error_is_not_link_loss_but_repeated_ones_are():
     ctrl.bring_up = AsyncMock()
     ctrl.close = AsyncMock()
     ctrl.read_telemetry_frame = read_telemetry_frame
+    # A cold board: its firmware is verified from its announcement (a MagicMock's isn't a version)
+    ctrl.last_announcement = SimpleNamespace(firmware_version="5.2.18.0")
     bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
     events: list = []
     bridge.register_telemetry_callback(lambda ev: events.append(ev))
@@ -2429,7 +2433,6 @@ async def test_link_lost_during_enable_keeps_fault_and_skips_later_writes(monkey
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     log: list = []
     ctrl = LinkFakeController("ctrl", log)
-    ctrl.configured_profile = None  # enable_resistance() has to send the profile first
 
     def lose_reader_and_wait():
         # The reader thread exits but the transport still accepts writes; the bridge's
@@ -2451,13 +2454,15 @@ async def test_link_lost_during_enable_keeps_fault_and_skips_later_writes(monkey
         if lost_during == "enable":
             lose_reader_and_wait()
 
-    ctrl.configure_resistance = configure_resistance
-    ctrl.enable_resistance = enable_resistance
-
     bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
     events: list = []
     bridge.register_telemetry_callback(lambda ev: events.append(ev))
     await bridge.initialize()
+    # Installed after the bring-up, which writes its own minimum-weight profile: the write under
+    # test is the one enable_resistance() sends first.
+    ctrl.configured_profile = None  # enable_resistance() has to send the profile first
+    ctrl.configure_resistance = configure_resistance
+    ctrl.enable_resistance = enable_resistance
     try:
         with pytest.raises(RuntimeError, match="link lost"):
             await bridge.enable_resistance()

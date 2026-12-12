@@ -10,6 +10,9 @@ daemon:
   server_url: "http://192.168.1.100:3000"
   # Where the kiosk's declared attachment (expect_accessory) is kept across daemon restarts.
   # expected_accessory_path: "/data/local/swonal-expected-accessory.json"
+  # Motor firmware verified at the last cold start, to check a warm link (a daemon restart
+  # without a power cycle) against.
+  # firmware_record_path: "/data/local/swonal-motor-firmware.json"
 
 serial:
   port: "/dev/ttyACM0"
