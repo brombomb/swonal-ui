@@ -10929,6 +10929,19 @@ class SwonalRepository(
     }
 
     /**
+     * After the demo video setting of [userId] was stored (the embedded PATCH /users/:id/demo-pip):
+     * shown on screen if that lifter is active, and broadcast as [setShowDemoPip] does.
+     */
+    internal fun publishDemoPip(userId: String, enabled: Boolean) {
+        if (_uiStateFlow.value.authRequired) return
+        _uiStateFlow.update { if (it.activeUser?.id == userId) it.copy(showDemoPip = enabled) else it }
+        emitLocalBroadcast("demo_pip_updated") {
+            put("userId", userId)
+            put("enabled", enabled)
+        }
+    }
+
+    /**
      * Saves [userId]'s workout-screen layout on this kiosk. The screen only re-lays itself out with
      * the weight off ([com.swonal.kiosk.model.WorkoutLayoutGate]); a change made mid-set waits.
      */

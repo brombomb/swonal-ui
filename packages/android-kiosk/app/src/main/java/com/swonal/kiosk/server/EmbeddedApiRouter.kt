@@ -588,8 +588,10 @@ class EmbeddedApiRouter(
             } else if (m == Method.PATCH || m == Method.POST) {
                 val b = parseJsonBody(session)
                 val enabled = b["enabled"]?.jsonPrimitive?.booleanOrNull ?: true
+                // The lifter in the URL, not the active one.
+                engine.findUser(uid) ?: return server.jsonError(Status.NOT_FOUND, "User not found")
                 engine.setDemoPip(uid, enabled)
-                repo.setShowDemoPip(enabled)
+                repo.publishDemoPip(uid, enabled)
                 repo.notifyDirtySync()
                 jsonOk("""{"enabled":$enabled}""")
             } else {
