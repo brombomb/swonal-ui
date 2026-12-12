@@ -1,5 +1,6 @@
 package com.swonal.kiosk.net
 
+import com.swonal.kiosk.util.BoundedShell
 import com.swonal.kiosk.util.BugReportSanitizer
 import com.swonal.kiosk.util.RootShell
 import kotlinx.serialization.json.Json
@@ -11,6 +12,11 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.Assumptions.assumeTrue
+import org.junit.jupiter.api.io.TempDir
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.Path
 
 class BugReportSenderTest {
 
@@ -168,4 +174,302 @@ class BugReportSenderTest {
         assertFalse(sanitized.contains("jordan@example.com"))
         assertFalse(sanitized.contains("supersecret123"))
     }
+
+    @Test
+    fun `daemon log tail reads the rotated backup before the new log`(@TempDir dir: File) {
+        val log = File(dir, "daemon.log").apply { writeText("new 1\nnew 2\nnew 3\n") }
+        val backup = File(dir, "daemon.log.1").apply {
+            writeText((1..200).joinToString("\n", postfix = "\n") { "old $it" })
+        }
+
+        val tail = readTail(log, backup)!!.lines()
+
+        assertEquals(BugReportSender.DAEMON_LOG_TAIL_LINES, tail.size)
+        assertEquals("old 84", tail.first())
+        assertEquals(listOf("old 200", "new 1", "new 2", "new 3"), tail.takeLast(4))
+    }
+
+    @Test
+    fun `daemon log tail without a backup is just the log`(@TempDir dir: File) {
+        val log = File(dir, "daemon.log").apply { writeText("line 1\nline 2\n") }
+
+        assertEquals("line 1\nline 2", readTail(log, File(dir, "daemon.log.1")))
+    }
+
+    @Test
+    fun `daemon log tail leaves the backup out when the log alone fills it`(@TempDir dir: File) {
+        val log = File(dir, "daemon.log").apply {
+            writeText((1..150).joinToString("\n", postfix = "\n") { "new $it" })
+        }
+        val backup = File(dir, "daemon.log.1").apply { writeText("old\n") }
+
+        val tail = readTail(log, backup)!!.lines()
+
+        assertEquals((31..150).map { "new $it" }, tail)
+    }
+
+    @Test
+    fun `daemon log tail falls back to the backup when the log is missing and is null with neither`(
+        @TempDir dir: File
+    ) {
+        val log = File(dir, "daemon.log")
+        val backup = File(dir, "daemon.log.1")
+        assertNull(readTail(log, backup))
+
+        backup.writeText("old 1\nold 2\n")
+        assertEquals("old 1\nold 2", readTail(log, backup))
+    }
+
+    @Test
+    fun `daemon log tail from the backup is still scrubbed`(@TempDir dir: File) {
+        val log = File(dir, "daemon.log").apply { writeText("new 1\n") }
+        val backup = File(dir, "daemon.log.1").apply {
+            writeText("ERROR lifter Jordan jordan@example.com from 192.168.1.50\n")
+        }
+        val snapshot = BugReportDiagnosticsSnapshot(
+            rootStatusLabel = "Granted (uid=0)",
+            daemonHealthLabel = "HTTP 200 OK",
+            lastBootLabel = "taken_over",
+            rootSystemSnapshot = "uid=0",
+            daemonLogTail = readTail(log, backup)!!
+        )
+        val raw = BugReportSender.collectDiagnosticsText(
+            versionDisplay = "v2.31.0",
+            deviceDisplay = "Tonal",
+            ctx = BugReportContext(
+                userNote = "",
+                includeLogs = true,
+                syncModeLabel = "Standalone (On-Device)",
+                daemonConnected = true,
+                daemonState = "IDLE_WEIGHT_OFF",
+                pendingSyncCount = 0,
+                redactNames = listOf("Jordan")
+            ),
+            snapshot = snapshot,
+            logcatTail = ""
+        )
+        val sanitized = BugReportSanitizer.sanitize(raw, redactNames = listOf("Jordan"))
+
+        assertTrue(raw.contains("ERROR lifter Jordan"), "the backup's lines are in the report")
+        assertTrue(sanitized.contains("new 1"))
+        assertFalse(sanitized.contains("Jordan"))
+        assertFalse(sanitized.contains("jordan@example.com"))
+        assertFalse(sanitized.contains("192.168.1.50"))
+    }
+
+    private fun readTail(log: File, backup: File): String? =
+        BugReportSender.readRotatedLogTail(log, backup, File(backup.path + ".prev"), source = JvmLogSource)
+
+    private fun lines(prefix: String, count: Int) = (1..count).joinToString("\n", postfix = "\n") { "$prefix $it" }
+
+    @Test
+    fun `daemon log tail after a rotation stopped at the link reads the set-aside backup, not the log twice`(
+        @TempDir dir: File
+    ) {
+        // A daemon killed between linking daemon.log as daemon.log.1 and renaming the new file over it: both names
+        // are one file, and the real previous backup is daemon.log.1.prev.
+        val log = File(dir, "daemon.log").apply { writeText(lines("cur", 3)) }
+        val backup = File(dir, "daemon.log.1")
+        Files.createLink(backup.toPath(), log.toPath())
+        File(dir, "daemon.log.1.prev").writeText(lines("prev", 5))
+
+        assertEquals((1..5).map { "prev $it" } + (1..3).map { "cur $it" }, readTail(log, backup)!!.lines())
+    }
+
+    @Test
+    fun `daemon log tail with only a leftover link reads the log once`(@TempDir dir: File) {
+        val log = File(dir, "daemon.log").apply { writeText(lines("cur", 3)) }
+        val backup = File(dir, "daemon.log.1")
+        Files.createLink(backup.toPath(), log.toPath())
+
+        assertEquals((1..3).map { "cur $it" }, readTail(log, backup)!!.lines())
+    }
+
+    @Test
+    fun `daemon log tail with the backup set aside and not yet linked reads the set-aside one`(@TempDir dir: File) {
+        val log = File(dir, "daemon.log").apply { writeText(lines("cur", 2)) }
+        File(dir, "daemon.log.1.prev").writeText(lines("prev", 2))
+
+        assertEquals(
+            listOf("prev 1", "prev 2", "cur 1", "cur 2"),
+            readTail(log, File(dir, "daemon.log.1"))!!.lines()
+        )
+    }
+
+    @Test
+    fun `daemon log tail of a normal pair reads daemon log 1 even next to a kept older backup`(@TempDir dir: File) {
+        // A rotation whose dup2 failed: daemon.log.1 is the file still being written, daemon.log.1.prev older still.
+        val log = File(dir, "daemon.log").apply { writeText(lines("cur", 2)) }
+        val backup = File(dir, "daemon.log.1").apply { writeText(lines("old", 2)) }
+        File(dir, "daemon.log.1.prev").writeText(lines("prev", 2))
+
+        assertEquals(listOf("old 1", "old 2", "cur 1", "cur 2"), readTail(log, backup)!!.lines())
+    }
+
+    @Test
+    fun `daemon log tail from a link and a set-aside backup reads each file once`() {
+        val dir = FakeLogDir()
+        val current = dir.file("daemon.log", "cur", 3)
+        dir.names["daemon.log.1"] = current
+        dir.file("daemon.log.1.prev", "prev", 2)
+
+        assertEquals(listOf("prev 1", "prev 2", "cur 1", "cur 2", "cur 3"), dir.read()!!.lines())
+    }
+
+    @Test
+    fun `a rotation finishing before the backup is opened repeats no line and keeps the new log`() {
+        // The review's case: daemon.log read, then the old daemon.log becomes daemon.log.1 before that is opened.
+        val dir = FakeLogDir()
+        dir.file("daemon.log", "cur", 3)
+        dir.file("daemon.log.1", "old", 2)
+        dir.beforeOpen = { name -> if (name == "daemon.log.1" && dir.rotations == 0) dir.rotate() }
+
+        val tail = dir.read()!!.lines()
+
+        assertEquals(listOf("cur 1", "cur 2", "cur 3", "new 1"), tail)
+        assertEquals(tail.size, tail.toSet().size)
+    }
+
+    @Test
+    fun `a rotation finishing after both files are read is caught and read again`() {
+        val dir = FakeLogDir()
+        dir.file("daemon.log", "cur", 3)
+        dir.file("daemon.log.1", "old", 2)
+        dir.afterOpen = { name -> if (name == "daemon.log.1" && dir.rotations == 0) dir.rotate() }
+
+        // Without the re-check this would be old 1, old 2, cur 1..3: no new 1.
+        assertEquals(listOf("cur 1", "cur 2", "cur 3", "new 1"), dir.read()!!.lines())
+    }
+
+    @Test
+    fun `a log rotated during every try gives the current log alone, marked`() {
+        val dir = FakeLogDir()
+        dir.file("daemon.log", "cur", 3)
+        dir.file("daemon.log.1", "old", 2)
+        dir.afterOpen = { name -> if (name == "daemon.log.1") dir.rotate() }
+
+        assertEquals(
+            listOf(BugReportSender.DAEMON_LOG_ROTATED_MARKER, "new ${BugReportSender.DAEMON_LOG_READ_ATTEMPTS}"),
+            dir.read()!!.lines()
+        )
+        assertEquals(BugReportSender.DAEMON_LOG_READ_ATTEMPTS, dir.rotations)
+    }
+
+        @Test
+    fun `root fallback command picks the same files and reads again after a rotation`(@TempDir dir: File) {
+        assumeTrue(File("/bin/sh").canExecute() && File("/proc/self/fd").isDirectory, "needs a POSIX sh and /proc")
+        val log = File(dir, "daemon.log")
+        val backup = File(dir, "daemon.log.1")
+        val previous = File(dir, "daemon.log.1.prev")
+        // A tail that, reading the older log, first finishes a rotation: once, or every time with ALWAYS set.
+        val fakes = File(dir, "fakes").apply { mkdirs() }
+        File(fakes, "tail").apply {
+            writeText(
+                "#!/bin/sh\nfor last in \"\$@\"; do :; done\n" +
+                    "case \$last in */fd/4) if [ -n \"\$ALWAYS\" ] || mkdir '${dir.path}/rotated' 2>/dev/null; then " +
+                    "mv '${log.path}' '${backup.path}'; echo new > '${log.path}'; fi ;; esac\n" +
+                    "PATH=\"\$REAL_PATH\" exec tail \"\$@\"\n"
+            )
+            setExecutable(true)
+        }
+        val realPath = System.getenv("PATH")
+        fun run(vararg env: String) = BoundedShell.run(
+            arrayOf("env", *env, "sh", "-c", BugReportSender.daemonLogTailCommand(log.path, 4)),
+            10_000
+        ).stdout.trim().lines()
+        fun rotating(vararg env: String) = run("PATH=${fakes.path}:$realPath", "REAL_PATH=$realPath", *env)
+
+        assertEquals(listOf("(daemon.log not found)"), run())
+
+        log.writeText(lines("cur", 3))
+        assertEquals((1..3).map { "cur $it" }, run(), "no backup")
+
+        backup.writeText(lines("old", 3))
+        assertEquals(listOf("old 3", "cur 1", "cur 2", "cur 3"), run(), "normal pair")
+
+        backup.delete()
+        Files.createLink(backup.toPath(), log.toPath())
+        assertEquals((1..3).map { "cur $it" }, run(), "a leftover link is not read twice")
+
+        previous.writeText(lines("prev", 3))
+        assertEquals(listOf("prev 3", "cur 1", "cur 2", "cur 3"), run(), "the set-aside backup instead")
+
+        previous.delete()
+        backup.delete()
+        backup.writeText(lines("old", 3))
+        assertEquals(listOf("cur 1", "cur 2", "cur 3", "new"), rotating(), "read again after a rotation")
+        assertEquals(listOf("cur 1", "cur 2", "cur 3", "new"), run(), "and the files are as the rotation left them")
+
+        assertEquals(
+            listOf(BugReportSender.DAEMON_LOG_ROTATED_MARKER, "new"),
+            rotating("ALWAYS=1"),
+            "rotated during every try"
+        )
+    }
+
+    /** Real files on the JVM, where android.system.Os isn't available and Windows gives no inode: identities are
+     * equal when [Files.isSameFile] says their names are one file, enough for files nothing renames mid-test. */
+    private object JvmLogSource : BugReportSender.LogSource {
+        private class SameFileKey(val path: Path) {
+            override fun equals(other: Any?) =
+                other is SameFileKey && runCatching { Files.isSameFile(path, other.path) }.getOrDefault(false)
+
+            override fun hashCode() = 0
+        }
+
+        override fun open(file: File): BugReportSender.OpenLog? {
+            if (!file.isFile) return null
+            val reader = runCatching { file.bufferedReader() }.getOrNull() ?: return null
+            return object : BugReportSender.OpenLog {
+                override val identity: Any = SameFileKey(file.toPath())
+                override fun lastLines(limit: Int) = reader.lineSequence().toList().takeLast(limit)
+                override fun close() = reader.close()
+            }
+        }
+
+        override fun identityOf(file: File): Any? = if (file.exists()) SameFileKey(file.toPath()) else null
+    }
+
+    /** A log directory in memory: names point at files, and an opened file stays that file after a rename. */
+    private class FakeLogDir {
+        class Inode(val lines: List<String>)
+
+        val names = mutableMapOf<String, Inode>()
+        var beforeOpen: (String) -> Unit = {}
+        var afterOpen: (String) -> Unit = {}
+        var rotations = 0
+
+        fun file(name: String, prefix: String, count: Int) =
+            Inode((1..count).map { "$prefix $it" }).also { names[name] = it }
+
+        /** What the daemon's rotation leaves once it completes: the old log as daemon.log.1, a new daemon.log. */
+        fun rotate() {
+            rotations++
+            names["daemon.log.1"] = names.getValue("daemon.log")
+            names["daemon.log"] = Inode(listOf("new $rotations"))
+        }
+
+        private val source = object : BugReportSender.LogSource {
+            override fun open(file: File): BugReportSender.OpenLog? {
+                beforeOpen(file.name)
+                val inode = names[file.name] ?: return null
+                afterOpen(file.name)
+                return object : BugReportSender.OpenLog {
+                    override val identity: Any = inode
+                    override fun lastLines(limit: Int) = inode.lines.takeLast(limit)
+                    override fun close() = Unit
+                }
+            }
+
+            override fun identityOf(file: File): Any? = names[file.name]
+        }
+
+        fun read() = BugReportSender.readRotatedLogTail(
+            File("daemon.log"),
+            File("daemon.log.1"),
+            File("daemon.log.1.prev"),
+            source = source
+        )
+    }
+
 }

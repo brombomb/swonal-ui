@@ -75,7 +75,7 @@ if [ -d "$DAEMON_DIR" ]; then
     pkill -9 -f "python3 -m src.main" 2>/dev/null || true
     sleep 1
     if [ -f "$SUPERVISOR" ]; then
-        # The supervisor rotates the log before each start.
+        # The supervisor rotates the log before each start; while it runs, the daemon rotates its own logs.
         nohup sh "$SUPERVISOR" run >/dev/null 2>&1 </dev/null &
     else
         # Rotate log if it exceeds 5 MB to prevent device flash exhaustion

@@ -27,6 +27,8 @@
 # when it started serving (uvicorn's "Uvicorn running on ..." line in its log, written after the
 # app's startup, including the motor bring-up, and after its port is open) or when it ran
 # RESTART_WINDOW seconds or more; its exit starts again at RESTART_DELAY, however short the run.
+# Only positive evidence makes a quick exit: an exit the log can't vouch for (unreadable, or
+# without the supervisor's own start line for that run) also starts again at RESTART_DELAY.
 # A daemon start turns resistance off before anything else, so a retry never engages weight; the
 # delay keeps a daemon that cannot start from hammering the motor board.
 #
@@ -36,6 +38,22 @@
 # supervisor logs it and exits, as the daemon would have stayed down before. In Swonal (Custom)
 # mode that service is disabled.
 #
+# Out of the low-memory killer's reach: at start the supervisor sets its oom_score_adj to -1000
+# (never killed for memory), and each daemon it starts to -800. When the motor board is holding
+# resistance, a daemon killed for memory leaves it held until the restart. Android's low-memory
+# killer only takes processes at 0 or above, so it leaves both alone; the kernel's OOM killer, the
+# last resort when memory runs out, can still take a daemon once a leak has it holding most of the
+# memory, and the supervisor then restarts it. The daemon sets the librespot player it starts back
+# to 0, so music can still be killed. If the supervisor's value can't be set (not root, an old
+# kernel), that is logged once, the daemon keeps the value it inherits, and the supervisor runs as
+# before. If a daemon's -800 can't be set, that is logged at that start and the daemon runs at
+# -1000, out of the kernel OOM killer's reach too.
+#
+# Logs: the daemon log is cut before each start, as before (rotate_log). While the daemon runs, the
+# daemon itself keeps its logs bounded: it is their only writer, and it rotates each one to LOG.1
+# once it reaches its cap (src/log_rotation.py: a link and a rename, so LOG is never missing). The supervisor never cuts a log while a
+# daemon is writing it.
+#
 # The SWONAL_* variables exist for the tests; on the Tonal the defaults are used.
 
 # $1 if it is a whole number of seconds (0..99999), else $2. Shell arithmetic is integer-only:
@@ -44,6 +62,16 @@ whole_seconds() {
     case "$1" in
         '' | *[!0-9]* | 0?* | ??????*) echo "$2" ;;
         *) echo "$1" ;;
+    esac
+}
+
+# $1 if it is an oom_score_adj of 0..1000, else $2. The SWONAL_*OOM_SCORE_ADJ variables (tests
+# only) may set only these: values a process without root can usually raise its own to, unlike the
+# negative defaults.
+oom_value() {
+    case "$1" in
+        [0-9] | [1-9][0-9] | [1-9][0-9][0-9] | 1000) echo "$1" ;;
+        *) echo "$2" ;;
     esac
 }
 
@@ -70,6 +98,14 @@ if [ "$RESTART_DELAY_MAX" -lt "$RESTART_DELAY" ]; then
 fi
 STOP_TIMEOUT="${SWONAL_STOP_TIMEOUT:-15}"
 LOG_MAX_BYTES="${SWONAL_LOG_MAX_BYTES:-5242880}"
+OOM_SCORE_ADJ_FILE="${SWONAL_OOM_SCORE_ADJ_FILE:-/proc/$$/oom_score_adj}"
+# The lowest value: no low-memory killer ever picks the supervisor.
+OOM_SCORE_ADJ=$(oom_value "${SWONAL_OOM_SCORE_ADJ:-}" -1000)
+# Written by each daemon's own process before it runs $DAEMON_CMD, so /proc/self is the daemon.
+DAEMON_OOM_SCORE_ADJ_FILE="${SWONAL_DAEMON_OOM_SCORE_ADJ_FILE:-/proc/self/oom_score_adj}"
+# Below 0, so Android's low-memory killer leaves the daemon alone, but above -1000, so the kernel's
+# OOM killer can still take a daemon once a leak has it holding most of the memory.
+DAEMON_OOM_SCORE_ADJ=$(oom_value "${SWONAL_DAEMON_OOM_SCORE_ADJ:-}" -800)
 PM="${SWONAL_PM:-pm}"
 STOCK_SERVICE="com.riptlabs.mcb.service"
 # Logged by uvicorn once the daemon serves on its port; see came_up.
@@ -117,6 +153,38 @@ rotate_log() {
     if [ -f "$LOG" ] && [ "$(wc -c < "$LOG" 2>/dev/null || echo 0)" -gt "$LOG_MAX_BYTES" ]; then
         tail -n 2000 "$LOG" > "$LOG.tmp" 2>/dev/null && mv "$LOG.tmp" "$LOG" 2>/dev/null
     fi
+}
+
+# Keep the supervisor out of the low-memory killer's reach. Logged once, at start; a failure (not
+# root, no such file) changes nothing else, and start_daemon then leaves the daemon's value alone.
+oom_protected=0
+protect_from_oom_killer() {
+    if { echo "$OOM_SCORE_ADJ" > "$OOM_SCORE_ADJ_FILE"; } 2>/dev/null; then
+        oom_protected=1
+        log INFO "oom_score_adj set to $OOM_SCORE_ADJ for the supervisor; each daemon it starts will set $DAEMON_OOM_SCORE_ADJ, so Android's low-memory killer leaves them alone"
+    else
+        log WARNING "could not set oom_score_adj to $OOM_SCORE_ADJ ($OOM_SCORE_ADJ_FILE); the low-memory killer may kill the daemon, which is then restarted"
+    fi
+}
+
+# Start the daemon in the background; its pid is in $child. The subshell gives itself the daemon's
+# oom_score_adj and then becomes the daemon (exec), so the daemon never runs at the supervisor's
+# -1000. Raising the value needs no root, so once the supervisor's own value is set this works. If
+# it can't be set, that is logged at this start and the daemon keeps -1000: still safe from the
+# low-memory killer, but a leaking daemon is then never the one the kernel kills. The write uses
+# echo, a builtin in every shell this runs under: an external command (printf is one in mksh) would
+# be a process of its own, and /proc/self would then name it instead of the daemon.
+start_daemon() {
+    (
+        if [ "$oom_protected" -eq 1 ] \
+            && ! { echo "$DAEMON_OOM_SCORE_ADJ" > "$DAEMON_OOM_SCORE_ADJ_FILE"; } 2>/dev/null; then
+            log WARNING "could not set the daemon's oom_score_adj to $DAEMON_OOM_SCORE_ADJ ($DAEMON_OOM_SCORE_ADJ_FILE); it keeps $OOM_SCORE_ADJ"
+        fi
+        # $DAEMON_CMD is split into words on purpose (default: python3 -m src.main).
+        # shellcheck disable=SC2086
+        exec $DAEMON_CMD
+    ) >> "$LOG" 2>&1 < /dev/null &
+    child=$!
 }
 
 # True if the stock motor service is enabled, i.e. Stock Tonal owns the motor. If pm is missing or
@@ -221,15 +289,67 @@ log_lines() {
     esac
 }
 
-# True if the daemon that just exited came up: it ran $1 s, and the log had $2 lines before it
-# started. uvicorn logs STARTED_LINE once the app's startup (the motor bring-up, which turns
-# resistance off first, or leaves the motor in FAULT) has finished and its port is open, so apps
-# could connect and engage weight. A daemon whose startup or port bind failed never logs it, so it
-# counts as a quick exit. The log is only rotated before a start, so the daemon's lines follow
-# line $2.
+# The inode of file $1 ("" if it can't be read), so came_up can tell whether the daemon rotated the
+# log during a run: a link keeps the inode, so LOG.1 then has the one LOG had at the start. Parsed
+# with parameter expansion (some ls pad the number with blanks), not a here-document, which mksh
+# writes to a temporary file.
+file_inode() {
+    listing=$(ls -di "$1" 2>/dev/null) || listing=
+    ino=${listing#"${listing%%[! ]*}"}
+    ino=${ino%% *}
+    case "$ino" in
+        '' | *[!0-9]*) echo "" ;;
+        *) echo "$ino" ;;
+    esac
+}
+
+# True if the daemon that just exited came up: it ran $1 s, and the log (inode $4, "" if unknown)
+# had $2 lines before it started. uvicorn logs STARTED_LINE once the app's startup (the motor
+# bring-up, which turns resistance off first, or leaves the motor in FAULT) has finished and its
+# port is open, so apps could connect and engage weight. A daemon whose startup or port bind failed
+# never logs it, so it counts as a quick exit. The supervisor cuts the log only before a start, so
+# the run's lines follow line $2 of the file the run started in. If the daemon rotated the log once
+# during the run (src/log_rotation.py), that file is now LOG.1 (same inode $4), and the run's lines
+# are its lines after $2, then all of LOG. A rotation links LOG as LOG.1 before it puts the new LOG
+# in place, so LOG is never missing (a line appended here lands in one of the two); caught between
+# the two steps, LOG is still the inode $4 and is read as the file the run started in.
+#
+# Only positive evidence counts a run as a quick exit, since that grows the delay while a daemon
+# that did come up may hold weight: the supervisor's own "daemon started (pid $3)" line for this
+# run is in the run's lines, and uvicorn's line is not. If they can't be read, or that line is
+# missing (the log was cut or replaced during the run, rotated more than once, or the supervisor
+# could not write it), the run counts as having come up: the base delay. Not covered: a log that
+# becomes unwritable after that line was written, before uvicorn's (for one, /data filling up
+# between the two), reads as a quick exit. If the inode can't be read (the log missing at the start,
+# or no ls), the log is read as before, so a rotation during that run reads as unknown.
+#
+# The run's lines are copied to a file next to the log, not held in memory, and each step's own
+# status counts: a read that fails, even after it has passed this run's start line, is unknown,
+# so came up. (In a pipeline, grep could find that line in what tail wrote before it failed, and
+# the failure would be lost.) A grep that fails (status 2) is unknown too.
 came_up() {
     [ "$1" -ge "$RESTART_WINDOW" ] && return 0
-    tail -n "+$(($2 + 1))" "$LOG" 2>/dev/null | grep -q -F "$STARTED_LINE"
+    run_log="$LOG.run.$$"
+    if [ -n "$4" ] && [ "$(file_inode "$LOG")" != "$4" ]; then
+        # Not the file the run started in: rotated once (it is LOG.1), else unknown.
+        [ "$(file_inode "$LOG.1")" = "$4" ] || return 0
+        if ! tail -n "+$(($2 + 1))" "$LOG.1" > "$run_log" 2>/dev/null || ! cat "$LOG" >> "$run_log" 2>/dev/null; then
+            rm -f "$run_log"
+            return 0
+        fi
+    elif ! tail -n "+$(($2 + 1))" "$LOG" > "$run_log" 2>/dev/null; then
+        rm -f "$run_log"
+        return 0
+    fi
+    grep -q -F "$STARTED_LINE" "$run_log" 2>/dev/null
+    ready=$?
+    grep -q -F "] tonal-daemon.supervisor: daemon started (pid $3)" "$run_log" 2>/dev/null
+    mine=$?
+    rm -f "$run_log"
+    if [ "$ready" -eq 1 ] && [ "$mine" -eq 0 ]; then
+        return 1
+    fi
+    return 0
 }
 
 # Set $delay for the next restart; $1 is 1 if the daemon that exited came up, else 0. $restarts
@@ -277,6 +397,8 @@ run() {
     stop_supervisor
     echo "$$" > "$PIDFILE"
     rm -f "$STOPFILE"
+    # Copies of a run's lines (came_up) that a killed supervisor left.
+    rm -f "$LOG".run.*
     # HUP is left alone: start-daemon.sh starts us with nohup, so the end of an adb session doesn't stop us.
     trap on_signal TERM INT
     if ! cd "$DAEMON_DIR"; then
@@ -285,15 +407,16 @@ run() {
         exit 1
     fi
     log INFO "supervisor pid $$ started (restart after ${RESTART_DELAY} s, doubled after each further exit before the daemon came up, up to ${RESTART_DELAY_MAX} s)"
+    protect_from_oom_killer
     restarts=0
     quick_exits=0
     while :; do
         rotate_log
         lines_before=$(log_lines)
+        inode_before=$(file_inode "$LOG")
         started=$(now)
-        # $DAEMON_CMD is split into words on purpose (default: python3 -m src.main).
-        $DAEMON_CMD >> "$LOG" 2>&1 < /dev/null &
-        child=$!
+        start_daemon
+        run_pid=$child
         log INFO "daemon started (pid $child)"
         wait_for_exit "$child"
         status=$?
@@ -304,7 +427,7 @@ run() {
         fi
         exit_if_stop_file "$status"
         exit_if_stock_owns_motor "$status"
-        if came_up "$ran" "$lines_before"; then
+        if came_up "$ran" "$lines_before" "$run_pid" "$inode_before"; then
             next_delay 1
         else
             next_delay 0

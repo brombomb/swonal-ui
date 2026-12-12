@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+import errno
 import functools
 import json
 import logging
@@ -11,9 +12,17 @@ from pathlib import Path
 import subprocess
 import time
 import urllib.request
-from typing import Any, Callable, Optional
+from typing import IO, Any, Callable, Optional
+
+from src.log_rotation import interval as log_rotation_interval, max_bytes as log_max_bytes, rename_and_reopen
 
 logger = logging.getLogger("tonal-daemon.librespot")
+
+# The low-memory killer's default weight for a process. supervise-daemon.sh sets the daemon to -800
+# so Android's low-memory killer leaves it alone (a daemon killed for memory leaves the motor board
+# holding resistance until its restart), and librespot would inherit that. Music playback is not a
+# safety function, so librespot goes back to the default and stays killable.
+DEFAULT_OOM_SCORE_ADJ = 0
 
 
 async def _to_thread(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
@@ -21,6 +30,24 @@ async def _to_thread(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         return await asyncio.to_thread(fn, *args, **kwargs)
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(None, functools.partial(fn, *args, **kwargs))
+
+
+def _reset_oom_score_adj(pid: int, proc_root: str = "/proc") -> None:
+    """Give process `pid` the default oom_score_adj (DEFAULT_OOM_SCORE_ADJ) instead of the daemon's.
+
+    Best effort: a process that already exited or is exiting (or a kernel without the file) is logged at debug
+    level, any other failure (a denied write) as a warning; neither raises. Older kernels answer EINVAL for a process
+    that is exiting: the value written is always valid, so EINVAL means the same as gone.
+    """
+    path = os.path.join(proc_root, str(pid), "oom_score_adj")
+    try:
+        with open(path, "w", encoding="ascii") as f:
+            f.write(f"{DEFAULT_OOM_SCORE_ADJ}\n")
+    except OSError as exc:
+        if isinstance(exc, (FileNotFoundError, ProcessLookupError)) or exc.errno == errno.EINVAL:
+            logger.debug("Could not reset oom_score_adj of pid %s (gone): %s", pid, exc)
+            return
+        logger.warning("Could not reset oom_score_adj of pid %s to %s: %s", pid, DEFAULT_OOM_SCORE_ADJ, exc)
 
 
 class LibrespotBridge:
@@ -39,6 +66,18 @@ class LibrespotBridge:
         self.binary_path = binary_path
         self.cache_dir = cache_dir
         self.log_path = log_path
+        # librespot's log is rotated once it reaches this size (see _write_log_line).
+        self.log_max_bytes = log_max_bytes()
+        # After a rotation that failed (a transient filesystem error), the next try waits this long, as daemon.log's
+        # checks do; a failure streak is warned about once.
+        self.log_rotation_retry_after = log_rotation_interval()
+        self._log_rotation_retry_at = 0.0
+        self._log_rotation_failing = False
+        # Once the log can't be opened (at the start of a pump, or again after that failed), it is opened
+        # again on the first line after this time, not on every line. 0: the first launch opens it at once.
+        self._log_reopen_at = 0.0
+        self._log_unwritable = False
+        self._clock = time.monotonic
         self.device_name = device_name
         self.zeroconf_port = zeroconf_port
         self.pcm_port = pcm_port
@@ -290,6 +329,7 @@ class LibrespotBridge:
             self.last_error = str(exc)
             logger.error("Failed to spawn librespot: %s", exc)
             return self.get_status()
+        await _to_thread(_reset_oom_score_adj, self.process.pid)
 
         if access_token or self.has_cached_credentials():
             try:
@@ -337,11 +377,9 @@ class LibrespotBridge:
         proc = self.process
         if not proc or not proc.stderr:
             return
+        # Opened by _write_log_line on the first line (and again later if it can't be). The reopen
+        # deadline is the bridge's, kept across librespot restarts: a restart doesn't cut a cooldown short.
         log_file = None
-        try:
-            log_file = open(self.log_path, "a", encoding="utf-8")
-        except Exception:
-            pass
 
         try:
             while not self._stopping:
@@ -350,12 +388,7 @@ class LibrespotBridge:
                     break
                 line = raw_line.decode("utf-8", errors="replace").rstrip()
                 self.recent_logs.append(line)
-                if log_file:
-                    try:
-                        log_file.write(line + "\n")
-                        log_file.flush()
-                    except Exception:
-                        pass
+                log_file = self._write_log_line(log_file, line)
 
                 if "Authenticated as '" in line:
                     try:
@@ -391,6 +424,64 @@ class LibrespotBridge:
                     log_file.close()
                 except Exception:
                     pass
+
+    def _write_log_line(self, log_file: IO[str] | None, line: str) -> IO[str] | None:
+        """Append `line` to librespot's log, and rotate the log once it has reached log_max_bytes.
+
+        This bridge is the log's only writer, so it rotates it itself, by rename (see log_rotation): no line is lost and
+        nothing outside this process takes part. Returns the file to write the next line to; None while none can be
+        opened. Never raises.
+
+        With no file (`log_file` None: at the start, or after the log couldn't be opened), the log is opened first; if
+        that fails, the line is in recent_logs only and the next open is tried on the first line
+        log_rotation_retry_after seconds later, not on every line. A rotation opens the new file before it closes the old
+        one, so if it fails at any step (EMFILE, a full disk) the log goes on in the same, still open file and the next
+        rotation is tried the same way. Each failure streak (a log that can't be renamed,
+        one that can't be opened) is warned about once, when it starts, and logged when it ends.
+        """
+        if log_file is None:
+            if self._clock() < self._log_reopen_at:
+                return None
+            try:
+                log_file = open(self.log_path, "a", encoding="utf-8")  # noqa: SIM115 - kept open across lines
+            except Exception as exc:
+                self._log_reopen_at = self._clock() + self.log_rotation_retry_after
+                if not self._log_unwritable:
+                    self._log_unwritable = True
+                    logger.warning("Could not open %s; trying again after %g s: %s",
+                                   self.log_path, self.log_rotation_retry_after, exc)
+                return None
+        try:
+            log_file.write(line + "\n")
+            log_file.flush()
+        except Exception as exc:
+            # A file that opened but can't be written (a full disk): said once, until a line reaches it again.
+            if not self._log_unwritable:
+                self._log_unwritable = True
+                logger.warning("Could not write %s: %s", self.log_path, exc)
+        else:
+            # Only once a line has reached the file (an open can work and the write still fail).
+            if self._log_unwritable:
+                self._log_unwritable = False
+                logger.info("%s is written again", self.log_path)
+        # Checked whether or not this line reached the file, so a log at its cap is still rotated while
+        # writes to it fail.
+        try:
+            size = os.fstat(log_file.fileno()).st_size
+        except (OSError, ValueError):
+            return log_file  # nothing to measure: the next line checks again
+        if size >= self.log_max_bytes and self._clock() >= self._log_rotation_retry_at:
+            log_file, renamed = rename_and_reopen(log_file, self.log_path, warn=not self._log_rotation_failing)
+            if not renamed:
+                self._log_rotation_retry_at = self._clock() + self.log_rotation_retry_after
+                if not self._log_rotation_failing:
+                    self._log_rotation_failing = True
+                    logger.warning("%s could not be rotated; trying again after %g s",
+                                   self.log_path, self.log_rotation_retry_after)
+            elif self._log_rotation_failing:
+                self._log_rotation_failing = False
+                logger.info("%s rotated again", self.log_path)
+        return log_file
 
     async def _watchdog_loop(self) -> None:
         """Ensure librespot stays running in Zeroconf/Connect mode and rebinds if wlan0 IP appears after boot."""
