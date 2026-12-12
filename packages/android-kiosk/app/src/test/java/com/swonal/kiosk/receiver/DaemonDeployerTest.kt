@@ -19,7 +19,7 @@ class DaemonDeployerTest {
      * daemon's dependencies, and a staged bundle whose start-daemon.sh only records that it ran.
      */
     private class FakeTonal(val root: File) {
-        private val bin = File(root, "fakebin")
+        val bin = File(root, "fakebin")
         val stage = File(root, "stage")
         val daemonDir = File(root, "data/swonal/packages/tonal-daemon")
         val bootScript = File(root, DaemonDeployer.BOOT_SCRIPT.removePrefix("/"))
@@ -165,5 +165,32 @@ class DaemonDeployerTest {
         assertFalse(tonal.bootScript.exists())
         assertFalse(tonal.daemonDir.exists())
         assertEquals(0, tonal.starts(expected = 0))
+    }
+
+    @Test
+    fun `a config write that fails records nothing and the next boot tries again`(@TempDir dir: File) {
+        val tonal = FakeTonal(dir)
+        // sed that runs out of space part-way: some output, then an error
+        val brokenSed = File(dir, "brokensed")
+        tonal.script(File(brokenSed, "sed"), "printf 'server:\\n  ho'; exit 4")
+        val outcome = tonal.deploy(takeOver = false, bundleHash = hash, path = "${brokenSed.absolutePath}:${tonal.bin.absolutePath}")
+        assertEquals(DaemonDeployer.Outcome.FAILED, outcome)
+        assertFalse(File(tonal.daemonDir, "config.yaml").exists(), "partial config left in place")
+        assertFalse(File(tonal.daemonDir, "config.yaml.tmp").exists())
+        assertFalse(tonal.marker.isFile && tonal.marker.readText().trim() == hash, "hash recorded after a failed deploy")
+
+        assertEquals(DaemonDeployer.Outcome.DEPLOYED, tonal.deploy(takeOver = false, bundleHash = hash))
+        assertEquals("server:\n  host: \"127.0.0.1\"\n  port: 8765\n", File(tonal.daemonDir, "config.yaml").readText())
+    }
+
+    @Test
+    fun `a config the user already has is never overwritten`(@TempDir dir: File) {
+        val tonal = FakeTonal(dir)
+        assertEquals(DaemonDeployer.Outcome.DEPLOYED, tonal.deploy(takeOver = false, bundleHash = hash))
+        File(tonal.daemonDir, "config.yaml").writeText("server:\n  host: \"0.0.0.0\"\n# mine\n")
+        tonal.stageBundle("2")
+        assertEquals(DaemonDeployer.Outcome.DEPLOYED, tonal.deploy(takeOver = false, bundleHash = "b".repeat(64)))
+        assertEquals("# daemon 2\n", File(tonal.daemonDir, "src/main.py").readText())
+        assertEquals("server:\n  host: \"0.0.0.0\"\n# mine\n", File(tonal.daemonDir, "config.yaml").readText())
     }
 }

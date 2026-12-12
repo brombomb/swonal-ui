@@ -91,9 +91,15 @@ object DaemonDeployer {
                 "&& cp '$stageDir/pyproject.toml' '$stageDir/requirements-termux-py38.txt' " +
                 "'$stageDir/supervise-daemon.sh' '$stageDir/start-daemon.sh' $d/ " +
                 "|| { echo '${PREFIX}failed:copy'; exit 1; }; " +
-                // A config the user already has is never overwritten. A new one binds loopback only.
-                "[ -f $d/config.yaml ] || sed 's/^  host: \"0\\.0\\.0\\.0\"/  host: \"127.0.0.1\"/' " +
-                "'$stageDir/config.example.yaml' > $d/config.yaml; " +
+                // A config the user already has is never overwritten. A new one binds loopback only. It is
+                // written to a temporary file and moved into place only once complete: a failed write must
+                // not leave a partial config, record the hash (the next boot would call it up to date) or
+                // report "deployed".
+                "if [ ! -f $d/config.yaml ]; then " +
+                "sed 's/^  host: \"0\\.0\\.0\\.0\"/  host: \"127.0.0.1\"/' " +
+                "'$stageDir/config.example.yaml' > $d/config.yaml.tmp && chmod 0600 $d/config.yaml.tmp " +
+                "&& [ -s $d/config.yaml.tmp ] && mv $d/config.yaml.tmp $d/config.yaml " +
+                "|| { rm -f $d/config.yaml.tmp; echo '${PREFIX}failed:config'; exit 1; }; fi; " +
                 "chown -R 0:0 $d; chmod -R go-w $d; chmod 0600 $d/config.yaml; " +
                 "echo '$bundleHash' > $marker; " +
                 "fi",
