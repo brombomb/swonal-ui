@@ -361,13 +361,15 @@ class PrCelebrationOverlay(
     }
 
     /**
-     * [prefix] + [award]'s title + its suffix in [width]: only the title is shortened, so the points
-     * and "+K more" always show. If even the prefix and suffix don't fit, the whole line is ellipsized.
+     * [prefix] + [award]'s icon + its title + its suffix in [width]: only the title is shortened, so the
+     * icon, the points and "+K more" always show. If even those don't fit, the whole line is ellipsized.
+     * The icon is drawn only: the announcement is the event's, without it.
      */
     private fun fitTitle(prefix: String, award: PrCelebration.AwardSummary, paint: TextPaint, width: Float): CharSequence {
-        val room = width - paint.measureText(prefix) - paint.measureText(award.suffix)
-        if (room <= 0f) return TextUtils.ellipsize(prefix + award.text, paint, width, TextUtils.TruncateAt.END)
-        return prefix + TextUtils.ellipsize(award.title, paint, room, TextUtils.TruncateAt.END) + award.suffix
+        val lead = prefix + award.iconPrefix
+        val room = width - paint.measureText(lead) - paint.measureText(award.suffix)
+        if (room <= 0f) return TextUtils.ellipsize(lead + award.text, paint, width, TextUtils.TruncateAt.END)
+        return lead + TextUtils.ellipsize(award.title, paint, room, TextUtils.TruncateAt.END) + award.suffix
     }
 
     private fun seedConfetti() {

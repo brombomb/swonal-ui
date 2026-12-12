@@ -94,6 +94,9 @@ object AwardCatalog {
     const val COMEBACK_POINTS = 25
     const val STRONG_WEEK_POINTS = 10
     const val MODE_EXPLORER_POINTS = 50
+    const val NEW_HIGH_POINTS = 15
+    const val LEVEL_UP_POINTS = 10
+    const val ANNIVERSARY_POINTS = 100
 
     /** PR haul: this many PRs in one workout. */
     const val PR_HAUL_PRS = 3
@@ -116,6 +119,12 @@ object AwardCatalog {
     /** Full-body week: every named display group in one week (custom exercises map to Other, which doesn't count). */
     val FULL_BODY_GROUPS: Set<String> = (HistoryRules.MUSCLE_GROUP_ORDER - HistoryRules.OTHER).toSet()
 
+    /** New high: only once the lifter has this many earlier workouts (the first ones set the bar). */
+    const val NEW_HIGH_MIN_PRIOR = 5
+
+    /** Level up: beat last time on this many different exercises in one workout. */
+    const val LEVEL_UP_EXERCISES = 3
+
     /** Badge points by id (ladders use [Ladder.pointsOf]). */
     fun badgePoints(id: AwardId): Int = when (id) {
         AwardId.PR_HAUL -> PR_HAUL_POINTS
@@ -125,6 +134,9 @@ object AwardCatalog {
         AwardId.COMEBACK -> COMEBACK_POINTS
         AwardId.STRONG_WEEK -> STRONG_WEEK_POINTS
         AwardId.MODE_EXPLORER -> MODE_EXPLORER_POINTS
+        AwardId.NEW_HIGH -> NEW_HIGH_POINTS
+        AwardId.LEVEL_UP -> LEVEL_UP_POINTS
+        AwardId.ANNIVERSARY -> ANNIVERSARY_POINTS
         AwardId.TOTAL_WEIGHT, AwardId.WORKOUTS, AwardId.WEEKLY_STREAK, AwardId.PRS_SET,
         AwardId.EXERCISES_TRIED, AwardId.REPS, AwardId.HEAVY_HITTER -> throw IllegalArgumentException("$id is a ladder")
     }

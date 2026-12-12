@@ -3,6 +3,7 @@ package com.swonal.kiosk.net
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.sqlite.execSQL
+import com.swonal.kiosk.achievements.AwardIcons
 import com.swonal.kiosk.achievements.AwardId
 import com.swonal.kiosk.achievements.AwardText
 import com.swonal.kiosk.achievements.EarnedAward
@@ -32,8 +33,11 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
 import java.io.File
 import java.nio.file.Files
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
@@ -140,7 +144,7 @@ class AwardCelebrationTest {
             listOf<PrCelebration.Event>(
                 PrCelebration.Award(
                     title = "10 workouts done", points = 25, moreCount = 1, scoreFrom = 10, scoreTo = 45,
-                    big = true, lifterName = null, accentHex = ACCENT, key = "set-1"
+                    big = true, lifterName = null, accentHex = ACCENT, key = "set-1", icon = WORKOUTS_ICON
                 )
             ),
             checks.emitted
@@ -155,7 +159,7 @@ class AwardCelebrationTest {
         assertEquals(
             listOf<PrCelebration.Event>(
                 pr.copy(key = "set-1"),
-                pr.copy(award = PrCelebration.AwardSummary("10 workouts done", 25, 0), key = "set-1")
+                pr.copy(award = PrCelebration.AwardSummary("10 workouts done", 25, 0, WORKOUTS_ICON), key = "set-1")
             ),
             checks.emitted
         )
@@ -471,13 +475,16 @@ class AwardCelebrationTest {
         fun exec(sql: String) = runBlocking { repo.localDb.withDb { it.execSQL(sql) } }
 
         /**
-         * Nine earlier workouts of Alex (bench, [weightLb] × 5), all on Tuesday 4 March 2025 at explicit
-         * times (some stored with an offset), then a new empty workout, active now. Its first set makes
-         * it Alex's 10th workout (Workouts: 10, 25 points), after more than four empty weeks (Comeback,
-         * 25 points). The score before that set is 10 (Workouts: 1).
+         * Nine earlier workouts of Alex (bench, [weightLb] × 5), all on the day [EARLIER_DAYS_AGO] days ago
+         * (UTC) at explicit times (some stored with an offset), then a new empty workout, active now. Its
+         * first set makes it Alex's 10th workout (Workouts: 10, 25 points), after more than four empty
+         * weeks (Comeback, 25 points). The score before that set is 10 (Workouts: 1). Within a year of now,
+         * so the set never also earns Anniversary.
          */
         fun nineEarlierWorkouts(weightLb: Double): String = runBlocking {
             val engine = repo.localEngine
+            val day = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
+                .format(Date(System.currentTimeMillis() - EARLIER_DAYS_AGO * DAY_MS))
             for (i in 1..9) {
                 val session = engine.createSession(ALEX, null)
                 val set = engine.logSet(
@@ -485,11 +492,11 @@ class AwardCelebrationTest {
                     mode = "standard", weightLb = weightLb, repsCompleted = 5, restSeconds = 0
                 )
                 val started = if (i % 2 == 0) {
-                    String.format(Locale.US, "2025-03-04T10:%02d:00.000-05:00", i)
+                    String.format(Locale.US, "%sT10:%02d:00.000-05:00", day, i)
                 } else {
-                    String.format(Locale.US, "2025-03-04T15:%02d:00.000Z", i)
+                    String.format(Locale.US, "%sT15:%02d:00.000Z", day, i)
                 }
-                val logged = String.format(Locale.US, "2025-03-04T15:%02d:30.000Z", i)
+                val logged = String.format(Locale.US, "%sT15:%02d:30.000Z", day, i)
                 exec("UPDATE workout_sessions SET started_at = '$started' WHERE id = '${session.id}'")
                 exec("UPDATE set_logs SET timestamp = '$logged' WHERE id = '${set.setLog.id}'")
                 exec(
@@ -547,7 +554,7 @@ class AwardCelebrationTest {
 
     private fun awardCard(setId: String, accent: String, lifterName: String? = null) = PrCelebration.Award(
         title = "10 workouts done", points = 25, moreCount = 1, scoreFrom = 10, scoreTo = 60,
-        big = true, lifterName = lifterName, accentHex = accent, key = setId
+        big = true, lifterName = lifterName, accentHex = accent, key = setId, icon = WORKOUTS_ICON
     )
 
     @Test
@@ -573,7 +580,8 @@ class AwardCelebrationTest {
         assertEquals("New PR!", prCard.headline)
         assertEquals(setId, prCard.key)
         assertNull(prCard.award)
-        assertEquals(prCard.copy(award = PrCelebration.AwardSummary("10 workouts done", 25, 1)), shown[1])
+        // More: Comeback, and New high (125 lb beats each earlier workout's 100 lb).
+        assertEquals(prCard.copy(award = PrCelebration.AwardSummary("10 workouts done", 25, 2, WORKOUTS_ICON)), shown[1])
     }
 
     @Test
@@ -625,7 +633,8 @@ class AwardCelebrationTest {
         val prCard = shown[0] as PrCelebration.Celebrate
         assertEquals(res.setLog.id, prCard.key)
         assertNull(prCard.award)
-        assertEquals(prCard.copy(award = PrCelebration.AwardSummary("10 workouts done", 25, 1)), shown[1])
+        // More: Comeback, and New high (125 lb beats each earlier workout's 100 lb).
+        assertEquals(prCard.copy(award = PrCelebration.AwardSummary("10 workouts done", 25, 2, WORKOUTS_ICON)), shown[1])
     }
 
     @Test
@@ -734,6 +743,13 @@ class AwardCelebrationTest {
         const val BENCH = "ex-bench"
         const val WORKOUT = "w-today"
         const val ACCENT = "#FF007A"
+
+        /** How long before now [Kiosk.nineEarlierWorkouts] dates its workouts: over four empty weeks, under a year. */
+        const val EARLIER_DAYS_AGO = 60L
+        const val DAY_MS = 24L * 60 * 60 * 1000
+
+        /** The top award's icon in these celebrations (10 workouts), which the overlay draws. */
+        val WORKOUTS_ICON = AwardIcons.of(AwardId.WORKOUTS)
         /** As `PrCelebrationOverlay`'s: how many replaced keys it remembers. */
         const val OVERLAY_EARLIER_KEYS = 8
 

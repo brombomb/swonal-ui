@@ -50,6 +50,8 @@ internal object AwardsCollectionModel {
     /** One ladder: its progress toward the next tier, then its listed tiers in order and the endless pip once a repeat is earned. */
     data class LadderRow(
         val id: AwardId,
+        /** Its icon badge, ringed in the metal of the highest tier reached ([AwardBadges]). */
+        val badge: AwardBadge,
         val name: String,
         val pips: List<Pip>,
         /** Progress toward the next tier; null once the ladder is complete (or its progress can't be drawn). */
@@ -83,6 +85,8 @@ internal object AwardsCollectionModel {
     /** One badge of the grid. */
     data class BadgeTile(
         val id: AwardId,
+        /** Its icon badge: accent-ringed once earned, dimmed until then ([AwardBadges]). */
+        val badge: AwardBadge,
         val name: String,
         /** "+15 pts": what each earning is worth ([AwardCatalog.badgePoints]). */
         val pointsText: String,
@@ -114,6 +118,7 @@ internal object AwardsCollectionModel {
      */
     fun ladders(earned: List<EarnedAward>, progress: List<AwardProgress>, unit: String, tz: TimeZone): List<LadderRow> {
         val dates = dateFormat(tz)
+        val highest = AwardBadges.highestTiers(earned)
         return AwardCatalog.LADDERS.map { ladder ->
             val mine = earned.filter { it.id == ladder.id }
             val listed = (1..ladder.tierCount).map { tier ->
@@ -136,6 +141,7 @@ internal object AwardsCollectionModel {
             val repeats = latestRepeat?.let { it.tier - ladder.tierCount } ?: 0
             LadderRow(
                 id = ladder.id,
+                badge = AwardBadges.of(ladder.id, highest),
                 name = name,
                 pips = listed + listOfNotNull(endless),
                 bar = bar,
@@ -149,6 +155,7 @@ internal object AwardsCollectionModel {
     /** Every badge of [BADGES], earned or not, with [progress]'s entry; rules and weights in [unit], dates in [tz]. */
     fun badges(earned: List<EarnedAward>, progress: List<AwardProgress>, unit: String, tz: TimeZone): List<BadgeTile> {
         val dates = dateFormat(tz)
+        val highest = AwardBadges.highestTiers(earned)
         return BADGES.map { id ->
             val name = AwardText.name(id)
             val points = AwardCatalog.badgePoints(id)
@@ -166,7 +173,7 @@ internal object AwardsCollectionModel {
                 else -> "earned on $date"
             }
             val description = "$name, ${pointsSpoken(points)}. ${sentence(spokenEarned)}." + statusSpoken(status)
-            BadgeTile(id, name, AwardText.pointsText(points), earnedText, status, description)
+            BadgeTile(id, AwardBadges.of(id, highest), name, AwardText.pointsText(points), earnedText, status, description)
         }
     }
 
@@ -189,7 +196,7 @@ internal object AwardsCollectionModel {
             }
             AwardId.STRONG_WEEK, AwardId.FULL_BODY_WEEK ->
                 if (entry == null) BadgeStatus.DoneThisWeek else bar(entry, unit, weekly = true)?.let { BadgeStatus.Progress(it) } ?: rule
-            AwardId.PR_HAUL, AwardId.BIG_DAY, AwardId.COMEBACK -> rule
+            AwardId.PR_HAUL, AwardId.BIG_DAY, AwardId.COMEBACK, AwardId.NEW_HIGH, AwardId.LEVEL_UP, AwardId.ANNIVERSARY -> rule
             AwardId.TOTAL_WEIGHT, AwardId.WORKOUTS, AwardId.WEEKLY_STREAK, AwardId.PRS_SET,
             AwardId.EXERCISES_TRIED, AwardId.REPS, AwardId.HEAVY_HITTER -> throw IllegalArgumentException("$id is a ladder")
         }

@@ -66,7 +66,12 @@ internal object AwardDetailModel {
          */
         val lines: List<Line>,
         /** What TalkBack reads for the panel's top: name, points (badges), rule, then progress or the done status. */
-        val summary: String
+        val summary: String,
+        /**
+         * The award's icon badge for the header, from its highest listed tier or earning: a ladder's tiers
+         * are all listed, and a badge with older earnings lists its newest, so it is earned either way.
+         */
+        val badge: AwardBadge
     )
 
     /**
@@ -155,10 +160,22 @@ internal object AwardDetailModel {
             EarnedAward(id, tier, threshold, points, args.sessionIds[i], args.startsMs[i], weekKey = null)
         }
         val tz = TimeZone.getTimeZone(args.tzId)
-        return if (ladder != null) ladderPanel(ladder, earned, entry, args.unit, tz) else badgePanel(id, earned, args.earlier, entry, args.unit, tz)
+        val badge = AwardBadges.of(id, earned.maxOfOrNull { it.tier })
+        return if (ladder != null) {
+            ladderPanel(ladder, earned, entry, args.unit, tz, badge)
+        } else {
+            badgePanel(id, earned, args.earlier, entry, args.unit, tz, badge)
+        }
     }
 
-    private fun ladderPanel(ladder: AwardCatalog.Ladder, earned: List<EarnedAward>, entry: AwardProgress?, unit: String, tz: TimeZone): Panel {
+    private fun ladderPanel(
+        ladder: AwardCatalog.Ladder,
+        earned: List<EarnedAward>,
+        entry: AwardProgress?,
+        unit: String,
+        tz: TimeZone,
+        badge: AwardBadge
+    ): Panel {
         val id = ladder.id
         val dates = AwardsCollectionModel.dateFormat(tz)
         val progress = entry?.let { AwardsCollectionModel.bar(it, unit, weekly = false) }
@@ -184,7 +201,7 @@ internal object AwardDetailModel {
         val done = if (entry == null) AwardsCollectionModel.COMPLETE else null
         val name = AwardText.name(id)
         val rule = AwardText.rule(id, unit)
-        return Panel(name, "", rule, progress, done, TIERS, listed + listOfNotNull(endless), summary(name, null, rule, progress, done))
+        return Panel(name, "", rule, progress, done, TIERS, listed + listOfNotNull(endless), summary(name, null, rule, progress, done), badge)
     }
 
     /**
@@ -222,7 +239,15 @@ internal object AwardDetailModel {
     }
 
     /** [earned] is the listed earnings, oldest first; [earlier] counts the older ones that aren't listed. */
-    private fun badgePanel(id: AwardId, earned: List<EarnedAward>, earlier: Int, entry: AwardProgress?, unit: String, tz: TimeZone): Panel {
+    private fun badgePanel(
+        id: AwardId,
+        earned: List<EarnedAward>,
+        earlier: Int,
+        entry: AwardProgress?,
+        unit: String,
+        tz: TimeZone,
+        badge: AwardBadge
+    ): Panel {
         val dates = AwardsCollectionModel.dateFormat(tz)
         val points = AwardCatalog.badgePoints(id)
         val rule = AwardText.rule(id, unit)
@@ -247,7 +272,7 @@ internal object AwardDetailModel {
             listOf(Line(NOT_EARNED, "", "", LineState.LOCKED, null, NOT_EARNED))
         }
         return Panel(name, AwardText.pointsText(points), rule, progress, done, EARNED, lines,
-            summary(name, points, rule, progress, done))
+            summary(name, points, rule, progress, done), badge)
     }
 
     /** "Strong week, 10 points. Work out on 2 different days in one week. 1 of 2 this week." (points only for a badge). */
