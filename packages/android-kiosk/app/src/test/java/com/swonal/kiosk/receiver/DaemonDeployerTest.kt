@@ -109,6 +109,8 @@ class DaemonDeployerTest {
         assertEquals(DaemonDeployer.Outcome.UP_TO_DATE, p(0, "swonal-daemon-deploy:up-to-date"))
         assertEquals(DaemonDeployer.Outcome.NO_PYTHON, p(0, "swonal-daemon-deploy:no-python"))
         assertEquals(DaemonDeployer.Outcome.MISSING_DEPENDENCIES, p(0, "swonal-daemon-deploy:missing-deps"))
+        assertEquals(DaemonDeployer.Outcome.FOREIGN_INSTALL, p(0, "swonal-daemon-deploy:foreign-install"))
+        assertEquals(DaemonDeployer.Outcome.BOOT_SCRIPT_INSTALLED, p(0, "swonal-daemon-deploy:boot-script-installed"))
         assertEquals(DaemonDeployer.Outcome.FAILED, p(1, "swonal-daemon-deploy:failed:copy"))
         assertEquals(DaemonDeployer.Outcome.FAILED, p(2, "swonal-daemon-deploy:not-root"))
         assertEquals(DaemonDeployer.Outcome.FAILED, p(0, "", true))
@@ -192,5 +194,70 @@ class DaemonDeployerTest {
         assertEquals(DaemonDeployer.Outcome.DEPLOYED, tonal.deploy(takeOver = false, bundleHash = "b".repeat(64)))
         assertEquals("# daemon 2\n", File(tonal.daemonDir, "src/main.py").readText())
         assertEquals("server:\n  host: \"0.0.0.0\"\n# mine\n", File(tonal.daemonDir, "config.yaml").readText())
+    }
+
+    @Test
+    fun `a daemon install this path didn't write is never touched`(@TempDir dir: File) {
+        // install-device.sh, the RUNBOOK and the OTA daemon sync write no hash marker
+        for ((i, installMarker) in BootPlanner.DAEMON_INSTALL_MARKERS.withIndex()) {
+            val tonal = FakeTonal(File(dir, "t$i"))
+            val existing = File(tonal.root, installMarker.removePrefix("/"))
+            existing.parentFile.mkdirs()
+            existing.writeText("# installed by hand\n")
+            assertEquals(DaemonDeployer.Outcome.FOREIGN_INSTALL, tonal.deploy(takeOver = true, bundleHash = hash), installMarker)
+            assertEquals("# installed by hand\n", existing.readText())
+            assertFalse(tonal.marker.exists(), installMarker)
+            if (existing != tonal.bootScript) assertFalse(tonal.bootScript.exists(), installMarker)
+            if (existing != File(tonal.daemonDir, "src/main.py")) assertFalse(tonal.daemonDir.exists(), installMarker)
+            assertEquals(0, tonal.starts(expected = 0), installMarker)
+        }
+    }
+
+    @Test
+    fun `an install this path wrote is replaced whole when the bundle changes`(@TempDir dir: File) {
+        val tonal = FakeTonal(dir)
+        tonal.stageBundle("1", extraFile = "src/dropped_module.py")
+        assertEquals(DaemonDeployer.Outcome.DEPLOYED, tonal.deploy(takeOver = false, bundleHash = hash))
+        assertTrue(File(tonal.daemonDir, "src/dropped_module.py").isFile)
+
+        val hash2 = "b".repeat(64)
+        tonal.stageBundle("2")
+        assertEquals(DaemonDeployer.Outcome.DEPLOYED, tonal.deploy(takeOver = false, bundleHash = hash2))
+        assertEquals("# daemon 2\n", File(tonal.daemonDir, "src/main.py").readText())
+        assertFalse(File(tonal.daemonDir, "src/dropped_module.py").exists(), "file the new bundle dropped is still there")
+        assertEquals(hash2, tonal.marker.readText().trim())
+        assertFalse(File(tonal.daemonDir.path + ".new").exists())
+        assertEquals(DaemonDeployer.Outcome.UP_TO_DATE, tonal.deploy(takeOver = false, bundleHash = hash2))
+
+        // Its own install with src/main.py gone (deleted by hand) is deployed again.
+        File(tonal.daemonDir, "src/main.py").delete()
+        assertEquals(DaemonDeployer.Outcome.DEPLOYED, tonal.deploy(takeOver = false, bundleHash = hash2))
+        assertTrue(File(tonal.daemonDir, "src/main.py").isFile)
+    }
+
+    @Test
+    fun `a copy cut short is never seen by the boot probe and the next boot tries again`(@TempDir dir: File) {
+        val tonal = FakeTonal(dir)
+        // cp that fails on swolectl, after src/main.py has been copied
+        val brokenCp = File(dir, "brokencp")
+        tonal.script(File(brokenCp, "cp"), "case \"\$*\" in *swolectl*) exit 1 ;; esac; exec /bin/cp \"\$@\"")
+        val broken = "${brokenCp.absolutePath}:${tonal.bin.absolutePath}"
+
+        // First install: nothing the probe would take for an installed daemon.
+        assertEquals(DaemonDeployer.Outcome.FAILED, tonal.deploy(takeOver = true, bundleHash = hash, path = broken))
+        assertFalse(File(tonal.daemonDir, "src/main.py").exists(), "partial install visible to the boot probe")
+        assertFalse(tonal.bootScript.exists())
+        assertFalse(File(tonal.daemonDir.path + ".new").exists())
+        assertEquals(0, tonal.starts(expected = 0))
+        assertEquals(DaemonDeployer.Outcome.DEPLOYED, tonal.deploy(takeOver = false, bundleHash = hash))
+
+        // Update: the old install stays as it was.
+        tonal.stageBundle("2")
+        val hash2 = "b".repeat(64)
+        assertEquals(DaemonDeployer.Outcome.FAILED, tonal.deploy(takeOver = false, bundleHash = hash2, path = broken))
+        assertEquals("# daemon 1\n", File(tonal.daemonDir, "src/main.py").readText())
+        assertTrue(File(tonal.daemonDir, "swolectl/__init__.py").isFile)
+        assertEquals(DaemonDeployer.Outcome.DEPLOYED, tonal.deploy(takeOver = false, bundleHash = hash2))
+        assertEquals("# daemon 2\n", File(tonal.daemonDir, "src/main.py").readText())
     }
 }

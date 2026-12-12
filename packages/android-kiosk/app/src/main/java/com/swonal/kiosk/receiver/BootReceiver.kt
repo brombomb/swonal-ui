@@ -105,7 +105,9 @@ class BootReceiver : BroadcastReceiver() {
                 )
                 val outcome = DaemonDeployer.parseOutcome(result.exitCode, result.stdout, result.timedOut)
                 Log.i(TAG, "Bundled daemon deploy: $outcome (exit=${result.exitCode}, stdout='${result.stdout}', stderr='${result.stderr}')")
-                stage.deleteRecursively()
+                // After a timeout Magisk may still run the command later: keep the stage it copies from
+                // (the next boot replaces it), so it can't copy from a half-deleted one.
+                if (!result.timedOut) stage.deleteRecursively()
             } catch (e: Exception) {
                 Log.e(TAG, "Bundled daemon deploy failed", e)
             }

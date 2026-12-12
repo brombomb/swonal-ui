@@ -3,8 +3,9 @@ package com.swonal.kiosk.receiver
 /**
  * Pure logic for shipping the Swonal motor daemon inside the kiosk APK (assets/daemon, built by
  * the `syncDaemonAssets` Gradle task). At boot the kiosk stages those assets, and one root shell
- * command copies them to `/data/swonal/packages/tonal-daemon` when the copy on the Tonal is missing
- * or not the one this APK ships (compared by [BUNDLE_HASH_FILE]'s SHA-256).
+ * command copies them to `/data/swonal/packages/tonal-daemon` when no daemon is installed, or when
+ * this path installed the one there ([HASH_MARKER]) and it is not the one this APK ships (compared by
+ * [BUNDLE_HASH_FILE]'s SHA-256). A daemon installed any other way is never overwritten.
  *
  * The command never installs Python packages: it refuses to deploy unless Termux's Python can import
  * the daemon's dependencies, because a daemon that cannot start would otherwise be installed, found by
@@ -28,6 +29,9 @@ object DaemonDeployer {
 
         /** The code was already current; take-over is on and the boot script was missing or different. */
         BOOT_SCRIPT_INSTALLED,
+
+        /** A daemon install this path didn't write (no [HASH_MARKER]) is there: left alone. */
+        FOREIGN_INSTALL,
         NO_PYTHON,
         MISSING_DEPENDENCIES,
         FAILED
@@ -65,6 +69,9 @@ object DaemonDeployer {
         val marker = root + HASH_MARKER
         val boot = root + BOOT_SCRIPT
         val bootDir = boot.substringBeforeLast('/')
+        val newDir = "$d.new"
+        val bakDir = "$d.bak"
+        val otherInstalls = BootPlanner.DAEMON_INSTALL_MARKERS.joinToString(" ") { "'$root$it'" }
         val termux = root + TERMUX_PREFIX
         val py = "$termux/bin/python3"
         val env = "HOME=$root/data/data/com.termux/files/home PREFIX=$termux " +
@@ -79,36 +86,49 @@ object DaemonDeployer {
         return listOf(
             "if [ \"\$(id -u)\" != \"0\" ]; then echo '${PREFIX}not-root'; exit 2; fi",
             "if [ ! -f '$stageDir/src/main.py' ]; then echo '${PREFIX}failed:no-stage'; exit 1; fi",
-            "code=stale; if [ \"\$(cat $marker 2>/dev/null)\" = '$bundleHash' ] && [ -f $d/src/main.py ]; then code=current; fi",
+            // Whose install is it? Only this path writes [HASH_MARKER]. Without it, any daemon install the
+            // boot probe would find (install-device.sh, the RUNBOOK, the OTA daemon sync) is left alone.
+            "if [ -f $marker ]; then code=stale; " +
+                "if [ \"\$(cat $marker)\" = '$bundleHash' ] && [ -f $d/src/main.py ]; then code=current; fi; " +
+                "else code=new; for f in $otherInstalls; do if [ -e \"\$f\" ]; then code=foreign; fi; done; fi",
+            "if [ \"\$code\" = foreign ]; then echo '${PREFIX}foreign-install'; exit 0; fi",
             bootScriptCheck,
             "if [ \"\$code\" = current ] && [ \"\$script\" = ok ]; then echo '${PREFIX}up-to-date'; exit 0; fi",
             "if [ ! -x $py ]; then echo '${PREFIX}no-python'; exit 0; fi",
             "if ! env $env $py -c 'import fastapi, uvicorn, pydantic, websockets, serial, yaml' 2>/dev/null; " +
                 "then echo '${PREFIX}missing-deps'; exit 0; fi",
-            "if [ \"\$code\" = stale ]; then " +
-                "mkdir -p $d/src $d/swolectl " +
-                "&& cp -R '$stageDir/src/.' $d/src/ && cp -R '$stageDir/swolectl/.' $d/swolectl/ " +
+            // The new tree is built in $newDir and swapped in with one rename, as DaemonBundleInstaller does,
+            // so the boot probe never sees a copy cut short and files the new bundle dropped are gone. The old
+            // tree stays in $bakDir until the next deploy (a daemon still running from it keeps working until
+            // it is restarted). The marker reads "pending" (ours, not current) until the swap is done.
+            "if [ \"\$code\" != current ]; then " +
+                "rm -rf $newDir $bakDir && mkdir -p $newDir/src $newDir/swolectl && echo pending > $marker " +
+                "&& cp -R '$stageDir/src/.' $newDir/src/ && cp -R '$stageDir/swolectl/.' $newDir/swolectl/ " +
                 "&& cp '$stageDir/pyproject.toml' '$stageDir/requirements-termux-py38.txt' " +
-                "'$stageDir/supervise-daemon.sh' '$stageDir/start-daemon.sh' $d/ " +
-                "|| { echo '${PREFIX}failed:copy'; exit 1; }; " +
+                "'$stageDir/supervise-daemon.sh' '$stageDir/start-daemon.sh' $newDir/ " +
+                "|| { rm -rf $newDir; echo '${PREFIX}failed:copy'; exit 1; }; " +
                 // A config the user already has is never overwritten. A new one binds loopback only. It is
                 // written to a temporary file and moved into place only once complete: a failed write must
                 // not leave a partial config, record the hash (the next boot would call it up to date) or
                 // report "deployed".
-                "if [ ! -f $d/config.yaml ]; then " +
+                "if [ -f $d/config.yaml ]; then cp $d/config.yaml $newDir/config.yaml; else " +
                 "sed 's/^  host: \"0\\.0\\.0\\.0\"/  host: \"127.0.0.1\"/' " +
-                "'$stageDir/config.example.yaml' > $d/config.yaml.tmp && chmod 0600 $d/config.yaml.tmp " +
-                "&& [ -s $d/config.yaml.tmp ] && mv $d/config.yaml.tmp $d/config.yaml " +
-                "|| { rm -f $d/config.yaml.tmp; echo '${PREFIX}failed:config'; exit 1; }; fi; " +
-                "chown -R 0:0 $d; chmod -R go-w $d; chmod 0600 $d/config.yaml; " +
-                "echo '$bundleHash' > $marker; " +
+                "'$stageDir/config.example.yaml' > $newDir/config.yaml.tmp && chmod 0600 $newDir/config.yaml.tmp " +
+                "&& [ -s $newDir/config.yaml.tmp ] && mv $newDir/config.yaml.tmp $newDir/config.yaml; fi " +
+                "|| { rm -rf $newDir; echo '${PREFIX}failed:config'; exit 1; }; " +
+                "chown -R 0:0 $newDir && chmod -R go-w $newDir && chmod 0600 $newDir/config.yaml " +
+                "|| { rm -rf $newDir; echo '${PREFIX}failed:permissions'; exit 1; }; " +
+                "if [ -d $d ]; then mv $d $bakDir || { rm -rf $newDir; echo '${PREFIX}failed:swap'; exit 1; }; fi; " +
+                "mv $newDir $d || { if [ -d $bakDir ]; then mv $bakDir $d; fi; rm -rf $newDir; " +
+                "echo '${PREFIX}failed:swap'; exit 1; }; " +
+                "echo '$bundleHash' > $marker || { echo '${PREFIX}failed:marker'; exit 1; }; " +
                 "fi",
             "if [ \"\$script\" = install ]; then " +
                 "mkdir -p $bootDir && cp '$stageDir/start-daemon.sh' $boot.new && chown 0:0 $boot.new " +
                 "&& chmod 0700 $boot.new && mv $boot.new $boot " +
                 "|| { rm -f $boot.new; echo '${PREFIX}failed:boot-script'; exit 1; }; " +
                 "fi",
-            "if [ \"\$code\" = stale ]; then echo '${PREFIX}deployed'; else echo '${PREFIX}boot-script-installed'; fi",
+            "if [ \"\$code\" != current ]; then echo '${PREFIX}deployed'; else echo '${PREFIX}boot-script-installed'; fi",
             "${restart}true"
         ).joinToString("; ")
     }
@@ -121,6 +141,7 @@ object DaemonDeployer {
             "up-to-date" -> if (exitCode == 0) Outcome.UP_TO_DATE else Outcome.FAILED
             "deployed" -> if (exitCode == 0) Outcome.DEPLOYED else Outcome.FAILED
             "boot-script-installed" -> if (exitCode == 0) Outcome.BOOT_SCRIPT_INSTALLED else Outcome.FAILED
+            "foreign-install" -> Outcome.FOREIGN_INSTALL
             "no-python" -> Outcome.NO_PYTHON
             "missing-deps" -> Outcome.MISSING_DEPENDENCIES
             else -> Outcome.FAILED
