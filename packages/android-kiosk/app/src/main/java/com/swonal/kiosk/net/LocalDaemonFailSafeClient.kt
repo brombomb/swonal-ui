@@ -115,8 +115,9 @@ class LocalDaemonFailSafeClient(
     private val socketLock = Any()
     @Volatile
     private var lastFrameAtMs: Long = 0L
+    /** When the last telemetry frame arrived, as [System.nanoTime], or Long.MIN_VALUE for none yet. */
     @Volatile
-    private var lastTelemetryMonotonicMs: Long = Long.MIN_VALUE
+    private var lastTelemetryNanoTime: Long = Long.MIN_VALUE
 
     /** Unit tests only: runs on the reader thread with each frame, after it is published and before it is stamped. */
     @Volatile
@@ -128,10 +129,17 @@ class LocalDaemonFailSafeClient(
      * a newer one) already visible.
      */
     fun isLastTelemetryFresh(windowMs: Long): Boolean {
-        val last = lastTelemetryMonotonicMs
+        val last = lastTelemetryNanoTime
         if (last == Long.MIN_VALUE) return false
-        return (monotonicMs() - last) in 0L..windowMs
+        return (System.nanoTime() - last) / 1_000_000L in 0L..windowMs
     }
+
+    /**
+     * When the last telemetry frame arrived, as [System.nanoTime] (so a caller can put it on its own
+     * monotonic clock), or null if none has yet. Stamped after the frame is published, as for
+     * [isLastTelemetryFresh]. Kept across reconnects: pair it with [hasReconciledCurrentConnection].
+     */
+    fun lastTelemetryReceivedNanoTime(): Long? = lastTelemetryNanoTime.takeIf { it != Long.MIN_VALUE }
 
     private fun monotonicMs(): Long = System.nanoTime() / 1_000_000L
 
@@ -392,11 +400,14 @@ class LocalDaemonFailSafeClient(
             lastFrameAtMs = System.currentTimeMillis()
             when (val msg = WsMessageParser.parse(text)) {
                 is WsInboundMessage.Telemetry -> {
-                    // The frame first, then its stamp: a fresh stamp must never vouch for the frame
-                    // before it (isLastTelemetryFresh).
+                    // The receipt time is taken first, so a pause before the stamp is written can't date
+                    // this frame after a request made meanwhile; the frame is published before its stamp
+                    // becomes visible, so a fresh stamp never vouches for the frame before it
+                    // (isLastTelemetryFresh, lastTelemetryReceivedNanoTime).
+                    val receivedAt = System.nanoTime()
                     _lastLocalTelemetry.value = msg.frame
                     betweenTelemetryWritesForTest?.invoke(msg.frame)
-                    lastTelemetryMonotonicMs = monotonicMs()
+                    lastTelemetryNanoTime = receivedAt
                     noteAccessory(ws, msg.frame)
                     noteFrameForAck(ws, msg.frame)
                     frameCounter.record(msg.frame.weightEnabled)

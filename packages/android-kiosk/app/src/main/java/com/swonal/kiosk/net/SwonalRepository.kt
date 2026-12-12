@@ -36,6 +36,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -142,7 +143,9 @@ data class KioskUiState(
     /** The running auto-complete countdown, or null when none is showing. */
     val autoCompleteCountdown: AutoCompleteCountdown? = null,
     /** Per-profile rest-timer preferences, keyed by user id (missing = On, 60 s). */
-    val restTimerPrefsByUser: Map<String, RestTimerPrefs> = emptyMap()
+    val restTimerPrefsByUser: Map<String, RestTimerPrefs> = emptyMap(),
+    /** Each lifter's workout-screen layout (kiosk-local), keyed by user id; absent = today's layout. */
+    val workoutLayoutByUser: Map<String, com.swonal.kiosk.model.WorkoutLayout> = emptyMap()
 ) {
     val activeUser: User?
         get() = users.firstOrNull { it.id == sessionState.activeUserId } ?: users.firstOrNull()
@@ -156,6 +159,10 @@ data class KioskUiState(
 
     val activeUnit: String
         get() = activeUser?.weightUnit ?: "LB"
+
+    /** The active lifter's workout-screen layout (today's layout unless they changed it). */
+    val workoutLayout: com.swonal.kiosk.model.WorkoutLayout
+        get() = activeUser?.id?.let { workoutLayoutByUser[it] } ?: com.swonal.kiosk.model.WorkoutLayout.DEFAULT
 
     /** The active lifter's Auto-Complete Set timer in seconds (0 = Off). */
     val autoCompleteTimerSec: Int
@@ -263,6 +270,13 @@ data class KioskUiState(
 
     val musicConfigured: Boolean
         get() = musicProviders.any { it.configured } || musicState.isConnected
+
+    /**
+     * A cloud or self-hosted AI coach is set up: a provider other than the built-in local one, an
+     * API key or a base URL. Only then does the workout screen show the AI coach bar.
+     */
+    val coachConfigured: Boolean
+        get() = coachConfig?.let { it.provider != "local" || it.hasApiKey || !it.baseUrl.isNullOrBlank() } == true
 
     val isStandaloneMode: Boolean
         get() = syncMode == SyncMode.STANDALONE
@@ -1005,6 +1019,18 @@ class SwonalRepository(
     val vbtFlow: StateFlow<VbtMetrics> = _vbtFlow.asStateFlow()
 
     /**
+     * Emits once a live server frame reading the weight off has been reconciled and its timestamp
+     * stamped. [telemetryFlow] publishes the frame before then, so a check made as it arrives (such
+     * as [workoutScreenMayChange]) can't count it yet, and a following frame that is the same doesn't
+     * emit again: a change held for the weight to go off is checked again here. Not for a frame that
+     * came in more than [MotorAccessoryGate.TELEMETRY_FRESH_MS] before (held up behind the locks) or
+     * before the last engage request: the stamp alone would pass it as live. Conflated.
+     */
+    private val _serverFrameReconciledFlow =
+        MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    val serverFrameReconciledFlow: SharedFlow<Unit> = _serverFrameReconciledFlow.asSharedFlow()
+
+    /**
      * Reps of the current set (COMPLETED REPS). Unlike the raw [TelemetryFrame.repCount] it is kept
      * after the weight turns off, when the V1 board zeroes its counter, until the set is logged.
      */
@@ -1051,6 +1077,7 @@ class SwonalRepository(
             soundMuted = prefs.soundMuted,
             developerMode = prefs.developerMode,
             experimentalModesEnabled = prefs.experimentalModesEnabled,
+            workoutLayoutByUser = loadWorkoutLayouts(prefs),
             users = initialCachedUsers,
             exercises = initialCachedExercises,
             // Not a selection: [KioskUiState.activeExercise] already shows the first exercise while
@@ -3003,20 +3030,26 @@ class SwonalRepository(
                 reconcilingServerFrame = false
             }
         }
+        // Whether this reconciled server frame came in fresh and after the last engage request. Its stamp (above) is
+        // the time it was reconciled, so a frame held up behind the locks would pass as fresh on the stamp alone
+        // while a newer frame, maybe reading the weight on, still waits behind it.
+        fun reconciledFrameFresh() = (monotonicNowMs() - arrivedAtMs) in 0L..MotorAccessoryGate.TELEMETRY_FRESH_MS &&
+            arrivedAtMs > lastEngageRequestAtMs()
+        // A held screen change is checked again only on a fresh frame; a late one leaves it for the next frame.
+        if (source == TelemetrySource.SERVER && !frame.weightEnabled && reconciledFrameFresh()) {
+            _serverFrameReconciledFlow.tryEmit(Unit)
+        }
         // A server frame's "off" confirms nothing until its timestamp is stamped (above), so a Companion's owed
         // step attachment (and its weight, which waits for it) found no send on it then: tried again now, under the
-        // same gates, still before any newer frame (frameAdmissionLock). Only for a frame that came in fresh and after
-        // the last engage request: the stamp is the time it was reconciled, and one held up behind the locks would
-        // pass as fresh on it. A late one leaves the step owed for the next frame. Checked again once telemetryLock is
-        // held: the wait for it can make the frame late too.
-        fun owedStepRetryFresh() = (monotonicNowMs() - arrivedAtMs) in 0L..MotorAccessoryGate.TELEMETRY_FRESH_MS &&
-            arrivedAtMs > lastEngageRequestAtMs()
+        // same gates, still before any newer frame (frameAdmissionLock). Only on a fresh frame
+        // ([reconciledFrameFresh]); a late one leaves the step owed for the next frame. Checked again once
+        // telemetryLock is held: the wait for it can make the frame late too.
         if (source == TelemetrySource.SERVER && !frame.weightEnabled && remoteStepLoad?.accessory != null &&
-            owedStepRetryFresh()
+            reconciledFrameFresh()
         ) {
             beforeOwedStepRetryLockForTest?.invoke()
             synchronized(telemetryLock) {
-                if (owedStepRetryFresh()) {
+                if (reconciledFrameFresh()) {
                     deliverOwedRemoteAttachment(frame, frameSourceSwitched)
                     deliverOwedWeight(frame, frameSourceSwitched, arrivedAtMs)
                     settleRemoteStepLoad(frame, live = true)
@@ -3833,6 +3866,48 @@ class SwonalRepository(
     /** How long after [start] [isMotorSoftwareUnreachable] waits for a first frame; unit tests shorten it. */
     @Volatile
     internal var motorUnansweredStartupGraceMs = MOTOR_SOFTWARE_STARTUP_GRACE_MS
+
+    /**
+     * Whether the workout screen may change under the lifter now: re-lay out its optional cards
+     * (a lifter's Workout Screen layout) or open the audio popup. Only while live telemetry confirms
+     * the weight off ([isWeightConfirmedOff]: before the first frame, or with no live source, the
+     * default frame's "off" says nothing about the motor), that "off" can speak for the motor
+     * ([weightOffUnvouched]), it comes from a fresh frame on the current connection, and no engage
+     * request is still unresolved ([loadBlockedNow]).
+     *
+     * The fresh frame must be this Tonal's own. With a daemon on this Tonal ([localDaemonExpected]),
+     * only [localFrameFresh]: a frame received on the current, reconciled connection within
+     * [MotorAccessoryGate.TELEMETRY_FRESH_MS], by the daemon client's receipt stamp. The server
+     * relays any synced tablet's telemetry (as for [isMotorSoftwareUnreachable]), so with the local
+     * link down a fresh server frame may be another Tonal's; and the repository's own local stamp
+     * ([lastLocalTelemetryAtMs], used by [weightOffConfirmed]) is when its collector handled a
+     * frame, so a collector that stalled would renew an old frame. That local frame must also
+     * resolve any engage request ([localFrameResolvesEngage]): [loadBlockedNow] takes the later of
+     * the local and server stamps, so a relayed server frame after the request would otherwise
+     * resolve it while this Tonal's own last frame came before it. Otherwise (the kiosk reaches a
+     * motor only through the server) [weightOffConfirmed]: a server frame within the window, on an
+     * open server link. [isWeightConfirmedOff] alone accepts the local link's last frame as soon as
+     * the link is up again, even one kept from before a disconnect, and [loadBlockedNow] only checks
+     * frame times against an engage request, so with none it doesn't ask for a current frame.
+     */
+    fun workoutScreenMayChange(nowMs: Long = monotonicNowMs()): Boolean =
+        isWeightConfirmedOff() && !weightOffUnvouched() &&
+            (if (localDaemonExpected()) localFrameFresh() && localFrameResolvesEngage(nowMs) else weightOffConfirmed(nowMs)) &&
+            !loadBlockedNow(nowMs)
+
+    /**
+     * For [workoutScreenMayChange] with a daemon on this Tonal: the last engage request (a Weight On
+     * tap, a Smart Handle press) is resolved by the local daemon's own frames alone
+     * ([MotorAccessoryGate.enableUnresolved] against the daemon client's receipt stamp, not the
+     * server's), so a stalled local stream whose last frame came before the request keeps it
+     * unresolved however many relayed server frames follow. Lock-free.
+     */
+    private fun localFrameResolvesEngage(nowMs: Long): Boolean =
+        !MotorAccessoryGate.enableUnresolved(nowMs, localTelemetryReceivedAtMs(), lastEngageRequestAtMs())
+
+    /** When the local daemon client last received a telemetry frame, on [monotonicNowMs]'s clock, or 0 for none. */
+    private fun localTelemetryReceivedAtMs(): Long =
+        localDaemon.lastTelemetryReceivedNanoTime()?.let { (it - MONOTONIC_BASE_NS) / 1_000_000L + MONOTONIC_OFFSET_MS } ?: 0L
 
     /**
      * Explicit idempotent engage/disengage:
@@ -7508,6 +7583,27 @@ class SwonalRepository(
         }
     }
 
+    /**
+     * Saves [userId]'s workout-screen layout on this kiosk. The screen only re-lays itself out with
+     * the weight off ([com.swonal.kiosk.model.WorkoutLayoutGate]); a change made mid-set waits.
+     */
+    fun setWorkoutLayout(userId: String?, layout: com.swonal.kiosk.model.WorkoutLayout) {
+        if (_uiStateFlow.value.authRequired || userId.isNullOrBlank()) return
+        prefs.setWorkoutLayoutJson(
+            userId,
+            if (layout.isDefault) null else com.swonal.kiosk.model.WorkoutLayoutCodec.encode(layout)
+        )
+        _uiStateFlow.update { st ->
+            st.copy(
+                workoutLayoutByUser = if (layout.isDefault) {
+                    st.workoutLayoutByUser - userId
+                } else {
+                    st.workoutLayoutByUser + (userId to layout)
+                }
+            )
+        }
+    }
+
     fun cycleTelemetryDisplayMode() {
         val next = _uiStateFlow.value.telemetryDisplayMode.next()
         prefs.telemetryDisplayMode = next
@@ -10417,12 +10513,28 @@ class SwonalRepository(
         _uiStateFlow.update { it.copy(coachAction = null) }
     }
 
+    /**
+     * Stores the AI coach settings and publishes them to [KioskUiState.coachConfig] at once, so the
+     * coach bar and the Workout Screen card's coach row follow a save without waiting for a refresh.
+     * Every place that saves them (Settings, the embedded API, [saveCoachConfig]) goes through here.
+     */
+    suspend fun updateCoachConfig(
+        provider: String? = null,
+        model: String? = null,
+        apiKey: String? = null,
+        baseUrl: String? = null,
+        clearApiKey: Boolean = false
+    ): CoachConfig {
+        val cfg = localAiCoach.setConfig(provider = provider, model = model, apiKey = apiKey, baseUrl = baseUrl, clearApiKey = clearApiKey)
+        _uiStateFlow.update { it.copy(coachConfig = cfg) }
+        return cfg
+    }
+
     fun saveCoachConfig(provider: String, model: String, apiKey: String?, baseUrl: String?) {
         if (_uiStateFlow.value.authRequired) return
         scope.launch {
-            runCatching { localAiCoach.setConfig(provider = provider, model = model, apiKey = apiKey, baseUrl = baseUrl) }
-                .onSuccess { cfg ->
-                    _uiStateFlow.update { it.copy(coachConfig = cfg) }
+            runCatching { updateCoachConfig(provider = provider, model = model, apiKey = apiKey, baseUrl = baseUrl) }
+                .onSuccess {
                     notifyDirtySync()
                     _effectsFlow.tryEmit(KioskEffect.ShowMessage("AI Coach settings saved"))
                 }
@@ -10542,6 +10654,12 @@ class SwonalRepository(
 
     companion object {
         const val MAX_COACH_DELTA_LB = 20.0
+
+        /** Stored layouts by user id; one that can't be read is today's layout (and so left out). */
+        private fun loadWorkoutLayouts(prefs: SwonalPreferences): Map<String, com.swonal.kiosk.model.WorkoutLayout> =
+            runCatching { prefs.workoutLayoutJsonByUser() }.getOrDefault(emptyMap())
+                .mapValues { (_, json) -> com.swonal.kiosk.model.WorkoutLayoutCodec.decode(json) }
+                .filterValues { !it.isDefault }
         /**
          * The coach's reply when the lifter tells it to turn the weight off ([askCoach]). It says the
          * weight off was asked for, not that the motor let go: only telemetry from the motor shows that
