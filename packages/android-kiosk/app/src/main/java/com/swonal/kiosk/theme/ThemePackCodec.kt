@@ -36,7 +36,8 @@ sealed class ThemePackParseResult {
  * standard corners. A text value this app doesn't know (exact, lowercase ids) doesn't reject the pack:
  * that field uses its default and the result carries a warning, so a pack made for a newer app still
  * applies here. A value of the wrong type (`"shape": 5`, `"corners": true`) rejects it like any other
- * malformed field. [serialize] writes each section only when it isn't the default.
+ * malformed field. [serialize] writes each section only when it isn't the default, or when it holds
+ * such an unknown value (kept in [ThemePack.unknownFontFamilyId] / [ThemePack.unknownCornersId]).
  *
  * A pack fails as a whole: over [MAX_BYTES], a missing or malformed field, an id a built-in pack uses,
  * control or bidi characters in the name or author, any invalid color, or any failed
@@ -117,24 +118,18 @@ object ThemePackCodec {
         }
 
         val warnings = mutableListOf<String>()
-        val fontFamily = when (val v = parseChoice(root, "typography", "family")) {
+        val familyValue = when (val v = parseChoice(root, "typography", "family")) {
             is ChoiceResult.Bad -> return rejected(v.reason)
-            is ChoiceResult.Ok -> v.value?.let { value ->
-                ThemeFontFamily.fromId(value) ?: run {
-                    warnings += UNKNOWN_FONT_WARNING
-                    null
-                }
-            } ?: ThemeFontFamily.DEFAULT
+            is ChoiceResult.Ok -> v.value
         }
-        val corners = when (val v = parseChoice(root, "shape", "corners")) {
+        val fontFamily = familyValue?.let { ThemeFontFamily.fromId(it) }
+        if (familyValue != null && fontFamily == null) warnings += UNKNOWN_FONT_WARNING
+        val cornersValue = when (val v = parseChoice(root, "shape", "corners")) {
             is ChoiceResult.Bad -> return rejected(v.reason)
-            is ChoiceResult.Ok -> v.value?.let { value ->
-                ThemeCorners.fromId(value) ?: run {
-                    warnings += UNKNOWN_CORNERS_WARNING
-                    null
-                }
-            } ?: ThemeCorners.DEFAULT
+            is ChoiceResult.Ok -> v.value
         }
+        val corners = cornersValue?.let { ThemeCorners.fromId(it) }
+        if (cornersValue != null && corners == null) warnings += UNKNOWN_CORNERS_WARNING
 
         val pack = ThemePack(
             id = id,
@@ -143,8 +138,10 @@ object ThemePackCodec {
             author = author,
             dark = dark,
             light = light,
-            fontFamily = fontFamily,
-            corners = corners
+            fontFamily = fontFamily ?: ThemeFontFamily.DEFAULT,
+            corners = corners ?: ThemeCorners.DEFAULT,
+            unknownFontFamilyId = familyValue?.takeIf { fontFamily == null },
+            unknownCornersId = cornersValue?.takeIf { corners == null }
         )
         val failures = ThemePackValidator.failures(pack)
         if (failures.isNotEmpty()) {
@@ -165,12 +162,12 @@ object ThemePackCodec {
             put("author", pack.author)
             put("dark", variantJson(pack.dark))
             pack.light?.let { put("light", variantJson(it)) }
-            if (pack.fontFamily != ThemeFontFamily.DEFAULT) {
-                put("typography", buildJsonObject { put("family", pack.fontFamily.id) })
-            }
-            if (pack.corners != ThemeCorners.DEFAULT) {
-                put("shape", buildJsonObject { put("corners", pack.corners.id) })
-            }
+            // An unknown value read from the file is written back while the field is still the
+            // default it fell back to, so a pack from a newer app round-trips unchanged.
+            val family = if (pack.fontFamily != ThemeFontFamily.DEFAULT) pack.fontFamily.id else pack.unknownFontFamilyId
+            family?.let { put("typography", buildJsonObject { put("family", it) }) }
+            val corners = if (pack.corners != ThemeCorners.DEFAULT) pack.corners.id else pack.unknownCornersId
+            corners?.let { put("shape", buildJsonObject { put("corners", it) }) }
         }
         val text = json.encodeToString(JsonObject.serializer(), obj)
         return text.takeIf { it.toByteArray(Charsets.UTF_8).size <= MAX_BYTES }

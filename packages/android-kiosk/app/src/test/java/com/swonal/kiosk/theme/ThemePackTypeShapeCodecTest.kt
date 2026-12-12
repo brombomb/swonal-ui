@@ -88,6 +88,23 @@ class ThemePackTypeShapeCodecTest {
     }
 
     @Test
+    fun `an unknown value is kept and written back, so a pack from a newer app round-trips`() {
+        val text = pack(""", "typography": { "family": "future-sans" }, "shape": { "corners": "squircle" }""")
+        val first = ok(text)
+        assertEquals("future-sans", first.pack.unknownFontFamilyId)
+        assertEquals("squircle", first.pack.unknownCornersId)
+        val written = ThemePackCodec.serialize(first.pack)!!
+        val root = Json.parseToJsonElement(written).jsonObject
+        assertEquals("future-sans", (root["typography"] as JsonObject)["family"]!!.jsonPrimitive.content)
+        assertEquals("squircle", (root["shape"] as JsonObject)["corners"]!!.jsonPrimitive.content)
+        assertEquals(first, ThemePackCodec.parse(written))
+        // A known value is never stored as unknown; choosing a family replaces the unknown one.
+        assertEquals(null, ok(pack(""", "typography": { "family": "barlow" }""")).pack.unknownFontFamilyId)
+        val chosen = ThemePackCodec.serialize(first.pack.copy(fontFamily = ThemeFontFamily.BARLOW))!!
+        assertTrue(chosen.contains("\"family\": \"barlow\"") && !chosen.contains("future-sans"))
+    }
+
+    @Test
     fun `a warning never echoes the value`() {
         val r = ok(pack(""", "typography": { "family": "evil‮name" }"""))
         assertEquals(listOf(ThemePackCodec.UNKNOWN_FONT_WARNING), r.warnings)

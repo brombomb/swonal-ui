@@ -49,7 +49,14 @@ data class ThemePack(
     val dark: Map<ThemeColorKey, Int> = emptyMap(),
     val light: Map<ThemeColorKey, Int>? = null,
     val fontFamily: ThemeFontFamily = ThemeFontFamily.DEFAULT,
-    val corners: ThemeCorners = ThemeCorners.DEFAULT
+    val corners: ThemeCorners = ThemeCorners.DEFAULT,
+    /**
+     * A `typography.family` / `shape.corners` value from the file that this app doesn't know (a pack
+     * from a newer app): [fontFamily] / [corners] fell back to the default, and `ThemePackCodec.serialize`
+     * writes the value back while they still are the default, so the pack round-trips unchanged.
+     */
+    val unknownFontFamilyId: String? = null,
+    val unknownCornersId: String? = null
 ) {
     val hasLight: Boolean
         get() = light != null

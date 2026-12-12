@@ -28,6 +28,8 @@ import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalPalette
 import com.swonal.kiosk.theme.SwonalThemeTokens
+import com.swonal.kiosk.theme.ThemeStyleGate
+import com.swonal.kiosk.theme.withStyle
 import com.swonal.kiosk.ui.InAppWebLauncher
 import com.swonal.kiosk.ui.PressFeedback
 import com.swonal.kiosk.util.IdleActivityTracker
@@ -56,7 +58,9 @@ abstract class BaseSwonalDialog : DialogFragment() {
         get() = app.repository
 
     protected val palette: SwonalPalette
+        // The pack's font and corners as the main screen shows them (held back while the weight may be on).
         get() = repo.uiStateFlow.value.palette(SwonalThemeTokens.isSystemNight(requireContext()))
+            .withStyle(ThemeStyleGate.shown)
 
     protected open val maxDialogWidthDp: Int = 460
     protected open val cancelableOnOutside: Boolean = true

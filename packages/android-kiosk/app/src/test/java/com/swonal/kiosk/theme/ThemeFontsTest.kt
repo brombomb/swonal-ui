@@ -50,10 +50,14 @@ class ThemeFontsTest {
         assertEquals(700, atkinson.weightFor(FontRole.BOLD))
         assertEquals(800, atkinson.weightFor(FontRole.EXTRABOLD))
         assertEquals(800, atkinson.weightFor(FontRole.BLACK)) // no 900
-        val twoWeights = mapOf(400 to "a", 700 to "b")
-        val pick = { w: Int -> twoWeights.keys.minWithOrNull(compareBy<Int>({ kotlin.math.abs(it - w) }, { -it }))!! }
-        assertEquals(700, pick(600))
-        assertEquals(700, pick(550)) // a tie goes heavier
+        // The rule weightFor uses, on weights no bundled family has.
+        assertEquals(700, ThemeFontFamily.nearestWeight(setOf(400, 700), 600))
+        assertEquals(700, ThemeFontFamily.nearestWeight(setOf(400, 700), 550)) // a tie goes heavier
+        assertEquals(400, ThemeFontFamily.nearestWeight(setOf(400, 700), 500))
+        assertEquals(700, ThemeFontFamily.nearestWeight(setOf(400, 700), 900))
+        for (family in ThemeFontFamily.values()) for (role in FontRole.values()) {
+            assertEquals(ThemeFontFamily.nearestWeight(family.files.keys, role.weight), family.weightFor(role))
+        }
         // The contrast check treats bold accent text as large text, so no family may make it lighter.
         for (family in ThemeFontFamily.values()) for (role in FontRole.values()) {
             val w = family.weightFor(role)
@@ -81,6 +85,24 @@ class ThemeFontsTest {
         }
         // Sanity: the reader measures what fontTools does (Inter 400 on the first sample: 38.155 em).
         assertEquals(38.155, TtfWidths(File(fontDir, "inter_400.ttf")).emWidth(samples[0]), 0.001)
+    }
+
+    /**
+     * Line height: Android lays out text lines from the font's hhea ascender and descender. A taller
+     * line box makes multi-line text taller. Atkinson Hyperlegible Next's is 1.300 em against Inter's
+     * 1.210 (+7.4%), Barlow's 1.200; the bound is +10%. Such a change can't move the dial under load:
+     * a pack's font only applies while the weight is confirmed off (ThemeStyleGate), and the dial's
+     * own text never changes font. Fixed-height controls with a pack font are on the device check list.
+     */
+    @Test
+    fun `no family's line box is more than 10 percent taller than Inter's`() {
+        for (family in ThemeFontFamily.values()) for (role in FontRole.values()) {
+            val inter = TtfWidths(File(fontDir, "${ThemeFontFamily.INTER.resourceFor(role)}.ttf")).emLineBox()
+            val other = TtfWidths(File(fontDir, "${family.resourceFor(role)}.ttf")).emLineBox()
+            assertTrue(other <= inter * 1.10, "$family $role line box ${"%.3f".format(other)} em vs Inter ${"%.3f".format(inter)}")
+        }
+        assertEquals(1.210, TtfWidths(File(fontDir, "inter_400.ttf")).emLineBox(), 0.001)
+        assertEquals(1.300, TtfWidths(File(fontDir, "atkinson_hyperlegible_next_400.ttf")).emLineBox(), 0.001)
     }
 
     /** Advance widths from a TTF's cmap (format 4, Windows Unicode BMP), hhea and hmtx tables. */
@@ -118,6 +140,12 @@ class ThemeFontsTest {
                 return if (g == 0) 0 else (g + delta) and 0xFFFF
             }
             return 0
+        }
+
+        /** hhea ascender minus descender (the line box Android lays text out with), in em. */
+        fun emLineBox(): Double {
+            val hhea = tables.getValue("hhea")
+            return (b.getShort(hhea + 4).toInt() - b.getShort(hhea + 6).toInt()).toDouble() / unitsPerEm
         }
 
         fun emWidth(text: String): Double = text.sumOf { c ->

@@ -9,17 +9,55 @@ import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory
 
 /**
- * Unit tests can't draw views, so this guards in the source that no theme pack font reaches the
- * safety spine: the load dial (weight, unit, WEIGHT ON / OFF pill), the queued, safety cutout, motor
- * not responding and boot motor banners, and every WEIGHT OFF button. They use fixed Inter
- * (`SwonalFonts.inter*`), JetBrains Mono, or the system font they've always had, never `sans*`.
+ * Unit tests can't draw views, so this guards in the source that no theme pack font or corner style
+ * reaches the safety spine: the load dial (weight, unit, WEIGHT ON / OFF pill), the queued, safety
+ * cutout, motor not responding and boot motor banners, and every WEIGHT OFF button. They use fixed
+ * Inter (`SwonalFonts.inter*`), JetBrains Mono, or the system font they've always had, never
+ * `sans*`, and drawables with today's radii. It also guards that a pack's font and corners reach the
+ * screens only through [ThemeStyleGate].
+ *
+ * Limits: the WEIGHT OFF scan finds buttons whose label is a string literal at the call
+ * (`makePillButton("WEIGHT OFF")`, `text = "WEIGHT OFF"`); it checks there are no string resources or
+ * constants holding that label, and lists the known call sites so one added elsewhere is noticed.
  */
 class SafetySpineFontsTest {
 
     private val main = File("src/main/java/com/swonal/kiosk")
     private fun source(path: String): String = File(main, path).readText().replace("\r\n", "\n")
+    private val sources by lazy {
+        main.walkTopDown().filter { it.isFile && it.extension == "kt" }.associate { it.relativeTo(main).path to it.readText().replace("\r\n", "\n") }
+    }
 
     private val bannerIds = listOf("queuedWorkoutBanner", "safetyCutoutBanner", "motorUnreachableBanner", "bootMotorNoticeBanner")
+    private val weightOffLabel = Regex("(?i)(emergency )?weight off")
+
+    private val funDecl = Regex("""(?m)^( *)(?:(?:private|internal|override|protected|inline) )*fun (?:<[^>]*> )?(?:[\w.]+\.)?(\w+)\(""")
+
+    /** Every function in [text] by name (first one for a repeated name) with its body. */
+    private fun functions(text: String): List<Pair<String, String>> = funDecl.findAll(text).map { m ->
+        val indent = m.groupValues[1]
+        // Ends at its closing brace, or at the next declaration at the same or a lower indent
+        // (an expression body has no brace of its own).
+        val close = Regex("""(?m)^$indent}$""").find(text, m.range.last)?.range?.last ?: text.length
+        val next = Regex("""(?m)^ {0,${indent.length}}(?:(?:private|internal|override|protected|inline) )*(?:fun|val|var|class|object) """)
+            .find(text, m.range.last)?.range?.first ?: text.length
+        m.groupValues[2] to text.substring(m.range.first, minOf(close, next))
+    }.toList()
+
+    private fun body(text: String, name: String): String =
+        functions(text).firstOrNull { it.first == name }?.second ?: error("no fun $name")
+
+    /** The text right after the call that starts at [open] (the index of its opening parenthesis). */
+    private fun afterCall(text: String, open: Int): String {
+        var depth = 0
+        for (i in open until text.length) {
+            when (text[i]) {
+                '(' -> depth++
+                ')' -> if (--depth == 0) return text.substring(i + 1)
+            }
+        }
+        return ""
+    }
 
     @Test
     fun `the load dial draws its text in fixed fonts only`() {
@@ -32,36 +70,54 @@ class SafetySpineFontsTest {
         )
         assertFalse(dial.contains("SwonalFonts.sans"), "the dial must not use the pack's font")
         assertFalse(dial.contains("activeFamily") || dial.contains("ThemeFontFamily") || dial.contains("fontFamily"))
-        assertFalse(Regex("""\.typeface\s*=""").containsMatchIn(dial.replace(Regex("""(?m)^\s*typeface = SwonalFonts\.\w+\(context\)$"""), "")))
+        assertFalse(dial.contains("ThemeStyle") || dial.contains("corners") || dial.contains("cornerRadiusPx"))
+        // No other way of setting a face: `paint.typeface = …`, `setTypeface(…)`, a text appearance.
+        val rest = dial.replace(Regex("""(?m)^\s*typeface = SwonalFonts\.\w+\(context\)$"""), "")
+        assertFalse(Regex("""\.typeface\s*=|setTypeface\(|setTextAppearance\(|Typeface\.create""").containsMatchIn(rest))
     }
 
     @Test
-    fun `every WEIGHT OFF button uses fixed Inter`() {
+    fun `every WEIGHT OFF button uses fixed Inter and a safety drawable`() {
         val pattern = Regex("""makePillButton\("([^"]*)"|text = "([^"]*)"""")
         val found = mutableListOf<String>()
-        main.walkTopDown().filter { it.isFile && it.extension == "kt" }.forEach { file ->
-            val text = file.readText().replace("\r\n", "\n")
+        for ((path, text) in sources) {
             for (m in pattern.findAll(text)) {
                 val label = m.groupValues[1].ifEmpty { m.groupValues[2] }
                 // A button labelled WEIGHT OFF (not prose that mentions it).
-                if (!label.trim().matches(Regex("(?i)(emergency )?weight off"))) continue
+                if (!label.trim().matches(weightOffLabel)) continue
                 // The button's own block: up to the next view or button it builds.
                 val rest = text.substring(m.range.last)
                 val end = Regex("""addView\(|makePillButton\(|makeAccentButton\(|TextView\(requireContext\(\)\)""").find(rest)?.range?.first ?: rest.length
                 val block = rest.substring(0, end)
+                val where = "${File(path).name}: \"$label\""
                 val face = Regex("""typeface = SwonalFonts\.(\w+)\(""").find(block)?.groupValues?.get(1)
-                val where = "${file.name}: \"$label\""
                 assertTrue(face != null, "$where sets no typeface (makePillButton's default follows the pack)")
                 assertTrue(face!!.startsWith("inter"), "$where uses SwonalFonts.$face")
-                found += where
+                // Its own background, a critical drawable (today's radius, fixed colors), not makePillButton's
+                // elevated pill (the pack's colors and corners).
+                assertTrue(Regex("""background = p\.criticalBannerDrawable\(""").containsMatchIn(block), "$where background")
+                found += File(path).name
             }
         }
-        // The History header, the safety notice, the voice coach, the update screen, Settings and Diagnostics.
-        assertEquals(6, found.size, found.joinToString())
+        // The known WEIGHT OFF buttons. One added elsewhere shows up here: check it, then add it.
+        assertEquals(
+            listOf(
+                "AgentCallDialog.kt", "AppSettingsDialog.kt", "DiagnosticsDialog.kt", "HistoryScreen.kt",
+                "SafetyDisclaimerDialog.kt", "UpdateDialog.kt"
+            ),
+            found.sorted()
+        )
+        // The scan only sees literal labels: no string resource or constant holds one.
+        File("src/main/res").walkTopDown().filter { it.isFile && it.extension == "xml" && it.parentFile.name.startsWith("values") }.forEach {
+            assertFalse(Regex("""(?i)>\s*(emergency )?weight off\s*<""").containsMatchIn(it.readText()), it.name)
+        }
+        for ((path, text) in sources) {
+            assertFalse(Regex("""const val \w+ = "(?i:(emergency )?weight off)"""").containsMatchIn(text), path)
+        }
     }
 
     @Test
-    fun `the safety banners keep the system font and the main screen never sets their typeface`() {
+    fun `the safety banners keep the system font and today's corners`() {
         val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(File("src/main/res/layout/activity_kiosk.xml"))
         val all = doc.getElementsByTagName("*")
         val spineIds = mutableSetOf("loadDialView")
@@ -73,7 +129,9 @@ class SafetySpineFontsTest {
             spineIds += id
             for (j in 0 until inside.length) {
                 val child = inside.item(j) as Element
-                assertEquals("", child.getAttribute("android:fontFamily"), "${child.getAttribute("android:id")} in $id")
+                for (attr in listOf("android:fontFamily", "android:textAppearance", "style")) {
+                    assertEquals("", child.getAttribute(attr), "$attr on ${child.getAttribute("android:id")} in $id")
+                }
                 child.getAttribute("android:id").removePrefix("@+id/").takeIf { it.isNotEmpty() }?.let { spineIds += it }
             }
         }
@@ -81,35 +139,81 @@ class SafetySpineFontsTest {
 
         val activity = source("ui/MainActivity.kt")
         for (id in spineIds) {
-            assertFalse(Regex("""binding\.$id\.(typeface|setTypeface)""").containsMatchIn(activity), "$id has its typeface set")
+            assertFalse(Regex("""binding\.$id\.(typeface|setTypeface|setTextAppearance)""").containsMatchIn(activity), "$id has its font set")
         }
-        // The functions that set the main screen's typefaces (at start and in place on a pack change)
-        // don't name any spine view, even in a list.
+        // The functions that set the main screen's typefaces don't name any spine view, even in a list.
         for (fn in listOf("applyTypographyAndClipping", "applyUiFonts")) {
-            val start = activity.indexOf("private fun $fn(")
-            assertTrue(start >= 0, fn)
-            val body = activity.substring(start, activity.indexOf("\n    }\n", start))
-            for (id in spineIds) assertFalse(Regex("""binding\.$id\b""").containsMatchIn(body), "$fn names $id")
+            val b = body(activity, fn)
+            for (id in spineIds) assertFalse(Regex("""binding\.$id\b""").containsMatchIn(b), "$fn names $id")
         }
+        // No helper walks a view tree setting fonts (it could reach a banner).
+        for ((path, text) in sources) {
+            for ((name, b) in functions(text)) {
+                val walks = b.contains("getChildAt(") || Regex("""\.children\b""").containsMatchIn(b)
+                assertFalse(walks && Regex("""typeface|setTypeface\(|setTextAppearance\(""").containsMatchIn(b), "$path $name")
+            }
+        }
+        // Banner backgrounds: a safety drawable or the palette with today's corners.
+        val paint = body(activity, "applyPaletteToAllViews")
+        for (id in spineIds) {
+            Regex("""binding\.$id\.background = (\w+)\.(\w+)\(""").findAll(paint).forEach { m ->
+                val (receiver, drawable) = m.destructured
+                assertTrue(
+                    receiver == "banner" || drawable == "criticalBannerDrawable" || drawable == "warningPillDrawable",
+                    "$id background is $receiver.$drawable"
+                )
+            }
+        }
+        assertTrue(paint.contains("val banner = p.standardCorners()"))
+        assertTrue(paint.contains("binding.queuedWorkoutBanner.background = banner."))
     }
 
     @Test
-    fun `a pack change re-applies fonts in place without recreating or moving anything`() {
+    fun `a pack's font and corners reach the screens only through the weight-off gate`() {
         val activity = source("ui/MainActivity.kt")
         assertFalse(activity.contains("recreate()"))
-        val paletteBlock = Regex("""if \(paletteKey != lastPaletteKey\) \{[\s\S]*?\n {8}}""").find(activity)?.value
-            ?: error("no palette block")
-        assertTrue(paletteBlock.contains("applyPaletteToAllViews(currentPalette)"))
-        assertTrue(paletteBlock.contains("if (currentPalette.fontFamily != appliedFontFamily) applyUiFonts(currentPalette.fontFamily)"))
-        val start = activity.indexOf("private fun applyUiFonts(")
-        val body = activity.substring(start, activity.indexOf("\n    }\n", start))
-        // Only typefaces: no visibility, enabled state, layout or click changes.
+        // applyUiFonts runs at start and from renderThemePalette, nowhere else.
+        val callers = functions(activity).filter { (name, b) -> name != "applyUiFonts" && b.contains("applyUiFonts(") }
+            .map { it.first }.toSet()
+        assertEquals(setOf("applyTypographyAndClipping", "renderThemePalette"), callers)
+        assertTrue(body(activity, "applyTypographyAndClipping").contains("applyUiFonts(ThemeStyleGate.shown.fontFamily)"))
+        // The main screen's palette takes the gate's style, decided with the confirmed-off signal.
+        val render = body(activity, "renderThemePalette")
+        assertTrue(Regex("""ThemeStyleGate\.update\(.*isWeightConfirmedOff\(\)\)""").containsMatchIn(render))
+        assertTrue(render.contains(".withStyle(style)"))
+        assertFalse(Regex("""currentPalette = ui\.palette\([^)]*\)\s*$""", RegexOption.MULTILINE).containsMatchIn(activity))
+        // A held style is retried on telemetry frames, only when they read the weight off.
+        // Every telemetry collector (server frames, the local daemon's frames, a reconciled server
+        // frame) reports through onWeightObserved, which retries the held style before anything else.
+        assertEquals(1, Regex("""if \(!engagedNow\) applyHeldThemeStyle\(\)""").findAll(activity).count())
+        val observed = body(activity, "onWeightObserved")
+        val hook = observed.indexOf("if (!engagedNow) applyHeldThemeStyle()")
+        assertTrue(hook >= 0 && (observed.indexOf("return").let { it < 0 || it > hook }), "onWeightObserved retries the held style first")
+        assertEquals(3, Regex("""\.collect \{[^{}]*?onWeightObserved\(""").findAll(activity).count())
+        assertTrue(body(activity, "applyHeldThemeStyle").contains("if (!app.repository.isWeightConfirmedOff()) return"))
+        // applyUiFonts only sets typefaces.
+        val fonts = body(activity, "applyUiFonts")
         for (word in listOf("visibility", "isEnabled", "layoutParams", "setOnClickListener", "isClickable", "alpha")) {
-            assertFalse(body.contains(word), "applyUiFonts touches $word")
+            assertFalse(fonts.contains(word), "applyUiFonts touches $word")
         }
-        // Pack fonts only (the numbers' mono faces are set once, outside it).
-        assertTrue(body.contains("SwonalFonts.sans(this, family, FontRole.BOLD)"))
-        assertFalse(body.contains("SwonalFonts.inter") || body.contains("SwonalFonts.mono"))
+        assertFalse(fonts.contains("SwonalFonts.inter") || fonts.contains("SwonalFonts.mono") || fonts.contains("activeFamily"))
+        // The profile pills use the palette being rendered.
+        val pill = body(activity, "profilePill")
+        assertFalse(Regex("""SwonalFonts\.sans(Regular|SemiBold|Bold|ExtraBold|Black)\(""").containsMatchIn(pill), "profilePill reads the live font")
+        assertEquals(2, Regex("""SwonalFonts\.sans\(this@MainActivity, p\.fontFamily, """).findAll(pill).count())
+
+        // Every other palette and the sans* fonts follow the same gate.
+        assertTrue(source("SwonalApp.kt").contains("SwonalFonts.activeFamily = { com.swonal.kiosk.theme.ThemeStyleGate.shown.fontFamily }"))
+        for (path in listOf("ui/dialogs/DialogUiHelper.kt", "ui/ScreenSleepController.kt")) {
+            assertTrue(source(path).contains(".withStyle(ThemeStyleGate.shown)"), path)
+        }
+        for ((path, text) in sources) {
+            if (path == "ui/MainActivity.kt") continue
+            Regex("""\.palette\(""").findAll(text).forEach { m ->
+                val after = afterCall(text, m.range.last).trimStart()
+                assertTrue(after.startsWith(".withStyle(ThemeStyleGate.shown)"), "$path: .palette( without the gate")
+            }
+        }
     }
 
     @Test

@@ -51,9 +51,7 @@ enum class ThemeFontFamily(val id: String, val displayName: String, val files: M
     );
 
     /** The bundled weight [role] uses: exact if there is one, else the nearest (heavier on a tie). */
-    fun weightFor(role: FontRole): Int =
-        files.keys.minWithOrNull(compareBy<Int>({ kotlin.math.abs(it - role.weight) }, { -it }))
-            ?: error("$id has no weights")
+    fun weightFor(role: FontRole): Int = nearestWeight(files.keys, role.weight)
 
     private val resourceByRole: Map<FontRole, String> by lazy { FontRole.values().associateWith { files.getValue(weightFor(it)) } }
 
@@ -67,6 +65,11 @@ enum class ThemeFontFamily(val id: String, val displayName: String, val files: M
 
         /** The family with exactly this id (ids are lowercase), or null for any other value. */
         fun fromId(id: String): ThemeFontFamily? = byId[id]
+
+        /** Of [available] weights, the one nearest [target], the heavier on a tie. */
+        fun nearestWeight(available: Set<Int>, target: Int): Int =
+            available.minWithOrNull(compareBy<Int>({ kotlin.math.abs(it - target) }, { -it }))
+                ?: error("no weights")
     }
 }
 

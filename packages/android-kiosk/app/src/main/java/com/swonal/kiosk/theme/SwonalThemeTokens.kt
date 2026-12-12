@@ -239,6 +239,9 @@ data class SwonalPalette(
     /** [radiusDp] (a design radius) in px for this palette's corner style; Classic's is radiusDp * dp exactly. */
     fun cornerRadiusPx(radiusDp: Float, dp: Float): Float = corners.radiusDp(radiusDp) * dp
 
+    /** This palette with today's corner radii, for the safety banners: they look the same in every pack. */
+    fun standardCorners(): SwonalPalette = if (corners == ThemeCorners.STANDARD) this else copy(corners = ThemeCorners.STANDARD)
+
     private fun wrapRipple(content: Drawable, radiusPx: Float, interactive: Boolean): Drawable {
         if (!interactive) return content
         val pressColor = if (isDark) 0x26FFFFFF else 0x1A0F172A

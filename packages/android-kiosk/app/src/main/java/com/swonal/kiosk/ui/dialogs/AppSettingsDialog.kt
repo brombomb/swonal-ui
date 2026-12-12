@@ -711,7 +711,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             })
         }
         prefsCard.addView(TextView(requireContext()).apply {
-            text = "Colors, font and corners for this profile on this Tonal. Light/dark mode and the accent below still apply. Warning and safety colors, the safety banners, and the dial's and WEIGHT OFF buttons' look and font stay the same in every pack."
+            text = "Colors, font and corners for this profile on this Tonal. Light/dark mode and the accent below still apply. A new font and corners show once the Tonal reports the weight off. The dial's WEIGHT ON / WEIGHT OFF pill, the WEIGHT OFF buttons and the warning and safety colors look the same in every pack, and the dial, WEIGHT OFF buttons and safety banners keep their font and corners."
             textSize = 12f
             setTextColor(p.textMuted)
             layoutParams = LinearLayout.LayoutParams(
@@ -2638,6 +2638,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             textSize = 14f
             typeface = SwonalFonts.interBold(requireContext())
             setTextColor(p.criticalText)
+            background = p.criticalBannerDrawable(d, 10f, interactive = true)
             layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(8) }
         })
         row1.addView(makePillButton("Reset Reps") {
