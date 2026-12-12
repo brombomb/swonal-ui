@@ -400,11 +400,14 @@ class LocalDaemonFailSafeClient(
             lastFrameAtMs = System.currentTimeMillis()
             when (val msg = WsMessageParser.parse(text)) {
                 is WsInboundMessage.Telemetry -> {
-                    // The frame first, then its stamp: a fresh stamp must never vouch for the frame
-                    // before it (isLastTelemetryFresh).
+                    // The receipt time is taken first, so a pause before the stamp is written can't date
+                    // this frame after a request made meanwhile; the frame is published before its stamp
+                    // becomes visible, so a fresh stamp never vouches for the frame before it
+                    // (isLastTelemetryFresh, lastTelemetryReceivedNanoTime).
+                    val receivedAt = System.nanoTime()
                     _lastLocalTelemetry.value = msg.frame
                     betweenTelemetryWritesForTest?.invoke(msg.frame)
-                    lastTelemetryNanoTime = System.nanoTime()
+                    lastTelemetryNanoTime = receivedAt
                     noteAccessory(ws, msg.frame)
                     noteFrameForAck(ws, msg.frame)
                     frameCounter.record(msg.frame.weightEnabled)

@@ -97,6 +97,33 @@ class WorkoutScreenSettingsRepositoryTest {
     }
 
     @Test
+    fun `a local frame's receipt time is taken before the frame is published`() {
+        // A pause between publishing the frame and writing its stamp (a Weight On tap landing there)
+        // must not date the frame after that tap: the stamp is the time before publication.
+        localDaemon.start()
+        awaitTrue("the daemon socket open") { sockets.isNotEmpty() && localDaemon.connected.value }
+        val publishedAt = CopyOnWriteArrayList<Long>()
+        localDaemon.betweenTelemetryWritesForTest = { frame ->
+            if (frame.targetWeightLb == 61.0) {
+                publishedAt += System.nanoTime()
+                Thread.sleep(50)
+            }
+        }
+        try {
+            sendFrame(weightEnabled = false, targetLb = 61.0)
+            awaitTrue("the frame stamped") {
+                publishedAt.isNotEmpty() && localDaemon.lastLocalTelemetry.value?.targetWeightLb == 61.0 &&
+                    (localDaemon.lastTelemetryReceivedNanoTime() ?: Long.MIN_VALUE) > Long.MIN_VALUE &&
+                    localDaemon.isLastTelemetryFresh(500L)
+            }
+        } finally {
+            localDaemon.betweenTelemetryWritesForTest = null
+        }
+        val stamp = localDaemon.lastTelemetryReceivedNanoTime()!!
+        assertTrue(stamp <= publishedAt.first(), "the receipt stamp was taken after the frame was published")
+    }
+
+    @Test
     fun `live frames reading the weight off let it change, and the weight on or a dropped link stop it`() {
         localDaemon.start()
         awaitTrue("the daemon socket open") { sockets.isNotEmpty() && localDaemon.connected.value }
