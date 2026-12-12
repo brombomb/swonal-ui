@@ -86,8 +86,9 @@ class BootReceiver : BroadcastReceiver() {
 
         /**
          * Copies the daemon this APK ships (assets/daemon) to the Tonal when the installed copy is
-         * missing or different. Runs before [BootSequence], so its daemon probe finds a fresh install.
-         * Never throws: a failed deploy must not stop the boot hook.
+         * missing or different, and installs its Magisk boot script only while "Take over motor on
+         * boot" is on (see [DaemonDeployer.deployCommand]). Runs before [BootSequence], so its daemon
+         * probe finds a fresh install. Never throws: a failed deploy must not stop the boot hook.
          */
         private fun deployBundledDaemon(context: Context) {
             try {
@@ -99,7 +100,7 @@ class BootReceiver : BroadcastReceiver() {
                 copyAssetDir(context, DaemonDeployer.ASSET_DIR, stage)
                 val takeOver = SwonalPreferences(context).takeOverMotorOnBoot
                 val result = BoundedShell.su(
-                    DaemonDeployer.deployCommand(stage.absolutePath, hash, restartDaemon = takeOver),
+                    DaemonDeployer.deployCommand(stage.absolutePath, hash, takeOverMotor = takeOver),
                     BootPlanner.ROOT_COMMAND_TIMEOUT_MS * 2
                 )
                 val outcome = DaemonDeployer.parseOutcome(result.exitCode, result.stdout, result.timedOut)

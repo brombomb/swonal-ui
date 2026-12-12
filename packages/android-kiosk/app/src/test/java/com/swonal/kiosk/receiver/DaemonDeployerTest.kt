@@ -5,14 +5,78 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import com.swonal.kiosk.util.BoundedShell
+import java.io.File
 
 class DaemonDeployerTest {
     private val hash = "a".repeat(64)
     private val stage = "/data/data/com.swonal.kiosk/files/daemon-stage"
 
+    /**
+     * A Tonal's file system under a temporary [root], for running the real deploy command in host `sh`:
+     * stand-ins for `id` (root) and `chown` on PATH, a Termux python3 that can or can't import the
+     * daemon's dependencies, and a staged bundle whose start-daemon.sh only records that it ran.
+     */
+    private class FakeTonal(val root: File) {
+        private val bin = File(root, "fakebin")
+        val stage = File(root, "stage")
+        val daemonDir = File(root, "data/swonal/packages/tonal-daemon")
+        val bootScript = File(root, DaemonDeployer.BOOT_SCRIPT.removePrefix("/"))
+        val marker = File(root, DaemonDeployer.HASH_MARKER.removePrefix("/"))
+        private val started = File(root, "started.log")
+
+        init {
+            script(File(bin, "id"), "echo 0")
+            script(File(bin, "chown"), "exit 0")
+            python(importsOk = true)
+            stageBundle("1")
+        }
+
+        fun script(file: File, body: String) {
+            file.parentFile.mkdirs()
+            file.writeText("#!/bin/sh\n$body\n")
+            file.setExecutable(true)
+        }
+
+        fun python(importsOk: Boolean) =
+            script(File(root, "data/data/com.termux/files/usr/bin/python3"), if (importsOk) "exit 0" else "exit 1")
+
+        fun stageBundle(version: String, extraFile: String? = null) {
+            stage.deleteRecursively()
+            fun put(rel: String, text: String) = File(stage, rel).apply { parentFile.mkdirs(); writeText(text) }
+            put("src/main.py", "# daemon $version\n")
+            put("swolectl/__init__.py", "# swolectl $version\n")
+            if (extraFile != null) put(extraFile, "# $version\n")
+            put("pyproject.toml", "[project]\n")
+            put("requirements-termux-py38.txt", "fastapi\n")
+            put("supervise-daemon.sh", "#!/system/bin/sh\n")
+            put("config.example.yaml", "server:\n  host: \"0.0.0.0\"\n  port: 8765\n")
+            put("start-daemon.sh", "#!/system/bin/sh\n# boot script $version\necho started >> '${started.absolutePath}'\n")
+        }
+
+        fun deploy(takeOver: Boolean, bundleHash: String, path: String = bin.absolutePath): DaemonDeployer.Outcome {
+            val cmd = DaemonDeployer.deployCommand(stage.absolutePath, bundleHash, takeOver, root.absolutePath)
+            val result = BoundedShell.run(arrayOf("env", "PATH=$path:${System.getenv("PATH")}", "sh", "-c", cmd), 10_000)
+            return DaemonDeployer.parseOutcome(result.exitCode, result.stdout, result.timedOut)
+        }
+
+        /** How many times start-daemon.sh ran (it is started in the background, so give it a moment). */
+        fun starts(expected: Int): Int {
+            val deadline = System.currentTimeMillis() + if (expected > 0) 3_000 else 500
+            var n = 0
+            while (System.currentTimeMillis() < deadline) {
+                n = if (started.exists()) started.readLines().size else 0
+                if (expected in 1..n) break
+                Thread.sleep(50)
+            }
+            return n
+        }
+    }
+
     @Test
     fun commandChecksHashPythonAndDepsBeforeCopying() {
-        val cmd = DaemonDeployer.deployCommand(stage, hash, restartDaemon = false)
+        val cmd = DaemonDeployer.deployCommand(stage, hash, takeOverMotor = false)
         val upToDate = cmd.indexOf("up-to-date")
         val noPython = cmd.indexOf("no-python")
         val deps = cmd.indexOf("missing-deps")
@@ -49,5 +113,57 @@ class DaemonDeployerTest {
         assertEquals(DaemonDeployer.Outcome.FAILED, p(2, "swonal-daemon-deploy:not-root"))
         assertEquals(DaemonDeployer.Outcome.FAILED, p(0, "", true))
         assertEquals(DaemonDeployer.Outcome.FAILED, p(0, "garbage"))
+    }
+
+    @Test
+    fun `take-over off deploys the code but never writes service d or starts the daemon`(@TempDir dir: File) {
+        val tonal = FakeTonal(dir)
+        assertEquals(DaemonDeployer.Outcome.DEPLOYED, tonal.deploy(takeOver = false, bundleHash = hash))
+        assertTrue(File(tonal.daemonDir, "src/main.py").isFile)
+        assertFalse(tonal.bootScript.parentFile.exists(), "service.d written with take-over off")
+        assertEquals(0, tonal.starts(expected = 0))
+    }
+
+    @Test
+    fun `take-over on installs the boot script and starts the daemon from it`(@TempDir dir: File) {
+        val tonal = FakeTonal(dir)
+        assertEquals(DaemonDeployer.Outcome.DEPLOYED, tonal.deploy(takeOver = true, bundleHash = hash))
+        assertEquals(File(tonal.stage, "start-daemon.sh").readText(), tonal.bootScript.readText())
+        assertFalse(File(tonal.bootScript.path + ".new").exists())
+        assertEquals(1, tonal.starts(expected = 1))
+    }
+
+    @Test
+    fun `turning take-over on later installs the missing boot script for code that is already current`(@TempDir dir: File) {
+        val tonal = FakeTonal(dir)
+        assertEquals(DaemonDeployer.Outcome.DEPLOYED, tonal.deploy(takeOver = false, bundleHash = hash))
+        assertEquals(DaemonDeployer.Outcome.UP_TO_DATE, tonal.deploy(takeOver = false, bundleHash = hash))
+        assertEquals(DaemonDeployer.Outcome.BOOT_SCRIPT_INSTALLED, tonal.deploy(takeOver = true, bundleHash = hash))
+        assertTrue(tonal.bootScript.isFile)
+        assertEquals(1, tonal.starts(expected = 1))
+        // Nothing changed: Magisk already ran the boot script at this boot, so no second start.
+        assertEquals(DaemonDeployer.Outcome.UP_TO_DATE, tonal.deploy(takeOver = true, bundleHash = hash))
+        assertEquals(1, tonal.starts(expected = 2))
+    }
+
+    @Test
+    fun `a different boot script is replaced only while take-over is on`(@TempDir dir: File) {
+        val tonal = FakeTonal(dir)
+        assertEquals(DaemonDeployer.Outcome.DEPLOYED, tonal.deploy(takeOver = true, bundleHash = hash))
+        tonal.bootScript.writeText("#!/system/bin/sh\n# edited by hand\n")
+        assertEquals(DaemonDeployer.Outcome.UP_TO_DATE, tonal.deploy(takeOver = false, bundleHash = hash))
+        assertEquals("#!/system/bin/sh\n# edited by hand\n", tonal.bootScript.readText())
+        assertEquals(DaemonDeployer.Outcome.BOOT_SCRIPT_INSTALLED, tonal.deploy(takeOver = true, bundleHash = hash))
+        assertEquals(File(tonal.stage, "start-daemon.sh").readText(), tonal.bootScript.readText())
+    }
+
+    @Test
+    fun `no boot script or code without the daemon's python dependencies`(@TempDir dir: File) {
+        val tonal = FakeTonal(dir)
+        tonal.python(importsOk = false)
+        assertEquals(DaemonDeployer.Outcome.MISSING_DEPENDENCIES, tonal.deploy(takeOver = true, bundleHash = hash))
+        assertFalse(tonal.bootScript.exists())
+        assertFalse(tonal.daemonDir.exists())
+        assertEquals(0, tonal.starts(expected = 0))
     }
 }
