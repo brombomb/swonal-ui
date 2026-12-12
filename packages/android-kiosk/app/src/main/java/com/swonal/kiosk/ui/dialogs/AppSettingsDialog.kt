@@ -1801,6 +1801,12 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                 Toast.makeText(requireContext(), "Disengage weight before changing Stock Tonal state", Toast.LENGTH_LONG).show()
                 return@setOnClickListener
             }
+            // Not during a Restart / Shut Down attempt: it may be about to restart without a
+            // weight-off confirmation because Swonal owns the motor (claimed first, then checked).
+            com.swonal.kiosk.util.StockTonalControl.tryClaimOwnershipChange()?.let { refusal ->
+                Toast.makeText(requireContext(), refusal, Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
             val nextDisabled = !stockDisabled
             stockBusy = true
             stockValueTv.text = if (nextDisabled) "Disabling..." else "Enabling..."
@@ -1808,7 +1814,15 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                 try {
                     val result = com.swonal.kiosk.util.StockTonalControl.applyDisabled(nextDisabled)
                     if (!isAdded) return@launch
-                    if (result.exitCode == 0) {
+                    if (result == null || result.exitCode == com.swonal.kiosk.util.RootShell.OUTCOME_UNKNOWN) {
+                        // Stopped waiting: the change may still land.
+                        stockValueTv.text = "Not confirmed"
+                        Toast.makeText(
+                            requireContext(),
+                            "Couldn't confirm the Stock Tonal change; it may still finish. Reopen Settings to see the current state.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    } else if (result.exitCode == 0) {
                         stockDisabled = nextDisabled
                         app.prefs.stockTonalDisabled = nextDisabled
                         stockValueTv.text = stockLabel(nextDisabled)
@@ -1830,8 +1844,15 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                             Toast.LENGTH_LONG
                         ).show()
                     }
+                } catch (e: com.swonal.kiosk.util.OwnershipUncertainty.MarkerNotSavedException) {
+                    // Nothing ran: the record that keeps Restart safe couldn't be saved first.
+                    if (isAdded) {
+                        stockValueTv.text = stockLabel(stockDisabled)
+                        Toast.makeText(requireContext(), e.message, Toast.LENGTH_LONG).show()
+                    }
                 } finally {
                     stockBusy = false
+                    com.swonal.kiosk.util.StockTonalControl.releaseOwnershipChange()
                 }
             }
         }
@@ -2069,9 +2090,10 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                 val safe = repo.disableWeightAndAwait()
                 if (!safe) {
                     Toast.makeText(requireContext(), "Disengage weight before switching to Stock mode", Toast.LENGTH_LONG).show()
-                } else {
+                } else if (repo.switchToStockMode()) {
+                    // Only once the hand-off went through (it can be refused, e.g. during a Restart).
+                    if (!isAdded) return@launch
                     com.swonal.kiosk.service.StockOverlayService.start(requireContext())
-                    repo.switchToStockMode()
                     Toast.makeText(requireContext(), "Launching Stock Tonal with Return-to-Swonal pill...", Toast.LENGTH_SHORT).show()
                 }
             }

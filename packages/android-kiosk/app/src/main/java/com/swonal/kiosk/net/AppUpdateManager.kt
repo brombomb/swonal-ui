@@ -8,6 +8,7 @@ import android.provider.Settings
 import android.util.Log
 import androidx.core.content.FileProvider
 import com.swonal.kiosk.BuildConfig
+import com.swonal.kiosk.util.PowerActionLockPolicy.LockAnswer
 import com.swonal.kiosk.util.RootShell
 import com.swonal.kiosk.util.UrlSecurity
 import kotlinx.coroutines.CancellationException
@@ -15,6 +16,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 import kotlinx.serialization.json.Json
@@ -24,6 +27,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
+import okhttp3.Call
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -32,6 +37,7 @@ import okhttp3.Response
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.net.ProtocolException
 import java.net.URI
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -274,16 +280,110 @@ object AppUpdateManager {
     suspend fun setDaemonMaintenanceLock(
         localDaemonUrl: String,
         locked: Boolean
-    ): Boolean = withContext(Dispatchers.IO) {
+    ): Boolean = requestDaemonMaintenanceLock(localDaemonUrl, locked) == LockAnswer.ACKNOWLEDGED
+
+    /**
+     * [setDaemonMaintenanceLock], but tells an error answer from no answer at all (connection
+     * refused, timed out, or dropped before a single byte came back), which Restart handles
+     * differently ([com.swonal.kiosk.util.PowerActionLockPolicy]). [LockAnswer.ACKNOWLEDGED] only
+     * from a complete 2xx status line; a reply cut short after its first byte (e.g. half a status
+     * line) is an answer, but an error.
+     *
+     * Goes through [maintenanceLockChannel]: one request on the wire at a time, each closed after
+     * the daemon client's 10 s read timeout or a 15 s total deadline, whichever comes first, and the
+     * newest state asked for wins (a superseded
+     * caller gets [LockAnswer.NO_ANSWER] without sending).
+     */
+    suspend fun requestDaemonMaintenanceLock(
+        localDaemonUrl: String,
+        locked: Boolean
+    ): LockAnswer = maintenanceLockChannel.request(localDaemonUrl, locked)
+
+    /** The one channel to the daemon's maintenance lock (see [com.swonal.kiosk.util.LockChannel]). */
+    val maintenanceLockChannel = com.swonal.kiosk.util.LockChannel { url, locked -> sendMaintenanceLockRequest(url, locked) }
+
+    /** The read timeout of each maintenance-lock request (the daemon client's). Tests shorten it. */
+    @Volatile
+    internal var maintenanceLockReadTimeoutMs = 10_000L
+
+    /**
+     * The total deadline of each maintenance-lock request, connect to last header byte: a read
+     * timeout bounds each read only, so a reply trickling in a byte at a time could otherwise hold
+     * the channel indefinitely. The connect timeout (5 s) plus the read timeout, so a silent daemon
+     * still gives up on the read timeout first. Tests shorten it.
+     */
+    @Volatile
+    internal var maintenanceLockCallTimeoutMs = 15_000L
+
+    /** The call on the wire, so a Restart taking the channel can close it. */
+    @Volatile
+    private var lockCallOnTheWire: Call? = null
+
+    /**
+     * Takes [maintenanceLockChannel] for a Restart / Shut Down, closing the request on the wire
+     * (its connection too, so no stale reply byte can be read after this).
+     */
+    suspend fun takeMaintenanceLockChannel(): com.swonal.kiosk.util.LockChannel.Owner =
+        maintenanceLockChannel.takeOwnership { lockCallOnTheWire?.cancel() }
+
+    private suspend fun sendMaintenanceLockRequest(
+        localDaemonUrl: String,
+        locked: Boolean
+    ): com.swonal.kiosk.util.LockChannel.Sent {
         val base = SwonalPreferences.normalizeLoopbackDaemonUrl(localDaemonUrl).trimEnd('/')
         val body = """{"locked":$locked}""".toRequestBody(jsonMediaType)
         val req = Request.Builder()
             .url("$base/api/motor/maintenance")
             .post(body)
             .build()
-        runCatching {
-            getDaemonHttpClient().newCall(req).execute().use { it.isSuccessful }
-        }.getOrDefault(false)
+        // A socket factory of its own also means a fresh connection: never a pooled one the
+        // daemon may have dropped since. No pool either: the connection could never be reused.
+        // No silent retry: it could send the request twice.
+        val sockets = ReadDetectingSocketFactory()
+        val client = getDaemonHttpClient().newBuilder()
+            .socketFactory(sockets)
+            .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+            .readTimeout(maintenanceLockReadTimeoutMs, TimeUnit.MILLISECONDS)
+            // One total deadline per request: a deadline after reply bytes is an error (it refuses a
+            // Restart), one with nothing back is no answer, abandoned (see onFailure).
+            .callTimeout(maintenanceLockCallTimeoutMs, TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(false)
+            .build()
+        val call = client.newCall(req)
+        lockCallOnTheWire = call
+        try {
+            return suspendCancellableCoroutine { cont ->
+                // Cancelling the caller closes the connection at once.
+                cont.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : okhttp3.Callback {
+                    override fun onResponse(call: Call, response: Response) {
+                        val answer = response.use { if (it.isSuccessful) LockAnswer.ACKNOWLEDGED else LockAnswer.ERROR }
+                        cont.resume(com.swonal.kiosk.util.LockChannel.Sent(answer, abandoned = false))
+                    }
+
+                    override fun onFailure(call: Call, e: IOException) {
+                        val sent = when {
+                            // Something answered, just not with valid HTTP: not a silent daemon.
+                            e is ProtocolException || sockets.anyByteRead ->
+                                com.swonal.kiosk.util.LockChannel.Sent(LockAnswer.ERROR, abandoned = false)
+                            // Never reached the daemon.
+                            e is java.net.ConnectException ->
+                                com.swonal.kiosk.util.LockChannel.Sent(LockAnswer.NO_ANSWER, abandoned = false)
+                            // Timed out (the read timeout or the total deadline) or closed with nothing
+                            // back: it may still be applied later.
+                            else -> com.swonal.kiosk.util.LockChannel.Sent(LockAnswer.NO_ANSWER, abandoned = true)
+                        }
+                        cont.resume(sent)
+                    }
+                })
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return com.swonal.kiosk.util.LockChannel.Sent(LockAnswer.ERROR, abandoned = false)
+        } finally {
+            if (lockCallOnTheWire === call) lockCallOnTheWire = null
+        }
     }
 
     suspend fun checkForUpdate(
@@ -568,11 +668,12 @@ object AppUpdateManager {
         if (!isUpdateInProgress.compareAndSet(false, true)) {
             return@withContext UpdateInstallResult.Failed("An update is already in progress")
         }
-        // A Restart / Shut Down owns the motor maintenance lock while it runs. Each side sets its own
-        // flag before checking the other's, so they can never both hold the lock.
-        if (com.swonal.kiosk.util.DevicePower.actionInProgress.get()) {
+        // A Restart / Shut Down owns the motor maintenance lock while it runs, or may be pending until
+        // the startup restore is applied. Each side sets its own flag before checking the other's, so
+        // they can never both hold the lock.
+        com.swonal.kiosk.util.MotorAdmission.updateRefusal()?.let { refusal ->
             isUpdateInProgress.set(false)
-            return@withContext UpdateInstallResult.Failed("Tonal is restarting or shutting down")
+            return@withContext UpdateInstallResult.Failed(refusal)
         }
 
         val patchFile = File(context.cacheDir, "swonal-update.bsdiff.tmp")

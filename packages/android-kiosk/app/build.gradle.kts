@@ -1,6 +1,8 @@
 import java.net.URI
 import java.security.MessageDigest
 import java.util.zip.ZipInputStream
+import org.gradle.api.tasks.testing.TestDescriptor
+import org.gradle.api.tasks.testing.TestResult
 
 plugins {
     alias(libs.plugins.android.application)
@@ -142,6 +144,15 @@ android {
     testOptions {
         unitTests.all {
             it.useJUnitPlatform()
+            // The tests that run the daemon listener probe under a real /bin/sh only run on Linux:
+            // print their outcome, so a CI log shows they ran rather than skipped.
+            it.afterTest(
+                KotlinClosure2<TestDescriptor, TestResult, Unit>({ test, result ->
+                    if (test.className?.endsWith(".DaemonEndpointTest") == true && test.name.startsWith("the real probe script")) {
+                        println("[real-sh probe test] ${test.name}: ${result.resultType}")
+                    }
+                })
+            )
         }
     }
 

@@ -666,16 +666,26 @@ class LocalDaemonFailSafeClient(
         }.getOrNull()
     }
 
-    suspend fun switchToStockModeDirect(): Boolean = withContext(Dispatchers.IO) {
-        val url = "${safeLoopbackBaseUrl()}/api/mode/stock"
-        runCatching {
-            val req = Request.Builder()
-                .url(url)
-                .post("{}".toRequestBody(jsonMediaType))
-                .build()
-            stockHandoffHttpClient.newCall(req).execute().use { it.isSuccessful }
-        }.getOrDefault(false)
-    }
+    /**
+     * Asks the daemon to hand the motor to stock Tonal, after marking motor ownership uncertain for
+     * the rest of this boot ([com.swonal.kiosk.util.StockTonalControl.trackOwnershipChange]).
+     */
+    suspend fun switchToStockModeDirect(): Boolean =
+        com.swonal.kiosk.util.StockTonalControl.trackOwnershipChange {
+            withContext(Dispatchers.IO) {
+                try {
+                    val req = Request.Builder()
+                        .url("${safeLoopbackBaseUrl()}/api/mode/stock")
+                        .post("{}".toRequestBody(jsonMediaType))
+                        .build()
+                    stockHandoffHttpClient.newCall(req).execute().use { it.isSuccessful }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    false
+                }
+            }
+        }
 
     suspend fun switchToCustomModeDirect(): Boolean = withContext(Dispatchers.IO) {
         val url = "${safeLoopbackBaseUrl()}/api/mode/custom"
