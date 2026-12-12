@@ -23,12 +23,14 @@ import android.widget.Toast
 import androidx.fragment.app.DialogFragment
 import com.swonal.kiosk.R
 import com.swonal.kiosk.SwonalApp
+import com.swonal.kiosk.audio.VolumeKeyAdoption
 import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalPalette
 import com.swonal.kiosk.theme.SwonalThemeTokens
 import com.swonal.kiosk.ui.InAppWebLauncher
 import com.swonal.kiosk.ui.PressFeedback
+import com.swonal.kiosk.ui.SilentModeNotice
 import com.swonal.kiosk.util.IdleActivityTracker
 import kotlin.math.min
 
@@ -76,6 +78,8 @@ abstract class BaseSwonalDialog : DialogFragment() {
         }
         // Dialog windows bypass Activity.onUserInteraction, so feed the screen sleep idle clock here.
         val dialog = object : Dialog(requireContext(), themeRes) {
+            private val volumeKeys = (context.applicationContext as? SwonalApp)?.deviceVolume?.let { VolumeKeyAdoption(it) }
+
             override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
                 IdleActivityTracker.noteActivity()
                 return super.dispatchTouchEvent(ev)
@@ -83,7 +87,23 @@ abstract class BaseSwonalDialog : DialogFragment() {
 
             override fun dispatchKeyEvent(event: KeyEvent): Boolean {
                 IdleActivityTracker.noteActivity()
-                return super.dispatchKeyEvent(event)
+                val volumeKey = event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+                val volume = (context.applicationContext as? SwonalApp)?.deviceVolume
+                if (volumeKey && volume?.state?.value?.silentHold == true) {
+                    // Silent Mode: the key never reaches the system, so the stream doesn't rise even for a moment.
+                    SilentModeNotice.showForKey(context, event)
+                    return true
+                }
+                // Volume keys reach the dialog's window, not MainActivity: keep a level they set as the
+                // lifter's DEVICE volume here too, so the next restore doesn't undo it.
+                val keys = volumeKeys.takeIf { volumeKey }
+                keys?.beforeKey(pressStart = event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0)
+                val handled = super.dispatchKeyEvent(event)
+                if (keys != null) {
+                    val pressEnded = event.action == KeyEvent.ACTION_UP
+                    window?.decorView?.post { keys.afterKey(pressEnded) }
+                }
+                return handled
             }
         }
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)

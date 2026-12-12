@@ -142,7 +142,9 @@ data class KioskUiState(
     /** The running auto-complete countdown, or null when none is showing. */
     val autoCompleteCountdown: AutoCompleteCountdown? = null,
     /** Per-profile rest-timer preferences, keyed by user id (missing = On, 60 s). */
-    val restTimerPrefsByUser: Map<String, RestTimerPrefs> = emptyMap()
+    val restTimerPrefsByUser: Map<String, RestTimerPrefs> = emptyMap(),
+    /** Per-profile Silent Mode (kiosk-only, never synced), keyed by user id (missing = Off). */
+    val silentModeByUser: Map<String, Boolean> = emptyMap()
 ) {
     val activeUser: User?
         get() = users.firstOrNull { it.id == sessionState.activeUserId } ?: users.firstOrNull()
@@ -164,6 +166,10 @@ data class KioskUiState(
     /** The active lifter's rest-timer preferences (On, 60 s when never set). */
     val restTimerPrefs: RestTimerPrefs
         get() = activeUser?.id?.let { restTimerPrefsByUser[it] } ?: RestTimerPrefs()
+
+    /** Whether the Tonal must be silent now: [SilentMode.isActive] for the active lifter and any Work-In partner. */
+    val silentModeActive: Boolean
+        get() = SilentMode.isActive(activeUser?.id, sessionState, silentModeByUser)
 
     val activeThemeMode: String
         get() = activeUser?.themeMode ?: "dark"
@@ -1052,6 +1058,9 @@ class SwonalRepository(
             developerMode = prefs.developerMode,
             experimentalModesEnabled = prefs.experimentalModesEnabled,
             users = initialCachedUsers,
+            // With the cached users, so a Silent Mode lifter shown before the first refresh (or when it fails)
+            // is already held silent.
+            silentModeByUser = silentModeFor(initialCachedUsers),
             exercises = initialCachedExercises,
             // Not a selection: [KioskUiState.activeExercise] already shows the first exercise while
             // nothing is selected, and the first refresh picks a default from the loaded library.
@@ -2109,9 +2118,13 @@ class SwonalRepository(
             // advance, another client's change), or a server daemon_status while those ran is newer
             // and must not be written over.
             _uiStateFlow.update {
+                val users = mergeRefreshedUsers(state.users, it.users, usersSavedSince(saveMark))
                 it.copy(
                     daemonConnected = localDaemon.connected.value || it.daemonConnected,
-                    users = mergeRefreshedUsers(state.users, it.users, usersSavedSince(saveMark)),
+                    users = users,
+                    // Published with the users and the session (as in the initial state), so no state shows a
+                    // lifter or Work-In partner without their Silent Mode setting; a deleted profile leaves the map.
+                    silentModeByUser = silentModeFor(users),
                     exercises = state.exercises,
                     exercisesLoaded = true,
                     templates = state.templates,
@@ -7552,6 +7565,25 @@ class SwonalRepository(
             }
         }
     }
+
+    /**
+     * Turns [forUserId]'s Silent Mode on or off. Refused (false) while the kiosk is locked, with no active lifter,
+     * or when [forUserId] is no longer the active lifter (Settings was opened for a lifter a Work-In rotation or a
+     * profile switch has since replaced). Stored in this kiosk's preferences only, then published.
+     */
+    fun setSilentMode(enabled: Boolean, forUserId: String?): Boolean {
+        val ui = _uiStateFlow.value
+        if (ui.authRequired) return false
+        val uid = ui.activeUser?.id ?: return false
+        if (forUserId != uid) return false
+        prefs.setSilentMode(uid, enabled)
+        _uiStateFlow.update { it.copy(silentModeByUser = it.silentModeByUser + (uid to enabled)) }
+        return true
+    }
+
+    /** Each of [users]' Silent Mode setting, read from preferences (Off when never set). */
+    private fun silentModeFor(users: List<User>): Map<String, Boolean> =
+        users.associate { it.id to prefs.isSilentMode(it.id) }
 
     fun toggleSoundMuted() {
         val next = !_uiStateFlow.value.soundMuted

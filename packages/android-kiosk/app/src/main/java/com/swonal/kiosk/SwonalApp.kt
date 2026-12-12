@@ -4,12 +4,19 @@ import android.app.Application
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.decode.SvgDecoder
+import com.swonal.kiosk.audio.AndroidStreamVolumes
+import com.swonal.kiosk.audio.DeviceVolumeController
 import com.swonal.kiosk.audio.LibrespotAudioBridge
 import com.swonal.kiosk.audio.SwonalSoundEngine
+import com.swonal.kiosk.audio.followSilentMode
+import com.swonal.kiosk.audio.undoVolumeRaisesWhileHeld
 import com.swonal.kiosk.net.SwonalPreferences
 import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.net.SwonalTlsConfig
 import com.swonal.kiosk.net.SwonalTlsFactory
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -21,6 +28,8 @@ class SwonalApp : Application(), ImageLoaderFactory {
     lateinit var repository: SwonalRepository
         private set
     lateinit var soundEngine: SwonalSoundEngine
+        private set
+    lateinit var deviceVolume: DeviceVolumeController
         private set
     lateinit var librespotAudioBridge: LibrespotAudioBridge
         private set
@@ -34,6 +43,12 @@ class SwonalApp : Application(), ImageLoaderFactory {
     lateinit var bleHeartRateMonitor: com.swonal.kiosk.heartrate.BleHeartRateMonitor
         private set
 
+    /**
+     * Process-lifetime side effects on the main thread (main process only). Not bound to an activity's
+     * lifecycle on purpose: see [followSilentMode].
+     */
+    private val appScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main) }
+
     override fun onCreate() {
         super.onCreate()
         if (!isMainProcess()) {
@@ -42,6 +57,12 @@ class SwonalApp : Application(), ImageLoaderFactory {
             return
         }
         prefs = SwonalPreferences(this)
+        // Put back the DEVICE volume (and speaker-icon mute) the lifter set; also keeps STREAM_SYSTEM
+        // in step with it so system clicks follow the music level.
+        deviceVolume = DeviceVolumeController(
+            AndroidStreamVolumes(getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager),
+            prefs
+        ).apply { restore() }
         tlsConfig = SwonalTlsFactory.create(this)
         com.swonal.kiosk.net.AppUpdateManager.configureTls(tlsConfig)
         soundEngine = SwonalSoundEngine(this).apply {
@@ -63,6 +84,12 @@ class SwonalApp : Application(), ImageLoaderFactory {
             exerciseCatalogJson = readAsset(com.swonal.kiosk.db.ExerciseCatalog.ASSET_PATH),
             exerciseLegacySeedJson = readAsset(com.swonal.kiosk.db.ExerciseCatalog.LEGACY_ASSET_PATH)
         )
+        // Silent Mode: hold the DEVICE volume at 0 while the active lifter (or a Work-In partner) has it on;
+        // a lifter without it gets the saved level back. After restore() above, so the hold starts from it.
+        appScope.followSilentMode(repository.uiStateFlow) { deviceVolume.setSilentHold(it) }
+        // ...and keep it there: a raise by a volume key in a window that doesn't consume it, or by another app,
+        // is undone as soon as Android reports it.
+        undoVolumeRaisesWhileHeld(deviceVolume)
         bleHeartRateMonitor = com.swonal.kiosk.heartrate.BleHeartRateMonitor(
             context = this,
             onSample = { bpm, elapsedMs, sensorName, ownerUserId ->
@@ -85,18 +112,6 @@ class SwonalApp : Application(), ImageLoaderFactory {
             }
         )
         startEmbeddedCompanionServer()
-
-        // Synchronize STREAM_SYSTEM to media volume so system UI doesn't blast deafening clicks
-        runCatching {
-            val audioMgr = getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
-            if (audioMgr != null) {
-                val musicMax = audioMgr.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                val musicCur = audioMgr.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
-                val systemMax = audioMgr.getStreamMaxVolume(android.media.AudioManager.STREAM_SYSTEM).coerceAtLeast(1)
-                val systemTarget = ((musicCur.toFloat() / musicMax.toFloat()) * systemMax.toFloat()).toInt()
-                audioMgr.setStreamVolume(android.media.AudioManager.STREAM_SYSTEM, systemTarget, 0)
-            }
-        }
     }
 
     private fun isMainProcess(): Boolean {

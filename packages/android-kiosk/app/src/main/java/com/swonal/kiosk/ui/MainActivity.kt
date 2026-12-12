@@ -39,7 +39,10 @@ import coil.load
 import com.swonal.kiosk.BuildConfig
 import com.swonal.kiosk.R
 import com.swonal.kiosk.SwonalApp
+import com.swonal.kiosk.audio.DeviceVolumePolicy
+import com.swonal.kiosk.audio.DeviceVolumeState
 import com.swonal.kiosk.audio.SwonalSoundEngine
+import com.swonal.kiosk.audio.VolumeKeyAdoption
 import com.swonal.kiosk.databinding.ActivityKioskBinding
 import com.swonal.kiosk.model.AccessoryCatalog
 import com.swonal.kiosk.model.ArmAlignmentHelper
@@ -116,7 +119,13 @@ class MainActivity : AppCompatActivity() {
     private var exoPlayer: ExoPlayer? = null
     private var seekingVolume: Boolean = false
     private var seekingDeviceVolume: Boolean = false
-    private lateinit var audioManager: AudioManager
+    /** The speaker icon's last drawn state (null = not drawn yet), so a render only swaps the image on change. */
+    private var deviceVolumeIconSilent: Boolean? = null
+    /** Whether the DEVICE row last drew Silent Mode's lock (null = not drawn yet). */
+    private var deviceVolumeHeldShown: Boolean? = null
+    /** The speaker icon's current 48dp touch area in musicDock coordinates, so a layout pass only rebuilds it on change. */
+    private var deviceMuteTouchBounds: HitBounds? = null
+    private val volumeKeys by lazy { VolumeKeyAdoption(app.deviceVolume) }
     private var statusDotAnimator: ObjectAnimator? = null
     private var inlineVoiceActive: Boolean = false
     private var inlineVoiceLoading: Boolean = false
@@ -206,7 +215,6 @@ class MainActivity : AppCompatActivity() {
 
         app = application as SwonalApp
         screenSleepController = ScreenSleepController(this).also { it.attach() }
-        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         binding = ActivityKioskBinding.inflate(layoutInflater)
         setContentView(binding.root)
         // PR 13: touch-through celebration layer that keeps clear of the WEIGHT OFF dial; under the
@@ -220,7 +228,7 @@ class MainActivity : AppCompatActivity() {
         binding.rightCableBar.label = "RIGHT"
         applyTypographyAndClipping()
         wireClickListeners()
-        syncDeviceVolumeSlider()
+        installDeviceMuteTouchTarget()
 
         app.repository.start()
         supportFragmentManager.setFragmentResultListener(
@@ -263,7 +271,9 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         applyImmersiveFullscreen()
         com.swonal.kiosk.util.ScreenBrightnessControl.applyToWindow(window, app.prefs.screenBrightnessPct)
-        syncDeviceVolumeSlider()
+        // Put the lifter's DEVICE volume (and mute, or Silent Mode's 0) back: something outside Swonal
+        // (stock Tonal, the system) may have changed it while the kiosk was away.
+        app.deviceVolume.restore()
         renderBootMotorNotice()
         // If the user returned after cancelling or dismissing the fallback system installer,
         // release the maintenance lock and clear update ownership.
@@ -330,9 +340,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val volumeKey = event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+        if (volumeKey && app.deviceVolume.state.value.silentHold) {
+            // Silent Mode: the key never reaches the system, so the stream doesn't rise even for a moment.
+            // Still counts as activity, as super.dispatchKeyEvent would have (screen-sleep idle timer).
+            onUserInteraction()
+            SilentModeNotice.showForKey(this, event)
+            return true
+        }
+        if (volumeKey) volumeKeys.beforeKey(pressStart = event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0)
         val handled = super.dispatchKeyEvent(event)
-        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
-            binding.root.post { syncDeviceVolumeSlider() }
+        if (volumeKey) {
+            // A key that changed the stream itself: keep that level as the lifter's choice.
+            val pressEnded = event.action == KeyEvent.ACTION_UP
+            binding.root.post { volumeKeys.afterKey(pressEnded) }
         }
         return handled
     }
@@ -952,16 +973,25 @@ class MainActivity : AppCompatActivity() {
                 onOpenMusicLibrary = { showDialogOnce("music_picker") { MusicPickerDialog() } }
             )
         }
+        binding.btnDeviceMute.setOnClickListener {
+            if (repo.uiStateFlow.value.authRequired) return@setOnClickListener
+            if (app.deviceVolume.state.value.silentHold) {
+                SilentModeNotice.show(this)
+                return@setOnClickListener
+            }
+            app.deviceVolume.toggleMute()
+        }
+        // The DEVICE volume bar goes through the controller, which saves the level and unmutes. A drag is
+        // saved once, on release; a change without a drag (an accessibility action) is saved at once.
         binding.deviceVolumeSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (fromUser) {
                     binding.tvDeviceVolumePct.text = "$progress%"
-                    val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                    val target = ((progress / 100f) * maxVol).roundToInt().coerceIn(0, maxVol)
-                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
-                    val sysMax = audioManager.getStreamMaxVolume(AudioManager.STREAM_SYSTEM).coerceAtLeast(1)
-                    val sysTarget = ((progress / 100f) * sysMax).roundToInt().coerceIn(0, sysMax)
-                    audioManager.setStreamVolume(AudioManager.STREAM_SYSTEM, sysTarget, 0)
+                    val max = app.deviceVolume.state.value.maxIndex
+                    app.deviceVolume.setLevel(
+                        DeviceVolumePolicy.indexForPercent(progress, max),
+                        persist = !seekingDeviceVolume
+                    )
                 }
             }
 
@@ -971,14 +1001,14 @@ class MainActivity : AppCompatActivity() {
 
             override fun onStopTrackingTouch(seekBar: SeekBar?) {
                 seekingDeviceVolume = false
-                val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                val target = ((binding.deviceVolumeSeek.progress / 100f) * maxVol).roundToInt().coerceIn(0, maxVol)
-                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
-                val sysMax = audioManager.getStreamMaxVolume(AudioManager.STREAM_SYSTEM).coerceAtLeast(1)
-                val sysTarget = ((binding.deviceVolumeSeek.progress / 100f) * sysMax).roundToInt().coerceIn(0, sysMax)
-                audioManager.setStreamVolume(AudioManager.STREAM_SYSTEM, sysTarget, 0)
+                val max = app.deviceVolume.state.value.maxIndex
+                app.deviceVolume.setLevel(
+                    DeviceVolumePolicy.indexForPercent(binding.deviceVolumeSeek.progress, max),
+                    persist = true
+                )
                 app.soundEngine.play(SwonalSoundEngine.Cue.COUNTDOWN_TICK)
-                syncDeviceVolumeSlider()
+                // Snap the bar to the stream step the level landed on.
+                renderDeviceVolume(app.deviceVolume.state.value)
             }
         })
         binding.musicVolumeSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -1053,17 +1083,99 @@ class MainActivity : AppCompatActivity() {
             binding.btnMuteChimes,
             binding.btnMusicPicker,
             binding.btnSelectSpeaker,
-            binding.btnCallAgent
+            binding.btnCallAgent,
+            binding.btnDeviceMute
         )
     }
 
-    private fun syncDeviceVolumeSlider() {
-        if (seekingDeviceVolume || !::audioManager.isInitialized) return
-        val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-        val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-        val pct = ((curVol.toFloat() / maxVol.toFloat()) * 100f).roundToInt().coerceIn(0, 100)
-        binding.deviceVolumeSeek.progress = pct
-        binding.tvDeviceVolumePct.text = "$pct%"
+    /**
+     * Draws the DEVICE volume bar, percent and speaker icon from the controller's state. While Silent Mode
+     * holds the Tonal silent, the label reads SILENT and the bar is locked (dimmed, not draggable).
+     */
+    private fun renderDeviceVolume(state: DeviceVolumeState) {
+        if (state.silentHold && seekingDeviceVolume) {
+            // A locked bar never reports the finger lifting: end the drag here (the controller kept its level).
+            seekingDeviceVolume = false
+            binding.deviceVolumeSeek.isPressed = false
+        }
+        if (!seekingDeviceVolume) {
+            val pct = state.effectivePercent
+            binding.deviceVolumeSeek.progress = pct
+            binding.tvDeviceVolumePct.text = "$pct%"
+        }
+        if (deviceVolumeHeldShown != state.silentHold) {
+            deviceVolumeHeldShown = state.silentHold
+            binding.tvDeviceVolLabel.text = if (state.silentHold) "SILENT" else "DEVICE"
+            binding.deviceVolumeSeek.isEnabled = !state.silentHold
+            binding.deviceVolumeSeek.alpha = if (state.silentHold) SilentModeNotice.LOCKED_CONTROL_ALPHA else 1f
+            // The icon's description changes with the hold too, so redraw it.
+            deviceVolumeIconSilent = null
+        }
+        renderDeviceVolumeIcon(state.isSilent, state.silentHold, currentPalette)
+    }
+
+    /**
+     * Crossed-out, muted-colour speaker while the Tonal is silent; the accent speaker otherwise. [held]:
+     * Silent Mode holds it silent (the tap then explains where to turn it off).
+     */
+    private fun renderDeviceVolumeIcon(silent: Boolean, held: Boolean, p: SwonalPalette) {
+        if (deviceVolumeIconSilent != silent) {
+            deviceVolumeIconSilent = silent
+            binding.ivDeviceVolume.setImageResource(if (silent) R.drawable.ic_volume_x else R.drawable.ic_volume)
+            binding.btnDeviceMute.contentDescription = when {
+                held -> "Silent Mode is on"
+                silent -> "Unmute"
+                else -> "Mute"
+            }
+        }
+        binding.ivDeviceVolume.setColorFilter(if (silent) p.textMuted else p.accentInk)
+    }
+
+    /**
+     * The speaker icon is 34dp tall, inside the dock's row: a TouchDelegate on musicDock makes its touch
+     * area at least 48dp each way without moving anything. Rebuilt only when either view's layout changes.
+     */
+    private fun installDeviceMuteTouchTarget() {
+        val listener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateDeviceMuteTouchTarget() }
+        binding.musicDock.addOnLayoutChangeListener(listener)
+        binding.btnDeviceMute.addOnLayoutChangeListener(listener)
+    }
+
+    private fun updateDeviceMuteTouchTarget() {
+        val dock = binding.musicDock
+        val button = binding.btnDeviceMute
+        if (!isDescendantOf(button, dock) || button.width == 0 || button.height == 0) {
+            // Not laid out, or the row was moved out of the dock: no stale delegate pointing at it.
+            if (deviceMuteTouchBounds != null) {
+                deviceMuteTouchBounds = null
+                dock.touchDelegate = null
+            }
+            return
+        }
+        val rect = android.graphics.Rect(0, 0, button.width, button.height)
+        dock.offsetDescendantRectToMyCoords(button, rect)
+        val bounds = TouchTargets.expandToMinimum(
+            left = rect.left,
+            top = rect.top,
+            right = rect.right,
+            bottom = rect.bottom,
+            minSizePx = (MIN_TOUCH_TARGET_DP * resources.displayMetrics.density).roundToInt(),
+            containerWidth = dock.width,
+            containerHeight = dock.height
+        )
+        if (bounds == deviceMuteTouchBounds) return
+        deviceMuteTouchBounds = bounds
+        rect.set(bounds.left, bounds.top, bounds.right, bounds.bottom)
+        dock.touchDelegate = android.view.TouchDelegate(rect, button)
+    }
+
+    private fun isDescendantOf(view: View, ancestor: View): Boolean {
+        var parent = view.parent
+        while (parent is View) {
+            if (parent === ancestor) return true
+            parent = parent.parent
+        }
+        return false
     }
 
     private fun observeStateFlows() {
@@ -1076,6 +1188,11 @@ class MainActivity : AppCompatActivity() {
                         repo.markUiHeartbeat(true)
                         delay(500L)
                     }
+                }
+
+                // 0a. DEVICE volume bar and speaker icon (own flow: never rendered from telemetry frames)
+                launch {
+                    app.deviceVolume.state.collect { renderDeviceVolume(it) }
                 }
 
                 // 1. High-Frequency 30Hz Telemetry Hot Path (Canvas + strictly diffed discrete labels)
@@ -1840,7 +1957,6 @@ class MainActivity : AppCompatActivity() {
             binding.musicErrorRow.visibility = View.GONE
             binding.ivMuteChimes.setImageResource(if (ui.soundMuted) R.drawable.ic_volume_x else R.drawable.ic_activity)
             binding.ivMuteChimes.setColorFilter(if (ui.soundMuted) currentPalette.textMuted else currentPalette.accentInk)
-            syncDeviceVolumeSlider()
             return
         }
         val ms = ui.musicState
@@ -1899,7 +2015,6 @@ class MainActivity : AppCompatActivity() {
             binding.musicVolumeSeek.progress = vol
             binding.tvVolumePct.text = "$vol%"
         }
-        syncDeviceVolumeSlider()
 
         binding.ivMuteChimes.setImageResource(if (ui.soundMuted) R.drawable.ic_volume_x else R.drawable.ic_activity)
         binding.ivMuteChimes.setColorFilter(if (ui.soundMuted) currentPalette.textMuted else currentPalette.accentInk)
@@ -2422,7 +2537,8 @@ class MainActivity : AppCompatActivity() {
         binding.tvSpeakerChevron.setTextColor(p.accentInk)
 
         binding.deviceVolumePill.background = p.elevatedPillDrawable(d, 10f, interactive = false)
-        binding.ivDeviceVolume.setColorFilter(p.accentInk)
+        val volumeState = app.deviceVolume.state.value
+        renderDeviceVolumeIcon(volumeState.isSilent, volumeState.silentHold, p)
         binding.tvDeviceVolLabel.setTextColor(p.textMuted)
         binding.tvDeviceVolumePct.setTextColor(p.textPrimary)
 
@@ -2812,6 +2928,8 @@ class MainActivity : AppCompatActivity() {
 
     private companion object {
         const val SUMMARY_TAG = "summary"
+        /** Smallest touch area for a control on the wall screen (AGENTS.md: >= 48dp). */
+        const val MIN_TOUCH_TARGET_DP = 48f
         const val STATE_PENDING_SUMMARY = "pr13.pendingSummary"
         const val STATE_SHOWN_SUMMARY = "pr13.shownSummary"
         const val COMPLETE_SET_LABEL = "Complete & Log Set"

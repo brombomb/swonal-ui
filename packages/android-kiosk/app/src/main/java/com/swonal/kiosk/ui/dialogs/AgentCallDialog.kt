@@ -35,6 +35,7 @@ import com.swonal.kiosk.ui.MainActivity
 import com.swonal.kiosk.ui.PressFeedback
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -630,7 +631,9 @@ class AgentCallDialog : BaseSwonalDialog() {
             onFinished()
             return
         }
-        if (repo.uiStateFlow.value.soundMuted) {
+        // Sound Mute, the Tonal muted with the speaker icon, or Silent Mode: play nothing, by any route (the
+        // cloud MP3 too), and finish the turn as if the sentence was spoken.
+        if (repo.uiStateFlow.value.soundMuted || app.deviceVolume.speechSilenced) {
             onFinished()
             return
         }
@@ -673,6 +676,17 @@ class AgentCallDialog : BaseSwonalDialog() {
             }
 
             withContext(Dispatchers.Main) {
+                // Sound Mute, the speaker-icon mute or Silent Mode may have begun while the reply was synthesized:
+                // decide again right before playing. Silent Mode is read from the kiosk state too, which can be
+                // ahead of the controller's hold until the main-thread collector applies it. Silenced: play
+                // nothing and finish the sentence (true, so the caller doesn't fall back to Android TTS).
+                val st = repo.uiStateFlow.value
+                if (st.soundMuted || st.silentModeActive || app.deviceVolume.speechSilenced) {
+                    // NonCancellable: a cancel here must not leave the file in the cache.
+                    withContext(NonCancellable + Dispatchers.IO) { tmpFile.delete() }
+                    onDone()
+                    return@withContext true
+                }
                 runCatching {
                     releaseMediaPlayer()
                     val mp = MediaPlayer().apply {
@@ -716,11 +730,20 @@ class AgentCallDialog : BaseSwonalDialog() {
             val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             if (am != null) {
                 am.mode = AudioManager.MODE_NORMAL
-                val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                if (am.getStreamVolume(AudioManager.STREAM_MUSIC) == 0) {
-                    am.setStreamVolume(AudioManager.STREAM_MUSIC, (maxVol * 0.6f).toInt().coerceAtLeast(1), 0)
-                }
             }
+        }
+        // Sound Mute, or Silent Mode per the kiosk state (which can be ahead of the controller's hold), may have
+        // begun while the cloud reply was tried: no reply.
+        val st = repo.uiStateFlow.value
+        if (st.soundMuted || st.silentModeActive) {
+            onDone()
+            return
+        }
+        // Make the Tonal's speaker audible (an unmuted 0 rises to 60%), unless the lifter muted it with
+        // the speaker icon or Silent Mode is on: then the reply isn't played.
+        if (!app.deviceVolume.ensureAudibleForSpeech()) {
+            onDone()
+            return
         }
         val uttId = "agent_call_${System.currentTimeMillis()}"
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
