@@ -145,9 +145,10 @@ When running the optional `server-app` sync server, the built-in MCP server expo
 - **On-Device Offline Voice (Vosk over `AudioRecord`)**: Tap the **Voice** pill beside the **Device Volume** bar on the Tonal screen. Works 100% natively on stock AOSP 6.0 Tonal V1 tablets with zero Google Play Services and no HTTPS required (downloads the ~40 MB English model once, then runs offline).
 - **Phone Companion Voice over On-Device HTTPS (`:53443`)**: Enable opt-in on-device HTTPS in Kiosk **Settings → Application Settings**, download and trust `http://<TONAL_IP>:53013/api/tls/ca.crt` on your phone, and open `https://<TONAL_IP>:53443/companion` to use AirPods/phone mic voice commands without a reverse proxy:
   - **Weight Deltas & Targets**: *"Add 5 pounds"*, *"Increase weight by ten"*, *"Drop 5 pounds"*, *"Set weight to 50 pounds"* (supports both digits and spoken number words).
-  - **Weight Engage / Disengage**: *"Weight on"*, *"Engage weight"*, *"Weight off"*, *"Rack weight"*.
+  - **Weight Engage / Disengage**: *"Weight off"*, *"Rack weight"* (*"Weight on"* and *"Engage weight"* only get a reply naming the weight button).
   - **Dynamic Training Modes**: *"Switch to chains mode"*, *"Eccentric mode"*, *"Spotter mode"*, *"Burnout mode"*, *"Standard mode"*.
   - **Workouts & Exercises**: *"Next exercise"*, *"Previous exercise"*, *"Switch to Barbell Bicep Curl"*, *"Skip rest"*, *"Complete set"*.
+  - **Tap to apply**: a weight-off phrase, even inside a longer phrase, sends a weight off as soon as you pause; *"weight on"* is not offered (hold or double-tap the weight button); every other command shows an **Apply** button under Voice Control and changes nothing until you tap it, because the phone may also hear the Tonal's own speech.
 - **Live Audio Encouragement & VBT Coaching**: Speaks real-time coaching cues directly into your AirPods on weight engage, rep milestones (first rep, halfway, final 2 reps, target reached), PR celebrations (*"Boom! New personal record!"*), and >=25% velocity drop fatigue alerts.
 - **Built-In Offline Coach + BYOK LLM Support**: Works 100% offline out-of-the-box on the Tonal, or connect OpenAI, Anthropic, Google Gemini, or local Ollama directly from the tablet (API keys encrypted at rest with **Android Keystore AES-256-GCM** via `SecretCipher`, and `0600` encrypted storage if using the optional server).
 
