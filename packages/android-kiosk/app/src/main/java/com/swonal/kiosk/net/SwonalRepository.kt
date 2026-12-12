@@ -9672,11 +9672,16 @@ class SwonalRepository(
         if (!ok && localDaemon.fetchDirectHealth() == null) {
             // The daemon is not running (never installed, or stopped), so nothing of ours holds the
             // motor and there is nothing to hand off. Re-enable the stock motor service and apps
-            // with root so Stock Tonal can still be launched. A daemon that answers but refuses
-            // (e.g. weight engaged) never reaches this path.
-            ok = runCatching {
-                com.swonal.kiosk.util.RootShell.run(com.swonal.kiosk.receiver.BootPlanner.RETURN_MOTOR_TO_STOCK).exitCode == 0
-            }.getOrDefault(false)
+            // with root and open Stock Tonal, as the daemon's handoff would. A daemon that answers
+            // but refuses (e.g. weight engaged) never reaches this path.
+            ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    StockHandoffFallback.returnMotorToStock(
+                        su = { com.swonal.kiosk.util.BoundedShell.su(it, StockHandoffFallback.ROOT_TIMEOUT_MS) },
+                        log = { android.util.Log.w("SwonalRepo", it) }
+                    )
+                }.getOrDefault(false)
+            }
         }
         if (!ok) ok = runCatching { api.switchToStockMode(); true }.getOrDefault(false)
         if (ok) {
