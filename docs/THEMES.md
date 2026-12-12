@@ -37,7 +37,7 @@ A theme **can't** change these, on purpose:
 
 ## Quick start with an AI chat
 
-1. Open the Companion's **Settings → Themes** page and press **Copy AI prompt**. (You can also copy the prompt from [packages/theme-packs/ai-prompt.md](../packages/theme-packs/ai-prompt.md).)
+1. Open the Companion's **Settings → Profiles → Themes** page and press **Copy AI prompt**. (You can also copy the prompt from [packages/theme-packs/ai-prompt.md](../packages/theme-packs/ai-prompt.md).)
 2. Paste it into any AI chat (ChatGPT, Claude, Gemini, ...). Replace the line in brackets with the look you want, for example "deep forest green with warm cream text, calm, round corners", and send it.
 3. Copy the JSON it replies with, go back to the Themes page, press **New theme** and paste it into the editor.
 4. The page checks it as you type. If it lists problems, paste them back into the chat and ask it to fix them; or fix the colors yourself.
@@ -47,7 +47,7 @@ The prompt has everything the AI needs: the format, what every color paints, the
 
 ## Loading a theme
 
-Use the **Themes** tab in the Companion's Settings (`/settings?tab=themes`):
+Use **Themes** at the end of the Companion's **Settings → Profiles** (`/settings?tab=themes` opens it directly):
 
 - **Without a home server** (standalone): open the Companion the Tonal serves itself, `http://<TONAL_IP>:53013/settings?tab=themes`, while the Tonal is awake. Themes are stored on the Tonal.
 - **With a home server** (server sync): open the home server's Companion, `http://<SERVER_IP>:3000/settings?tab=themes`. The server keeps the household's themes and every Tonal gets them automatically (and checks each one again before using it). The Tonal's own Companion can show the themes but not change them, because the next sync would overwrite the change; it tells you to use the home server's page.
@@ -58,7 +58,7 @@ On the page you can:
 - **Preview**: a mock of the workout screen drawn from the theme, in dark and light, with any accent swatch. It's an approximation; the Tonal is the real thing. The parts a theme can't change are drawn with their fixed colors and outlined.
 - **Save to library**: stores the theme. The household library holds up to 24 themes.
 - **Copy JSON** and **Download .json** for any theme, built-ins included.
-- **Duplicate as new theme**: opens a copy in the editor with a new id, version 1 and no author. Built-ins make good starting points.
+- **Duplicate**: opens a copy in the editor as a new theme, with a new id, version 1 and no author. Built-ins make good starting points.
 - **Delete** (your own themes only).
 
 Then pick the theme on the Tonal: **Settings → Profiles**, under the built-ins. Each lifter picks for themselves.
@@ -96,9 +96,9 @@ A JSON Schema for editors and AIs is in [packages/theme-packs/theme-pack.schema.
 | `format` | yes | Exactly `"swonal-theme"`. |
 | `schemaVersion` | yes | Exactly `1`, written as a plain number (not `1.0`). |
 | `id` | yes | 1-40 lowercase letters, digits or dashes, starting with a letter or digit. It identifies the theme: uploading a theme with the same id replaces the old one (if its version is higher). It can't be a built-in's id. |
-| `name` | yes | 1-40 characters (spaces at either end are trimmed), shown in the picker. No control or text-direction characters. |
+| `name` | yes | 1-40 characters, shown in the picker. Spaces at either end are trimmed first; an emoji counts as 2 (lengths are UTF-16 units). No control or text-direction characters. |
 | `version` | yes | A whole number, at least 1, written as a plain number. Raise it every time you change a theme that's already loaded. |
-| `author` | no | Up to 60 characters, shown under the name. |
+| `author` | no | Up to 60 characters (trimmed, an emoji counts as 2), shown under the name. |
 | `dark` | yes | The colors for dark mode: an object with any of the [color keys](#color-keys). |
 | `light` | no | The colors for light mode, the same keys. Without it, light mode shows Classic's light colors. |
 | `typography` | no | `{"family": "<font id>"}`, see [Font](#font). Applies to both variants. |
@@ -231,7 +231,7 @@ The built-in Midnight theme, under a new id (the built-in ids are reserved):
 
 <!-- BEGIN GENERATED limits -->
 - File size: at most 64 KiB (65536 bytes of UTF-8).
-- Name: 1-40 characters; author: up to 60.
+- Name: 1-40 characters; author: up to 60. Spaces at either end don't count; an emoji counts as 2 (lengths are UTF-16 units).
 - Library: at most 24 themes per household.
 - Built-in ids nobody else can use: `classic`, `graphite`, `midnight`, `high-contrast`.
 <!-- END GENERATED limits -->
@@ -286,11 +286,11 @@ Messages from the Themes page (and from `POST /api/themes/validate` or `PUT /api
 | `schemaVersion must be 1` | Add `"schemaVersion": 1`, as a plain number. |
 | `id must be 1-40 lowercase letters, digits or dashes, starting with a letter or digit` | Use something like `"forest-night"`: no spaces, capitals, underscores or accents. |
 | `id "<id>" belongs to a built-in pack` | `classic`, `graphite`, `midnight` and `high-contrast` are taken. Pick another id. |
-| `name must be 1-40 characters` | Give it a name, at most 40 characters. |
+| `name must be 1-40 characters` | Give it a name, at most 40 characters (an emoji counts as 2). |
 | `name must not contain control or text-direction characters` | Retype the name; it has an invisible character (often from copying text out of a web page). |
 | `version must be a whole number of at least 1` | Use `"version": 1` (or higher), as a plain whole number, not text. |
 | `author must be text` | Put the author in quotes, or remove it. |
-| `author must be at most 60 characters` | Shorten the author. |
+| `author must be at most 60 characters` | Shorten the author (an emoji counts as 2). |
 | `author must not contain control or text-direction characters` | Retype the author; it has an invisible character. |
 | `dark is required` | Add a `"dark": { ... }` object (it can be `{}` to keep Classic's dark colors). |
 | `<variant> must be an object of colors` | `dark` and `light` must be objects like `{"canvas": "#101010"}`, not a list or a single color. |
@@ -323,19 +323,19 @@ The kiosk is the authority: it checks every theme with its own codec before usin
 | Fonts and corners | `ThemeFontFamily.kt`, `SwonalFonts.kt` | constants only |
 | The library and its API | `ThemeLibrary.kt`, the embedded server | `themeLibrary.ts`, `routes/themeRoutes.ts` |
 
-The Companion's Themes page is `packages/server-app/src/client/src/components/ThemesPanel.tsx` (and `ThemePreview.tsx`), with its logic in `utils/themeLibraryApi.ts`, `utils/themeEntries.ts` and `utils/themePreview.ts`. It previews with the TypeScript codec's color math, and imports the built-ins, the AI prompt and `descriptions.json` from `packages/theme-packs` at build time (a Docker build passes that folder as the `theme-packs` build context).
+The Companion's Themes page is `packages/server-app/src/client/src/components/ThemesPanel.tsx` (and `ThemePreview.tsx`), with its logic in `utils/themeLibraryApi.ts`, `utils/themeEntries.ts` and `utils/themePreview.ts`. It previews with the TypeScript codec's color math. The built-ins, the AI prompt and `descriptions.json` reach it through `src/client/src/generated/themeAssets.ts`, a mirror `generate-docs.mjs` writes, so nothing outside `packages/server-app` is read when it's built.
 
 **Shared files** (`packages/theme-packs/`, see its README):
 
 - `constants.json` and `builtins/*.json` are generated from the Kotlin source by the kiosk's `ThemePackSharedFilesTest`; `fixtures/` (made by `make-fixtures.py`) and `fixtures/results.json` (the Kotlin codec's answers) keep the two codecs in step; `contract/` holds the library API's contract cases, run against both servers.
-- `descriptions.json` (hand-written) says what each color key paints. `generate-docs.mjs` turns it and `constants.json` into `theme-pack.schema.json` and the GENERATED parts of `ai-prompt.md` and this guide. server-app's `tests/themeDocs.test.ts` fails when they're stale, or when a color key isn't described.
+- `descriptions.json` (hand-written) says what each color key paints. `generate-docs.mjs` turns it and `constants.json` into `theme-pack.schema.json`, the GENERATED parts of `ai-prompt.md` and this guide, and the Companion's mirror `packages/server-app/src/client/src/generated/themeAssets.ts`. server-app's `tests/themeDocs.test.ts` fails when they're stale, or when a color key isn't described.
 
 After changing the codec, a key, a built-in, a font or a corner style:
 
 ```bash
 # from packages/android-kiosk: regenerate constants.json, builtins/ and fixtures/results.json
 UPDATE_THEME_PACK_FILES=1 ./gradlew :app:testDebugUnitTest --tests '*ThemePackSharedFilesTest' --tests '*ThemePackParityTest'
-# from the repo root: the schema, the prompt and this guide's tables
+# from the repo root: the schema, the prompt, this guide's tables and the Companion's mirror
 node packages/theme-packs/generate-docs.mjs
 # from packages/server-app: the port, the docs and the Companion's checks
 npx vitest run tests/themePackParity.test.ts tests/themeDocs.test.ts tests/themesPanel.test.ts

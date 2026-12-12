@@ -36,9 +36,8 @@
         "name": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 40,
             "pattern": "\\S",
-            "description": "The name shown in the theme picker: 1-40 characters after trimming spaces, with no control or text-direction characters."
+            "description": "The name shown in the theme picker: 1-40 characters after trimming spaces at both ends, counted in UTF-16 units (an emoji counts as 2), with no control or text-direction characters. The length is checked by the validator, after trimming."
         },
         "version": {
             "type": "integer",
@@ -51,8 +50,7 @@
                 "string",
                 "null"
             ],
-            "maxLength": 60,
-            "description": "Optional: who made it, shown under the name. At most 60 characters after trimming, with no control or text-direction characters."
+            "description": "Optional: who made it, shown under the name. At most 60 characters after trimming spaces at both ends, counted in UTF-16 units (an emoji counts as 2), with no control or text-direction characters. The length is checked by the validator, after trimming."
         },
         "dark": {
             "$ref": "#/$defs/variant",

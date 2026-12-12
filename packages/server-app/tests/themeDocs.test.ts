@@ -52,7 +52,8 @@ function passesSchema(text: string): boolean {
 describe('generated theme docs are up to date', () => {
   it('the schema, the AI prompt and docs/THEMES.md match what generate-docs.mjs writes', () => {
     const expected: Record<string, string> = gen.generateAll(SHARED);
-    expect(Object.keys(expected)).toHaveLength(3);
+    expect(Object.keys(expected)).toHaveLength(4);
+    expect(Object.keys(expected).some((f) => f.endsWith('server-app/src/client/src/generated/themeAssets.ts'))).toBe(true);
     for (const [file, text] of Object.entries(expected)) {
       expect(read(file), `${path.relative(REPO, file)} is stale: run node packages/theme-packs/generate-docs.mjs`).toBe(text);
     }
@@ -69,6 +70,8 @@ describe('generated theme docs are up to date', () => {
   it('a missing GENERATED region is an error, not a silent skip', () => {
     expect(() => gen.fillRegions('no markers here', { fields: 'x' }, 'test')).toThrow(/missing/);
     expect(() => gen.fillRegions('<!-- BEGIN GENERATED nope -->\n<!-- END GENERATED nope -->', {}, 'test')).toThrow(/unknown/);
+    const twice = '<!-- BEGIN GENERATED fields -->\n<!-- END GENERATED fields -->\n<!-- BEGIN GENERATED fields -->\n<!-- END GENERATED fields -->';
+    expect(() => gen.fillRegions(twice, { fields: 'x' }, 'test')).toThrow(/appears 2 times/);
   });
 });
 
@@ -98,8 +101,12 @@ describe('every color key is documented', () => {
       expect(themesMd).toContain(`| ${s.name} | \`${s.hex}\` |`);
     }
     expect(schema.properties.id.not.enum).toEqual([...C.BUILT_IN_IDS]);
-    expect(schema.properties.name.maxLength).toBe(C.MAX_NAME_LENGTH);
-    expect(schema.properties.author.maxLength).toBe(C.MAX_AUTHOR_LENGTH);
+    // Lengths count after trimming, which a schema can't do: the validator checks them.
+    expect(schema.properties.name.maxLength).toBeUndefined();
+    expect(schema.properties.author.maxLength).toBeUndefined();
+    for (const field of ['name', 'author']) expect(schema.properties[field].description).toMatch(/after trimming.*UTF-16 units \(an emoji counts as 2\)/);
+    expect(prompt).toContain('an emoji counts as 2');
+    expect(themesMd).toContain('lengths are UTF-16 units');
   });
 });
 
@@ -128,6 +135,18 @@ describe('the JSON Schema', () => {
     expect(missing).toEqual([]);
   });
 
+  it('lengths: a padded name the codec accepts passes; an emoji counts as 2 in the codec', () => {
+    const fixture = JSON.parse(read(path.join(FIXTURES, 'minimal.json')));
+    const withName = (name: string, author = '') => JSON.stringify({ ...fixture, name, author });
+    const padded = withName(`  ${'N'.repeat(C.MAX_NAME_LENGTH)}  `, `  ${'A'.repeat(C.MAX_AUTHOR_LENGTH)}  `);
+    expect(parseThemePack(padded).ok).toBe(true);
+    expect(passesSchema(padded)).toBe(true);
+    expect(parseThemePack(withName('💪'.repeat(20))).ok).toBe(true); // 40 UTF-16 units
+    const tooLong = parseThemePack(withName('💪'.repeat(25))); // 50 units
+    expect(tooLong.ok).toBe(false);
+    expect(tooLong.ok ? '' : tooLong.reason).toBe(`name must be 1-${C.MAX_NAME_LENGTH} characters`);
+  });
+
   it.each(expectations.filter((e) => e.ok).map((e) => e.file))('accepts %s, which the codec accepts', (file) => {
     const text = read(path.join(FIXTURES, file));
     expect(parseThemePack(text).ok).toBe(true);
@@ -146,7 +165,6 @@ describe('the JSON Schema', () => {
     /^id ".*" belongs to a built-in pack$/,
     /^name must be 1-/,
     /^author must be text$/,
-    /^author must be at most/,
     /^dark is required$/,
     /^(dark|light) must be an object of colors$/,
     /^(dark|light)\.\w+ must be/,
@@ -158,6 +176,8 @@ describe('the JSON Schema', () => {
     'schema-version-float.json', // 1.0
     'version-float.json', // 2.0
     'version-exponent.json', // 1e0
+    'name-41-chars.json', // lengths count after trimming: the validator's
+    'author-61-chars.json',
   ]);
   const structural = expectations.filter(
     (e) => !e.ok && !VALIDATOR_ONLY.has(e.file) && STRUCTURAL.some((re) => re.test(e.reason ?? ''))

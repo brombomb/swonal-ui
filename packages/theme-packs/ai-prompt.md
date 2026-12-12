@@ -1,5 +1,5 @@
 <!--
-  The prompt behind the Companion's "Copy AI prompt" button (Settings → Themes); docs/THEMES.md links here.
+  The prompt behind the Companion's "Copy AI prompt" button (Settings → Profiles → Themes); docs/THEMES.md links here.
   Edit the prose freely. The parts between BEGIN / END GENERATED markers come from constants.json and
   descriptions.json: after changing those, run `node packages/theme-packs/generate-docs.mjs`.
   The Companion copies this file without its HTML comments.
@@ -15,9 +15,9 @@ Reply with the theme as one JSON object in a single code block and nothing else.
 <!-- BEGIN GENERATED fields -->
 - `"format": "swonal-theme"` and `"schemaVersion": 1`, exactly.
 - `"id"`: 1-40 characters: lowercase letters, digits and dashes, starting with a letter or digit. Not `classic`, `graphite`, `midnight` or `high-contrast` (those are the built-ins).
-- `"name"`: 1-40 characters, shown in the theme picker.
+- `"name"`: 1-40 characters (an emoji counts as 2), shown in the theme picker.
 - `"version"`: a whole number, at least 1. Start at 1; raise it for every change to a theme that's already loaded.
-- `"author"`: optional, up to 60 characters.
+- `"author"`: optional, up to 60 characters (an emoji counts as 2).
 - `"dark"`: required, an object of colors for dark mode. `"light"`: optional, the same keys for light mode (without it, light mode shows the default light colors).
 - `"typography": {"family": "…"}` and `"shape": {"corners": "…"}`: optional, see below.
 - Colors are text: `#RRGGBB` (opaque) or `#AARRGGBB` with the alpha FIRST: `#80FFFFFF` is white at 50%. Not `#RRGGBBAA`, `rgb()` or color names.

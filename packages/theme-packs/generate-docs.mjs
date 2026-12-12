@@ -5,7 +5,11 @@
  *
  * - theme-pack.schema.json (all of it), from constants.json and descriptions.json;
  * - the GENERATED regions of ai-prompt.md and docs/THEMES.md (key list and table, fonts, corners,
- *   swatches, limits, readability rules, the example). The prose around them is hand-written.
+ *   swatches, limits, readability rules, the example). The prose around them is hand-written;
+ * - packages/server-app/src/client/src/generated/themeAssets.ts: the built-ins, the AI prompt and the
+ *   key descriptions as TypeScript, so the Companion's build (and Docker's, which only sees
+ *   packages/server-app) never reads files outside packages/server-app. Like themePackConstants.ts,
+ *   it's a mirror that a test keeps in step.
  *
  * constants.json is generated from the Kotlin source (the kiosk's ThemePackSharedFilesTest), so a
  * key added in Kotlin shows up here first: this script fails until descriptions.json describes it,
@@ -97,9 +101,8 @@ export function buildSchema(inputs) {
       name: {
         type: 'string',
         minLength: 1,
-        maxLength: k.maxNameLength,
         pattern: '\\S',
-        description: `The name shown in the theme picker: 1-${k.maxNameLength} characters after trimming spaces, with no control or text-direction characters.`,
+        description: `The name shown in the theme picker: 1-${k.maxNameLength} characters after trimming spaces at both ends, counted in UTF-16 units (an emoji counts as 2), with no control or text-direction characters. The length is checked by the validator, after trimming.`,
       },
       version: {
         type: 'integer',
@@ -110,8 +113,7 @@ export function buildSchema(inputs) {
       },
       author: {
         type: ['string', 'null'],
-        maxLength: k.maxAuthorLength,
-        description: `Optional: who made it, shown under the name. At most ${k.maxAuthorLength} characters after trimming, with no control or text-direction characters.`,
+        description: `Optional: who made it, shown under the name. At most ${k.maxAuthorLength} characters after trimming spaces at both ends, counted in UTF-16 units (an emoji counts as 2), with no control or text-direction characters. The length is checked by the validator, after trimming.`,
       },
       dark: {
         $ref: '#/$defs/variant',
@@ -181,9 +183,9 @@ function fieldsList({ constants: k }) {
   return [
     `- ${code(`"format": "${k.format}"`)} and ${code(`"schemaVersion": ${k.schemaVersion}`)}, exactly.`,
     `- ${code('"id"')}: 1-40 characters: lowercase letters, digits and dashes, starting with a letter or digit. Not ${list(k.builtInIds.map(code))} (those are the built-ins).`,
-    `- ${code('"name"')}: 1-${k.maxNameLength} characters, shown in the theme picker.`,
+    `- ${code('"name"')}: 1-${k.maxNameLength} characters (an emoji counts as 2), shown in the theme picker.`,
     `- ${code('"version"')}: a whole number, at least 1. Start at 1; raise it for every change to a theme that's already loaded.`,
-    `- ${code('"author"')}: optional, up to ${k.maxAuthorLength} characters.`,
+    `- ${code('"author"')}: optional, up to ${k.maxAuthorLength} characters (an emoji counts as 2).`,
     `- ${code('"dark"')}: required, an object of colors for dark mode. ${code('"light"')}: optional, the same keys for light mode (without it, light mode shows the default light colors).`,
     `- ${code('"typography": {"family": "…"}')} and ${code('"shape": {"corners": "…"}')}: optional, see below.`,
     `- Colors are text: ${code('#RRGGBB')} (opaque) or ${code('#AARRGGBB')} with the alpha FIRST: ${code('#80FFFFFF')} is white at 50%. Not ${code('#RRGGBBAA')}, ${code('rgb()')} or color names.`,
@@ -265,7 +267,7 @@ export function themesMdRegions(inputs) {
   ].join('\n');
   const limits = [
     `- File size: at most ${KIB(k.maxBytes)} (${k.maxBytes} bytes of UTF-8).`,
-    `- Name: 1-${k.maxNameLength} characters; author: up to ${k.maxAuthorLength}.`,
+    `- Name: 1-${k.maxNameLength} characters; author: up to ${k.maxAuthorLength}. Spaces at either end don't count; an emoji counts as 2 (lengths are UTF-16 units).`,
     `- Library: at most ${k.library.maxThemes} themes per household.`,
     `- Built-in ids nobody else can use: ${k.builtInIds.map(code).join(', ')}.`,
   ].join('\n');
@@ -293,12 +295,45 @@ export function fillRegions(text, regions, label) {
   }
   let out = text;
   for (const [name, content] of Object.entries(regions)) {
+    for (const marker of [BEGIN(name), END(name)]) {
+      const count = out.split(marker).length - 1;
+      if (count > 1) throw new Error(`${label}: GENERATED marker "${marker}" appears ${count} times`);
+    }
     const b = out.indexOf(BEGIN(name));
     const e = out.indexOf(END(name));
     if (b < 0 || e < b) throw new Error(`${label}: GENERATED region "${name}" is missing`);
     out = out.slice(0, b) + BEGIN(name) + '\n' + content + '\n' + out.slice(e);
   }
   return out;
+}
+
+// --- The Companion's mirror ---------------------------------------------------------------------
+
+/** packages/server-app/src/client/src/generated/themeAssets.ts for [inputs] and the filled-in [prompt]. */
+export function buildCompanionAssets(inputs, prompt) {
+  checkDescriptions(inputs);
+  const { constants: k, descriptions: d } = inputs;
+  const q = (s) => JSON.stringify(s);
+  const lines = [
+    '// Generated by packages/theme-packs/generate-docs.mjs from packages/theme-packs: do not edit by hand.',
+    '// Run `node packages/theme-packs/generate-docs.mjs` after changing builtins/, ai-prompt.md or',
+    '// descriptions.json; server-app\'s tests/themeDocs.test.ts fails while this file is stale.',
+    '',
+    '/** Each built-in pack\'s file text (builtins/<id>.json), in picker order (Classic first). */',
+    'export const BUILT_IN_TEXTS: ReadonlyArray<{ readonly id: string; readonly text: string }> = [',
+    ...k.builtInIds.map((id) => `  { id: ${q(id)}, text: ${q(inputs.builtins[id])} },`),
+    '];',
+    '',
+    '/** ai-prompt.md as written, HTML comments included (the Companion strips them before copying). */',
+    `export const AI_PROMPT_SOURCE: string = ${q(prompt)};`,
+    '',
+    '/** What each color key paints (descriptions.json), in the codec\'s key order. */',
+    'export const COLOR_KEY_DESCRIPTIONS: Readonly<Record<string, string>> = {',
+    ...k.colorKeys.map((key) => `  ${key}: ${q(d.colorKeys[key])},`),
+    '};',
+    '',
+  ];
+  return lines.join('\n');
 }
 
 /** Every generated file's expected content: {absolute path: text}. */
@@ -308,11 +343,14 @@ export function generateAll(dir = HERE) {
     schema: path.join(dir, 'theme-pack.schema.json'),
     prompt: path.join(dir, 'ai-prompt.md'),
     themesMd: path.resolve(dir, '../../docs/THEMES.md'),
+    companion: path.resolve(dir, '../server-app/src/client/src/generated/themeAssets.ts'),
   };
+  const prompt = fillRegions(fs.readFileSync(files.prompt, 'utf8'), promptRegions(inputs), 'ai-prompt.md');
   return {
     [files.schema]: buildSchema(inputs),
-    [files.prompt]: fillRegions(fs.readFileSync(files.prompt, 'utf8'), promptRegions(inputs), 'ai-prompt.md'),
+    [files.prompt]: prompt,
     [files.themesMd]: fillRegions(fs.readFileSync(files.themesMd, 'utf8'), themesMdRegions(inputs), 'docs/THEMES.md'),
+    [files.companion]: buildCompanionAssets(inputs, prompt),
   };
 }
 
@@ -326,6 +364,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       console.error(`stale: ${path.relative(process.cwd(), file)}`);
       stale++;
     } else {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, text);
       console.log(`wrote ${path.relative(process.cwd(), file)}`);
     }
