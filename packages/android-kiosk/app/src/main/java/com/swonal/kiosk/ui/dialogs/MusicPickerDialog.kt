@@ -51,7 +51,8 @@ class MusicPickerDialog : BaseSwonalDialog() {
         val musicError: String?,
         val themeMode: String,
         val accentHex: String,
-        val themePackId: String
+        /** The active pack and its version (KioskUiState.activeThemePackKey): a change re-renders. */
+        val themePackKey: String
     )
 
     override val maxDialogWidthDp: Int = 580
@@ -64,7 +65,7 @@ class MusicPickerDialog : BaseSwonalDialog() {
     private lateinit var bodyContainer: LinearLayout
     private lateinit var root: LinearLayout
 
-    /** The theme (mode, accent, pack) the picker's card and header were drawn with. */
+    /** The theme (mode, accent, pack and its version) the picker's card and header were drawn with. */
     private var chromeThemeKey: Triple<String, String, String>? = null
 
     // The device volume widgets of the current body (rebuilt with it), kept in step with the controller.
@@ -79,7 +80,7 @@ class MusicPickerDialog : BaseSwonalDialog() {
         container: ViewGroup?,
         savedInstanceState: Bundle?
     ): View {
-        chromeThemeKey = repo.uiStateFlow.value.let { Triple(it.activeThemeMode, it.activeAccentHex, it.activeThemePackId) }
+        chromeThemeKey = repo.uiStateFlow.value.let { Triple(it.activeThemeMode, it.activeAccentHex, it.activeThemePackKey) }
         root = createCardRoot(18)
         root.addView(createDialogHeader("Speakers & Playlists"))
 
@@ -107,7 +108,7 @@ class MusicPickerDialog : BaseSwonalDialog() {
                             musicError = st.musicError,
                             themeMode = st.activeThemeMode,
                             accentHex = st.activeAccentHex,
-                            themePackId = st.activeThemePackKey
+                            themePackKey = st.activeThemePackKey
                         )
                     }
                     .distinctUntilChanged()
@@ -119,7 +120,7 @@ class MusicPickerDialog : BaseSwonalDialog() {
                             trackErrors.clear()
                             expandedPlaylistId = null
                         }
-                        renderChrome(Triple(slice.themeMode, slice.accentHex, slice.themePackId))
+                        renderChrome(Triple(slice.themeMode, slice.accentHex, slice.themePackKey))
                         renderBody(slice)
                     }
             }
@@ -198,7 +199,7 @@ class MusicPickerDialog : BaseSwonalDialog() {
             musicError = st.musicError,
             themeMode = st.activeThemeMode,
             accentHex = st.activeAccentHex,
-            themePackId = st.activeThemePackKey
+            themePackKey = st.activeThemePackKey
         )
 
         val p = palette

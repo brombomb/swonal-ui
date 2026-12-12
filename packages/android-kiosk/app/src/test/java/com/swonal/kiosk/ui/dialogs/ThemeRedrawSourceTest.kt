@@ -46,7 +46,7 @@ class ThemeRedrawSourceTest {
         // CodeRabbit on #366: History watched only the lock and active workout, so after a lifter switch
         // its header kept the old pack while pages opened later took the new one.
         val history = source("ui/history/HistoryScreen.kt")
-        val observer = history.indexOf(".map { Triple(it.activeThemeMode, it.activeAccentHex, it.activeThemePackId) }")
+        val observer = history.indexOf(".map { Triple(it.activeThemeMode, it.activeAccentHex, it.activeThemePackKey) }")
         assertTrue(observer >= 0, "History doesn't watch the theme")
         assertTrue("redrawForTheme(theme)" in history.substring(observer, minOf(observer + 300, history.length)))
         val redraw = function(history, "redrawForTheme")
@@ -62,7 +62,7 @@ class ThemeRedrawSourceTest {
     fun `the Music picker redraws its card and header with its body when the theme changes`() {
         // CodeRabbit on #366: the body followed a new pack, the card and header kept the old one.
         val picker = source("ui/dialogs/MusicPickerDialog.kt")
-        assertTrue("renderChrome(Triple(slice.themeMode, slice.accentHex, slice.themePackId))" in picker)
+        assertTrue("renderChrome(Triple(slice.themeMode, slice.accentHex, slice.themePackKey))" in picker)
         val chrome = function(picker, "renderChrome")
         assertTrue("root.background = palette.dialogCardDrawable(" in chrome, chrome)
         // The old header goes and the new one takes its place at the top (Neon review).

@@ -59,7 +59,13 @@ add("name-trim-kotlin-whitespace", '{"format":"swonal-theme","schemaVersion":1,"
     note="Kotlin's trim removes U+001C and U+3000 (JavaScript's trim keeps U+001C)")
 add("name-bom-kept", '{"format":"swonal-theme","schemaVersion":1,"id":"bom-test","name":"' + B + 'ufeffSunrise","version":1,"dark":{}}\n', True,
     note="Kotlin's trim keeps U+FEFF (JavaScript's trim removes it); it isn't a hidden character the codec rejects")
-add("name-lone-surrogate", '{"format":"swonal-theme","schemaVersion":1,"id":"surrogate","name":"A' + B + 'ud800","version":1,"dark":{}}\n', True)
+LONE = "text must not contain a lone surrogate"
+add("name-lone-surrogate", '{"format":"swonal-theme","schemaVersion":1,"id":"surrogate","name":"A' + B + 'ud800","version":1,"dark":{}}\n', False, reason=LONE)
+add("lone-low-surrogate-in-unknown-key", '{"format":"swonal-theme","schemaVersion":1,"id":"surrogate","name":"A","version":1,"dark":{},"notes":"x' + B + 'udc00"}\n', False, reason=LONE,
+    note="anywhere in the file, not only in fields the codec reads")
+add("lone-surrogate-in-a-key", '{"format":"swonal-theme","schemaVersion":1,"id":"surrogate","name":"A","version":1,"dark":{"' + B + 'ud83c":1}}\n', False, reason=LONE)
+add("surrogate-pair-escaped-ok", '{"format":"swonal-theme","schemaVersion":1,"id":"pair","name":"Sun ' + B + 'ud83c' + B + 'udf05","version":1,"dark":{}}\n', True,
+    note="an escaped pair is one character (an emoji)")
 add("name-40-chars", dump(base(name="N" * 40)), True)
 add("name-emoji", dump(base(name="Sunrise " + chr(0x1F305))), True)
 add("hex-lowercase-and-alpha", dump(base(dark={"canvas": "#06090e", "elevated": "#b81a2438"})), True)

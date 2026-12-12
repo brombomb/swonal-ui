@@ -88,7 +88,7 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
     /** The lock and active workout the page shown was rendered with (its edit controls follow them). */
     private var renderedGate: HistoryEditGate? = null
 
-    /** The theme (mode, accent, pack) the screen was drawn with. */
+    /** The theme (mode, accent, pack and its version) the screen was drawn with. */
     private var renderedTheme: Triple<String, String, String>? = null
 
     private val pageScopes = PageScopes()
@@ -122,7 +122,7 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
         selectedTab = (savedInstanceState?.getInt(STATE_TAB) ?: 0).coerceIn(0, tabs.lastIndex)
         backStack.restore(savedInstanceState?.getStringArrayList(STATE_STACK))
 
-        renderedTheme = repo.uiStateFlow.value.let { Triple(it.activeThemeMode, it.activeAccentHex, it.activeThemePackId) }
+        renderedTheme = repo.uiStateFlow.value.let { Triple(it.activeThemeMode, it.activeAccentHex, it.activeThemePackKey) }
         root = createFullScreenRoot()
         headerContainer = LinearLayout(requireContext()).apply { orientation = LinearLayout.VERTICAL }
         navBar = LinearLayout(requireContext()).apply {
@@ -173,7 +173,7 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
                 // redraw the screen with it, keeping the tab, the open sub-screens and each page's scroll.
                 launch {
                     repo.uiStateFlow
-                        .map { Triple(it.activeThemeMode, it.activeAccentHex, it.activeThemePackId) }
+                        .map { Triple(it.activeThemeMode, it.activeAccentHex, it.activeThemePackKey) }
                         .distinctUntilChanged()
                         .collect { theme -> if (theme != renderedTheme) redrawForTheme(theme) }
                 }

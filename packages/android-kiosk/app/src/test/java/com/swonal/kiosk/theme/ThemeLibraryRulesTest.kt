@@ -61,6 +61,15 @@ class ThemeLibraryRulesTest {
     }
 
     @Test
+    fun `tapping a choice compares with the stored id, so Classic clears a dead choice`() {
+        assertTrue(ThemeChoices.isCurrentChoice("classic", null))
+        assertTrue(ThemeChoices.isCurrentChoice("dawn", "dawn"))
+        // A profile on a deleted theme shows Classic, but tapping Classic is still a change.
+        assertTrue(!ThemeChoices.isCurrentChoice("classic", "deleted-one"))
+        assertTrue(!ThemeChoices.isCurrentChoice("midnight", "deleted-one"))
+    }
+
+    @Test
     fun `a profile's stored id resolves to a built-in, a usable library theme, or Classic`() {
         val entries = listOf(record("dawn"), record("broken", json = "{}")).mapNotNull { ThemeLibraryEntry.of(it) }
         assertEquals("midnight", ThemeChoices.resolve("midnight", entries).id)

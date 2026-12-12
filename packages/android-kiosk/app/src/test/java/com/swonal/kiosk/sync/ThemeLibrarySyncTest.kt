@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.themeLibrarySnapshot
+import com.swonal.kiosk.db.themeLibrarySource
 import com.swonal.kiosk.engine.LocalWorkoutEngine
 import com.swonal.kiosk.net.SwonalPreferences
 import com.swonal.kiosk.net.SyncMode
@@ -65,12 +66,27 @@ class ThemeLibrarySyncTest {
         @Volatile var revision = 0L
         @Volatile var body = """{"revision":0,"maxThemes":24,"themes":[]}"""
         @Volatile var sendEtag = true
+        /** How long GET /api/themes takes to answer (a hanging server). */
+        @Volatile var themesDelayMs = 0L
         val requests = CopyOnWriteArrayList<String>()
         val ifNoneMatch = CopyOnWriteArrayList<String?>()
 
         override fun serve(session: IHTTPSession): Response {
             requests += "${session.method} ${session.uri}"
-            if (session.uri != "/api/themes") return newFixedLengthResponse(Response.Status.NOT_FOUND, "application/json", "{}")
+            when (session.uri) {
+                "/api/sync/push" -> {
+                    runCatching { session.parseBody(HashMap()) }
+                    return newFixedLengthResponse(Response.Status.OK, "application/json", """{"ok":true,"serverTimeMs":1000,"exerciseIdRemap":{}}""")
+                }
+                "/api/sync/pull" -> return newFixedLengthResponse(
+                    Response.Status.OK,
+                    "application/json",
+                    """{"serverTimeMs":1000,"users":[],"exercises":[],"templates":[],"sessions":[],"setLogs":[],"personalRecords":[],"friends":[]}"""
+                )
+                "/api/themes" -> Unit
+                else -> return newFixedLengthResponse(Response.Status.NOT_FOUND, "application/json", "{}")
+            }
+            if (themesDelayMs > 0) Thread.sleep(themesDelayMs)
             ifNoneMatch += session.headers["if-none-match"]
             val etag = "\"themes-$revision\""
             if (status == Response.Status.OK && sendEtag && session.headers["if-none-match"] == etag) {
@@ -123,7 +139,8 @@ class ThemeLibrarySyncTest {
             prefs = prefs,
             scope = scope,
             onThemeLibraryChanged = { changes += it },
-            elapsedMs = { clockMs }
+            elapsedMs = { clockMs },
+            themeDebounceMs = 200L
         )
     }
 
@@ -218,6 +235,74 @@ class ThemeLibrarySyncTest {
         } finally {
             other.stop()
         }
+    }
+
+    private fun themeGets() = fake.requests.count { it == "GET /api/themes" }
+
+    private fun waitFor(timeoutMs: Long = 5_000L, condition: () -> Boolean) {
+        val end = System.currentTimeMillis() + timeoutMs
+        while (!condition() && System.currentTimeMillis() < end) Thread.sleep(20)
+        assertTrue(condition(), "timed out")
+    }
+
+    @Test
+    fun `a theme written locally forgets the server's ETag, so going back to that server fetches it again`() = runBlocking {
+        fake.library(5, record("dawn", 1, 5))
+        assertEquals(ThemeSyncOutcome.UPDATED, sync.syncThemeLibrary())
+        // Standalone for a while: a theme added on this kiosk.
+        prefs.syncMode = SyncMode.STANDALONE
+        val store = com.swonal.kiosk.db.DbThemeLibraryStore(db)
+        val x = com.swonal.kiosk.theme.LibraryThemeRecord("x", 1, "X", "", pack("x", 1), false, "2026-12-12T11:00:00.000Z", 0L)
+        store.put(x) { _, _ -> com.swonal.kiosk.theme.ThemePutDecision.Create }
+        assertEquals(null to null, db.themeLibrarySource())
+        // Back to the same server, unchanged since (revision 5): it is asked without the old ETag and
+        // its library replaces the local one, instead of a 304 leaving "x" stuck read-only.
+        prefs.syncMode = SyncMode.SERVER_SYNC
+        assertEquals(ThemeSyncOutcome.UPDATED, sync.syncThemeLibrary())
+        assertNull(fake.ifNoneMatch.last())
+        assertEquals(listOf("dawn"), library().themes.map { it.id })
+        // A local delete forgets it too.
+        prefs.syncMode = SyncMode.STANDALONE
+        store.delete("dawn")
+        assertEquals(null to null, db.themeLibrarySource())
+    }
+
+    @Test
+    fun `themes made on a standalone kiosk survive an older server's 404`() = runBlocking {
+        val store = com.swonal.kiosk.db.DbThemeLibraryStore(db)
+        val mine = com.swonal.kiosk.theme.LibraryThemeRecord("mine", 1, "Mine", "", pack("mine", 1), false, "2026-12-12T11:00:00.000Z", 0L)
+        store.put(mine) { _, _ -> com.swonal.kiosk.theme.ThemePutDecision.Create }
+        fake.status = NanoHTTPD.Response.Status.NOT_FOUND
+        assertEquals(ThemeSyncOutcome.UNSUPPORTED, sync.syncThemeLibrary())
+        assertEquals(listOf("mine"), library().themes.map { it.id })
+        assertTrue(changes.isEmpty())
+    }
+
+    @Test
+    fun `a hanging theme fetch never holds up a sync`() {
+        fake.library(1, record("dawn", 1, 1))
+        fake.themesDelayMs = 3_000L
+        val started = System.currentTimeMillis()
+        runBlocking {
+            assertTrue(sync.syncNow().isSuccess)
+            assertTrue(sync.syncNow().isSuccess)
+        }
+        assertTrue(System.currentTimeMillis() - started < 2_500L, "syncNow waited for the theme fetch")
+        // One fetch in flight; the second sync's request runs once after it, not alongside.
+        waitFor(10_000L) { library().themes.isNotEmpty() }
+        waitFor(10_000L) { themeGets() == 2 }
+        Thread.sleep(300)
+        assertEquals(2, themeGets())
+    }
+
+    @Test
+    fun `a burst of themes_updated events is one fetch`() {
+        fake.library(1, record("dawn", 1, 1))
+        repeat(24) { sync.onThemesUpdatedEvent(); Thread.sleep(5) }
+        waitFor { library().themes.isNotEmpty() }
+        Thread.sleep(400)
+        assertEquals(1, themeGets())
+        assertEquals(listOf(1L), changes)
     }
 
     @Test

@@ -28,6 +28,7 @@ type Step = {
   raw?: string;
   body?: unknown;
   rawBody?: string;
+  contentType?: string;
   padBytes?: number;
   count?: number;
   prefix?: string;
@@ -63,11 +64,11 @@ describe('theme library API', () => {
     await prisma.householdTheme.deleteMany({});
   });
 
-  async function call(method: string, url: string, body?: unknown, rawBody?: string) {
+  async function call(method: string, url: string, body?: unknown, rawBody?: string, contentType = 'application/json') {
     const text = rawBody ?? (body === undefined ? undefined : JSON.stringify(body));
     const res = await fetch(url, {
       method,
-      headers: text === undefined ? undefined : { 'Content-Type': 'application/json' },
+      headers: text === undefined ? undefined : { 'Content-Type': contentType },
       body: text,
     });
     return { status: res.status, body: (await res.json()) as Record<string, any>, headers: res.headers };
@@ -82,9 +83,9 @@ describe('theme library API', () => {
       case 'delete':
         return call('DELETE', `${base}/${step.id}`);
       case 'put':
-        return call('PUT', `${base}/${step.id}`, step.body !== undefined ? step.body : { json: packText(step) }, step.rawBody);
+        return call('PUT', `${base}/${step.id}`, step.body !== undefined ? step.body : { json: packText(step) }, step.rawBody, step.contentType);
       case 'validate':
-        return call('POST', `${base}/validate`, step.body !== undefined ? step.body : { json: packText(step) }, step.rawBody);
+        return call('POST', `${base}/validate`, step.body !== undefined ? step.body : { json: packText(step) }, step.rawBody, step.contentType);
       default:
         throw new Error(`unknown op ${step.op}`);
     }
@@ -222,6 +223,49 @@ describe('theme library API', () => {
     const [ra, rb] = await Promise.all([call('PUT', `${base}/dusk`, { json: a }), call('PUT', `${base}/dusk`, { json: b })]);
     expect([ra.status, rb.status].sort()).toEqual([201, 409]);
     expect(await prisma.householdTheme.count()).toBe(1);
+  });
+
+  it('a lone surrogate is refused by the codec (400), never reaching the database', async () => {
+    const json = JSON.stringify({ ...CONTRACT.packs.dusk, name: 'Dusk \ud800' });
+    const r = await call('PUT', `${base}/dusk`, { json });
+    expect(r.status).toBe(400);
+    expect(r.body.code).toBe('invalid');
+    expect(r.body.error).toMatch(/^text must not contain a lone surrogate/);
+    expect(await prisma.householdTheme.count()).toBe(0);
+  });
+
+  it('two new ids at once with one place left: one is stored, the other is library_full', async () => {
+    for (let n = 1; n <= 23; n++) {
+      const id = `fill-${n}`;
+      expect((await call('PUT', `${base}/${id}`, { json: JSON.stringify({ ...CONTRACT.packs.dusk, id }) })).status).toBe(201);
+    }
+    const put = (id: string) => call('PUT', `${base}/${id}`, { json: JSON.stringify({ ...CONTRACT.packs.dusk, id }) });
+    const [a, b] = await Promise.all([put('last-a'), put('last-b')]);
+    expect([a.status, b.status].sort()).toEqual([201, 409]);
+    expect([a.body.code, b.body.code]).toContain('library_full');
+    expect(await prisma.householdTheme.count({ where: { deleted: false } })).toBe(24);
+  });
+
+  it('the list revision is the highest revision among the themes it returns', async () => {
+    await call('PUT', `${base}/dusk`, { json: JSON.stringify(CONTRACT.packs.dusk) });
+    await call('PUT', `${base}/sunrise`, { json: JSON.stringify(CONTRACT.packs.sunrise) });
+    await call('DELETE', `${base}/dusk`);
+    const list = await fetch(base);
+    const body = (await list.json()) as { revision: number; themes: Array<{ revision: number }> };
+    expect(body.revision).toBe(Math.max(...body.themes.map((t) => t.revision)));
+    expect(list.headers.get('etag')).toBe(`"themes-${body.revision}"`);
+  });
+
+  it('unknown paths and methods under /api/themes are JSON 404s', async () => {
+    for (const [method, url] of [
+      ['GET', `${base}/a/b`],
+      ['POST', base],
+      ['PATCH', `${base}/dusk`],
+    ] as const) {
+      const r = await call(method, url);
+      expect(r.status, `${method} ${url}`).toBe(404);
+      expect(r.body.error).toMatch(/^Unknown API route: \/api\/themes/);
+    }
   });
 
   it('forgets the oldest tombstones beyond 100', async () => {

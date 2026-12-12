@@ -943,7 +943,6 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         Toast.makeText(requireContext(), reason, Toast.LENGTH_SHORT).show()
     }
 
-    /** A small picture of a theme pack variant: its canvas with a card, two text lines and an [accent] pill, in its [corners]. */
     /**
      * One theme picker tile: the pack's preview, its name in its own font, its font and corners (and
      * author for a library theme). A library theme this kiosk couldn't load shows why and can't be
@@ -997,8 +996,11 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             isFocusable = true
             contentDescription = "${choice.name} theme pack" + if (isSelected) ", selected" else ""
             setOnClickListener {
-                if (choice.id == repo.uiStateFlow.value.activeThemePackId) return@setOnClickListener
-                // Saved for the profile this card shows; refused while locked or once another lifter is active.
+                val st = repo.uiStateFlow.value
+                // Against the stored choice of the profile this card shows: Classic must clear a deleted
+                // or rejected theme's choice.
+                if (ThemeChoices.isCurrentChoice(choice.id, cardUserId?.let { st.themePackByUser[it] })) return@setOnClickListener
+                // Saved for that profile; refused while locked or once another lifter is active.
                 if (!repo.setThemePack(cardUserId, choice.id)) themePackNotSavedToast(cardUserId)
                 bodyContainer.postDelayed({ if (isAdded) refreshChromeAndBody() }, 150L)
             }
@@ -1045,6 +1047,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         }
     }
 
+    /** A small picture of a theme pack variant: its canvas with a card, two text lines and an [accent] pill, in its [corners]. */
     private fun makeThemePackPreview(colors: Map<ThemeColorKey, Int>, accent: Int, corners: ThemeCorners): View {
         val d = resources.displayMetrics.density
         val canvas = colors.getValue(ThemeColorKey.CANVAS)

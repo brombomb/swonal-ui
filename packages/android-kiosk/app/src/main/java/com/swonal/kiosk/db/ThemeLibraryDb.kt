@@ -77,7 +77,9 @@ private fun purgeTombstonesUnlocked(c: SQLiteConnection) {
 }
 
 suspend fun SwonalDatabase.themeLibrarySnapshot(): ThemeLibrarySnapshot = withDb { c ->
-    ThemeLibrarySnapshot(themeRevisionUnlocked(c), allThemesUnlocked(c))
+    // The revision is the highest of the rows read, so the list and its revision always agree.
+    val themes = allThemesUnlocked(c)
+    ThemeLibrarySnapshot(themes.maxOfOrNull { it.revision } ?: 0L, themes)
 }
 
 /**
@@ -91,9 +93,19 @@ suspend fun SwonalDatabase.replaceThemeLibrary(records: List<LibraryThemeRecord>
     setSettingUnlocked(c, THEME_LIBRARY_ETAG_SETTING, etag.orEmpty())
 }
 
-/** The server URL the library was last fetched from and its ETag ("" when none). */
+/**
+ * The server URL the library is a copy of and its ETag; both null once the library was written here
+ * (standalone), since it no longer matches any server's.
+ */
 suspend fun SwonalDatabase.themeLibrarySource(): Pair<String?, String?> =
-    getSetting(THEME_LIBRARY_SOURCE_SETTING) to getSetting(THEME_LIBRARY_ETAG_SETTING)?.takeIf { it.isNotEmpty() }
+    getSetting(THEME_LIBRARY_SOURCE_SETTING)?.takeIf { it.isNotEmpty() } to
+        getSetting(THEME_LIBRARY_ETAG_SETTING)?.takeIf { it.isNotEmpty() }
+
+/** A local write: the library is this kiosk's own now, not a copy of a server's (no source, no ETag). */
+private fun SwonalDatabase.forgetThemeSourceUnlocked(c: SQLiteConnection) {
+    setSettingUnlocked(c, THEME_LIBRARY_SOURCE_SETTING, "")
+    setSettingUnlocked(c, THEME_LIBRARY_ETAG_SETTING, "")
+}
 
 internal const val THEME_LIBRARY_SOURCE_SETTING = "theme_library_source"
 internal const val THEME_LIBRARY_ETAG_SETTING = "theme_library_etag"
@@ -113,6 +125,7 @@ class DbThemeLibraryStore(private val db: SwonalDatabase) : ThemeLibraryStore {
             ThemePutDecision.Create, ThemePutDecision.Replace -> {
                 val stored = write.copy(revision = themeRevisionUnlocked(c) + 1)
                 writeThemeUnlocked(c, stored)
+                db.run { forgetThemeSourceUnlocked(c) }
                 decision to stored
             }
             else -> decision to existing
@@ -130,6 +143,7 @@ class DbThemeLibraryStore(private val db: SwonalDatabase) : ThemeLibraryStore {
         )
         writeThemeUnlocked(c, tombstone)
         purgeTombstonesUnlocked(c)
+        db.run { forgetThemeSourceUnlocked(c) }
         true to tombstone
     }
 }

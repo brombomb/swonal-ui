@@ -16,7 +16,7 @@
  * - Ratios print like Java's `%.2f` (half up on the shortest decimal form).
  * - Objects are Maps and id lists are Sets: `__proto__` or `constructor` is just text.
  */
-import { JsonValue, parseStrictJson, quoteJsonString, plainInt } from './strictJson';
+import { hasLoneSurrogate, hasLoneSurrogateText, JsonValue, parseStrictJson, quoteJsonString, plainInt } from './strictJson';
 import {
   ACCENT_SWATCHES,
   BUILT_IN_ID_SET,
@@ -32,6 +32,7 @@ import {
   FIXED,
   FONT_FAMILY_IDS,
   FORMAT,
+  LONE_SURROGATE,
   MAX_AUTHOR_LENGTH,
   MAX_BYTES,
   MAX_NAME_LENGTH,
@@ -553,6 +554,8 @@ export function parseThemePack(text: string): ThemePackParseResult {
   if (text.length > MAX_BYTES || javaUtf8Length(text) > MAX_BYTES) return rejected('larger than 64 KiB');
   const parsed = parseStrictJson(text);
   if (parsed === null || parsed.kind !== 'object') return rejected('not a JSON object');
+  // Half of a surrogate pair (a broken escape, say) can't be stored or shown as text.
+  if (hasLoneSurrogateText(text) || hasLoneSurrogate(parsed)) return rejected(LONE_SURROGATE);
   const root = parsed.entries;
 
   if (stringField(root, 'format') !== FORMAT) return rejected(`format must be "${FORMAT}"`);

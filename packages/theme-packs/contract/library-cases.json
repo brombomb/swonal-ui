@@ -366,6 +366,16 @@
           }
         },
         {
+          "op": "put",
+          "id": "dusk",
+          "raw": "{\"format\":\"swonal-theme\",\"schemaVersion\":1,\"id\":\"dusk\",\"name\":\"Dusk \\ud800\",\"version\":1,\"dark\":{}}",
+          "expect": {
+            "status": 400,
+            "code": "invalid",
+            "error": "text must not contain a lone surrogate (half of a character pair, as an unpaired escape writes)"
+          }
+        },
+        {
           "op": "list",
           "expect": {
             "status": 200,
@@ -425,6 +435,16 @@
         {
           "op": "validate",
           "rawBody": "not json",
+          "expect": {
+            "status": 400,
+            "code": "bad_request"
+          }
+        },
+        {
+          "op": "put",
+          "id": "dusk",
+          "pack": "dusk",
+          "contentType": "text/plain",
           "expect": {
             "status": 400,
             "code": "bad_request"

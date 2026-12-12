@@ -439,6 +439,18 @@
         "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Kevin\",\n    \"dark\": {}\n}"
     },
     {
+        "file": "lone-low-surrogate-in-unknown-key.json",
+        "ok": false,
+        "reason": "text must not contain a lone surrogate (half of a character pair, as an unpaired escape writes)",
+        "failures": []
+    },
+    {
+        "file": "lone-surrogate-in-a-key.json",
+        "ok": false,
+        "reason": "text must not contain a lone surrogate (half of a character pair, as an unpaired escape writes)",
+        "failures": []
+    },
+    {
         "file": "minimal.json",
         "ok": true,
         "warnings": [],
@@ -500,9 +512,9 @@
     },
     {
         "file": "name-lone-surrogate.json",
-        "ok": true,
-        "warnings": [],
-        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"surrogate\",\n    \"name\": \"A\ud800\",\n    \"version\": 1,\n    \"author\": \"\",\n    \"dark\": {}\n}"
+        "ok": false,
+        "reason": "text must not contain a lone surrogate (half of a character pair, as an unpaired escape writes)",
+        "failures": []
     },
     {
         "file": "name-number.json",
@@ -732,6 +744,12 @@
         "ok": false,
         "reason": "larger than 64 KiB",
         "failures": []
+    },
+    {
+        "file": "surrogate-pair-escaped-ok.json",
+        "ok": true,
+        "warnings": [],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"pair\",\n    \"name\": \"Sun 🌅\",\n    \"version\": 1,\n    \"author\": \"\",\n    \"dark\": {}\n}"
     },
     {
         "file": "too-deep.json",

@@ -310,6 +310,14 @@ object ThemeChoices {
         return library.firstOrNull { it.id == key }?.pack ?: ThemePacks.CLASSIC
     }
 
+    /**
+     * Whether tapping [choiceId] would change nothing for a profile whose stored id is [storedId]
+     * (null = none, i.e. Classic). Compared with the stored id, not the shown pack: a profile on a
+     * deleted or rejected theme shows Classic, and tapping Classic must still clear that choice.
+     */
+    fun isCurrentChoice(choiceId: String, storedId: String?): Boolean =
+        choiceId == (storedId?.trim()?.takeIf { it.isNotEmpty() } ?: ThemePacks.CLASSIC_ID)
+
     /** Built-ins first (in their order), then every live library theme by name (case-insensitive), then id. */
     fun pickerChoices(library: List<ThemeLibraryEntry>): List<ThemeChoice> =
         ThemePacks.BUILT_IN.map { ThemeChoice(it.id, it.name, it.author, builtIn = true, pack = it, error = null) } +

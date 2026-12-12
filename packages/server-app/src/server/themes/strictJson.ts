@@ -259,3 +259,31 @@ export function plainInt(literal: string): number | null {
   if (n < -2147483648 || n > 2147483647) return null;
   return n === 0 ? 0 : n; // "-0" is 0, as in Kotlin
 }
+
+/** Whether [text] holds a high surrogate not followed by a low one, or a low one not after a high one. */
+export function hasLoneSurrogateText(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const next = text.charCodeAt(i + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
+      i++;
+    } else if (c >= 0xdc00 && c <= 0xdfff) return true;
+  }
+  return false;
+}
+
+/** Whether any key or string anywhere in [value] holds a lone surrogate (escapes decoded). */
+export function hasLoneSurrogate(value: JsonValue): boolean {
+  switch (value.kind) {
+    case 'object':
+      for (const [k, v] of value.entries) if (hasLoneSurrogateText(k) || hasLoneSurrogate(v)) return true;
+      return false;
+    case 'array':
+      return value.items.some(hasLoneSurrogate);
+    case 'string':
+      return hasLoneSurrogateText(value.value);
+    default:
+      return false;
+  }
+}

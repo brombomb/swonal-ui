@@ -36,7 +36,8 @@ sealed class ThemePackParseResult {
  * ```
  *
  * The text must be strict JSON ([StrictJson]: what any JSON parser reads, the same way), and
- * `schemaVersion` and `version` plain integers (`1`, not `1.0` or `1e0`), so the home server's port of
+ * `schemaVersion` and `version` plain integers (`1`, not `1.0` or `1e0`), with no lone surrogate in any
+ * key or text ([LONE_SURROGATE]), so the home server's port of
  * this codec (server-app `themePackCodec.ts`) accepts exactly the same files.
  *
  * Colors are `#RRGGBB` or `#AARRGGBB` (alpha first, as Android writes them). `dark` is required and
@@ -66,6 +67,9 @@ object ThemePackCodec {
 
     /** The warnings [parse] can return (the value isn't echoed: it may be long or hold hidden characters). */
     const val UNKNOWN_FONT_WARNING = "typography.family is not a font this app has, so Inter is used"
+    /** Any key or text in the file holding half of a UTF-16 surrogate pair (e.g. an unpaired escape). */
+    const val LONE_SURROGATE = "text must not contain a lone surrogate (half of a character pair, as an unpaired escape writes)"
+
     const val UNKNOWN_CORNERS_WARNING = "shape.corners is not a corner style this app has, so standard corners are used"
 
     private val ID_PATTERN = Regex("^[a-z0-9][a-z0-9-]{0,39}$")
@@ -96,6 +100,8 @@ object ThemePackCodec {
         if (!StrictJson.isValid(text)) return rejected("not a JSON object")
         val root = runCatching { Json.parseToJsonElement(text) }.getOrNull() as? JsonObject
             ?: return rejected("not a JSON object")
+        // Half of a surrogate pair (a broken escape, say) can't be stored or shown as text.
+        if (StrictJson.hasLoneSurrogate(text) || StrictJson.hasLoneSurrogate(root)) return rejected(LONE_SURROGATE)
 
         if (root.string("format") != FORMAT) return rejected("format must be \"$FORMAT\"")
         if (root.int("schemaVersion") != SCHEMA_VERSION) return rejected("schemaVersion must be $SCHEMA_VERSION")

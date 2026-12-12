@@ -33,6 +33,30 @@ object StrictJson {
     /** [literal] (a JSON number as written) as an Int when it is a plain integer in Int range, else null. */
     fun plainInt(literal: String): Int? = if (INTEGER.matches(literal)) literal.toIntOrNull() else null
 
+    /** Whether [text] holds a high surrogate not followed by a low one, or a low one not after a high one. */
+    fun hasLoneSurrogate(text: String): Boolean {
+        var i = 0
+        while (i < text.length) {
+            val c = text[i]
+            if (c.isHighSurrogate()) {
+                if (i + 1 >= text.length || !text[i + 1].isLowSurrogate()) return true
+                i += 2
+                continue
+            }
+            if (c.isLowSurrogate()) return true
+            i++
+        }
+        return false
+    }
+
+    /** Whether any key or string anywhere in [element] holds a lone surrogate (escapes decoded). */
+    fun hasLoneSurrogate(element: JsonElement): Boolean = when (element) {
+        is JsonObject -> element.any { (k, v) -> hasLoneSurrogate(k) || hasLoneSurrogate(v) }
+        is JsonArray -> element.any { hasLoneSurrogate(it) }
+        JsonNull -> false
+        is JsonPrimitive -> element.isString && hasLoneSurrogate(element.content)
+    }
+
     fun canonical(element: JsonElement): String = StringBuilder().also { appendCanonical(it, element) }.toString()
 
     private fun appendCanonical(out: StringBuilder, element: JsonElement) {

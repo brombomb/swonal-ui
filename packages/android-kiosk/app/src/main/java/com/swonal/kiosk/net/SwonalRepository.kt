@@ -8798,6 +8798,8 @@ class SwonalRepository(
      * the same way a pick from the picker does.
      */
     suspend fun refreshThemeLibrary() {
+        // Overlapping refreshes: only the latest one started publishes, so an older read never lands last.
+        val mine = themeRefreshSeq.incrementAndGet()
         val snapshot = runCatching { localDb.themeLibrarySnapshot() }.getOrNull() ?: return
         val entries = withContext(Dispatchers.Default) {
             val live = snapshot.themes.filter { !it.deleted }
@@ -8806,8 +8808,13 @@ class SwonalRepository(
                 ThemeLibraryEntry.of(record) { json -> themeParseCache.getOrPut(json) { ThemePackCodec.parse(json) } }
             }
         }
-        _uiStateFlow.update { if (it.themeLibrary == entries) it else it.copy(themeLibrary = entries) }
+        synchronized(themeRefreshSeq) {
+            if (mine != themeRefreshSeq.get()) return
+            _uiStateFlow.update { if (it.themeLibrary == entries) it else it.copy(themeLibrary = entries) }
+        }
     }
+
+    private val themeRefreshSeq = java.util.concurrent.atomic.AtomicLong(0L)
 
     /** After the library changed here or was fetched from the home server: publish it and tell the local Companion. */
     suspend fun onThemeLibraryChanged(revision: Long) {

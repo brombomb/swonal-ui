@@ -21,7 +21,7 @@ The kiosk reads theme pack files with `ThemePackCodec.kt` (packages/android-kios
 
 Each case starts with an empty library and runs its steps in order.
 
-- `{"op": "put", "id": <address id>, "pack": <name in packs>, "set": {...}, "style": "pretty" | "compact" | "reordered", "padBytes": n}`: sends `{"json": <text>}` where text is `{...packs[pack], ...set}` (plus a `"zz"` key of n `x` characters when padBytes is set), written compact (the default), indented, or with its keys in reverse order. `"raw": "<text>"` sends that text instead; `"body": <any JSON>` sends that body as is, and `"rawBody": "<text>"` sends that text as the request body (not JSON, say).
+- `{"op": "put", "id": <address id>, "pack": <name in packs>, "set": {...}, "style": "pretty" | "compact" | "reordered", "padBytes": n}`: sends `{"json": <text>}` where text is `{...packs[pack], ...set}` (plus a `"zz"` key of n `x` characters when padBytes is set), written compact (the default), indented, or with its keys in reverse order. `"raw": "<text>"` sends that text instead; `"body": <any JSON>` sends that body as is, and `"rawBody": "<text>"` sends that text as the request body (not JSON, say). `"contentType"` replaces the `application/json` Content-Type (a body sent as anything else counts as no body, on both servers).
 - `{"op": "validate", ...}`: the same body to `POST /api/themes/validate`.
 - `{"op": "get" | "delete", "id": ...}` and `{"op": "list"}`.
 - `{"op": "fill", "count": n, "prefix": p}`: stores n themes `p-1` ... `p-n` (copies of `packs.dusk`), each expected to answer 201.

@@ -130,9 +130,15 @@ class ThemeLibraryContractTest {
 
     private data class Reply(val status: Int, val body: JsonObject, val etag: String?)
 
-    private fun call(method: String, path: String, body: String? = null, headers: Map<String, String> = emptyMap()): Reply {
+    private fun call(
+        method: String,
+        path: String,
+        body: String? = null,
+        headers: Map<String, String> = emptyMap(),
+        contentType: String = "application/json; charset=utf-8"
+    ): Reply {
         val req = Request.Builder().url("http://127.0.0.1:${server.listeningPort}/api/themes$path")
-            .method(method, body?.toRequestBody(jsonType))
+            .method(method, body?.toRequestBody(contentType.toMediaType()))
             .apply { headers.forEach { (k, v) -> header(k, v) } }
             .build()
         http.newCall(req).execute().use { resp ->
@@ -161,14 +167,16 @@ class ThemeLibraryContractTest {
         step["rawBody"]?.jsonPrimitive?.content ?: step["body"]?.let { Json.encodeToString(JsonElement.serializer(), it) }
             ?: Json.encodeToString(JsonObject.serializer(), buildJsonObject { put("json", packText(step)) })
 
+    private fun type(step: JsonObject) = step["contentType"]?.jsonPrimitive?.content ?: "application/json; charset=utf-8"
+
     private fun run(step: JsonObject): Reply {
         val id = step["id"]?.jsonPrimitive?.content
         return when (val op = step.getValue("op").jsonPrimitive.content) {
             "list" -> call("GET", "")
             "get" -> call("GET", "/$id")
             "delete" -> call("DELETE", "/$id")
-            "put" -> call("PUT", "/$id", body(step))
-            "validate" -> call("POST", "/validate", body(step))
+            "put" -> call("PUT", "/$id", body(step), contentType = type(step))
+            "validate" -> call("POST", "/validate", body(step), contentType = type(step))
             else -> error("unknown op $op")
         }
     }
@@ -330,6 +338,11 @@ class ThemeLibraryContractTest {
         // The profile shows Classic and keeps its choice.
         assertEquals(ThemePacks.CLASSIC_ID, repo.uiStateFlow.value.activeThemePackId)
         assertEquals("glare", repo.uiStateFlow.value.themePackByUser[user.id])
+        // Classic clears the dead choice (the picker compares with the stored id).
+        assertTrue(!com.swonal.kiosk.theme.ThemeChoices.isCurrentChoice("classic", repo.uiStateFlow.value.themePackByUser[user.id]))
+        repo.setThemePack(user.id, "classic")
+        assertNull(repo.uiStateFlow.value.themePackByUser[user.id])
+        assertNull(prefs.getThemePackId(user.id))
         // Picking an unusable theme does nothing.
         repo.setThemePack(user.id, "moved")
         assertNull(repo.uiStateFlow.value.themePackByUser[user.id]?.takeIf { it == "moved" })

@@ -255,7 +255,7 @@ class SafetySpineFontsTest {
     /**
      * Outside the theme package and the repository, a pack's font or corners may only be read in
      * the places listed here: the gated main-screen palette, the fonts it applies, and the picker's
-     * per-pack previews. Anything else (reading the active pack's style, resolving a palette by pack,
+     * per-pack previews (each theme tile, built-in or library, in `makeThemeChoiceTile`). Anything else (reading the active pack's style, resolving a palette by pack,
      * a pack-family face) could show a pack's style that hasn't passed the weight-off gate.
      */
     @Test
@@ -265,9 +265,9 @@ class SafetySpineFontsTest {
         val rules = listOf(
             Triple("the active pack", Regex("""activeThemePack\b"""), setOf("$main:renderThemePalette", "$main:applyHeldThemeStyle")),
             Triple("a palette resolved by mode, accent and pack", Regex("""SwonalThemeTokens\.resolve\((?!"dark", "#00F0FF"\))|resolveVariant\("""), emptySet()),
-            Triple("a face from a given family", Regex("""SwonalFonts\.sans\("""), setOf("$main:applyUiFonts", "$main:profilePill", "$settings:renderProfilesTab")),
+            Triple("a face from a given family", Regex("""SwonalFonts\.sans\("""), setOf("$main:applyUiFonts", "$main:profilePill", "$settings:makeThemeChoiceTile")),
             Triple("a pack's font or corners", Regex("""\bpack\.(fontFamily|corners)\b|ThemePacks\.\w+(\([^)]*\))?\.(fontFamily|corners)\b|ThemeStyle\.of\("""),
-                setOf("$main:renderThemePalette", "$main:applyHeldThemeStyle", "$settings:renderProfilesTab")),
+                setOf("$main:renderThemePalette", "$main:applyHeldThemeStyle", "$settings:makeThemeChoiceTile")),
             Triple("a scaled radius", Regex("""\.radiusDp\("""), setOf("$settings:makeThemePackPreview")),
             Triple("the gate's decision", Regex("""ThemeStyleGate\.update\("""), setOf("$main:renderThemePalette"))
         )
@@ -281,7 +281,7 @@ class SafetySpineFontsTest {
             }
         }
         // The allow-list is used (a stale entry would hide nothing, but says the code moved).
-        assertTrue(seen.containsAll(setOf("$main:renderThemePalette", "$main:applyUiFonts", "$main:profilePill", "$settings:renderProfilesTab", "$settings:makeThemePackPreview")), "$seen")
+        assertTrue(seen.containsAll(setOf("$main:renderThemePalette", "$main:applyUiFonts", "$main:profilePill", "$settings:makeThemeChoiceTile", "$settings:makeThemePackPreview")), "$seen")
         // In the repository, only KioskUiState resolves by pack, for palette() (which callers gate).
         val repo = source("net/SwonalRepository.kt")
         assertEquals(1, Regex("""SwonalThemeTokens\.resolve\(""").findAll(repo).count())

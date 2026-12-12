@@ -1,5 +1,6 @@
 import { NextFunction, Request, Response, Router } from 'express';
 import { PrismaClient } from '@prisma/client';
+import { isRequestAuthenticated } from '../services/authService';
 import { BODY_ERROR, errorResponse, ThemeApiResponse, ThemeLibrary } from '../themes/themeLibrary';
 
 /**
@@ -68,20 +69,37 @@ export function createThemeRouter(prisma: PrismaClient, onChanged: (revision: nu
     }
   });
 
+  // Any other path or method under /api/themes: a JSON 404, as the kiosk's embedded server answers.
+  router.all('*', (req, res) => {
+    res.status(404).json({ error: `Unknown API route: ${req.baseUrl}${req.path}` });
+  });
+
   return router;
 }
 
 /**
- * A request body that isn't JSON (express.json fails before the router runs) answers like any other
- * body without the pack text: 400 `bad_request`, as the kiosk's embedded server does, not the
- * server's generic 500. Mount after the theme router, on the same path.
+ * Errors under /api/themes. A request body that isn't JSON (express.json fails before the router runs)
+ * answers like any other body without the pack text: 400 `bad_request`, as the kiosk's embedded
+ * server does, not the server's generic 500 (after the passcode check: 401 first). Any other error is
+ * a plain 500 that doesn't echo internals. Mount after the theme router, on the same path.
  */
-export function themeBodyErrorHandler(err: unknown, _req: Request, res: Response, next: NextFunction) {
+export function themeBodyErrorHandler(err: unknown, req: Request, res: Response, _next: NextFunction) {
+  // The body is parsed before the passcode check runs: an unauthenticated request gets the 401 first.
+  if (!isRequestAuthenticated(req)) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
   const type = (err as { type?: unknown } | null)?.type;
   if (type === 'entity.parse.failed') {
     const r = errorResponse(400, 'bad_request', BODY_ERROR);
     res.status(r.status).json(r.body);
     return;
   }
-  next(err);
+  if (type === 'entity.too.large') {
+    res.status(413).json({ error: 'Body exceeds max limit', code: 'too_large', reasons: ['Body exceeds max limit'], warnings: [] });
+    return;
+  }
+  // Anything else: logged here, and a plain 500 that doesn't echo internals (paths, SQL) to the client.
+  console.error('[themes]', err);
+  res.status(500).json({ error: 'Internal server error', code: 'internal', reasons: ['Internal server error'], warnings: [] });
 }

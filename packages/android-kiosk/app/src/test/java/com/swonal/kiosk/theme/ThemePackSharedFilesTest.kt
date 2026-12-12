@@ -40,6 +40,7 @@ class ThemePackSharedFilesTest {
             put("maxNameLength", ThemePackCodec.MAX_NAME_LENGTH)
             put("maxAuthorLength", ThemePackCodec.MAX_AUTHOR_LENGTH)
             put("strictJsonMaxDepth", StrictJson.MAX_DEPTH)
+            put("loneSurrogateReason", ThemePackCodec.LONE_SURROGATE)
             put("warnings", buildJsonObject {
                 put("unknownFont", ThemePackCodec.UNKNOWN_FONT_WARNING)
                 put("unknownCorners", ThemePackCodec.UNKNOWN_CORNERS_WARNING)

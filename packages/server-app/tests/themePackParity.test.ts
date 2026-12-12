@@ -44,6 +44,7 @@ describe('theme pack constants match the kiosk', () => {
     expect(C.MAX_NAME_LENGTH).toBe(k.maxNameLength);
     expect(C.MAX_AUTHOR_LENGTH).toBe(k.maxAuthorLength);
     expect(32).toBe(k.strictJsonMaxDepth);
+    expect(C.LONE_SURROGATE).toBe(k.loneSurrogateReason);
     expect(C.UNKNOWN_FONT_WARNING).toBe(k.warnings.unknownFont);
     expect(C.UNKNOWN_CORNERS_WARNING).toBe(k.warnings.unknownCorners);
     expect([...C.COLOR_KEYS]).toEqual(k.colorKeys);

@@ -73,7 +73,9 @@ class CloudSyncManager(
     /** After the theme library was replaced with the home server's (its new [revision]). */
     private val onThemeLibraryChanged: suspend (revision: Long) -> Unit = {},
     /** A monotonic clock in ms, for the wait after a server without the theme library (tests set it). */
-    private val elapsedMs: () -> Long = { System.nanoTime() / 1_000_000L }
+    private val elapsedMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    /** How long a burst of themes_updated events is collected into one fetch. */
+    private val themeDebounceMs: Long = 1500L
 ) {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val client: OkHttpClient = httpClientOverride ?: OkHttpClient.Builder().apply {
@@ -147,6 +149,8 @@ class CloudSyncManager(
 
     fun stop() {
         running.set(false)
+        themeDebounceJob?.cancel()
+        themeDebounceJob = null
         debounceJob?.cancel()
         periodicJob?.cancel()
         wsLoopJob?.cancel()
@@ -169,7 +173,14 @@ class CloudSyncManager(
         }
     }
 
-    suspend fun syncNow(): Result<Unit> = syncMutex.withLock {
+    /**
+     * Pushes and pulls under the sync lock, then (outside the lock, in its own job) checks the theme
+     * library: a conditional GET, a 304 until it changes, whose failures never fail the sync and whose
+     * wait never holds up the next sync, a queued workout or a restore.
+     */
+    suspend fun syncNow(): Result<Unit> = syncNowLocked().also { if (it.isSuccess) requestThemeLibrarySync() }
+
+    private suspend fun syncNowLocked(): Result<Unit> = syncMutex.withLock {
         if (!isEnabled()) {
             return Result.failure(IllegalStateException("Sync mode is Standalone"))
         }
@@ -219,10 +230,57 @@ class CloudSyncManager(
         }.onFailure { err ->
             onStatusUpdate(false, pending, lastSyncedAtMs, err.message ?: "Sync unreachable")
         }
-        // The theme library rides along with every sync (a conditional GET: a 304 until it changes).
-        // Its own failures never fail the sync.
-        if (res.isSuccess) runCatching { syncThemeLibrary() }
         return res
+    }
+
+    private val themeJobLock = Any()
+    @Volatile
+    private var themeJob: Job? = null
+    @Volatile
+    private var themeDebounceJob: Job? = null
+    @Volatile
+    private var themeAgain = false
+    @Volatile
+    private var themeAgainForce = false
+
+    /**
+     * Runs [syncThemeLibrary] in its own job, one at a time: a request while one runs makes it run
+     * once more afterwards (not once per request).
+     */
+    fun requestThemeLibrarySync(force: Boolean = false) {
+        if (!isEnabled()) return
+        synchronized(themeJobLock) {
+            if (themeJob?.isActive == true) {
+                themeAgain = true
+                themeAgainForce = themeAgainForce || force
+                return
+            }
+            themeJob = scope.launch(Dispatchers.IO) {
+                var nextForce = force
+                while (true) {
+                    runCatching { syncThemeLibrary(nextForce) }
+                    synchronized(themeJobLock) {
+                        if (!themeAgain) {
+                            themeJob = null
+                            return@launch
+                        }
+                        themeAgain = false
+                        nextForce = themeAgainForce
+                        themeAgainForce = false
+                    }
+                }
+            }
+        }
+    }
+
+    /** A themes_updated event: collected for [themeDebounceMs], so a burst (a bulk import) is one fetch. */
+    internal fun onThemesUpdatedEvent() {
+        if (!isEnabled()) return
+        themeDebounceJob?.cancel()
+        themeDebounceJob = scope.launch(Dispatchers.IO) {
+            delay(themeDebounceMs)
+            requestThemeLibrarySync()
+        }
     }
 
     /** What [syncThemeLibrary] did. */
@@ -240,10 +298,12 @@ class CloudSyncManager(
      * on a 200 it replaces the local library with the server's, tombstones included, and calls
      * [onThemeLibraryChanged]. The repository then re-validates every pack with this app's codec.
      *
-     * A server without the endpoint (404, an older server-app) means an empty library: the local copy
-     * is cleared (no error shown) and the server isn't asked again for [THEMES_UNSUPPORTED_RETRY_MS]
-     * unless [force] (a new sync socket: the server may have been updated). Any other failure keeps the
-     * last library.
+     * A server without the endpoint (404, an older server-app) means no library to mirror: a copy of a
+     * server's library is cleared, themes made on this kiosk (standalone, so no source) are kept, no
+     * error is shown, and the server isn't asked again for [THEMES_UNSUPPORTED_RETRY_MS] unless [force]
+     * (a new sync socket: the server may have been updated). Any other failure keeps the library. The
+     * first 200 from a server replaces whatever the kiosk had, its own themes included (the kiosk
+     * never uploads themes).
      */
     suspend fun syncThemeLibrary(force: Boolean = false): ThemeSyncOutcome = themesMutex.withLock {
         if (!isEnabled()) return ThemeSyncOutcome.SKIPPED
@@ -274,8 +334,11 @@ class CloudSyncManager(
             ThemeFetch.Failed -> ThemeSyncOutcome.FAILED
             ThemeFetch.Missing -> {
                 themesUnsupported = base to (elapsedMs() + THEMES_UNSUPPORTED_RETRY_MS)
-                val hadThemes = db.themeLibrarySnapshot().themes.isNotEmpty()
-                if (source != base || hadThemes) {
+                // A copy of a server's library goes (that server, or the one it came from, has none
+                // to offer now). Themes made on this kiosk (no source) stay: only a library this
+                // server actually sends (a 200) replaces them.
+                if (source != null) {
+                    val hadThemes = db.themeLibrarySnapshot().themes.isNotEmpty()
                     db.replaceThemeLibrary(emptyList(), base, null)
                     if (hadThemes) onThemeLibraryChanged(0L)
                 }
@@ -510,7 +573,7 @@ class CloudSyncManager(
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 wsConnected = true
                 // A (re)connect may follow a server update or missed themes_updated events.
-                scope.launch(Dispatchers.IO) { runCatching { syncThemeLibrary(force = true) } }
+                requestThemeLibrarySync(force = true)
                 scope.launch(Dispatchers.IO) {
                     val dirty = runCatching { db.countDirtySyncRows() }.getOrDefault(0)
                     onStatusUpdate(true, dirty, lastSyncedAtMs, null)
@@ -522,7 +585,7 @@ class CloudSyncManager(
                 when (obj["type"]?.jsonPrimitive?.contentOrNull) {
                     "sync_poke" -> requestDebouncedSync()
                     // The library changed on the server: fetch it (a 304 if this kiosk already has it).
-                    "themes_updated" -> scope.launch(Dispatchers.IO) { runCatching { syncThemeLibrary() } }
+                    "themes_updated" -> onThemesUpdatedEvent()
                     "workout_queued" -> {
                         val wEl = obj["workout"] ?: return
                         val payload = runCatching {

@@ -134,8 +134,25 @@
     },
     {
       "file": "name-lone-surrogate.json",
+      "ok": false,
+      "reason": "text must not contain a lone surrogate"
+    },
+    {
+      "file": "lone-low-surrogate-in-unknown-key.json",
+      "ok": false,
+      "reason": "text must not contain a lone surrogate",
+      "note": "anywhere in the file, not only in fields the codec reads"
+    },
+    {
+      "file": "lone-surrogate-in-a-key.json",
+      "ok": false,
+      "reason": "text must not contain a lone surrogate"
+    },
+    {
+      "file": "surrogate-pair-escaped-ok.json",
       "ok": true,
-      "warnings": []
+      "warnings": [],
+      "note": "an escaped pair is one character (an emoji)"
     },
     {
       "file": "name-40-chars.json",

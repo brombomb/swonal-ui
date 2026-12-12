@@ -13,6 +13,9 @@ export const MAX_NAME_LENGTH = 40;
 export const MAX_AUTHOR_LENGTH = 60;
 
 export const UNKNOWN_FONT_WARNING = 'typography.family is not a font this app has, so Inter is used';
+/** Any key or text in the file holding half of a UTF-16 surrogate pair (e.g. an unpaired escape). */
+export const LONE_SURROGATE =
+  'text must not contain a lone surrogate (half of a character pair, as an unpaired escape writes)';
 export const UNKNOWN_CORNERS_WARNING =
   'shape.corners is not a corner style this app has, so standard corners are used';
 

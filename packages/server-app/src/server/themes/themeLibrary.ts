@@ -136,10 +136,9 @@ export class ThemeLibrary {
   }
 
   async list(): Promise<ThemeApiResponse> {
-    const [rows, revision] = await Promise.all([
-      this.prisma.householdTheme.findMany({ orderBy: { id: 'asc' } }),
-      libraryRevision(this.prisma),
-    ]);
+    const rows = await this.prisma.householdTheme.findMany({ orderBy: { id: 'asc' } });
+    // The revision is the highest of the rows read (one query), so the list and its ETag always agree.
+    const revision = rows.reduce((max, r) => Math.max(max, r.revision), 0);
     // Sorted by UTF-16 code units, as the kiosk sorts (SQLite's ORDER BY is byte order).
     const themes = rows.map(toRecord).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     return { status: 200, body: { revision, maxThemes: LIBRARY.maxThemes, themes } };

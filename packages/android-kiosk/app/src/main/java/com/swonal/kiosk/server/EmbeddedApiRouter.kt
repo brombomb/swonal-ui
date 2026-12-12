@@ -189,6 +189,13 @@ class EmbeddedApiRouter(
      */
     private suspend fun handleThemes(session: IHTTPSession, m: Method, segs: List<String>): Response {
         val store = repo.themeLibraryStore
+        // As server-app's express.json(): a body counts only when sent as application/json.
+        // (Read either way, so a keep-alive connection's next request starts where it should.)
+        fun body(): String {
+            val raw = server.readRequestBody(session)
+            val type = session.headers["content-type"]?.substringBefore(';')?.trim()?.lowercase(Locale.US)
+            return if (type == "application/json") raw else ""
+        }
         val serverManaged = repo.prefs.syncMode == com.swonal.kiosk.net.SyncMode.SERVER_SYNC
         val id = segs.getOrNull(2)
         val r: ThemeApiResponse = when {
@@ -203,10 +210,10 @@ class EmbeddedApiRouter(
                     .apply { addHeader("ETag", etag) }
             }
             segs.size == 3 && id == "validate" && m == Method.POST ->
-                ThemeLibraryApi.validate(server.readRequestBody(session))
+                ThemeLibraryApi.validate(body())
             segs.size == 3 && id != null && m == Method.GET -> ThemeLibraryApi.get(store, id)
             segs.size == 3 && id != null && m == Method.PUT ->
-                ThemeLibraryApi.put(store, id, server.readRequestBody(session), serverManaged, IsoTime.nowIso())
+                ThemeLibraryApi.put(store, id, body(), serverManaged, IsoTime.nowIso())
             segs.size == 3 && id != null && m == Method.DELETE -> ThemeLibraryApi.delete(store, id, serverManaged)
             else -> return server.jsonError(Status.NOT_FOUND, "Unknown API route: /${segs.joinToString("/")}")
         }

@@ -6,6 +6,7 @@
     "maxNameLength": 40,
     "maxAuthorLength": 60,
     "strictJsonMaxDepth": 32,
+    "loneSurrogateReason": "text must not contain a lone surrogate (half of a character pair, as an unpaired escape writes)",
     "warnings": {
         "unknownFont": "typography.family is not a font this app has, so Inter is used",
         "unknownCorners": "shape.corners is not a corner style this app has, so standard corners are used"
