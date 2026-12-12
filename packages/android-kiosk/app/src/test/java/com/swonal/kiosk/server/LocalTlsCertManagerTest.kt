@@ -244,6 +244,24 @@ class LocalTlsCertManagerTest {
     }
 
     @Test
+    fun caDownloadMovesToThePreparedCaOnceTheListenerStops(@TempDir tempDir: File) {
+        val tlsDir = File(tempDir, "tls")
+        val clock = Clock(realNow)
+        val manager = LocalTlsCertManager(tlsDir, clock)
+        manager.createServerSocketFactory(listOf("192.168.0.140"))
+        val servedPem = caPem(tlsDir)
+        clock.now = chain(tlsDir)[1].notAfter.time - 10L * day
+        assertTrue(manager.listenerNeedsRefresh(listOf("192.168.0.140")))
+
+        // The old listener stops and the new one hasn't started (or failed to): hand out the new CA,
+        // not the one no listener presents any more.
+        manager.clearServed()
+        assertNotEquals(servedPem, manager.getCaCertificatePem(listOf("192.168.0.140")))
+        assertEquals(caPem(tlsDir), manager.getCaCertificatePem(listOf("192.168.0.140")))
+        assertFalse(manager.listenerNeedsRefresh(listOf("192.168.0.140")))
+    }
+
+    @Test
     fun unsetClockDatesFromTheLastRealTimeSeen(@TempDir tempDir: File) {
         val tlsDir = File(tempDir, "tls")
         val clock = Clock(realNow)
@@ -276,6 +294,57 @@ class LocalTlsCertManagerTest {
         val renewed = chain(tlsDir)[0]
         assertNotEquals(leaf, renewed)
         assertTrue(renewed.notAfter.time > leaf.notAfter.time + 365L * day)
+    }
+
+    @Test
+    fun unsetClockReplacesACaThatRanOutByTheLastRealTimeSeen(@TempDir tempDir: File) {
+        val tlsDir = File(tempDir, "tls")
+        val manager = LocalTlsCertManager(tlsDir, Clock(realNow))
+        manager.ensureKeystore(listOf("192.168.0.140"))
+        val ca = chain(tlsDir)[1]
+        // Last seen set after the CA had run out, but the start that should have renewed it failed.
+        File(tlsDir, "last-real-time.txt").writeText((ca.notAfter.time + day).toString())
+
+        val unset = LocalTlsCertManager(tlsDir, Clock(boot2009))
+        unset.ensureKeystore(listOf("192.168.0.140"))
+        val (leaf, newCa) = chain(tlsDir)
+        assertNotEquals(ca, newCa)
+        leaf.verify(newCa.publicKey)
+        assertTrue(leaf.notBefore.time < leaf.notAfter.time, "leaf ${leaf.notBefore}..${leaf.notAfter}")
+        assertTrue(newCa.notAfter.time > ca.notAfter.time)
+    }
+
+    @Test
+    fun unsetClockKeepsACaStillWithinItsLifetime(@TempDir tempDir: File) {
+        val tlsDir = File(tempDir, "tls")
+        val clock = Clock(realNow)
+        val manager = LocalTlsCertManager(tlsDir, clock)
+        manager.ensureKeystore(listOf("192.168.0.140"))
+        val pem = caPem(tlsDir)
+        clock.now = realNow + 400L * day
+        manager.ensureKeystore(listOf("192.168.0.140")) // remembered
+
+        clock.now = boot2009
+        manager.ensureKeystore(listOf("10.0.0.7"))
+        assertEquals(pem, caPem(tlsDir))
+    }
+
+    @Test
+    fun aClockOnceSetIntoTheFutureDoesntKeepReplacingTheCa(@TempDir tempDir: File) {
+        val tlsDir = File(tempDir, "tls")
+        val clock = Clock(realNow)
+        val manager = LocalTlsCertManager(tlsDir, clock)
+        manager.ensureKeystore(listOf("192.168.0.140"))
+        // One wrong date far in the future gets remembered...
+        File(tlsDir, "last-real-time.txt").writeText((realNow + 20L * 365L * day).toString())
+        // ...until a set clock reads earlier and corrects it.
+        manager.ensureKeystore(listOf("192.168.0.140"))
+        val pem = caPem(tlsDir)
+        clock.now = boot2009
+        manager.ensureKeystore(listOf("192.168.0.140"))
+        clock.now = realNow
+        manager.ensureKeystore(listOf("192.168.0.140"))
+        assertEquals(pem, caPem(tlsDir))
     }
 
     @Test

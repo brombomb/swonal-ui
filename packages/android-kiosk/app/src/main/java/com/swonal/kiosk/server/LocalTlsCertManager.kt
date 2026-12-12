@@ -42,8 +42,8 @@ import org.bouncycastle.util.encoders.Base64 as BcBase64
  * The Tonal has no battery-backed clock that survives a power cycle: until Android sets the time
  * from the network it reads a date around 2009. While the clock reads earlier than
  * [minPlausibleTimeMs] it is treated as unset: certificates are never judged expired or not yet
- * valid by it, and a certificate that must be made anyway is dated from the latest time known to
- * be real instead. A boot before Wi-Fi has an address (no LAN IP yet) reuses the existing server
+ * valid by it (only by the last time the clock was seen set), and a certificate that must be made
+ * anyway is dated from the latest time known to be real instead. A boot before Wi-Fi has an address (no LAN IP yet) reuses the existing server
  * certificate rather than replacing it with one that only names 127.0.0.1.
  */
 class LocalTlsCertManager(
@@ -116,6 +116,12 @@ class LocalTlsCertManager(
         servedCaPem = tls.caPem
     }
 
+    /** Forgets the served certificate once its listener has stopped, so [getCaCertificatePem] hands out the next one. */
+    fun clearServed() {
+        servedFingerprint = null
+        servedCaPem = null
+    }
+
     fun createServerSocketFactory(lanIps: List<String>): SSLServerSocketFactory =
         createServerTls(lanIps).also(::noteServed).socketFactory
 
@@ -151,7 +157,8 @@ class LocalTlsCertManager(
         if (ca.basicConstraints < 0) return false
         // Made on an unset clock by an older build (e.g. valid 2009–2019): never usable.
         if (ca.notAfter.time < minPlausibleTimeMs) return false
-        if (!clockSet) return true
+        // Unset clock: the last real time seen is a lower bound for today (as for the server certificate).
+        if (!clockSet) return readRememberedRealTime() < ca.notAfter.time - CA_RENEW_MARGIN_MS
         return ca.notBefore.time <= now && now < ca.notAfter.time - CA_RENEW_MARGIN_MS
     }
 
@@ -204,9 +211,13 @@ class LocalTlsCertManager(
         return maxOf(minPlausibleTimeMs, caFloor, readRememberedRealTime())
     }
 
-    /** Last time the clock was seen set, kept to the day so the flash isn't written every minute. */
+    /**
+     * Last time the clock was seen set, kept to the day so the flash isn't written every minute. A set
+     * clock reading earlier than the stored time corrects it (a one-off wrong date, e.g. set by hand).
+     */
     private fun rememberRealTime(now: Long) {
-        if (now - readRememberedRealTime() < DAY_MS) return
+        val last = readRememberedRealTime()
+        if (now >= last && now - last < DAY_MS) return
         runCatching { writeAtomically(lastRealTimeFile) { out -> out.write(now.toString().toByteArray()) } }
     }
 

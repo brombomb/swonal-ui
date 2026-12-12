@@ -217,7 +217,10 @@ class SwonalApp : Application(), ImageLoaderFactory {
             prefs.localHttpsEnabled && generation == localHttpsGeneration
         }
         localHttpsWorker.execute {
-            retired?.let { runCatching { it.stopServer() } }
+            retired?.let {
+                runCatching { it.stopServer() }
+                localTlsCertManager.clearServed()
+            }
             if (!stillWanted()) return@execute
             var candidate: com.swonal.kiosk.server.EmbeddedSwonalServer? = null
             val started = runCatching {
@@ -235,6 +238,8 @@ class SwonalApp : Application(), ImageLoaderFactory {
                 val tls = localTlsCertManager.createServerTls(
                     com.swonal.kiosk.server.EmbeddedSwonalServer.discoverLanIpv4s()
                 )
+                // Turned off (or restarted) while the certificate was being made: don't bind.
+                if (!stillWanted()) return@runCatching false
                 val httpsSrv = com.swonal.kiosk.server.EmbeddedSwonalServer(
                     repo = repository,
                     port = SwonalPreferences.DEFAULT_EMBEDDED_HTTPS_PORT,
