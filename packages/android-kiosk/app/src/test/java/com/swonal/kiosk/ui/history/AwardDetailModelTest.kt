@@ -78,9 +78,10 @@ class AwardDetailModelTest {
         assertEquals(l.tierCount + 1, p.lines.size)
         assertEquals("Every ${AwardText.tierLabel(EarnedAward(AwardId.WORKOUTS, 7, l.endlessStep, 0, "", 0L, null), "LB")} after", endless.label)
         assertEquals("Every 100 workouts after", endless.label)
-        assertEquals(AwardText.pointsText(AwardCatalog.ENDLESS_POINTS), endless.pointsText)
+        assertEquals(AwardText.pointsText(l.repeatPoints!!), endless.pointsText)
+        assertEquals("+100 pts", endless.pointsText)
         assertEquals(LineState.LOCKED, endless.state)
-        assertEquals("Every 100 workouts after, 250 points each, locked", endless.description)
+        assertEquals("Every 100 workouts after, 100 points each, locked", endless.description)
         assertEquals("Workouts. ${AwardText.rule(AwardId.WORKOUTS, "LB")}. 12 of 50.", p.summary)
     }
 
@@ -93,10 +94,11 @@ class AwardDetailModelTest {
         assertTrue(p.lines.take(l.tierCount).all { it.state == LineState.EARNED })
         val endless = p.lines.last()
         assertEquals("Every 1,000,000 lb after", endless.label)
+        assertEquals("+100 pts", endless.pointsText)
         assertEquals(LineState.EARNED, endless.state)
         assertEquals("×2 · Feb 12, 2026", endless.status)
         assertEquals("r2", endless.sessionId)
-        assertEquals("Every 1,000,000 lb after, 250 points each, earned 2 times, latest on Feb 12, 2026", endless.description)
+        assertEquals("Every 1,000,000 lb after, 100 points each, earned 2 times, latest on Feb 12, 2026", endless.description)
         assertEquals("7,250,000 / 8,000,000 lb", p.progress!!.text)
     }
 
@@ -111,6 +113,18 @@ class AwardDetailModelTest {
         assertNull(endless.sessionId)
         assertTrue(p.lines.take(l.tierCount).all { it.state == LineState.EARNED })
         assertEquals("Every 50,000 reps after, 250 points each, next tier", endless.description)
+    }
+
+    @Test
+    fun `PRs set repeats every 150 PRs for 250 points`() {
+        val l = ladder(AwardId.PRS_SET)
+        val listed = (1..l.tierCount).map { tier(AwardId.PRS_SET, it, "s$it", iso("2026-01-0${it}T12:00:00Z")) }
+        val p = panel(AwardId.PRS_SET, listed, listOf(AwardProgress(AwardId.PRS_SET, 380.0, 400.0)))
+        val endless = p.lines.last()
+        assertEquals("Every 150 PRs after", endless.label)
+        assertEquals("+250 pts", endless.pointsText)
+        assertEquals(LineState.NEXT, endless.state)
+        assertEquals("Every 150 PRs after, 250 points each, next tier", endless.description)
     }
 
     @Test

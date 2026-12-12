@@ -204,7 +204,10 @@ class AwardsTabModelTest {
     fun `points are the next tier's, the endless repeat's or the badge's`() {
         assertEquals(25, AwardsTabModel.nextPoints(AwardProgress(AwardId.WORKOUTS, 7.0, 10.0)))
         assertEquals(75, AwardsTabModel.nextPoints(AwardProgress(AwardId.WEEKLY_STREAK, 5.0, 12.0)))
-        assertEquals(AwardCatalog.ENDLESS_POINTS, AwardsTabModel.nextPoints(AwardProgress(AwardId.TOTAL_WEIGHT, 5_500_000.0, 6_000_000.0)))
+        assertEquals(100, AwardsTabModel.nextPoints(AwardProgress(AwardId.TOTAL_WEIGHT, 5_500_000.0, 6_000_000.0)))
+        assertEquals(250, AwardsTabModel.nextPoints(AwardProgress(AwardId.PRS_SET, 380.0, 400.0)))
+        // 350 PRs was a repeat under the old step of 100; it isn't a threshold now.
+        assertNull(AwardsTabModel.nextPoints(AwardProgress(AwardId.PRS_SET, 300.0, 350.0)))
         assertEquals(AwardCatalog.HEAVY_HITTER.pointsOf(3), AwardsTabModel.nextPoints(AwardProgress(AwardId.HEAVY_HITTER, 190.0, 200.0)))
         assertEquals(AwardCatalog.WORK_IN_POINTS, AwardsTabModel.nextPoints(AwardProgress(AwardId.WORK_IN, 3.0, 10.0)))
         assertEquals(AwardCatalog.MODE_EXPLORER_POINTS, AwardsTabModel.nextPoints(AwardProgress(AwardId.MODE_EXPLORER, 2.0, 5.0)))

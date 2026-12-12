@@ -188,9 +188,9 @@ internal object AwardDetailModel {
     }
 
     /**
-     * "Every 1,000,000 lb after", worth [AwardCatalog.ENDLESS_POINTS] each: "×N · latest date" once a
-     * repeat is earned (opening the latest one's workout), [NEXT] while the next tier is the first repeat,
-     * else [LOCKED].
+     * "Every 1,000,000 lb after", worth the ladder's [AwardCatalog.Ladder.repeatPoints] each: "×N · latest
+     * date" once a repeat is earned (opening the latest one's workout), [NEXT] while the next tier is the
+     * first repeat, else [LOCKED].
      */
     private fun endlessLine(
         ladder: AwardCatalog.Ladder,
