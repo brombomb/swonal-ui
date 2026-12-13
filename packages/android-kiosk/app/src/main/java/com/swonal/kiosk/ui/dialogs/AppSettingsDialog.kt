@@ -572,7 +572,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         }
         prefsCard.addView(silentRow)
         prefsCard.addView(TextView(requireContext()).apply {
-            text = "On: while this lifter is active, the Tonal's volume stays at 0, so its beeps, music and voice are silent. In Work-In, the Tonal stays silent if any partner has it on."
+            text = "On: while this lifter is active, the Tonal's volume stays at 0, so its beeps, music and voice are silent (the safety-cutout alarm still sounds). In Work-In, the Tonal stays silent if any partner has it on."
             textSize = 12f
             setTextColor(p.textMuted)
             layoutParams = LinearLayout.LayoutParams(

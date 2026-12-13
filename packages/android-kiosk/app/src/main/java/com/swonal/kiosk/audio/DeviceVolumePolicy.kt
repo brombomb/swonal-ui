@@ -31,7 +31,7 @@ data class DeviceVolumeState(
     val effectivePercent: Int
         get() = DeviceVolumePolicy.percentForIndex(effectiveIndex, maxIndex)
 
-    /** True when the Tonal makes no sound: muted, held silent, or the level itself is 0. */
+    /** True when `STREAM_MUSIC` carries no sound: muted, held silent, or the level itself is 0. */
     val isSilent: Boolean
         get() = effectiveIndex == 0
 }

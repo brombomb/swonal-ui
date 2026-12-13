@@ -237,6 +237,12 @@ class DeviceVolumeSilentHoldTest {
         streams.failingReads = 1
         assertTrue(controller.cueNeedsAlarmStream(safety), "held counts as silent when the level can't be read")
 
+        // The safety cue raising the alarm stream sends a volume-changed broadcast of its own: no hold write.
+        streams.music = 0
+        streams.musicWrites.clear()
+        controller.undoHeldVolumeChange(AudioManager.STREAM_ALARM, 4)
+        assertTrue(streams.musicWrites.isEmpty(), "an alarm-stream raise isn't undone")
+
         controller.setSilentHold(false)
         streams.failingReads = 1
         assertFalse(controller.cueNeedsAlarmStream(safety), "released: back on the music stream")

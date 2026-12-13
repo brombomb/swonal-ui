@@ -2,7 +2,8 @@ package com.swonal.kiosk.model
 
 /**
  * Silent Mode: a per-lifter, kiosk-only setting (stored in this kiosk's preferences, never synced) that keeps
- * the Tonal's device volume at 0 while that lifter is active, so beeps, taps, music and voice are silent.
+ * the Tonal's device volume at 0 while that lifter is active, so beeps, taps, music and voice are silent. The
+ * safety-cutout cue alone still sounds, on the alarm stream (see `audio/SafetyCuePolicy`).
  *
  * In a Work-In (partner mode on with at least two partners, the same test the workout engine uses) the Tonal
  * stays silent for the whole session if the active lifter or any partner has it on. Otherwise only the active
