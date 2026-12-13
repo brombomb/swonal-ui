@@ -1572,15 +1572,25 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         brightnessBox.addView(seekBar)
         card.addView(brightnessBox)
 
-        var minutes = app.prefs.screenSleepTimeoutMinutes
         val (row, valueTv) = makeLargeToggleRow(
             "Sleep screen after inactivity",
-            ScreenSleepPolicy.label(minutes)
+            ScreenSleepPolicy.label(app.prefs.screenSleepTimeoutMinutes)
         )
+        // Drop a result left from a keypad confirmed while this row wasn't shown, then refresh on each new one.
+        parentFragmentManager.clearFragmentResult(ScreenSleepTimeoutDialog.RESULT_KEY)
+        parentFragmentManager.setFragmentResultListener(ScreenSleepTimeoutDialog.RESULT_KEY, viewLifecycleOwner) { _, _ ->
+            valueTv.text = ScreenSleepPolicy.label(app.prefs.screenSleepTimeoutMinutes)
+        }
         row.setOnClickListener {
-            minutes = ScreenSleepPolicy.nextTimeout(minutes)
-            app.prefs.screenSleepTimeoutMinutes = minutes
-            valueTv.text = ScreenSleepPolicy.label(minutes)
+            // Safety: the keypad would cover WEIGHT OFF (it also closes, with Settings, if weight engages while open).
+            if (repo.isWeightCurrentlyEngaged()) {
+                Toast.makeText(requireContext(), "Disengage weight before changing the sleep timer", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val fm = parentFragmentManager
+            if (!fm.isStateSaved && fm.findFragmentByTag(ScreenSleepTimeoutDialog.TAG) == null) {
+                ScreenSleepTimeoutDialog().show(fm, ScreenSleepTimeoutDialog.TAG)
+            }
         }
         card.addView(row)
 
