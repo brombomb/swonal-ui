@@ -15,20 +15,13 @@ object SetVolume {
     fun assistedReps(assistedReps: Int?, repsCompleted: Int): Int? =
         assistedReps?.coerceIn(0, (SetRepsPolicy.MAX_REPS - repsCompleted).coerceAtLeast(0))
 
-    /**
-     * The lighter reps' volume, within 0 and [assistedReps] x [weightLb] (no lighter rep weighs
-     * more than the set's weight). Null without both values or for a value that isn't a number.
-     */
+    /** The lighter reps' volume within 0 and [assistedReps] x [weightLb]; null without both values or for a non-number. */
     fun assistedVolumeLb(weightLb: Double, assistedReps: Int?, assistedVolumeLb: Double?): Double? {
         if (assistedReps == null || assistedVolumeLb == null || !assistedVolumeLb.isFinite()) return null
         return assistedVolumeLb.coerceIn(0.0, (assistedReps * weightLb).coerceAtLeast(0.0))
     }
 
-    /**
-     * A synced set's stored lighter-reps volume, within 0 and [assistedReps] x [Units.MAX_WEIGHT_LB]. Not
-     * capped by the set's weight: the peer may have edited the weight since, and the stored value
-     * stays as logged on every peer ([volumeLb] applies the weight cap).
-     */
+    /** A synced set's stored lighter-reps volume: capped by reps x [Units.MAX_WEIGHT_LB], not the set's (editable) weight. */
     fun storedAssistedVolumeLb(assistedReps: Int?, assistedVolumeLb: Double?): Double? =
         assistedVolumeLb(Units.MAX_WEIGHT_LB, assistedReps, assistedVolumeLb)
 
