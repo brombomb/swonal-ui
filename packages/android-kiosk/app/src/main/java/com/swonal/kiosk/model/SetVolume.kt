@@ -32,7 +32,12 @@ object SetVolume {
     fun storedAssistedVolumeLb(assistedReps: Int?, assistedVolumeLb: Double?): Double? =
         assistedVolumeLb(Units.MAX_WEIGHT_LB, assistedReps, assistedVolumeLb)
 
-    /** The set's volume: full-weight reps x [weightLb] (to 0.1 lb), plus the lighter reps' volume. */
+    /** The lighter reps' volume a set counts: of the lighter reps the rep cap leaves after [repsCompleted], each at most [weightLb]. */
+    fun countedAssistedVolumeLb(weightLb: Double, repsCompleted: Int, assistedReps: Int?, assistedVolumeLb: Double?): Double? =
+        assistedVolumeLb(weightLb, assistedReps(assistedReps, repsCompleted), assistedVolumeLb)
+
+    /** The set's volume: full-weight reps x [weightLb] (to 0.1 lb), plus the lighter reps' counted volume. */
     fun volumeLb(weightLb: Double, repsCompleted: Int, assistedReps: Int? = null, assistedVolumeLb: Double? = null): Double =
-        round(weightLb * repsCompleted * 10.0) / 10.0 + (assistedVolumeLb(weightLb, assistedReps, assistedVolumeLb) ?: 0.0)
+        round(weightLb * repsCompleted * 10.0) / 10.0 +
+            (countedAssistedVolumeLb(weightLb, repsCompleted, assistedReps, assistedVolumeLb) ?: 0.0)
 }

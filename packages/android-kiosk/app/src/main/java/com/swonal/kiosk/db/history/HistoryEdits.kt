@@ -179,7 +179,8 @@ private fun sessionStateUnlocked(c: SQLiteConnection, sessionId: String): Boolea
  * Changes a set's weight and/or reps (null keeps it) and recomputes its volume, keeping its lighter
  * reps' stored volume (at most their count x the new weight, [SetVolume]). Weight is the base
  * weight the lifter set: 0–200 lb (0 = bodyweight), less in a mode that adds load, so base plus the
- * mode's extra stays within 200 lb. Reps are 1–[MAX_EDIT_REPS]; to remove a set, delete it.
+ * mode's extra stays within 200 lb. Reps are 1–[MAX_EDIT_REPS], and raising them can't take full plus
+ * lighter reps past it; to remove a set, delete it.
  */
 suspend fun SwonalDatabase.editHistorySet(
     setLogId: String,
@@ -194,6 +195,9 @@ suspend fun SwonalDatabase.editHistorySet(
     if (reps != null && reps !in 1..MAX_EDIT_REPS) return@heldTx HistoryEditResult(HistoryEditStatus.INVALID)
     val set = liveSetUnlocked(c, setLogId) ?: return@heldTx HistoryEditResult(HistoryEditStatus.NOT_FOUND)
     if (set.sessionId in active) return@heldTx HistoryEditResult(HistoryEditStatus.IN_PROGRESS)
+    if (reps != null && reps > set.reps && reps + (set.assistedReps ?: 0).coerceAtLeast(0) > MAX_EDIT_REPS) {
+        return@heldTx HistoryEditResult(HistoryEditStatus.INVALID)
+    }
     // A mode that adds load (eccentric, chains, ...) caps the base weight as logging does: base
     // weight plus the mode's extra can't exceed 200 lb.
     if (weightLb != null && weightLb * (1.0 + Units.effectiveModifierPct(set.mode, set.modifierPct) / 100.0) > Units.MAX_WEIGHT_LB + 1e-6) {
