@@ -25,7 +25,8 @@ class AndroidStreamVolumes(private val audioManager: AudioManager) : StreamVolum
 
 /**
  * The one owner of the Tonal's DEVICE volume (`STREAM_MUSIC`, which carries every kiosk sound: cues,
- * taps, music and voices), with `STREAM_SYSTEM` kept in step.
+ * taps, music and voices), with `STREAM_SYSTEM` kept in step. It also raises a silent `STREAM_ALARM`
+ * before the safety cue plays there while the Tonal is silent ([ensureAlarmAudible]).
  *
  * It remembers the level the lifter chose and the speaker-icon mute in [SwonalPreferences] and puts
  * them back on [restore] (app start and every return to the kiosk screen), so a level changed by
@@ -185,6 +186,31 @@ class DeviceVolumeController(
 
     /** The `STREAM_MUSIC` index right now, or null when Android won't report it. */
     fun currentStreamIndex(): Int? = readIndex()
+
+    /**
+     * True when [cue] must play on the alarm stream because the music stream can't carry it (see
+     * [SafetyCuePolicy]). Reads the stream itself, so anything that holds it at 0 (the speaker-icon
+     * mute, a level of 0, or a later hold of the same stream) counts; when Android won't report it,
+     * [state]'s muted-or-0 decides.
+     */
+    fun cueNeedsAlarmStream(cue: SwonalSoundEngine.Cue): Boolean =
+        cue == SwonalSoundEngine.Cue.SAFETY_CUTOUT &&
+            SafetyCuePolicy.usesAlarm(cue, readIndex(), _state.value.isSilent)
+
+    /**
+     * Before the safety cue plays on the alarm stream: raises a silent `STREAM_ALARM` to
+     * [SafetyCuePolicy.ALARM_FLOOR_FRACTION] so the cue is heard; an audible one is left alone. Nothing
+     * is saved in Swonal's preferences and it is never lowered back, so Android keeps the raised alarm
+     * level. Guarded like every stream call, so a refused write can't crash the cue. Do Not Disturb's
+     * "Total silence" blocks alarm sound on Android 6 whatever the level is.
+     */
+    fun ensureAlarmAudible() {
+        runCatching {
+            val max = volumes.maxIndex(AudioManager.STREAM_ALARM)
+            val raise = SafetyCuePolicy.alarmRaiseIndex(volumes.index(AudioManager.STREAM_ALARM), max)
+            if (raise != null) volumes.setIndex(AudioManager.STREAM_ALARM, raise)
+        }.onFailure { warn("Couldn't make the alarm stream audible", it) }
+    }
 
     /** Retries [restore] while the level is still unknown; true once a real level is known. */
     private fun ensureKnown(): Boolean {

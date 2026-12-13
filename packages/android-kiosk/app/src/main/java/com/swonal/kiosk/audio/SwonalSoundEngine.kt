@@ -49,8 +49,25 @@ class SwonalSoundEngine(context: Context) {
         )
         .build()
 
+    /**
+     * A second, alarm-usage pool (`STREAM_ALARM` on API 23) holding only [ALARM_CUES], for when the
+     * music stream is held silent (see [SafetyCuePolicy]). Its own sample ids and readiness: a SoundPool's
+     * ids mean nothing in another pool.
+     */
+    private val alarmPool: SoundPool = SoundPool.Builder()
+        .setMaxStreams(1)
+        .setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+        )
+        .build()
+
     private val soundIds = ConcurrentHashMap<Cue, Int>()
     private val readySampleIds: MutableSet<Int> = Collections.newSetFromMap(ConcurrentHashMap<Int, Boolean>())
+    private val alarmSoundIds = ConcurrentHashMap<Cue, Int>()
+    private val readyAlarmSampleIds: MutableSet<Int> = Collections.newSetFromMap(ConcurrentHashMap<Int, Boolean>())
 
     @Volatile
     var muted: Boolean = false
@@ -84,6 +101,11 @@ class SwonalSoundEngine(context: Context) {
         soundPool.setOnLoadCompleteListener { _, sampleId, status ->
             if (status == 0) {
                 readySampleIds.add(sampleId)
+            }
+        }
+        alarmPool.setOnLoadCompleteListener { _, sampleId, status ->
+            if (status == 0) {
+                readyAlarmSampleIds.add(sampleId)
             }
         }
         initScope.launch { initializeSamples() }
@@ -161,6 +183,13 @@ class SwonalSoundEngine(context: Context) {
                     soundPool.load(file.absolutePath, 1)
                 }
                 if (id > 0) soundIds[cue] = id
+                if (cue in ALARM_CUES) {
+                    val alarmId = synchronized(poolLock) {
+                        if (released) return
+                        alarmPool.load(file.absolutePath, 1)
+                    }
+                    if (alarmId > 0) alarmSoundIds[cue] = alarmId
+                }
             }
         }
     }
@@ -172,6 +201,21 @@ class SwonalSoundEngine(context: Context) {
         synchronized(poolLock) {
             if (released) return
             runCatching { soundPool.play(id, 1f, 1f, 1, 0, 1f) }
+        }
+    }
+
+    /**
+     * Plays [cue] on the alarm stream instead of the music stream, for the safety cutout while the
+     * music stream is held silent ([SafetyCuePolicy]). Only [ALARM_CUES] are loaded there; any other cue
+     * plays nothing. The Sound Mute ([muted]) still silences it, as it always has.
+     */
+    fun playOnAlarm(cue: Cue) {
+        if (muted || released) return
+        val id = alarmSoundIds[cue] ?: return
+        if (!readyAlarmSampleIds.contains(id)) return
+        synchronized(poolLock) {
+            if (released) return
+            runCatching { alarmPool.play(id, 1f, 1f, 1, 0, 1f) }
         }
     }
 
@@ -196,7 +240,10 @@ class SwonalSoundEngine(context: Context) {
             released = true
             readySampleIds.clear()
             soundIds.clear()
+            readyAlarmSampleIds.clear()
+            alarmSoundIds.clear()
             runCatching { soundPool.release() }
+            runCatching { alarmPool.release() }
         }
     }
 
@@ -268,5 +315,8 @@ class SwonalSoundEngine(context: Context) {
 
     companion object {
         private const val CACHE_VERSION = "v3"
+
+        /** The only cues loaded into the alarm pool: the safety cutout must be heard through a mute. */
+        val ALARM_CUES: Set<Cue> = setOf(Cue.SAFETY_CUTOUT)
     }
 }
