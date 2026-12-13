@@ -47,9 +47,10 @@ describe('setVolume (same rules as the kiosk SetVolume)', () => {
     // A synced set's volume is capped by its reps x 200 lb, not its weight (a peer may have edited it).
     expect(clampStoredAssistedVolumeLb(12, 960)).toBe(960);
     expect(clampStoredAssistedVolumeLb(3, 1000)).toBe(600);
-    expect(syncedAssistedColumns(10, { assistedReps: 600, assistedVolumeLb: 99_999 })).toEqual({
-      assistedReps: 490,
-      assistedVolumeLb: 98_000,
+    // Stored as sent, each bounded alone: readers count only what the 500-rep cap leaves.
+    expect(syncedAssistedColumns({ assistedReps: 600, assistedVolumeLb: 99_999 })).toEqual({
+      assistedReps: 500,
+      assistedVolumeLb: 99_999,
     });
   });
 });
@@ -259,7 +260,7 @@ describe('SetLog lighter reps through the API, sync and exports', () => {
     expect(pushed.acceptedCounts.setLogs).toBe(4);
     expect(await prisma.setLog.findUniqueOrThrow({ where: { id: withSplit } })).toMatchObject({ assistedReps: 12, assistedVolumeLb: 960, volumeLb: 1760 });
     expect(await prisma.setLog.findUniqueOrThrow({ where: { id: oldPeer } })).toMatchObject({ assistedReps: null, assistedVolumeLb: null });
-    expect(await prisma.setLog.findUniqueOrThrow({ where: { id: outOfRange } })).toMatchObject({ assistedReps: 490, assistedVolumeLb: null });
+    expect(await prisma.setLog.findUniqueOrThrow({ where: { id: outOfRange } })).toMatchObject({ assistedReps: 500, assistedVolumeLb: null });
     expect(await prisma.setLog.findUniqueOrThrow({ where: { id: overVolume } })).toMatchObject({ assistedReps: 3, assistedVolumeLb: 600 });
 
     type Wire = { setLogs: Array<Record<string, unknown>> };
@@ -268,6 +269,18 @@ describe('SetLog lighter reps through the API, sync and exports', () => {
     expect(pull.setLogs.find((l) => l.id === oldPeer)).toMatchObject({ assistedReps: null, assistedVolumeLb: null });
     const bundle = (await (await fetch(`${baseUrl}/api/sync/restore-bundle`, { method: 'POST' })).json()) as Wire;
     expect(bundle.setLogs.find((l) => l.id === withSplit)).toMatchObject({ assistedReps: 12, assistedVolumeLb: 960 });
+
+    // An existing set's columns aren't changed by a later push of the same set (only an insert writes
+    // them; filling them would also need the set's volume recomputed on every peer).
+    await push(
+      [
+        syncSet(oldPeer, sid, { volumeLb: 1100, assistedReps: 4, assistedVolumeLb: 300 }),
+        syncSet(withSplit, sid, { assistedReps: 2, assistedVolumeLb: 80 }),
+      ],
+      sid
+    );
+    expect(await prisma.setLog.findUniqueOrThrow({ where: { id: oldPeer } })).toMatchObject({ assistedReps: null, assistedVolumeLb: null, volumeLb: 800 });
+    expect(await prisma.setLog.findUniqueOrThrow({ where: { id: withSplit } })).toMatchObject({ assistedReps: 12, assistedVolumeLb: 960 });
   });
 
   it("an edit from a peer without the columns keeps the stored lighter reps' volume", async () => {

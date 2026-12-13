@@ -211,9 +211,8 @@ const SyncSetLogSchema = z.object({
   repsCompleted: z.number().int().min(0).max(500),
   volumeLb: z.number().min(0).default(0),
   rpe: z.number().nullable().optional(),
-  // Lighter reps an assist gave the set and their volume; missing/null from older kiosks (= not
-  // measured). Clamped when stored, as the kiosk does (setVolume.ts); they only describe the set, so
-  // a value that isn't a number is stored as null instead of failing the push.
+  // Lighter reps an assist gave the set and their volume; missing/null from older kiosks = not measured.
+  // Bounded when stored (setVolume.ts); a value that isn't a number is stored as null, never failing the push.
   assistedReps: z.number().int().nullable().optional().catch(null),
   assistedVolumeLb: z.number().nullable().optional().catch(null),
   timestamp: z.string(),
@@ -603,9 +602,8 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         // 5. SetLogs: new ones are inserted (idempotent on UUID). An existing one takes an edit-aware
         // peer's weight, reps, volume and deletion mark when its revision is newer; an older peer's
         // push changes nothing but a missing lifter. Touched workouts get their volume recomputed.
-        // A set's lighter-reps columns are written only when it is inserted; with a stored lighter-reps
-        // volume an edit's volume is recomputed with it (setVolume.ts), so a peer that doesn't know
-        // the columns can't drop it.
+        // A set's lighter-reps columns aren't edited; an older peer's edit gets the stored lighter-reps
+        // volume added back (setVolume.ts), so a peer that doesn't know the columns can't drop it.
         // A lifter is stored only if the server has that profile (soft-deleted ones count, so old
         // attribution stays valid). An unknown one is stored as none: reads fall back to the session
         // owner, and since a stored lifter is final, a later push naming a known profile can still fill it.
@@ -688,7 +686,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
               weightLb: log.weightLb,
               repsCompleted: log.repsCompleted,
               volumeLb: log.volumeLb,
-              ...syncedAssistedColumns(log.repsCompleted, log),
+              ...syncedAssistedColumns(log),
               rpe: log.rpe ?? null,
               ...setPlanColumns(log),
               timestamp: toSafeDate(null, log.timestamp),
