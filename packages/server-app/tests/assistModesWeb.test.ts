@@ -13,7 +13,7 @@ import {
   pickWeightMode,
   pillModePick,
 } from '../src/client/src/utils/modePicks';
-import { assistPart, ASSISTS, COMPOSITE_MODES, isComposite, WEIGHT_MODES, weightPart } from '../src/client/src/utils/modeCombos';
+import { ASSISTS, COMPOSITE_MODES, WEIGHT_MODES } from '../src/client/src/utils/modeCombos';
 import { clampAssistedReps, MAX_SET_REPS } from '../src/server/setVolume';
 import { dynamicModeDefaultPct } from '../src/client/src/utils/units';
 import {
@@ -27,9 +27,9 @@ import { MAX_LOGGED_REPS, totalRepsOf } from '../src/client/src/utils/setReps';
 import { executeCoachSuggestedAction, type VoiceActionHandlers } from '../src/client/src/utils/voiceCommands';
 
 // Spotter or Burnout with a weight mode on the web kiosk and the Companion (design D5): weight pills replace the
-// weight part and keep the assist; Spotter/Burnout pills toggle; experimental modes take no assist. Where a
-// combined mode can't be sent, a pick that would make one sends a single mode: the weight mode or assist picked
-// alone, as main did, or for a combined mode asked for directly, its Spotter or Burnout alone.
+// weight part and keep the assist; Spotter/Burnout pills toggle; experimental modes take no assist. Where
+// combining isn't available, every pick sends the picked mode alone, as main's buttons did; a combined mode asked
+// for directly goes as asked.
 
 describe('weight mode pills (pickWeightMode)', () => {
   it('replaces the weight part and keeps Spotter or Burnout, at the picked mode default %', () => {
@@ -38,7 +38,7 @@ describe('weight mode pills (pickWeightMode)', () => {
     expect(pickWeightMode('eccentric+spotter', 'chains', true)).toEqual({ mode: 'chains+spotter', modifierPct: 25 });
     // Standard with an assist is the assist alone.
     expect(pickWeightMode('chains+burnout', 'standard', true)).toEqual({ mode: 'burnout', modifierPct: 0 });
-    expect(pickWeightMode('spotter', 'standard', false)).toEqual({ mode: 'spotter', modifierPct: 0 });
+    expect(pickWeightMode('spotter', 'standard', true)).toEqual({ mode: 'spotter', modifierPct: 0 });
   });
 
   it('sends what it sent before for every weight mode when no assist is on', () => {
@@ -72,7 +72,7 @@ describe('Spotter and Burnout pills (pillModePick)', () => {
   it('works with Standard as before, even when the daemon takes no combined mode', () => {
     expect(pillModePick('standard', 0, 'spotter', false)).toEqual({ mode: 'spotter', modifierPct: 0 });
     expect(pillModePick('spotter', 0, 'burnout', false)).toEqual({ mode: 'burnout', modifierPct: 0 });
-    expect(pillModePick('burnout', 0, 'burnout', false)).toEqual({ mode: 'standard', modifierPct: 0 });
+    expect(pillModePick('burnout', 0, 'burnout', true)).toEqual({ mode: 'standard', modifierPct: 0 });
   });
 
   it('sends the assist alone at 0%, as main did, in an experimental mode or where combining is unavailable', () => {
@@ -113,36 +113,36 @@ describe('Spotter and Burnout pills (pillModePick)', () => {
 describe('where combining is unavailable', () => {
   // No combined mode among the shown modes: for one, canCombineModes is always true.
   const currents = [...WEIGHT_MODES, ...ASSISTS, 'CHAINS', 'SPOTTER', 'bell_eccentric', 'turbo'];
-  const picks = [...MODE_PILLS, 'bell_eccentric', ...COMPOSITE_MODES];
-  const loadModes = ['eccentric', 'chains', 'smart_flex'];
+  const picks = [...MODE_PILLS, 'bell_eccentric', ...COMPOSITE_MODES, 'CHAINS', 'SPOTTER', 'CHAINS+SPOTTER'];
 
-  it('never sends a combined mode, and a pick that would make one sends a single mode', () => {
-    let checked = 0;
+  it("sends every pick alone at its default %, as main's buttons did; a combined mode asked for goes as asked", () => {
     for (const current of currents) {
-      const shownAssist = assistPart(current);
-      const shownLoadMode = loadModes.includes(weightPart(current));
       for (const pick of picks) {
         for (const pickFor of [pillModePick, coachModePick]) {
-          const sent = pickFor(current, 25, pick, false);
-          expect(isComposite(sent.mode), `${current} -> ${pick}`).toBe(false);
-          // Worked out from the mode names, not by calling the pick functions: a weight or assist pick sends what
-          // main sent; a combined mode asked for directly sends its assist.
-          let expected: string | null = null;
-          if (isComposite(pick)) expected = assistPart(pick); // asked for directly: the lighter part alone
-          else if (loadModes.includes(pick) && shownAssist) expected = pick; // a weight mode: the assist drops
-          else if ((ASSISTS as readonly string[]).includes(pick) && shownLoadMode) expected = pick; // the assist alone
-          if (expected === null) continue;
-          checked += 1;
-          expect(sent, `${current} -> ${pick}`).toEqual({ mode: expected, modifierPct: dynamicModeDefaultPct(expected) });
+          const asked = pick.toLowerCase();
+          expect(pickFor(current, 40, pick, false), `${current} -> ${pick}`).toEqual({
+            mode: asked,
+            modifierPct: dynamicModeDefaultPct(asked),
+          });
         }
       }
     }
-    expect(checked).toBe(154);
-    expect(coachModePick('chains', 25, 'CHAINS+SPOTTER', false)).toEqual({ mode: 'spotter', modifierPct: 0 });
   });
 
-  it('a coach weight mode pick drops the assist', () => {
+  it('Standard turns Spotter or Burnout off, and the lit assist stays on, as on main', () => {
+    expect(pickWeightMode('spotter', 'standard', false)).toEqual({ mode: 'standard', modifierPct: 0 });
+    expect(pillModePick('burnout', 0, 'burnout', false)).toEqual({ mode: 'burnout', modifierPct: 0 });
     expect(coachModePick('burnout', 0, 'CHAINS', false)).toEqual({ mode: 'chains', modifierPct: 25 });
+  });
+});
+
+describe('a combined mode asked for directly', () => {
+  it('goes as asked where combining is available, whatever is shown', () => {
+    expect(coachModePick('spotter', 0, 'chains+burnout', true)).toEqual({ mode: 'chains+burnout', modifierPct: 25 });
+    expect(pickWeightMode('eccentric+spotter', 'SMART_FLEX+BURNOUT', true)).toEqual({
+      mode: 'smart_flex+burnout',
+      modifierPct: 25,
+    });
   });
 });
 
@@ -232,7 +232,7 @@ describe('coach and voice set_mode', () => {
     const noCombine = (shown: string) => handlers((mode) => coachModePick(shown, 40, mode, false));
     const say = (shown: string, mode: CoachVoiceMode) =>
       executeCoachSuggestedAction({ type: 'set_mode', mode, label: '' }, noCombine(shown));
-    expect(say('spotter', 'STANDARD')).toBe('Now in Spotter mode; tap the Spotter button to turn Spotter off.');
+    expect(say('spotter', 'STANDARD')).toBe('Switched to Standard mode.');
     expect(say('burnout', 'SPOTTER')).toBe('Switched to Spotter mode.');
     expect(say('burnout', 'ECCENTRIC')).toBe('Switched to Eccentric mode.');
     expect(say('chains', 'SPOTTER')).toBe('Switched to Spotter mode.');
