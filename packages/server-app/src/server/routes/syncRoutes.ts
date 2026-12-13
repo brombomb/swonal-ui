@@ -3,6 +3,7 @@ import { endDeletedActiveSession, sessionCoordinator } from '../services/session
 import { z } from 'zod';
 import { prisma } from '../db';
 import { SetPlanSchema, setPlanColumns } from '../setPlan';
+import { assistedColumns, setVolumeLb } from '../setVolume';
 import { exerciseIdsInBlocks, findUnknownExerciseIds } from '../services/exerciseValidation';
 import {
   clearPendingQueuedWorkout,
@@ -210,6 +211,11 @@ const SyncSetLogSchema = z.object({
   repsCompleted: z.number().int().min(0).max(500),
   volumeLb: z.number().min(0).default(0),
   rpe: z.number().nullable().optional(),
+  // Lighter reps an assist gave the set and their volume; missing/null from older kiosks (= not
+  // measured). Clamped when stored, as the kiosk does (setVolume.ts); they only describe the set, so
+  // a value that isn't a number is stored as null instead of failing the push.
+  assistedReps: z.number().int().nullable().optional().catch(null),
+  assistedVolumeLb: z.number().nullable().optional().catch(null),
   timestamp: z.string(),
   updatedAtMs: z.number().nonnegative().default(0),
   // The set's own lifter; missing/null from older kiosks (= the session's owner).
@@ -597,6 +603,9 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         // 5. SetLogs: new ones are inserted (idempotent on UUID). An existing one takes an edit-aware
         // peer's weight, reps, volume and deletion mark when its revision is newer; an older peer's
         // push changes nothing but a missing lifter. Touched workouts get their volume recomputed.
+        // A set's lighter-reps columns are written only when it is inserted; with a stored lighter-reps
+        // volume an edit's volume is recomputed with it (setVolume.ts), so a peer that doesn't know
+        // the columns can't drop it.
         // A lifter is stored only if the server has that profile (soft-deleted ones count, so old
         // attribution stays valid). An unknown one is stored as none: reads fall back to the session
         // owner, and since a stored lifter is final, a later push naming a known profile can still fill it.
@@ -614,7 +623,15 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
           const editAware = log.revisionMs != null;
           const exists = await tx.setLog.findUnique({
             where: { id: log.id },
-            select: { id: true, userId: true, sessionId: true, revisionMs: true, timestamp: true },
+            select: {
+              id: true,
+              userId: true,
+              sessionId: true,
+              revisionMs: true,
+              timestamp: true,
+              assistedReps: true,
+              assistedVolumeLb: true,
+            },
           });
           if (exists) {
             if (
@@ -627,7 +644,10 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
                 data: {
                   weightLb: log.weightLb,
                   repsCompleted: log.repsCompleted,
-                  volumeLb: log.volumeLb,
+                  volumeLb:
+                    exists.assistedVolumeLb == null
+                      ? log.volumeLb
+                      : setVolumeLb(log.weightLb, log.repsCompleted, exists.assistedReps, exists.assistedVolumeLb),
                   ...(log.deletedAtMs !== undefined ? { deletedAtMs: log.deletedAtMs } : {}),
                   revisionMs: log.revisionMs,
                 },
@@ -666,6 +686,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
               weightLb: log.weightLb,
               repsCompleted: log.repsCompleted,
               volumeLb: log.volumeLb,
+              ...assistedColumns(log.weightLb, log.repsCompleted, log),
               rpe: log.rpe ?? null,
               ...setPlanColumns(log),
               timestamp: toSafeDate(null, log.timestamp),
@@ -957,6 +978,8 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         repsCompleted: l.repsCompleted,
         volumeLb: l.volumeLb,
         rpe: l.rpe,
+        assistedReps: l.assistedReps,
+        assistedVolumeLb: l.assistedVolumeLb,
         targetReps: l.targetReps,
         targetWeightLb: l.targetWeightLb,
         blockIndex: l.blockIndex,

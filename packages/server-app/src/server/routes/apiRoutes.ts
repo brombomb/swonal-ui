@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { Exercise, Prisma } from '@prisma/client';
 import { AccessorySchema } from '../accessories';
 import { SetPlanSchema, setPlanColumns } from '../setPlan';
+import { assistedColumns, setVolumeLb } from '../setVolume';
 import { prisma } from '../db';
 import { getServerMode } from '../config';
 import {
@@ -164,6 +165,10 @@ const LogSetSchema = z.object({
   modifierPct: z.number().int().min(0).max(100).default(0),
   weightLb: z.number().min(MIN_WEIGHT_LB).max(MAX_WEIGHT_LB),
   repsCompleted: z.number().int().min(0).max(500),
+  // Lighter reps an assist gave the set, apart from repsCompleted (full-weight reps), and their
+  // volume; omitted or null = not measured. Clamped when saved (setVolume.ts).
+  assistedReps: z.number().int().min(0).max(500).optional().nullable(),
+  assistedVolumeLb: z.number().min(0).optional().nullable(),
   rpe: z.number().min(1).max(10).optional().nullable(),
   restSeconds: z.number().int().min(0).max(600).default(60),
 }).merge(SetPlanSchema);
@@ -1005,7 +1010,8 @@ const PUBLIC_USER_SELECT = {
         coordinatorUserId = null;
       }
       const effectiveUserId = parsed.userId || coordinatorUserId || session.userId;
-      const volumeLb = Math.round(parsed.weightLb * parsed.repsCompleted * 10) / 10;
+      const assisted = assistedColumns(parsed.weightLb, parsed.repsCompleted, parsed);
+      const volumeLb = setVolumeLb(parsed.weightLb, parsed.repsCompleted, assisted.assistedReps, assisted.assistedVolumeLb);
 
       // The set and the workout total in one transaction, the total summed from the live sets: a
       // sync push that re-totals the workout can't land between them and count the set twice, and a
@@ -1023,6 +1029,7 @@ const PUBLIC_USER_SELECT = {
             weightLb: parsed.weightLb,
             repsCompleted: parsed.repsCompleted,
             volumeLb,
+            ...assisted,
             rpe: parsed.rpe ?? null,
             ...setPlanColumns(parsed),
             userId: effectiveUserId,
@@ -1213,7 +1220,7 @@ const PUBLIC_USER_SELECT = {
         exerciseId: parsed.exerciseId,
         weightLb: parsed.weightLb,
         repsCompleted: parsed.repsCompleted,
-        volumeLb: parsed.weightLb * parsed.repsCompleted,
+        volumeLb,
         newPr,
       });
 
@@ -1443,7 +1450,7 @@ const PUBLIC_USER_SELECT = {
         return `"${safe.replace(/"/g, '""')}"`;
       };
 
-      const header = ['SessionId', 'Routine', 'StartedAt', 'Exercise', 'MuscleGroup', 'Set', 'Mode', `Weight(${unit})`, 'Reps', `Volume(${unit})`, 'Timestamp'];
+      const header = ['SessionId', 'Routine', 'StartedAt', 'Exercise', 'MuscleGroup', 'Set', 'Mode', `Weight(${unit})`, 'Reps', `Volume(${unit})`, 'Timestamp', 'AssistedReps', `AssistedVolume(${unit})`];
       const rows = [header.join(',')];
       for (const s of sessions) {
         const routineName = s.template?.name ?? 'Free Lift';
@@ -1460,6 +1467,8 @@ const PUBLIC_USER_SELECT = {
             String(log.repsCompleted),
             String(formatWeight(log.volumeLb, unit)),
             escapeCsvCell(log.timestamp.toISOString()),
+            log.assistedReps == null ? '' : String(log.assistedReps),
+            log.assistedVolumeLb == null ? '' : String(formatWeight(log.assistedVolumeLb, unit)),
           ].join(','));
         }
       }
@@ -1515,6 +1524,8 @@ const PUBLIC_USER_SELECT = {
             reps: l.repsCompleted,
             volume: formatWeight(l.volumeLb, unit),
             timestamp: l.timestamp,
+            assistedReps: l.assistedReps,
+            assistedVolume: l.assistedVolumeLb == null ? null : formatWeight(l.assistedVolumeLb, unit),
           })),
         })),
       });

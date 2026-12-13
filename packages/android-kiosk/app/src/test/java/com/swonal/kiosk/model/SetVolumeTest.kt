@@ -1,0 +1,39 @@
+package com.swonal.kiosk.model
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Test
+
+class SetVolumeTest {
+
+    @Test
+    fun `volume is full reps x weight plus the lighter reps' volume`() {
+        assertEquals(800.0, SetVolume.volumeLb(100.0, 8))
+        assertEquals(1760.0, SetVolume.volumeLb(100.0, 8, 12, 960.0))
+        // Full reps round to 0.1 lb as before; the lighter volume is capped at its reps x weight.
+        assertEquals(101.2 + 33.73, SetVolume.volumeLb(33.73, 3, 1, 50.0), 1e-9)
+        assertEquals(0.0, SetVolume.volumeLb(100.0, 0, 5, null))
+    }
+
+    @Test
+    fun `lighter reps stay within what the rep cap leaves`() {
+        assertNull(SetVolume.assistedReps(null, 8))
+        assertEquals(12, SetVolume.assistedReps(12, 8))
+        assertEquals(0, SetVolume.assistedReps(-1, 8))
+        assertEquals(5, SetVolume.assistedReps(12, 495))
+        assertEquals(0, SetVolume.assistedReps(12, 500))
+        assertEquals(0, SetVolume.assistedReps(12, 600))
+    }
+
+    @Test
+    fun `lighter volume needs a count and stays within 0 and reps x weight`() {
+        assertNull(SetVolume.assistedVolumeLb(100.0, null, 300.0))
+        assertNull(SetVolume.assistedVolumeLb(100.0, 3, null))
+        assertNull(SetVolume.assistedVolumeLb(100.0, 3, Double.NaN))
+        assertNull(SetVolume.assistedVolumeLb(100.0, 3, Double.POSITIVE_INFINITY))
+        assertEquals(250.0, SetVolume.assistedVolumeLb(100.0, 3, 250.0))
+        assertEquals(300.0, SetVolume.assistedVolumeLb(100.0, 3, 1000.0))
+        assertEquals(0.0, SetVolume.assistedVolumeLb(100.0, 3, -5.0))
+        assertEquals(0.0, SetVolume.assistedVolumeLb(0.0, 3, 50.0))
+    }
+}

@@ -82,12 +82,14 @@ async function addMissingColumns(
 
 /**
  * SetLog columns added after the first release, as `prisma db push` creates them (nullable): the
- * set's own lifter (PR 1) and the history edit columns (PR 14b).
+ * set's own lifter (PR 1), the history edit columns (PR 14b) and an assist's lighter reps.
  */
 const SET_LOG_COLUMNS: ReadonlyArray<readonly [name: string, sqlType: string]> = [
   ['userId', 'TEXT'],
   ['deletedAtMs', 'REAL'],
   ['revisionMs', 'REAL'],
+  ['assistedReps', 'INTEGER'],
+  ['assistedVolumeLb', 'REAL'],
 ];
 
 /** Adds any missing SetLog column from [SET_LOG_COLUMNS]. Returns the columns added. */
@@ -127,9 +129,9 @@ export async function ensureUserColumns(
  * The startup column upgrades, shared by the HTTP server and the MCP stdio entry so they fail the
  * same way. A failed Exercise or WorkoutTemplate upgrade is logged and startup continues (the
  * server still runs on the columns it has). A failed SetLog, WorkoutSession or User upgrade is
- * fatal: without the SetLog (lifter, plan, edit) and WorkoutSession columns every set and workout
- * read and write would fail, and without User.weekStart every user read would, until the next
- * restart, so it rethrows and the caller doesn't start.
+ * fatal: without the SetLog (lifter, plan, edit, assist) and WorkoutSession columns every set and
+ * workout read and write would fail, and without User.weekStart every user read would, until the
+ * next restart, so it rethrows and the caller doesn't start.
  */
 export async function runStartupSchemaUpgrades(
   client: PrismaClient,
