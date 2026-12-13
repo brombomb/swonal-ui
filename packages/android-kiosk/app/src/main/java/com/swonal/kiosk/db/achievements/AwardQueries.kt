@@ -1,13 +1,13 @@
 package com.swonal.kiosk.db.achievements
 
 import androidx.sqlite.SQLiteConnection
-import com.swonal.kiosk.achievements.AwardCatalog
 import com.swonal.kiosk.achievements.AwardEngine
 import com.swonal.kiosk.achievements.AwardInputs
 import com.swonal.kiosk.achievements.AwardSetRow
 import com.swonal.kiosk.achievements.AwardState
 import com.swonal.kiosk.achievements.AwardWorkout
 import com.swonal.kiosk.achievements.EarnedAward
+import com.swonal.kiosk.achievements.addExplorerModes
 import com.swonal.kiosk.achievements.awardWorkoutOf
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.history.PrLog
@@ -18,7 +18,6 @@ import com.swonal.kiosk.util.IsoTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.util.Locale
 import java.util.TimeZone
 
 // The reads behind achievements: per-workout aggregates of one lifter's live sets, fed to AwardEngine.
@@ -341,7 +340,7 @@ internal fun awardWorkoutsUnlocked(c: SQLiteConnection, userId: String, exercise
             }
             w.exerciseIds += exerciseId
             w.catalogGroups += exercise?.muscleGroup
-            explorerModeOf(if (s.isNull(3)) null else s.getText(3))?.let { w.modes += it }
+            addExplorerModes(if (s.isNull(3)) null else s.getText(3), w.modes)
         }
     }
     if (builders.isEmpty()) return emptyList()
@@ -477,10 +476,6 @@ internal fun workoutSetRowsUnlocked(c: SQLiteConnection, userId: String, session
         }
         out
     }
-
-/** [raw] normalized as [awardWorkoutOf] normalizes a mode (trim + lowercase), if it is one of [AwardCatalog.EXPLORER_MODES]. */
-private fun explorerModeOf(raw: String?): String? =
-    raw?.trim()?.lowercase(Locale.US)?.takeIf { it in AwardCatalog.EXPLORER_MODES }
 
 /** Running aggregates of one workout's grouped rows. */
 private class WorkoutBuilder(val sessionId: String, val startMs: Long) {

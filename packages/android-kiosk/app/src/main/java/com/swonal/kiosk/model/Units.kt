@@ -111,22 +111,27 @@ object Units {
     val BASE_DYNAMIC_MODES: List<String> = listOf("standard", "chains", "eccentric", "spotter", "burnout", "smart_flex")
 
     /**
-     * Every mode a routine step saved here may hold: [BASE_DYNAMIC_MODES] and [EXPERIMENTAL_DYNAMIC_MODES].
-     * /api/state sends it as `routineModes`; the Companion's routine builder offers an experimental mode
-     * only if it is listed. A step in an experimental mode still loads only while experimental modes are
-     * turned on.
+     * Every mode a routine step saved here may hold: [BASE_DYNAMIC_MODES], [EXPERIMENTAL_DYNAMIC_MODES] and
+     * the combined modes ([ModeCombos.COMPOSITE_MODES]). /api/state sends it as `routineModes`; the
+     * Companion's routine builder offers an experimental mode only if it is listed. A step in an
+     * experimental mode still loads only while experimental modes are turned on.
      */
-    val ROUTINE_MODES: List<String> = BASE_DYNAMIC_MODES + EXPERIMENTAL_DYNAMIC_MODES
+    val ROUTINE_MODES: List<String> = BASE_DYNAMIC_MODES + EXPERIMENTAL_DYNAMIC_MODES + ModeCombos.COMPOSITE_MODES
 
+    /** True for an experimental mode; a combined mode is never one. */
     fun isExperimentalMode(mode: String): Boolean =
         mode.lowercase(Locale.US) in EXPERIMENTAL_DYNAMIC_MODES
 
+    /**
+     * True when [mode] takes a modifier %. This and the modifier helpers below read a combined mode's
+     * weight part ([ModeCombos.weightPart]): "chains+burnout" takes the modifier of chains, "spotter" none.
+     */
     fun modeSupportsModifier(mode: String): Boolean {
-        val norm = mode.lowercase(Locale.US)
+        val norm = ModeCombos.weightPart(mode)
         return norm in setOf("eccentric", "chains", "smart_flex") || norm in EXPERIMENTAL_DYNAMIC_MODES
     }
 
-    fun dynamicModeDefaultPct(mode: String): Int = when (mode.lowercase(Locale.US)) {
+    fun dynamicModeDefaultPct(mode: String): Int = when (ModeCombos.weightPart(mode)) {
         "eccentric", "chains", "smart_flex", in EXPERIMENTAL_DYNAMIC_MODES -> 25
         else -> 0
     }
@@ -183,7 +188,7 @@ object Units {
      * chains, [MAX_MODIFIER_PCT] for the other modes with a modifier (experimental modes
      * included), else 0.
      */
-    fun maxModifierPctForMode(mode: String): Int = when (mode.lowercase(Locale.US)) {
+    fun maxModifierPctForMode(mode: String): Int = when (ModeCombos.weightPart(mode)) {
         "eccentric", "smart_flex", in EXPERIMENTAL_DYNAMIC_MODES -> MAX_MODIFIER_PCT
         "chains" -> MAX_CHAINS_MODIFIER_PCT
         else -> 0
