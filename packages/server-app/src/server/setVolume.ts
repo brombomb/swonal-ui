@@ -76,8 +76,6 @@ export function setVolumeLb(
   assistedReps: number | null = null,
   assistedVolumeLb: number | null = null
 ): number {
-  return (
-    Math.round(weightLb * repsCompleted * 10) / 10 +
-    (countedAssistedVolumeLb(weightLb, repsCompleted, assistedReps, assistedVolumeLb) ?? 0)
-  );
+  const counted = countedAssistedVolumeLb(weightLb, repsCompleted, assistedReps, assistedVolumeLb) ?? 0;
+  return Math.round(weightLb * repsCompleted * 10) / 10 + counted;
 }
