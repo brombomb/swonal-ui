@@ -280,6 +280,12 @@ describe('workout rep totals (totalRepsOf)', () => {
     expect(totalRepsOf([{ repsCompleted: 8 }, { repsCompleted: 10, assistedReps: null }])).toBe(18);
     expect(totalRepsOf([])).toBe(0);
   });
+
+  it('counts only the lighter reps the 500-rep cap leaves after the full reps, as the server does', () => {
+    expect(totalRepsOf([{ repsCompleted: 495, assistedReps: 12 }])).toBe(500);
+    expect(totalRepsOf([{ repsCompleted: 500, assistedReps: 3 }, { repsCompleted: 4, assistedReps: -2 }])).toBe(504);
+    expect(totalRepsOf([{ repsCompleted: 4, assistedReps: 2.7 }])).toBe(6);
+  });
 });
 
 describe('web kiosk and Companion wiring', () => {

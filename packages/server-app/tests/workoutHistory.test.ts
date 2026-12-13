@@ -434,6 +434,9 @@ describe('MCP workout history (get_workout_history)', () => {
       ['bench', 1, 50, 8, { mode: 'chains+burnout', assistedReps: 12 }],
       ['bench', 2, 50, 0, { mode: 'chains+burnout', assistedReps: 5 }],
       ['bench', 3, 50, 10],
+      // Only the lighter reps the 500-rep cap leaves after the full reps count (setVolume clampAssistedReps).
+      ['bench', 4, 50, 495, { mode: 'burnout', assistedReps: 12 }],
+      ['bench', 5, 50, 500, { mode: 'burnout', assistedReps: 3 }],
     ]);
     const [s] = (await getWorkoutHistory({ userId: u })).sessions;
     const sets = exerciseOf(s, 'Bench Press').sets;
@@ -441,6 +444,8 @@ describe('MCP workout history (get_workout_history)', () => {
       [8, 12],
       [0, 5],
       [10, undefined],
+      [495, 5],
+      [500, undefined],
     ]);
     expect('assistedReps' in sets[2]).toBe(false);
     // A set of lighter reps only still has reps: it isn't a 0-rep set.

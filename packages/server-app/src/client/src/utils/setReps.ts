@@ -320,10 +320,15 @@ export function isLoggedForCurrentSet(
 
 /**
  * The reps [logs] add to a rep total: full-weight reps plus the reps Spotter or Burnout lightened (null on a set
- * that didn't measure them). Records and the rep goal read full-weight reps only.
+ * that didn't measure them), only as many as the 500-rep cap leaves after the full reps (the server's
+ * clampAssistedReps). Records and the rep goal read full-weight reps only.
  */
 export function totalRepsOf(logs: ReadonlyArray<{ repsCompleted: number; assistedReps?: number | null }>): number {
-  return logs.reduce((sum, s) => sum + (s.repsCompleted ?? 0) + (s.assistedReps ?? 0), 0);
+  return logs.reduce((sum, s) => {
+    const reps = s.repsCompleted ?? 0;
+    const lighter = Number.isFinite(s.assistedReps) ? Math.max(Math.trunc(s.assistedReps as number), 0) : 0;
+    return sum + reps + Math.min(lighter, Math.max(MAX_LOGGED_REPS - reps, 0));
+  }, 0);
 }
 
 /**

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { prisma } from '../db';
 import { effectiveSides } from '../utils/exerciseFields';
+import { clampAssistedReps } from '../setVolume';
 import { estimateOneRepMaxLb, formatWeight, WeightUnit } from '../utils/units';
 import {
   computeOverloadSuggestion,
@@ -459,7 +460,9 @@ export async function getWorkoutHistory(params: {
       else if (step) planSources.add(routinePlanSource);
       const rir = estimateRepsInReserve(s);
       const o: SetOut = { set: s.setNumber, weight: w(s.weightLb), reps: s.repsCompleted, mode: s.mode };
-      if (s.assistedReps) o.assistedReps = s.assistedReps;
+      // The lighter reps the 500-rep cap leaves after the full reps, as volume and exports count them.
+      const assistedReps = clampAssistedReps(s.assistedReps, s.repsCompleted);
+      if (assistedReps) o.assistedReps = assistedReps;
       if (s.modifierPct) o.modifierPct = s.modifierPct;
       if (targetReps !== null) o.targetReps = targetReps;
       if (targetWeightLb !== null) o.targetWeight = w(targetWeightLb);
@@ -599,7 +602,7 @@ export async function getWorkoutHistory(params: {
     const lighter = weighed.filter((p) => p.row.weightLb < (p.targetWeightLb as number) - 0.25);
     const heavier = weighed.filter((p) => p.row.weightLb > (p.targetWeightLb as number) + 0.25);
     const unplanned = perSet.filter((p) => p.out.planned === false).length;
-    const zeroRep = sets.filter((s) => s.repsCompleted + (s.assistedReps ?? 0) < 1).length;
+    const zeroRep = sets.filter((s) => s.repsCompleted + (clampAssistedReps(s.assistedReps, s.repsCompleted) ?? 0) < 1).length;
     const rpes = sets.map((s) => s.rpe).filter((r): r is number => r !== null);
 
     const lastSetTs = sets[sets.length - 1].timestamp.getTime();
