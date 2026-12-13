@@ -62,7 +62,7 @@ class SilentModeWiringTest {
     }
 
     @Test
-    fun `the agent (with its mutes) and the coach check Silent Mode again right before a reply plays`() {
+    fun `the agent (with its mutes) and the coach check Silent Mode again right before a reply plays, and a refusal puts the hold's 0 back`() {
         val agent = source("ui/dialogs/AgentCallDialog.kt")
         val play = member(agent, "private suspend fun playMp3Bytes(")
         val onMain = play.indexOf("withContext(Dispatchers.Main)")
@@ -73,23 +73,34 @@ class SilentModeWiringTest {
         assertTrue(playback > check, "the playback follows the check")
         val refused = play.substring(check, playback)
         assertTrue(
-            Regex("withContext\\(NonCancellable \\+ Dispatchers\\.IO\\) \\{ tmpFile\\.delete\\(\\) \\}\\s*onDone\\(\\)\\s*return@withContext true")
+            Regex("app\\.deviceVolume\\.reapplySilentHold\\(\\)\\s*(//[^\\n]*\\s*)?withContext\\(NonCancellable \\+ Dispatchers\\.IO\\) \\{ tmpFile\\.delete\\(\\) \\}\\s*onDone\\(\\)\\s*return@withContext true")
                 .containsMatchIn(refused),
-            "a refused reply is deleted on IO, the sentence finished, and no Android TTS fallback"
+            "a refused reply puts the hold's 0 back, is deleted on IO, the sentence finished, and no Android TTS fallback"
         )
         // Android TTS: Sound Mute and Silent Mode per the kiosk state count before the controller's speech check.
         val tts = member(agent, "private fun speakViaAndroidTts(")
-        val policy = Regex("if \\(st\\.soundMuted \\|\\| st\\.silentModeActive\\)\\s*\\{\\s*onDone\\(\\)\\s*return").find(tts)
-        assertTrue(policy != null, "TTS refuses (and finishes) under Sound Mute or Silent Mode")
+        val policy = Regex(
+            "if \\(st\\.soundMuted \\|\\| st\\.silentModeActive\\)\\s*\\{\\s*app\\.deviceVolume\\.reapplySilentHold\\(\\)\\s*onDone\\(\\)\\s*return"
+        ).find(tts)
+        assertTrue(policy != null, "TTS refuses (puts the hold's 0 back and finishes) under Sound Mute or Silent Mode")
         val at = policy!!.range.first
         assertTrue(at < tts.indexOf("app.deviceVolume.ensureAudibleForSpeech()"), "before the controller's speech check")
         assertTrue(at < tts.indexOf("engine.speak("), "before speaking")
         // The coach dialog too: Silent Mode per the kiosk state before the controller's speech check.
         val coach = member(source("ui/dialogs/CoachPromptDialog.kt"), "private fun speakOnTonalSpeaker(")
-        val coachPolicy = coach.indexOf("if (repo.uiStateFlow.value.silentModeActive) return")
-        assertTrue(coachPolicy >= 0, "the coach refuses under Silent Mode")
+        val coachPolicy = Regex(
+            "if \\(repo\\.uiStateFlow\\.value\\.silentModeActive\\)\\s*\\{\\s*app\\.deviceVolume\\.reapplySilentHold\\(\\)\\s*return"
+        ).find(coach)?.range?.first ?: -1
+        assertTrue(coachPolicy >= 0, "the coach refuses under Silent Mode and puts the hold's 0 back")
         assertTrue(coachPolicy < coach.indexOf("app.deviceVolume.ensureAudibleForSpeech()"), "before the controller's speech check")
         assertTrue(coachPolicy < coach.indexOf("tts?.speak("), "before speaking")
+        // The agent's first check (before any synthesis) puts the hold's 0 back when it refuses, too.
+        val entry = member(agent, "private fun speakSentence(").substringBefore("synthesizeSpeech(")
+        assertTrue(
+            Regex("if \\(repo\\.uiStateFlow\\.value\\.soundMuted \\|\\| app\\.deviceVolume\\.speechSilenced\\)\\s*\\{\\s*app\\.deviceVolume\\.reapplySilentHold\\(\\)\\s*onFinished\\(\\)\\s*return")
+                .containsMatchIn(entry),
+            "the agent's first refusal doesn't put the hold's 0 back"
+        )
     }
 
     @Test

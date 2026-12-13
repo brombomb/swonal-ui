@@ -202,6 +202,27 @@ class DeviceVolumeSilentHoldTest {
     }
 
     @Test
+    fun `a refused reply puts back a 0 something raised while held, and never writes when the hold is off`() {
+        controller.setSilentHold(true)
+        val writesBefore = memory.writes
+        streams.music = 7 // a write Android refused, or something that raised the stream
+        streams.musicWrites.clear()
+
+        controller.reapplySilentHold()
+        assertEquals(0, streams.music, "the hold's 0 is back")
+        controller.reapplySilentHold()
+        assertEquals(listOf(0), streams.musicWrites, "written once, only while it drifted")
+        assertEquals(writesBefore, memory.writes, "nothing saved")
+        assertEquals(9, controller.state.value.savedIndex)
+
+        controller.setSilentHold(false)
+        streams.musicWrites.clear()
+        controller.reapplySilentHold()
+        assertEquals(9, streams.music, "never lowers (or raises) the stream without the hold")
+        assertTrue(streams.musicWrites.isEmpty())
+    }
+
+    @Test
     fun `a volume change broadcast does nothing when Silent Mode is off`() {
         val writesBefore = memory.writes
         streams.music = 5 // another app, or a key Swonal didn't see
@@ -234,6 +255,14 @@ class DeviceVolumeSilentHoldTest {
         fresh.music = 6 // something raised it
         assertFalse(early.ensureAudibleForSpeech(), "no speech while held")
         assertEquals(0, fresh.music, "and the 0 is put back")
+
+        // A refused reply's re-apply works before a level is known too, and adopts or saves nothing.
+        val writesBefore = memory.writes
+        fresh.music = 5
+        early.reapplySilentHold()
+        assertEquals(0, fresh.music, "re-applied with no level known")
+        assertEquals(writesBefore, memory.writes, "nothing saved")
+        assertEquals(11, prefs.deviceVolumeIndex, "the saved level is untouched")
 
         fresh.rangeRefused = false
         early.setSilentHold(false)

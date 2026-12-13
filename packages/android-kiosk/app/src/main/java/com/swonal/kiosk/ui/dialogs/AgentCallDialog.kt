@@ -632,8 +632,10 @@ class AgentCallDialog : BaseSwonalDialog() {
             return
         }
         // Sound Mute, the Tonal muted with the speaker icon, or Silent Mode: play nothing, by any route (the
-        // cloud MP3 too), and finish the turn as if the sentence was spoken.
+        // cloud MP3 too), and finish the turn as if the sentence was spoken. Silent Mode's 0 is put back if
+        // something raised it.
         if (repo.uiStateFlow.value.soundMuted || app.deviceVolume.speechSilenced) {
+            app.deviceVolume.reapplySilentHold()
             onFinished()
             return
         }
@@ -682,6 +684,7 @@ class AgentCallDialog : BaseSwonalDialog() {
                 // nothing and finish the sentence (true, so the caller doesn't fall back to Android TTS).
                 val st = repo.uiStateFlow.value
                 if (st.soundMuted || st.silentModeActive || app.deviceVolume.speechSilenced) {
+                    app.deviceVolume.reapplySilentHold()
                     // NonCancellable: a cancel here must not leave the file in the cache.
                     withContext(NonCancellable + Dispatchers.IO) { tmpFile.delete() }
                     onDone()
@@ -733,9 +736,10 @@ class AgentCallDialog : BaseSwonalDialog() {
             }
         }
         // Sound Mute, or Silent Mode per the kiosk state (which can be ahead of the controller's hold), may have
-        // begun while the cloud reply was tried: no reply.
+        // begun while the cloud reply was tried: no reply (an applied hold gets its 0 put back).
         val st = repo.uiStateFlow.value
         if (st.soundMuted || st.silentModeActive) {
+            app.deviceVolume.reapplySilentHold()
             onDone()
             return
         }

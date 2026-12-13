@@ -247,6 +247,17 @@ class DeviceVolumeController(
         if (hold && !known) applyToStreams(_state.value)
     }
 
+    /**
+     * Puts Silent Mode's 0 back on the stream if something raised it (writes only when it drifted); does
+     * nothing while the hold is off. The coach's and agent's mute / Silent Mode refusals, which return
+     * before [ensureAudibleForSpeech], call it, so those refusals re-enforce the hold as a speech check
+     * would. Never raises the volume, and never saves or adopts a level.
+     */
+    fun reapplySilentHold() {
+        val current = _state.value
+        if (current.silentHold) applyToStreams(current)
+    }
+
     /** The `STREAM_MUSIC` index right now, or null when Android won't report it. */
     fun currentStreamIndex(): Int? = readIndex()
 
