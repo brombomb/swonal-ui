@@ -43,7 +43,7 @@ import {
   takeOverIfLeftBehind,
 } from '../utils/declarationOwner';
 import { soundEngine } from '../utils/soundEngine';
-import { dynamicModeDefaultPct, hexToRgba, WeightUnit } from '../utils/units';
+import { hexToRgba, WeightUnit } from '../utils/units';
 import {
   BOOTSTRAP_SLOW_THRESHOLD_MS,
   BOOTSTRAP_TIMEOUT_MS,
@@ -60,6 +60,7 @@ import { nextFreeLiftExercise } from '../utils/freeLiftNavigation';
 import { findMissingExerciseId } from '../utils/missingExercise';
 import { endOfSetCueDelayMs, type LoggedSetMark, repCueFor, repCueTarget } from '../utils/repCues';
 import { applyCompletedSession } from '../utils/routineList';
+import { canCombineModes, coachModePick, type ModePick, pillModePick } from '../utils/modePicks';
 import { parseRoutineModes } from '../utils/routineModes';
 import { restFieldForStep, setPlanForStep } from '../utils/setPlan';
 import {
@@ -101,6 +102,7 @@ import {
   setLogKey,
   singleFlight,
   takeSessionPrs,
+  totalRepsOf,
   trackSetReps,
 } from '../utils/setReps';
 
@@ -209,7 +211,7 @@ function buildWorkoutSummary(
   const completedMs = new Date(completedIso).getTime();
   const durationSeconds = Math.max(0, Math.round((completedMs - startedMs) / 1000));
 
-  const totalReps = logs.reduce((sum, s) => sum + (s.repsCompleted ?? 0), 0);
+  const totalReps = totalRepsOf(logs);
   const rpeLogs = logs.filter((s) => typeof s.rpe === 'number' && s.rpe !== null);
   const avgRpe =
     rpeLogs.length > 0
@@ -364,6 +366,9 @@ export function useSwonalState() {
   // The modes the server that served this page saves in a routine (its /api/state routineModes); empty until
   // loaded or from a server that doesn't say, so the routine builder then offers only the standard modes.
   const [routineModes, setRoutineModes] = useState<string[]>([]);
+  // Whether the daemon's /health says `composite_modes: true` (it takes Spotter or Burnout with a weight mode);
+  // the views poll /api/daemon/health and set it. False until a reply says so.
+  const [daemonCompositeModes, setDaemonCompositeModes] = useState(false);
   const [wsConnected, setWsConnected] = useState(false);
   const [safetyEvent, setSafetyEvent] = useState<SafetyEvent | null>(null);
   const [lastPrBanner, setLastPrBanner] = useState<string | null>(null);
@@ -1421,11 +1426,41 @@ export function useSwonalState() {
     [sendWs]
   );
 
-  const setWeightMode = useCallback(
-    (mode: DynamicMode, modifierPct?: number) => {
-      setWeight(telemetry.target_weight_lb, mode, modifierPct ?? dynamicModeDefaultPct(mode));
+  /**
+   * Sends the change [pickFor] makes to the shown mode (utils/modePicks) at the current weight, or shows its
+   * notice instead. Returns the notice, or null when it was sent.
+   */
+  const changeMode = useCallback(
+    (pickFor: (current: string, currentPct: number, canCombine: boolean) => ModePick): string | null => {
+      const canCombine = canCombineModes(daemonCompositeModes, telemetry.profile_mode);
+      const pick = pickFor(telemetry.profile_mode, telemetry.modifier_pct, canCombine);
+      if ('notice' in pick) {
+        showMotorNotice(pick.notice);
+        return pick.notice;
+      }
+      setWeight(telemetry.target_weight_lb, pick.mode, pick.modifierPct);
+      return null;
     },
-    [setWeight, telemetry.target_weight_lb]
+    [
+      daemonCompositeModes,
+      setWeight,
+      showMotorNotice,
+      telemetry.modifier_pct,
+      telemetry.profile_mode,
+      telemetry.target_weight_lb,
+    ]
+  );
+
+  /** The coach's, voice's and "Enable Spotter"'s mode change (coachModePick): an assist turns on, never off. */
+  const setWeightMode = useCallback(
+    (mode: DynamicMode) => changeMode((current, pct, canCombine) => coachModePick(current, pct, mode, canCombine)),
+    [changeMode]
+  );
+
+  /** A mode pill tapped (pillModePick): a weight mode keeps the assist; the lit Spotter or Burnout turns off. */
+  const tapModePill = useCallback(
+    (pill: string) => changeMode((current, pct, canCombine) => pillModePick(current, pct, pill, canCombine)),
+    [changeMode]
   );
 
   const setAccessory = useCallback(
@@ -2462,6 +2497,8 @@ export function useSwonalState() {
     toggleWeight,
     setWeightEnabled,
     setWeightMode,
+    tapModePill,
+    setDaemonCompositeModes,
     setAccessory,
     activeAccessory,
     alignMockArmsToExercise,

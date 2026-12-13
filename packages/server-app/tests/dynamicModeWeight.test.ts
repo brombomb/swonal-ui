@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { DynamicMode } from '../src/client/src/types';
 import { dynamicModeDefaultPct, effectiveModifierPct, safeBaseWeightLb, setWeightCommand } from '../src/client/src/utils/units';
+import { coachModePick } from '../src/client/src/utils/modePicks';
 import { executeCoachSuggestedAction, type VoiceActionHandlers } from '../src/client/src/utils/voiceCommands';
 
 describe('safeBaseWeightLb (companion setWeight)', () => {
@@ -71,7 +72,7 @@ describe('dynamicModeDefaultPct', () => {
   });
 
   it('is what the voice coach uses when it switches to Smart Flex', () => {
-    const calls: Array<[DynamicMode, number | undefined]> = [];
+    const calls: DynamicMode[] = [];
     const h: VoiceActionHandlers = {
       currentWeightLb: 45,
       activeUnit: 'LB',
@@ -79,8 +80,9 @@ describe('dynamicModeDefaultPct', () => {
       setTargetWeight: () => {},
       setWeightEnabled: () => {},
       toggleWeight: () => {},
-      setWeightMode: (mode, pct) => {
-        calls.push([mode, pct]);
+      setWeightMode: (mode) => {
+        calls.push(mode);
+        return null;
       },
       stepRoutine: () => {},
       selectExercise: () => {},
@@ -88,6 +90,8 @@ describe('dynamicModeDefaultPct', () => {
       completeSet: () => 'logged',
     };
     executeCoachSuggestedAction({ type: 'set_mode', mode: 'SMART_FLEX', label: 'Switch to Smart Flex Mode' }, h);
-    expect(calls).toEqual([['smart_flex', 25]]);
+    expect(calls).toEqual(['smart_flex']);
+    // setWeightMode sends the mode's default % (utils/modePicks).
+    expect(coachModePick('standard', 0, 'smart_flex', true)).toEqual({ mode: 'smart_flex', modifierPct: 25 });
   });
 });

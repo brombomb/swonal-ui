@@ -1,4 +1,5 @@
 import { EXPERIMENTAL_DYNAMIC_MODES } from '../types';
+import { assistPart, compose, isComposite, WEIGHT_MODES, weightPart } from './modeCombos';
 
 type ExperimentalModeOption = (typeof EXPERIMENTAL_DYNAMIC_MODES)[number];
 
@@ -23,4 +24,35 @@ export function experimentalRoutineModeOptions(
   return EXPERIMENTAL_DYNAMIC_MODES.filter(
     (m) => (experimentalModesEnabled && routineModes.includes(m.id)) || m.id === stepMode
   );
+}
+
+/** Whether the server saves combined modes in a routine: only then does the builder offer an Assist select. */
+export function savesCombinedModes(routineModes: readonly string[]): boolean {
+  return routineModes.some((mode) => isComposite(mode));
+}
+
+const isWeightMode = (mode: string) => (WEIGHT_MODES as readonly string[]).includes(mode);
+
+/** Whether a step's mode can take Spotter or Burnout: its weight part is Standard, Eccentric, Chains or Smart Flex. */
+export function stepTakesAssist(stepMode: string): boolean {
+  return isWeightMode(weightPart(stepMode));
+}
+
+/** The Mode select's value for a step: with the Assist select ([combined]), its weight part; else its own mode. */
+export function stepWeightModeShown(stepMode: string, combined: boolean): string {
+  return combined && stepTakesAssist(stepMode) ? weightPart(stepMode) : stepMode;
+}
+
+/**
+ * A step's mode once the Mode select picks [picked]: with the Assist select ([combined]), a weight mode keeps the
+ * step's Spotter or Burnout and an experimental one drops it; without it, the pick as it is.
+ */
+export function stepModeForModePick(stepMode: string, picked: string, combined: boolean): string {
+  const assist = assistPart(stepMode);
+  return combined && assist && isWeightMode(picked) ? compose(picked, assist) : picked;
+}
+
+/** A step's mode once the Assist select picks [assist] ("" = Off); an experimental step stays as it is. */
+export function stepModeForAssistPick(stepMode: string, assist: string): string {
+  return stepTakesAssist(stepMode) ? compose(weightPart(stepMode), assist || null) : stepMode;
 }

@@ -1,0 +1,78 @@
+import type { DynamicMode } from '../types';
+import { ASSISTS, type Assist, WEIGHT_MODES, assistPart, compose, isComposite, weightPart } from './modeCombos';
+import { dynamicModeDefaultPct } from './units';
+
+// What a mode pick on the web kiosk or the Companion sends, from the mode the daemon reports now. A weight mode
+// replaces the weight part and keeps Spotter or Burnout; Spotter or Burnout turns on beside the weight mode.
+// Experimental modes take no assist (their pills send their own mode, as before).
+
+/** Shown instead of sending a combined mode the daemon hasn't said it takes (an older daemon refuses one). */
+export const COMBINE_UNSUPPORTED_NOTICE = "This Tonal's daemon can't combine Spotter or Burnout with another mode yet";
+/** Shown when Spotter or Burnout is tapped in an experimental mode. */
+export const ASSIST_IN_EXPERIMENTAL_NOTICE = "Spotter and Burnout don't combine with experimental modes";
+
+/** The mode pills in order: the weight modes, then Spotter and Burnout. */
+export const MODE_PILLS = [...WEIGHT_MODES, ...ASSISTS];
+
+/** The set_weight mode and modifier % a pick sends, or the notice shown instead (nothing is sent). */
+export type ModePick = { mode: DynamicMode; modifierPct: number } | { notice: string };
+
+/** Whether [mode] is Spotter or Burnout alone (Standard plus the assist). */
+export function isAssistMode(mode: string): boolean {
+  return (ASSISTS as readonly string[]).includes(mode.toLowerCase());
+}
+
+const isWeightMode = (mode: string) => (WEIGHT_MODES as readonly string[]).includes(mode);
+
+/** Whether [pill] is lit for the [shown] mode: a weight pill by the weight part, Spotter/Burnout by the assist. */
+export function isPillLit(shown: string, pill: string): boolean {
+  return isAssistMode(pill) ? assistPart(shown) === pill : weightPart(shown) === pill;
+}
+
+/** Whether a combined mode may be sent: /health says `composite_modes: true`, or the daemon reports one now. */
+export function canCombineModes(daemonSaysComposite: boolean, currentMode: string): boolean {
+  return daemonSaysComposite || isComposite(currentMode);
+}
+
+function picked(mode: string, modifierPct: number, canCombine: boolean): ModePick {
+  if (isComposite(mode) && !canCombine) return { notice: COMBINE_UNSUPPORTED_NOTICE };
+  return { mode: mode as DynamicMode, modifierPct };
+}
+
+/**
+ * A weight mode picked (Standard included): it replaces the weight part of [current] and keeps its Spotter or
+ * Burnout, at the picked mode's default % as before. Any other mode is sent as it is, at its default %.
+ */
+export function pickWeightMode(current: string, mode: string, canCombine: boolean): ModePick {
+  const weight = mode.toLowerCase();
+  const assist = assistPart(current);
+  const next = isWeightMode(weight) && assist ? compose(weight, assist) : weight;
+  return picked(next, dynamicModeDefaultPct(next), canCombine);
+}
+
+/**
+ * Spotter or Burnout ([assist]) turned on beside the weight part of [current], keeping its %; [toggle] (a pill
+ * tap) turns a lit one off instead. In an experimental mode it shows a notice.
+ */
+function pickAssist(current: string, currentPct: number, assist: string, toggle: boolean, canCombine: boolean): ModePick {
+  const weight = weightPart(current);
+  if (!isWeightMode(weight)) return { notice: ASSIST_IN_EXPERIMENTAL_NOTICE };
+  return picked(compose(weight, toggle && assistPart(current) === assist ? null : assist), currentPct, canCombine);
+}
+
+/** A mode pill tapped: a weight mode as [pickWeightMode]; Spotter or Burnout turns on, or off when lit. */
+export function pillModePick(current: string, currentPct: number, pill: string, canCombine: boolean): ModePick {
+  return isAssistMode(pill)
+    ? pickAssist(current, currentPct, pill.toLowerCase(), true, canCombine)
+    : pickWeightMode(current, pill, canCombine);
+}
+
+/**
+ * A coach or voice "set_mode", or "Enable Spotter": Spotter or Burnout turns on beside the weight mode (never off);
+ * a weight mode (Standard included) replaces the weight part and keeps the assist.
+ */
+export function coachModePick(current: string, currentPct: number, mode: string, canCombine: boolean): ModePick {
+  return isAssistMode(mode)
+    ? pickAssist(current, currentPct, mode.toLowerCase(), false, canCombine)
+    : pickWeightMode(current, mode, canCombine);
+}

@@ -137,7 +137,11 @@ export interface SetLogEntry {
   setNumber: number;
   mode: DynamicMode;
   weightLb: number;
+  /** Full-weight reps. */
   repsCompleted: number;
+  /** Reps Spotter or Burnout lightened, and their volume; null on a set that didn't measure them. */
+  assistedReps?: number | null;
+  assistedVolumeLb?: number | null;
   volumeLb: number;
   rpe?: number | null;
   /** The set's own lifter (partner mode); null for an older set = the session's owner. */
