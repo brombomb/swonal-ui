@@ -5617,7 +5617,8 @@ class SwonalRepository(
         val unchanged = next == current.profileMode.lowercase(Locale.US)
         // setAssist with that assist on already: nothing to change.
         if (!toggle && unchanged) return
-        // The mode the daemon already shows (a routine step's) goes out again as on main, unchecked.
+        // The mode shown (a routine step's) goes out again unchanged, as a lit pill's re-tap does on main;
+        // a daemon that can't run it refuses it whole.
         if (ModeCombos.isComposite(next) && !unchanged && !_uiStateFlow.value.compositeModesSupported) {
             _effectsFlow.tryEmit(KioskEffect.ShowMessage(COMPOSITE_MODES_UNSUPPORTED_MESSAGE))
             // A read that failed (a daemon busy just after a restart) is tried again, so the next tap can go out.

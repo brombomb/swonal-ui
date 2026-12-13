@@ -287,7 +287,7 @@ class ModePillsRepositoryTest {
     }
 
     @Test
-    fun `a combined mode shown can always go back to a single mode, even when the daemon isn't confirmed`() = withRepo {
+    fun `a combined mode shown can always go back to a single mode, and its lit weight pill re-sends it`() = withRepo {
         readHealth(OLD_HEALTH) { !it.compositeModesSupported }
         // A routine step's combined mode the daemon runs, though its /health didn't say so.
         daemonShows("chains+burnout", 40)
@@ -302,6 +302,13 @@ class ModePillsRepositoryTest {
         awaitWeightSends(3)
         assertEquals(listOf("chains 40%", "spotter 0%", "chains+burnout 40%"), weightSends())
         assertTrue(messages().isEmpty(), "${messages()}")
+
+        // Another combined mode from it is a switch the daemon hasn't confirmed: nothing goes out.
+        daemonShows("chains+burnout", 40)
+        assertSendsNothing { repo.setDynamicMode("eccentric") }
+        daemonShows("chains+burnout", 40)
+        assertSendsNothing { repo.setDynamicMode("spotter") }
+        assertEquals(List(2) { SwonalRepository.COMPOSITE_MODES_UNSUPPORTED_MESSAGE }, messages())
     }
 
     @Test
@@ -341,6 +348,7 @@ class ModePillsRepositoryTest {
 
         assertTrue(weightSends().isEmpty(), "${weightSends()}")
         assertEquals("chains", repo.telemetryFlow.value.profileMode)
+        // The check that proves the lock: unlocked, the combined-mode taps would each have shown a message.
         assertEquals(shownMessages, messages())
         assertEquals(reads, healthReadCount())
     }
