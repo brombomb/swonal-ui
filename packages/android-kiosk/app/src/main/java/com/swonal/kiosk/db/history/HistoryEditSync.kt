@@ -13,8 +13,8 @@ import com.swonal.kiosk.model.SetVolume
 //    `updated_at_ms`), so the server applies it update-if-newer.
 //  - Pull applies a row from an edit-aware server (it sends `revisionMs`) only when that revision
 //    is newer than the local `updated_at_ms`: a set's weight, reps, volume and mark, a workout's mark.
-//    A set with a stored lighter-reps volume keeps it: its volume is recomputed here ([SetVolume]),
-//    so a peer that doesn't know the column can't drop it.
+//    A set with a stored lighter-reps volume keeps it: when the pulled row carries none (a peer that
+//    doesn't know the column), its volume is recomputed here ([SetVolume]) so it can't drop it.
 //    A row from an older server (no `revisionMs`) changes nothing here, so a missing field keeps the
 //    local value. Each change rebuilds the PR log of the (lifter, exercise) it touches.
 //  - The workout in progress is never changed by a pull: its local row wins, re-stamped newer and
@@ -132,7 +132,8 @@ internal object HistoryEditSync {
         if (local.sessionId != sl.sessionId || !isNewerRevision(revision, local.updatedAtMs)) return
         // An omitted mark keeps the stored one; only an explicit null is an Undo.
         val mark = if (sl.deletedAtMs.isOmittedMark()) local.deletedAtMs else sl.deletedAtMs
-        val volumeLb = if (local.assistedVolumeLb == null) {
+        // A row that carries a lighter-reps volume counted it already; one without it counted full reps only.
+        val volumeLb = if (local.assistedVolumeLb == null || sl.assistedVolumeLb != null) {
             sl.volumeLb
         } else {
             SetVolume.volumeLb(sl.weightLb, sl.repsCompleted, local.assistedReps, local.assistedVolumeLb)

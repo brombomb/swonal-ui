@@ -8,7 +8,15 @@ import { prisma } from '../src/server/db';
 import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
 import { homeAssistantBus } from '../src/server/integrations/homeAssistantBus';
 import { ensureSetLogColumns } from '../src/server/services/schemaUpgrade';
-import { assistedColumns, clampAssistedReps, clampAssistedVolumeLb, setVolumeLb } from '../src/server/setVolume';
+import {
+  assistedColumns,
+  clampAssistedReps,
+  clampAssistedVolumeLb,
+  clampStoredAssistedVolumeLb,
+  setVolumeLb,
+  syncedAssistedColumns,
+} from '../src/server/setVolume';
+import { estimateOneRepMaxLb } from '../src/server/utils/units';
 
 const ASSISTED_COLUMNS = ['assistedReps', 'assistedVolumeLb'];
 
@@ -34,6 +42,13 @@ describe('setVolume (same rules as the kiosk SetVolume)', () => {
       assistedVolumeLb: 500,
     });
     expect(assistedColumns(100, 8, {})).toEqual({ assistedReps: null, assistedVolumeLb: null });
+    // A synced set's volume is capped by its reps x 200 lb, not its weight (a peer may have edited it).
+    expect(clampStoredAssistedVolumeLb(12, 960)).toBe(960);
+    expect(clampStoredAssistedVolumeLb(3, 1000)).toBe(600);
+    expect(syncedAssistedColumns(10, { assistedReps: 600, assistedVolumeLb: 99_999 })).toEqual({
+      assistedReps: 490,
+      assistedVolumeLb: 98_000,
+    });
   });
 });
 
@@ -170,10 +185,20 @@ describe('SetLog lighter reps through the API, sync and exports', () => {
   it('saves lighter reps apart, counts their volume, and keeps the record on full reps', async () => {
     const publish = vi.spyOn(homeAssistantBus, 'publishSessionEvent');
     try {
+      await prisma.personalRecord.deleteMany({ where: { userId, exerciseId } });
       const sid = await newSession();
-      const { setLog, totalVolume } = await logSet(sid, { assistedReps: 12, assistedVolumeLb: 960 });
+      const { setLog, totalVolume, newPr } = (await logSet(sid, { assistedReps: 12, assistedVolumeLb: 960 })) as {
+        setLog: Record<string, unknown>;
+        totalVolume: number;
+        newPr: boolean;
+      };
       expect(setLog).toMatchObject({ repsCompleted: 8, assistedReps: 12, assistedVolumeLb: 960, volumeLb: 1760 });
       expect(totalVolume).toBe(1760);
+      // The record is the 8 full reps' 1RM, never 20 reps at 100 lb.
+      expect(newPr).toBe(true);
+      expect((await prisma.personalRecord.findUniqueOrThrow({ where: { userId_exerciseId: { userId, exerciseId } } })).oneRepMaxEst).toBe(
+        estimateOneRepMaxLb(100, 8)
+      );
       expect(await prisma.setLog.findUniqueOrThrow({ where: { id: setLog.id as string } })).toMatchObject({
         repsCompleted: 8,
         assistedReps: 12,
@@ -185,6 +210,13 @@ describe('SetLog lighter reps through the API, sync and exports', () => {
     } finally {
       publish.mockRestore();
     }
+  });
+
+  it('a set with no full reps saves its lighter reps and volume and sets no record', async () => {
+    const sid = await newSession();
+    const res = (await logSet(sid, { repsCompleted: 0, assistedReps: 5, assistedVolumeLb: 400 })) as { setLog: Record<string, unknown>; newPr: boolean };
+    expect(res.setLog).toMatchObject({ repsCompleted: 0, assistedReps: 5, assistedVolumeLb: 400, volumeLb: 400 });
+    expect(res.newPr).toBe(false);
   });
 
   it('accepts a set without the fields (older clients) and clamps out-of-range lighter values', async () => {
@@ -209,6 +241,7 @@ describe('SetLog lighter reps through the API, sync and exports', () => {
     const withSplit = `assisted-sync-a-${stamp}`;
     const oldPeer = `assisted-sync-b-${stamp}`;
     const outOfRange = `assisted-sync-c-${stamp}`;
+    const overVolume = `assisted-sync-d-${stamp}`;
     const pushed = await push(
       [
         syncSet(withSplit, sid, { assistedReps: 12, assistedVolumeLb: 960 }),
@@ -216,13 +249,16 @@ describe('SetLog lighter reps through the API, sync and exports', () => {
         // Clamped as the kiosk clamps a pulled set (490 lighter reps fit beside 10 full ones); a value
         // that isn't a number is stored as null, never failing the push.
         syncSet(outOfRange, sid, { repsCompleted: 10, volumeLb: 1000, assistedReps: 600, assistedVolumeLb: 'lots' }),
+        // A synced volume is capped by its reps x 200 lb (as the kiosk stores it), not the set's weight.
+        syncSet(overVolume, sid, { weightLb: 50, volumeLb: 1000, assistedReps: 3, assistedVolumeLb: 1000 }),
       ],
       sid
     );
-    expect(pushed.acceptedCounts.setLogs).toBe(3);
+    expect(pushed.acceptedCounts.setLogs).toBe(4);
     expect(await prisma.setLog.findUniqueOrThrow({ where: { id: withSplit } })).toMatchObject({ assistedReps: 12, assistedVolumeLb: 960, volumeLb: 1760 });
     expect(await prisma.setLog.findUniqueOrThrow({ where: { id: oldPeer } })).toMatchObject({ assistedReps: null, assistedVolumeLb: null });
     expect(await prisma.setLog.findUniqueOrThrow({ where: { id: outOfRange } })).toMatchObject({ assistedReps: 490, assistedVolumeLb: null });
+    expect(await prisma.setLog.findUniqueOrThrow({ where: { id: overVolume } })).toMatchObject({ assistedReps: 3, assistedVolumeLb: 600 });
 
     type Wire = { setLogs: Array<Record<string, unknown>> };
     const pull = (await (await fetch(`${baseUrl}/api/sync/pull`)).json()) as Wire;
@@ -249,6 +285,9 @@ describe('SetLog lighter reps through the API, sync and exports', () => {
     await push([syncSet(id, sid, { weightLb: 50, volumeLb: 400, revisionMs: stamp + 1_000 })], sid);
     expect(await prisma.setLog.findUniqueOrThrow({ where: { id } })).toMatchObject({ volumeLb: 400 + 600, assistedVolumeLb: 960 });
     expect((await prisma.workoutSession.findUniqueOrThrow({ where: { id: sid } })).totalVolume).toBe(1000);
+    // A peer that knows the columns sends the volume it counted with them: kept as sent.
+    await push([syncSet(id, sid, { weightLb: 100, volumeLb: 1759.9, assistedReps: 12, assistedVolumeLb: 960, revisionMs: stamp + 2_000 })], sid);
+    expect(await prisma.setLog.findUniqueOrThrow({ where: { id } })).toMatchObject({ weightLb: 100, volumeLb: 1759.9 });
   });
 
   it('exports add the lighter reps at the end of each set', async () => {
@@ -268,5 +307,12 @@ describe('SetLog lighter reps through the API, sync and exports', () => {
     expect(Object.keys(sets[0]).slice(-2)).toEqual(['assistedReps', 'assistedVolume']);
     expect(sets[0]).toMatchObject({ assistedReps: 12, assistedVolume: 960, volume: 1760 });
     expect(sets[1]).toMatchObject({ assistedReps: null, assistedVolume: null });
+
+    // After an edit to 50 lb the export shows the lighter volume the set's volume counts (12 x 50).
+    await prisma.setLog.updateMany({ where: { sessionId: sid, setNumber: 1 }, data: { weightLb: 50 } });
+    const edited = (await (await fetch(`${baseUrl}/api/export/sessions.csv?userId=${userId}`)).text()).split('\n').filter((line) => line.includes(sid));
+    expect(edited[0].endsWith(',12,600')).toBe(true);
+    const editedJson = (await (await fetch(`${baseUrl}/api/export/sessions.json?userId=${userId}`)).json()) as Export;
+    expect(editedJson.sessions.find((s) => s.id === sid)!.sets[0]).toMatchObject({ assistedVolume: 600 });
   });
 });

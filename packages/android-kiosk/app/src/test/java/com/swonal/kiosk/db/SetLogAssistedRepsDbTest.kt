@@ -222,8 +222,9 @@ class SetLogAssistedRepsDbTest {
             val pull = """{"serverTimeMs":10,"setLogs":[${row("srv-old", "")},${row("srv-new", ",\"assistedReps\":600,\"assistedVolumeLb\":99999.0")}]}"""
             db.applyPulledSync(SwonalJson.decodeFromString(SyncPullResponse.serializer(), pull))
             assertEquals(listOf<Any?>(null, null), db.assistedColumns("srv-old"))
-            // Clamped like a logged set: 490 lighter reps fit beside 10 full ones, at most 490 x 50 lb.
-            assertEquals(listOf<Any?>(490, 24_500.0), db.assistedColumns("srv-new"))
+            // 490 lighter reps fit beside 10 full ones; the stored volume is bounded by 490 x 200 lb, not the
+            // set's weight (a peer may have edited the weight since: the volume caps it, see below).
+            assertEquals(listOf<Any?>(490, 98_000.0), db.assistedColumns("srv-new"))
         } finally {
             db.close()
         }
@@ -263,6 +264,60 @@ class SetLogAssistedRepsDbTest {
     }
 
     @Test
+    fun `a set edited to a lower weight keeps the same stored lighter volume on a peer that receives it later`() = runBlocking {
+        val db = SwonalDatabase(":memory:", PlaintextTestCipher)
+        val engine = LocalWorkoutEngine(db)
+        val peer = SwonalDatabase(":memory:", PlaintextTestCipher)
+        try {
+            db.seedIfEmpty(seed, includeDemoUsersAndRoutines = true)
+            val sess = engine.createSession("u-1")
+            val set = engine.logSet(
+                sess.id, "u-1", "ex-1", 1, "burnout", 0, 100.0, 8, restSeconds = 0,
+                assistedReps = 12, assistedVolumeLb = 960.0
+            ).setLog
+            db.editHistorySet(set.id, 50.0, null, InProgressWorkouts.of())
+
+            val bundle = db.exportRestoreBundle()
+            peer.applyPulledSync(
+                SyncPullResponse(
+                    serverTimeMs = 1, users = bundle.users, exercises = bundle.exercises, templates = bundle.templates,
+                    sessions = bundle.sessions, setLogs = bundle.setLogs, personalRecords = bundle.personalRecords
+                )
+            )
+            // Both hold 960 lb, so an edit back to 100 lb gives both 800 + 960.
+            assertEquals(listOf<Any?>(12, 960.0), peer.assistedColumns(set.id))
+            assertEquals(400.0 + 600.0, peer.storedSet(set.id).volumeLb)
+            db.editHistorySet(set.id, 100.0, null, InProgressWorkouts.of())
+            val edited = db.collectSyncPushRequest().setLogs.single { it.id == set.id }
+            peer.applyPulledSync(SyncPullResponse(serverTimeMs = 2, setLogs = listOf(edited)))
+            assertEquals(1760.0, db.storedSet(set.id).volumeLb)
+            assertEquals(1760.0, peer.storedSet(set.id).volumeLb)
+        } finally {
+            peer.close()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `a set with no full reps saves its lighter reps and volume and sets no record`() = runBlocking {
+        val db = SwonalDatabase(":memory:", PlaintextTestCipher)
+        val engine = LocalWorkoutEngine(db)
+        try {
+            db.seedIfEmpty(seed, includeDemoUsersAndRoutines = true)
+            val sess = engine.createSession("u-1")
+            val res = engine.logSet(
+                sess.id, "u-1", "ex-1", 1, "burnout", 0, 100.0, 0, restSeconds = 0,
+                assistedReps = 5, assistedVolumeLb = 400.0
+            )
+            assertEquals(listOf<Any?>(0, 5, 400.0, 400.0), res.setLog.let { listOf(it.repsCompleted, it.assistedReps, it.assistedVolumeLb, it.volumeLb) })
+            assertEquals(false, res.newPr)
+            assertTrue(engine.getPrs("u-1").isEmpty())
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
     fun `a pulled edit from a peer without the columns keeps the lighter reps' volume`() = runBlocking {
         val db = SwonalDatabase(":memory:", PlaintextTestCipher)
         val engine = LocalWorkoutEngine(db)
@@ -281,6 +336,11 @@ class SetLogAssistedRepsDbTest {
             val after = db.storedSet(set.id)
             assertEquals(listOf<Any?>(90.0, 720.0 + 960.0, 12, 960.0), listOf(after.weightLb, after.volumeLb, after.assistedReps, after.assistedVolumeLb))
             assertEquals(1680.0, db.getSessionWithLogs(sess.id)!!.totalVolume)
+
+            // A peer that knows the columns sends the volume it counted with them: kept as sent.
+            val l1Edit = mine.copy(weightLb = 100.0, volumeLb = 1759.9, revisionMs = mine.updatedAtMs + 2_000)
+            db.applyPulledSync(SyncPullResponse(serverTimeMs = 2, setLogs = listOf(l1Edit))) { emptySet() }
+            assertEquals(listOf<Any?>(100.0, 1759.9), db.storedSet(set.id).let { listOf(it.weightLb, it.volumeLb) })
         } finally {
             db.close()
         }
@@ -308,6 +368,14 @@ class SetLogAssistedRepsDbTest {
             assertEquals(960.0, sets[0]["assistedVolume"]!!.jsonPrimitive.double)
             assertEquals(1760.0, sets[0]["volume"]!!.jsonPrimitive.double)
             assertEquals(JsonNull, sets[1]["assistedReps"])
+
+            // After an edit to 50 lb the export shows the lighter volume the set's volume counts (12 x 50).
+            val burnoutId = db.getSessionWithLogs(sess.id)!!.setLogs.first().id
+            db.editHistorySet(burnoutId, 50.0, null, InProgressWorkouts.of())
+            assertTrue(engine.exportSessionsCsv("u-1").trim().lines()[1].endsWith(",12,600"))
+            val edited = SwonalJson.parseToJsonElement(engine.exportSessionsJson("u-1")).jsonObject["sessions"]!!
+                .jsonArray.single().jsonObject["sets"]!!.jsonArray.first().jsonObject
+            assertEquals(600.0, edited["assistedVolume"]!!.jsonPrimitive.double)
         } finally {
             db.close()
         }

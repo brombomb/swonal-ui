@@ -3,7 +3,7 @@ import { endDeletedActiveSession, sessionCoordinator } from '../services/session
 import { z } from 'zod';
 import { prisma } from '../db';
 import { SetPlanSchema, setPlanColumns } from '../setPlan';
-import { assistedColumns, setVolumeLb } from '../setVolume';
+import { setVolumeLb, syncedAssistedColumns } from '../setVolume';
 import { exerciseIdsInBlocks, findUnknownExerciseIds } from '../services/exerciseValidation';
 import {
   clearPendingQueuedWorkout,
@@ -644,8 +644,10 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
                 data: {
                   weightLb: log.weightLb,
                   repsCompleted: log.repsCompleted,
+                  // A push that carries a lighter-reps volume counted it already. One without it (an
+                  // older peer) counted full reps only: add the stored lighter reps back.
                   volumeLb:
-                    exists.assistedVolumeLb == null
+                    exists.assistedVolumeLb == null || log.assistedVolumeLb != null
                       ? log.volumeLb
                       : setVolumeLb(log.weightLb, log.repsCompleted, exists.assistedReps, exists.assistedVolumeLb),
                   ...(log.deletedAtMs !== undefined ? { deletedAtMs: log.deletedAtMs } : {}),
@@ -686,7 +688,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
               weightLb: log.weightLb,
               repsCompleted: log.repsCompleted,
               volumeLb: log.volumeLb,
-              ...assistedColumns(log.weightLb, log.repsCompleted, log),
+              ...syncedAssistedColumns(log.repsCompleted, log),
               rpe: log.rpe ?? null,
               ...setPlanColumns(log),
               timestamp: toSafeDate(null, log.timestamp),

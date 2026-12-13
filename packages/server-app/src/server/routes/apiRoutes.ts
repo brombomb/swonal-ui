@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { Exercise, Prisma } from '@prisma/client';
 import { AccessorySchema } from '../accessories';
 import { SetPlanSchema, setPlanColumns } from '../setPlan';
-import { assistedColumns, setVolumeLb } from '../setVolume';
+import { MAX_SET_REPS, assistedColumns, clampAssistedVolumeLb, setVolumeLb } from '../setVolume';
 import { prisma } from '../db';
 import { getServerMode } from '../config';
 import {
@@ -167,11 +167,21 @@ const LogSetSchema = z.object({
   repsCompleted: z.number().int().min(0).max(500),
   // Lighter reps an assist gave the set, apart from repsCompleted (full-weight reps), and their
   // volume; omitted or null = not measured. Clamped when saved (setVolume.ts).
-  assistedReps: z.number().int().min(0).max(500).optional().nullable(),
+  assistedReps: z.number().int().min(0).max(MAX_SET_REPS).optional().nullable(),
   assistedVolumeLb: z.number().min(0).optional().nullable(),
   rpe: z.number().min(1).max(10).optional().nullable(),
   restSeconds: z.number().int().min(0).max(600).default(60),
 }).merge(SetPlanSchema);
+
+/** The lighter reps' volume an export shows: the part the set's volume counts (capped by its weight). */
+function exportedAssistedVolume<T>(
+  log: { weightLb: number; assistedReps: number | null; assistedVolumeLb: number | null },
+  unit: WeightUnit,
+  none: T
+): number | T {
+  const lb = clampAssistedVolumeLb(log.weightLb, log.assistedReps, log.assistedVolumeLb);
+  return lb == null ? none : formatWeight(lb, unit);
+}
 
 /** Whether any string (key or value) anywhere in a parsed JSON value contains `needle`. */
 function jsonMentions(value: unknown, needle: string): boolean {
@@ -1468,7 +1478,7 @@ const PUBLIC_USER_SELECT = {
             String(formatWeight(log.volumeLb, unit)),
             escapeCsvCell(log.timestamp.toISOString()),
             log.assistedReps == null ? '' : String(log.assistedReps),
-            log.assistedVolumeLb == null ? '' : String(formatWeight(log.assistedVolumeLb, unit)),
+            String(exportedAssistedVolume(log, unit, '')),
           ].join(','));
         }
       }
@@ -1525,7 +1535,7 @@ const PUBLIC_USER_SELECT = {
             volume: formatWeight(l.volumeLb, unit),
             timestamp: l.timestamp,
             assistedReps: l.assistedReps,
-            assistedVolume: l.assistedVolumeLb == null ? null : formatWeight(l.assistedVolumeLb, unit),
+            assistedVolume: exportedAssistedVolume(l, unit, null),
           })),
         })),
       });

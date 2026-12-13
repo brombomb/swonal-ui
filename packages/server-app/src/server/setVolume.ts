@@ -4,6 +4,7 @@
  * reps and their volume, each at the lowest weight measured during the rep. Null = not measured
  * (older sets, sets logged without the split). Mirrors the kiosk's `SetVolume`.
  */
+import { MAX_WEIGHT_LB } from './utils/units';
 
 /** Most reps one set holds, full-weight and lighter together (the logging cap). */
 export const MAX_SET_REPS = 500;
@@ -27,6 +28,18 @@ export function clampAssistedVolumeLb(
   return Math.min(Math.max(assistedVolumeLb, 0), Math.max(assistedReps * weightLb, 0));
 }
 
+/**
+ * A synced set's stored lighter-reps volume: capped by `assistedReps` x the machine's top weight, not by
+ * the set's weight, which a peer may have edited since. Every engine then stores the same value, and
+ * `setVolumeLb` caps it by the set's weight when it counts it.
+ */
+export function clampStoredAssistedVolumeLb(
+  assistedReps: number | null | undefined,
+  assistedVolumeLb: number | null | undefined
+): number | null {
+  return clampAssistedVolumeLb(MAX_WEIGHT_LB, assistedReps, assistedVolumeLb);
+}
+
 /** The lighter-reps columns as stored for a set of `weightLb` x `repsCompleted`, clamped as above. */
 export function assistedColumns(
   weightLb: number,
@@ -35,6 +48,15 @@ export function assistedColumns(
 ): { assistedReps: number | null; assistedVolumeLb: number | null } {
   const assistedReps = clampAssistedReps(input.assistedReps, repsCompleted);
   return { assistedReps, assistedVolumeLb: clampAssistedVolumeLb(weightLb, assistedReps, input.assistedVolumeLb) };
+}
+
+/** The lighter-reps columns for a synced set: reps as above, volume as `clampStoredAssistedVolumeLb`. */
+export function syncedAssistedColumns(
+  repsCompleted: number,
+  input: { assistedReps?: number | null; assistedVolumeLb?: number | null }
+): { assistedReps: number | null; assistedVolumeLb: number | null } {
+  const assistedReps = clampAssistedReps(input.assistedReps, repsCompleted);
+  return { assistedReps, assistedVolumeLb: clampStoredAssistedVolumeLb(assistedReps, input.assistedVolumeLb) };
 }
 
 /** The set's volume: full-weight reps x `weightLb` (to 0.1 lb), plus the lighter reps' volume. */

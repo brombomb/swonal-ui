@@ -22,6 +22,7 @@ import com.swonal.kiosk.model.PersonalRecord
 import com.swonal.kiosk.model.QueuedWorkoutPayload
 import com.swonal.kiosk.model.SetLogResponse
 import com.swonal.kiosk.model.SetPlan
+import com.swonal.kiosk.model.SetRepsPolicy
 import com.swonal.kiosk.model.SetVolume
 import com.swonal.kiosk.model.SharedSessionState
 import com.swonal.kiosk.model.SwonalJson
@@ -839,7 +840,7 @@ class LocalWorkoutEngine(
         assistedVolumeLb: Double? = null
     ): SetLogResponse {
         val safeWeight = Units.clampWeightForDynamicMode(weightLb, mode, modifierPct)
-        val safeReps = repsCompleted.coerceIn(0, SetVolume.MAX_SET_REPS)
+        val safeReps = repsCompleted.coerceIn(0, SetRepsPolicy.MAX_REPS)
         val safeAssistedReps = SetVolume.assistedReps(assistedReps, safeReps)
         val safeAssistedVolumeLb = SetVolume.assistedVolumeLb(safeWeight, safeAssistedReps, assistedVolumeLb)
         val volumeLb = SetVolume.volumeLb(safeWeight, safeReps, safeAssistedReps, safeAssistedVolumeLb)
@@ -1245,7 +1246,8 @@ class LocalWorkoutEngine(
                         Units.formatCompactWeight(log.volumeLb ?: (log.weightLb * log.repsCompleted), unit, exact = true),
                         escapeCsv(log.timestamp),
                         log.assistedReps?.toString().orEmpty(),
-                        log.assistedVolumeLb?.let { Units.formatCompactWeight(it, unit, exact = true) }.orEmpty()
+                        SetVolume.assistedVolumeLb(log.weightLb, log.assistedReps, log.assistedVolumeLb)
+                            ?.let { Units.formatCompactWeight(it, unit, exact = true) }.orEmpty()
                     ).joinToString(",")
                 ).append('\n')
             }
@@ -1287,7 +1289,11 @@ class LocalWorkoutEngine(
                                     put("volume", Units.formatDisplayWeight(l.volumeLb ?: (l.weightLb * l.repsCompleted), unit, exact = true))
                                     put("timestamp", l.timestamp)
                                     put("assistedReps", l.assistedReps)
-                                    put("assistedVolume", l.assistedVolumeLb?.let { Units.formatDisplayWeight(it, unit, exact = true) })
+                                    put(
+                                        "assistedVolume",
+                                        SetVolume.assistedVolumeLb(l.weightLb, l.assistedReps, l.assistedVolumeLb)
+                                            ?.let { Units.formatDisplayWeight(it, unit, exact = true) }
+                                    )
                                 })
                             }
                         })

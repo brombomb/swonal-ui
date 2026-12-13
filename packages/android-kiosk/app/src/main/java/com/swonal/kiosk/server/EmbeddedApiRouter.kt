@@ -766,8 +766,9 @@ class EmbeddedApiRouter(
                     blockIndex = (b["blockIndex"] as? JsonPrimitive)?.intOrNull,
                     stepIndex = (b["stepIndex"] as? JsonPrimitive)?.intOrNull
                 ),
-                // Lighter reps an assist gave the set (server-app's LogSetSchema); absent, null or not a
-                // number = not measured. The engine clamps them (SetVolume).
+                // Lighter reps an assist gave the set (same keys as server-app); absent, null or not a
+                // number = not measured. Out-of-range values are clamped like repsCompleted (SetVolume),
+                // where server-app answers 400.
                 assistedReps = (b["assistedReps"] as? JsonPrimitive)?.intOrNull,
                 assistedVolumeLb = (b["assistedVolumeLb"] as? JsonPrimitive)?.doubleOrNull
             )
