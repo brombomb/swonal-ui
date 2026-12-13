@@ -67,12 +67,12 @@ describe('Spotter and Burnout pills (pillModePick)', () => {
   it('turns the lit one off and replaces the other one', () => {
     expect(pillModePick('chains+burnout', 40, 'burnout', true)).toEqual({ mode: 'chains', modifierPct: 40 });
     expect(pillModePick('chains+burnout', 40, 'spotter', true)).toEqual({ mode: 'chains+spotter', modifierPct: 40 });
+    expect(pillModePick('burnout', 0, 'burnout', true)).toEqual({ mode: 'standard', modifierPct: 0 });
   });
 
   it('works with Standard as before, even when the daemon takes no combined mode', () => {
     expect(pillModePick('standard', 0, 'spotter', false)).toEqual({ mode: 'spotter', modifierPct: 0 });
     expect(pillModePick('spotter', 0, 'burnout', false)).toEqual({ mode: 'burnout', modifierPct: 0 });
-    expect(pillModePick('burnout', 0, 'burnout', true)).toEqual({ mode: 'standard', modifierPct: 0 });
   });
 
   it('sends the assist alone at 0%, as main did, in an experimental mode or where combining is unavailable', () => {
@@ -116,11 +116,16 @@ describe('where combining is unavailable', () => {
   const picks = [...MODE_PILLS, 'bell_eccentric', ...COMPOSITE_MODES, 'CHAINS', 'SPOTTER', 'CHAINS+SPOTTER'];
 
   it("sends every pick alone at its default %, as main's buttons did; a combined mode asked for goes as asked", () => {
-    for (const current of currents) {
+    // Combining unavailable, or an experimental or unknown mode shown even where it is available.
+    const cases = [
+      ...currents.map((current) => [current, false] as const),
+      ...['bell_eccentric', 'BELL_ECCENTRIC', 'turbo'].map((current) => [current, true] as const),
+    ];
+    for (const [current, canCombine] of cases) {
       for (const pick of picks) {
         for (const pickFor of [pillModePick, coachModePick]) {
           const asked = pick.toLowerCase();
-          expect(pickFor(current, 40, pick, false), `${current} -> ${pick}`).toEqual({
+          expect(pickFor(current, 40, pick, canCombine), `${current} -> ${pick}`).toEqual({
             mode: asked,
             modifierPct: dynamicModeDefaultPct(asked),
           });
@@ -339,7 +344,7 @@ describe('web kiosk and Companion wiring', () => {
   it('sends a pick from the mode the daemon reports', () => {
     expect(hook).toMatch(/const canCombine = canCombineModes\(daemonCompositeModes, telemetry\.profile_mode\);/);
     expect(hook).toMatch(/const pick = pickFor\(telemetry\.profile_mode, telemetry\.modifier_pct, canCombine\)/);
-    // The coach never turns Spotter or Burnout off; a pill tap toggles it.
+    // The coach never turns Spotter or Burnout off; a pill tap toggles it (where combining is available).
     expect(hook).toMatch(/setWeightMode = useCallback\([\s\S]{0,120}?=> coachModePick\(current, pct, mode, canCombine\)/);
     expect(hook).toMatch(/tapModePill = useCallback\([\s\S]{0,120}?=> pillModePick\(current, pct, pill, canCombine\)/);
     expect(hook).toMatch(/const pick = pickFor\([^)]*\);\s*setWeight\(telemetry\.target_weight_lb, pick\.mode, pick\.modifierPct\);/);

@@ -1779,7 +1779,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                 </div>
               </div>
 
-              {/* Dynamic Mode Pills: a weight mode, then Spotter or Burnout beside it (tap the lit one to turn it off). */}
+              {/* Dynamic Mode Pills: a weight mode, then Spotter or Burnout beside it where combining is available. */}
               <div className="flex flex-wrap gap-2">
                 {MODE_PILLS.map((id) => {
                   const active = isPillLit(telemetry.profile_mode, id);

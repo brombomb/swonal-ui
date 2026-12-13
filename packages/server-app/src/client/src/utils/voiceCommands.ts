@@ -1,6 +1,6 @@
 import { CoachSuggestedAction, DynamicMode, Exercise } from '../types';
 import { assistPart, label } from './modeCombos';
-import { isAssistMode, liveModeLabel, type ModePick } from './modePicks';
+import { isWeightMode, liveModeLabel, type ModePick } from './modePicks';
 import { formatDisplayWeight, KG_TO_LB, WeightUnit } from './units';
 import type { LogSetResult } from './setReps';
 
@@ -263,8 +263,8 @@ export interface VoiceActionHandlers {
   setWeightEnabled: (enabled: boolean) => void;
   toggleWeight: () => void;
   /**
-   * Changes the mode from the shown one: a weight mode (Standard included) replaces the weight part and keeps
-   * Spotter or Burnout; Spotter or Burnout turns on beside the weight mode. Returns the mode it sent.
+   * Changes the mode from the shown one (coachModePick): with combining, a weight mode (Standard included) keeps
+   * Spotter or Burnout and Spotter or Burnout turns on beside the weight mode. Returns the mode it sent.
    */
   setWeightMode: (mode: DynamicMode) => ModePick;
   stepRoutine: (delta: number) => void;
@@ -331,8 +331,8 @@ export function executeCoachSuggestedAction(
     case 'set_mode': {
       const rawMode = (action.mode ?? 'STANDARD').toLowerCase() as DynamicMode;
       const pick = handlers.setWeightMode(rawMode);
-      // A weight mode keeps Spotter or Burnout on ("standard mode" in Spotter stays Spotter): say how to turn it off.
-      const kept = isAssistMode(rawMode) ? null : assistPart(pick.mode);
+      // A weight mode that kept Spotter or Burnout on (where combining is available): say how to turn it off.
+      const kept = isWeightMode(rawMode) ? assistPart(pick.mode) : null;
       if (kept) return `Now in ${label(pick.mode)} mode; tap the ${label(kept)} button to turn ${label(kept)} off.`;
       return `Switched to ${liveModeLabel(pick.mode)} mode.`;
     }

@@ -2296,7 +2296,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
           </div>
 
           {/* Dynamic Mode Selector Pills (Unified inside Set Control Deck): a weight mode, then Spotter or Burnout
-              beside it (tap the lit one to turn it off). */}
+              beside it where combining is available (utils/modePicks). */}
           <div
             className="border-t pt-4 flex items-center justify-between gap-3"
             style={{ borderColor: 'var(--border-subtle)' }}

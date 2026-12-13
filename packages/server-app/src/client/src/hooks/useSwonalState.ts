@@ -1446,7 +1446,7 @@ export function useSwonalState() {
     [changeMode]
   );
 
-  /** A mode pill tapped (pillModePick): a weight mode keeps the assist; the lit Spotter or Burnout turns off. */
+  /** A mode pill tapped (pillModePick): with combining, a weight mode keeps the assist and a lit one turns off. */
   const tapModePill = useCallback(
     (pill: string) => changeMode((current, pct, canCombine) => pillModePick(current, pct, pill, canCombine)),
     [changeMode]

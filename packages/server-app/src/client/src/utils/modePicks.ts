@@ -39,13 +39,13 @@ export function canCombineModes(daemonSaysComposite: boolean, currentMode: strin
   return daemonSaysComposite || isComposite(currentMode);
 }
 
-/** [mode] alone at its default %: what main's buttons sent. */
+/** [mode], a single one or a combined one asked for, at its default % (as main's buttons sent a single mode). */
 const single = (mode: string): ModePick => ({ mode: mode as DynamicMode, modifierPct: dynamicModeDefaultPct(mode) });
 
 /**
  * A weight mode picked (Standard included): where [canCombine], it replaces the weight part of [current] and keeps
  * its Spotter or Burnout; otherwise it goes alone (the assist drops), as before. Any other mode, a combined one
- * included, is sent as asked. All at the sent mode's default %, as before.
+ * included, is sent as asked, lower-cased. All at the sent mode's default %, as before.
  */
 export function pickWeightMode(current: string, mode: string, canCombine: boolean): ModePick {
   const weight = mode.toLowerCase();
@@ -77,7 +77,10 @@ function pickAssist(
  */
 export const freeLiftMode = (profileMode: string): DynamicMode => assistPart(profileMode) ?? 'standard';
 
-/** A mode pill tapped: a weight mode as [pickWeightMode]; Spotter or Burnout turns on, or off when lit. */
+/**
+ * A mode pill tapped: a weight mode as [pickWeightMode]; Spotter or Burnout turns on, or off when lit, where
+ * combining is available (else the picked mode alone, as on main).
+ */
 export function pillModePick(current: string, currentPct: number, pill: string, canCombine: boolean): ModePick {
   return isAssistMode(pill)
     ? pickAssist(current, currentPct, pill.toLowerCase(), true, canCombine)
@@ -85,8 +88,9 @@ export function pillModePick(current: string, currentPct: number, pill: string, 
 }
 
 /**
- * A coach or voice "set_mode", or "Enable Spotter": Spotter or Burnout turns on beside the weight mode (never off);
- * a weight mode (Standard included) replaces the weight part and keeps the assist.
+ * A coach or voice "set_mode", or "Enable Spotter": where combining is available, Spotter or Burnout turns on beside
+ * the weight mode (never off) and a weight mode (Standard included) replaces the weight part and keeps the assist;
+ * else the mode asked for alone, as on main.
  */
 export function coachModePick(current: string, currentPct: number, mode: string, canCombine: boolean): ModePick {
   return isAssistMode(mode)
