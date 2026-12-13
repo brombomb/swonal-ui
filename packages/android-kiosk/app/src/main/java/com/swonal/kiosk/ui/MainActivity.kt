@@ -13,6 +13,7 @@ import android.media.AudioManager
 import android.os.Bundle
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
@@ -1130,7 +1131,25 @@ class MainActivity : AppCompatActivity() {
         if (bounds == deviceMuteTouchBounds) return
         deviceMuteTouchBounds = bounds
         rect.set(bounds.left, bounds.top, bounds.right, bounds.bottom)
-        dock.touchDelegate = android.view.TouchDelegate(rect, button)
+        // Only while the icon is on screen: a GONE row isn't laid out again and keeps its old bounds, and an
+        // INVISIBLE one (or a hidden parent) keeps its space with nothing to see, so a tap on dock space where
+        // the icon was would otherwise toggle mute unseen.
+        dock.touchDelegate = object : android.view.TouchDelegate(rect, button) {
+            override fun onTouchEvent(event: MotionEvent): Boolean {
+                if (button.isShown) return super.onTouchEvent(event)
+                // Hidden: deliver nothing, and the dock handles the tap as if there were no delegate. A
+                // gesture this delegate sent to the icon (hidden after its DOWN) gets a cancel instead, so it
+                // ends without a click; a cancel to an idle icon is harmless.
+                val cancel = MotionEvent.obtain(event)
+                cancel.action = MotionEvent.ACTION_CANCEL
+                try {
+                    super.onTouchEvent(cancel)
+                } finally {
+                    cancel.recycle()
+                }
+                return false
+            }
+        }
     }
 
     private fun isDescendantOf(view: View, ancestor: View): Boolean {

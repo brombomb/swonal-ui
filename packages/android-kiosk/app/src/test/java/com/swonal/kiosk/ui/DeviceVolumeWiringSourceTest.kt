@@ -151,6 +151,34 @@ class DeviceVolumeWiringSourceTest {
         assertFalse("AudioManager.STREAM_SYSTEM" in app, "the old start-up STREAM_SYSTEM sync is back")
     }
 
+    @Test
+    fun `the widened mute touch area works only while the speaker icon is on screen`() {
+        val main = source("com/swonal/kiosk/ui/MainActivity.kt")
+        val start = main.indexOf("private fun updateDeviceMuteTouchTarget()")
+        assertTrue(start >= 0, "no updateDeviceMuteTouchTarget() in MainActivity")
+        val end = main.indexOf("\n    }\n", start)
+        assertTrue(end > start, "can't find the end of updateDeviceMuteTouchTarget()")
+        val body = main.substring(start, end)
+        // A hidden row keeps its old bounds, so the delegate itself must check the icon is shown at tap time.
+        assertFalse(
+            Regex("touchDelegate = (android\\.view\\.)?TouchDelegate\\(").containsMatchIn(body),
+            "a plain TouchDelegate forwards taps to a hidden speaker icon"
+        )
+        assertTrue(
+            Regex("override fun onTouchEvent\\([^)]*\\): Boolean \\{\\s*if \\(button\\.isShown\\) return super\\.onTouchEvent\\(event\\)")
+                .containsMatchIn(body),
+            "the mute TouchDelegate doesn't check that the speaker icon is shown"
+        )
+        // Hidden mid-gesture: the icon gets a cancel (no click), and the tap isn't consumed.
+        val hidden = body.substringAfter("if (button.isShown) return super.onTouchEvent(event)")
+        assertTrue(
+            Regex("cancel\\.action = MotionEvent\\.ACTION_CANCEL").containsMatchIn(hidden),
+            "a hidden icon's gesture isn't cancelled"
+        )
+        assertTrue(Regex("super\\.onTouchEvent\\(cancel\\)").containsMatchIn(hidden), "the cancel doesn't reach the icon")
+        assertTrue(Regex("return false\\s*\\}\\s*\\}").containsMatchIn(hidden), "a hidden icon still consumes the tap")
+    }
+
     private companion object {
         const val ANDROID_NS = "http://schemas.android.com/apk/res/android"
     }
