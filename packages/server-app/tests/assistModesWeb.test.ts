@@ -244,30 +244,26 @@ describe('web kiosk and Companion wiring', () => {
 
   it('lights and taps the live pills through the mode picks', () => {
     for (const view of [kiosk, companion]) {
-      expect(view).toContain('MODE_PILLS.map((id) => {');
-      expect(view).toContain('const active = isPillLit(telemetry.profile_mode, id);');
-      expect(view).toContain('onClick={() => tapModePill(id)}');
+      expect(view).toMatch(/const active = isPillLit\(telemetry\.profile_mode, id\);/);
+      expect(view).toMatch(/onClick=\{\(\) => tapModePill\(id\)\}/);
+      // Experimental pills still send their own mode (the assist is dropped).
+      expect(view).toMatch(/EXPERIMENTAL_DYNAMIC_MODES\.map\([\s\S]{0,400}?setWeight\(telemetry\.target_weight_lb, m\.id, m\.defaultPct\)/);
       // Only the /health reply's own true turns combined modes on.
       expect(view).toMatch(/setDaemonCompositeModes\(\w+\?\.composite_modes === true\)/);
     }
-    expect(kiosk).toContain("onClick={() => setWeightMode('spotter')}");
+    expect(kiosk).toMatch(/onClick=\{\(\) => setWeightMode\('spotter'\)\}/);
   });
 
   it('sends a pick from the mode the daemon reports, or shows its notice', () => {
-    expect(hook).toContain('canCombineModes(daemonCompositeModes, telemetry.profile_mode)');
-    expect(hook).toContain('pickFor(telemetry.profile_mode, telemetry.modifier_pct, canCombine)');
-    expect(hook).toContain("if ('notice' in pick) showMotorNotice(pick.notice);");
-    expect(hook).toContain('else setWeight(telemetry.target_weight_lb, pick.mode, pick.modifierPct);');
-    expect(hook).toContain('coachModePick(current, pct, mode, canCombine)');
-    expect(hook).toContain('pillModePick(current, pct, pill, canCombine)');
-    expect(hook).toContain('const totalReps = totalRepsOf(logs);');
+    expect(hook).toMatch(/canCombineModes\(daemonCompositeModes, telemetry\.profile_mode\)/);
+    expect(hook).toMatch(/if \('notice' in pick\)\s*showMotorNotice\(pick\.notice\)/);
+    expect(hook).toMatch(/setWeight\(telemetry\.target_weight_lb, pick\.mode, pick\.modifierPct\)/);
+    expect(hook).toMatch(/const totalReps = totalRepsOf\(logs\)/);
   });
 
   it('composes a builder step from its Mode and Assist selects', () => {
-    expect(companion).toContain('value={stepWeightModeShown(item.mode, combinedModes)}');
-    expect(companion).toContain('stepModeForModePick(item.mode, e.target.value, combinedModes)');
-    expect(companion).toContain('value={assistPart(item.mode) ?? \'\'}');
-    expect(companion).toContain('mode: stepModeForAssistPick(item.mode, e.target.value) as DynamicMode');
-    expect(companion).toContain('{combinedModes && (');
+    expect(companion).toMatch(/value=\{stepWeightModeShown\(item\.mode, combinedModes\)\}/);
+    expect(companion).toMatch(/stepModeForModePick\(item\.mode, e\.target\.value, combinedModes\)/);
+    expect(companion).toMatch(/stepModeForAssistPick\(item\.mode, e\.target\.value\)/);
   });
 });

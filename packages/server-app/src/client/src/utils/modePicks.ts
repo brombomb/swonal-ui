@@ -7,11 +7,11 @@ import { dynamicModeDefaultPct } from './units';
 // Experimental modes take no assist (their pills send their own mode, as before).
 
 /**
- * Shown instead of sending a combined mode when the daemon's /health hasn't said it takes one (an older daemon
- * refuses it; a kiosk passes the flag on only once it knows it).
+ * Shown instead of sending a combined mode when /api/daemon/health hasn't said `composite_modes: true` (an older
+ * daemon refuses one; a kiosk's reply carries the flag only from a kiosk build that passes it on).
  */
 export const COMBINE_UNSUPPORTED_NOTICE = "Spotter or Burnout can't be combined with another mode on this Tonal yet";
-/** Shown when Spotter or Burnout is tapped in a mode other than Standard, Eccentric, Chains or Smart Flex. */
+/** Shown when Spotter or Burnout is asked for in a mode other than Standard, Eccentric, Chains or Smart Flex. */
 export const ASSIST_NOT_COMBINABLE_NOTICE = 'Spotter and Burnout combine only with Standard, Eccentric, Chains or Smart Flex';
 
 /** The mode pills in order: the weight modes, then Spotter and Burnout. */
@@ -25,12 +25,13 @@ export function isAssistMode(mode: string): boolean {
   return (ASSISTS as readonly string[]).includes(mode.toLowerCase());
 }
 
-/** Whether [mode] is exactly one of the weight modes (Standard, Eccentric, Chains, Smart Flex), lower case. */
+/** Whether [mode], already lower case, is one of the weight modes (Standard, Eccentric, Chains, Smart Flex). */
 export const isWeightMode = (mode: string) => (WEIGHT_MODES as readonly string[]).includes(mode);
 
 /** The name shown for a live mode: an experimental mode's label ("Bell + Ecc"), else modeCombos' label. */
 export function liveModeLabel(mode: string): string {
-  const experimental = EXPERIMENTAL_DYNAMIC_MODES.find((m) => m.id === mode);
+  const id = mode.toLowerCase();
+  const experimental = EXPERIMENTAL_DYNAMIC_MODES.find((m) => m.id === id);
   return experimental ? experimental.label : label(mode);
 }
 
@@ -63,7 +64,8 @@ export function pickWeightMode(current: string, mode: string, canCombine: boolea
 
 /**
  * Spotter or Burnout ([assist]) turned on beside the weight part of [current], keeping its %; [toggle] (a pill
- * tap) turns a lit one off instead. In an experimental mode it shows a notice.
+ * tap) turns a lit one off instead. A mode without a weight part (experimental, unknown) gets a notice, and so
+ * does a combined result while [canCombine] is false.
  */
 function pickAssist(
   current: string,

@@ -2574,11 +2574,9 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                                       {modeLabel(id)}
                                     </option>
                                   ))}
-                                  {/* A combined step made elsewhere: shown, but a save is refused where the server lists modes. */}
+                                  {/* A combined step made elsewhere shows its own mode (no Assist select on this server). */}
                                   {!combinedModes && isComposite(item.mode) && (
-                                    <option value={item.mode}>
-                                      {`${modeLabel(item.mode)}${routineModes.length > 0 ? " (can't save here)" : ''}`}
-                                    </option>
+                                    <option value={item.mode}>{modeLabel(item.mode)}</option>
                                   )}
                                   {experimentalOptions.length > 0 && (
                                     <optgroup label="Experimental (Firmware ROM)">
