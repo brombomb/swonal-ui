@@ -6153,6 +6153,10 @@ class StepChangeWeightOffTest {
             // The kiosk's own step change to the bar is refused under load: BAR is owed, the motor stays on HANDLES.
             refuseLoads.set(LOAD_REFUSED_ENGAGED)
             repo.stepRoutine(1)
+            // The mock daemon reads the kiosk's commands on its own thread. The step change's reset_reps comes after its
+            // BAR and 30 lb, so once it is in, both reached the daemon while it refused loads: on a slow runner they
+            // could otherwise land after the refusals end and the commands are cleared, as if sent later, unrefused.
+            withTimeout(5_000) { while ("reset_reps" !in commandTypes()) delay(20) }
             withTimeout(5_000) { while (repo.pendingAttachmentResendForTest() != "BAR") delay(20) }
             refuseLoads.set(null)
             daemonReports(weightOn = true)
@@ -6162,8 +6166,12 @@ class StepChangeWeightOffTest {
             ws.send(stepLoad("s1", "HANDLES", 45.0))
             received.awaitStepLoad("s1", "owed")
             whileDaemonStreams(weightOn = false) {
-                withTimeout(10_000) { while (commands("set_weight").isEmpty()) delay(20) }
-                delay(500)
+                // Frames keep coming until the step load is answered, as a real daemon's do: its HANDLES and 45 lb wait
+                // out the backoff the refusals started.
+                withTimeoutOrNull(10_000) { while (received.stepLoadStates("s1").lastOrNull() != "sent") delay(20) }
+                    ?: fail("the step load wasn't answered sent: ${received.stepLoadStates("s1")} ${motorLog()}")
+                withTimeout(5_000) { while ("set_weight:45.0!" !in motorLog()) delay(20) } // the mock records it on its own thread
+                delay(500) // room for the owed BAR to go out (it mustn't)
             }
             received.awaitStepLoad("s1", "sent")
             assertTrue(accessoriesSent().none { it == "BAR" }, "the older BAR went out over the step's HANDLES: ${motorLog()}")
