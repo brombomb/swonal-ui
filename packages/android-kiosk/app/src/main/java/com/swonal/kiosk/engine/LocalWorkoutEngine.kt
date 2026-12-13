@@ -22,6 +22,8 @@ import com.swonal.kiosk.model.PersonalRecord
 import com.swonal.kiosk.model.QueuedWorkoutPayload
 import com.swonal.kiosk.model.SetLogResponse
 import com.swonal.kiosk.model.SetPlan
+import com.swonal.kiosk.model.SetRepsPolicy
+import com.swonal.kiosk.model.SetVolume
 import com.swonal.kiosk.model.SharedSessionState
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.UnknownExerciseException
@@ -828,11 +830,20 @@ class LocalWorkoutEngine(
         partnerWeightStillValid: () -> Boolean = { true },
         rememberedPartnerWeightLb: (suspend (userId: String, exerciseId: String) -> Double?)? = null,
         /** The routine's plan for this set; [SetPlan.NONE] for a free lift. Bad values are stored as null. */
-        plan: SetPlan = SetPlan.NONE
+        plan: SetPlan = SetPlan.NONE,
+        /**
+         * Lighter reps an assist gave the set, apart from [repsCompleted] (full-weight reps only), and
+         * their volume; null = not measured. Clamped as [SetVolume] says; records still use
+         * [repsCompleted] alone, the volume counts both.
+         */
+        assistedReps: Int? = null,
+        assistedVolumeLb: Double? = null
     ): SetLogResponse {
         val safeWeight = Units.clampWeightForDynamicMode(weightLb, mode, modifierPct)
-        val safeReps = repsCompleted.coerceIn(0, 500)
-        val volumeLb = round(safeWeight * safeReps * 10.0) / 10.0
+        val safeReps = repsCompleted.coerceIn(0, SetRepsPolicy.MAX_REPS)
+        val safeAssistedReps = SetVolume.assistedReps(assistedReps, safeReps)
+        val safeAssistedVolumeLb = SetVolume.assistedVolumeLb(safeWeight, safeAssistedReps, assistedVolumeLb)
+        val volumeLb = SetVolume.volumeLb(safeWeight, safeReps, safeAssistedReps, safeAssistedVolumeLb)
         val oneRepMaxEst = Units.estimateEpley1Rm(safeWeight, safeReps)
         val (state, revision) = withSessionStateLocked { it to workInRevision() }
         // An explicit lifter must be a live profile (the session owner included), as on the server.
@@ -869,7 +880,9 @@ class LocalWorkoutEngine(
             volumeLb = volumeLb,
             rpe = rpe?.coerceIn(1.0, 10.0),
             oneRepMaxEst = oneRepMaxEst,
-            plan = plan.sanitized()
+            plan = plan.sanitized(),
+            assistedReps = safeAssistedReps,
+            assistedVolumeLb = safeAssistedVolumeLb
         ) ?: throw IllegalArgumentException("Workout session not found: $sessionId")
         val effectiveUserId = outcome.setLog.userId
 
@@ -1215,7 +1228,7 @@ class LocalWorkoutEngine(
         }
 
         val sb = StringBuilder()
-        sb.append("SessionId,Routine,StartedAt,Exercise,MuscleGroup,Set,Mode,Weight($unit),Reps,Volume($unit),Timestamp\n")
+        sb.append("SessionId,Routine,StartedAt,Exercise,MuscleGroup,Set,Mode,Weight($unit),Reps,Volume($unit),Timestamp,AssistedReps,AssistedVolume($unit)\n")
         for (s in sessions) {
             val routine = s.template?.name ?: "Free Lift"
             for (log in s.setLogs) {
@@ -1231,7 +1244,10 @@ class LocalWorkoutEngine(
                         Units.formatCompactWeight(log.weightLb, unit),
                         log.repsCompleted.toString(),
                         Units.formatCompactWeight(log.volumeLb ?: (log.weightLb * log.repsCompleted), unit, exact = true),
-                        escapeCsv(log.timestamp)
+                        escapeCsv(log.timestamp),
+                        log.assistedReps?.toString().orEmpty(),
+                        SetVolume.assistedVolumeLb(log.weightLb, log.assistedReps, log.assistedVolumeLb)
+                            ?.let { Units.formatCompactWeight(it, unit, exact = true) }.orEmpty()
                     ).joinToString(",")
                 ).append('\n')
             }
@@ -1272,6 +1288,12 @@ class LocalWorkoutEngine(
                                     put("reps", l.repsCompleted)
                                     put("volume", Units.formatDisplayWeight(l.volumeLb ?: (l.weightLb * l.repsCompleted), unit, exact = true))
                                     put("timestamp", l.timestamp)
+                                    put("assistedReps", l.assistedReps)
+                                    put(
+                                        "assistedVolume",
+                                        SetVolume.assistedVolumeLb(l.weightLb, l.assistedReps, l.assistedVolumeLb)
+                                            ?.let { Units.formatDisplayWeight(it, unit, exact = true) }
+                                    )
                                 })
                             }
                         })
