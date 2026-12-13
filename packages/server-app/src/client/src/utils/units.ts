@@ -52,7 +52,10 @@ export function dynamicModeDefaultPct(mode: string): number {
   return LOAD_ADDING_MODES.includes(weightPart(mode)) ? 25 : 0;
 }
 
-/** The lowest modifier % the routine builder sets for a mode with a modifier (kiosk Units.clampModifierPctForMode). */
+/**
+ * The lowest modifier % the routine builder and the Companion's live step set for a mode with a modifier
+ * (kiosk Units.clampModifierPctForMode).
+ */
 export const MIN_MODIFIER_PCT = 5;
 /** The highest modifier % for Eccentric, Smart Flex and the experimental curve modes (kiosk Units.effectiveModifierPct). */
 export const MAX_MODIFIER_PCT = 60;
@@ -133,6 +136,18 @@ export function lowerRoutineModifierPct(mode: string, currentPct: number): numbe
   const current = wholePct(currentPct);
   const below = routineModifierPctSteps(mode).filter((pct) => pct < current);
   return below.length > 0 ? below[below.length - 1] : null;
+}
+
+/**
+ * The live modifier % after the Companion's -5% / +5% step (`delta`): kept within MIN_MODIFIER_PCT and the
+ * mode's highest (maxModifierPctForMode, so 100 for Chains with or without an assist), or null when the step
+ * would not move it that way, the mode has no modifier, or the current % is not a number.
+ */
+export function liveModifierPctStep(mode: string, currentPct: number, delta: number): number | null {
+  const maxPct = maxModifierPctForMode(mode);
+  if (maxPct <= 0) return null;
+  const next = Math.max(MIN_MODIFIER_PCT, Math.min(maxPct, currentPct + delta));
+  return (delta < 0 ? next < currentPct : next > currentPct) ? next : null;
 }
 
 /**

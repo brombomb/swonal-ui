@@ -66,6 +66,7 @@ import {
   formatDisplayWeight,
   getContrastTextColor,
   KG_TO_LB,
+  liveModifierPctStep,
   lowerRoutineModifierPct,
   raiseRoutineModifierPct,
   routineModifierPctForModeChange,
@@ -1840,10 +1841,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                     <button
                       type="button"
                       onClick={() => {
-                        const maxPct = telemetry.profile_mode === 'chains' ? 100 : 60;
-                        const cur = telemetry.modifier_pct;
-                        const nextPct = Math.max(5, Math.min(maxPct, cur - 5));
-                        if (nextPct >= cur) return;
+                        const nextPct = liveModifierPctStep(telemetry.profile_mode, telemetry.modifier_pct, -5);
+                        if (nextPct === null) return;
                         setWeight(telemetry.target_weight_lb, telemetry.profile_mode, nextPct);
                       }}
                       className="surface-card px-2.5 py-1 rounded-lg"
@@ -1854,10 +1853,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                     <button
                       type="button"
                       onClick={() => {
-                        const maxPct = telemetry.profile_mode === 'chains' ? 100 : 60;
-                        const cur = telemetry.modifier_pct;
-                        const nextPct = Math.max(5, Math.min(maxPct, cur + 5));
-                        if (nextPct <= cur) return;
+                        const nextPct = liveModifierPctStep(telemetry.profile_mode, telemetry.modifier_pct, 5);
+                        if (nextPct === null) return;
                         setWeight(telemetry.target_weight_lb, telemetry.profile_mode, nextPct);
                       }}
                       className="surface-card px-2.5 py-1 rounded-lg"

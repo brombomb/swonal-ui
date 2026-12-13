@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import * as serverCombos from '../src/server/modeCombos';
 import * as clientCombos from '../src/client/src/utils/modeCombos';
@@ -5,6 +7,7 @@ import { EXPERIMENTAL_DYNAMIC_MODES, isExperimentalMode, modeSupportsModifier } 
 import {
   dynamicModeDefaultPct,
   effectiveModifierPct,
+  liveModifierPctStep,
   maxModifierPctForMode,
   routineModifierPctForModeChange,
   routineModifierPctSteps,
@@ -166,5 +169,52 @@ describe('client mode helpers read a combined mode by its weight part', () => {
     const missing = undefined as unknown as string;
     expect(modeSupportsModifier(missing)).toBe(false);
     expect(maxModifierPctForMode(missing)).toBe(0);
+  });
+});
+
+describe('Companion live Extra Load -5% / +5%', () => {
+  it('steps a combined Chains mode within the Chains range', () => {
+    expect(liveModifierPctStep('chains+burnout', 80, 5)).toBe(85);
+    expect(liveModifierPctStep('chains+burnout', 80, -5)).toBe(75);
+    expect(liveModifierPctStep('chains+spotter', 100, 5)).toBeNull();
+    expect(liveModifierPctStep('eccentric+burnout', 60, 5)).toBeNull();
+    expect(liveModifierPctStep('smart_flex+spotter', 5, -5)).toBeNull();
+  });
+
+  it('never steps a mode without a modifier, or a % that is not a number', () => {
+    for (const mode of ['standard', 'spotter', 'burnout', 'not_a_mode']) {
+      expect(liveModifierPctStep(mode, 0, 5), mode).toBeNull();
+    }
+    expect(liveModifierPctStep('chains', Number.NaN, 5)).toBeNull();
+    expect(liveModifierPctStep('chains+burnout', Number.NaN, -5)).toBeNull();
+  });
+
+  it('gives every existing mode with a modifier the same steps as before', () => {
+    // The Companion's buttons before combined modes, as written there (null = the early return).
+    const before = (mode: string, cur: number, delta: number): number | null => {
+      const maxPct = mode === 'chains' ? 100 : 60;
+      const nextPct = Math.max(5, Math.min(maxPct, cur + delta));
+      if (delta < 0 && nextPct >= cur) return null;
+      if (delta > 0 && nextPct <= cur) return null;
+      return nextPct;
+    };
+    const modes = ['eccentric', 'chains', 'smart_flex', ...EXPERIMENTAL_IDS];
+    const currents = [0, 3, 5, 10, 55, 58, 60, 62, 65, 95, 100, 105];
+    for (const mode of modes) {
+      for (const cur of currents) {
+        for (const delta of [-5, 5]) {
+          expect(liveModifierPctStep(mode, cur, delta), `${mode} ${cur} ${delta}`).toBe(before(mode, cur, delta));
+        }
+      }
+    }
+  });
+
+  it('is what both CompanionView buttons use', () => {
+    const view = fs
+      .readFileSync(path.resolve(__dirname, '../src/client/src/components/CompanionView.tsx'), 'utf8')
+      .replace(/\r\n/g, '\n');
+    expect(view).toContain('liveModifierPctStep(telemetry.profile_mode, telemetry.modifier_pct, -5)');
+    expect(view).toContain('liveModifierPctStep(telemetry.profile_mode, telemetry.modifier_pct, 5)');
+    expect(view).not.toContain("telemetry.profile_mode === 'chains' ? 100 : 60");
   });
 });
