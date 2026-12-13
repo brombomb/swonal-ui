@@ -361,6 +361,60 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
     }
 
     @Test
+    fun `a first set logged with reps entered and nothing counted uses up the adjustment`() {
+        autoAdjust(true)
+        firstSetOnly(true)
+        frame(on = false, lb = 50.0)
+        startBench(sets = 3)
+        awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
+        // Set 1: no lift seen, 8 reps entered by hand. Nothing is remembered for it, but it is logged
+        repo.beforeLogSetAdvanceForTest = {
+            repo.beforeLogSetAdvanceForTest = null
+            frame(on = false, lb = 99.0)
+        }
+        repo.logCompletedSet(8)
+        awaitTrue("set 2") { step() == 1 }
+        awaitTrue("set 2 loaded") { telemetry().targetWeightLb != 99.0 }
+        // Set 2 beats the goal: it isn't the first logged set, so nothing adjusts
+        val lb = telemetry().targetWeightLb
+        lift(reps = 12, lb = lb)
+        repo.logCompletedSet(12)
+        awaitTrue("set 3") { step() == 2 }
+        awaitLiftsSaved(2)
+        assertNull(autoRow())
+        assertTrue(changeMessages().isEmpty())
+    }
+
+    @Test
+    fun `a first set a phone logged with no lift on the kiosk uses up the adjustment`() {
+        autoAdjust(true)
+        firstSetOnly(true)
+        frame(on = false, lb = 50.0)
+        startBench(sets = 3)
+        awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
+        val session = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        // The Companion logs set 1 (the set shown) with nothing lifted on the kiosk
+        runBlocking {
+            repo.logRemoteSet(session, BENCH, "u-alex", setNumber = 1) { lifterId ->
+                repo.localEngine.logSet(
+                    sessionId = session, userId = lifterId!!, exerciseId = BENCH, setNumber = 1,
+                    weightLb = 20.0, repsCompleted = 8, remote = true
+                )
+            }.getOrThrow()
+        }
+        repo.stepRoutine(1)
+        awaitTrue("set 2") { step() == 1 }
+        // Set 2 beats the goal on the kiosk: not the first logged set, so nothing adjusts
+        val lb = telemetry().targetWeightLb
+        lift(reps = 12, lb = lb)
+        repo.logCompletedSet(12)
+        awaitTrue("set 3") { step() == 2 }
+        awaitLiftsSaved(2)
+        assertNull(autoRow())
+        assertTrue(changeMessages().isEmpty())
+    }
+
+    @Test
     fun `the same exercise later at another rep goal doesn't adjust (T8)`() {
         autoAdjust(true)
         firstSetOnly(true)

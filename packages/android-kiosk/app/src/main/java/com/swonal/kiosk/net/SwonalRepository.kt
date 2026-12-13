@@ -6653,6 +6653,17 @@ class SwonalRepository(
     }
 
     /**
+     * Under [telemetryLock], once a set of the routine [step] is saved, after [rememberLoggedLocked]: an AUTO
+     * step's set is its exercise's first logged one for "First Set Only" even with no lift noted for it (reps
+     * entered with nothing counted), unless one is recorded already. The same session as [firstSetGatedLocked].
+     */
+    private fun noteFirstSetLoggedLocked(lifterId: String, exerciseId: String, step: RoutineStep?) {
+        if (step == null || step.exerciseId != exerciseId || !step.autoWeight || !autoAdjustKnownFor(lifterId)) return
+        val session = localEngine.getSessionState().activeSessionId ?: return
+        firstSetGate.noteLoggedWithoutLift(session, lifterId, exerciseId)
+    }
+
+    /**
      * Under [telemetryLock]: [lift] as Auto-Adjust "First Set Only" lets it adjust ([AutoAdjustFirstSetGate]),
      * in the active workout session. One it may not is an AUTO lift no more: it saves no AUTO weight and
      * tells of no change, and its attachment is still remembered. Outside a session nothing is held back.
@@ -8904,6 +8915,7 @@ class SwonalRepository(
             var notedLift: RememberedLift? = null
             synchronized(telemetryLock) {
                 notedLift = rememberLoggedLocked(user.id, exercise, step, telemetry, liftAtLog.accessory, reps, liftAtLog, prompted, genAtLog)
+                noteFirstSetLoggedLocked(user.id, exercise.id, step)
                 // A Work-In rotation loads the partner: the launch restore never moves the screen after it.
                 if (resp.partnerRotation != null) markLaunchRestoreTakenOver()
             }
@@ -9388,6 +9400,7 @@ class SwonalRepository(
                             lifterId, ex, ui.currentStep, liftFrameAtLog, liftAtLog.accessory ?: attachmentOwedFor(ex, ui),
                             saved.setLog.repsCompleted, liftAtLog, prompted = null, setGenerationAtLog = atLog.generation
                         )
+                        noteFirstSetLoggedLocked(lifterId, ex.id, ui.currentStep)
                     }
                 }
                 if (consumed) {

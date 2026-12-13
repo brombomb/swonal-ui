@@ -34,7 +34,19 @@ class AutoAdjustFirstSetGate(private val capacity: Int = DEFAULT_CAPACITY) {
         return first == null || first == liftId
     }
 
+    /**
+     * A set of the exercise was logged (saved) with no lift to [admit], e.g. reps entered with nothing
+     * counted: it is the first logged set unless one is recorded already. Recorded whatever the setting says.
+     */
+    fun noteLoggedWithoutLift(sessionId: String, lifterId: String, exerciseId: String) {
+        val key = Key(sessionId, lifterId, exerciseId)
+        if (firstLogged[key] == null) firstLogged[key] = NO_LIFT
+    }
+
     private companion object {
         const val DEFAULT_CAPACITY = 512
+
+        /** A first set logged with no lift: no lift number (they start at 1) matches it. */
+        const val NO_LIFT = 0L
     }
 }

@@ -73,6 +73,20 @@ class AutoAdjustFirstSetGateTest {
     }
 
     @Test
+    fun `a first set logged with no lift takes the adjustment, and never replaces a recorded first`() {
+        gate.noteLoggedWithoutLift("s1", "a", "bench")
+        assertFalse(admit(1, logged = true))
+        assertFalse(admit(2, logged = true))
+        // With the setting off nothing is held back
+        assertTrue(admit(3, logged = true, on = false))
+        // A lift already recorded as first stays first (a late cutout re-note is still admitted)
+        assertTrue(admit(4, logged = true, exercise = "row"))
+        gate.noteLoggedWithoutLift("s1", "a", "row")
+        assertTrue(admit(4, logged = true, exercise = "row"))
+        assertFalse(admit(5, logged = true, exercise = "row"))
+    }
+
+    @Test
     fun `past its capacity the oldest entry is dropped`() {
         val small = AutoAdjustFirstSetGate(capacity = 2)
         assertTrue(small.admit("s", "a", "e1", 1, true, true))
