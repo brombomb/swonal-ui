@@ -189,6 +189,21 @@ open class AppSettingsDialog : BaseSwonalDialog() {
 
     private var weekStartRow: WeekStartRow? = null
 
+    /** The Auto-Adjust "First Set Only" row on screen and its note. */
+    private class FirstSetOnlyRow(val row: View, val note: View)
+
+    private var firstSetOnlyRow: FirstSetOnlyRow? = null
+
+    /** "First Set Only" shows only while Auto-Adjust Weights is On; its value is kept while hidden. */
+    private fun syncFirstSetOnlyRow(autoAdjustOn: Boolean) {
+        val r = firstSetOnlyRow ?: return
+        val visibility = if (autoAdjustOn) View.VISIBLE else View.GONE
+        if (r.row.visibility != visibility) {
+            r.row.visibility = visibility
+            r.note.visibility = visibility
+        }
+    }
+
     private fun weekStartLabel(day: Int): String = DateFormatSymbols(Locale.US).weekdays[day]
 
     /** Shows the active profile's saved week start (e.g. changed by a sync) unless a save is running. */
@@ -247,6 +262,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                             val label = autoAdjustLabel(st.autoAdjustWeights)
                             if (tv.text.toString() != label) tv.text = label
                         }
+                        syncFirstSetOnlyRow(st.autoAdjustWeights)
                         liveRestTimerTv?.let { tv ->
                             val label = RestTimerSettings.enabledLabel(st.restTimerPrefs.enabled)
                             if (tv.text.toString() != label) tv.text = label
@@ -335,6 +351,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         liveOutdatedDaemonBanner = null
         liveAutoCompleteTimerTv = null
         liveAutoAdjustTv = null
+        firstSetOnlyRow = null
         liveRestTimerTv = null
         liveDefaultRestTv = null
         bodyContainer.removeAllViews()
@@ -536,8 +553,46 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             val enabled = !repo.uiStateFlow.value.autoAdjustWeights
             repo.setAutoAdjustWeights(enabled)
             autoAdjValTv.text = autoAdjustLabel(repo.uiStateFlow.value.autoAdjustWeights)
+            syncFirstSetOnlyRow(repo.uiStateFlow.value.autoAdjustWeights)
         }
         prefsCard.addView(autoAdjRow)
+        // Nested under Auto-Adjust (per profile, Off by default): in a routine, adjust each exercise once per workout
+        val (firstSetRow, firstSetValTv) = makeLargeToggleRow(
+            "First Set Only",
+            autoAdjustLabel(repo.isAutoAdjustFirstSetOnly(cardUserId))
+        )
+        (firstSetRow.layoutParams as LinearLayout.LayoutParams).marginStart = dp(24)
+        firstSetRow.setOnClickListener {
+            // Saved for the profile this card shows; refused while locked or once another lifter is active
+            val enabled = !repo.isAutoAdjustFirstSetOnly(cardUserId)
+            if (!repo.setAutoAdjustFirstSetOnly(enabled, cardUserId)) {
+                val reason = if (repo.uiStateFlow.value.authRequired) {
+                    "Unlock Swonal before changing First Set Only"
+                } else {
+                    "Not saved: another lifter is active now"
+                }
+                Toast.makeText(requireContext(), reason, Toast.LENGTH_SHORT).show()
+            }
+            firstSetValTv.text = autoAdjustLabel(repo.isAutoAdjustFirstSetOnly(cardUserId))
+        }
+        prefsCard.addView(firstSetRow)
+        val firstSetNote = TextView(requireContext()).apply {
+            text = "On: in a routine, Auto-Adjust changes each exercise's weight only from its first set of the workout. Later sets of that exercise keep that weight."
+            textSize = 12f
+            setTextColor(p.textMuted)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = -dp(4)
+                bottomMargin = dp(10)
+                marginStart = dp(28)
+                marginEnd = dp(4)
+            }
+        }
+        prefsCard.addView(firstSetNote)
+        firstSetOnlyRow = FirstSetOnlyRow(firstSetRow, firstSetNote)
+        syncFirstSetOnlyRow(ui.autoAdjustWeights)
 
         // Accent Color Swatches
         prefsCard.addView(makeSectionLabel("Accent Color"))

@@ -1556,6 +1556,9 @@ class SwonalRepository(
     /** The latest AUTO lift noted ([rememberLocked]), so a cutout reported just after it re-notes it unadjusted. Guarded by [telemetryLock]. */
     private var lastAutoLift: RememberedLift? = null
 
+    /** Auto-Adjust "First Set Only": the first logged AUTO lift per workout, lifter and exercise. Guarded by [telemetryLock]. */
+    private val firstSetGate = AutoAdjustFirstSetGate()
+
     /** Each lifter's Auto-Adjust setting as last read or saved, for loads under [telemetryLock] that can't wait for the database. */
     private val autoAdjustKnown = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
 
@@ -6650,17 +6653,36 @@ class SwonalRepository(
     }
 
     /**
+     * Under [telemetryLock]: [lift] as Auto-Adjust "First Set Only" lets it adjust ([AutoAdjustFirstSetGate]),
+     * in the active workout session. One it may not is an AUTO lift no more: it saves no AUTO weight and
+     * tells of no change, and its attachment is still remembered. Outside a session nothing is held back.
+     */
+    private fun firstSetGatedLocked(lift: RememberedLift): RememberedLift {
+        if (!lift.autoStep) return lift
+        val session = _uiStateFlow.value.sessionState.activeSessionId ?: return lift
+        val firstSetOnly = prefs.isAutoAdjustFirstSetOnly(lift.lifterId)
+        return if (firstSetGate.admit(session, lift.lifterId, lift.exerciseId, lift.liftId, lift.logged, firstSetOnly)) {
+            lift
+        } else {
+            lift.copy(autoStep = false)
+        }
+    }
+
+    /**
      * Under [telemetryLock]: notes [lift] in the in-memory cache (so a pick right after it already
      * resolves with it) and queues its save, in that order and in one block, so the queue order is the
-     * order the lifts were decided in.
+     * order the lifts were decided in. What is noted is what "First Set Only" lets adjust ([firstSetGatedLocked]).
      */
     private fun rememberLocked(lift: RememberedLift): RememberedLift {
         // A cutout already reported for this lift: remembered, never adjusted
         val noted = if (lift.autoStep && !lift.safetyCutout && cutouts.isCutout(lift.liftId)) lift.copy(safetyCutout = true) else lift
-        if (noted.autoStep) lastAutoLift = noted
-        if (rememberedCache.note(noted)) publishRememberedAccessoriesLocked()
-        rememberSaves.enqueue(noted)
-        return noted
+        val gated = firstSetGatedLocked(noted)
+        if (gated.autoStep) lastAutoLift = gated
+        if (rememberedCache.note(gated)) publishRememberedAccessoriesLocked()
+        rememberSaves.enqueue(gated)
+        // A release's lift is logged later from what this returns ([lastReleasedLift]), and the gate decides
+        // again for that log: so a raw save returns the lift before the gate, or the first set could never adjust
+        return if (noted.logged) gated else noted
     }
 
     /** [userId]'s Auto-Adjust setting as known in memory: a toggle still being saved, else the last read or save. */
@@ -7512,6 +7534,23 @@ class SwonalRepository(
         val next = _uiStateFlow.value.telemetryDisplayMode.next()
         prefs.telemetryDisplayMode = next
         _uiStateFlow.update { it.copy(telemetryDisplayMode = next) }
+    }
+
+    /** [userId]'s Auto-Adjust "First Set Only" setting (kiosk-only; Off by default and for no lifter). */
+    fun isAutoAdjustFirstSetOnly(userId: String?): Boolean = userId != null && prefs.isAutoAdjustFirstSetOnly(userId)
+
+    /**
+     * Saves Auto-Adjust "First Set Only" for [forUserId], the lifter the settings card shows. Refused (false)
+     * while the kiosk is locked, with no lifter active, or once another lifter is active (a Work-In rotation
+     * or a switch since the card was drawn). Kept when Auto-Adjust itself is turned off.
+     */
+    fun setAutoAdjustFirstSetOnly(enabled: Boolean, forUserId: String?): Boolean {
+        val ui = _uiStateFlow.value
+        if (ui.authRequired) return false
+        val uid = ui.activeUser?.id ?: return false
+        if (forUserId != uid) return false
+        prefs.setAutoAdjustFirstSetOnly(uid, enabled)
+        return true
     }
 
     fun setAutoAdjustWeights(enabled: Boolean) {
