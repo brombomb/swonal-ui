@@ -1142,7 +1142,12 @@ open class AppSettingsDialog : BaseSwonalDialog() {
 
         tlsCard.addView(TextView(requireContext()).apply {
             text = "Companion HTTP:  ${lanIp?.let { "http://$it:$port/companion" } ?: ui.localWebServerUrl}\n" +
-                "Companion HTTPS: ${if (app.prefs.localHttpsEnabled) (lanIp?.let { "https://$it:$httpsPort/companion" } ?: "Enabled (:$httpsPort)") else "Off (opt-in)"}\n" +
+                "Companion HTTPS: ${when (app.localHttpsStatus()) {
+                    com.swonal.kiosk.SwonalApp.LocalHttpsStatus.OFF -> "Off (opt-in)"
+                    com.swonal.kiosk.SwonalApp.LocalHttpsStatus.STARTING -> "Starting… (waits up to 90 s for the clock and Wi-Fi)"
+                    com.swonal.kiosk.SwonalApp.LocalHttpsStatus.FAILED -> "Couldn't start (:$httpsPort), retrying every minute"
+                    com.swonal.kiosk.SwonalApp.LocalHttpsStatus.RUNNING -> lanIp?.let { "https://$it:$httpsPort/companion" } ?: "Running (:$httpsPort)"
+                }}\n" +
                 (if (app.prefs.localHttpsEnabled && lanIp != null) "Root CA Cert:    http://$lanIp:$port/api/tls/ca.crt\n" else "") +
                 "Passcode Lock:   ${if (app.prefs.lastKnownAuthEnabled) "Enabled" else "Off"}"
             textSize = 14f
