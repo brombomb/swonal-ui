@@ -28,7 +28,8 @@ import { executeCoachSuggestedAction, type VoiceActionHandlers } from '../src/cl
 
 // Spotter or Burnout with a weight mode on the web kiosk and the Companion (design D5): weight pills replace the
 // weight part and keep the assist; Spotter/Burnout pills toggle; experimental modes take no assist. Where a
-// combined mode can't be sent, a pick that would make one sends what main sent: the picked mode alone.
+// combined mode can't be sent, a pick that would make one sends a single mode: the weight mode or assist picked
+// alone, as main did, or for a combined mode asked for directly, its Spotter or Burnout alone.
 
 describe('weight mode pills (pickWeightMode)', () => {
   it('replaces the weight part and keeps Spotter or Burnout, at the picked mode default %', () => {
@@ -124,7 +125,8 @@ describe('where combining is unavailable', () => {
         for (const pickFor of [pillModePick, coachModePick]) {
           const sent = pickFor(current, 25, pick, false);
           expect(isComposite(sent.mode), `${current} -> ${pick}`).toBe(false);
-          // Worked out from the names, not from the picks: what main sent for a pick that would combine.
+          // Worked out from the mode names, not by calling the pick functions: a weight or assist pick sends what
+          // main sent; a combined mode asked for directly sends its assist.
           let expected: string | null = null;
           if (isComposite(pick)) expected = assistPart(pick); // asked for directly: the lighter part alone
           else if (loadModes.includes(pick) && shownAssist) expected = pick; // a weight mode: the assist drops
@@ -136,6 +138,7 @@ describe('where combining is unavailable', () => {
       }
     }
     expect(checked).toBe(154);
+    expect(coachModePick('chains', 25, 'CHAINS+SPOTTER', false)).toEqual({ mode: 'spotter', modifierPct: 0 });
   });
 
   it('a coach weight mode pick drops the assist', () => {
@@ -300,7 +303,7 @@ describe('workout rep totals (totalRepsOf)', () => {
     expect(totalRepsOf([{ repsCompleted: 4, assistedReps: 2.7 }])).toBe(6);
   });
 
-  it('matches the server clampAssistedReps for any value', () => {
+  it('matches the server clampAssistedReps for missing, non-finite, negative, fractional and over-cap values', () => {
     expect(MAX_LOGGED_REPS).toBe(MAX_SET_REPS);
     for (const a of [null, undefined, NaN, Infinity, -3, 0, 2.7, 12]) {
       for (const r of [0, 4, 495, 500, 600]) {

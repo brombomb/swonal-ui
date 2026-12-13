@@ -6,7 +6,8 @@ import { dynamicModeDefaultPct } from './units';
 // replaces the weight part and keeps Spotter or Burnout; Spotter or Burnout turns on beside the weight mode.
 // Experimental modes take no assist (their pills send their own mode, as before). Where combining isn't available
 // (an older daemon, or a kiosk build that doesn't pass `composite_modes` on), a pick that would make a combined
-// mode sends a single mode instead, as before combined modes: the weight mode picked alone, or the assist alone.
+// mode sends a single mode instead: the weight mode or assist picked alone, as main did, or for a combined mode
+// asked for directly, its Spotter or Burnout alone (the lighter part).
 
 /** The mode pills in order: the weight modes, then Spotter and Burnout. */
 export const MODE_PILLS = [...WEIGHT_MODES, ...ASSISTS];
@@ -53,13 +54,14 @@ export function pickWeightMode(current: string, mode: string, canCombine: boolea
   const assist = assistPart(current);
   const next = isWeightMode(weight) && assist ? compose(weight, assist) : weight;
   if (!isComposite(next) || canCombine) return single(next);
-  return single(isComposite(weight) ? (assistPart(weight) as string) : weight);
+  return single(assistPart(weight) ?? weight);
 }
 
 /**
  * Spotter or Burnout ([assist]) turned on beside the weight part of [current], keeping its % (0 for one without a
- * modifier, as before); [toggle] (a pill tap) turns a lit one off instead. In a mode whose weight part isn't Standard, Eccentric, Chains or Smart Flex
- * (experimental, unknown), or where a combined result can't be sent ([canCombine] false), the assist alone.
+ * modifier, as before); [toggle] (a pill tap) turns a lit one off instead. In a mode whose weight part isn't
+ * Standard, Eccentric, Chains or Smart Flex (experimental, unknown), or where a combined result can't be sent
+ * ([canCombine] false), the assist alone.
  */
 function pickAssist(
   current: string,
