@@ -14,6 +14,9 @@ class LighterRepsRulesTest {
         assertEquals(6, HistoryRules.totalReps(0, 6))
         // A corrupt negative value never takes reps away.
         assertEquals(8, HistoryRules.totalReps(8, -3))
+        // Only the lighter reps the 500-rep cap leaves after the full reps count.
+        assertEquals(500, HistoryRules.totalReps(495, 12))
+        assertEquals(500, HistoryRules.totalReps(500, 3))
     }
 
     @Test

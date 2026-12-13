@@ -50,4 +50,17 @@ class SwocialLighterRepsTest {
         assertEquals(8 + 12 + 10 + 0 + 6, content.getValue("repsCount").jsonPrimitive.int)
         assertEquals(3, content.getValue("setsCount").jsonPrimitive.int)
     }
+
+    @Test
+    fun `the shared rep count keeps a set within the 500-rep cap`() = runBlocking {
+        val alex = db.createUser("Alex").id
+        val social = LocalNostrSwocialEngine(db)
+        social.updateIdentitySettings(alex, shareWorkouts = true, relays = listOf("ws://127.0.0.1:1"))
+        val session = WorkoutSession(
+            id = "w1", userId = alex, startedAt = IsoTime.nowIso(), completedAt = IsoTime.nowIso(), totalVolume = 0.0,
+            setLogs = listOf(set("a1", alex, 495, 12))
+        )
+        val content = SwonalJson.parseToJsonElement(social.publishWorkout(session)!!.content).jsonObject
+        assertEquals(500, content.getValue("repsCount").jsonPrimitive.int)
+    }
 }

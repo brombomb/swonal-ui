@@ -26,9 +26,10 @@ This project also lays the data groundwork for a future achievements system (not
 - **All-time means all-time.** History is queried by date range with each workout's sets, reps and
   volume summed in SQL (one grouped query); period totals add those up in Kotlin, because time needs
   each workout's duration rule — no more "last 25/50 sessions" caps. Indexes on sets by (lifter, time) and (lifter, exercise, time).
-- **Lighter reps count in rep totals, not records.** Reps an assist made lighter (`assisted_reps`) count in
-  every rep total (History, Calendar, Lifetime, Summary, Exercise History, awards, the post-workout
-  summary, the shared workout); best sets, PRs, records, charts and Last Time use full-weight reps only.
+- **Lighter reps count in rep totals, not records.** Reps an assist made lighter (`assisted_reps`, as many
+  as the 500-rep cap leaves after the full reps) count in every rep total (History, Calendar, Lifetime,
+  Summary, Exercise History, awards, the post-workout summary, the shared workout); best sets, PRs,
+  records, charts and Last Time use full-weight reps only.
 - **Server copy.** server-app stores the same synced data (set lifter, week start, edits and
   deletion marks) so sync keeps working. No web screens yet. Today sync treats sets as
   append-only on both sides, so edits/deletes need sync changes (PR 14b).

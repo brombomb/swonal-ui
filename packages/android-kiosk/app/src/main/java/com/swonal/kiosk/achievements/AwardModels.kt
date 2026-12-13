@@ -51,7 +51,7 @@ data class AwardSetRow(
     val catalogGroup: String?,
     val bodyweight: Boolean,
     val isPr: Boolean,
-    /** Lighter reps an assist gave the set, apart from [reps] (full-weight reps); 0 when none or not measured. */
+    /** Lighter reps an assist gave the set, apart from [reps] (full-weight reps), as [HistoryRules.totalReps] counts them; 0 when none or not measured. */
     val assistedReps: Int = 0
 )
 

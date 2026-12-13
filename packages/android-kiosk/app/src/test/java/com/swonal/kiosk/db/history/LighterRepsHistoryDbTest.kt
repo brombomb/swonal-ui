@@ -89,6 +89,22 @@ class LighterRepsHistoryDbTest {
     }
 
     @Test
+    fun `only the lighter reps the 500-rep cap leaves after the full reps count, in totals and rows`() = runBlocking {
+        session("w3", t0)
+        set("c1", "w3", t0 + 5 * min, 50.0, 495, 12, mode = "burnout")
+        assertEquals(listOf(500), db.historyWorkouts(alex, t0 - day, t0 + day).map { it.reps })
+        assertEquals(500, db.exerciseHistoryWorkouts(alex, press).entries.single().reps)
+        val d = db.workoutDetail("w3", alex)!!
+        assertEquals(500, d.summary.reps)
+        assertEquals(listOf(5), d.exercises.single().sets.map { it.assistedReps })
+        db.withDb { c ->
+            val w = awardWorkoutsUnlocked(c, alex, exercisesUnlocked(c)).single()
+            assertEquals(500L, w.reps)
+            assertEquals(w, awardWorkoutOf(w.sessionId, w.startMs, workoutSetRowsUnlocked(c, alex, "w3"), w.partnerJoinMs))
+        }
+    }
+
+    @Test
     fun `workout detail rows carry lighter reps, the header counts them, the best set stays on full reps`() = runBlocking {
         seed()
         val d = db.workoutDetail("w1", alex)!!

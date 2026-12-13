@@ -2,11 +2,17 @@ package com.swonal.kiosk.db.history
 
 import com.swonal.kiosk.history.HistoryCalendar
 import com.swonal.kiosk.model.ModeCombos
+import com.swonal.kiosk.model.SetRepsPolicy
+import com.swonal.kiosk.model.SetVolume
 import java.util.Locale
 import java.util.TimeZone
 
-/** A set's lighter reps in SQL (alias `sl`): NULL (not measured) and a corrupt negative value read as 0. */
-internal const val LIGHTER_REPS_SQL = "MAX(COALESCE(sl.assisted_reps, 0), 0)"
+/**
+ * A set's lighter reps in SQL (alias `sl`), as [SetVolume.assistedReps]: NULL (not measured) and a corrupt
+ * negative value read as 0, and only what the rep cap ([SetRepsPolicy.MAX_REPS]) leaves after the full reps counts.
+ */
+internal const val LIGHTER_REPS_SQL =
+    "MIN(MAX(COALESCE(sl.assisted_reps, 0), 0), MAX(${SetRepsPolicy.MAX_REPS} - sl.reps_completed, 0))"
 
 /**
  * A set's reps for rep totals in SQL (alias `sl`), as [HistoryRules.totalReps]: its full-weight reps plus
@@ -48,7 +54,7 @@ data class HistorySet(
     val reps: Int,
     val volumeLb: Double,
     val timestampMs: Long,
-    /** Lighter reps an assist gave the set, apart from [reps]; 0 when none or not measured (older sets). */
+    /** Lighter reps an assist gave the set, apart from [reps], as [LIGHTER_REPS_SQL] counts them; 0 when none or not measured (older sets). */
     val assistedReps: Int = 0
 )
 
@@ -121,11 +127,12 @@ object HistoryRules {
     }
 
     /**
-     * A set's reps for rep totals: its full-weight reps plus the lighter reps an assist gave it
-     * (null = not measured, and a corrupt negative value, add none). Records, 1RM and best sets use the
-     * full reps alone.
+     * A set's reps for rep totals: its full-weight reps plus the lighter reps an assist gave it, as
+     * [SetVolume.assistedReps] counts them (null = not measured and a corrupt negative value add none; only
+     * what the rep cap leaves after the full reps counts). Records, 1RM and best sets use the full reps alone.
      */
-    fun totalReps(repsCompleted: Int, assistedReps: Int?): Int = repsCompleted + (assistedReps ?: 0).coerceAtLeast(0)
+    fun totalReps(repsCompleted: Int, assistedReps: Int?): Int =
+        repsCompleted + (SetVolume.assistedReps(assistedReps, repsCompleted) ?: 0)
 
     /**
      * "12 Burnout" for a set with lighter reps, named by its mode's assist ("12 lighter" when the mode
