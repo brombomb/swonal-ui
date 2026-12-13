@@ -60,6 +60,7 @@ import { nextFreeLiftExercise } from '../utils/freeLiftNavigation';
 import { findMissingExerciseId } from '../utils/missingExercise';
 import { endOfSetCueDelayMs, type LoggedSetMark, repCueFor, repCueTarget } from '../utils/repCues';
 import { applyCompletedSession } from '../utils/routineList';
+import { assistPart } from '../utils/modeCombos';
 import { canCombineModes, coachModePick, type ModePick, pillModePick } from '../utils/modePicks';
 import { parseRoutineModes } from '../utils/routineModes';
 import { restFieldForStep, setPlanForStep } from '../utils/setPlan';
@@ -1428,25 +1429,16 @@ export function useSwonalState() {
   );
 
   /**
-   * Asks for the change [pickFor] makes to the shown mode (utils/modePicks) at the current weight, or shows its
-   * notice instead; returns the pick.
+   * Asks for the change [pickFor] makes to the shown mode (utils/modePicks) at the current weight; returns the pick.
    */
   const changeMode = useCallback(
     (pickFor: (current: string, currentPct: number, canCombine: boolean) => ModePick): ModePick => {
       const canCombine = canCombineModes(daemonCompositeModes, telemetry.profile_mode);
       const pick = pickFor(telemetry.profile_mode, telemetry.modifier_pct, canCombine);
-      if ('notice' in pick) showMotorNotice(pick.notice);
-      else setWeight(telemetry.target_weight_lb, pick.mode, pick.modifierPct);
+      setWeight(telemetry.target_weight_lb, pick.mode, pick.modifierPct);
       return pick;
     },
-    [
-      daemonCompositeModes,
-      setWeight,
-      showMotorNotice,
-      telemetry.modifier_pct,
-      telemetry.profile_mode,
-      telemetry.target_weight_lb,
-    ]
+    [daemonCompositeModes, setWeight, telemetry.modifier_pct, telemetry.profile_mode, telemetry.target_weight_lb]
   );
 
   /** The coach's, voice's and "Enable Spotter"'s mode change (coachModePick): an assist turns on, never off. */
@@ -1601,14 +1593,16 @@ export function useSwonalState() {
       setSelectedExerciseId(exercise.id);
       const pr = personalRecords.find((p) => p.exerciseId === exercise.id);
       const suggested = pr ? Math.max(5, Math.min(200, Math.round((pr.maxWeightLb * 0.85) / 5) * 5)) : null;
+      // Spotter or Burnout carries over to the next exercise, as on the kiosk (the weight mode resets).
+      const mode = assistPart(telemetry.profile_mode) ?? 'standard';
       // For the lifter shown (whose records these are): the kiosk drops it if another lifter is active by then.
       sendStepIntent(
         exercise.accessory,
-        suggested !== null ? { weightLb: suggested, mode: 'standard', modifierPct: 0 } : null,
+        suggested !== null ? { weightLb: suggested, mode, modifierPct: 0 } : null,
         activeUser?.id
       );
     },
-    [activeUser?.id, personalRecords, sendStepIntent, showMotorNotice]
+    [activeUser?.id, personalRecords, sendStepIntent, showMotorNotice, telemetry.profile_mode]
   );
 
   const startWorkoutTemplate = useCallback(
