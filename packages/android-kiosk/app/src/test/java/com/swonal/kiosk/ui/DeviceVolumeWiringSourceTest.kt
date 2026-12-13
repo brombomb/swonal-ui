@@ -180,6 +180,37 @@ class DeviceVolumeWiringSourceTest {
         assertTrue(Regex("return false\\s*\\}\\s*\\}").containsMatchIn(hidden), "a hidden icon still consumes the tap")
     }
 
+    @Test
+    fun `the safety cue plays on the alarm stream while the Tonal is silent, and nothing else does`() {
+        val main = source("com/swonal/kiosk/ui/MainActivity.kt")
+        // The repository's cues go through the one helper, which asks the controller.
+        assertTrue(
+            Regex("is KioskEffect\\.PlayCue -> \\{[^}]*playRepositoryCue\\(effect\\.cue\\)").containsMatchIn(main),
+            "repository cues bypass the alarm route"
+        )
+        val helper = main.substringAfter("private fun playRepositoryCue(").substringBefore("\n    }\n")
+        assertTrue("app.deviceVolume.cueNeedsAlarmStream(cue)" in helper, "the route isn't the controller's decision")
+        assertTrue(
+            Regex("if \\(!engine\\.muted\\) app\\.deviceVolume\\.ensureAlarmAudible\\(\\)").containsMatchIn(helper),
+            "the alarm stream isn't made audible, or is raised under Sound Mute"
+        )
+        assertTrue("engine.playOnAlarm(cue)" in helper && "engine.play(cue)" in helper)
+
+        val engine = source("com/swonal/kiosk/audio/SwonalSoundEngine.kt")
+        assertTrue(
+            Regex("alarmPool: SoundPool = SoundPool\\.Builder\\(\\)[\\s\\S]*?setUsage\\(AudioAttributes\\.USAGE_ALARM\\)")
+                .containsMatchIn(engine),
+            "the alarm pool doesn't use the alarm stream"
+        )
+        assertTrue(
+            Regex("val ALARM_CUES: Set<Cue> = setOf\\(Cue\\.SAFETY_CUTOUT\\)").containsMatchIn(engine),
+            "a cue other than the safety cutout could play through the mute"
+        )
+        val playOnAlarm = engine.substringAfter("fun playOnAlarm(cue: Cue) {").substringBefore("\n    }\n")
+        assertTrue("if (muted || released) return" in playOnAlarm, "Sound Mute no longer silences the safety cue")
+        assertTrue("alarmPool.release()" in engine, "the alarm pool leaks")
+    }
+
     private companion object {
         const val ANDROID_NS = "http://schemas.android.com/apk/res/android"
     }

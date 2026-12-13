@@ -19,10 +19,20 @@ class DeviceVolumeControllerTest {
     private val music = AudioManager.STREAM_MUSIC
     private val system = AudioManager.STREAM_SYSTEM
 
-    /** STREAM_MUSIC 0..15 and STREAM_SYSTEM 0..7, like the Tonal; every write is recorded. */
+    private val alarm = AudioManager.STREAM_ALARM
+
+    /** STREAM_MUSIC 0..15, STREAM_SYSTEM and STREAM_ALARM 0..7, like the Tonal; every write is recorded. */
     private class FakeStreamVolumes(musicIndex: Int) : StreamVolumes {
-        val max = mutableMapOf(AudioManager.STREAM_MUSIC to 15, AudioManager.STREAM_SYSTEM to 7)
-        val current = mutableMapOf(AudioManager.STREAM_MUSIC to musicIndex, AudioManager.STREAM_SYSTEM to 5)
+        val max = mutableMapOf(
+            AudioManager.STREAM_MUSIC to 15,
+            AudioManager.STREAM_SYSTEM to 7,
+            AudioManager.STREAM_ALARM to 7
+        )
+        val current = mutableMapOf(
+            AudioManager.STREAM_MUSIC to musicIndex,
+            AudioManager.STREAM_SYSTEM to 5,
+            AudioManager.STREAM_ALARM to 3
+        )
         val writes = mutableListOf<Pair<Int, Int>>()
         var failWrites = false
         var failReads = false
@@ -416,6 +426,58 @@ class DeviceVolumeControllerTest {
 
         restarted.toggleMute()
         assertEquals(10, volumes.current[music], "unmuting should go back to the lifter's level")
+    }
+
+    @Test
+    fun `the safety cue needs the alarm stream only while the music stream is silent`() {
+        val volumes = FakeStreamVolumes(musicIndex = 7)
+        val controller = DeviceVolumeController(volumes, prefs())
+        controller.restore()
+        val safety = SwonalSoundEngine.Cue.SAFETY_CUTOUT
+        assertFalse(controller.cueNeedsAlarmStream(safety), "an audible Tonal plays it at the lifter's level")
+
+        controller.toggleMute()
+        assertTrue(controller.cueNeedsAlarmStream(safety))
+        assertFalse(controller.cueNeedsAlarmStream(SwonalSoundEngine.Cue.REP_COMPLETE), "other cues stay silent")
+        assertFalse(controller.cueNeedsAlarmStream(SwonalSoundEngine.Cue.TAP))
+
+        // A level of 0 is just as silent, and so is a stream something else held at 0.
+        controller.setLevel(0, persist = true)
+        assertTrue(controller.cueNeedsAlarmStream(safety))
+        controller.setLevel(7, persist = true)
+        volumes.current[music] = 0
+        assertTrue(controller.cueNeedsAlarmStream(safety))
+    }
+
+    @Test
+    fun `making the alarm stream audible raises only a silent one and never touches the music stream`() {
+        val volumes = FakeStreamVolumes(musicIndex = 7)
+        val controller = DeviceVolumeController(volumes, prefs())
+        controller.restore()
+        controller.toggleMute()
+        val musicWritesBefore = volumes.musicWrites()
+
+        controller.ensureAlarmAudible()
+        assertEquals(emptyList<Pair<Int, Int>>(), volumes.writes.filter { it.first == alarm }, "an audible alarm level is left alone")
+
+        volumes.current[alarm] = 0
+        controller.ensureAlarmAudible()
+        assertEquals(4, volumes.current[alarm], "a silent alarm stream rises to 60% (4 of 7)")
+        assertEquals(musicWritesBefore, volumes.musicWrites(), "the music stream stays held at 0")
+        assertEquals(0, volumes.current[music])
+    }
+
+    @Test
+    fun `a refused alarm stream write doesn't crash`() {
+        val volumes = FakeStreamVolumes(musicIndex = 7)
+        val controller = DeviceVolumeController(volumes, prefs())
+        controller.restore()
+        volumes.current[alarm] = 0
+        volumes.failWrites = true
+
+        controller.ensureAlarmAudible()
+
+        assertEquals(0, volumes.current[alarm])
     }
 
     @Test

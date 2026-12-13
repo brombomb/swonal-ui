@@ -1188,6 +1188,21 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * Plays a cue the repository asked for. The safety cutout goes to the alarm stream while the music
+     * stream is silent (the speaker-icon mute, or a level of 0), so it is still heard; every other cue
+     * stays on the music stream and is silent with it. The beeps-only Sound Mute silences both routes.
+     */
+    private fun playRepositoryCue(cue: SwonalSoundEngine.Cue) {
+        val engine = app.soundEngine
+        if (app.deviceVolume.cueNeedsAlarmStream(cue)) {
+            if (!engine.muted) app.deviceVolume.ensureAlarmAudible()
+            engine.playOnAlarm(cue)
+        } else {
+            engine.play(cue)
+        }
+    }
+
     private fun isDescendantOf(view: View, ancestor: View): Boolean {
         var parent = view.parent
         while (parent is View) {
@@ -1340,7 +1355,7 @@ class MainActivity : AppCompatActivity() {
                         when (effect) {
                             is KioskEffect.PlayCue -> {
                                 app.soundEngine.muted = repo.uiStateFlow.value.soundMuted
-                                app.soundEngine.play(effect.cue)
+                                playRepositoryCue(effect.cue)
                             }
                             is KioskEffect.ShowWorkoutSummary -> {
                                 // Queued, then shown at once if it can be. Locked: its own window would
