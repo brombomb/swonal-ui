@@ -84,11 +84,11 @@ export const WorkoutHistoryArgsSchema = z.object({
 
 export const WORKOUT_HISTORY_TOOL_DESCRIPTION =
   "A lifter's recent workouts, newest first (default 5, max 20), for planning the next one. Each has the " +
-  'routine name, start/finish, duration, volume, every set (weight, reps, lighter reps, mode, target reps/weight from ' +
-  'the routine), new personal records set in that workout (old vs new), the app\'s simple next-weight ' +
-  'rule per exercise, extra reps on the last set (the lifter does extra reps when a weight is too easy), ' +
-  'and a plain-English effortSummary. Effort is inferred from the data; the lifter does not rate it. ' +
-  'Only workouts with at least one logged set are listed. Weights are in `unit` (the lifter\'s by default).';
+  'routine name, start/finish, duration, volume, every set (weight, reps, lighter reps as assistedReps, mode, ' +
+  'target reps/weight from the routine), new personal records set in that workout (old vs new), the app\'s ' +
+  'simple next-weight rule per exercise, extra reps on the last set (the lifter does extra reps when a weight ' +
+  'is too easy), and a plain-English effortSummary. Effort is inferred from the data; the lifter does not rate ' +
+  'it. Only workouts with at least one logged set are listed. Weights are in `unit` (the lifter\'s by default).';
 
 const NOTES = {
   effort:
@@ -120,7 +120,7 @@ const NOTES = {
     'the effortSummary\'s extra-rep notes). Don\'t read it as too easy.',
   lighterReps:
     'reps are full-weight reps. assistedReps (only when above 0) are more reps in that set that Spotter or Burnout ' +
-    'lightened; records, extra reps and reps vs target count full-weight reps only.',
+    'lightened; records, extra reps and reps vs target count full-weight reps only, zeroRepSets counts both.',
 };
 
 type PlanSource = 'set' | 'routine' | 'routine-edited-later' | 'routine-deleted' | 'routine-unreadable' | 'none';

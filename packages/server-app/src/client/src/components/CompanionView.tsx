@@ -49,7 +49,7 @@ import { RoutineListControls, useRoutineSort } from './RoutineListControls';
 import { shouldShowBootstrapScreen } from '../utils/bootstrapState';
 import { isArchived, setRoutineArchived, visibleRoutines } from '../utils/routineList';
 import { ASSISTS, assistPart, isComposite, label as modeLabel, WEIGHT_MODES } from '../utils/modeCombos';
-import { isPillLit, MODE_PILLS } from '../utils/modePicks';
+import { isPillLit, liveModeLabel, MODE_PILLS } from '../utils/modePicks';
 import {
   experimentalRoutineModeOptions,
   savesCombinedModes,
@@ -779,6 +779,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
   };
 
   const allGroupedExercises = useMemo(() => groupByBodyArea(exercises), [exercises]);
+  // A server that saves combined modes: the builder's Mode select holds the weight part, beside an Assist select.
+  const combinedModes = savesCombinedModes(routineModes);
 
   const searchedGroupedExercises = useMemo(() => {
     const q = exerciseSearch.trim().toLowerCase();
@@ -1840,7 +1842,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
               {modeSupportsModifier(telemetry.profile_mode) && (
                 <div className="elevated-pill rounded-xl px-3 py-2 flex items-center justify-between text-xs">
                   <span className="font-bold uppercase tracking-wider opacity-75">
-                    {modeLabel(telemetry.profile_mode).replace('_', ' ')} Extra Load
+                    {liveModeLabel(telemetry.profile_mode)} Extra Load
                   </span>
                   <div className="flex items-center gap-2 font-mono font-bold">
                     <button
@@ -2449,8 +2451,6 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                           routineModes,
                           item.mode
                         );
-                        // With a server that saves combined modes: Mode = the weight part, plus an Assist select.
-                        const combinedModes = savesCombinedModes(routineModes);
                         return (
                           <div
                             key={iIdx}
@@ -2574,9 +2574,11 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                                       {modeLabel(id)}
                                     </option>
                                   ))}
-                                  {/* A combined step made elsewhere shows its own mode (no Assist select on this server). */}
+                                  {/* A combined step made elsewhere: shown, but a save is refused where the server lists modes. */}
                                   {!combinedModes && isComposite(item.mode) && (
-                                    <option value={item.mode}>{modeLabel(item.mode)}</option>
+                                    <option value={item.mode}>
+                                      {`${modeLabel(item.mode)}${routineModes.length > 0 ? " (can't save here)" : ''}`}
+                                    </option>
                                   )}
                                   {experimentalOptions.length > 0 && (
                                     <optgroup label="Experimental (Firmware ROM)">

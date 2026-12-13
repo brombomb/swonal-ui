@@ -1,5 +1,6 @@
 import { EXPERIMENTAL_DYNAMIC_MODES } from '../types';
-import { assistPart, compose, isComposite, WEIGHT_MODES, weightPart } from './modeCombos';
+import { assistPart, compose, isComposite, weightPart } from './modeCombos';
+import { isWeightMode } from './modePicks';
 
 type ExperimentalModeOption = (typeof EXPERIMENTAL_DYNAMIC_MODES)[number];
 
@@ -31,14 +32,15 @@ export function savesCombinedModes(routineModes: readonly string[]): boolean {
   return routineModes.some((mode) => isComposite(mode));
 }
 
-const isWeightMode = (mode: string) => (WEIGHT_MODES as readonly string[]).includes(mode);
-
 /** Whether a step's mode can take Spotter or Burnout: its weight part is Standard, Eccentric, Chains or Smart Flex. */
 export function stepTakesAssist(stepMode: string): boolean {
   return isWeightMode(weightPart(stepMode));
 }
 
-/** The Mode select's value for a step: with the Assist select ([combined]), its weight part; else its own mode. */
+/**
+ * The Mode select's value for a step: with the Assist select ([combined]), the weight part of a step that takes an
+ * assist; else (or for an experimental step) the step's own mode.
+ */
 export function stepWeightModeShown(stepMode: string, combined: boolean): string {
   return combined && stepTakesAssist(stepMode) ? weightPart(stepMode) : stepMode;
 }

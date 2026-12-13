@@ -1,12 +1,16 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { DynamicMode } from '../src/client/src/types';
+import type { CoachVoiceMode, DynamicMode } from '../src/client/src/types';
 import {
-  ASSIST_IN_EXPERIMENTAL_NOTICE,
+  ASSIST_NOT_COMBINABLE_NOTICE,
   canCombineModes,
   coachModePick,
   COMBINE_UNSUPPORTED_NOTICE,
   isPillLit,
+  liveModeLabel,
   MODE_PILLS,
+  type ModePick,
   pickWeightMode,
   pillModePick,
 } from '../src/client/src/utils/modePicks';
@@ -68,13 +72,23 @@ describe('Spotter and Burnout pills (pillModePick)', () => {
   });
 
   it('shows a notice in an experimental mode, or for a combined mode the daemon may refuse', () => {
-    expect(pillModePick('bell_eccentric', 25, 'spotter', true)).toEqual({ notice: ASSIST_IN_EXPERIMENTAL_NOTICE });
+    expect(pillModePick('bell_eccentric', 25, 'spotter', true)).toEqual({ notice: ASSIST_NOT_COMBINABLE_NOTICE });
     expect(pillModePick('chains', 25, 'burnout', false)).toEqual({ notice: COMBINE_UNSUPPORTED_NOTICE });
   });
 
   it('"Enable Spotter" and the coach (coachModePick) never turn Spotter off', () => {
     expect(coachModePick('chains+spotter', 50, 'spotter', true)).toEqual({ mode: 'chains+spotter', modifierPct: 50 });
     expect(coachModePick('eccentric', 25, 'spotter', true)).toEqual({ mode: 'eccentric+spotter', modifierPct: 25 });
+  });
+
+  it('reads an upper-case mode the daemon reports', () => {
+    expect(pillModePick('CHAINS+BURNOUT', 40, 'burnout', true)).toEqual({ mode: 'chains', modifierPct: 40 });
+    expect(pillModePick('CHAINS', 40, 'spotter', false)).toEqual({ notice: COMBINE_UNSUPPORTED_NOTICE });
+  });
+
+  it('shows a notice for Spotter or Burnout in a mode that takes none', () => {
+    expect(coachModePick('bell_eccentric', 25, 'spotter', true)).toEqual({ notice: ASSIST_NOT_COMBINABLE_NOTICE });
+    expect(pillModePick('turbo', 0, 'burnout', true)).toEqual({ notice: ASSIST_NOT_COMBINABLE_NOTICE });
   });
 
   it('a weight pill tap is a weight mode pick', () => {
@@ -91,6 +105,15 @@ describe('mode pills lit (isPillLit)', () => {
     expect(lit('spotter')).toEqual(['standard', 'spotter']);
     expect(lit('smart_flex')).toEqual(['smart_flex']);
     expect(lit('bell_eccentric')).toEqual([]);
+    expect(lit('SMART_FLEX+SPOTTER')).toEqual(['smart_flex', 'spotter']);
+  });
+});
+
+describe('liveModeLabel', () => {
+  it('names experimental modes by their label and the others by modeCombos', () => {
+    expect(liveModeLabel('bell_eccentric')).toBe('Bell + Ecc');
+    expect(liveModeLabel('chains+burnout')).toBe('Chains + Burnout');
+    expect(liveModeLabel('smart_flex')).toBe('Smart Flex');
   });
 });
 
@@ -116,7 +139,7 @@ describe('coach and voice set_mode', () => {
     });
   });
 
-  function handlers(setWeightMode: (mode: DynamicMode) => string | null): VoiceActionHandlers {
+  function handlers(setWeightMode: (mode: DynamicMode) => ModePick): VoiceActionHandlers {
     return {
       currentWeightLb: 45,
       activeUnit: 'LB',
@@ -132,23 +155,30 @@ describe('coach and voice set_mode', () => {
     };
   }
 
-  it('hands the mode to setWeightMode and says what changed', () => {
+  // As the hook does: the pick is made from the mode the daemon reports.
+  const from = (shown: string, pct: number) => handlers((mode) => coachModePick(shown, pct, mode, true));
+
+  it('says the mode it sent, not only the one asked for', () => {
+    const say = (shown: string, mode: CoachVoiceMode) =>
+      executeCoachSuggestedAction({ type: 'set_mode', mode, label: '' }, from(shown, 40));
+    expect(say('chains', 'BURNOUT')).toBe('Switched to Chains + Burnout mode.');
+    expect(say('chains+burnout', 'STANDARD')).toBe('Switched to Burnout mode.');
+    expect(say('chains+burnout', 'ECCENTRIC')).toBe('Switched to Eccentric + Burnout mode.');
+    expect(say('standard', 'CHAINS')).toBe('Switched to Chains mode.');
+  });
+
+  it('hands the lower-case mode to setWeightMode', () => {
     const calls: DynamicMode[] = [];
     const h = handlers((mode) => {
       calls.push(mode);
-      return null;
+      return { mode, modifierPct: 0 };
     });
-    expect(executeCoachSuggestedAction({ type: 'set_mode', mode: 'BURNOUT', label: 'Switch to Burnout Mode' }, h)).toBe(
-      'Burnout on.'
-    );
-    expect(executeCoachSuggestedAction({ type: 'set_mode', mode: 'SMART_FLEX', label: '' }, h)).toBe(
-      'Switched to Smart Flex mode.'
-    );
-    expect(calls).toEqual(['burnout', 'smart_flex']);
+    executeCoachSuggestedAction({ type: 'set_mode', mode: 'BURNOUT', label: '' }, h);
+    expect(calls).toEqual(['burnout']);
   });
 
   it('says the notice when nothing was sent', () => {
-    const h = handlers(() => COMBINE_UNSUPPORTED_NOTICE);
+    const h = handlers(() => ({ notice: COMBINE_UNSUPPORTED_NOTICE }));
     expect(executeCoachSuggestedAction({ type: 'set_mode', mode: 'SPOTTER', label: '' }, h)).toBe(
       `${COMBINE_UNSUPPORTED_NOTICE}.`
     );
@@ -201,5 +231,43 @@ describe('workout rep totals (totalRepsOf)', () => {
   it('counts full-weight reps alone on sets without lighter reps', () => {
     expect(totalRepsOf([{ repsCompleted: 8 }, { repsCompleted: 10, assistedReps: null }])).toBe(18);
     expect(totalRepsOf([])).toBe(0);
+  });
+});
+
+describe('web kiosk and Companion wiring', () => {
+  // No React test harness: pin the views' and the hook's use of the helpers from their source.
+  const source = (file: string) =>
+    fs.readFileSync(path.resolve(__dirname, '../src/client/src', file), 'utf8').replace(/\r\n/g, '\n');
+  const kiosk = source('components/KioskView.tsx');
+  const companion = source('components/CompanionView.tsx');
+  const hook = source('hooks/useSwonalState.ts');
+
+  it('lights and taps the live pills through the mode picks', () => {
+    for (const view of [kiosk, companion]) {
+      expect(view).toContain('MODE_PILLS.map((id) => {');
+      expect(view).toContain('const active = isPillLit(telemetry.profile_mode, id);');
+      expect(view).toContain('onClick={() => tapModePill(id)}');
+      // Only the /health reply's own true turns combined modes on.
+      expect(view).toMatch(/setDaemonCompositeModes\(\w+\?\.composite_modes === true\)/);
+    }
+    expect(kiosk).toContain("onClick={() => setWeightMode('spotter')}");
+  });
+
+  it('sends a pick from the mode the daemon reports, or shows its notice', () => {
+    expect(hook).toContain('canCombineModes(daemonCompositeModes, telemetry.profile_mode)');
+    expect(hook).toContain('pickFor(telemetry.profile_mode, telemetry.modifier_pct, canCombine)');
+    expect(hook).toContain("if ('notice' in pick) showMotorNotice(pick.notice);");
+    expect(hook).toContain('else setWeight(telemetry.target_weight_lb, pick.mode, pick.modifierPct);');
+    expect(hook).toContain('coachModePick(current, pct, mode, canCombine)');
+    expect(hook).toContain('pillModePick(current, pct, pill, canCombine)');
+    expect(hook).toContain('const totalReps = totalRepsOf(logs);');
+  });
+
+  it('composes a builder step from its Mode and Assist selects', () => {
+    expect(companion).toContain('value={stepWeightModeShown(item.mode, combinedModes)}');
+    expect(companion).toContain('stepModeForModePick(item.mode, e.target.value, combinedModes)');
+    expect(companion).toContain('value={assistPart(item.mode) ?? \'\'}');
+    expect(companion).toContain('mode: stepModeForAssistPick(item.mode, e.target.value) as DynamicMode');
+    expect(companion).toContain('{combinedModes && (');
   });
 });

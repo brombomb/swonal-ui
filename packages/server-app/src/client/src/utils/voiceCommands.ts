@@ -1,6 +1,5 @@
 import { CoachSuggestedAction, DynamicMode, Exercise } from '../types';
-import { label as modeLabel } from './modeCombos';
-import { isAssistMode } from './modePicks';
+import { liveModeLabel, type ModePick } from './modePicks';
 import { formatDisplayWeight, KG_TO_LB, WeightUnit } from './units';
 import type { LogSetResult } from './setReps';
 
@@ -264,10 +263,10 @@ export interface VoiceActionHandlers {
   toggleWeight: () => void;
   /**
    * Changes the mode from the shown one: a weight mode (Standard included) replaces the weight part and keeps
-   * Spotter or Burnout; Spotter or Burnout turns on beside the weight mode. Returns the notice shown instead of
-   * sending, or null when it was sent.
+   * Spotter or Burnout; Spotter or Burnout turns on beside the weight mode. Returns the mode it sent, or the
+   * notice it showed instead.
    */
-  setWeightMode: (mode: DynamicMode) => string | null;
+  setWeightMode: (mode: DynamicMode) => ModePick;
   stepRoutine: (delta: number) => void;
   selectExercise: (exercise: Exercise) => void;
   skipRest: () => void;
@@ -331,9 +330,8 @@ export function executeCoachSuggestedAction(
     }
     case 'set_mode': {
       const rawMode = (action.mode ?? 'STANDARD').toLowerCase() as DynamicMode;
-      const notice = handlers.setWeightMode(rawMode);
-      if (notice !== null) return `${notice}.`;
-      return isAssistMode(rawMode) ? `${modeLabel(rawMode)} on.` : `Switched to ${modeLabel(rawMode)} mode.`;
+      const pick = handlers.setWeightMode(rawMode);
+      return 'notice' in pick ? `${pick.notice}.` : `Switched to ${liveModeLabel(pick.mode)} mode.`;
     }
     case 'next_exercise': {
       handlers.stepRoutine(1);

@@ -1427,19 +1427,16 @@ export function useSwonalState() {
   );
 
   /**
-   * Sends the change [pickFor] makes to the shown mode (utils/modePicks) at the current weight, or shows its
-   * notice instead. Returns the notice, or null when it was sent.
+   * Asks for the change [pickFor] makes to the shown mode (utils/modePicks) at the current weight, or shows its
+   * notice instead; returns the pick.
    */
   const changeMode = useCallback(
-    (pickFor: (current: string, currentPct: number, canCombine: boolean) => ModePick): string | null => {
+    (pickFor: (current: string, currentPct: number, canCombine: boolean) => ModePick): ModePick => {
       const canCombine = canCombineModes(daemonCompositeModes, telemetry.profile_mode);
       const pick = pickFor(telemetry.profile_mode, telemetry.modifier_pct, canCombine);
-      if ('notice' in pick) {
-        showMotorNotice(pick.notice);
-        return pick.notice;
-      }
-      setWeight(telemetry.target_weight_lb, pick.mode, pick.modifierPct);
-      return null;
+      if ('notice' in pick) showMotorNotice(pick.notice);
+      else setWeight(telemetry.target_weight_lb, pick.mode, pick.modifierPct);
+      return pick;
     },
     [
       daemonCompositeModes,

@@ -448,6 +448,12 @@ describe('MCP workout history (get_workout_history)', () => {
     expect(s.effortSummary).not.toContain('logged with 0 reps');
   });
 
+  it('explains lighter reps in its notes', async () => {
+    const u = await makeUser('History Lighter Reps Notes');
+    await makeSession(u, T0, [['bench', 1, 50, 8]]);
+    expect((await getWorkoutHistory({ userId: u })).notes.lighterReps).toContain('assistedReps');
+  });
+
   it('shows weights in kg for a kg lifter (or when asked), and works over MCP', async () => {
     const u = await makeUser('History Kg', 'KG');
     const t = await makeTemplate(u, 'Kg Routine', [{ blockType: 'STRAIGHT_SET', restSeconds: 60, items: [item('bench', 2, 10, 50)] }]);

@@ -103,7 +103,7 @@ import { armsMatchExercise, formatArmTarget } from '../utils/armPositions';
 import { resolveAccessory } from '../utils/accessories';
 import { ATTACHMENT_BUTTONS, accessoryLabel } from '../utils/accessoryLabels';
 import { label as modeLabel } from '../utils/modeCombos';
-import { isAssistMode, isPillLit, MODE_PILLS } from '../utils/modePicks';
+import { isAssistMode, isPillLit, liveModeLabel, MODE_PILLS } from '../utils/modePicks';
 import {
   formatDisplayWeight,
   getContrastTextColor,
@@ -1983,7 +1983,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
               {activeExercisePr?.oneRepMaxEst
                 ? `${Math.round((telemetry.target_weight_lb / activeExercisePr.oneRepMaxEst) * 100)}% 1RM`
                 : telemetry.modifier_pct > 0
-                  ? `+${telemetry.modifier_pct}% ${modeLabel(telemetry.profile_mode)}`
+                  ? `+${telemetry.modifier_pct}% ${liveModeLabel(telemetry.profile_mode)}`
                   : activeUnit === 'KG'
                     ? '2.5–90 KG'
                     : '5–200 LB'}
