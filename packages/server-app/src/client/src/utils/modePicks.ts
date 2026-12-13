@@ -1,4 +1,4 @@
-import { type DynamicMode, EXPERIMENTAL_DYNAMIC_MODES } from '../types';
+import { type DynamicMode, EXPERIMENTAL_DYNAMIC_MODES, modeSupportsModifier } from '../types';
 import { ASSISTS, WEIGHT_MODES, assistPart, compose, isComposite, label, weightPart } from './modeCombos';
 import { dynamicModeDefaultPct } from './units';
 
@@ -51,11 +51,12 @@ export function pickWeightMode(current: string, mode: string, canCombine: boolea
   const weight = mode.toLowerCase();
   const assist = assistPart(current);
   const next = isWeightMode(weight) && assist ? compose(weight, assist) : weight;
-  return single(isComposite(next) && !canCombine ? weight : next);
+  return single(isComposite(next) && !canCombine ? weightPart(weight) : next);
 }
 
 /**
- * Spotter or Burnout ([assist]) turned on beside the weight part of [current], keeping its %; [toggle] (a pill
+ * Spotter or Burnout ([assist]) turned on beside the weight part of [current], keeping its % (0 for one without a
+ * modifier, as before); [toggle] (a pill
  * tap) turns a lit one off instead. In a mode whose weight part isn't Standard, Eccentric, Chains or Smart Flex
  * (experimental, unknown), or where a combined result can't be sent ([canCombine] false), the assist alone.
  */
@@ -69,8 +70,11 @@ function pickAssist(
   const weight = weightPart(current);
   const next = isWeightMode(weight) ? compose(weight, toggle && assistPart(current) === assist ? null : assist) : null;
   if (next === null || (isComposite(next) && !canCombine)) return single(assist);
-  return { mode: next as DynamicMode, modifierPct: currentPct };
+  return { mode: next as DynamicMode, modifierPct: modeSupportsModifier(next) ? currentPct : 0 };
 }
+
+/** The mode a Free Lift exercise change loads (design D4): Spotter or Burnout carries over; the weight mode resets. */
+export const freeLiftMode = (profileMode: string): DynamicMode => assistPart(profileMode) ?? 'standard';
 
 /** A mode pill tapped: a weight mode as [pickWeightMode]; Spotter or Burnout turns on, or off when lit. */
 export function pillModePick(current: string, currentPct: number, pill: string, canCombine: boolean): ModePick {

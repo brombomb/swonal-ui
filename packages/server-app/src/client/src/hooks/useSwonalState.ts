@@ -60,8 +60,7 @@ import { nextFreeLiftExercise } from '../utils/freeLiftNavigation';
 import { findMissingExerciseId } from '../utils/missingExercise';
 import { endOfSetCueDelayMs, type LoggedSetMark, repCueFor, repCueTarget } from '../utils/repCues';
 import { applyCompletedSession } from '../utils/routineList';
-import { assistPart } from '../utils/modeCombos';
-import { canCombineModes, coachModePick, type ModePick, pillModePick } from '../utils/modePicks';
+import { canCombineModes, coachModePick, freeLiftMode, type ModePick, pillModePick } from '../utils/modePicks';
 import { parseRoutineModes } from '../utils/routineModes';
 import { restFieldForStep, setPlanForStep } from '../utils/setPlan';
 import {
@@ -1593,8 +1592,8 @@ export function useSwonalState() {
       setSelectedExerciseId(exercise.id);
       const pr = personalRecords.find((p) => p.exerciseId === exercise.id);
       const suggested = pr ? Math.max(5, Math.min(200, Math.round((pr.maxWeightLb * 0.85) / 5) * 5)) : null;
-      // Spotter or Burnout carries over to the next exercise, as on the kiosk (the weight mode resets).
-      const mode = assistPart(telemetry.profile_mode) ?? 'standard';
+      // A suggested load keeps Spotter or Burnout on, as on the kiosk (freeLiftMode); with none, nothing is sent.
+      const mode = freeLiftMode(telemetry.profile_mode);
       // For the lifter shown (whose records these are): the kiosk drops it if another lifter is active by then.
       sendStepIntent(
         exercise.accessory,

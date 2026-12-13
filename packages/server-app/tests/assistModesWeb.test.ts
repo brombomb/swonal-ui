@@ -5,6 +5,7 @@ import type { CoachVoiceMode, DynamicMode } from '../src/client/src/types';
 import {
   canCombineModes,
   coachModePick,
+  freeLiftMode,
   isPillLit,
   liveModeLabel,
   MODE_PILLS,
@@ -12,7 +13,8 @@ import {
   pickWeightMode,
   pillModePick,
 } from '../src/client/src/utils/modePicks';
-import { COMPOSITE_MODES, WEIGHT_MODES } from '../src/client/src/utils/modeCombos';
+import { ASSISTS, COMPOSITE_MODES, isComposite, WEIGHT_MODES } from '../src/client/src/utils/modeCombos';
+import { dynamicModeDefaultPct } from '../src/client/src/utils/units';
 import {
   savesCombinedModes,
   stepModeForAssistPick,
@@ -95,8 +97,45 @@ describe('Spotter and Burnout pills (pillModePick)', () => {
     expect(pillModePick('turbo', 0, 'burnout', true)).toEqual({ mode: 'burnout', modifierPct: 0 });
   });
 
+  it('sends Spotter, Burnout or Standard at 0% when the shown mode carries a stray %', () => {
+    expect(pillModePick('standard', 30, 'spotter', true)).toEqual({ mode: 'spotter', modifierPct: 0 });
+    expect(pillModePick('spotter', 30, 'spotter', true)).toEqual({ mode: 'standard', modifierPct: 0 });
+  });
+
   it('a weight pill tap is a weight mode pick', () => {
     expect(pillModePick('chains+burnout', 40, 'eccentric', true)).toEqual({ mode: 'eccentric+burnout', modifierPct: 25 });
+  });
+});
+
+describe('where combining is unavailable', () => {
+  const currents = [...WEIGHT_MODES, ...ASSISTS, 'CHAINS', 'SPOTTER', 'bell_eccentric', 'turbo'];
+  const picks = [...MODE_PILLS, 'bell_eccentric', ...COMPOSITE_MODES];
+
+  it('never sends a combined mode, and a pick that would make one sends what main sent', () => {
+    for (const current of currents) {
+      for (const pick of picks) {
+        for (const pickFor of [pillModePick, coachModePick]) {
+          const sent = pickFor(current, 25, pick, false);
+          expect(isComposite(sent.mode), `${current} -> ${pick}`).toBe(false);
+          const wouldCombine = isComposite(pickFor(current, 25, pick, true).mode) && !isComposite(current);
+          const asked = pick.includes('+') ? pick.slice(0, pick.indexOf('+')) : pick;
+          if (wouldCombine) expect(sent).toEqual({ mode: asked, modifierPct: dynamicModeDefaultPct(asked) });
+        }
+      }
+    }
+  });
+
+  it('a coach weight mode pick drops the assist', () => {
+    expect(coachModePick('burnout', 0, 'CHAINS', false)).toEqual({ mode: 'chains', modifierPct: 25 });
+  });
+});
+
+describe('Free Lift exercise change (freeLiftMode)', () => {
+  it('keeps Spotter or Burnout and resets the weight mode (design D4)', () => {
+    expect(freeLiftMode('CHAINS+BURNOUT')).toBe('burnout');
+    expect(freeLiftMode('spotter')).toBe('spotter');
+    expect(freeLiftMode('chains')).toBe('standard');
+    expect(freeLiftMode('bell_eccentric')).toBe('standard');
   });
 });
 
@@ -274,7 +313,7 @@ describe('web kiosk and Companion wiring', () => {
     expect(hook).toMatch(/tapModePill = useCallback\([\s\S]{0,120}?=> pillModePick\(current, pct, pill, canCombine\)/);
     expect(hook).toMatch(/const pick = pickFor\([^)]*\);\s*setWeight\(telemetry\.target_weight_lb, pick\.mode, pick\.modifierPct\);/);
     // Free Lift: Spotter or Burnout carries over to the next exercise (design D4), as on the kiosk.
-    expect(hook).toMatch(/const mode = assistPart\(telemetry\.profile_mode\) \?\? 'standard';[\s\S]{0,250}?\{ weightLb: suggested, mode, modifierPct: 0 \}/);
+    expect(hook).toMatch(/const mode = freeLiftMode\(telemetry\.profile_mode\);[\s\S]{0,400}?\{ weightLb: suggested, mode, modifierPct: 0 \}/);
     expect(hook).toMatch(/const totalReps = totalRepsOf\(logs\)/);
   });
 
