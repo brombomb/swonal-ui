@@ -120,7 +120,8 @@ const NOTES = {
     'the effortSummary\'s extra-rep notes). Don\'t read it as too easy.',
   lighterReps:
     'reps are full-weight reps. assistedReps (only when above 0) are more reps in that set that Spotter or Burnout ' +
-    'lightened; records, extra reps and reps vs target count full-weight reps only, zeroRepSets counts both.',
+    'lightened; records, extra reps and reps vs target count full-weight reps only; a set with only lighter reps is not a ' +
+    'zero-rep set.',
 };
 
 type PlanSource = 'set' | 'routine' | 'routine-edited-later' | 'routine-deleted' | 'routine-unreadable' | 'none';

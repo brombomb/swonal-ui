@@ -1,5 +1,6 @@
 import { CoachSuggestedAction, DynamicMode, Exercise } from '../types';
-import { liveModeLabel, type ModePick } from './modePicks';
+import { assistPart, label } from './modeCombos';
+import { isAssistMode, liveModeLabel, type ModePick } from './modePicks';
 import { formatDisplayWeight, KG_TO_LB, WeightUnit } from './units';
 import type { LogSetResult } from './setReps';
 
@@ -331,7 +332,11 @@ export function executeCoachSuggestedAction(
     case 'set_mode': {
       const rawMode = (action.mode ?? 'STANDARD').toLowerCase() as DynamicMode;
       const pick = handlers.setWeightMode(rawMode);
-      return 'notice' in pick ? `${pick.notice}.` : `Switched to ${liveModeLabel(pick.mode)} mode.`;
+      if ('notice' in pick) return `${pick.notice}.`;
+      // A weight mode keeps Spotter or Burnout on ("standard mode" in Spotter stays Spotter): say how to turn it off.
+      const kept = isAssistMode(rawMode) ? null : assistPart(pick.mode);
+      if (kept) return `Now in ${label(pick.mode)} mode; tap ${label(kept)} to turn ${label(kept)} off.`;
+      return `Switched to ${liveModeLabel(pick.mode)} mode.`;
     }
     case 'next_exercise': {
       handlers.stepRoutine(1);

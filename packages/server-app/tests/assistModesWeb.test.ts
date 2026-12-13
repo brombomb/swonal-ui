@@ -162,8 +162,10 @@ describe('coach and voice set_mode', () => {
     const say = (shown: string, mode: CoachVoiceMode) =>
       executeCoachSuggestedAction({ type: 'set_mode', mode, label: '' }, from(shown, 40));
     expect(say('chains', 'BURNOUT')).toBe('Switched to Chains + Burnout mode.');
-    expect(say('chains+burnout', 'STANDARD')).toBe('Switched to Burnout mode.');
-    expect(say('chains+burnout', 'ECCENTRIC')).toBe('Switched to Eccentric + Burnout mode.');
+    expect(say('chains+burnout', 'STANDARD')).toBe('Now in Burnout mode; tap Burnout to turn Burnout off.');
+    expect(say('chains+burnout', 'ECCENTRIC')).toBe('Now in Eccentric + Burnout mode; tap Burnout to turn Burnout off.');
+    expect(say('spotter', 'STANDARD')).toBe('Now in Spotter mode; tap Spotter to turn Spotter off.');
+    expect(say('chains+spotter', 'SPOTTER')).toBe('Switched to Chains + Spotter mode.');
     expect(say('standard', 'CHAINS')).toBe('Switched to Chains mode.');
   });
 
@@ -244,6 +246,7 @@ describe('web kiosk and Companion wiring', () => {
 
   it('lights and taps the live pills through the mode picks', () => {
     for (const view of [kiosk, companion]) {
+      expect(view).toMatch(/\{MODE_PILLS\.map\(\(id\) => \{/);
       expect(view).toMatch(/const active = isPillLit\(telemetry\.profile_mode, id\);/);
       expect(view).toMatch(/onClick=\{\(\) => tapModePill\(id\)\}/);
       // Experimental pills still send their own mode (the assist is dropped).
@@ -256,6 +259,14 @@ describe('web kiosk and Companion wiring', () => {
 
   it('sends a pick from the mode the daemon reports, or shows its notice', () => {
     expect(hook).toMatch(/canCombineModes\(daemonCompositeModes, telemetry\.profile_mode\)/);
+    expect(hook).toMatch(/const pick = pickFor\(telemetry\.profile_mode, telemetry\.modifier_pct, canCombine\)/);
+    // The coach never turns Spotter or Burnout off; a pill tap toggles it.
+    expect(hook).toMatch(
+      /setWeightMode = useCallback\(\s*\(mode: DynamicMode\) => changeMode\(\(current, pct, canCombine\) => coachModePick\(current, pct, mode, canCombine\)\)/
+    );
+    expect(hook).toMatch(
+      /tapModePill = useCallback\(\s*\(pill: string\) => changeMode\(\(current, pct, canCombine\) => pillModePick\(current, pct, pill, canCombine\)\)/
+    );
     expect(hook).toMatch(/if \('notice' in pick\)\s*showMotorNotice\(pick\.notice\)/);
     expect(hook).toMatch(/setWeight\(telemetry\.target_weight_lb, pick\.mode, pick\.modifierPct\)/);
     expect(hook).toMatch(/const totalReps = totalRepsOf\(logs\)/);
@@ -264,6 +275,11 @@ describe('web kiosk and Companion wiring', () => {
   it('composes a builder step from its Mode and Assist selects', () => {
     expect(companion).toMatch(/value=\{stepWeightModeShown\(item\.mode, combinedModes\)\}/);
     expect(companion).toMatch(/stepModeForModePick\(item\.mode, e\.target\.value, combinedModes\)/);
-    expect(companion).toMatch(/stepModeForAssistPick\(item\.mode, e\.target\.value\)/);
+    expect(companion).toMatch(/const combinedModes = savesCombinedModes\(routineModes\);/);
+    expect(companion).toMatch(/\{!combinedModes && isComposite\(item\.mode\) && \(/);
+    // The Assist select only where the server saves combined modes, off for an experimental step.
+    expect(companion).toMatch(
+      /\{combinedModes && \([\s\S]{0,400}?value=\{assistPart\(item\.mode\) \?\? ''\}\s*disabled=\{!stepTakesAssist\(item\.mode\)\}[\s\S]{0,200}?mode: stepModeForAssistPick\(item\.mode, e\.target\.value\) as DynamicMode/
+    );
   });
 });

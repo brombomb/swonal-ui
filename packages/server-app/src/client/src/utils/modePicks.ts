@@ -7,8 +7,8 @@ import { dynamicModeDefaultPct } from './units';
 // Experimental modes take no assist (their pills send their own mode, as before).
 
 /**
- * Shown instead of sending a combined mode when /api/daemon/health hasn't said `composite_modes: true` (an older
- * daemon refuses one; a kiosk's reply carries the flag only from a kiosk build that passes it on).
+ * Shown instead of sending a combined mode while combining isn't known to work ([canCombineModes] is false): an
+ * older daemon refuses one, and a kiosk's /api/daemon/health carries the flag only from a kiosk build that passes it on.
  */
 export const COMBINE_UNSUPPORTED_NOTICE = "Spotter or Burnout can't be combined with another mode on this Tonal yet";
 /** Shown when Spotter or Burnout is asked for in a mode other than Standard, Eccentric, Chains or Smart Flex. */
@@ -52,8 +52,8 @@ function picked(mode: string, modifierPct: number, canCombine: boolean): ModePic
 
 /**
  * A weight mode picked (Standard included): it replaces the weight part of [current] and keeps its Spotter or
- * Burnout, at the picked mode's default % as before. Any other mode is sent lower-cased at its default % (a
- * combined one only when [canCombine]).
+ * Burnout, at the picked mode's default % as before; any other mode is sent lower-cased at its default %. A
+ * combined result gets a notice while [canCombine] is false.
  */
 export function pickWeightMode(current: string, mode: string, canCombine: boolean): ModePick {
   const weight = mode.toLowerCase();
@@ -64,8 +64,8 @@ export function pickWeightMode(current: string, mode: string, canCombine: boolea
 
 /**
  * Spotter or Burnout ([assist]) turned on beside the weight part of [current], keeping its %; [toggle] (a pill
- * tap) turns a lit one off instead. A mode without a weight part (experimental, unknown) gets a notice, and so
- * does a combined result while [canCombine] is false.
+ * tap) turns a lit one off instead. A mode whose weight part isn't Standard, Eccentric, Chains or Smart Flex
+ * (experimental, unknown) gets a notice, and so does a combined result while [canCombine] is false.
  */
 function pickAssist(
   current: string,
