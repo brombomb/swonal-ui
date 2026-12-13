@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { Exercise, Prisma } from '@prisma/client';
 import { AccessorySchema } from '../accessories';
 import { SetPlanSchema, setPlanColumns } from '../setPlan';
-import { MAX_SET_REPS, assistedColumns, clampAssistedVolumeLb, setVolumeLb } from '../setVolume';
+import { MAX_SET_REPS, assistedColumns, clampAssistedReps, countedAssistedVolumeLb, setVolumeLb } from '../setVolume';
 import { prisma } from '../db';
 import { getServerMode } from '../config';
 import {
@@ -175,11 +175,11 @@ const LogSetSchema = z.object({
 
 /** The lighter reps' volume an export shows: the part the set's volume counts (capped by its weight). */
 function exportedAssistedVolume<T>(
-  log: { weightLb: number; assistedReps: number | null; assistedVolumeLb: number | null },
+  log: { weightLb: number; repsCompleted: number; assistedReps: number | null; assistedVolumeLb: number | null },
   unit: WeightUnit,
   none: T
 ): number | T {
-  const lb = clampAssistedVolumeLb(log.weightLb, log.assistedReps, log.assistedVolumeLb);
+  const lb = countedAssistedVolumeLb(log.weightLb, log.repsCompleted, log.assistedReps, log.assistedVolumeLb);
   return lb == null ? none : formatWeight(lb, unit);
 }
 
@@ -1477,7 +1477,7 @@ const PUBLIC_USER_SELECT = {
             String(log.repsCompleted),
             String(formatWeight(log.volumeLb, unit)),
             escapeCsvCell(log.timestamp.toISOString()),
-            log.assistedReps == null ? '' : String(log.assistedReps),
+            String(clampAssistedReps(log.assistedReps, log.repsCompleted) ?? ''),
             String(exportedAssistedVolume(log, unit, '')),
           ].join(','));
         }
@@ -1534,7 +1534,7 @@ const PUBLIC_USER_SELECT = {
             reps: l.repsCompleted,
             volume: formatWeight(l.volumeLb, unit),
             timestamp: l.timestamp,
-            assistedReps: l.assistedReps,
+            assistedReps: clampAssistedReps(l.assistedReps, l.repsCompleted),
             assistedVolume: exportedAssistedVolume(l, unit, null),
           })),
         })),

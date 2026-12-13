@@ -1245,8 +1245,8 @@ class LocalWorkoutEngine(
                         log.repsCompleted.toString(),
                         Units.formatCompactWeight(log.volumeLb ?: (log.weightLb * log.repsCompleted), unit, exact = true),
                         escapeCsv(log.timestamp),
-                        log.assistedReps?.toString().orEmpty(),
-                        SetVolume.assistedVolumeLb(log.weightLb, log.assistedReps, log.assistedVolumeLb)
+                        SetVolume.assistedReps(log.assistedReps, log.repsCompleted)?.toString().orEmpty(),
+                        SetVolume.countedAssistedVolumeLb(log.weightLb, log.repsCompleted, log.assistedReps, log.assistedVolumeLb)
                             ?.let { Units.formatCompactWeight(it, unit, exact = true) }.orEmpty()
                     ).joinToString(",")
                 ).append('\n')
@@ -1288,10 +1288,10 @@ class LocalWorkoutEngine(
                                     put("reps", l.repsCompleted)
                                     put("volume", Units.formatDisplayWeight(l.volumeLb ?: (l.weightLb * l.repsCompleted), unit, exact = true))
                                     put("timestamp", l.timestamp)
-                                    put("assistedReps", l.assistedReps)
+                                    put("assistedReps", SetVolume.assistedReps(l.assistedReps, l.repsCompleted))
                                     put(
                                         "assistedVolume",
-                                        SetVolume.assistedVolumeLb(l.weightLb, l.assistedReps, l.assistedVolumeLb)
+                                        SetVolume.countedAssistedVolumeLb(l.weightLb, l.repsCompleted, l.assistedReps, l.assistedVolumeLb)
                                             ?.let { Units.formatDisplayWeight(it, unit, exact = true) }
                                     )
                                 })

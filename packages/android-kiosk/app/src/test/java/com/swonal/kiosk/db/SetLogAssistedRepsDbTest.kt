@@ -258,6 +258,11 @@ class SetLogAssistedRepsDbTest {
             assertEquals(1050.0, db.storedSet(set.id).volumeLb)
             assertEquals(listOf<Any?>(12, 960.0), db.assistedColumns(set.id))
             assertEquals(HistoryEditStatus.DONE, repsEdit.status)
+
+            // Full plus lighter reps stay within the 500-rep cap: 489 + 12 is refused, 488 + 12 is saved.
+            assertEquals(HistoryEditStatus.INVALID, db.editHistorySet(set.id, null, 489, none).status)
+            assertEquals(listOf<Any?>(9, 1050.0), db.storedSet(set.id).let { listOf(it.repsCompleted, it.volumeLb) })
+            assertEquals(HistoryEditStatus.DONE, db.editHistorySet(set.id, null, 488, none).status)
         } finally {
             db.close()
         }
@@ -336,6 +341,17 @@ class SetLogAssistedRepsDbTest {
             val after = db.storedSet(set.id)
             assertEquals(listOf<Any?>(90.0, 720.0 + 960.0, 12, 960.0), listOf(after.weightLb, after.volumeLb, after.assistedReps, after.assistedVolumeLb))
             assertEquals(1680.0, db.getSessionWithLogs(sess.id)!!.totalVolume)
+
+            // The older peer then raised the reps to 495: only 5 lighter reps still fit under the 500-rep
+            // cap, so the volume counts at most 5 x 90 lb of them (the stored columns stay).
+            val raised = edited.copy(repsCompleted = 495, volumeLb = 44_550.0, revisionMs = mine.updatedAtMs + 1_500)
+            db.applyPulledSync(SyncPullResponse(serverTimeMs = 1, setLogs = listOf(raised))) { emptySet() }
+            assertEquals(listOf<Any?>(44_550.0 + 450.0, 12, 960.0), db.storedSet(set.id).let { listOf(it.volumeLb, it.assistedReps, it.assistedVolumeLb) })
+            // Exports show the lighter reps the volume counts.
+            assertTrue(engine.exportSessionsCsv("u-1").trim().lines()[1].endsWith(",5,450"))
+            // Lowering the reps of such a set is always allowed: 490 x 90 + 10 lighter reps at most 90 lb.
+            assertEquals(HistoryEditStatus.DONE, db.editHistorySet(set.id, null, 490, InProgressWorkouts.of()).status)
+            assertEquals(44_100.0 + 900.0, db.storedSet(set.id).volumeLb)
 
             // A peer that knows the columns sends the volume it counted with them: kept as sent.
             val l1Edit = mine.copy(weightLb = 100.0, volumeLb = 1759.9, revisionMs = mine.updatedAtMs + 2_000)

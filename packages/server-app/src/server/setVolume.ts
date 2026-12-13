@@ -59,14 +59,23 @@ export function syncedAssistedColumns(
   return { assistedReps, assistedVolumeLb: clampStoredAssistedVolumeLb(assistedReps, input.assistedVolumeLb) };
 }
 
-/** The set's volume: full-weight reps x `weightLb` (to 0.1 lb), plus the lighter reps' volume. */
+/** The lighter reps' volume a set counts: of the lighter reps the rep cap leaves after `repsCompleted`, each at most `weightLb`. */
+export function countedAssistedVolumeLb(
+  weightLb: number,
+  repsCompleted: number,
+  assistedReps: number | null | undefined,
+  assistedVolumeLb: number | null | undefined
+): number | null {
+  return clampAssistedVolumeLb(weightLb, clampAssistedReps(assistedReps, repsCompleted), assistedVolumeLb);
+}
+
+/** The set's volume: full-weight reps x `weightLb` (to 0.1 lb), plus the lighter reps' counted volume. */
 export function setVolumeLb(
   weightLb: number,
   repsCompleted: number,
   assistedReps: number | null = null,
   assistedVolumeLb: number | null = null
 ): number {
-  return (
-    Math.round(weightLb * repsCompleted * 10) / 10 + (clampAssistedVolumeLb(weightLb, assistedReps, assistedVolumeLb) ?? 0)
-  );
+  const counted = countedAssistedVolumeLb(weightLb, repsCompleted, assistedReps, assistedVolumeLb) ?? 0;
+  return Math.round(weightLb * repsCompleted * 10) / 10 + counted;
 }
