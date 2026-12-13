@@ -1,6 +1,7 @@
 package com.swonal.kiosk.db.history
 
 import com.swonal.kiosk.history.HistoryCalendar
+import com.swonal.kiosk.model.ModeCombos
 import java.util.Locale
 import java.util.TimeZone
 
@@ -33,9 +34,12 @@ data class HistorySet(
     val setNumber: Int,
     val mode: String,
     val weightLb: Double,
+    /** Full-weight reps only (records and best sets read these). */
     val reps: Int,
     val volumeLb: Double,
-    val timestampMs: Long
+    val timestampMs: Long,
+    /** Lighter reps an assist gave the set, apart from [reps]; 0 when none or not measured (older sets). */
+    val assistedReps: Int = 0
 )
 
 data class HistoryTotals(
@@ -103,6 +107,22 @@ object HistoryRules {
             merged[display] = (merged[display] ?: 0) + n
         }
         return MUSCLE_GROUP_ORDER.filter { (merged[it] ?: 0) > 0 }.associateWith { merged.getValue(it) }
+    }
+
+    /**
+     * A set's reps for rep totals: its full-weight reps plus the lighter reps an assist gave it
+     * (null = not measured, adds none). Records, 1RM and best sets use the full reps alone.
+     */
+    fun totalReps(repsCompleted: Int, assistedReps: Int?): Int = repsCompleted + (assistedReps ?: 0)
+
+    /**
+     * "12 Burnout" for a set with lighter reps, named by its mode's assist ("12 lighter" when the mode
+     * has none); null when the set has no lighter reps.
+     */
+    fun lighterRepsLabel(assistedReps: Int, mode: String): String? {
+        if (assistedReps <= 0) return null
+        val assist = ModeCombos.assistPart(mode.trim())
+        return "$assistedReps ${if (assist != null) ModeCombos.label(assist) else "lighter"}"
     }
 
     fun totalsOf(workouts: List<WorkoutSummary>): HistoryTotals = workouts.fold(HistoryTotals()) { t, w -> t + w }

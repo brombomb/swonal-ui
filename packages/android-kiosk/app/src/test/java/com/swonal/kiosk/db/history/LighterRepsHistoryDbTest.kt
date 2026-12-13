@@ -1,0 +1,129 @@
+package com.swonal.kiosk.db.history
+
+import androidx.sqlite.execSQL
+import com.swonal.kiosk.achievements.awardWorkoutOf
+import com.swonal.kiosk.db.SwonalDatabase
+import com.swonal.kiosk.db.achievements.awardWorkoutsUnlocked
+import com.swonal.kiosk.db.achievements.exercisesUnlocked
+import com.swonal.kiosk.db.achievements.workoutSetRowsUnlocked
+import com.swonal.kiosk.model.Units
+import com.swonal.kiosk.util.IsoTime
+import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Test
+import java.util.TimeZone
+
+/**
+ * Lighter reps (set_logs.assisted_reps) in History: rep totals count them, set rows carry them, and
+ * records, best sets and the heaviest set keep reading full-weight reps only. Older sets (NULL) are unchanged.
+ */
+class LighterRepsHistoryDbTest {
+
+    private val db = SwonalDatabase(":memory:")
+    private val min = 60_000L
+    private val day = 24 * 60 * min
+
+    /** 2026-12-04T15:00:00Z. */
+    private val t0 = 1_796_396_400_000L
+
+    private val alex = runBlocking { db.createUser("Alex").id }
+    private val press = runBlocking { db.createExercise("Lighter Press", "Chest").id }
+
+    @AfterEach
+    fun close() = db.close()
+
+    private fun exec(sql: String) = runBlocking { db.withDb { it.execSQL(sql) } }
+
+    private fun session(id: String, startMs: Long) =
+        exec("INSERT INTO workout_sessions(id, user_id, started_at, completed_at, updated_at_ms) VALUES ('$id', '$alex', '${IsoTime.formatUtc(startMs)}', '${IsoTime.formatUtc(startMs + 30 * min)}', 0)")
+
+    private fun set(id: String, sessionId: String, atMs: Long, weight: Double, reps: Int, assisted: Int?, mode: String = "standard", volume: Double = weight * reps) {
+        exec(
+            "INSERT INTO set_logs(id, session_id, exercise_id, set_number, mode, weight_lb, reps_completed, volume_lb, timestamp, updated_at_ms, user_id, assisted_reps) " +
+                "VALUES ('$id', '$sessionId', '$press', 1, '$mode', $weight, $reps, $volume, '${IsoTime.formatUtc(atMs)}', 0, '$alex', ${assisted ?: "NULL"})"
+        )
+    }
+
+    /**
+     * w0 (a day earlier): older sets only, no lighter-rep data (10 + 6 reps).
+     * w1: 100 lb x 8 + 12 Burnout, 100 lb x 10 (older set), 120 lb x 0 + 6 Spotter (no full reps), 90 lb x 5 + 0 measured.
+     */
+    private fun seed() {
+        session("w0", t0 - day)
+        set("o1", "w0", t0 - day + 5 * min, 80.0, 10, null)
+        set("o2", "w0", t0 - day + 10 * min, 80.0, 6, null)
+        session("w1", t0)
+        set("a1", "w1", t0 + 5 * min, 100.0, 8, 12, mode = "chains+burnout", volume = 1880.0)
+        set("a2", "w1", t0 + 10 * min, 100.0, 10, null)
+        set("a3", "w1", t0 + 15 * min, 120.0, 0, 6, mode = "spotter", volume = 600.0)
+        set("a4", "w1", t0 + 20 * min, 90.0, 5, 0)
+        runBlocking { db.withDb { PrLog.rebuildUnlocked(it) } }
+    }
+
+    /** w1's rep total: full reps 8 + 10 + 0 + 5, lighter reps 12 + 6. */
+    private val w1Reps = 41
+
+    @Test
+    fun `History workout totals add lighter reps and older sets count as before`() = runBlocking {
+        seed()
+        val workouts = db.historyWorkouts(alex, t0 - 2 * day, t0 + day)
+        assertEquals(listOf("w1", "w0"), workouts.map { it.sessionId })
+        assertEquals(listOf(w1Reps, 16), workouts.map { it.reps })
+        // Volume is the stored volume_lb, unchanged.
+        assertEquals(listOf(1880.0 + 1000.0 + 600.0 + 450.0, 1280.0), workouts.map { it.volumeLb })
+        assertEquals(w1Reps + 16, db.historyTotals(alex, t0 - 2 * day, t0 + day).reps)
+        assertEquals(listOf(16, w1Reps), db.historyDailyTotals(alex, t0 - 2 * day, t0 + day, TimeZone.getTimeZone("UTC")).map { it.totals.reps })
+    }
+
+    @Test
+    fun `workout detail rows carry lighter reps, the header counts them, the best set stays on full reps`() = runBlocking {
+        seed()
+        val d = db.workoutDetail("w1", alex)!!
+        assertEquals(w1Reps, d.summary.reps)
+        val sets = d.exercises.single().sets
+        assertEquals(listOf(8, 10, 0, 5), sets.map { it.reps })
+        assertEquals(listOf(12, 0, 6, 0), sets.map { it.assistedReps })
+        // 100 x 10 beats 100 x 8 (+12 lighter) and 120 lb with no full rep.
+        assertEquals(BestSet("a2", 100.0, 10), d.exercises.single().best)
+        // Older sets read 0 lighter reps and keep their totals.
+        val old = db.workoutDetail("w0", alex)!!
+        assertEquals(16, old.summary.reps)
+        assertEquals(listOf(0, 0), old.exercises.single().sets.map { it.assistedReps })
+    }
+
+    @Test
+    fun `exercise history counts lighter reps in the workout total, its best set and records stay on full reps`() = runBlocking {
+        seed()
+        val entries = db.exerciseHistoryWorkouts(alex, press).entries
+        assertEquals(listOf(w1Reps, 16), entries.map { it.reps })
+        assertEquals(PrRule.Best(100.0, 10), entries.first().best)
+        val header = db.exerciseHistoryHeader(alex, press)
+        assertEquals(PrRule.Best(100.0, 10), header.pr)
+        // The combined mode's best is 100 x 8, not 8 + 12; the all-lighter Spotter set has no full rep, so no Spotter best.
+        assertEquals(listOf(ModeBest("chains+burnout", PrRule.Best(100.0, 8))), header.modeBests)
+    }
+
+    @Test
+    fun `derived records (heaviest, estimated 1RM) use full reps only`() = runBlocking {
+        seed()
+        val pr = db.getPrForExercise(alex, press)!!
+        // 120 lb had no full rep; 100 x 8 + 12 lighter would estimate 166.7 if lighter reps counted.
+        assertEquals(100.0, pr.maxWeightLb)
+        assertEquals(Units.estimateEpley1Rm(100.0, 10), pr.oneRepMaxEst)
+    }
+
+    @Test
+    fun `award workouts add lighter reps in both the SQL and the row path, the heaviest set stays on full reps`() = runBlocking {
+        seed()
+        db.withDb { c ->
+            val workouts = awardWorkoutsUnlocked(c, alex, exercisesUnlocked(c)).sortedBy { it.startMs }
+            assertEquals(listOf(16L, w1Reps.toLong()), workouts.map { it.reps })
+            assertEquals(listOf(80.0, 100.0), workouts.map { it.heaviestLb })
+            for (w in workouts) {
+                assertEquals(awardWorkoutOf(w.sessionId, w.startMs, workoutSetRowsUnlocked(c, alex, w.sessionId), w.partnerJoinMs), w)
+            }
+            assertEquals(listOf(12, 0, 6, 0), workoutSetRowsUnlocked(c, alex, "w1").map { it.assistedReps })
+        }
+    }
+}

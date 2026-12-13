@@ -251,7 +251,8 @@ suspend fun SwonalDatabase.exerciseHistoryWorkouts(
     val rows = ArrayList<Row>()
     c.prepare(
         """
-        SELECT ws.id, wt.name, $STARTED_AT, COUNT(*), COALESCE(SUM(sl.reps_completed), 0), COALESCE(SUM(sl.volume_lb), 0.0),
+        SELECT ws.id, wt.name, $STARTED_AT, COUNT(*), COALESCE(SUM(sl.reps_completed + COALESCE(sl.assisted_reps, 0)), 0),
+               COALESCE(SUM(sl.volume_lb), 0.0),
                EXISTS(SELECT 1 FROM pr_events pe JOIN set_logs ps ON ps.id = pe.set_log_id
                       WHERE pe.session_id = ws.id AND pe.user_id = ? AND pe.exercise_id = sl.exercise_id
                         AND pe.kind = '${PrLog.KIND_PR}' AND ps.deleted_at_ms IS NULL)

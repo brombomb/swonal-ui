@@ -54,7 +54,7 @@ internal fun SwonalDatabase.historyWorkoutsUnlocked(c: SQLiteConnection, userId:
     return c.prepare(
         """
         SELECT ws.id, wt.name, $STARTED_AT, ${utcIso("ws.completed_at")},
-               COUNT(*), COALESCE(SUM(sl.reps_completed), 0), COALESCE(SUM(sl.volume_lb), 0.0),
+               COUNT(*), COALESCE(SUM(sl.reps_completed + COALESCE(sl.assisted_reps, 0)), 0), COALESCE(SUM(sl.volume_lb), 0.0),
                COUNT(DISTINCT sl.exercise_id),
                (SELECT MAX(${utcIso("a.timestamp")}) FROM set_logs a WHERE a.session_id = ws.id AND a.deleted_at_ms IS NULL)
         $OWN_SETS
@@ -98,7 +98,8 @@ internal fun SwonalDatabase.historyWorkoutSetsUnlocked(c: SQLiteConnection, sess
     return c.prepare(
         """
         SELECT sl.id, sl.session_id, sl.exercise_id, ex.name, ex.muscle_group, ex.accessory,
-               sl.set_number, sl.mode, sl.weight_lb, sl.reps_completed, sl.volume_lb, ${utcIso("sl.timestamp")}
+               sl.set_number, sl.mode, sl.weight_lb, sl.reps_completed, sl.volume_lb, ${utcIso("sl.timestamp")},
+               COALESCE(sl.assisted_reps, 0)
         $OWN_SETS
           AND sl.session_id = ?
         ORDER BY ${utcIso("sl.timestamp")} ASC, sl.rowid ASC
@@ -120,7 +121,8 @@ internal fun SwonalDatabase.historyWorkoutSetsUnlocked(c: SQLiteConnection, sess
                 weightLb = s.getDouble(8),
                 reps = s.getInt(9),
                 volumeLb = s.getDouble(10),
-                timestampMs = IsoTime.parseUtcMs(getNullableText(s, 11))
+                timestampMs = IsoTime.parseUtcMs(getNullableText(s, 11)),
+                assistedReps = s.getInt(12)
             )
         }
         out

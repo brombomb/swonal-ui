@@ -306,7 +306,7 @@ internal fun exercisesUnlocked(c: SQLiteConnection): Map<String, ExerciseInfo> =
 internal val AWARD_WORKOUTS_SQL = """
     $LIVE_WORKOUTS
     SELECT sl.session_id, ws.started, sl.exercise_id, sl.mode,
-           COUNT(*), COALESCE(SUM(sl.reps_completed), 0),
+           COUNT(*), COALESCE(SUM(sl.reps_completed + COALESCE(sl.assisted_reps, 0)), 0),
            COALESCE(SUM(CASE WHEN ${finiteSql("sl.volume_lb")} THEN sl.volume_lb END), 0.0),
            MAX(CASE WHEN sl.reps_completed >= 1 AND ${finiteSql("sl.weight_lb")} THEN sl.weight_lb END)
     FROM live_ws ws
@@ -452,7 +452,7 @@ internal fun workoutSetRowsUnlocked(c: SQLiteConnection, userId: String, session
     c.prepare(
         """
         SELECT sl.id, sl.exercise_id, sl.weight_lb, sl.reps_completed, COALESCE(sl.volume_lb, 0.0), sl.mode,
-               ex.muscle_group, ${bodyweightSql("ex.accessory")}, pe.id IS NOT NULL
+               ex.muscle_group, ${bodyweightSql("ex.accessory")}, pe.id IS NOT NULL, COALESCE(sl.assisted_reps, 0)
         $AWARD_OWN_SETS
           AND sl.session_id = ?2
         ORDER BY ${awardUtcIso("sl.timestamp")} ASC, sl.rowid ASC
@@ -471,7 +471,8 @@ internal fun workoutSetRowsUnlocked(c: SQLiteConnection, userId: String, session
                 mode = if (s.isNull(5)) null else s.getText(5),
                 catalogGroup = if (s.isNull(6)) null else s.getText(6),
                 bodyweight = s.getLong(7) != 0L,
-                isPr = s.getLong(8) != 0L
+                isPr = s.getLong(8) != 0L,
+                assistedReps = s.getInt(9)
             )
         }
         out

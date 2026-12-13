@@ -1,5 +1,6 @@
 package com.swonal.kiosk.achievements
 
+import com.swonal.kiosk.db.history.HistoryRules
 import com.swonal.kiosk.history.HistoryCalendar
 import com.swonal.kiosk.model.ModeCombos
 import java.util.TimeZone
@@ -19,6 +20,7 @@ data class AwardWorkout(
     val startMs: Long,
     /** Live sets of this lifter (for display; the engine doesn't use it). */
     val sets: Int,
+    /** Full-weight reps plus lighter reps ([HistoryRules.totalReps]). */
     val reps: Long,
     val volumeLb: Double,
     /** Own sets with a `pr` event for this lifter. */
@@ -48,12 +50,15 @@ data class AwardSetRow(
     val mode: String?,
     val catalogGroup: String?,
     val bodyweight: Boolean,
-    val isPr: Boolean
+    val isPr: Boolean,
+    /** Lighter reps an assist gave the set, apart from [reps] (full-weight reps); 0 when none or not measured. */
+    val assistedReps: Int = 0
 )
 
 /**
  * Builds a workout from its rows (null when [rows] is empty). Every row counts for every total, 0-rep
- * sets included; only the heaviest set needs reps ≥ 1 and a non-bodyweight exercise. A non-finite
+ * sets included, and the rep total adds each set's lighter reps; only the heaviest set needs full-weight
+ * reps ≥ 1 and a non-bodyweight exercise. A non-finite
  * weight or volume (corrupt row) is ignored; the row's other fields still count. Modes count as
  * [addExplorerModes] counts them.
  */
@@ -67,7 +72,7 @@ fun awardWorkoutOf(sessionId: String, startMs: Long, rows: List<AwardSetRow>, pa
     val groups = HashSet<String?>()
     val modes = HashSet<String>()
     for (r in rows) {
-        reps += r.reps
+        reps += HistoryRules.totalReps(r.reps, r.assistedReps)
         if (r.volumeLb.isFinite()) volume += r.volumeLb
         if (r.isPr) prs++
         if (!r.bodyweight && r.reps >= 1 && r.weightLb.isFinite() && (heaviest == null || r.weightLb > heaviest)) {

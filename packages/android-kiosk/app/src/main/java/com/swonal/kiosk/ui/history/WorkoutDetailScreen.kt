@@ -11,6 +11,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import com.swonal.kiosk.db.history.ExerciseComparison
+import com.swonal.kiosk.db.history.HistoryRules
 import com.swonal.kiosk.db.history.HistorySet
 import com.swonal.kiosk.db.history.Trend
 import com.swonal.kiosk.db.history.WorkoutDetail
@@ -29,8 +30,8 @@ import java.util.Locale
 import com.swonal.kiosk.ui.history.WorkoutDetailFormat.compact
 import com.swonal.kiosk.ui.history.WorkoutDetailFormat.formatDuration
 import com.swonal.kiosk.ui.history.WorkoutDetailFormat.formatVolume
-import com.swonal.kiosk.ui.history.WorkoutDetailFormat.full
 import com.swonal.kiosk.ui.history.WorkoutDetailFormat.joinNames
+import com.swonal.kiosk.ui.history.WorkoutDetailFormat.setText
 import com.swonal.kiosk.ui.history.WorkoutDetailFormat.unitLabel
 import kotlin.math.roundToLong
 
@@ -221,7 +222,7 @@ class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
             addView(text(ctx, "Set $index", 13f, SwonalFonts.monoMedium(ctx), p.textMuted).apply {
                 layoutParams = LinearLayout.LayoutParams(host.dp(64), ViewGroup.LayoutParams.WRAP_CONTENT)
             })
-            addView(text(ctx, full(set.weightLb, set.reps, ex.bodyweight, unit), 17f, SwonalFonts.monoBold(ctx), p.textPrimary).apply {
+            addView(text(ctx, setText(set, ex.bodyweight, unit), 17f, SwonalFonts.monoBold(ctx), p.textPrimary).apply {
                 fontFeatureSettings = "tnum"
             })
             WorkoutDetailRules.modeTag(set.mode)?.let { addView(tag(host, it, p.elevatedPillDrawable(d, 8f, interactive = false), p.textMuted)) }
@@ -238,7 +239,7 @@ class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
                 })
                 addView(actionButton(host, "Delete", destructive = true, description = "Delete set $index") {
                     host.showDialog(
-                        HistoryDeleteDialog.forSet(set.id, "$label · ${full(set.weightLb, set.reps, ex.bodyweight, unit)}"),
+                        HistoryDeleteDialog.forSet(set.id, "$label · ${setText(set, ex.bodyweight, unit)}"),
                         HistoryDeleteDialog.TAG
                     )
                 })
@@ -306,6 +307,12 @@ internal object WorkoutDetailFormat {
     /** "65 lb × 10", or "15 reps" for bodyweight. */
     fun full(weightLb: Double, reps: Int, bodyweight: Boolean, unit: String): String =
         if (bodyweight) "$reps reps" else "${Units.formatCompactWeight(weightLb, unit)} ${unitLabel(unit)} × $reps"
+
+    /** A set row: [full] for its full-weight reps, then its lighter reps ("65 lb × 8 + 12 Burnout", "8 reps + 12 Burnout"). */
+    fun setText(set: HistorySet, bodyweight: Boolean, unit: String): String {
+        val text = full(set.weightLb, set.reps, bodyweight, unit)
+        return HistoryRules.lighterRepsLabel(set.assistedReps, set.mode)?.let { "$text + $it" } ?: text
+    }
 
     /** "65×10" as in the comparison line, or "15 reps" for bodyweight. */
     fun compact(weightLb: Double, reps: Int, bodyweight: Boolean, unit: String): String =
