@@ -5386,6 +5386,41 @@ class MotorBridge:
             if tap is not None:
                 tap.stop()
 
+    async def disengage_after_refused_press(self) -> bool:
+        """Answer a Smart Handle / Bar press whose engage was refused with a disengage.
+
+        The motor board toggles its latch by itself on a handle button-2 press (see
+        _is_accessory_button_press), whatever the daemon decides. An accepted press is answered
+        with the daemon's own toggle, so the two agree; a refused one (a mode switch's hold, an
+        owed attachment, FAULT, the maintenance lock) used to send nothing, and the firmware's
+        own engage then stood until the uncommanded-engage guard's grace period ended (~0.5 s,
+        felt on a Tonal V1 at the end of a switch to Custom). A refused press leaves the weight
+        off (or, after a failed write, in FAULT as possibly on) as far as the daemon is
+        concerned, so a disengage only makes the board agree.
+
+        Best effort and never raises: the caller is the button handler, which still has to tell
+        the clients. Sends nothing where a write can't help: a lost link (the board drops
+        resistance when it stops hearing the host, and the reconnect disengages first; waiting
+        for the lock behind that reconnect would only delay the broadcast) and a read-only link
+        (swolectl refuses disable too, which would put an idle bridge in FAULT). During a
+        bring-up on a usable link the disengage goes past the lock (disable_resistance()), and
+        a mode switch never holds disengages, so this can't wait on the switch.
+
+        Returns True if a disengage was sent.
+        """
+        if self._link_lost and not self.mock_mode:
+            logger.warning("Refused press: motor board link lost, no disengage sent")
+            return False
+        if self._read_only_link():
+            logger.info("Refused press: read-only motor link, no disengage sent")
+            return False
+        try:
+            await self.disable_resistance()
+        except Exception as exc:
+            logger.critical("Disengage after a refused button press FAILED: %s", exc)
+            return False
+        return True
+
     async def set_accessory(self, accessory: str, require_disengaged: bool = False) -> None:
         """Set the selected accessory (HANDLES, BAR, ROPE, ANKLE_STRAPS, BODYWEIGHT).
 

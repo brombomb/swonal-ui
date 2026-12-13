@@ -169,8 +169,10 @@ async def handle_ble_event(event: dict) -> None:
                 await motor.disable_resistance()
         except ModeSwitchEngageRefused as exc:
             # A mode switch is under way (the motor is being handed over): engages are held until
-            # it finishes. Tell every client why the press did nothing.
+            # it finishes. The board may have engaged by itself on the press: turn it off first,
+            # then tell every client why the press did nothing.
             logger.warning("Button engage refused: %s", exc)
+            await motor.disengage_after_refused_press()
             await _broadcast_payload(
                 json.dumps(
                     {
@@ -200,6 +202,11 @@ async def handle_ble_event(event: dict) -> None:
             # board may keep its last resistance (it does not reliably drop it when it stops
             # hearing the host), so the reconnect sends a disengage before anything else.
             logger.critical("BLE %s could not be applied to the motor: %s", action, exc)
+            if action == "toggle_weight":
+                # Any other refused press (FAULT, the maintenance lock, a WEIGHT OFF that came
+                # first) or a failed toggle: the board may have engaged by itself on it, so answer
+                # it with a disengage too. Sends nothing while the link is lost or read-only.
+                await motor.disengage_after_refused_press()
     await _broadcast_payload(json.dumps(event))
 
 
