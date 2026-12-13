@@ -566,10 +566,11 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             // Saved for the profile this card shows; refused while locked or once another lifter is active
             val enabled = !repo.isAutoAdjustFirstSetOnly(cardUserId)
             if (!repo.setAutoAdjustFirstSetOnly(enabled, cardUserId)) {
-                val reason = if (repo.uiStateFlow.value.authRequired) {
-                    "Unlock Swonal before changing First Set Only"
-                } else {
-                    "Not saved: another lifter is active now"
+                val now = repo.uiStateFlow.value
+                val reason = when {
+                    now.authRequired -> "Unlock Swonal before changing First Set Only"
+                    now.activeUser == null -> "Not saved: no lifter is selected"
+                    else -> "Not saved: another lifter is active now"
                 }
                 Toast.makeText(requireContext(), reason, Toast.LENGTH_SHORT).show()
             }

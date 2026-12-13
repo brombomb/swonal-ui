@@ -1553,7 +1553,7 @@ class SwonalRepository(
      */
     private val cutouts = CutoutAttribution(CUTOUT_GRACE_MS)
 
-    /** The latest AUTO lift noted ([rememberLocked]), so a cutout reported just after it re-notes it unadjusted. Guarded by [telemetryLock]. */
+    /** The latest AUTO lift noted that may adjust ([rememberLocked]), so a cutout reported just after it re-notes it unadjusted. Guarded by [telemetryLock]. */
     private var lastAutoLift: RememberedLift? = null
 
     /** Auto-Adjust "First Set Only": the first logged AUTO lift per workout, lifter and exercise. Guarded by [telemetryLock]. */
@@ -6656,10 +6656,12 @@ class SwonalRepository(
      * Under [telemetryLock]: [lift] as Auto-Adjust "First Set Only" lets it adjust ([AutoAdjustFirstSetGate]),
      * in the active workout session. One it may not is an AUTO lift no more: it saves no AUTO weight and
      * tells of no change, and its attachment is still remembered. Outside a session nothing is held back.
+     * The local engine's session, not the screen's copy: in server sync that flips between the server's
+     * and the engine's id within one workout, which would look like a new workout.
      */
     private fun firstSetGatedLocked(lift: RememberedLift): RememberedLift {
         if (!lift.autoStep) return lift
-        val session = _uiStateFlow.value.sessionState.activeSessionId ?: return lift
+        val session = localEngine.getSessionState().activeSessionId ?: return lift
         val firstSetOnly = prefs.isAutoAdjustFirstSetOnly(lift.lifterId)
         return if (firstSetGate.admit(session, lift.lifterId, lift.exerciseId, lift.liftId, lift.logged, firstSetOnly)) {
             lift

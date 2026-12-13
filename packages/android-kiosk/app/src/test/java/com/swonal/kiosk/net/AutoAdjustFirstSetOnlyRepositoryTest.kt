@@ -153,17 +153,24 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
     }
 
     /**
-     * Logs [reps] and waits for step [nextIdx]. The motor reads [markLb] just before the step advances, so a
-     * wait for the next step's weight sees the weight that step loads, not one left on from before.
+     * Lifts [reps] at [lb], logs them and waits for step [nextIdx]. A release at the rep goal or above
+     * auto-logs the set, so the log may be that one (the tap is then quiet). The motor reads [markLb] just
+     * before the step advances, so a wait for the next step's weight sees the weight that step loads, not
+     * one left on from before.
      */
-    private fun logAndAdvance(reps: Int, nextIdx: Int, markLb: Double = 99.0) {
+    private fun liftAndLog(reps: Int, lb: Double, nextIdx: Int, markLb: Double = 99.0) {
         repo.beforeLogSetAdvanceForTest = {
             repo.beforeLogSetAdvanceForTest = null
             frame(on = false, lb = markLb)
         }
+        lift(reps, lb)
         repo.logCompletedSet(reps)
         awaitTrue("step $nextIdx") { step() == nextIdx }
+        assertNull(repo.beforeLogSetAdvanceForTest)
     }
+
+    /** The AUTO rows (rep goal [reps]) the save queue wrote, in order. */
+    private fun autoSaves(reps: Int = 10) = saved.filter { it.scope == ExercisePref.routineScope(reps) }
 
     @Test
     fun `set 1 adjusts from its log, never from its release, and tells the lifter (T1)`() {
@@ -172,14 +179,14 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
         frame(on = false, lb = 50.0)
         startBench()
         awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
-        lift(reps = 12, lb = 20.0)
-        awaitLiftsSaved(1)
-        // The release (raw save) doesn't adjust while First Set Only is on
-        assertNull(autoRow())
-        logAndAdvance(12, nextIdx = 1)
+        liftAndLog(reps = 12, lb = 20.0, nextIdx = 1)
         // Beat the goal by 2: +10%, loaded for set 2 and remembered
         awaitTrue("adjusted weight loaded") { telemetry().targetWeightLb == 22.0 }
         awaitTrue("adjusted weight saved") { autoRow()?.weightLb == 22.0 }
+        awaitLiftsSaved(2)
+        // Written once, from the log: the release (raw save, first in the queue) saved its attachment only
+        assertEquals(ExercisePref.SCOPE_ATTACHMENT, saved.first().scope)
+        assertEquals(listOf(12), autoSaves().map { it.lastReps })
         awaitTrue("change told") { changeMessages().size == 1 }
         assertTrue("22 lb" in changeMessages().single())
     }
@@ -195,15 +202,21 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
         lift(reps = 5, lb = 20.0)
         awaitLiftsSaved(1)
         assertNull(autoRow())
+        // Its release at the rep goal auto-logs the set (the tap below is then quiet)
+        repo.beforeLogSetAdvanceForTest = {
+            repo.beforeLogSetAdvanceForTest = null
+            frame(on = false, lb = 99.0)
+        }
         frame(on = true, reps = 5, lb = 20.0)
         frame(on = true, reps = 12, lb = 20.0)
         frame(on = false, lb = 20.0)
-        awaitLiftsSaved(2)
-        assertNull(autoRow())
-        logAndAdvance(12, nextIdx = 1)
+        repo.logCompletedSet(12)
+        awaitTrue("step 1") { step() == 1 }
         awaitTrue("adjusted weight loaded") { telemetry().targetWeightLb == 22.0 }
         awaitTrue("adjusted weight saved") { autoRow()?.weightLb == 22.0 }
-        assertEquals(12, autoRow()?.lastReps)
+        awaitLiftsSaved(3)
+        // Neither release saved an AUTO row: only the log did, with its reps
+        assertEquals(listOf(12), autoSaves().map { it.lastReps })
     }
 
     @Test
@@ -213,12 +226,10 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
         frame(on = false, lb = 50.0)
         startBench(sets = 3)
         awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
-        lift(reps = 12, lb = 20.0)
-        logAndAdvance(12, nextIdx = 1)
+        liftAndLog(reps = 12, lb = 20.0, nextIdx = 1)
         awaitTrue("set 2 loads 22 lb") { telemetry().targetWeightLb == 22.0 }
         // Set 2 misses the goal by 4: plain Auto-Adjust would lower set 3 to 19 lb
-        lift(reps = 6, lb = 22.0)
-        logAndAdvance(6, nextIdx = 2)
+        liftAndLog(reps = 6, lb = 22.0, nextIdx = 2)
         awaitTrue("set 3 loads set 1's weight") { telemetry().targetWeightLb == 22.0 }
         // Set 3 beats it by 4: plain Auto-Adjust would remember 24 lb
         lift(reps = 14, lb = 22.0)
@@ -232,8 +243,7 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
         frame(on = false, lb = 99.0)
         startBench(sets = 3)
         awaitTrue("next workout loads 22 lb") { telemetry().targetWeightLb == 22.0 }
-        lift(reps = 12, lb = 22.0)
-        logAndAdvance(12, nextIdx = 1)
+        liftAndLog(reps = 12, lb = 22.0, nextIdx = 1)
         awaitTrue("adjusted again") { autoRow()?.weightLb == 24.0 }
         // Only the two first sets told of a change: sets 2 and 3 said nothing
         awaitTrue("second change told") { changeMessages().size >= 2 }
@@ -256,12 +266,67 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
         awaitTrue("cutout set saved") { autoRow()?.lastReps == 4 }
         assertEquals(20.0, autoRow()?.weightLb)
         // Set 2 beats the goal: no adjustment, the cutout set was the first
-        lift(reps = 12, lb = 20.0)
-        logAndAdvance(12, nextIdx = 2)
+        liftAndLog(reps = 12, lb = 20.0, nextIdx = 2)
         awaitTrue("set 3 loads 20 lb") { telemetry().targetWeightLb == 20.0 }
         awaitLiftsSaved(4)
         assertEquals(20.0, autoRow()?.weightLb)
         assertEquals(4, autoRow()?.lastReps)
+    }
+
+    @Test
+    fun `a safety cutout reported just after set 1's log still makes it unadjusted (T6)`() {
+        autoAdjust(true)
+        firstSetOnly(true)
+        frame(on = false, lb = 50.0)
+        startBench()
+        awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
+        liftAndLog(reps = 12, lb = 20.0, nextIdx = 1)
+        awaitTrue("adjusted weight saved") { autoRow()?.weightLb == 22.0 }
+        // The cutout counts for the lift just logged: noted again, as lifted (the same lift, so still the first)
+        repo.handleServerMessageForTest(WsInboundMessage.Safety(SafetyEvent()))
+        awaitTrue("re-noted unadjusted") { autoRow()?.weightLb == 20.0 }
+        assertEquals(12, autoRow()?.lastReps)
+    }
+
+    @Test
+    fun `First Set Only turned on mid-workout holds an exercise already logged (T11)`() {
+        autoAdjust(true)
+        frame(on = false, lb = 50.0)
+        startBench(sets = 3)
+        awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
+        liftAndLog(reps = 12, lb = 20.0, nextIdx = 1)
+        awaitTrue("set 2 loads 22 lb") { telemetry().targetWeightLb == 22.0 }
+        // Still off: set 2 adjusts as plain Auto-Adjust does
+        liftAndLog(reps = 6, lb = 22.0, nextIdx = 2)
+        awaitTrue("set 3 loads 19 lb") { telemetry().targetWeightLb == 19.0 }
+        firstSetOnly(true)
+        lift(reps = 14, lb = 19.0)
+        repo.logCompletedSet(14)
+        awaitLiftsSaved(6)
+        assertEquals(19.0, autoRow()?.weightLb)
+        assertEquals(6, autoRow()?.lastReps)
+    }
+
+    @Test
+    fun `the screen showing another session id mid-workout (server sync) doesn't start a new first set`() {
+        autoAdjust(true)
+        firstSetOnly(true)
+        frame(on = false, lb = 50.0)
+        startBench(sets = 3)
+        awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
+        liftAndLog(reps = 12, lb = 20.0, nextIdx = 1)
+        awaitTrue("adjusted weight saved") { autoRow()?.weightLb == 22.0 }
+        val local = repo.uiStateFlow.value.sessionState.activeSessionId
+        // While set 2 saves, a server session_state puts the server's id for this workout on screen
+        repo.beforeSetSaveForTest = {
+            repo.beforeSetSaveForTest = null
+            showSessionId("server-session")
+        }
+        liftAndLog(reps = 6, lb = 22.0, nextIdx = 2)
+        awaitLiftsSaved(4)
+        showSessionId(local)
+        assertEquals(22.0, autoRow()?.weightLb)
+        assertEquals(12, autoRow()?.lastReps)
     }
 
     @Test
@@ -279,8 +344,7 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
         awaitTrue("set 2") { step() == 1 }
         awaitTrue("set 2 loads the unadjusted weight") { telemetry().targetWeightLb == 20.0 }
         // Set 2 is the first logged set: it adjusts
-        lift(reps = 12, lb = 20.0)
-        logAndAdvance(12, nextIdx = 2)
+        liftAndLog(reps = 12, lb = 20.0, nextIdx = 2)
         awaitTrue("set 3 loads 22 lb") { telemetry().targetWeightLb == 22.0 }
         awaitTrue("adjusted weight saved") { autoRow()?.weightLb == 22.0 }
         // Set 3 misses: nothing changes
@@ -303,8 +367,7 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
             )
         )
         awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
-        lift(reps = 12, lb = 20.0)
-        logAndAdvance(12, nextIdx = 1)
+        liftAndLog(reps = 12, lb = 20.0, nextIdx = 1)
         awaitTrue("adjusted weight saved") { autoRow()?.weightLb == 22.0 }
         // The 6-rep block: whatever it loads, beating its goal adjusts nothing
         awaitTrue("block 2 loaded") { telemetry().targetWeightLb != 99.0 }
@@ -352,6 +415,8 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
         awaitTrue("$userId's turn") { repo.localEngine.getSessionState().activeUserId == userId }
         runBlocking { repo.refreshAppState() }
         awaitTrue("$userId shown") { repo.uiStateFlow.value.activeUser?.id == userId }
+        // Their own Auto-Adjust setting is read in for them before they lift
+        awaitTrue("$userId's Auto-Adjust read") { repo.uiStateFlow.value.autoAdjustWeights }
     }
 
     @Test
@@ -361,8 +426,7 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
         frame(on = false, lb = 50.0)
         startBench(sets = 2)
         awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
-        lift(reps = 12, lb = 20.0)
-        logAndAdvance(12, nextIdx = 1)
+        liftAndLog(reps = 12, lb = 20.0, nextIdx = 1)
         awaitTrue("adjusted weight saved") { autoRow()?.weightLb == 22.0 }
         lift(reps = 6, lb = 22.0)
         repo.logCompletedSet(6)
@@ -372,8 +436,7 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
         frame(on = false, lb = 99.0)
         startBench(sets = 2)
         awaitTrue("starts at 22 lb") { telemetry().targetWeightLb == 22.0 }
-        lift(reps = 6, lb = 22.0)
-        logAndAdvance(6, nextIdx = 1)
+        liftAndLog(reps = 6, lb = 22.0, nextIdx = 1)
         awaitTrue("lowered") { autoRow()?.weightLb == 19.0 }
         awaitTrue("set 2 loads 19 lb") { telemetry().targetWeightLb == 19.0 }
     }
@@ -385,11 +448,9 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
         frame(on = false, lb = 50.0)
         startBench(sets = 3)
         awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
-        lift(reps = 12, lb = 20.0)
-        logAndAdvance(12, nextIdx = 1)
+        liftAndLog(reps = 12, lb = 20.0, nextIdx = 1)
         awaitTrue("set 2 loads 22 lb") { telemetry().targetWeightLb == 22.0 }
-        lift(reps = 6, lb = 22.0)
-        logAndAdvance(6, nextIdx = 2)
+        liftAndLog(reps = 6, lb = 22.0, nextIdx = 2)
         // -10% of 22 lb, floored
         awaitTrue("set 3 loads 19 lb") { telemetry().targetWeightLb == 19.0 }
         awaitTrue("lowered weight saved") { autoRow()?.weightLb == 19.0 }
@@ -433,6 +494,15 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
         setLocked(false)
         assertTrue(repo.setAutoAdjustFirstSetOnly(false, "u-alex"))
         assertFalse(repo.isAutoAdjustFirstSetOnly("u-alex"))
+    }
+
+    /** The kiosk's copy of the session state names [sessionId], as a server session_state can in server sync. */
+    private fun showSessionId(sessionId: String?) {
+        val field = SwonalRepository::class.java.getDeclaredField("_uiStateFlow").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        (field.get(repo) as MutableStateFlow<KioskUiState>).update {
+            it.copy(sessionState = it.sessionState.copy(activeSessionId = sessionId))
+        }
     }
 
     /** Locks the kiosk (passcode required), as the startup lock check does. */
