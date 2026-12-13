@@ -2085,6 +2085,7 @@ class MainActivity : AppCompatActivity() {
             expModes.forEach { (id, label, view) ->
                 val selected = norm == id
                 view.text = label
+                view.isSelected = selected
                 view.background = if (selected) p.accentPillDrawable(d, 10f) else p.elevatedPillDrawable(d, 10f)
                 view.setTextColor(if (selected) p.accentTextColor else p.textPrimary)
             }

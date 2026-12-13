@@ -104,6 +104,12 @@ class ModePillsRepositoryTest {
 
         fun messages(): List<String> = synchronized(messages) { messages.toList() }
 
+        /** Every command type the daemon received, in order (pings left out). */
+        fun commandTypes(): List<String> = synchronized(wsCommands) { wsCommands.mapNotNull { it["type"]?.jsonPrimitive?.content } }
+
+        /** How many times the daemon has answered /health so far. */
+        fun healthReadCount(): Int = healthReads.get()
+
         /** Waits until the daemon has received [count] set_weight commands. */
         suspend fun awaitWeightSends(count: Int) {
             withTimeout(AWAIT_MS) { while (weightSends().size < count) delay(10) }
@@ -281,7 +287,7 @@ class ModePillsRepositoryTest {
     }
 
     @Test
-    fun `a combined mode shown can always have its assist turned off, even when the daemon isn't confirmed`() = withRepo {
+    fun `a combined mode shown can always go back to a single mode, even when the daemon isn't confirmed`() = withRepo {
         readHealth(OLD_HEALTH) { !it.compositeModesSupported }
         // A routine step's combined mode the daemon runs, though its /health didn't say so.
         daemonShows("chains+burnout", 40)
@@ -290,14 +296,18 @@ class ModePillsRepositoryTest {
         daemonShows("smart_flex+spotter", 30)
         repo.setDynamicMode("standard")
         awaitWeightSends(2)
-        assertEquals(listOf("chains 40%", "spotter 0%"), weightSends())
+        // Its lit weight pill sends the mode it shows again, as on main, unchecked.
+        daemonShows("chains+burnout", 40)
+        repo.setDynamicMode("chains")
+        awaitWeightSends(3)
+        assertEquals(listOf("chains 40%", "spotter 0%", "chains+burnout 40%"), weightSends())
         assertTrue(messages().isEmpty(), "${messages()}")
     }
 
     @Test
     fun `a refused combined mode reads the daemon's health again, so the next tap can go out`() = withRepo {
-        // The read at connect failed (a daemon busy just after a restart); it answers now.
-        readHealth("not json") { !it.compositeModesSupported }
+        // No /health read yet, as when the read at connect failed (a daemon busy just after a restart); it answers now.
+        assertFalse(repo.uiStateFlow.value.compositeModesSupported)
         healthJson.set(COMPOSITE_HEALTH)
         daemonShows("chains", 40)
 
@@ -312,24 +322,27 @@ class ModePillsRepositoryTest {
     }
 
     @Test
-    fun `while the kiosk is locked no pill or Enable Spotter sends anything`() = withRepo {
-        readHealth(COMPOSITE_HEALTH) { it.compositeModesSupported }
+    fun `while the kiosk is locked no pill or Enable Spotter does anything`() = withRepo {
+        // An older daemon: unlocked, these taps would each show a message and read /health again.
+        readHealth(OLD_HEALTH) { !it.compositeModesSupported }
         daemonShows("chains", 40)
         repo.localEngine.configureAuth(enabled = true, passcode = "2468", trustLocalhost = false)
         repo.bootstrapAndConnect()
         assertTrue(repo.uiStateFlow.value.authRequired, "the kiosk didn't lock")
+        val reads = healthReadCount()
+        val shownMessages = messages()
 
         repo.setDynamicMode("burnout")
         repo.setDynamicMode("eccentric")
         repo.setAssist("spotter")
-        assertEquals("chains", repo.telemetryFlow.value.profileMode)
+        // WEIGHT OFF is allowed while locked: the next motor command the daemon gets, so any send from the taps came first.
+        repo.disableWeight()
+        withTimeout(AWAIT_MS) { while ("disable_weight" !in commandTypes()) delay(10) }
 
-        // Unlocked, the next weight is the first the daemon gets: none of the taps went out.
-        repo.localEngine.configureAuth(enabled = false)
-        repo.bootstrapAndConnect()
-        assertFalse(repo.uiStateFlow.value.authRequired, "the kiosk didn't unlock")
-        assertSendsNothing { }
-        assertTrue(messages().isEmpty(), "${messages()}")
+        assertTrue(weightSends().isEmpty(), "${weightSends()}")
+        assertEquals("chains", repo.telemetryFlow.value.profileMode)
+        assertEquals(shownMessages, messages())
+        assertEquals(reads, healthReadCount())
     }
 
     @Test

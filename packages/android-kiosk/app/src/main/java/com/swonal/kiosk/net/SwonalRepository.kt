@@ -125,7 +125,7 @@ data class KioskUiState(
     /**
      * True only while the daemon's last `/health` read said it can run a combined mode
      * (`composite_modes: true`); false before any read, after one that failed, from an older daemon,
-     * and while the daemon is disconnected.
+     * and from when the local daemon disconnects until a read says true again.
      */
     val compositeModesSupported: Boolean = false,
     val musicProviders: List<MusicProviderInfo> = emptyList(),
@@ -5583,7 +5583,8 @@ class SwonalRepository(
      * one shown, at the weight shown, allowed while engaged like the lifter's other buttons. A weight
      * pill keeps the assist, an assist pill turns it on or off. Nothing is sent, and the lifter is
      * told why, for an experimental mode while they're off, an assist in an experimental mode, or a
-     * combined mode the daemon hasn't said it can run ([KioskUiState.compositeModesSupported]).
+     * combined mode other than the one shown that the daemon hasn't said it can run
+     * ([KioskUiState.compositeModesSupported]).
      */
     fun setDynamicMode(mode: String) {
         changeMode(mode, toggle = true)
@@ -5613,9 +5614,11 @@ class SwonalRepository(
             _effectsFlow.tryEmit(KioskEffect.ShowMessage(ASSIST_WITH_EXPERIMENTAL_MESSAGE))
             return
         }
+        val unchanged = next == current.profileMode.lowercase(Locale.US)
         // setAssist with that assist on already: nothing to change.
-        if (!toggle && next == current.profileMode.lowercase(Locale.US)) return
-        if (ModeCombos.isComposite(next) && !_uiStateFlow.value.compositeModesSupported) {
+        if (!toggle && unchanged) return
+        // The mode the daemon already shows (a routine step's) goes out again as on main, unchecked.
+        if (ModeCombos.isComposite(next) && !unchanged && !_uiStateFlow.value.compositeModesSupported) {
             _effectsFlow.tryEmit(KioskEffect.ShowMessage(COMPOSITE_MODES_UNSUPPORTED_MESSAGE))
             // A read that failed (a daemon busy just after a restart) is tried again, so the next tap can go out.
             scope.launch { refreshDaemonHealth() }
