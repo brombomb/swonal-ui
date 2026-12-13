@@ -139,7 +139,7 @@ class AssistedRepTracker {
     /** A logged set's reps: [fullReps] count toward the goal; [assistedReps] null when none. */
     data class Split(val fullReps: Int, val assistedReps: Int?, val assistedVolumeLb: Double?)
 
-    /** What COMPLETED REPS shows: the full reps, the lighter reps and the assist's name; [slot]: keep the label's room (the mode has an assist). */
+    /** What COMPLETED REPS shows: the full reps, the lighter reps and the assist's name; [slot]: keep the label's room (lighter reps shown or an assist on). */
     data class Shown(val fullReps: Int, val lighterReps: Int, val assist: String?, val slot: Boolean) {
         /** "+3 Burnout"; empty with no lighter reps. */
         fun text(): String = if (lighterReps <= 0 || assist == null) "" else "+$lighterReps ${ModeCombos.label(assist)}"
@@ -167,7 +167,7 @@ class AssistedRepTracker {
             return Split(logged - lighter, lighter, Math.round(volume * 10.0) / 10.0)
         }
 
-        /** The full reps among a release's [ownReps]: the set's [lighterReps] less those a mid-lift log took ([loggedLighter]). */
+        /** The full reps among a release's [ownReps]: the set's [lighterReps] less its uncapped lighter count at a mid-lift log ([loggedLighter]). */
         fun releasedFullReps(ownReps: Int, lighterReps: Int, loggedLighter: Int): Int = split(ownReps, lighterReps - loggedLighter, 0.0).fullReps
 
         /** What COMPLETED REPS shows for [setReps] with [lighterReps] held: never more than the count. */

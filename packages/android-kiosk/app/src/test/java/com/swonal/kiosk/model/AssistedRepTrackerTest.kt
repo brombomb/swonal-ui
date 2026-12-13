@@ -433,6 +433,8 @@ class AssistedRepTrackerTest {
     fun `split rounds the lighter volume to a tenth of a pound`() {
         assertEquals(AssistedRepTracker.Split(0, 2, 66.7), AssistedRepTracker.split(2, 3, 100.0))
         assertEquals(AssistedRepTracker.Split(1, 2, 151.4), AssistedRepTracker.split(3, 2, 151.36))
+        // Halves round up (0.25 lb to 0.3 lb), as the web app's Math.round does
+        assertEquals(AssistedRepTracker.Split(0, 1, 0.3), AssistedRepTracker.split(1, 2, 0.5))
     }
 
     @Test
