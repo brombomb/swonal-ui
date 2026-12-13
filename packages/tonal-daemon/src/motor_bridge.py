@@ -29,8 +29,9 @@ logger = logging.getLogger("tonal-daemon.motor")
 # changes behaviour in one place: the bar-tilt cutout runs with BAR and nothing else.
 VALID_ACCESSORIES = {"HANDLES", "BAR", "ROPE", "ANKLE_STRAPS", "BODYWEIGHT"}
 # A combined profile ("chains+burnout", see src/profile_modes.py) is its weight mode's profile
-# with the assist's flags added (ResistanceProfile.for_mode's assist): base, modifier, cap and
-# peak are the weight mode's. Experimental modes never combine.
+# with the assist's flags (and, for Burnout, drop set's unknown_06/unknown_08) added
+# (ResistanceProfile.for_mode's assist): base, modifier, cap and peak are the weight mode's.
+# Experimental modes never combine.
 STANDARD_PROFILES = {
     "standard", "eccentric", "chains", "spotter", "burnout", "smart_flex"
 } | COMPOSITE_PROFILES
@@ -43,7 +44,9 @@ EXPERIMENTAL_PROFILES = {
     "reverse_chains",
     "eccentric_reduction",
 }
-MODIFIER_PROFILES = {"eccentric", "chains", "smart_flex"} | COMPOSITE_PROFILES | EXPERIMENTAL_PROFILES
+MODIFIER_PROFILES = (
+    {"eccentric", "chains", "smart_flex"} | COMPOSITE_PROFILES | EXPERIMENTAL_PROFILES
+)
 VALID_PROFILES = STANDARD_PROFILES | EXPERIMENTAL_PROFILES
 
 MSG_CART_POSITION = 0x1020

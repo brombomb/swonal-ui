@@ -1,8 +1,9 @@
 """Spotter / Burnout combined with Eccentric, Chains or Smart Flex ("chains+burnout").
 
 The pair is one profile string. The motor profile is the weight mode's profile plus the assist's
-flags (swolectl ResistanceProfile.for_mode(..., assist=...)); bounds, cap and peak are the weight
-mode's. Experimental modes never combine.
+flags and, for Burnout, drop set's unknown_06/unknown_08 (swolectl
+ResistanceProfile.for_mode(..., assist=...)); bounds, cap and peak are the weight mode's.
+Experimental modes never combine.
 """
 
 import asyncio
@@ -187,7 +188,8 @@ async def test_other_combined_strings_are_refused(profile):
     await bridge.set_target_weight(30.0, "chains", 20)
     with pytest.raises(ValueError, match="Unsupported resistance profile"):
         await bridge.set_target_weight(40.0, profile, 25)
-    assert (bridge.target_weight_lb, bridge.profile_mode, bridge.modifier_pct) == (30.0, "chains", 20)
+    state = (bridge.target_weight_lb, bridge.profile_mode, bridge.modifier_pct)
+    assert state == (30.0, "chains", 20)
 
 
 @pytest.mark.parametrize("profile", COMPOSITES)
@@ -212,10 +214,11 @@ async def test_a_composite_sends_the_weight_modes_profile_with_the_assist(profil
 @pytest.mark.parametrize("profile", COMPOSITES)
 async def test_a_composite_has_its_weight_modes_bounds(profile):
     weight = profile.split("+")[0]
+    alone_ctrl, combined_ctrl = _ProfileRecorder(), _ProfileRecorder()
+    alone = MotorBridge(_config(mock_mode=False), controller=alone_ctrl)
+    combined = MotorBridge(_config(mock_mode=False), controller=combined_ctrl)
     for pct in (0, 20, 36, 60, 100):
         for lb in (5.0, 100.0, 125.0, 147.05, 160.0, 200.0):
-            alone = MotorBridge(_config(mock_mode=True))
-            combined = MotorBridge(_config(mock_mode=True))
             try:
                 await alone.set_target_weight(lb, weight, pct)
                 alone_ok = True
@@ -227,9 +230,9 @@ async def test_a_composite_has_its_weight_modes_bounds(profile):
             except ValueError:
                 combined_ok = False
             assert combined_ok == alone_ok, (profile, pct, lb)
-            assert motor_bridge_mod._profile_peak_lb(
-                lb, profile, combined.modifier_pct
-            ) == motor_bridge_mod._profile_peak_lb(lb, weight, alone.modifier_pct)
+            assert len(combined_ctrl.sent) == len(alone_ctrl.sent)
+            if combined_ok:
+                assert combined_ctrl.sent[-1].peak_tenths_lb == alone_ctrl.sent[-1].peak_tenths_lb
     with pytest.raises(ValueError, match="exceeds safety bounds"):
         await MotorBridge(_config(mock_mode=True)).set_target_weight(201.0, profile, 0)
 
@@ -260,7 +263,8 @@ async def test_a_mode_name_controller_is_never_sent_a_composite():
     with pytest.raises(ValueError, match="Unsupported resistance profile: chains\\+burnout"):
         await bridge.set_target_weight(60.0, "chains+burnout", 50)
     assert calls == [{"weight_lb": 40.0, "mode": "chains", "modifier_pct": 25}]
-    assert (bridge.target_weight_lb, bridge.profile_mode, bridge.modifier_pct) == (40.0, "chains", 25)
+    state = (bridge.target_weight_lb, bridge.profile_mode, bridge.modifier_pct)
+    assert state == (40.0, "chains", 25)
 
 
 async def test_without_swolectl_a_composite_is_refused_not_sent_as_a_weight(monkeypatch):
@@ -273,6 +277,19 @@ async def test_without_swolectl_a_composite_is_refused_not_sent_as_a_weight(monk
     assert bridge.profile_mode == "standard"
     await bridge.set_target_weight(60.0, "chains", 50)  # a lone mode: the weight only, as before
     assert ctrl.sent == [60.0]
+
+
+async def test_enable_resends_a_composite_whole():
+    ctrl = _ProfileRecorder()
+    bridge = MotorBridge(_config(mock_mode=False), controller=ctrl)
+    await bridge.set_target_weight(70.0, "smart_flex+burnout", 40)
+    ctrl.configured_profile = None  # e.g. a new link: the board holds no profile
+    await bridge.enable_resistance()  # rewrites the profile before it engages
+    expected = ResistanceProfile.for_mode(
+        70.0, ResistanceMode.SMART_FLEX, intensity_percent=40.0, assist=ResistanceMode.DROP_SET
+    )
+    assert ctrl.sent == [expected, expected]
+    assert bridge.profile_mode == "smart_flex+burnout"
 
 
 async def test_an_app_composite_load_is_refused_while_engaged():
@@ -326,14 +343,17 @@ def test_hardware_frames_without_the_fields_report_none():
 
 async def _first_mock_frame(bridge: MotorBridge) -> dict:
     frames: List[dict] = []
-    bridge._emit_event = frames.append  # type: ignore[method-assign]
+    got_frame = asyncio.Event()
+
+    def emit(payload: dict) -> None:
+        frames.append(payload)
+        got_frame.set()
+
+    bridge._emit_event = emit  # type: ignore[method-assign]
     task = asyncio.create_task(bridge._mock_telemetry_loop())
     try:
-        for _ in range(200):  # bounded: about 30 frames a second
-            if frames:
-                return frames[0]
-            await asyncio.sleep(0.01)
-        raise AssertionError("no mock telemetry frame")
+        await asyncio.wait_for(got_frame.wait(), 2.0)  # the loop emits about 30 frames a second
+        return frames[0]
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
@@ -383,7 +403,10 @@ def test_health_says_composite_modes_and_ws_set_weight_takes_one(monkeypatch):
             for _ in range(30):
                 msg = ws.receive_json()
                 assert msg.get("type") != "error", msg
-                if msg.get("type") == "telemetry" and msg.get("profile_mode") == "eccentric+spotter":
+                if (
+                    msg.get("type") == "telemetry"
+                    and msg.get("profile_mode") == "eccentric+spotter"
+                ):
                     reported = msg
                     break
             assert reported is not None
@@ -411,6 +434,12 @@ LIFTING = math.pi / 2.0  # extension 0.5, velocity +35
 LOWERING = 1.5 * math.pi  # extension 0.5, velocity -35
 
 
+def _mock_applied(profile: str, phase: float, target: float = 100.0, pct: int = 50, reps: int = 0):
+    sim = MockMotorSimulator()
+    sim.rep_progress = phase
+    return sim.step(0.0, True, target, profile, pct, reps)[4]
+
+
 def _mock_step(profile: str, phase: float, target: float = 100.0, pct: int = 50, reps: int = 0):
     sim = MockMotorSimulator()
     sim.rep_progress = phase
@@ -419,12 +448,12 @@ def _mock_step(profile: str, phase: float, target: float = 100.0, pct: int = 50,
 
 
 def test_mock_lone_spotter_and_burnout_are_unchanged():
-    assert _mock_step("spotter", STALL) == (85.0, 85.0, 0.0)
-    assert _mock_step("spotter", LIFTING)[0] == 100.0
-    assert _mock_step("burnout", LIFTING, reps=2)[0] == 100.0
-    assert _mock_step("burnout", LIFTING, reps=6)[0] == 80.0
-    assert _mock_step("burnout", LIFTING, reps=40)[0] == 50.0
-    assert _mock_step("burnout", LIFTING, target=8.0, reps=40)[0] == 5.0  # never below minimum
+    assert _mock_applied("spotter", STALL) == 85.0
+    assert _mock_applied("spotter", LIFTING) == 100.0
+    assert _mock_applied("burnout", LIFTING, reps=2) == 100.0
+    assert _mock_applied("burnout", LIFTING, reps=6) == 80.0
+    assert _mock_applied("burnout", LIFTING, reps=40) == 50.0
+    assert _mock_applied("burnout", LIFTING, target=8.0, reps=40) == 5.0  # never below minimum
 
 
 @pytest.mark.parametrize(
@@ -443,7 +472,7 @@ def test_mock_lone_spotter_and_burnout_are_unchanged():
     ],
 )
 def test_mock_weight_modes_are_unchanged(profile, phase, applied):
-    assert _mock_step(profile, phase) == (applied, None, None)
+    assert _mock_applied(profile, phase) == applied
 
 
 def test_mock_composites_apply_the_assist_to_the_weight_modes_curve():
@@ -459,6 +488,11 @@ def test_mock_composites_apply_the_assist_to_the_weight_modes_curve():
         100.0,
         0.0,
     )
+
+
+def test_mock_lone_assists_simulate_the_motor_fields():
+    assert _mock_step("spotter", STALL)[1:] == (85.0, 0.0)
+    assert _mock_step("burnout", LIFTING, reps=6)[1:] == (80.0, 0.0)
 
 
 def test_mock_motor_fields_are_none_without_an_assist_or_weight():
