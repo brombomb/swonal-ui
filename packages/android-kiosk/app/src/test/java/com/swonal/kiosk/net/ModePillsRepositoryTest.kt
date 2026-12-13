@@ -304,7 +304,16 @@ class ModePillsRepositoryTest {
         daemonShows("chains+burnout", 40)
         repo.setDynamicMode("spotter")
         awaitWeightSends(5)
-        assertEquals(listOf("chains 40%", "spotter 0%", "chains+burnout 40%", "eccentric 25%", "spotter 0%"), weightSends())
+        // Enable Spotter too: plain Spotter, and nothing when the shown mode has Spotter on already.
+        daemonShows("chains+burnout", 40)
+        repo.setAssist("spotter")
+        awaitWeightSends(6)
+        assertEquals(
+            listOf("chains 40%", "spotter 0%", "chains+burnout 40%", "eccentric 25%", "spotter 0%", "spotter 0%"),
+            weightSends()
+        )
+        daemonShows("chains+spotter", 40)
+        assertSendsNothing { repo.setAssist("spotter") }
         assertTrue(messages().isEmpty(), "${messages()}")
     }
 

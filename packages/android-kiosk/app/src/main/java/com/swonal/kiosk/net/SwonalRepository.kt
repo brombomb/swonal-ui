@@ -5615,7 +5615,7 @@ class SwonalRepository(
         val canCombine = combined == shown || _uiStateFlow.value.compositeModesSupported
         // Can't combine (an experimental mode shown, or not confirmed): the pill's own mode, as on main.
         val next = if (combined == null || (ModeCombos.isComposite(combined) && !canCombine)) norm else combined
-        // A read that failed (a daemon busy just after a restart) is tried again, so a later pick can combine.
+        // Not confirmed (perhaps a read failed just after a restart): read /health again so a later pick can combine.
         if (combined != null && next != combined) scope.launch { refreshDaemonHealth() }
         // setAssist with that assist on already: nothing to change.
         if (!toggle && next == shown) return
@@ -10592,7 +10592,6 @@ class SwonalRepository(
          * another weight off.
          */
         const val COACH_WEIGHT_OFF_REPLY = "Weight release requested."
-
         /**
          * Home Assistant's workout_completed event describes the whole session (every lifter's sets and
          * volume), so its PR count is whole-session too; only the Nostr share is the owner's own.
