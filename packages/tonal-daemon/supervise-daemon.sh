@@ -328,30 +328,39 @@ deadman_init() {
     fi
 }
 
-# Pids of the processes that have file $1 open, space-separated; empty if none or if it can't tell.
-# Reads /proc (Android, Linux); lsof where there is no /proc (macOS test hosts). Listing the fd links
-# by full path (not per directory) works with toolbox, toybox, BusyBox and GNU ls alike.
+# Pids of the processes that have file $1 open, space-separated ("unknown" if one has it open but its
+# pid couldn't be found); empty if none or if it can't tell. Reads /proc (Android, Linux); lsof where
+# there is no /proc (macOS test hosts).
 port_holders() {
     if [ -d "$PROC_DIR/self/fd" ]; then
-        # Lines like "lrwx------ ... /proc/1234/fd/7 -> /dev/ttyACM0". One ls for all the links:
-        # a readlink per fd would be thousands of forks, seconds on the Tonal.
+        # Whether any process has it open: one ls for all the fd links (a readlink per fd would be
+        # thousands of forks, seconds on the Tonal), lines ending "... -> /dev/ttyACM0". Only the
+        # link target is read from them: the name column differs between ls versions (Android 6's
+        # toolbox ls prints just the fd number, "6", where GNU, BusyBox and toybox print the path).
         # shellcheck disable=SC2010
-        ls -l "$PROC_DIR"/[0-9]*/fd/* 2> /dev/null | grep -e " -> $1\$" | {
-            out=""
-            while IFS= read -r line; do
-                pid=${line%% -> *}
-                pid=${pid%/fd/*}
-                pid=${pid##*/}
-                case " $out " in
-                    *" $pid "*) ;;
-                    *) out="${out:+$out }$pid" ;;
-                esac
-            done
-            echo "$out"
-        }
+        if ls -l "$PROC_DIR"/[0-9]*/fd/* 2> /dev/null | grep -q -e " -> $1\$"; then
+            port_holder_pids "$1"
+        fi
     elif command -v lsof > /dev/null 2>&1; then
         lsof -t "$1" 2> /dev/null | tr '\n' ' ' | sed 's/ *$//'
     fi
+}
+
+# Which pids have file $1 open, from the /proc fd link paths themselves (no ls output parsed): test's
+# -ef (same device and inode; stat follows the fd link to the file it has open) is a shell builtin in
+# mksh, BusyBox ash, dash and bash, so this forks nothing. Only run once the ls above found a holder.
+port_holder_pids() {
+    out=""
+    for link in "$PROC_DIR"/[0-9]*/fd/*; do
+        [ "$link" -ef "$1" ] || continue
+        pid=${link%/fd/*}
+        pid=${pid##*/}
+        case " $out " in
+            *" $pid "*) ;;
+            *) out="${out:+$out }$pid" ;;
+        esac
+    done
+    echo "${out:-unknown}"
 }
 
 # Runs in the background (deadman_disengage bounds it). Exit 0 written to a port, 1 failed, 2 no

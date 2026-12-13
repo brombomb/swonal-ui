@@ -1344,3 +1344,70 @@ def test_port_free_in_proc_fd_links_is_written(rig):
 
     assert rig.command("disengage", timeout=10).returncode == 0
     _wait_for(lambda: len(board.frames) >= 3, timeout=2, what="3 frames")
+
+
+# Android 6's toolbox `ls -l`, as seen on the Tonal (12-12): only the base name, never the path given.
+TOOLBOX_LS = r"""#!/bin/sh
+[ "$1" = "-l" ] && shift
+for f in "$@"; do
+    [ -L "$f" ] || continue
+    printf 'lrwx------ root     root              2026-12-12 17:14 %s -> %s\n' "${f##*/}" "$(readlink "$f")"
+done
+"""
+
+
+def _use_ls(rig, script):
+    """Put a fake `ls` first on the supervisor's PATH."""
+    bin_dir = rig.dir / "fake-bin"
+    bin_dir.mkdir(exist_ok=True)
+    ls = bin_dir / "ls"
+    ls.write_text(script)
+    ls.chmod(0o755)
+    rig.env["PATH"] = str(bin_dir) + os.pathsep + rig.env.get("PATH", "")
+
+
+def test_port_holders_with_android_toolbox_ls_name_the_pids(rig):
+    """On the Tonal (Android 6) `disengage` with the daemon up logged "open in pid lrwx------ root
+    root 2026-12-12 17:14 6": toolbox ls prints no path, so the pid was cut from the wrong column.
+    The pids now come from the /proc paths themselves."""
+    board = rig.use_board()
+    proc = _fake_proc(rig.dir / "proc", {
+        101: {0: "/dev/null", 1: "/dev/null"},
+        4242: {0: "/dev/null", 6: board.port, 9: board.port},
+        555: {3: board.port + "9"},
+        999: {3: board.port},
+    })
+    rig.env["SWONAL_PROC_DIR"] = str(proc)
+    _use_ls(rig, TOOLBOX_LS)
+
+    result = rig.command("disengage", timeout=10)
+
+    assert result.returncode == 3, result.stderr
+    assert "not writing to %s: it is open in pid 4242 999 (" % board.port in result.stderr
+    assert "lrwx" not in result.stderr
+    assert board.frames == []
+
+
+def test_toolbox_ls_with_the_port_free_still_writes(rig):
+    board = rig.use_board()
+    proc = _fake_proc(rig.dir / "proc", {101: {0: "/dev/null"}, 555: {3: board.port + "9"}})
+    rig.env["SWONAL_PROC_DIR"] = str(proc)
+    _use_ls(rig, TOOLBOX_LS)
+
+    assert rig.command("disengage", timeout=10).returncode == 0
+    _wait_for(lambda: len(board.frames) >= 3, timeout=2, what="3 frames")
+
+
+def test_a_holder_whose_pid_cannot_be_found_still_keeps_the_port_unwritten(rig):
+    """ls saw the port open, but the holder is gone (or unreadable) by the time the pids are looked
+    up: still not written, as before, and the log says the pid is unknown."""
+    board = rig.use_board()
+    proc = _fake_proc(rig.dir / "proc", {101: {0: "/dev/null"}})
+    rig.env["SWONAL_PROC_DIR"] = str(proc)
+    _use_ls(rig, "#!/bin/sh\necho 'lrwx------ root     root              2026-12-12 17:14 6 -> %s'\n" % board.port)
+
+    result = rig.command("disengage", timeout=10)
+
+    assert result.returncode == 3, result.stderr
+    assert "not writing to %s: it is open in pid unknown (" % board.port in result.stderr
+    assert board.frames == []
