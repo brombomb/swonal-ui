@@ -7,7 +7,8 @@ import org.junit.jupiter.api.Test
 /**
  * [AssistedRepTracker] fed as SwonalRepository feeds it: each live frame goes to [SetRepTracker] first,
  * then to the assisted tracker with the set tracker's values, on a controlled clock (33 ms a frame).
- * Covers the design's timing cases T1-T11 for lighter-rep detection.
+ * Covers weight and mode changes mid-set, link loss, an assist turned off, signals that can't be trusted,
+ * re-engagements and new sets.
  */
 class AssistedRepTrackerTest {
 
@@ -140,7 +141,7 @@ class AssistedRepTrackerTest {
     }
 
     @Test
-    fun `T1 an assist tapped while engaged counts lighter reps only after the settle time`() {
+    fun `an assist tapped while engaged counts lighter reps only after the settle time`() {
         val s = Sim(mode = "chains")
         s.engage()
         // Without an assist a low base is never a lighter rep (chains lower the weight on purpose)
@@ -156,7 +157,7 @@ class AssistedRepTrackerTest {
     }
 
     @Test
-    fun `T2 a refused composite leaves the frame's old mode, so no lighter reps`() {
+    fun `a refused composite leaves the frame's old mode, so no lighter reps`() {
         val s = Sim(mode = "chains")
         s.engage()
         s.lighterReps(3, base = 60.0)
@@ -165,7 +166,7 @@ class AssistedRepTrackerTest {
     }
 
     @Test
-    fun `T3 and T9 a target change mid-set is not judged while the base catches up`() {
+    fun `a target change mid-set is not judged while the base catches up`() {
         val s = Sim()
         s.engage()
         s.target = 110.0
@@ -180,7 +181,7 @@ class AssistedRepTrackerTest {
     }
 
     @Test
-    fun `T4 a mode tap racing a weight tap restarts the settle time for each`() {
+    fun `a mode tap racing a weight tap restarts the settle time for each`() {
         val s = Sim(mode = "chains")
         s.engage()
         s.target = 105.0
@@ -192,7 +193,7 @@ class AssistedRepTrackerTest {
     }
 
     @Test
-    fun `T5 a reconnect that reports standard ends detection, earlier lighter reps stay`() {
+    fun `a reconnect that reports standard ends detection, earlier lighter reps stay`() {
         val s = Sim(mode = "eccentric+burnout")
         s.engage()
         s.lighterReps(2, base = 70.0)
@@ -204,7 +205,7 @@ class AssistedRepTrackerTest {
     }
 
     @Test
-    fun `T6 experimental modes have no assist part and never count lighter reps`() {
+    fun `experimental modes have no assist part and never count lighter reps`() {
         val s = Sim(mode = "chains_eccentric")
         s.engage()
         s.lighterReps(3, base = 60.0)
@@ -212,7 +213,7 @@ class AssistedRepTrackerTest {
     }
 
     @Test
-    fun `T7 frames read while the motor link is lost are not judged`() {
+    fun `frames read while the motor link is lost are not judged`() {
         val s = Sim()
         s.engage()
         repeat(4) { s.frame(base = 60.0, linkLost = true) }
@@ -223,7 +224,7 @@ class AssistedRepTrackerTest {
     }
 
     @Test
-    fun `T8 turning the assist off mid-set keeps earlier lighter reps and counts no new ones`() {
+    fun `turning the assist off mid-set keeps earlier lighter reps and counts no new ones`() {
         val s = Sim(mode = "smart_flex+burnout")
         s.engage()
         s.lighterReps(3, base = 70.0)
@@ -235,7 +236,7 @@ class AssistedRepTrackerTest {
     }
 
     @Test
-    fun `T9 a rep needs at least 3 lighter frames in a row`() {
+    fun `a rep needs at least 3 lighter frames in a row`() {
         val s = Sim()
         s.engage()
         // Two lighter frames, a full one, two lighter ones: never three in a row
@@ -248,7 +249,7 @@ class AssistedRepTrackerTest {
     }
 
     @Test
-    fun `T9 lighter frames before the previous rep don't carry into the next`() {
+    fun `lighter frames before the previous rep don't carry into the next`() {
         val s = Sim()
         s.engage()
         // Two lighter frames, then the board counts the rep on a third: that rep is lighter
@@ -266,7 +267,7 @@ class AssistedRepTrackerTest {
     }
 
     @Test
-    fun `T10 signals already reading lighter when the weight engages disable that engagement`() {
+    fun `signals already reading lighter when the weight engages disable that engagement`() {
         val s = Sim()
         s.weightOn = true
         // A base that reads low at rest: a stuck or misread field
@@ -282,7 +283,7 @@ class AssistedRepTrackerTest {
     }
 
     @Test
-    fun `T10 a rep before the guard ends lets detection start`() {
+    fun `a rep before the guard ends lets detection start`() {
         val s = Sim()
         // The target was set a while before the engagement: no settle time left
         repeat(SETTLE_FRAMES) { s.frame() }
@@ -297,7 +298,7 @@ class AssistedRepTrackerTest {
     }
 
     @Test
-    fun `T11 the held lighter reps stay across weight off until a new engagement's first rep replaces them`() {
+    fun `the held lighter reps stay across weight off until a new engagement's first rep replaces them`() {
         val s = Sim()
         s.engage()
         s.fullReps(3)
@@ -316,7 +317,7 @@ class AssistedRepTrackerTest {
     }
 
     @Test
-    fun `T11 a held count of 1 replaced by a new engagement's first rep drops its lighter rep`() {
+    fun `a held count of 1 replaced by a new engagement's first rep drops its lighter rep`() {
         val s = Sim()
         s.engage()
         s.rep(base = 70.0)
@@ -329,7 +330,7 @@ class AssistedRepTrackerTest {
     }
 
     @Test
-    fun `T11 a new set starts at 0 lighter reps, also logged mid-lift`() {
+    fun `a new set starts at 0 lighter reps, also logged mid-lift`() {
         val s = Sim()
         s.engage()
         s.lighterReps(2, base = 70.0)
@@ -351,13 +352,13 @@ class AssistedRepTrackerTest {
     }
 
     @Test
-    fun `split saves the user's two examples`() {
+    fun `split saves 8 full + 20 lighter and 10 full + 5 lighter`() {
         assertEquals(AssistedRepTracker.Split(8, 20, 1400.0), AssistedRepTracker.split(28, 20, 1400.0))
         assertEquals(AssistedRepTracker.Split(10, 5, 350.0), AssistedRepTracker.split(15, 5, 350.0))
     }
 
     @Test
-    fun `D9 a rep added by hand is full and one taken away is a full one first`() {
+    fun `a rep added by hand is full and one taken away is a full one first`() {
         // 8 counted (3 lighter), +1 by hand
         assertEquals(AssistedRepTracker.Split(6, 3, 210.0), AssistedRepTracker.split(9, 3, 210.0))
         // 8 counted (3 lighter), -1 by hand
@@ -374,7 +375,7 @@ class AssistedRepTrackerTest {
     }
 
     @Test
-    fun `D10 a set of only lighter reps saves 0 full reps`() {
+    fun `a set of only lighter reps saves 0 full reps`() {
         assertEquals(AssistedRepTracker.Split(0, 12, 840.0), AssistedRepTracker.split(12, 12, 840.0))
     }
 

@@ -1032,11 +1032,7 @@ class SwonalRepository(
     private val _setRepReleaseLogPendingFlow = MutableStateFlow(false)
     val setRepReleaseLogPendingFlow: StateFlow<Boolean> = _setRepReleaseLogPendingFlow.asStateFlow()
 
-    /**
-     * The reps in [setRepCountFlow] an assist made lighter ([AssistedRepTracker]), never more than it,
-     * and the assist's name: COMPLETED REPS shows them apart ("+3 Burnout"). Its slot is kept while the
-     * mode has an assist, so the deck doesn't move as the count changes.
-     */
+    /** The reps in [setRepCountFlow] an assist made lighter ([AssistedRepTracker]): COMPLETED REPS shows them apart. */
     private val _lighterRepsFlow = MutableStateFlow(AssistedRepTracker.Shown.NONE)
     val lighterRepsFlow: StateFlow<AssistedRepTracker.Shown> = _lighterRepsFlow.asStateFlow()
 
@@ -3626,10 +3622,7 @@ class SwonalRepository(
      */
     private data class SetClaim(val generation: Long, val sessionId: String?)
 
-    /**
-     * The current set's held count, and the claim a log queued for it now carries, with the lighter
-     * reps among them and their volume ([AssistedRepTracker]).
-     */
+    /** The current set's held count (with its lighter reps and their volume), and the claim a log queued for it now carries. */
     private data class CurrentSet(val reps: Int, val claim: SetClaim, val lighterReps: Int = 0, val lighterVolumeLb: Double = 0.0)
 
     /**
@@ -3640,11 +3633,8 @@ class SwonalRepository(
         synchronized(telemetryLock) {
             val reps = setRepTracker.onSetKey(setKeyOf(ui))
             publishSetRepsLocked()
-            val generation = setRepTracker.generation
-            CurrentSet(
-                reps, SetClaim(generation, ui.sessionState.activeSessionId),
-                assistedRepTracker.lighterRepsFor(generation), assistedRepTracker.lighterVolumeLbFor(generation)
-            )
+            val gen = setRepTracker.generation
+            CurrentSet(reps, SetClaim(gen, ui.sessionState.activeSessionId), assistedRepTracker.lighterRepsFor(gen), assistedRepTracker.lighterVolumeLbFor(gen))
         }
 
     /**
@@ -6650,9 +6640,7 @@ class SwonalRepository(
             // set's; after a re-engage, the newer lift's: nothing is recorded.
             if (liftSeq.compareAndSet(at.liftId, at.liftId + 1) && setRepTracker.generation == setGenerationAtLog) {
                 consumedReps = setRepTracker.setReps
-                consumedLighterReps = AssistedRepTracker.shownLighter(
-                    consumedReps, assistedRepTracker.lighterRepsFor(setRepTracker.generation)
-                )
+                consumedLighterReps = AssistedRepTracker.shownLighter(consumedReps, assistedRepTracker.lighterRepsFor(setRepTracker.generation))
                 consumedRepsGeneration = setRepTracker.generation
             }
         }

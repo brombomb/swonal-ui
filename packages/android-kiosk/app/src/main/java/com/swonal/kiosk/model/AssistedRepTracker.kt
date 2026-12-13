@@ -5,40 +5,30 @@ import kotlin.math.min
 import kotlin.math.round
 
 /**
- * Which of the current set's reps an assist (Spotter, Burnout) made lighter, from the motor's own
- * fields on live telemetry frames (`motor_base_weight_lb`, `spotted_weight_lb`). Only full-weight
- * reps count toward the rep goal for Auto-Adjust and records; the lighter ones are saved apart.
+ * Which reps of the current set an assist (Spotter, Burnout) made lighter, from the motor's own base
+ * and spotted weight on live frames. Only full-weight reps count toward Auto-Adjust's rep goal.
  *
- * Rules:
- * - A frame is lighter when the weight is on, the frame's mode has an assist
- *   ([ModeCombos.assistPart]) and the motor's base weight reads at least
- *   max([MIN_DROP_LB], [DROP_FRACTION] x target) under the target, or its spotted weight reads
- *   between [MIN_SPOTTED_LB] and target − [MIN_SPOTTED_LB]. A missing field (an older daemon) is
- *   never lighter, so every rep counts as full, as before.
- * - A rep is lighter when at least [DEBOUNCE_FRAMES] lighter frames in a row came after the
- *   previous rep. Its weight is the lowest one read in those frames (the base, or target − spotted
- *   when only the spotted rule fired), within 0 and the target.
- * - For [SETTLE_MS] after the target or the mode changes, frames are not judged (the base lags).
- * - An engagement whose first frames already read lighter for [DEBOUNCE_FRAMES] in a row, before
- *   [SETTLE_MS] and before its first rep, judges nothing until the weight goes off: the fields
- *   can't be trusted then, so all its reps count as full.
- * - The lighter reps follow the held count of [SetRepTracker]: a new set ([SetRepTracker.generation])
- *   starts at 0, and a new count ([SetRepTracker.countStarts], the latest engagement wins) replaces
- *   what was held.
+ * - A frame is lighter when the weight is on, its mode has an assist ([ModeCombos.assistPart]), and
+ *   the base reads at least max([MIN_DROP_LB], [DROP_FRACTION] x target) under the target, or the
+ *   spotted weight reads [MIN_SPOTTED_LB] to target − [MIN_SPOTTED_LB]. A missing field (an older
+ *   daemon) is never lighter: every rep counts as full, as before.
+ * - A rep is lighter after [DEBOUNCE_FRAMES] lighter frames in a row since the previous rep; it
+ *   weighs the lowest of its lighter frames (base, else target − spotted), within 0 and the target.
+ * - Frames are not judged for [SETTLE_MS] after the target or mode changes (the base lags), nor for
+ *   the rest of an engagement whose first frames (before [SETTLE_MS] and its first rep) already read
+ *   lighter [DEBOUNCE_FRAMES] times in a row: such fields can't be trusted.
+ * - It follows [SetRepTracker]'s held count: a new set ([SetRepTracker.generation]) or a new count
+ *   ([SetRepTracker.countStarts]: latest engagement wins) starts at 0.
  *
- * It only ever moves reps from full to lighter: never adds a rep or raises a weight. Pure Kotlin;
- * [onFrame] allocates nothing (30 Hz). Not thread-safe: SwonalRepository calls it under its
- * telemetry lock.
+ * It only moves reps from full to lighter, never adds a rep or raises a weight. [onFrame] allocates
+ * nothing (30 Hz). Not thread-safe: SwonalRepository calls it under its telemetry lock.
  */
 class AssistedRepTracker {
-    /** Lighter reps in the held count of set [generation]. */
     private var lighterReps = 0
-    /** Their volume: each lighter rep at its lowest weight, lb. */
     private var lighterVolumeLb = 0.0
-    /** The assist that lightened the latest lighter rep ("spotter" / "burnout"), or null. */
+    /** The assist of the latest lighter rep, and of the latest frame's mode ("spotter" / "burnout" / null). */
     var lighterAssist: String? = null
         private set
-    /** The assist part of the latest live frame's mode, or null. */
     var frameAssist: String? = null
         private set
 
@@ -58,31 +48,19 @@ class AssistedRepTracker {
     private var repAssist: String? = null
     private var repLowestLb = Double.POSITIVE_INFINITY
 
-    /** Lighter reps held for set [setGeneration]; 0 for any other set. */
+    /** Lighter reps held for set [setGeneration], and their volume (lb); 0 for any other set. */
     fun lighterRepsFor(setGeneration: Long): Int = if (setGeneration == generation) lighterReps else 0
-
-    /** Volume of [lighterRepsFor], lb; 0 for any other set. */
     fun lighterVolumeLbFor(setGeneration: Long): Double = if (setGeneration == generation) lighterVolumeLb else 0.0
 
-    /**
-     * Feed one live telemetry frame (never a cached replay), after [SetRepTracker.onFrame] took it.
-     * @param countedReps / [setGeneration] / [setCountStarts] the [SetRepTracker]'s values after it.
-     * @param nowMs a monotonic clock.
-     */
+    /** One live frame (never a cached replay), with [SetRepTracker]'s values after it took the frame; [nowMs] monotonic. */
     fun onFrame(
-        weightOn: Boolean,
-        linkLost: Boolean,
-        targetLb: Double,
-        mode: String,
-        baseLb: Double?,
-        spottedLb: Double?,
-        countedReps: Int,
-        setGeneration: Long,
-        setCountStarts: Long,
-        nowMs: Long
+        weightOn: Boolean, linkLost: Boolean, targetLb: Double, mode: String, baseLb: Double?, spottedLb: Double?,
+        countedReps: Int, setGeneration: Long, setCountStarts: Long, nowMs: Long
     ) {
-        if (setGeneration != generation) {
+        // A new set, or a new count (a later engagement's first rep replaces the held one): nothing held
+        if (setGeneration != generation || setCountStarts != countStarts) {
             generation = setGeneration
+            countStarts = setCountStarts
             clearHeld()
             lastCounted = 0
         }
@@ -102,7 +80,7 @@ class AssistedRepTracker {
         }
         weightWasOn = weightOn
 
-        // The frame's weight if it reads lighter, else NaN (no allocation).
+        // The frame's weight if it reads lighter, else NaN
         val lighterLb = if (!weightOn || linkLost || assist == null) Double.NaN else lighterWeightLb(targetLb, baseLb, spottedLb)
         if (weightOn && !engagementRepSeen && nowMs - engagedAtMs < SETTLE_MS) {
             // The engagement's first frames: only checked for signals that already read lighter.
@@ -120,13 +98,6 @@ class AssistedRepTracker {
             }
         }
 
-        val newCount = setCountStarts != countStarts
-        if (newCount) {
-            countStarts = setCountStarts
-            // The latest engagement's first rep replaces the held count, and its lighter reps.
-            clearHeld()
-            lastCounted = 0
-        }
         if (countedReps > lastCounted) {
             if (weightOn) engagementRepSeen = true
             if (repLighter && lighterReps < countedReps) {
@@ -163,7 +134,7 @@ class AssistedRepTracker {
         repLowestLb = Double.POSITIVE_INFINITY
     }
 
-    /** A logged set's reps, split: [fullReps] count toward the goal; [assistedReps] null when none. */
+    /** A logged set's reps: [fullReps] count toward the goal; [assistedReps] null when none. */
     data class Split(val fullReps: Int, val assistedReps: Int?, val assistedVolumeLb: Double?)
 
     /** What COMPLETED REPS shows beside the count: the lighter reps held and the assist's name. */
@@ -175,9 +146,7 @@ class AssistedRepTracker {
             else -> "+$lighterReps ${ModeCombos.label(assist)}"
         }
 
-        companion object {
-            val NONE = Shown(0, null, false)
-        }
+        companion object { val NONE = Shown(0, null, false) }
     }
 
     companion object {
@@ -188,10 +157,9 @@ class AssistedRepTracker {
         const val SETTLE_MS = 500L
 
         /**
-         * Splits [loggedReps] (the count logged: the held count, or one typed or corrected) into
-         * full and lighter reps (design D9): a rep added by hand is a full rep, and a rep taken away
-         * takes a full one first, so there are never more lighter reps than logged reps. The lighter
-         * volume shrinks in proportion when fewer lighter reps are kept, rounded to 0.1 lb.
+         * Splits [loggedReps] (held, typed or corrected) into full and lighter reps: a rep added by hand
+         * is full, one taken away is a full one first, never more lighter reps than logged. The lighter
+         * volume shrinks in proportion when fewer are kept, rounded to 0.1 lb.
          */
         fun split(loggedReps: Int, lighterReps: Int, lighterVolumeLb: Double): Split {
             val logged = loggedReps.coerceAtLeast(0)

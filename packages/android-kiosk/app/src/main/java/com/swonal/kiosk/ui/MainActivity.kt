@@ -1384,10 +1384,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /**
-     * "+3 Burnout" beside COMPLETED REPS. Its fixed-width slot stays while the mode has an assist (or
-     * lighter reps are held), so the deck doesn't move as reps come in. Runs only when it changes.
-     */
+    /** "+3 Burnout" beside COMPLETED REPS: a fixed-width slot, kept while the mode has an assist, so the deck never moves. */
     private fun renderLighterReps(shown: AssistedRepTracker.Shown) {
         val label = binding.tvLighterReps
         label.text = shown.text()
