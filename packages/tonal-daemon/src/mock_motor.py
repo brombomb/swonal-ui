@@ -5,7 +5,7 @@ import math
 import time
 from typing import Dict, Optional, Tuple, Union
 
-from src.profile_modes import ASSIST_PROFILES, profile_parts
+from src.profile_modes import curve_parts
 
 
 class MockMotorSimulator:
@@ -106,9 +106,7 @@ class MockMotorSimulator:
 
         # Spotter / Burnout alone, or on a weight mode ("chains+burnout"): the weight mode's curve
         # first, then the assist's factor on it.
-        weight_mode, assist = profile_parts(profile_mode)
-        if weight_mode in ASSIST_PROFILES:
-            weight_mode, assist = "standard", weight_mode
+        weight_mode, assist = curve_parts(profile_mode)
 
         applied = float(target_weight_lb)
         if weight_mode == "eccentric":

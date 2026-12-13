@@ -3923,8 +3923,13 @@ class MotorBridge:
                         load_lb=round(applied / 2.0, 1) if self.weight_enabled else 0.0,
                     ),
                     arm_positions=ArmPositions(**self._mock_sim.arm_positions),
-                    motor_base_weight_lb=self._mock_sim.last_base_weight_lb,
-                    spotted_weight_lb=self._mock_sim.last_spotted_weight_lb,
+                    # Read again here, like applied: a WEIGHT OFF can land during the checks above.
+                    motor_base_weight_lb=(
+                        self._mock_sim.last_base_weight_lb if self.weight_enabled else None
+                    ),
+                    spotted_weight_lb=(
+                        self._mock_sim.last_spotted_weight_lb if self.weight_enabled else None
+                    ),
                 )
                 self._emit_event(frame.model_dump())
         except asyncio.CancelledError:

@@ -6,20 +6,22 @@ ResistanceProfile.for_mode(..., assist=...)); bounds, cap and peak are the weigh
 Experimental modes never combine.
 """
 
+from __future__ import annotations
+
 import asyncio
 import math
 import sys
 from types import SimpleNamespace
 from typing import List
 
-from fastapi.testclient import TestClient
 import pytest
-from swolectl.messages import ResistanceMode, ResistanceProfile
+from fastapi.testclient import TestClient
 
 import src.main as daemon_main
 import src.motor_bridge as motor_bridge_mod
 from src.mock_motor import MockMotorSimulator
 from src.motor_bridge import MotorBridge, MotorLoadRefused
+from swolectl.messages import ResistanceMode, ResistanceProfile
 
 COMPOSITES = (
     "eccentric+spotter",
@@ -346,8 +348,9 @@ async def _first_mock_frame(bridge: MotorBridge) -> dict:
     got_frame = asyncio.Event()
 
     def emit(payload: dict) -> None:
-        frames.append(payload)
-        got_frame.set()
+        if payload.get("type") == "telemetry":
+            frames.append(payload)
+            got_frame.set()
 
     bridge._emit_event = emit  # type: ignore[method-assign]
     task = asyncio.create_task(bridge._mock_telemetry_loop())
@@ -380,6 +383,20 @@ async def test_mock_frames_have_no_motor_fields_without_an_assist_or_weight():
     await bridge.set_target_weight(60.0, "chains", 50)
     await bridge.enable_resistance()
     frame = await _first_mock_frame(bridge)
+    assert (frame["motor_base_weight_lb"], frame["spotted_weight_lb"]) == (None, None)
+
+
+async def test_a_mock_frame_after_a_weight_off_has_no_motor_fields(monkeypatch):
+    bridge = MotorBridge(_config(mock_mode=True))
+    await bridge.set_target_weight(60.0, "chains+burnout", 50)
+    await bridge.enable_resistance()
+
+    async def weight_off_during_the_check(*_args) -> None:
+        await bridge.disable_resistance()  # lands after step(), before the frame is built
+
+    monkeypatch.setattr(bridge, "_check_bar_tilt_safety", weight_off_during_the_check)
+    frame = await _first_mock_frame(bridge)
+    assert frame["weight_enabled"] is False
     assert (frame["motor_base_weight_lb"], frame["spotted_weight_lb"]) == (None, None)
 
 

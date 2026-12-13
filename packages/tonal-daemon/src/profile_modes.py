@@ -25,3 +25,11 @@ def profile_parts(profile: str) -> Tuple[str, Optional[str]]:
         weight, assist = profile.split("+", 1)
         return weight, assist
     return profile, None
+
+
+def curve_parts(profile: str) -> Tuple[str, Optional[str]]:
+    """profile_parts, but the lone "spotter" / "burnout" is ("standard", assist): the load
+    curve and the assist on it, as the mock simulates them."""
+    if profile in ASSIST_PROFILES:
+        return "standard", profile
+    return profile_parts(profile)
