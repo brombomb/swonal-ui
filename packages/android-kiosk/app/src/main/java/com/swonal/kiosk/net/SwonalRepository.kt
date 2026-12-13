@@ -5584,7 +5584,8 @@ class SwonalRepository(
      * pill keeps the assist, an assist pill turns it on or off. Where combining isn't available (the
      * daemon hasn't said it runs combined modes, [KioskUiState.compositeModesSupported], or an
      * experimental mode is shown), every pill gives its own mode alone, exactly as before combined
-     * modes (Standard turns Spotter off). Nothing is sent for an experimental mode while they're off.
+     * modes (Standard turns Spotter off); an unconfirmed daemon's `/health` is read again then. Nothing
+     * is sent for an experimental mode while they're off.
      */
     fun setDynamicMode(mode: String) {
         changeMode(mode, toggle = true)

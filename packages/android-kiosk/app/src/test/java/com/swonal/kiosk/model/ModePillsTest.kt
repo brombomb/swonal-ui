@@ -19,6 +19,9 @@ class ModePillsTest {
             Triple("eccentric+spotter", "smart_flex", "smart_flex+spotter"),
             Triple("chains+spotter", "standard", "spotter"),
             Triple("smart_flex+burnout", "standard", "burnout"),
+            // Standard keeps a plain assist on, too.
+            Triple("spotter", "standard", "spotter"),
+            Triple("burnout", "standard", "burnout"),
             Triple("chains+burnout", "chains", "chains+burnout")
         )
         table.forEach { (shown, tapped, next) -> assertEquals(next, ModePills.next(shown, tapped), "$shown + $tapped") }
