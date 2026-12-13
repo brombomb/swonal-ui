@@ -43,8 +43,19 @@ class RoutineBuilderSavedStepSourceTest {
     }
 
     @Test
-    fun `mode button offers the shared experimental mode list`() {
-        assertTrue(source.contains("baseModes + Units.EXPERIMENTAL_DYNAMIC_MODES"))
+    fun `mode buttons offer the shared mode lists`() {
+        // RoutineStepModes.weightModes adds Units.EXPERIMENTAL_DYNAMIC_MODES (RoutineStepModesTest).
+        assertTrue(source.contains("RoutineStepModes.nextWeightMode(item.mode, ui.experimentalModesEnabled)"))
         assertFalse(source.contains("\"bell_eccentric\""))
+        // Before: one button cycled spotter and burnout as modes of their own.
+        assertFalse(source.contains("\"spotter\""))
+        assertFalse(source.contains("\"burnout\""))
+    }
+
+    @Test
+    fun `a step opens and saves with its own mode string`() {
+        // A composite ("chains+burnout"), a legacy "spotter" or a mode the builder doesn't know is
+        // kept as it is until a mode button changes it; the buttons read its parts.
+        assertEquals(2, Regex("""\bmode = item\.mode,""").findAll(source).count())
     }
 }

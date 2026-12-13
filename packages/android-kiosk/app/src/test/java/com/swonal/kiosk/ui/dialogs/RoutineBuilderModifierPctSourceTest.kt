@@ -27,6 +27,22 @@ class RoutineBuilderModifierPctSourceTest {
     }
 
     @Test
+    fun `assist button changes only the mode, so the percent stays`() {
+        val assistClick = source.substringAfter("makeStepperButton(assistLabel, assistDescription) {")
+            .substringBefore("}.apply {")
+        assertTrue(assistClick.contains("item.mode = RoutineStepModes.nextAssistMode(item.mode)"))
+        assertFalse(assistClick.contains("modifierPct"))
+    }
+
+    @Test
+    fun `assist button is dimmed, not hidden, when the mode takes no assist`() {
+        val assistButton = source.substringAfter("makeStepperButton(assistLabel, assistDescription) {")
+            .substringBefore("if (showsModifierPct) {\n                    paramsRow.addView")
+        assertTrue(assistButton.contains("if (!takesAssist) {\n                        isEnabled = false"))
+        assertTrue(assistButton.contains("alpha = DISABLED_STEPPER_ALPHA"))
+    }
+
+    @Test
     fun `save keeps the percent with routineItemModifierPct`() {
         assertTrue(source.contains("modifierPct = Units.routineItemModifierPct(item.mode, item.modifierPct),"))
     }
