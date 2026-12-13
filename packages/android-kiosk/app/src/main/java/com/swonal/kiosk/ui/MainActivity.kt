@@ -1128,8 +1128,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
-                // 1b*. The count's full reps, and beside them the reps an assist made lighter ("+3 Burnout"),
-                // published together.
+                // 1b*. The count's full reps, and beside them the reps an assist made lighter ("+3 Burnout").
                 launch {
                     repo.lighterRepsFlow.collect { shown ->
                         renderCompletedReps(shown.fullReps)

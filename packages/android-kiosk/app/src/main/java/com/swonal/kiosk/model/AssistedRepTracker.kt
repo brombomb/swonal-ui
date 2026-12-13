@@ -19,10 +19,10 @@ import kotlin.math.round
  *   read lighter [DEBOUNCE_FRAMES] times in a row, the fields can't be trusted and nothing more of
  *   that engagement is judged.
  * - It follows [SetRepTracker]'s held count: a new set ([SetRepTracker.generation]) or a new count
- *   ([SetRepTracker.countStarts]: latest engagement wins) starts at 0.
- *
- * It only moves reps from full to lighter, never adds a rep or raises a weight. [onFrame] allocates
- * nothing (30 Hz). Not thread-safe: SwonalRepository calls it under its telemetry lock.
+ *   ([SetRepTracker.countStarts]: latest engagement wins) starts at 0. Readers cap it at the count
+ *   ([shownLighter], [split]): it only moves reps from full to lighter, never adds a rep or raises a
+ *   weight. [onFrame] allocates nothing (30 Hz). Not thread-safe: SwonalRepository calls it under
+ *   its telemetry lock.
  */
 class AssistedRepTracker {
     private var lighterReps = 0
@@ -114,11 +114,6 @@ class AssistedRepTracker {
             clearRep()
         }
         lastCounted = countedReps
-        if (lighterReps > countedReps) {
-            // The board restarted its count below what was held: never more lighter reps than reps.
-            lighterVolumeLb = lighterVolumeLb * countedReps.coerceAtLeast(0) / lighterReps
-            lighterReps = countedReps.coerceAtLeast(0)
-        }
     }
 
     private fun lighterWeightLb(targetLb: Double, baseLb: Double?, spottedLb: Double?): Double {
