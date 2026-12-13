@@ -335,7 +335,7 @@ export function executeCoachSuggestedAction(
       if ('notice' in pick) return `${pick.notice}.`;
       // A weight mode keeps Spotter or Burnout on ("standard mode" in Spotter stays Spotter): say how to turn it off.
       const kept = isAssistMode(rawMode) ? null : assistPart(pick.mode);
-      if (kept) return `Now in ${label(pick.mode)} mode; tap the ${label(kept)} button to turn it off.`;
+      if (kept) return `Now in ${label(pick.mode)} mode; tap the ${label(kept)} button to turn ${label(kept)} off.`;
       return `Switched to ${liveModeLabel(pick.mode)} mode.`;
     }
     case 'next_exercise': {

@@ -162,9 +162,9 @@ describe('coach and voice set_mode', () => {
     const say = (shown: string, mode: CoachVoiceMode) =>
       executeCoachSuggestedAction({ type: 'set_mode', mode, label: '' }, from(shown, 40));
     expect(say('chains', 'BURNOUT')).toBe('Switched to Chains + Burnout mode.');
-    expect(say('chains+burnout', 'STANDARD')).toBe('Now in Burnout mode; tap the Burnout button to turn it off.');
-    expect(say('chains+burnout', 'ECCENTRIC')).toBe('Now in Eccentric + Burnout mode; tap the Burnout button to turn it off.');
-    expect(say('spotter', 'STANDARD')).toBe('Now in Spotter mode; tap the Spotter button to turn it off.');
+    expect(say('chains+burnout', 'STANDARD')).toBe('Now in Burnout mode; tap the Burnout button to turn Burnout off.');
+    expect(say('chains+burnout', 'ECCENTRIC')).toBe('Now in Eccentric + Burnout mode; tap the Burnout button to turn Burnout off.');
+    expect(say('spotter', 'STANDARD')).toBe('Now in Spotter mode; tap the Spotter button to turn Spotter off.');
     expect(say('chains+spotter', 'SPOTTER')).toBe('Switched to Chains + Spotter mode.');
     expect(say('standard', 'CHAINS')).toBe('Switched to Chains mode.');
   });
@@ -173,7 +173,7 @@ describe('coach and voice set_mode', () => {
     const noCombine = (shown: string) => handlers((mode) => coachModePick(shown, 40, mode, false));
     const say = (shown: string, mode: CoachVoiceMode) =>
       executeCoachSuggestedAction({ type: 'set_mode', mode, label: '' }, noCombine(shown));
-    expect(say('spotter', 'STANDARD')).toBe('Now in Spotter mode; tap the Spotter button to turn it off.');
+    expect(say('spotter', 'STANDARD')).toBe('Now in Spotter mode; tap the Spotter button to turn Spotter off.');
     expect(say('burnout', 'SPOTTER')).toBe('Switched to Spotter mode.');
     expect(say('burnout', 'ECCENTRIC')).toBe(`${COMBINE_UNSUPPORTED_NOTICE}.`);
   });
@@ -272,8 +272,8 @@ describe('web kiosk and Companion wiring', () => {
     expect(hook).toMatch(/const canCombine = canCombineModes\(daemonCompositeModes, telemetry\.profile_mode\);/);
     expect(hook).toMatch(/const pick = pickFor\(telemetry\.profile_mode, telemetry\.modifier_pct, canCombine\)/);
     // The coach never turns Spotter or Burnout off; a pill tap toggles it.
-    expect(hook).toMatch(/setWeightMode = useCallback\([\s\S]{0,120}?=> coachModePick\(/);
-    expect(hook).toMatch(/tapModePill = useCallback\([\s\S]{0,120}?=> pillModePick\(/);
+    expect(hook).toMatch(/setWeightMode = useCallback\([\s\S]{0,120}?=> coachModePick\(current, pct, mode, canCombine\)/);
+    expect(hook).toMatch(/tapModePill = useCallback\([\s\S]{0,120}?=> pillModePick\(current, pct, pill, canCombine\)/);
     expect(hook).toMatch(/if \('notice' in pick\)\s*showMotorNotice\(pick\.notice\)/);
     expect(hook).toMatch(/setWeight\(telemetry\.target_weight_lb, pick\.mode, pick\.modifierPct\)/);
     expect(hook).toMatch(/const totalReps = totalRepsOf\(logs\)/);

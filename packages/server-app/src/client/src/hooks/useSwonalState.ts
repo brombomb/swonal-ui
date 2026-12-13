@@ -367,8 +367,8 @@ export function useSwonalState() {
   // loaded or from a server that doesn't say, so the routine builder then offers only the standard modes.
   const [routineModes, setRoutineModes] = useState<string[]>([]);
   // Whether /api/daemon/health, as the page's server passes it on, says `composite_modes: true` (the daemon takes
-  // Spotter or Burnout with a weight mode); the views poll it every 5 s and set this, false until a reply says so (a
-  // failed poll keeps the last value).
+  // Spotter or Burnout with a weight mode). The views poll it every 5 s and set this from each reply: true only when
+  // that reply says so (an error status or an offline reply sets false); a poll that throws keeps the last value.
   const [daemonCompositeModes, setDaemonCompositeModes] = useState(false);
   const [wsConnected, setWsConnected] = useState(false);
   const [safetyEvent, setSafetyEvent] = useState<SafetyEvent | null>(null);
