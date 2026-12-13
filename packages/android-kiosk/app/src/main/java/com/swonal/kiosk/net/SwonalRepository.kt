@@ -8915,9 +8915,9 @@ class SwonalRepository(
             var notedLift: RememberedLift? = null
             synchronized(telemetryLock) {
                 notedLift = rememberLoggedLocked(user.id, exercise, step, telemetry, liftAtLog.accessory, reps, liftAtLog, prompted, genAtLog)
-                noteFirstSetLoggedLocked(user.id, exercise.id, step)
                 // A Work-In rotation loads the partner: the launch restore never moves the screen after it.
                 if (resp.partnerRotation != null) markLaunchRestoreTakenOver()
+                noteFirstSetLoggedLocked(user.id, exercise.id, step)
             }
             announceWeightChange(notedLift, loggedSteps.getOrNull(loggedIdx + 1), resp.partnerRotation == null, exercise.name)
             // Free Lift stays on this exercise, so a tap from now on is for its next set. A routine

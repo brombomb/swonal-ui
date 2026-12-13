@@ -5,9 +5,10 @@ package com.swonal.kiosk.net
  * AUTO weight. With the setting on, only the first logged AUTO lift of each exercise in a workout does,
  * per lifter (Work-In partners each get their own first set) and across the exercise's rep goals.
  *
- * Remembers, per workout session, lifter and exercise, which lift was the first logged one. That is
- * recorded whatever the setting says, so turning the setting on mid-workout stops further adjustments
- * for exercises already done. In memory only; the oldest entries are dropped past [capacity].
+ * Remembers, per workout session, lifter and exercise, which lift was the first logged one, or that the
+ * first set was logged with no lift ([noteLoggedWithoutLift]). That is recorded whatever the setting
+ * says, so turning the setting on mid-workout stops further adjustments for exercises already done.
+ * In memory only; the oldest entries are dropped past [capacity].
  *
  * Not thread-safe: the repository calls it under its telemetry lock.
  */
@@ -22,8 +23,9 @@ class AutoAdjustFirstSetGate(private val capacity: Int = DEFAULT_CAPACITY) {
     /**
      * Whether lift [liftId] may adjust the AUTO weight. A [logged] lift is the set's logged save; otherwise
      * it is a release's raw save. With [firstSetOnly] off every lift may adjust (as without this gate). With
-     * it on, a raw save never adjusts, and a logged one only if it is the first logged lift of the exercise
-     * (or that same lift noted again, such as after a late safety cutout).
+     * it on, a raw save never adjusts, and a logged one only if it is the first logged set of the exercise
+     * (or that same lift noted again, such as after a late safety cutout). A first set logged with no lift
+     * ([noteLoggedWithoutLift]) leaves no later lift to adjust.
      */
     fun admit(sessionId: String, lifterId: String, exerciseId: String, liftId: Long, logged: Boolean, firstSetOnly: Boolean): Boolean {
         val key = Key(sessionId, lifterId, exerciseId)

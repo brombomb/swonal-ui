@@ -402,8 +402,10 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
                 )
             }.getOrThrow()
         }
+        frame(on = false, lb = 99.0)
         repo.stepRoutine(1)
         awaitTrue("set 2") { step() == 1 }
+        awaitTrue("set 2 loaded") { telemetry().targetWeightLb != 99.0 }
         // Set 2 beats the goal on the kiosk: not the first logged set, so nothing adjusts
         val lb = telemetry().targetWeightLb
         lift(reps = 12, lb = lb)
