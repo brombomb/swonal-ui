@@ -97,6 +97,16 @@ class ModePillsTest {
     }
 
     @Test
+    fun `a mode picked alone keeps the shown % only when it is the mode shown, as before`() {
+        assertEquals(60, ModePills.alonePct("chains", 60, "chains"))
+        assertEquals(100, ModePills.alonePct("Chains", 120, "chains"))
+        assertEquals(25, ModePills.alonePct("chains+burnout", 40, "chains"))
+        assertEquals(0, ModePills.alonePct("chains+spotter", 40, "spotter"))
+        assertEquals(25, ModePills.alonePct("chains", 0, "chains"))
+        assertEquals(0, ModePills.alonePct("spotter", 0, "standard"))
+    }
+
+    @Test
     fun `a mode with no assist shown taps to the pill's own mode and modifier, as before`() {
         // Main's rule: the tapped mode itself, at the shown % if it is the same mode (clamped), else its default.
         fun mainPct(shown: String, shownPct: Int, tapped: String): Int =

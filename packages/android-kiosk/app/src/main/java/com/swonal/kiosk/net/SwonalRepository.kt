@@ -5581,10 +5581,10 @@ class SwonalRepository(
     /**
      * A mode pill tap ([mode] is the pill's own mode): sends the mode [ModePills.next] makes of the
      * one shown, at the weight shown, allowed while engaged like the lifter's other buttons. A weight
-     * pill keeps the assist, an assist pill turns it on or off. Where that would combine but can't (an
-     * assist in an experimental mode, or a combined mode other than the one shown that the daemon
-     * hasn't said it can run, [KioskUiState.compositeModesSupported]), the pill's own mode goes alone,
-     * as before combined modes. Nothing is sent for an experimental mode while they're off.
+     * pill keeps the assist, an assist pill turns it on or off. Where combining isn't available (the
+     * daemon hasn't said it runs combined modes, [KioskUiState.compositeModesSupported], or an
+     * experimental mode is shown), every pill gives its own mode alone, exactly as before combined
+     * modes (Standard turns Spotter off). Nothing is sent for an experimental mode while they're off.
      */
     fun setDynamicMode(mode: String) {
         changeMode(mode, toggle = true)
@@ -5611,15 +5611,18 @@ class SwonalRepository(
         }
         val shown = current.profileMode.lowercase(Locale.US)
         val combined = ModePills.next(shown, norm, toggle)
-        // The mode shown (a routine step's) goes out again unchanged, as a lit pill's re-tap does on main.
-        val canCombine = combined == shown || _uiStateFlow.value.compositeModesSupported
-        // Can't combine (an experimental mode shown, or not confirmed): the pill's own mode, as on main.
-        val next = if (combined == null || (ModeCombos.isComposite(combined) && !canCombine)) norm else combined
+        val supported = _uiStateFlow.value.compositeModesSupported
         // Not confirmed (perhaps a read failed just after a restart): read /health again so a later pick can combine.
-        if (combined != null && next != combined) scope.launch { refreshDaemonHealth() }
+        if (!supported && combined != null && combined != norm) scope.launch { refreshDaemonHealth() }
+        // Can't combine (not confirmed, or an experimental mode shown): the picked mode alone, exactly as on main.
+        val next = if (supported && combined != null) combined else norm
         // setAssist with that assist on already: nothing to change.
         if (!toggle && next == shown) return
-        val targetPct = ModePills.modifierPct(current.profileMode, current.modifierPct, next)
+        val targetPct = if (supported && combined != null) {
+            ModePills.modifierPct(current.profileMode, current.modifierPct, next)
+        } else {
+            ModePills.alonePct(current.profileMode, current.modifierPct, next)
+        }
         setWeight(current.targetWeightLb, next, targetPct, allowWhileEngaged = true)
     }
 

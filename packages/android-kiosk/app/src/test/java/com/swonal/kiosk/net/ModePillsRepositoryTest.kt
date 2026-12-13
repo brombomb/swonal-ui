@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import com.swonal.kiosk.model.REQUIRE_DISENGAGED
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.TelemetryFrame
+import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.util.PlaintextTestCipher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -40,7 +41,7 @@ import java.util.concurrent.atomic.AtomicReference
 /**
  * The kiosk's mode pills on the repository ([SwonalRepository.setDynamicMode], [SwonalRepository.setAssist]): what
  * goes to the daemon for each tap, and that a combined mode goes out only to a daemon whose `/health` says it runs one
- * (`composite_modes: true`): otherwise the pill's own mode goes alone, as before combined modes.
+ * (`composite_modes: true`): otherwise every pick gives its own mode alone, exactly as before combined modes.
  */
 class ModePillsRepositoryTest {
 
@@ -262,58 +263,41 @@ class ModePillsRepositoryTest {
     }
 
     @Test
-    fun `an older daemon gets the pill's own mode, as before combined modes`() = withRepo {
+    fun `without combined modes every pick gives what main's six buttons give`() = withRepo {
         // It said true, then a daemon without the field answers: false again.
         readHealth(COMPOSITE_HEALTH) { it.compositeModesSupported }
         readHealth(OLD_HEALTH) { !it.compositeModesSupported }
 
-        daemonShows("chains", 40)
-        repo.setDynamicMode("burnout")
-        awaitWeightSends(1)
-        daemonShows("spotter", 0)
-        repo.setDynamicMode("chains")
-        awaitWeightSends(2)
-        daemonShows("eccentric", 25)
-        repo.setAssist("spotter")
-        awaitWeightSends(3)
-        daemonShows("smart_flex", 40)
-        repo.setDynamicMode("smart_flex")
-        awaitWeightSends(4)
-        assertEquals(listOf("burnout 0%", "chains 25%", "spotter 0%", "smart_flex 40%"), weightSends())
-        assertTrue(messages().isEmpty(), "${messages()}")
-    }
+        // Main's rule, written out on its own: the picked mode alone, at the shown % if it is that mode again
+        // (clamped), else its default.
+        fun mainPct(shown: String, shownPct: Int, picked: String): Int =
+            if (shown == picked && shownPct > 0) Units.clampModifierPctForMode(picked, shownPct) else Units.dynamicModeDefaultPct(picked)
 
-    @Test
-    fun `a combined mode shown can always go back to a single mode, and its lit weight pill re-sends it`() = withRepo {
-        readHealth(OLD_HEALTH) { !it.compositeModesSupported }
-        // A routine step's combined mode the daemon runs, though its /health didn't say so.
-        daemonShows("chains+burnout", 40)
-        repo.setDynamicMode("burnout")
-        awaitWeightSends(1)
-        daemonShows("smart_flex+spotter", 30)
-        repo.setDynamicMode("standard")
-        awaitWeightSends(2)
-        // Its lit weight pill sends the mode it shows again, as a lit pill's re-tap does on main.
-        daemonShows("chains+burnout", 40)
-        repo.setDynamicMode("chains")
-        awaitWeightSends(3)
-        // Another combined mode from it isn't confirmed: the pill's own mode.
-        daemonShows("chains+burnout", 40)
-        repo.setDynamicMode("eccentric")
-        awaitWeightSends(4)
-        daemonShows("chains+burnout", 40)
-        repo.setDynamicMode("spotter")
-        awaitWeightSends(5)
-        // Enable Spotter too: plain Spotter, and nothing when the shown mode has Spotter on already.
-        daemonShows("chains+burnout", 40)
-        repo.setAssist("spotter")
-        awaitWeightSends(6)
-        assertEquals(
-            listOf("chains 40%", "spotter 0%", "chains+burnout 40%", "eccentric 25%", "spotter 0%", "spotter 0%"),
-            weightSends()
+        // Every lit state, and combined modes shown (a routine step's) the daemon runs though its /health didn't say so.
+        val shownStates = listOf(
+            "standard" to 0, "eccentric" to 30, "chains" to 60, "smart_flex" to 40, "spotter" to 0, "burnout" to 0,
+            "chains+burnout" to 40, "smart_flex+spotter" to 30
         )
-        daemonShows("chains+spotter", 40)
-        assertSendsNothing { repo.setAssist("spotter") }
+        val pills = listOf("standard", "eccentric", "chains", "smart_flex", "spotter", "burnout")
+        var sends = 0
+        shownStates.forEach { (shown, pct) ->
+            pills.forEach { pill ->
+                daemonShows(shown, pct)
+                repo.setDynamicMode(pill)
+                awaitWeightSends(++sends)
+                assertEquals("$pill ${mainPct(shown, pct, pill)}%", weightSends().last(), "$shown $pct% + $pill")
+            }
+            // Enable Spotter: plain Spotter, as main's Spotter button; nothing when that is shown already.
+            daemonShows(shown, pct)
+            if (shown == "spotter") {
+                assertSendsNothing { repo.setAssist("spotter") }
+            } else {
+                repo.setAssist("spotter")
+                awaitWeightSends(sends + 1)
+                assertEquals("spotter 0%", weightSends().last(), "$shown $pct% + Enable Spotter")
+            }
+            sends++
+        }
         assertTrue(messages().isEmpty(), "${messages()}")
     }
 
@@ -363,7 +347,11 @@ class ModePillsRepositoryTest {
         daemonShows("chains+burnout", 40)
         repo.setDynamicMode("perturbation")
         awaitWeightSends(3)
-        assertEquals(listOf("burnout 0%", "spotter 0%", "perturbation 25%"), weightSends())
+        // A weight pill from an experimental mode: that weight mode alone, as on main.
+        daemonShows("perturbation", 25)
+        repo.setDynamicMode("standard")
+        awaitWeightSends(4)
+        assertEquals(listOf("burnout 0%", "spotter 0%", "perturbation 25%", "standard 0%"), weightSends())
         assertTrue(messages().isEmpty(), "${messages()}")
     }
 

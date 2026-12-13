@@ -41,4 +41,9 @@ internal object ModePills {
         } else {
             Units.dynamicModeDefaultPct(next)
         }
+
+    /** The modifier % for [mode] picked alone, as before combined modes: [shownPct] (clamped) only when it is [shown] again. */
+    fun alonePct(shown: String, shownPct: Int, mode: String): Int =
+        if (shownPct > 0 && shown.equals(mode, ignoreCase = true)) Units.clampModifierPctForMode(mode, shownPct)
+        else Units.dynamicModeDefaultPct(mode)
 }
