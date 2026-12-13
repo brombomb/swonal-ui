@@ -90,6 +90,40 @@ class AwardWorkoutOfTest {
     }
 
     @Test
+    fun `a combined mode counts both its weight mode and its assist`() {
+        val w = awardWorkoutOf(
+            "s1", 0L,
+            listOf(
+                row("a", mode = " Chains+Burnout "),
+                row("b", mode = "smart_flex+spotter"),
+                // Not one of the combined modes: counts for nothing, like any unknown mode.
+                row("c", mode = "perturbation+spotter"),
+                row("d", mode = "standard+burnout")
+            ),
+            null
+        )!!
+        assertEquals(setOf("chains", "burnout", "smart_flex", "spotter"), w.modes)
+    }
+
+    @Test
+    fun `explorer modes count each allowlisted part and nothing else`() {
+        val expected = mapOf(
+            "eccentric+burnout" to setOf("eccentric", "burnout"),
+            "chains" to setOf("chains"),
+            " SPOTTER " to setOf("spotter"),
+            "standard" to emptySet(),
+            "chains_eccentric" to emptySet(),
+            "chains+bogus" to emptySet(),
+            null to emptySet()
+        )
+        for ((mode, modes) in expected) {
+            val into = HashSet<String>()
+            addExplorerModes(mode, into)
+            assertEquals(modes, into, mode.toString())
+        }
+    }
+
+    @Test
     fun `a corrupt weight or volume row doesn't hide the rest of the workout`() {
         val w = awardWorkoutOf(
             "s1", 0L,
