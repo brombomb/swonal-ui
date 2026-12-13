@@ -10,6 +10,7 @@ import com.swonal.kiosk.achievements.EarnedAward
 import com.swonal.kiosk.achievements.addExplorerModes
 import com.swonal.kiosk.achievements.awardWorkoutOf
 import com.swonal.kiosk.db.SwonalDatabase
+import com.swonal.kiosk.db.history.LIGHTER_REPS_SQL
 import com.swonal.kiosk.db.history.PrLog
 import com.swonal.kiosk.db.history.TOTAL_REPS_SQL
 import com.swonal.kiosk.db.useStmt
@@ -453,7 +454,7 @@ internal fun workoutSetRowsUnlocked(c: SQLiteConnection, userId: String, session
     c.prepare(
         """
         SELECT sl.id, sl.exercise_id, sl.weight_lb, sl.reps_completed, COALESCE(sl.volume_lb, 0.0), sl.mode,
-               ex.muscle_group, ${bodyweightSql("ex.accessory")}, pe.id IS NOT NULL, COALESCE(sl.assisted_reps, 0)
+               ex.muscle_group, ${bodyweightSql("ex.accessory")}, pe.id IS NOT NULL, $LIGHTER_REPS_SQL
         $AWARD_OWN_SETS
           AND sl.session_id = ?2
         ORDER BY ${awardUtcIso("sl.timestamp")} ASC, sl.rowid ASC

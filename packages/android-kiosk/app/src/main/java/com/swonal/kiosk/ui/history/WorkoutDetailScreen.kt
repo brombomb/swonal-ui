@@ -34,7 +34,7 @@ import com.swonal.kiosk.ui.history.WorkoutDetailFormat.formatVolume
 import com.swonal.kiosk.ui.history.WorkoutDetailFormat.full
 import com.swonal.kiosk.ui.history.WorkoutDetailFormat.joinNames
 import com.swonal.kiosk.ui.history.WorkoutDetailFormat.lighterLine
-import com.swonal.kiosk.ui.history.WorkoutDetailFormat.setText
+import com.swonal.kiosk.ui.history.WorkoutDetailFormat.oneLine
 import com.swonal.kiosk.ui.history.WorkoutDetailFormat.unitLabel
 import kotlin.math.roundToLong
 
@@ -249,7 +249,7 @@ class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
                 })
                 addView(actionButton(host, "Delete", destructive = true, description = "Delete set $index") {
                     host.showDialog(
-                        HistoryDeleteDialog.forSet(set.id, "$label · ${setText(set, ex.bodyweight, unit)}"),
+                        HistoryDeleteDialog.forSet(set.id, "$label · ${oneLine(set, ex.bodyweight, unit)}"),
                         HistoryDeleteDialog.TAG
                     )
                 })
@@ -322,14 +322,20 @@ internal object WorkoutDetailFormat {
     fun lighterLine(set: HistorySet): String? = HistoryRules.lighterRepsLabel(set.assistedReps, set.mode)?.let { "+ $it" }
 
     /** A set on one line: [full] for its full-weight reps, then its lighter reps ("65 lb × 8 + 12 Burnout", "8 reps + 12 Burnout"). */
-    fun setText(set: HistorySet, bodyweight: Boolean, unit: String): String {
+    fun oneLine(set: HistorySet, bodyweight: Boolean, unit: String): String {
         val text = full(set.weightLb, set.reps, bodyweight, unit)
         return lighterLine(set)?.let { "$text $it" } ?: text
     }
 
-    /** The Edit dialog's label: its Reps are the full-weight reps, so a set with lighter reps says they stay as logged. */
-    fun editLabel(label: String, set: HistorySet): String =
-        HistoryRules.lighterRepsLabel(set.assistedReps, set.mode)?.let { "$label · Reps are full-weight reps; the $it stay as logged" } ?: label
+    /**
+     * The Edit dialog's label. Editing changes only the full-weight reps, so a set with lighter reps
+     * says its lighter reps stay as logged ("the 12 Burnout reps stay as logged").
+     */
+    fun editLabel(label: String, set: HistorySet): String {
+        val lighter = HistoryRules.lighterRepsLabel(set.assistedReps, set.mode) ?: return label
+        val tail = if (set.assistedReps == 1) "rep stays" else "reps stay"
+        return "$label · Reps here are full-weight reps; the $lighter $tail as logged"
+    }
 
     /** "65×10" as in the comparison line, or "15 reps" for bodyweight. */
     fun compact(weightLb: Double, reps: Int, bodyweight: Boolean, unit: String): String =

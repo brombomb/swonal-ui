@@ -83,6 +83,9 @@ class LighterRepsHistoryDbTest {
         assertEquals(listOf(5), db.historyWorkouts(alex, t0 - day, t0 + day).map { it.reps })
         assertEquals(5, db.exerciseHistoryWorkouts(alex, press).entries.single().reps)
         assertEquals(listOf(5L), db.withDb { c -> awardWorkoutsUnlocked(c, alex, exercisesUnlocked(c)).map { it.reps } })
+        // The rows read it as no lighter reps too.
+        assertEquals(listOf(0), db.workoutDetail("w2", alex)!!.exercises.single().sets.map { it.assistedReps })
+        assertEquals(listOf(0), db.withDb { c -> workoutSetRowsUnlocked(c, alex, "w2").map { it.assistedReps } })
     }
 
     @Test
@@ -123,7 +126,7 @@ class LighterRepsHistoryDbTest {
     }
 
     @Test
-    fun `charts, Last Time and the Lifetime heaviest stay on full reps`() = runBlocking {
+    fun `charts, Last Time and year-in-review exercise bests stay on full reps`() = runBlocking {
         seed()
         val point = db.exerciseChartPoints(alex, press).single { it.sessionId == "w1" }
         assertEquals(PrRule.Best(100.0, 10), point.best)

@@ -5,11 +5,14 @@ import com.swonal.kiosk.model.ModeCombos
 import java.util.Locale
 import java.util.TimeZone
 
+/** A set's lighter reps in SQL (alias `sl`): NULL (not measured) and a corrupt negative value read as 0. */
+internal const val LIGHTER_REPS_SQL = "MAX(COALESCE(sl.assisted_reps, 0), 0)"
+
 /**
- * A set's reps for rep totals in SQL (alias `sl`), as [HistoryRules.totalReps]: its full-weight reps plus the
- * lighter reps an assist gave it (NULL = not measured, adds none).
+ * A set's reps for rep totals in SQL (alias `sl`), as [HistoryRules.totalReps]: its full-weight reps plus
+ * [LIGHTER_REPS_SQL].
  */
-internal const val TOTAL_REPS_SQL = "(sl.reps_completed + MAX(COALESCE(sl.assisted_reps, 0), 0))"
+internal const val TOTAL_REPS_SQL = "(sl.reps_completed + $LIGHTER_REPS_SQL)"
 
 /** One workout as History lists it: only the selected lifter's own, non-deleted sets count. */
 data class WorkoutSummary(
@@ -119,7 +122,8 @@ object HistoryRules {
 
     /**
      * A set's reps for rep totals: its full-weight reps plus the lighter reps an assist gave it
-     * (null = not measured, adds none). Records, 1RM and best sets use the full reps alone.
+     * (null = not measured, and a corrupt negative value, add none). Records, 1RM and best sets use the
+     * full reps alone.
      */
     fun totalReps(repsCompleted: Int, assistedReps: Int?): Int = repsCompleted + (assistedReps ?: 0).coerceAtLeast(0)
 

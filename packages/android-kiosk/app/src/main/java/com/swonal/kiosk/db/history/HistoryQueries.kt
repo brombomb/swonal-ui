@@ -99,7 +99,7 @@ internal fun SwonalDatabase.historyWorkoutSetsUnlocked(c: SQLiteConnection, sess
         """
         SELECT sl.id, sl.session_id, sl.exercise_id, ex.name, ex.muscle_group, ex.accessory,
                sl.set_number, sl.mode, sl.weight_lb, sl.reps_completed, sl.volume_lb, ${utcIso("sl.timestamp")},
-               COALESCE(sl.assisted_reps, 0)
+               $LIGHTER_REPS_SQL
         $OWN_SETS
           AND sl.session_id = ?
         ORDER BY ${utcIso("sl.timestamp")} ASC, sl.rowid ASC

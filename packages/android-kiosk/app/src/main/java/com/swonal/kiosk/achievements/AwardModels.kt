@@ -28,7 +28,7 @@ data class AwardWorkout(
     /** Max weight over non-bodyweight sets with full-weight reps ≥ 1; null if none. */
     val heaviestLb: Double?,
     val exerciseIds: Set<String>,
-    /** Raw `ex.muscle_group` values; the engine maps them with [com.swonal.kiosk.db.history.HistoryRules.displayMuscleGroup]. */
+    /** Raw `ex.muscle_group` values; the engine maps them with [HistoryRules.displayMuscleGroup]. */
     val catalogGroups: Set<String?>,
     /** Allowlisted modes used ([AwardCatalog.EXPLORER_MODES]), normalized (trim + lowercase); see [addExplorerModes]. */
     val modes: Set<String>,
