@@ -21,8 +21,8 @@ abstract class NumericKeypadDialog : BaseSwonalDialog() {
 
     override val maxDialogWidthDp: Int = 350
 
-    private var draftText: String = ""
-    private var keyPressed = false
+    /** The typed number: it opens on [initialDraft], and the first digit (or ".") typed replaces it. */
+    private lateinit var entry: KeypadEntry
     private lateinit var draftDisplay: TextView
 
     protected abstract val headerTitle: String
@@ -53,12 +53,6 @@ abstract class NumericKeypadDialog : BaseSwonalDialog() {
     /** Optional content between the range hint and the quick presets (e.g. an AUTO choice). */
     protected open fun addAbovePresets(root: LinearLayout) = Unit
 
-    /**
-     * When true, the first digit (or ".") typed starts a new number instead of adding to the value the
-     * keypad opened on; Clear and ⌫ edit that value as usual and count as the first key.
-     */
-    protected open val replaceDraftOnFirstKey: Boolean = false
-
     /** A preset was tapped or the draft submitted. Return true to close the dialog. */
     protected abstract fun onValueChosen(value: Double): Boolean
 
@@ -68,7 +62,7 @@ abstract class NumericKeypadDialog : BaseSwonalDialog() {
         savedInstanceState: Bundle?
     ): View {
         prepare()
-        draftText = initialDraft()
+        entry = KeypadEntry(initialDraft(), allowDecimal, maxDigits)
 
         val p = palette
         val d = resources.displayMetrics.density
@@ -92,7 +86,7 @@ abstract class NumericKeypadDialog : BaseSwonalDialog() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         draftDisplay = TextView(requireContext()).apply {
-            text = draftText
+            text = entry.text
             textSize = 36f
             typeface = SwonalFonts.monoExtraBold(requireContext())
             fontFeatureSettings = "tnum"
@@ -203,7 +197,7 @@ abstract class NumericKeypadDialog : BaseSwonalDialog() {
         // Submit CTA
         root.addView(
             makeAccentButton(submitLabel) {
-                val parsed = draftText.toDoubleOrNull()
+                val parsed = entry.text.toDoubleOrNull()
                 if (parsed != null && onValueChosen(parsed)) {
                     dismiss()
                 }
@@ -219,14 +213,6 @@ abstract class NumericKeypadDialog : BaseSwonalDialog() {
     }
 
     private fun handleKey(key: String) {
-        draftText = KeypadDraft.next(
-            draft = draftText,
-            key = key,
-            allowDecimal = allowDecimal,
-            maxDigits = maxDigits,
-            startNew = replaceDraftOnFirstKey && !keyPressed
-        )
-        keyPressed = true
-        draftDisplay.text = draftText
+        draftDisplay.text = entry.press(key)
     }
 }
