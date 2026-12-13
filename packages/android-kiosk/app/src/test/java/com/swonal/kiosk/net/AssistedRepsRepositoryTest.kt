@@ -216,6 +216,24 @@ class AssistedRepsRepositoryTest {
     }
 
     @Test
+    fun `a phone's log of the set counts the phone's reps as full`() {
+        startBench(targetReps = 10)
+        lift(full = 6, lighter = 3)
+        awaitTrue("release saved") { savedPref(10)?.lastReps == 6 }
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        runBlocking {
+            repo.logRemoteSet(sessionId, BENCH, "u-alex", setNumber = 1) { lifterId ->
+                repo.localEngine.logSet(
+                    sessionId = sessionId, userId = lifterId, exerciseId = BENCH, setNumber = 1,
+                    mode = "burnout", weightLb = 20.0, repsCompleted = 9, remote = true
+                )
+            }.getOrThrow()
+        }
+        // Not measured on the phone: all 9 reps count, as before
+        awaitTrue("logged AUTO weight saved") { savedPref(10)?.lastReps == 9 }
+    }
+
+    @Test
     fun `a set logged with the weight still on counts only its full reps toward the goal`() {
         startBench(targetReps = 20)
         lift(full = 5, lighter = 3, release = false)

@@ -359,6 +359,24 @@ class AssistedRepTrackerTest {
     }
 
     @Test
+    fun `a board count that drops while engaged drops the lighter reps held`() {
+        val s = Sim()
+        s.engage()
+        s.fullReps(4)
+        s.lighterReps(6, base = 70.0)
+        assertEquals(6, s.lighter)
+        // The board restarts its count without the weight going off
+        s.boardReps = 1
+        s.frame(base = 100.0)
+        assertEquals(1, s.reps.setReps)
+        assertEquals(0, s.lighter)
+        s.fullReps(3)
+        s.rep(base = 70.0)
+        assertEquals(5, s.reps.setReps)
+        assertEquals(1, s.lighter)
+    }
+
+    @Test
     fun `split keeps every rep full with nothing lighter`() {
         assertEquals(AssistedRepTracker.Split(8, null, null), AssistedRepTracker.split(8, 0, 0.0))
     }
@@ -398,7 +416,7 @@ class AssistedRepTrackerTest {
         assertEquals(0, AssistedRepTracker.shownLighter(0, 3))
         assertEquals("+3 Burnout", AssistedRepTracker.Shown(5, 3, "burnout", true).text())
         assertEquals("+1 Spotter", AssistedRepTracker.Shown(5, 1, "spotter", true).text())
-        assertEquals("+2 lighter", AssistedRepTracker.Shown(5, 2, null, true).text())
+        assertEquals("", AssistedRepTracker.Shown(5, 2, null, true).text())
         assertEquals("", AssistedRepTracker.Shown(5, 0, "burnout", true).text())
     }
 

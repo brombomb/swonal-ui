@@ -1117,20 +1117,16 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
-                // 1b. COMPLETED REPS' label and −1 / +1 follow the held set count (kept after weight off,
-                // when the V1 board zeroes its counter); 1b* shows the count. Runs only when it changes.
-                launch {
-                    repo.setRepCountFlow.collect {
-                        // With the count: the repository publishes both together, so the label
-                        // never names a correction the count shown no longer has.
-                        binding.tvRepsLabel.text = RepAdjustPolicy.label(repo.setRepAdjustmentFlow.value)
-                        renderRepAdjust()
-                    }
-                }
+                // 1b. −1 / +1 follow the held set count (kept after weight off, when the V1 board zeroes
+                // its counter). A StateFlow, so this only runs when the count changes.
+                launch { repo.setRepCountFlow.collect { renderRepAdjust() } }
 
-                // 1b*. The count's full reps, and beside them the reps an assist made lighter ("+3 Burnout").
+                // 1b*. COMPLETED REPS: the count's full reps, and beside them the reps an assist made lighter
+                // ("+3 Burnout"). The repository publishes the correction first, so the label never names
+                // one the count shown no longer has.
                 launch {
                     repo.lighterRepsFlow.collect { shown ->
+                        binding.tvRepsLabel.text = RepAdjustPolicy.label(repo.setRepAdjustmentFlow.value)
                         renderCompletedReps(shown.fullReps)
                         renderLighterReps(shown)
                     }

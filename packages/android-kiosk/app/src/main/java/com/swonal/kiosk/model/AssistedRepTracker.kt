@@ -13,7 +13,7 @@ import kotlin.math.round
  *   spotted weight reads [MIN_SPOTTED_LB] to target − [MIN_SPOTTED_LB]. A missing field (an older
  *   daemon) is never lighter: every rep counts as full, as before.
  * - A rep is lighter after [DEBOUNCE_FRAMES] lighter frames in a row since the previous rep; it
- *   weighs the lowest of its lighter frames (base, else target − spotted), within 0 and the target.
+ *   weighs the lowest frame of such runs (base, else target − spotted), within 0 and the target.
  * - Frames are not judged for [SETTLE_MS] after the target or mode changes (the base lags). An
  *   engagement's first frames (before [SETTLE_MS] and its first rep) are only checked: if they already
  *   read lighter [DEBOUNCE_FRAMES] times in a row, the fields can't be trusted and nothing more of
@@ -60,8 +60,9 @@ class AssistedRepTracker {
         weightOn: Boolean, linkLost: Boolean, targetLb: Double, mode: String, baseLb: Double?, spottedLb: Double?,
         countedReps: Int, setGeneration: Long, setCountStarts: Long, nowMs: Long
     ) {
-        // A new set, or a new count (a later engagement's first rep replaces the held one): nothing held
-        if (setGeneration != generation || setCountStarts != countStarts) {
+        // A new set, a new count (a later engagement's first rep replaces the held one) or a count that
+        // dropped (the board restarted it): nothing held
+        if (setGeneration != generation || setCountStarts != countStarts || countedReps < lastCounted) {
             generation = setGeneration
             countStarts = setCountStarts
             clearHeld()
@@ -141,12 +142,8 @@ class AssistedRepTracker {
 
     /** What COMPLETED REPS shows: the full reps, and beside them the lighter reps and the assist's name. */
     data class Shown(val fullReps: Int, val lighterReps: Int, val assist: String?, val slot: Boolean) {
-        /** "+3 Burnout" ("+3 lighter" with no assist named); empty with no lighter reps. */
-        fun text(): String = when {
-            lighterReps <= 0 -> ""
-            assist == null -> "+$lighterReps lighter"
-            else -> "+$lighterReps ${ModeCombos.label(assist)}"
-        }
+        /** "+3 Burnout"; empty with no lighter reps. */
+        fun text(): String = if (lighterReps <= 0 || assist == null) "" else "+$lighterReps ${ModeCombos.label(assist)}"
 
         companion object { val NONE = Shown(0, 0, null, false) }
     }

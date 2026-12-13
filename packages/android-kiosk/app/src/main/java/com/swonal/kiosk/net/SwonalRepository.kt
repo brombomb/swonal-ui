@@ -3623,7 +3623,7 @@ class SwonalRepository(
     private data class SetClaim(val generation: Long, val sessionId: String?)
 
     /** The current set's held count (with its lighter reps and their volume), and the claim a log queued for it now carries. */
-    private data class CurrentSet(val reps: Int, val claim: SetClaim, val lighterReps: Int = 0, val lighterVolumeLb: Double = 0.0)
+    private data class CurrentSet(val reps: Int, val claim: SetClaim, val lighterReps: Int, val lighterVolumeLb: Double)
 
     /**
      * Apply a change of user, routine step or exercise to the held count now instead of on the next
@@ -3666,7 +3666,7 @@ class SwonalRepository(
         dismissRepPromptLocked()
     }
 
-    /** Show the held count ([setRepCountFlow]) and the lifter's correction in it. Under [telemetryLock]. */
+    /** Show the held count ([setRepCountFlow]), the lifter's correction in it, and its lighter reps ([lighterRepsFlow]). Under [telemetryLock]. */
     private fun publishSetRepsLocked() {
         _setRepCountFlow.value = setRepTracker.setReps
         _setRepAdjustmentFlow.value = setRepTracker.adjustment
@@ -3674,7 +3674,7 @@ class SwonalRepository(
         _setRepReleaseLogPendingFlow.value = releaseLogPendingLocked()
         // Allocates only when what is shown changes (this runs on every frame)
         val lighter = AssistedRepTracker.shownLighter(setRepTracker.setReps, assistedRepTracker.lighterRepsFor(setRepTracker.generation))
-        val assist = if (lighter > 0) assistedRepTracker.lighterAssist ?: assistedRepTracker.frameAssist else null
+        val assist = if (lighter > 0) assistedRepTracker.lighterAssist else null
         val slot = lighter > 0 || assistedRepTracker.frameAssist != null
         val full = setRepTracker.setReps - lighter
         val shown = _lighterRepsFlow.value
