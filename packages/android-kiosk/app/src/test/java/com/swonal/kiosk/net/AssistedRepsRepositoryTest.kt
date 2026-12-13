@@ -96,12 +96,14 @@ class AssistedRepsRepositoryTest {
         mockDaemon.stop()
     }
 
-    private fun frame(on: Boolean, reps: Int = 0, lb: Double = 20.0, mode: String = "burnout", base: Double? = null) {
+    private fun frame(
+        on: Boolean, reps: Int = 0, lb: Double = 20.0, mode: String = "burnout", base: Double? = null, spotted: Double? = null
+    ) {
         clockMs += FRAME_MS
         repo.handleLocalTelemetryFrame(
             TelemetryFrame(
                 weightEnabled = on, repCount = reps, targetWeightLb = lb, profileMode = mode,
-                motorBaseWeightLb = if (on) base else null
+                motorBaseWeightLb = if (on) base else null, spottedWeightLb = if (on) spotted else null
             )
         )
     }
@@ -178,6 +180,29 @@ class AssistedRepsRepositoryTest {
         assertEquals(5, loggedSets.single().int("assistedReps"))
         awaitTrue("AUTO weight saved") { savedPref(8)?.lastReps == 10 }
         assertEquals(22.0, savedPref(8)?.weightLb)
+    }
+
+    @Test
+    fun `Spotter reps the motor reports as spotted are saved apart, at the weight lifted`() {
+        startBench(targetReps = 8)
+        // A daemon that keeps the base at the target and reports the help as spotted weight
+        var board = 0
+        frame(on = false, mode = "spotter")
+        repeat(SETTLE_FRAMES) { frame(on = true, mode = "spotter", base = 20.0, spotted = 0.0) }
+        repeat(12) { i ->
+            val spotted = if (i < 8) 0.0 else 6.0
+            repeat(4) { frame(on = true, reps = board, mode = "spotter", base = 20.0, spotted = spotted) }
+            board++
+            frame(on = true, reps = board, mode = "spotter", base = 20.0, spotted = 0.0)
+        }
+        assertEquals(AssistedRepTracker.Shown(8, 4, "spotter", true), repo.lighterRepsFlow.value)
+        frame(on = false, mode = "spotter")
+        awaitTrue("set logged") { loggedSets.isNotEmpty() }
+        assertEquals(8, loggedSets.single().int("repsCompleted"))
+        assertEquals(4, loggedSets.single().int("assistedReps"))
+        assertEquals(56.0, loggedSets.single().double("assistedVolumeLb"))
+        awaitTrue("AUTO weight saved") { savedPref(8)?.lastReps == 8 }
+        assertEquals(20.0, savedPref(8)?.weightLb)
     }
 
     @Test

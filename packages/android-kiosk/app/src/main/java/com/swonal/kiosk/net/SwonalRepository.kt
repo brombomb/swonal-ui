@@ -1537,7 +1537,7 @@ class SwonalRepository(
      * Guarded by [telemetryLock].
      */
     private var consumedReps = 0
-    /** The lighter reps among [consumedReps] ([AssistedRepTracker]). Guarded by [telemetryLock]. */
+    /** The set's lighter reps at that log, uncapped like the count a release subtracts them from. Guarded by [telemetryLock]. */
     private var consumedLighterReps = 0
     private var consumedRepsGeneration = -1L
 
@@ -6551,8 +6551,9 @@ class SwonalRepository(
         val ownReps = if (consumed) setReps - consumedReps else setReps
         if (ownReps <= 0 || !repsCountedThisLift) return
         // Only full-weight reps count toward Auto-Adjust's rep goal (a +1 by hand is a full rep)
-        val lighter = assistedRepTracker.lighterRepsFor(setRepTracker.generation) - (if (consumed) consumedLighterReps else 0)
-        val fullReps = AssistedRepTracker.split(ownReps, lighter, 0.0).fullReps
+        val fullReps = AssistedRepTracker.releasedFullReps(
+            ownReps, assistedRepTracker.lighterRepsFor(setRepTracker.generation), if (consumed) consumedLighterReps else 0
+        )
         val liftId = liftSeq.get().takeIf { it != 0L } ?: return
         val lifter = ui.activeUser ?: return
         val exercise = ui.activeExercise ?: return
@@ -6641,7 +6642,7 @@ class SwonalRepository(
             // set's; after a re-engage, the newer lift's: nothing is recorded.
             if (liftSeq.compareAndSet(at.liftId, at.liftId + 1) && setRepTracker.generation == setGenerationAtLog) {
                 consumedReps = setRepTracker.setReps
-                consumedLighterReps = AssistedRepTracker.shownLighter(consumedReps, assistedRepTracker.lighterRepsFor(setRepTracker.generation))
+                consumedLighterReps = assistedRepTracker.lighterRepsFor(setRepTracker.generation)
                 consumedRepsGeneration = setRepTracker.generation
             }
         }

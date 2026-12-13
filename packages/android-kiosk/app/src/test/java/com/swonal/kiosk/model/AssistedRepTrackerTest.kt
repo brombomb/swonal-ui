@@ -144,7 +144,7 @@ class AssistedRepTrackerTest {
     }
 
     @Test
-    fun `a lighter rep's weight never goes below 0 or above the target`() {
+    fun `a lighter rep's weight never goes below 0`() {
         val s = Sim()
         s.engage()
         s.rep(base = -5.0)
@@ -374,6 +374,37 @@ class AssistedRepTrackerTest {
         s.rep(base = 70.0)
         assertEquals(5, s.reps.setReps)
         assertEquals(1, s.lighter)
+    }
+
+    @Test
+    fun `a release after a mid-lift log that left the set counting weighs only the lighter reps after the log`() {
+        val s = Sim()
+        s.engage()
+        s.fullReps(3)
+        s.lighterReps(2, base = 70.0)
+        // A log the set kept counting after: the repository records its reps and the set's lighter reps then
+        val gen = s.reps.generation
+        val loggedReps = s.reps.setReps
+        val loggedLighter = s.assisted.lighterRepsFor(gen)
+        assertEquals(5, loggedReps)
+        assertEquals(2, loggedLighter)
+        // 1 full and 2 lighter reps more in the same set, then released
+        s.fullReps(1)
+        s.lighterReps(2, base = 70.0)
+        assertEquals(gen, s.reps.generation)
+        assertEquals(8, s.reps.setReps)
+        assertEquals(4, s.assisted.lighterRepsFor(gen))
+        // The release's own 3 reps: the logged lighter reps are not counted against them again
+        assertEquals(1, AssistedRepTracker.releasedFullReps(s.reps.setReps - loggedReps, s.assisted.lighterRepsFor(gen), loggedLighter))
+        // Only full reps after the log: all of them full
+        assertEquals(2, AssistedRepTracker.releasedFullReps(2, 2, 2))
+        // Nothing logged before: every lighter rep in the set counts
+        assertEquals(4, AssistedRepTracker.releasedFullReps(8, 4, 0))
+        // 5 lighter reps, -1 by hand, logged (4 reps, 5 lighter then), then 1 full rep: that rep is full
+        assertEquals(1, AssistedRepTracker.releasedFullReps(1, 5, 5))
+        // Never below 0 or above the release's own reps
+        assertEquals(0, AssistedRepTracker.releasedFullReps(1, 4, 0))
+        assertEquals(3, AssistedRepTracker.releasedFullReps(3, 2, 3))
     }
 
     @Test

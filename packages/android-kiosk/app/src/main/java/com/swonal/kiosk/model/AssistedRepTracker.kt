@@ -2,7 +2,6 @@ package com.swonal.kiosk.model
 
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.round
 
 /**
  * Which reps of the current set an assist (Spotter, Burnout) made lighter, from the motor's own base
@@ -18,8 +17,8 @@ import kotlin.math.round
  *   engagement's first frames (before [SETTLE_MS] and its first rep) are only checked: if they already
  *   read lighter [DEBOUNCE_FRAMES] times in a row, the fields can't be trusted and nothing more of
  *   that engagement is judged.
- * - It follows [SetRepTracker]'s held count: a new set ([SetRepTracker.generation]) or a new count
- *   ([SetRepTracker.countStarts]: latest engagement wins) starts at 0. Readers cap it at the count
+ * - It follows [SetRepTracker]'s held count: a new set ([SetRepTracker.generation]), a new count
+ *   ([SetRepTracker.countStarts]: latest engagement wins) or a board count that drops starts at 0. Readers cap it at the count
  *   ([shownLighter], [split]): it only moves reps from full to lighter, never adds a rep or raises a
  *   weight. [onFrame] allocates nothing (30 Hz). Not thread-safe: SwonalRepository calls it under
  *   its telemetry lock.
@@ -140,7 +139,7 @@ class AssistedRepTracker {
     /** A logged set's reps: [fullReps] count toward the goal; [assistedReps] null when none. */
     data class Split(val fullReps: Int, val assistedReps: Int?, val assistedVolumeLb: Double?)
 
-    /** What COMPLETED REPS shows: the full reps, and beside them the lighter reps and the assist's name. */
+    /** What COMPLETED REPS shows: the full reps, the lighter reps and the assist's name; [slot]: keep the label's room (the mode has an assist). */
     data class Shown(val fullReps: Int, val lighterReps: Int, val assist: String?, val slot: Boolean) {
         /** "+3 Burnout"; empty with no lighter reps. */
         fun text(): String = if (lighterReps <= 0 || assist == null) "" else "+$lighterReps ${ModeCombos.label(assist)}"
@@ -158,15 +157,18 @@ class AssistedRepTracker {
         /**
          * Splits [loggedReps] (held, typed or corrected) into full and lighter reps: a rep added by hand
          * is full, one taken away is a full one first, never more lighter reps than logged. The lighter
-         * volume shrinks in proportion when fewer are kept, rounded to 0.1 lb.
+         * volume shrinks in proportion when fewer are kept, rounded to 0.1 lb (halves up).
          */
         fun split(loggedReps: Int, lighterReps: Int, lighterVolumeLb: Double): Split {
             val logged = loggedReps.coerceAtLeast(0)
             val lighter = min(lighterReps, logged).coerceAtLeast(0)
             if (lighter == 0) return Split(logged, null, null)
             val volume = lighterVolumeLb.coerceAtLeast(0.0) * lighter / lighterReps
-            return Split(logged - lighter, lighter, round(volume * 10.0) / 10.0)
+            return Split(logged - lighter, lighter, Math.round(volume * 10.0) / 10.0)
         }
+
+        /** The full reps among a release's [ownReps]: the set's [lighterReps] less those a mid-lift log took ([loggedLighter]). */
+        fun releasedFullReps(ownReps: Int, lighterReps: Int, loggedLighter: Int): Int = split(ownReps, lighterReps - loggedLighter, 0.0).fullReps
 
         /** What COMPLETED REPS shows for [setReps] with [lighterReps] held: never more than the count. */
         fun shownLighter(setReps: Int, lighterReps: Int): Int = min(lighterReps, setReps).coerceAtLeast(0)
