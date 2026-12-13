@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 import time
-from typing import Dict, Tuple, Union
+from typing import Dict, Optional, Tuple, Union
 
 
 class MockMotorSimulator:
@@ -26,6 +26,10 @@ class MockMotorSimulator:
         }
         self._tilt_delta: float = 0.0
         self._tilt_until: float = 0.0
+        # The motor's base and spotted weights (frame motor_base_weight_lb / spotted_weight_lb)
+        # from the last step: set while the weight is on with Spotter or Burnout, else None.
+        self.last_base_weight_lb: Optional[float] = None
+        self.last_spotted_weight_lb: Optional[float] = None
 
     def set_arm_positions(
         self,
@@ -80,6 +84,8 @@ class MockMotorSimulator:
         """
         self.sim_time += dt
         rep_completed = False
+        self.last_base_weight_lb = None
+        self.last_spotted_weight_lb = None
 
         if not weight_enabled:
             self.rep_progress = 0.0
@@ -96,24 +102,24 @@ class MockMotorSimulator:
         base_pos = 15.0 + extension * 145.0
         vel = math.cos(self.rep_progress - math.pi / 2.0) * 35.0
 
+        # Spotter / Burnout alone, or on a weight mode ("chains+burnout"): the weight mode's curve
+        # first, then the assist's factor on it. The bridge only passes profiles it accepted (its
+        # _profile_parts can't be imported here: motor_bridge imports this module).
+        weight_mode, assist = profile_mode, None
+        if profile_mode in ("spotter", "burnout"):
+            weight_mode, assist = "standard", profile_mode
+        elif "+" in profile_mode:
+            weight_mode, assist = profile_mode.split("+", 1)
+
         applied = float(target_weight_lb)
-        if profile_mode == "eccentric":
+        if weight_mode == "eccentric":
             # Add modifier percentage during lowering (negative velocity) phase
             if vel < 0:
                 applied = target_weight_lb * (1.0 + modifier_pct / 100.0)
-        elif profile_mode == "chains":
+        elif weight_mode == "chains":
             # Progressive accommodating resistance increasing with cable extension
             applied = target_weight_lb * (1.0 + extension * (modifier_pct / 100.0))
-        elif profile_mode == "spotter":
-            # Simulated spotter assist when velocity drops near peak/bottom stall
-            if abs(vel) < 6.0 and extension > 0.2:
-                applied = max(self.min_weight, target_weight_lb * 0.85)
-        elif profile_mode == "burnout":
-            # Gradually taper weight after initial reps to model burnout drop sets
-            drop_steps = max(0, current_rep_count - 2)
-            taper_factor = max(0.5, 1.0 - drop_steps * 0.05)
-            applied = max(self.min_weight, target_weight_lb * taper_factor)
-        elif profile_mode == "smart_flex":
+        elif weight_mode == "smart_flex":
             # The mock's placeholder, not Tonal's curve: the motor firmware shapes Smart
             # Flex's added load, and that shape hasn't been measured. A sine bump peaking
             # at +min(60, modifier_pct)% mid-ROM.
@@ -149,6 +155,22 @@ class MockMotorSimulator:
             mod = min(60, modifier_pct) / 100.0
             if vel < 0:
                 applied = max(self.min_weight, target_weight_lb * max(0.4, 1.0 - mod))
+
+        assist_factor = 1.0
+        if assist == "spotter":
+            # Simulated spotter assist when velocity drops near peak/bottom stall
+            if abs(vel) < 6.0 and extension > 0.2:
+                assist_factor = 0.85
+        elif assist == "burnout":
+            # Gradually taper weight after initial reps to model burnout drop sets
+            drop_steps = max(0, current_rep_count - 2)
+            assist_factor = max(0.5, 1.0 - drop_steps * 0.05)
+        if assist is not None:
+            applied = max(self.min_weight, applied * assist_factor)
+            self.last_base_weight_lb = round(
+                max(self.min_weight, target_weight_lb * assist_factor), 1
+            )
+            self.last_spotted_weight_lb = 0.0
 
         applied = min(self.max_weight, max(self.min_weight, applied))
 

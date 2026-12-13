@@ -344,6 +344,8 @@ async def get_health():
         "minimum_resistance_lb": motor.min_weight,
         "maximum_resistance_lb": motor.max_weight,
         "experimental_modes_enabled": motor.experimental_modes_enabled,
+        # set_weight takes Spotter or Burnout on Eccentric, Chains or Smart Flex ("chains+burnout").
+        "composite_modes": True,
     }
 
 

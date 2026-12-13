@@ -13,7 +13,7 @@ import struct
 import threading
 import time
 import weakref
-from typing import Any, Callable, Dict, Optional, Union
+from typing import Any, Callable, Dict, Optional, Tuple, Union
 
 from pydantic import BaseModel, Field
 
@@ -37,7 +37,17 @@ EXPERIMENTAL_PROFILES = {
     "reverse_chains",
     "eccentric_reduction",
 }
-MODIFIER_PROFILES = {"eccentric", "chains", "smart_flex"} | EXPERIMENTAL_PROFILES
+# Spotter or Burnout on a weight mode, as one profile: "<weight mode>+<assist>" (chains+burnout).
+# The assist only adds its flags to the weight mode's profile (ResistanceProfile.for_mode's
+# assist): base, modifier, cap and peak are the weight mode's. Experimental modes never combine.
+ASSIST_PROFILES = ("spotter", "burnout")
+COMPOSITE_PROFILES = {
+    weight + "+" + assist
+    for weight in ("eccentric", "chains", "smart_flex")
+    for assist in ASSIST_PROFILES
+}
+STANDARD_PROFILES |= COMPOSITE_PROFILES
+MODIFIER_PROFILES = {"eccentric", "chains", "smart_flex"} | COMPOSITE_PROFILES | EXPERIMENTAL_PROFILES
 VALID_PROFILES = STANDARD_PROFILES | EXPERIMENTAL_PROFILES
 
 MSG_CART_POSITION = 0x1020
@@ -185,6 +195,24 @@ def _profile_peak_lb(weight_lb: float, profile: str, modifier_pct: int) -> float
     return (base_tenths + modifier_tenths) / 10.0
 
 
+def _profile_parts(profile: str) -> Tuple[str, Optional[str]]:
+    """(weight mode, assist) of an accepted profile: "chains+burnout" -> ("chains", "burnout").
+
+    Any other profile, the lone "spotter" and "burnout" included, is its own weight mode with
+    no assist.
+    """
+    if profile in COMPOSITE_PROFILES:
+        weight, assist = profile.split("+", 1)
+        return weight, assist
+    return profile, None
+
+
+def _engaged_reading_lb(sample: Any, name: str, engaged: bool) -> Optional[float]:
+    """A motor telemetry weight field, in lb, while the board reads engaged; else None."""
+    value = getattr(sample, name, None) if engaged else None
+    return None if value is None else round(float(value), 1)
+
+
 def _is_accessory_button_press(payload: bytes) -> bool:
     """True only for a handle/bar button press in a 0x2003 frame (see _on_swolectl_frame).
 
@@ -302,6 +330,11 @@ class TelemetryFrame(BaseModel):
     right_cable: CableState = Field(default_factory=CableState)
     arm_positions: ArmPositions = Field(default_factory=ArmPositions)
     link_lost: bool = False  # True while the motor board link is down (values are not live)
+    # The motor's own base weight (telemetry word 3) and spotted weight (word 7), lb: on hardware
+    # frames while the board reads engaged; the mock fills them while an assist is on. Else None.
+    # What they show under Spotter / Burnout has not been measured on a Tonal.
+    motor_base_weight_lb: Optional[float] = None
+    spotted_weight_lb: Optional[float] = None
 
 
 # expected_accessory after a daemon restart when the kept declaration can't be read: matches no
@@ -1642,9 +1675,10 @@ class MotorBridge:
         if not math.isfinite(weight_lb):
             raise ValueError(f"Non-finite resistance requested: {weight_lb}")
 
+        weight_mode, assist = _profile_parts(profile)
         effective_mod = (
             min(60, modifier_pct)
-            if (profile in ("eccentric", "smart_flex") or profile in EXPERIMENTAL_PROFILES)
+            if (weight_mode in ("eccentric", "smart_flex") or profile in EXPERIMENTAL_PROFILES)
             else modifier_pct
         )
         multiplier = 1.0 + (
@@ -1695,7 +1729,7 @@ class MotorBridge:
                             "reverse_chains": ResistanceMode.REVERSE_CHAINS,
                             "eccentric_reduction": ResistanceMode.ECCENTRIC_REDUCTION,
                         }
-                        sw_mode = mode_map.get(self.profile_mode, ResistanceMode.BASIC)
+                        sw_mode = mode_map.get(weight_mode, ResistanceMode.BASIC)
                         intensity = float(self.modifier_pct)
                         if sw_mode is not ResistanceMode.CHAINS:
                             intensity = min(60.0, intensity)
@@ -1704,6 +1738,7 @@ class MotorBridge:
                             sw_mode,
                             intensity_percent=intensity,
                             allow_experimental=self.experimental_modes_enabled,
+                            assist=mode_map[assist] if assist is not None else None,
                         )
                         await _finish_even_if_cancelled(
                             _invoke_controller(self._controller.configure_resistance, profile_obj)
@@ -1717,6 +1752,10 @@ class MotorBridge:
                             )
                         )
                 elif hasattr(self._controller, "set_profile") and callable(self._controller.set_profile):
+                    if assist is not None:
+                        # A mode-name controller: it may not know a combined mode, so none is
+                        # sent (the weight state is put back below).
+                        raise ValueError(f"Unsupported resistance profile: {profile}")
                     await _finish_even_if_cancelled(
                         _invoke_controller(
                             self._controller.set_profile,
@@ -3825,6 +3864,8 @@ class MotorBridge:
                     load_lb=round(applied / 2.0, 1) if hw_enabled else 0.0,
                 ),
                 arm_positions=arm_positions,
+                motor_base_weight_lb=_engaged_reading_lb(motor_t, "base_weight_lb", hw_enabled),
+                spotted_weight_lb=_engaged_reading_lb(motor_t, "spotted_weight_lb", hw_enabled),
             )
         return TelemetryFrame(
             type="telemetry",
@@ -3887,6 +3928,8 @@ class MotorBridge:
                         load_lb=round(applied / 2.0, 1) if self.weight_enabled else 0.0,
                     ),
                     arm_positions=ArmPositions(**self._mock_sim.arm_positions),
+                    motor_base_weight_lb=self._mock_sim.last_base_weight_lb,
+                    spotted_weight_lb=self._mock_sim.last_spotted_weight_lb,
                 )
                 self._emit_event(frame.model_dump())
         except asyncio.CancelledError:

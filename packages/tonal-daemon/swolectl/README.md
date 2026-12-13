@@ -13,3 +13,4 @@ Because `tonal-daemon` executes from `packages/tonal-daemon` (`python3 -m src.ma
 - `UPSTREAM_COMMIT` pins the exact `d4l3k/swolectl` commit SHA currently synced into this directory.
 - `.github/workflows/watch-swolectl.yml` runs weekly (and on manual dispatch) to compare `UPSTREAM_COMMIT` against `d4l3k/swolectl:main` and opens/updates a tracking GitHub Issue whenever upstream commits are available to review and port.
 - When porting upstream changes, preserve the Python 3.8 compatibility shims above and run `cd packages/tonal-daemon && ruff check src tests && pytest -q` before updating `UPSTREAM_COMMIT`.
+- Also keep the local `assist` parameter of `ResistanceProfile.for_mode` (not upstream): it adds the Spotter or drop-set (Burnout) flags to a Basic, Chains, Eccentric or Smart Flex profile, for the daemon's combined modes such as `chains+burnout`.
