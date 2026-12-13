@@ -222,9 +222,17 @@ class SetLogAssistedRepsDbTest {
             val pull = """{"serverTimeMs":10,"setLogs":[${row("srv-old", "")},${row("srv-new", ",\"assistedReps\":600,\"assistedVolumeLb\":99999.0")}]}"""
             db.applyPulledSync(SwonalJson.decodeFromString(SyncPullResponse.serializer(), pull))
             assertEquals(listOf<Any?>(null, null), db.assistedColumns("srv-old"))
-            // 490 lighter reps fit beside 10 full ones; the stored volume is bounded by 490 x 200 lb, not the
-            // set's weight (a peer may have edited the weight since: the volume caps it, see below).
-            assertEquals(listOf<Any?>(490, 98_000.0), db.assistedColumns("srv-new"))
+            // Stored as sent, each bounded alone (at most 500 reps, 500 x 200 lb): a peer may have edited the
+            // set since, and the volume and exports count only what the 500-rep cap leaves.
+            assertEquals(listOf<Any?>(500, 99_999.0), db.assistedColumns("srv-new"))
+
+            // An existing set's columns aren't changed by a later row of the same set (only an insert
+            // writes them; filling them would also need the set's volume recomputed on every peer).
+            val fill = """{"serverTimeMs":11,"setLogs":[${row("srv-old", ",\"assistedReps\":4,\"assistedVolumeLb\":160.0")},${row("srv-new", ",\"assistedReps\":2,\"assistedVolumeLb\":80.0")}]}"""
+            db.applyPulledSync(SwonalJson.decodeFromString(SyncPullResponse.serializer(), fill))
+            assertEquals(listOf<Any?>(null, null), db.assistedColumns("srv-old"))
+            assertEquals(listOf<Any?>(500, 99_999.0), db.assistedColumns("srv-new"))
+            assertEquals(500.0, db.storedSet("srv-old").volumeLb)
         } finally {
             db.close()
         }
