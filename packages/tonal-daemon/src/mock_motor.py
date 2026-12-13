@@ -5,6 +5,8 @@ import math
 import time
 from typing import Dict, Optional, Tuple, Union
 
+from src.profile_modes import ASSIST_PROFILES, profile_parts
+
 
 class MockMotorSimulator:
     """Simulates 30Hz Tonal V1 cable positions, velocities, rep cycles, and dynamic modes."""
@@ -103,13 +105,10 @@ class MockMotorSimulator:
         vel = math.cos(self.rep_progress - math.pi / 2.0) * 35.0
 
         # Spotter / Burnout alone, or on a weight mode ("chains+burnout"): the weight mode's curve
-        # first, then the assist's factor on it. The bridge only passes profiles it accepted (its
-        # _profile_parts can't be imported here: motor_bridge imports this module).
-        weight_mode, assist = profile_mode, None
-        if profile_mode in ("spotter", "burnout"):
-            weight_mode, assist = "standard", profile_mode
-        elif "+" in profile_mode:
-            weight_mode, assist = profile_mode.split("+", 1)
+        # first, then the assist's factor on it.
+        weight_mode, assist = profile_parts(profile_mode)
+        if weight_mode in ASSIST_PROFILES:
+            weight_mode, assist = "standard", weight_mode
 
         applied = float(target_weight_lb)
         if weight_mode == "eccentric":
@@ -127,31 +126,31 @@ class MockMotorSimulator:
             applied = target_weight_lb * (1.0 + peak_curve * (min(60, modifier_pct) / 100.0))
         # The experimental curves below are also the mock's guesses, from the firmware modes'
         # names; none has been measured on the motor.
-        elif profile_mode == "bell_eccentric":
+        elif weight_mode == "bell_eccentric":
             mod = min(60, modifier_pct) / 100.0
             curve = math.sin(extension * math.pi)
             ecc_boost = 1.0 if vel < 0 else 0.65
             applied = target_weight_lb * (1.0 + curve * mod * ecc_boost)
-        elif profile_mode == "reverse_chains":
+        elif weight_mode == "reverse_chains":
             mod = min(60, modifier_pct) / 100.0
             applied = target_weight_lb * (1.0 + (1.0 - extension) * mod)
-        elif profile_mode == "reverse_chains_eccentric":
+        elif weight_mode == "reverse_chains_eccentric":
             mod = min(60, modifier_pct) / 100.0
             ecc_boost = 1.0 if vel < 0 else 0.65
             applied = target_weight_lb * (1.0 + (1.0 - extension) * mod * ecc_boost)
-        elif profile_mode == "chains_eccentric":
+        elif weight_mode == "chains_eccentric":
             mod = min(60, modifier_pct) / 100.0
             ecc_boost = 1.0 if vel < 0 else 0.65
             applied = target_weight_lb * (1.0 + extension * mod * ecc_boost)
-        elif profile_mode == "quadratic_eccentric":
+        elif weight_mode == "quadratic_eccentric":
             mod = min(60, modifier_pct) / 100.0
             ecc_boost = 1.0 if vel < 0 else 0.65
             applied = target_weight_lb * (1.0 + (extension * extension) * mod * ecc_boost)
-        elif profile_mode == "perturbation":
+        elif weight_mode == "perturbation":
             mod = min(60, modifier_pct) / 100.0
             osc = (math.sin(self.sim_time * 12.566) + 1.0) * 0.5
             applied = target_weight_lb * (1.0 + osc * mod)
-        elif profile_mode == "eccentric_reduction":
+        elif weight_mode == "eccentric_reduction":
             mod = min(60, modifier_pct) / 100.0
             if vel < 0:
                 applied = max(self.min_weight, target_weight_lb * max(0.4, 1.0 - mod))

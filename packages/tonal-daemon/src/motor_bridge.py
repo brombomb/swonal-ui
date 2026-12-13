@@ -13,7 +13,7 @@ import struct
 import threading
 import time
 import weakref
-from typing import Any, Callable, Dict, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Optional, Union
 
 from pydantic import BaseModel, Field
 
@@ -21,13 +21,19 @@ if not hasattr(BaseModel, "model_dump"):
     BaseModel.model_dump = BaseModel.dict  # type: ignore[attr-defined]
 
 from src.mock_motor import MockMotorSimulator
+from src.profile_modes import COMPOSITE_PROFILES, profile_parts
 
 logger = logging.getLogger("tonal-daemon.motor")
 
 # What the kiosk/companion says is attached; the Tonal does not detect attachments. It only
 # changes behaviour in one place: the bar-tilt cutout runs with BAR and nothing else.
 VALID_ACCESSORIES = {"HANDLES", "BAR", "ROPE", "ANKLE_STRAPS", "BODYWEIGHT"}
-STANDARD_PROFILES = {"standard", "eccentric", "chains", "spotter", "burnout", "smart_flex"}
+# A combined profile ("chains+burnout", see src/profile_modes.py) is its weight mode's profile
+# with the assist's flags added (ResistanceProfile.for_mode's assist): base, modifier, cap and
+# peak are the weight mode's. Experimental modes never combine.
+STANDARD_PROFILES = {
+    "standard", "eccentric", "chains", "spotter", "burnout", "smart_flex"
+} | COMPOSITE_PROFILES
 EXPERIMENTAL_PROFILES = {
     "bell_eccentric",
     "reverse_chains_eccentric",
@@ -37,16 +43,6 @@ EXPERIMENTAL_PROFILES = {
     "reverse_chains",
     "eccentric_reduction",
 }
-# Spotter or Burnout on a weight mode, as one profile: "<weight mode>+<assist>" (chains+burnout).
-# The assist only adds its flags to the weight mode's profile (ResistanceProfile.for_mode's
-# assist): base, modifier, cap and peak are the weight mode's. Experimental modes never combine.
-ASSIST_PROFILES = ("spotter", "burnout")
-COMPOSITE_PROFILES = {
-    weight + "+" + assist
-    for weight in ("eccentric", "chains", "smart_flex")
-    for assist in ASSIST_PROFILES
-}
-STANDARD_PROFILES |= COMPOSITE_PROFILES
 MODIFIER_PROFILES = {"eccentric", "chains", "smart_flex"} | COMPOSITE_PROFILES | EXPERIMENTAL_PROFILES
 VALID_PROFILES = STANDARD_PROFILES | EXPERIMENTAL_PROFILES
 
@@ -195,18 +191,6 @@ def _profile_peak_lb(weight_lb: float, profile: str, modifier_pct: int) -> float
     return (base_tenths + modifier_tenths) / 10.0
 
 
-def _profile_parts(profile: str) -> Tuple[str, Optional[str]]:
-    """(weight mode, assist) of an accepted profile: "chains+burnout" -> ("chains", "burnout").
-
-    Any other profile, the lone "spotter" and "burnout" included, is its own weight mode with
-    no assist.
-    """
-    if profile in COMPOSITE_PROFILES:
-        weight, assist = profile.split("+", 1)
-        return weight, assist
-    return profile, None
-
-
 def _engaged_reading_lb(sample: Any, name: str, engaged: bool) -> Optional[float]:
     """A motor telemetry weight field, in lb, while the board reads engaged; else None."""
     value = getattr(sample, name, None) if engaged else None
@@ -331,7 +315,8 @@ class TelemetryFrame(BaseModel):
     arm_positions: ArmPositions = Field(default_factory=ArmPositions)
     link_lost: bool = False  # True while the motor board link is down (values are not live)
     # The motor's own base weight (telemetry word 3) and spotted weight (word 7), lb: on hardware
-    # frames while the board reads engaged; the mock fills them while an assist is on. Else None.
+    # frames while the board reads engaged; on mock frames while the weight is on with Spotter or
+    # Burnout (alone or combined). Else None.
     # What they show under Spotter / Burnout has not been measured on a Tonal.
     motor_base_weight_lb: Optional[float] = None
     spotted_weight_lb: Optional[float] = None
@@ -1675,7 +1660,16 @@ class MotorBridge:
         if not math.isfinite(weight_lb):
             raise ValueError(f"Non-finite resistance requested: {weight_lb}")
 
-        weight_mode, assist = _profile_parts(profile)
+        weight_mode, assist = profile_parts(profile)
+        if (
+            assist is not None
+            and self._controller
+            and not self.mock_mode
+            and not callable(getattr(self._controller, "configure_resistance", None))
+        ):
+            # Only a swolectl profile carries the assist; a mode-name controller (set_profile)
+            # may not know a combined mode.
+            raise ValueError(f"Unsupported resistance profile: {profile}")
         effective_mod = (
             min(60, modifier_pct)
             if (weight_mode in ("eccentric", "smart_flex") or profile in EXPERIMENTAL_PROFILES)
@@ -1745,6 +1739,8 @@ class MotorBridge:
                         )
                         written = True
                     except ImportError:
+                        if assist is not None:  # never half a combined mode
+                            raise ValueError(f"Unsupported resistance profile: {profile}") from None
                         # A weight only, no mode: it doesn't replace the board's profile.
                         await _finish_even_if_cancelled(
                             _invoke_controller(
@@ -1752,10 +1748,6 @@ class MotorBridge:
                             )
                         )
                 elif hasattr(self._controller, "set_profile") and callable(self._controller.set_profile):
-                    if assist is not None:
-                        # A mode-name controller: it may not know a combined mode, so none is
-                        # sent (the weight state is put back below).
-                        raise ValueError(f"Unsupported resistance profile: {profile}")
                     await _finish_even_if_cancelled(
                         _invoke_controller(
                             self._controller.set_profile,

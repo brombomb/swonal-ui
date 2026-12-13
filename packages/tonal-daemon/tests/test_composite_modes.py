@@ -7,6 +7,7 @@ mode's. Experimental modes never combine.
 
 import asyncio
 import math
+import sys
 from types import SimpleNamespace
 from typing import List
 
@@ -262,6 +263,18 @@ async def test_a_mode_name_controller_is_never_sent_a_composite():
     assert (bridge.target_weight_lb, bridge.profile_mode, bridge.modifier_pct) == (40.0, "chains", 25)
 
 
+async def test_without_swolectl_a_composite_is_refused_not_sent_as_a_weight(monkeypatch):
+    ctrl = _ProfileRecorder()
+    bridge = MotorBridge(_config(mock_mode=False), controller=ctrl)
+    monkeypatch.setitem(sys.modules, "swolectl.messages", None)  # the import raises ImportError
+    with pytest.raises(ValueError, match="Unsupported resistance profile: chains\\+spotter"):
+        await bridge.set_target_weight(60.0, "chains+spotter", 50)
+    assert ctrl.sent == []
+    assert bridge.profile_mode == "standard"
+    await bridge.set_target_weight(60.0, "chains", 50)  # a lone mode: the weight only, as before
+    assert ctrl.sent == [60.0]
+
+
 async def test_an_app_composite_load_is_refused_while_engaged():
     bridge = MotorBridge(_config(mock_mode=True))
     await bridge.enable_resistance()
@@ -412,6 +425,25 @@ def test_mock_lone_spotter_and_burnout_are_unchanged():
     assert _mock_step("burnout", LIFTING, reps=6)[0] == 80.0
     assert _mock_step("burnout", LIFTING, reps=40)[0] == 50.0
     assert _mock_step("burnout", LIFTING, target=8.0, reps=40)[0] == 5.0  # never below minimum
+
+
+@pytest.mark.parametrize(
+    "profile, phase, applied",
+    [
+        ("standard", LOWERING, 100.0),
+        ("eccentric", LOWERING, 150.0),
+        ("eccentric", LIFTING, 100.0),
+        ("chains", LIFTING, 125.0),
+        ("chains", STALL, 150.0),
+        ("smart_flex", LIFTING, 150.0),
+        ("bell_eccentric", LOWERING, 150.0),
+        ("bell_eccentric", LIFTING, 132.5),
+        ("reverse_chains", LIFTING, 125.0),
+        ("eccentric_reduction", LOWERING, 50.0),
+    ],
+)
+def test_mock_weight_modes_are_unchanged(profile, phase, applied):
+    assert _mock_step(profile, phase) == (applied, None, None)
 
 
 def test_mock_composites_apply_the_assist_to_the_weight_modes_curve():

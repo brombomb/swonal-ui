@@ -133,10 +133,11 @@ class ResistanceProfile:
         base resistance. Chains supports 0-100%; Eccentric, Smart Flex, and
         experimental ROM curve modes support 0-60%.
 
-        ``assist`` (SPOTTER or DROP_SET) adds that mode's flags and drop-set
-        fields to the profile of ``mode``, which must then be BASIC, CHAINS,
-        ECCENTRIC or SMART_FLEX. It leaves base and modifiers, so the peak,
-        unchanged. Any other combination raises ValueError.
+        ``assist`` (SPOTTER or DROP_SET) adds that mode's flags (and, for
+        DROP_SET, its unknown_06/unknown_08 values) to the profile of ``mode``,
+        which must then be BASIC, CHAINS, ECCENTRIC or SMART_FLEX. Base and
+        modifiers, so the peak, stay the weight mode's. Any other combination
+        raises ValueError.
         """
         if assist is not None:
             if not isinstance(assist, ResistanceMode) or assist not in _ASSIST_MODES:
