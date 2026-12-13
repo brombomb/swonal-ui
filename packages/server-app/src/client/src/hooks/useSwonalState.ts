@@ -1592,7 +1592,8 @@ export function useSwonalState() {
       setSelectedExerciseId(exercise.id);
       const pr = personalRecords.find((p) => p.exerciseId === exercise.id);
       const suggested = pr ? Math.max(5, Math.min(200, Math.round((pr.maxWeightLb * 0.85) / 5) * 5)) : null;
-      // A suggested load keeps Spotter or Burnout on, as on the kiosk (freeLiftMode); with none, nothing is sent.
+      // A suggested load keeps Spotter or Burnout on (freeLiftMode); with none, no load or mode is sent (the
+      // attachment still is).
       const mode = freeLiftMode(telemetry.profile_mode);
       // For the lifter shown (whose records these are): the kiosk drops it if another lifter is active by then.
       sendStepIntent(

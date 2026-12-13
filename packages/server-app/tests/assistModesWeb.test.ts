@@ -13,7 +13,8 @@ import {
   pickWeightMode,
   pillModePick,
 } from '../src/client/src/utils/modePicks';
-import { ASSISTS, COMPOSITE_MODES, isComposite, WEIGHT_MODES } from '../src/client/src/utils/modeCombos';
+import { assistPart, ASSISTS, COMPOSITE_MODES, isComposite, WEIGHT_MODES, weightPart } from '../src/client/src/utils/modeCombos';
+import { clampAssistedReps, MAX_SET_REPS } from '../src/server/setVolume';
 import { dynamicModeDefaultPct } from '../src/client/src/utils/units';
 import {
   savesCombinedModes,
@@ -22,7 +23,7 @@ import {
   stepTakesAssist,
   stepWeightModeShown,
 } from '../src/client/src/utils/routineModes';
-import { totalRepsOf } from '../src/client/src/utils/setReps';
+import { MAX_LOGGED_REPS, totalRepsOf } from '../src/client/src/utils/setReps';
 import { executeCoachSuggestedAction, type VoiceActionHandlers } from '../src/client/src/utils/voiceCommands';
 
 // Spotter or Burnout with a weight mode on the web kiosk and the Companion (design D5): weight pills replace the
@@ -100,6 +101,7 @@ describe('Spotter and Burnout pills (pillModePick)', () => {
   it('sends Spotter, Burnout or Standard at 0% when the shown mode carries a stray %', () => {
     expect(pillModePick('standard', 30, 'spotter', true)).toEqual({ mode: 'spotter', modifierPct: 0 });
     expect(pillModePick('spotter', 30, 'spotter', true)).toEqual({ mode: 'standard', modifierPct: 0 });
+    expect(pillModePick('standard', 30, 'burnout', true)).toEqual({ mode: 'burnout', modifierPct: 0 });
   });
 
   it('a weight pill tap is a weight mode pick', () => {
@@ -108,21 +110,32 @@ describe('Spotter and Burnout pills (pillModePick)', () => {
 });
 
 describe('where combining is unavailable', () => {
+  // No combined mode among the shown modes: for one, canCombineModes is always true.
   const currents = [...WEIGHT_MODES, ...ASSISTS, 'CHAINS', 'SPOTTER', 'bell_eccentric', 'turbo'];
   const picks = [...MODE_PILLS, 'bell_eccentric', ...COMPOSITE_MODES];
+  const loadModes = ['eccentric', 'chains', 'smart_flex'];
 
-  it('never sends a combined mode, and a pick that would make one sends what main sent', () => {
+  it('never sends a combined mode, and a pick that would make one sends a single mode', () => {
+    let checked = 0;
     for (const current of currents) {
+      const shownAssist = assistPart(current);
+      const shownLoadMode = loadModes.includes(weightPart(current));
       for (const pick of picks) {
         for (const pickFor of [pillModePick, coachModePick]) {
           const sent = pickFor(current, 25, pick, false);
           expect(isComposite(sent.mode), `${current} -> ${pick}`).toBe(false);
-          const wouldCombine = isComposite(pickFor(current, 25, pick, true).mode) && !isComposite(current);
-          const asked = pick.includes('+') ? pick.slice(0, pick.indexOf('+')) : pick;
-          if (wouldCombine) expect(sent).toEqual({ mode: asked, modifierPct: dynamicModeDefaultPct(asked) });
+          // Worked out from the names, not from the picks: what main sent for a pick that would combine.
+          let expected: string | null = null;
+          if (isComposite(pick)) expected = assistPart(pick); // asked for directly: the lighter part alone
+          else if (loadModes.includes(pick) && shownAssist) expected = pick; // a weight mode: the assist drops
+          else if ((ASSISTS as readonly string[]).includes(pick) && shownLoadMode) expected = pick; // the assist alone
+          if (expected === null) continue;
+          checked += 1;
+          expect(sent, `${current} -> ${pick}`).toEqual({ mode: expected, modifierPct: dynamicModeDefaultPct(expected) });
         }
       }
     }
+    expect(checked).toBe(154);
   });
 
   it('a coach weight mode pick drops the assist', () => {
@@ -285,6 +298,15 @@ describe('workout rep totals (totalRepsOf)', () => {
     expect(totalRepsOf([{ repsCompleted: 495, assistedReps: 12 }])).toBe(500);
     expect(totalRepsOf([{ repsCompleted: 500, assistedReps: 3 }, { repsCompleted: 4, assistedReps: -2 }])).toBe(504);
     expect(totalRepsOf([{ repsCompleted: 4, assistedReps: 2.7 }])).toBe(6);
+  });
+
+  it('matches the server clampAssistedReps for any value', () => {
+    expect(MAX_LOGGED_REPS).toBe(MAX_SET_REPS);
+    for (const a of [null, undefined, NaN, Infinity, -3, 0, 2.7, 12]) {
+      for (const r of [0, 4, 495, 500, 600]) {
+        expect(totalRepsOf([{ repsCompleted: r, assistedReps: a }]), `${r} + ${a}`).toBe(r + (clampAssistedReps(a, r) ?? 0));
+      }
+    }
   });
 });
 

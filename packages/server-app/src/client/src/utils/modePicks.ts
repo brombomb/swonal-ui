@@ -4,9 +4,9 @@ import { dynamicModeDefaultPct } from './units';
 
 // What a mode pick on the web kiosk or the Companion sends, from the mode the daemon reports now. A weight mode
 // replaces the weight part and keeps Spotter or Burnout; Spotter or Burnout turns on beside the weight mode.
-// Experimental modes take no assist (their pills send their own mode, as before). A pick that would make a
-// combined mode while combining isn't available (an older daemon, or a kiosk build that doesn't pass
-// `composite_modes` on) sends the picked mode alone instead, as before combined modes: see [single].
+// Experimental modes take no assist (their pills send their own mode, as before). Where combining isn't available
+// (an older daemon, or a kiosk build that doesn't pass `composite_modes` on), a pick that would make a combined
+// mode sends a single mode instead, as before combined modes: the weight mode picked alone, or the assist alone.
 
 /** The mode pills in order: the weight modes, then Spotter and Burnout. */
 export const MODE_PILLS = [...WEIGHT_MODES, ...ASSISTS];
@@ -45,19 +45,20 @@ const single = (mode: string): ModePick => ({ mode: mode as DynamicMode, modifie
 /**
  * A weight mode picked (Standard included): it replaces the weight part of [current] and keeps its Spotter or
  * Burnout, at the picked mode's default % as before; any other mode is sent lower-cased at its default %. While
- * [canCombine] is false, a pick that would combine sends the weight mode alone (the assist drops).
+ * [canCombine] is false, a pick that would combine sends the weight mode alone (the assist drops), and a combined
+ * mode asked for directly sends its Spotter or Burnout alone (the lighter part).
  */
 export function pickWeightMode(current: string, mode: string, canCombine: boolean): ModePick {
   const weight = mode.toLowerCase();
   const assist = assistPart(current);
   const next = isWeightMode(weight) && assist ? compose(weight, assist) : weight;
-  return single(isComposite(next) && !canCombine ? weightPart(weight) : next);
+  if (!isComposite(next) || canCombine) return single(next);
+  return single(isComposite(weight) ? (assistPart(weight) as string) : weight);
 }
 
 /**
  * Spotter or Burnout ([assist]) turned on beside the weight part of [current], keeping its % (0 for one without a
- * modifier, as before); [toggle] (a pill
- * tap) turns a lit one off instead. In a mode whose weight part isn't Standard, Eccentric, Chains or Smart Flex
+ * modifier, as before); [toggle] (a pill tap) turns a lit one off instead. In a mode whose weight part isn't Standard, Eccentric, Chains or Smart Flex
  * (experimental, unknown), or where a combined result can't be sent ([canCombine] false), the assist alone.
  */
 function pickAssist(
@@ -73,7 +74,10 @@ function pickAssist(
   return { mode: next as DynamicMode, modifierPct: modeSupportsModifier(next) ? currentPct : 0 };
 }
 
-/** The mode a Free Lift exercise change loads (design D4): Spotter or Burnout carries over; the weight mode resets. */
+/**
+ * The mode a Free Lift exercise change loads: Spotter or Burnout carries over, as the kiosk's never-done rule does
+ * (design D4); any other mode, experimental included, resets to Standard as before.
+ */
 export const freeLiftMode = (profileMode: string): DynamicMode => assistPart(profileMode) ?? 'standard';
 
 /** A mode pill tapped: a weight mode as [pickWeightMode]; Spotter or Burnout turns on, or off when lit. */

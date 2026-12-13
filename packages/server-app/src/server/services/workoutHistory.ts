@@ -121,6 +121,7 @@ const NOTES = {
     'the effortSummary\'s extra-rep notes). Don\'t read it as too easy.',
   lighterReps:
     'reps are full-weight reps. assistedReps (only when above 0) are more reps in that set that Spotter or Burnout ' +
+    '(counted within the set\'s 500-rep cap, as volume counts them) ' +
     'lightened; records, extra reps and reps vs target count full-weight reps only, and zeroRepSets does not ' +
     'count a set with only lighter reps.',
 };
