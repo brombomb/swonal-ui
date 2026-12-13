@@ -25,7 +25,7 @@ data class AwardWorkout(
     val volumeLb: Double,
     /** Own sets with a `pr` event for this lifter. */
     val prs: Int,
-    /** Max weight over non-bodyweight sets with reps ≥ 1; null if none. */
+    /** Max weight over non-bodyweight sets with full-weight reps ≥ 1; null if none. */
     val heaviestLb: Double?,
     val exerciseIds: Set<String>,
     /** Raw `ex.muscle_group` values; the engine maps them with [com.swonal.kiosk.db.history.HistoryRules.displayMuscleGroup]. */
@@ -58,9 +58,8 @@ data class AwardSetRow(
 /**
  * Builds a workout from its rows (null when [rows] is empty). Every row counts for every total, 0-rep
  * sets included, and the rep total adds each set's lighter reps; only the heaviest set needs full-weight
- * reps ≥ 1 and a non-bodyweight exercise. A non-finite
- * weight or volume (corrupt row) is ignored; the row's other fields still count. Modes count as
- * [addExplorerModes] counts them.
+ * reps ≥ 1 and a non-bodyweight exercise. A non-finite weight or volume (corrupt row) is ignored; the
+ * row's other fields still count. Modes count as [addExplorerModes] counts them.
  */
 fun awardWorkoutOf(sessionId: String, startMs: Long, rows: List<AwardSetRow>, partnerJoinMs: Long?): AwardWorkout? {
     if (rows.isEmpty()) return null

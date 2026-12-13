@@ -5,6 +5,12 @@ import com.swonal.kiosk.model.ModeCombos
 import java.util.Locale
 import java.util.TimeZone
 
+/**
+ * A set's reps for rep totals in SQL (alias `sl`), as [HistoryRules.totalReps]: its full-weight reps plus the
+ * lighter reps an assist gave it (NULL = not measured, adds none).
+ */
+internal const val TOTAL_REPS_SQL = "(sl.reps_completed + MAX(COALESCE(sl.assisted_reps, 0), 0))"
+
 /** One workout as History lists it: only the selected lifter's own, non-deleted sets count. */
 data class WorkoutSummary(
     val sessionId: String,
@@ -16,6 +22,7 @@ data class WorkoutSummary(
     /** True when [endMs] is the last set's time because the workout wasn't finished promptly (see [HistoryRules.workoutTimes]). */
     val approximate: Boolean,
     val sets: Int,
+    /** Full-weight and lighter reps ([HistoryRules.totalReps]). */
     val reps: Int,
     val volumeLb: Double,
     val exerciseCount: Int
@@ -45,6 +52,7 @@ data class HistorySet(
 data class HistoryTotals(
     val workouts: Int = 0,
     val sets: Int = 0,
+    /** Full-weight and lighter reps, as [WorkoutSummary.reps]. */
     val reps: Int = 0,
     val volumeLb: Double = 0.0,
     val durationMs: Long = 0L
@@ -113,7 +121,7 @@ object HistoryRules {
      * A set's reps for rep totals: its full-weight reps plus the lighter reps an assist gave it
      * (null = not measured, adds none). Records, 1RM and best sets use the full reps alone.
      */
-    fun totalReps(repsCompleted: Int, assistedReps: Int?): Int = repsCompleted + (assistedReps ?: 0)
+    fun totalReps(repsCompleted: Int, assistedReps: Int?): Int = repsCompleted + (assistedReps ?: 0).coerceAtLeast(0)
 
     /**
      * "12 Burnout" for a set with lighter reps, named by its mode's assist ("12 lighter" when the mode

@@ -11,6 +11,7 @@ import com.swonal.kiosk.achievements.addExplorerModes
 import com.swonal.kiosk.achievements.awardWorkoutOf
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.history.PrLog
+import com.swonal.kiosk.db.history.TOTAL_REPS_SQL
 import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.history.HistoryCalendar
 import com.swonal.kiosk.model.Accessories
@@ -306,7 +307,7 @@ internal fun exercisesUnlocked(c: SQLiteConnection): Map<String, ExerciseInfo> =
 internal val AWARD_WORKOUTS_SQL = """
     $LIVE_WORKOUTS
     SELECT sl.session_id, ws.started, sl.exercise_id, sl.mode,
-           COUNT(*), COALESCE(SUM(sl.reps_completed + COALESCE(sl.assisted_reps, 0)), 0),
+           COUNT(*), COALESCE(SUM($TOTAL_REPS_SQL), 0),
            COALESCE(SUM(CASE WHEN ${finiteSql("sl.volume_lb")} THEN sl.volume_lb END), 0.0),
            MAX(CASE WHEN sl.reps_completed >= 1 AND ${finiteSql("sl.weight_lb")} THEN sl.weight_lb END)
     FROM live_ws ws

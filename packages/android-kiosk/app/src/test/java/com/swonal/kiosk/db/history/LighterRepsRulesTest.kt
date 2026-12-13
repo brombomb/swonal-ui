@@ -12,6 +12,8 @@ class LighterRepsRulesTest {
         assertEquals(8, HistoryRules.totalReps(8, 0))
         assertEquals(8, HistoryRules.totalReps(8, null))
         assertEquals(6, HistoryRules.totalReps(0, 6))
+        // A corrupt negative value never takes reps away.
+        assertEquals(8, HistoryRules.totalReps(8, -3))
     }
 
     @Test

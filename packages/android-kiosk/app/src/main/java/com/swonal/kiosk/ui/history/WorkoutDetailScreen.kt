@@ -28,9 +28,12 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import com.swonal.kiosk.ui.history.WorkoutDetailFormat.compact
+import com.swonal.kiosk.ui.history.WorkoutDetailFormat.editLabel
 import com.swonal.kiosk.ui.history.WorkoutDetailFormat.formatDuration
 import com.swonal.kiosk.ui.history.WorkoutDetailFormat.formatVolume
+import com.swonal.kiosk.ui.history.WorkoutDetailFormat.full
 import com.swonal.kiosk.ui.history.WorkoutDetailFormat.joinNames
+import com.swonal.kiosk.ui.history.WorkoutDetailFormat.lighterLine
 import com.swonal.kiosk.ui.history.WorkoutDetailFormat.setText
 import com.swonal.kiosk.ui.history.WorkoutDetailFormat.unitLabel
 import kotlin.math.roundToLong
@@ -222,8 +225,15 @@ class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
             addView(text(ctx, "Set $index", 13f, SwonalFonts.monoMedium(ctx), p.textMuted).apply {
                 layoutParams = LinearLayout.LayoutParams(host.dp(64), ViewGroup.LayoutParams.WRAP_CONTENT)
             })
-            addView(text(ctx, setText(set, ex.bodyweight, unit), 17f, SwonalFonts.monoBold(ctx), p.textPrimary).apply {
-                fontFeatureSettings = "tnum"
+            // Lighter reps go on a second, smaller line so the row keeps its width for the tags and buttons.
+            addView(LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(text(ctx, full(set.weightLb, set.reps, ex.bodyweight, unit), 17f, SwonalFonts.monoBold(ctx), p.textPrimary).apply {
+                    fontFeatureSettings = "tnum"
+                })
+                lighterLine(set)?.let { line ->
+                    addView(text(ctx, line, 13f, SwonalFonts.monoMedium(ctx), p.textMuted).apply { fontFeatureSettings = "tnum" })
+                }
             })
             WorkoutDetailRules.modeTag(set.mode)?.let { addView(tag(host, it, p.elevatedPillDrawable(d, 8f, interactive = false), p.textMuted)) }
             if (isBest) addView(tag(host, "BEST", null, p.textPrimary))
@@ -233,7 +243,7 @@ class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
                 val label = "${ex.name ?: "Unknown exercise"} · Set $index"
                 addView(actionButton(host, "Edit", destructive = false, description = "Edit set $index") {
                     host.showDialog(
-                        SetEditDialog.newInstance(set.id, set.weightLb, set.reps, ex.bodyweight, unit, label),
+                        SetEditDialog.newInstance(set.id, set.weightLb, set.reps, ex.bodyweight, unit, editLabel(label, set)),
                         SetEditDialog.TAG
                     )
                 })
@@ -308,11 +318,18 @@ internal object WorkoutDetailFormat {
     fun full(weightLb: Double, reps: Int, bodyweight: Boolean, unit: String): String =
         if (bodyweight) "$reps reps" else "${Units.formatCompactWeight(weightLb, unit)} ${unitLabel(unit)} × $reps"
 
-    /** A set row: [full] for its full-weight reps, then its lighter reps ("65 lb × 8 + 12 Burnout", "8 reps + 12 Burnout"). */
+    /** "+ 12 Burnout": the set's lighter reps, shown under its full-weight reps; null when it has none. */
+    fun lighterLine(set: HistorySet): String? = HistoryRules.lighterRepsLabel(set.assistedReps, set.mode)?.let { "+ $it" }
+
+    /** A set on one line: [full] for its full-weight reps, then its lighter reps ("65 lb × 8 + 12 Burnout", "8 reps + 12 Burnout"). */
     fun setText(set: HistorySet, bodyweight: Boolean, unit: String): String {
         val text = full(set.weightLb, set.reps, bodyweight, unit)
-        return HistoryRules.lighterRepsLabel(set.assistedReps, set.mode)?.let { "$text + $it" } ?: text
+        return lighterLine(set)?.let { "$text $it" } ?: text
     }
+
+    /** The Edit dialog's label: its Reps are the full-weight reps, so a set with lighter reps says they stay as logged. */
+    fun editLabel(label: String, set: HistorySet): String =
+        HistoryRules.lighterRepsLabel(set.assistedReps, set.mode)?.let { "$label · Reps are full-weight reps; the $it stay as logged" } ?: label
 
     /** "65×10" as in the comparison line, or "15 reps" for bodyweight. */
     fun compact(weightLb: Double, reps: Int, bodyweight: Boolean, unit: String): String =

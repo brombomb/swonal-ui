@@ -88,6 +88,7 @@ comparisons, and the exercise chart.
 
 - Header: routine name or "Free Lift", date and start time, duration, volume, sets, PR count.
 - One card per exercise in the order done; each set as weight × reps with a mode tag if not Standard.
+  A set with lighter reps (reps an assist such as Burnout made lighter) adds a second line, "+ 12 Burnout".
 - Best set highlighted; PR sets badged.
 - Comparison "Last: 60×10 → Today: 65×10 ▲": a routine vs the last time you did that routine;
   a Free Lift vs the last time you did each exercise.
@@ -122,6 +123,8 @@ comparisons, and the exercise chart.
 
 - Lifetime: total workouts, volume, sets, reps, time; longest weekly streak; first workout date;
   most-done exercise.
+- Rep totals (History, Lifetime, awards, the post-workout summary) count lighter reps; best sets, PRs,
+  records and charts use full-weight reps only.
 - Year in review (year picker): the same totals for that year, PR count, best month, most improved
   exercise (biggest gain in best weight among exercises done 3+ times that year).
 

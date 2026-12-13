@@ -54,7 +54,7 @@ internal fun SwonalDatabase.historyWorkoutsUnlocked(c: SQLiteConnection, userId:
     return c.prepare(
         """
         SELECT ws.id, wt.name, $STARTED_AT, ${utcIso("ws.completed_at")},
-               COUNT(*), COALESCE(SUM(sl.reps_completed + COALESCE(sl.assisted_reps, 0)), 0), COALESCE(SUM(sl.volume_lb), 0.0),
+               COUNT(*), COALESCE(SUM($TOTAL_REPS_SQL), 0), COALESCE(SUM(sl.volume_lb), 0.0),
                COUNT(DISTINCT sl.exercise_id),
                (SELECT MAX(${utcIso("a.timestamp")}) FROM set_logs a WHERE a.session_id = ws.id AND a.deleted_at_ms IS NULL)
         $OWN_SETS

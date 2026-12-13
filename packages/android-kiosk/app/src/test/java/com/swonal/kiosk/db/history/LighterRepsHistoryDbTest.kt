@@ -77,6 +77,15 @@ class LighterRepsHistoryDbTest {
     }
 
     @Test
+    fun `a corrupt negative lighter-rep value never takes reps away from a total`() = runBlocking {
+        session("w2", t0)
+        set("n1", "w2", t0 + 5 * min, 100.0, 5, -3)
+        assertEquals(listOf(5), db.historyWorkouts(alex, t0 - day, t0 + day).map { it.reps })
+        assertEquals(5, db.exerciseHistoryWorkouts(alex, press).entries.single().reps)
+        assertEquals(listOf(5L), db.withDb { c -> awardWorkoutsUnlocked(c, alex, exercisesUnlocked(c)).map { it.reps } })
+    }
+
+    @Test
     fun `workout detail rows carry lighter reps, the header counts them, the best set stays on full reps`() = runBlocking {
         seed()
         val d = db.workoutDetail("w1", alex)!!
@@ -111,6 +120,22 @@ class LighterRepsHistoryDbTest {
         // 120 lb had no full rep; 100 x 8 + 12 lighter would estimate 166.7 if lighter reps counted.
         assertEquals(100.0, pr.maxWeightLb)
         assertEquals(Units.estimateEpley1Rm(100.0, 10), pr.oneRepMaxEst)
+    }
+
+    @Test
+    fun `charts, Last Time and the Lifetime heaviest stay on full reps`() = runBlocking {
+        seed()
+        val point = db.exerciseChartPoints(alex, press).single { it.sessionId == "w1" }
+        assertEquals(PrRule.Best(100.0, 10), point.best)
+        assertEquals(PrRule.Best(100.0, 10), point.estimated1RmSet)
+        assertEquals(10, point.maxReps)
+        val last = LastTimeQueries.lastTime(db, alex, press, excludeSessionId = null)!!
+        assertEquals("w1" to listOf(LastTimeSet(100.0, 8), LastTimeSet(100.0, 10), LastTimeSet(90.0, 5)), last.sessionId to last.sets)
+        assertEquals(100.0, last.prWeightLb)
+        assertEquals(
+            mapOf("w0" to 80.0, "w1" to 100.0),
+            db.historyExerciseWorkoutBests(alex, t0 - 2 * day, t0 + day).associate { it.sessionId to it.bestLb }
+        )
     }
 
     @Test
