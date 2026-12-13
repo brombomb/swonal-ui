@@ -223,6 +223,26 @@ class DeviceVolumeSilentHoldTest {
     }
 
     @Test
+    fun `while held, only the safety cue moves to the alarm stream, even when the music level can't be read`() {
+        val safety = SwonalSoundEngine.Cue.SAFETY_CUTOUT
+        assertFalse(controller.cueNeedsAlarmStream(safety), "an audible Tonal plays it at the lifter's level")
+
+        controller.setSilentHold(true)
+        assertTrue(controller.cueNeedsAlarmStream(safety), "the hold's 0 on the stream")
+        assertFalse(controller.cueNeedsAlarmStream(SwonalSoundEngine.Cue.REP_COMPLETE), "other cues stay silent")
+        assertFalse(controller.cueNeedsAlarmStream(SwonalSoundEngine.Cue.TAP))
+
+        // Android refused the hold's 0 and won't report the level now: the held state still decides.
+        streams.music = 9
+        streams.failingReads = 1
+        assertTrue(controller.cueNeedsAlarmStream(safety), "held counts as silent when the level can't be read")
+
+        controller.setSilentHold(false)
+        streams.failingReads = 1
+        assertFalse(controller.cueNeedsAlarmStream(safety), "released: back on the music stream")
+    }
+
+    @Test
     fun `a volume change broadcast does nothing when Silent Mode is off`() {
         val writesBefore = memory.writes
         streams.music = 5 // another app, or a key Swonal didn't see

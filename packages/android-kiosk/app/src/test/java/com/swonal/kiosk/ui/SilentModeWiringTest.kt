@@ -20,6 +20,19 @@ class SilentModeWiringTest {
     private val picker = source("ui/dialogs/MusicPickerDialog.kt")
     private val dialogs = source("ui/dialogs/DialogUiHelper.kt")
 
+    @Test
+    fun `Silent Mode adds no gate of its own to the safety cue's route`() {
+        // The hold's 0 on STREAM_MUSIC is what moves the cue to the alarm stream (#291's controller decides);
+        // nothing here may stop the cue or the alarm pool on Silent Mode's own say.
+        val helper = member(main, "private fun playRepositoryCue(")
+        val engine = source("audio/SwonalSoundEngine.kt")
+        for ((name, text) in listOf("playRepositoryCue" to helper, "SwonalSoundEngine" to engine)) {
+            for (gate in listOf("silentHold", "silentModeActive", "SilentMode", "speechSilenced")) {
+                assertFalse(gate in text, "$name gates on $gate")
+            }
+        }
+    }
+
     /** [text] from [start] up to the next member at the same indent (or the end of the file). */
     private fun member(text: String, start: String): String {
         val from = text.indexOf(start)

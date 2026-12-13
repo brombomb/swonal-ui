@@ -265,7 +265,7 @@ class DeviceVolumeController(
     /**
      * True when [cue] must play on the alarm stream because the music stream can't carry it (see
      * [SafetyCuePolicy]). Reads the stream itself, so anything that holds it at 0 (the speaker-icon
-     * mute, a level of 0, or a later hold of the same stream) counts; when Android won't report it,
+     * mute, a level of 0, or Silent Mode's hold) counts; when Android won't report it,
      * [state]'s muted-or-0 decides.
      */
     fun cueNeedsAlarmStream(cue: SwonalSoundEngine.Cue): Boolean =

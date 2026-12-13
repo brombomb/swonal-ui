@@ -73,5 +73,9 @@ class SilentModeHoldTest {
         )
         assertFalse(raisesHeldVolume(held = true, streamType = AudioManager.STREAM_SYSTEM, index = 5), "other streams")
         assertFalse(raisesHeldVolume(held = true, streamType = AudioManager.STREAM_RING, index = 5))
+        assertFalse(
+            raisesHeldVolume(held = true, streamType = AudioManager.STREAM_ALARM, index = 4),
+            "the safety cue's alarm stream, raised while held, is left alone"
+        )
     }
 }
