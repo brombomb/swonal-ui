@@ -448,27 +448,22 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                 // button stays in place, dimmed, when the mode can't take one, so the row doesn't shift.
                 val showsModifierPct = Units.modeSupportsModifier(item.mode)
                 val modeLabel = RoutineStepModes.weightLabel(item.mode)
-                paramsRow.addView(makeStepperButton(modeLabel, "Weight mode: $modeLabel. Tap to change.") {
+                paramsRow.addView(makeStepperButton(modeLabel, RoutineStepModes.weightDescription(item.mode)) {
                     val nextMode = RoutineStepModes.nextWeightMode(item.mode, ui.experimentalModesEnabled)
                     item.mode = nextMode
                     item.modifierPct = Units.routineModifierPctForModeChange(nextMode, item.modifierPct)
                     renderBlocks()
                 }.apply {
-                    layoutParams = LinearLayout.LayoutParams(0, paramHeight, 1.2f).apply { marginEnd = dp(4) }
+                    layoutParams = LinearLayout.LayoutParams(0, paramHeight, 1.4f).apply { marginEnd = dp(4) }
                 })
                 val takesAssist = RoutineStepModes.takesAssist(item.mode)
                 val assistLabel = RoutineStepModes.assistLabel(item.mode)
-                val assistDescription = if (takesAssist) {
-                    "Assistive mode: $assistLabel. Tap to change."
-                } else {
-                    "Assistive mode: not available in this weight mode."
-                }
                 // Only the assist changes: the weight part, and so its %, stays as it is.
-                paramsRow.addView(makeStepperButton(assistLabel, assistDescription) {
+                paramsRow.addView(makeStepperButton(assistLabel, RoutineStepModes.assistDescription(item.mode)) {
                     item.mode = RoutineStepModes.nextAssistMode(item.mode)
                     renderBlocks()
                 }.apply {
-                    layoutParams = LinearLayout.LayoutParams(0, paramHeight, 1f).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, paramHeight, 0.8f).apply {
                         if (showsModifierPct) marginEnd = dp(4)
                     }
                     if (!takesAssist) {

@@ -11,15 +11,15 @@ import java.util.Locale
  * "spotter" or "burnout" step reads as Standard with that assist.
  */
 object RoutineStepModes {
-    /** The weight modes the builder cycles, in its order, before any experimental modes. */
-    private val WEIGHT_MODES: List<String> = listOf(ModeCombos.STANDARD, "chains", "eccentric", "smart_flex")
+    /** The weight modes ([ModeCombos.WEIGHT_MODES]) in the builder's order, before any experimental ones. */
+    private val BUILDER_ORDER: List<String> = listOf("standard", "chains", "eccentric", "smart_flex")
 
     /** The assist choices in the order a tap cycles them; null is Off. */
-    private val ASSIST_CHOICES: List<String?> = listOf<String?>(null) + ModeCombos.ASSISTS
+    private val ASSIST_CHOICES: List<String?> = listOf(null) + ModeCombos.ASSISTS
 
     /** The weight modes the builder offers: the four standard ones, then the experimental ones when they're on. */
     fun weightModes(experimentalModesEnabled: Boolean): List<String> =
-        if (experimentalModesEnabled) WEIGHT_MODES + Units.EXPERIMENTAL_DYNAMIC_MODES else WEIGHT_MODES
+        if (experimentalModesEnabled) BUILDER_ORDER + Units.EXPERIMENTAL_DYNAMIC_MODES else BUILDER_ORDER
 
     /**
      * True when [mode]'s weight part can take an assist (Standard, Chains, Eccentric or Smart Flex).
@@ -35,7 +35,7 @@ object RoutineStepModes {
     fun nextWeightMode(mode: String, experimentalModesEnabled: Boolean): String {
         val modes = weightModes(experimentalModesEnabled)
         val next = modes[(modes.indexOf(ModeCombos.weightPart(mode)) + 1) % modes.size]
-        val assist = if (next in ModeCombos.WEIGHT_MODES) ModeCombos.assistPart(mode) else null
+        val assist = if (takesAssist(next)) ModeCombos.assistPart(mode) else null
         return ModeCombos.compose(next, assist)
     }
 
@@ -54,4 +54,15 @@ object RoutineStepModes {
 
     /** The assist button's text: "SPOTTER" or "BURNOUT", else "ASSIST OFF". */
     fun assistLabel(mode: String): String = ModeCombos.assistPart(mode)?.uppercase(Locale.US) ?: "ASSIST OFF"
+
+    /** What a screen reader says for the weight-mode button: "Weight mode: Smart Flex. Tap to change." */
+    fun weightDescription(mode: String): String =
+        "Weight mode: ${ModeCombos.label(ModeCombos.weightPart(mode))}. Tap to change."
+
+    /** What a screen reader says for the assist button; it says it can't be changed when [takesAssist] is false. */
+    fun assistDescription(mode: String): String {
+        if (!takesAssist(mode)) return "Assistive mode: not available in this weight mode."
+        val assist = ModeCombos.assistPart(mode)?.let { ModeCombos.label(it) } ?: "Off"
+        return "Assistive mode: $assist. Tap to change."
+    }
 }

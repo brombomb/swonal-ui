@@ -1,5 +1,6 @@
 package com.swonal.kiosk.ui.dialogs
 
+import com.swonal.kiosk.model.ModeCombos
 import com.swonal.kiosk.model.Units
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -21,6 +22,8 @@ class RoutineStepModesTest {
             listOf("standard", "chains", "eccentric", "smart_flex") + Units.EXPERIMENTAL_DYNAMIC_MODES,
             RoutineStepModes.weightModes(true)
         )
+        // Every weight mode that takes an assist is offered, and only those before the experimental ones.
+        assertEquals(ModeCombos.WEIGHT_MODES.toSet(), RoutineStepModes.weightModes(false).toSet())
     }
 
     @Test
@@ -93,19 +96,33 @@ class RoutineStepModesTest {
     }
 
     @Test
-    fun `the percent stays when only the assist changes`() {
-        // The assist button sets only the mode; the % it keeps is still within the weight mode's range.
-        val mode = RoutineStepModes.nextAssistMode("chains")
-        assertEquals("chains+spotter", mode)
-        assertEquals(80, Units.routineItemModifierPct(mode, 80))
-        assertEquals(80, Units.effectiveModifierPct(mode, 80))
-        assertEquals(listOf(80, 80), listOf("chains+burnout", "chains").map { Units.routineItemModifierPct(it, 80) })
+    fun `a chains step at 80 percent keeps it through every assist tap`() {
+        // The assist button sets only the mode (RoutineBuilderModifierPctSourceTest); each mode it
+        // steps to still saves, loads and shows the 80% chains step's %.
+        for (mode in assistTaps("chains", 3)) {
+            assertTrue(Units.modeSupportsModifier(mode), mode)
+            assertEquals(80, Units.routineItemModifierPct(mode, 80), mode)
+            assertEquals(80, Units.effectiveModifierPct(mode, 80), mode)
+            assertEquals(90, Units.nextRoutineModifierPct(mode, 80), mode)
+        }
+    }
+
+    @Test
+    fun `screen reader text names each part in words`() {
+        assertEquals("Weight mode: Smart Flex. Tap to change.", RoutineStepModes.weightDescription("smart_flex+burnout"))
+        assertEquals("Assistive mode: Burnout. Tap to change.", RoutineStepModes.assistDescription("smart_flex+burnout"))
+        assertEquals("Weight mode: Standard. Tap to change.", RoutineStepModes.weightDescription("spotter"))
+        assertEquals("Assistive mode: Spotter. Tap to change.", RoutineStepModes.assistDescription("spotter"))
+        assertEquals("Assistive mode: Off. Tap to change.", RoutineStepModes.assistDescription("chains"))
+        assertEquals(
+            "Assistive mode: not available in this weight mode.",
+            RoutineStepModes.assistDescription("bell_eccentric")
+        )
     }
 
     @Test
     fun `the weight button sets the percent for the new weight mode, assist or not`() {
-        val chainsAt80 = "chains+burnout"
-        val eccentric = RoutineStepModes.nextWeightMode(chainsAt80, false)
+        val eccentric = RoutineStepModes.nextWeightMode("chains+burnout", false)
         assertEquals("eccentric+burnout", eccentric)
         assertEquals(60, Units.routineModifierPctForModeChange(eccentric, 80))
         val standard = RoutineStepModes.nextWeightMode("smart_flex+burnout", false)

@@ -48,12 +48,13 @@ class RoutineBuilderSavedStepSourceTest {
         assertTrue(source.contains("RoutineStepModes.nextWeightMode(item.mode, ui.experimentalModesEnabled)"))
         assertFalse(source.contains("\"bell_eccentric\""))
         // Before: one button cycled spotter and burnout as modes of their own.
+        assertTrue(source.contains("RoutineStepModes.nextAssistMode(item.mode)"))
         assertFalse(source.contains("\"spotter\""))
         assertFalse(source.contains("\"burnout\""))
     }
 
     @Test
-    fun `a step opens and saves with its own mode string`() {
+    fun `a step opens and saves with its own mode string, as before`() {
         // A composite ("chains+burnout"), a legacy "spotter" or a mode the builder doesn't know is
         // kept as it is until a mode button changes it; the buttons read its parts.
         assertEquals(2, Regex("""\bmode = item\.mode,""").findAll(source).count())
