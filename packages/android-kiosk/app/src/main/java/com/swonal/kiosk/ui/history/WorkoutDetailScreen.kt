@@ -328,8 +328,8 @@ internal object WorkoutDetailFormat {
     }
 
     /**
-     * The Edit dialog's label. Editing changes only the full-weight reps, so a set with lighter reps
-     * says its lighter reps stay as logged ("the 12 Burnout reps stay as logged").
+     * The Edit dialog's label. Its Reps are the full-weight reps, so a set with lighter reps says its
+     * lighter reps stay as logged ("the 12 Burnout reps stay as logged").
      */
     fun editLabel(label: String, set: HistorySet): String {
         val lighter = HistoryRules.lighterRepsLabel(set.assistedReps, set.mode) ?: return label
