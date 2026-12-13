@@ -89,6 +89,13 @@ class SetRepTracker {
     val heldFromEarlierEngagement: Boolean
         get() = heldAcrossRelease
 
+    /**
+     * Moves on each time a new count starts: an engagement's first counted rep, which replaces what
+     * was held (latest engagement wins). Lets [AssistedRepTracker] drop the lighter reps it replaced.
+     */
+    var countStarts: Long = 0L
+        private set
+
     /** A tap was accepted for the current set (cleared with the correction). */
     private var tapped = false
     /**
@@ -118,6 +125,7 @@ class SetRepTracker {
         val counted = reps - baseline
         if (counted > 0) {
             if (lastCounted <= 0) {
+                countStarts++
                 // The first rep of a later engagement replaces the held count, and the correction
                 // made to it (also one made by hand alone, with no board count, before the weight
                 // went off, and a tap made on that held count after the re-grip). One made in this

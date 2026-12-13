@@ -21,6 +21,8 @@ import com.swonal.kiosk.model.SetOutcome
  * @param stepMode / [stepModifierPct] the AUTO step's own mode and modifier (the next set loads these).
  * @param unit the lifter's display unit, which the adjustment rounds in.
  * @param safetyCutout a safety cutout counted for this lift ([CutoutAttribution]): never adjusted.
+ * @param adjustReps the full-weight reps among [reps] (the reps an assist made lighter left out), which alone
+ *   count toward the rep goal for Auto-Adjust; null = all of [reps] (not measured, e.g. a phone's log).
  */
 data class RememberedLift(
     val lifterId: String,
@@ -37,7 +39,8 @@ data class RememberedLift(
     val stepMode: String? = null,
     val stepModifierPct: Int? = null,
     val unit: String = "LB",
-    val safetyCutout: Boolean = false
+    val safetyCutout: Boolean = false,
+    val adjustReps: Int? = null
 ) {
     /** The Free Lift row to save for this lift, or null for a routine step (see [ExerciseSettingsPolicy.afterSet]). */
     fun freeLiftPref(): ExercisePref? = ExerciseSettingsPolicy.afterSet(
@@ -65,7 +68,8 @@ data class RememberedLift(
             mode = mode,
             modifierPct = modifierPct,
             accessory = accessory,
-            reps = reps,
+            // Never more than [reps], so the next weight is never heavier than all reps counting would give
+            reps = adjustReps?.coerceIn(0, reps.coerceAtLeast(0)) ?: reps,
             routineTargetReps = target,
             unit = unit,
             safetyCutout = safetyCutout,

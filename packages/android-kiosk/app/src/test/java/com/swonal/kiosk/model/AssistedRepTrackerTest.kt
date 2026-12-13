@@ -1,0 +1,398 @@
+package com.swonal.kiosk.model
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Test
+
+/**
+ * [AssistedRepTracker] fed as SwonalRepository feeds it: each live frame goes to [SetRepTracker] first,
+ * then to the assisted tracker with the set tracker's values, on a controlled clock (33 ms a frame).
+ * Covers the design's timing cases T1-T11 for lighter-rep detection.
+ */
+class AssistedRepTrackerTest {
+
+    /** One lifter's set on a simulated board: [boardReps] is the board's own counter. */
+    private class Sim(var mode: String = "burnout", var target: Double = 100.0) {
+        val reps = SetRepTracker()
+        val assisted = AssistedRepTracker()
+        var nowMs = 1_000L
+        var boardReps = 0
+        var weightOn = false
+
+        fun frame(base: Double? = null, spotted: Double? = null, linkLost: Boolean = false) {
+            nowMs += FRAME_MS
+            reps.onFrame(boardReps, KEY, weightOn)
+            assisted.onFrame(
+                weightOn, linkLost, target, mode, if (weightOn) base else null, if (weightOn) spotted else null,
+                reps.countedReps, reps.generation, reps.countStarts, nowMs
+            )
+        }
+
+        /** Engage and hold full weight past the engagement's first [AssistedRepTracker.SETTLE_MS]. */
+        fun engage() {
+            weightOn = true
+            repeat(SETTLE_FRAMES) { frame(base = target) }
+        }
+
+        /** The weight goes off: the V1 board zeroes its counter in that same frame. */
+        fun release() {
+            weightOn = false
+            boardReps = 0
+            frame()
+        }
+
+        /** One rep: [frames] frames at [base] (null: the fields are missing), then the board counts it. */
+        fun rep(base: Double? = target, frames: Int = 4, spotted: Double? = null) {
+            repeat(frames) { frame(base = base, spotted = spotted) }
+            boardReps++
+            frame(base = target)
+        }
+
+        fun fullReps(n: Int) = repeat(n) { rep(base = target) }
+        fun lighterReps(n: Int, base: Double) = repeat(n) { rep(base = base) }
+
+        /** Wait out a settle period with full-weight frames. */
+        fun settle() = repeat(SETTLE_FRAMES) { frame(base = target) }
+
+        val lighter get() = assisted.lighterRepsFor(reps.generation)
+        val volume get() = assisted.lighterVolumeLbFor(reps.generation)
+    }
+
+    @Test
+    fun `burnout reps after full ones are lighter, each at its lowest base weight`() {
+        val s = Sim()
+        s.engage()
+        s.fullReps(8)
+        s.rep(base = 80.0)
+        s.rep(base = 75.0)
+        s.rep(base = 70.0)
+        assertEquals(11, s.reps.setReps)
+        assertEquals(3, s.lighter)
+        assertEquals(225.0, s.volume, 1e-9)
+        assertEquals("burnout", s.assisted.lighterAssist)
+    }
+
+    @Test
+    fun `a rep's weight is the lowest lighter frame in it`() {
+        val s = Sim()
+        s.engage()
+        repeat(2) { s.frame(base = 90.0) }
+        repeat(3) { s.frame(base = 60.0) }
+        repeat(2) { s.frame(base = 85.0) }
+        s.boardReps++
+        s.frame(base = 100.0)
+        assertEquals(1, s.lighter)
+        assertEquals(60.0, s.volume, 1e-9)
+    }
+
+    @Test
+    fun `spotter's spotted weight alone makes a rep lighter at target minus spotted`() {
+        val s = Sim(mode = "chains+spotter")
+        s.engage()
+        s.rep(base = 100.0, spotted = 20.0)
+        assertEquals(1, s.lighter)
+        assertEquals(80.0, s.volume, 1e-9)
+        assertEquals("spotter", s.assisted.lighterAssist)
+    }
+
+    @Test
+    fun `a dip smaller than max(1 lb, 3 percent of the target) is not lighter`() {
+        val heavy = Sim(target = 100.0)
+        heavy.engage()
+        heavy.rep(base = 97.5)
+        assertEquals(0, heavy.lighter)
+        heavy.rep(base = 97.0)
+        assertEquals(1, heavy.lighter)
+
+        val light = Sim(target = 20.0)
+        light.engage()
+        light.rep(base = 19.5)
+        assertEquals(0, light.lighter)
+        light.rep(base = 19.0)
+        assertEquals(1, light.lighter)
+    }
+
+    @Test
+    fun `spotted below 1 lb or within 1 lb of the target is not lighter`() {
+        val s = Sim(mode = "spotter")
+        s.engage()
+        s.rep(base = 100.0, spotted = 0.5)
+        s.rep(base = 100.0, spotted = 99.5)
+        assertEquals(0, s.lighter)
+    }
+
+    @Test
+    fun `missing fields from an older daemon count every rep as full`() {
+        val s = Sim()
+        s.engage()
+        repeat(20) { s.rep(base = null) }
+        assertEquals(20, s.reps.setReps)
+        assertEquals(0, s.lighter)
+    }
+
+    @Test
+    fun `a lighter rep's weight never goes below 0 or above the target`() {
+        val s = Sim()
+        s.engage()
+        s.rep(base = -5.0)
+        assertEquals(1, s.lighter)
+        assertEquals(0.0, s.volume, 1e-9)
+    }
+
+    @Test
+    fun `T1 an assist tapped while engaged counts lighter reps only after the settle time`() {
+        val s = Sim(mode = "chains")
+        s.engage()
+        // Without an assist a low base is never a lighter rep (chains lower the weight on purpose)
+        s.rep(base = 70.0)
+        assertEquals(0, s.lighter)
+        s.mode = "chains+burnout"
+        // Inside the settle time: not judged
+        s.rep(base = 70.0, frames = SETTLE_FRAMES - 2)
+        assertEquals(0, s.lighter)
+        s.settle()
+        s.rep(base = 70.0)
+        assertEquals(1, s.lighter)
+    }
+
+    @Test
+    fun `T2 a refused composite leaves the frame's old mode, so no lighter reps`() {
+        val s = Sim(mode = "chains")
+        s.engage()
+        s.lighterReps(3, base = 60.0)
+        assertEquals(0, s.lighter)
+        assertNull(s.assisted.frameAssist)
+    }
+
+    @Test
+    fun `T3 and T9 a target change mid-set is not judged while the base catches up`() {
+        val s = Sim()
+        s.engage()
+        s.target = 110.0
+        // The base still reads the old target for a few hundred ms
+        s.rep(base = 100.0, frames = SETTLE_FRAMES - 2)
+        assertEquals(0, s.lighter)
+        s.settle()
+        s.rep(base = 110.0)
+        assertEquals(0, s.lighter)
+        s.rep(base = 90.0)
+        assertEquals(1, s.lighter)
+    }
+
+    @Test
+    fun `T4 a mode tap racing a weight tap restarts the settle time for each`() {
+        val s = Sim(mode = "chains")
+        s.engage()
+        s.target = 105.0
+        repeat(SETTLE_FRAMES - 3) { s.frame(base = 100.0) }
+        s.mode = "chains+burnout"
+        // 500 ms after the weight tap but inside the mode tap's settle time: not judged
+        s.rep(base = 100.0, frames = 6)
+        assertEquals(0, s.lighter)
+    }
+
+    @Test
+    fun `T5 a reconnect that reports standard ends detection, earlier lighter reps stay`() {
+        val s = Sim(mode = "eccentric+burnout")
+        s.engage()
+        s.lighterReps(2, base = 70.0)
+        s.mode = "standard"
+        s.settle()
+        s.lighterReps(2, base = 70.0)
+        assertEquals(4, s.reps.setReps)
+        assertEquals(2, s.lighter)
+    }
+
+    @Test
+    fun `T6 experimental modes have no assist part and never count lighter reps`() {
+        val s = Sim(mode = "chains_eccentric")
+        s.engage()
+        s.lighterReps(3, base = 60.0)
+        assertEquals(0, s.lighter)
+    }
+
+    @Test
+    fun `T7 frames read while the motor link is lost are not judged`() {
+        val s = Sim()
+        s.engage()
+        repeat(4) { s.frame(base = 60.0, linkLost = true) }
+        s.boardReps++
+        s.frame(base = 100.0)
+        assertEquals(1, s.reps.setReps)
+        assertEquals(0, s.lighter)
+    }
+
+    @Test
+    fun `T8 turning the assist off mid-set keeps earlier lighter reps and counts no new ones`() {
+        val s = Sim(mode = "smart_flex+burnout")
+        s.engage()
+        s.lighterReps(3, base = 70.0)
+        s.mode = "smart_flex"
+        s.settle()
+        s.lighterReps(3, base = 70.0)
+        assertEquals(6, s.reps.setReps)
+        assertEquals(3, s.lighter)
+    }
+
+    @Test
+    fun `T9 a rep needs at least 3 lighter frames in a row`() {
+        val s = Sim()
+        s.engage()
+        // Two lighter frames, a full one, two lighter ones: never three in a row
+        listOf(70.0, 70.0, 100.0, 70.0, 70.0).forEach { s.frame(base = it) }
+        s.boardReps++
+        s.frame(base = 100.0)
+        assertEquals(0, s.lighter)
+        s.rep(base = 70.0, frames = 3)
+        assertEquals(1, s.lighter)
+    }
+
+    @Test
+    fun `T9 lighter frames before the previous rep don't carry into the next`() {
+        val s = Sim()
+        s.engage()
+        // Two lighter frames, then the board counts the rep on a third: that rep is lighter
+        repeat(2) { s.frame(base = 70.0) }
+        s.boardReps++
+        s.frame(base = 70.0)
+        assertEquals(1, s.lighter)
+        // One more lighter frame, then a full one as the next rep is counted: a run of 4 across the
+        // rep boundary, but only 1 in this rep
+        s.frame(base = 70.0)
+        s.boardReps++
+        s.frame(base = 100.0)
+        assertEquals(2, s.reps.setReps)
+        assertEquals(1, s.lighter)
+    }
+
+    @Test
+    fun `T10 signals already reading lighter when the weight engages disable that engagement`() {
+        val s = Sim()
+        s.weightOn = true
+        // A base that reads low at rest: a stuck or misread field
+        repeat(SETTLE_FRAMES) { s.frame(base = 50.0) }
+        s.lighterReps(5, base = 50.0)
+        assertEquals(5, s.reps.setReps)
+        assertEquals(0, s.lighter)
+        // The next engagement is judged again
+        s.release()
+        s.engage()
+        s.lighterReps(2, base = 50.0)
+        assertEquals(2, s.lighter)
+    }
+
+    @Test
+    fun `T10 a rep before the guard ends lets detection start`() {
+        val s = Sim()
+        // The target was set a while before the engagement: no settle time left
+        repeat(SETTLE_FRAMES) { s.frame() }
+        s.weightOn = true
+        s.frame(base = 100.0)
+        s.boardReps++
+        s.frame(base = 100.0)
+        // Under 500 ms engaged, but a rep was counted: the guard is over
+        s.rep(base = 60.0)
+        assertEquals(2, s.reps.setReps)
+        assertEquals(1, s.lighter)
+    }
+
+    @Test
+    fun `T11 the held lighter reps stay across weight off until a new engagement's first rep replaces them`() {
+        val s = Sim()
+        s.engage()
+        s.fullReps(3)
+        s.lighterReps(2, base = 70.0)
+        s.release()
+        assertEquals(5, s.reps.setReps)
+        assertEquals(2, s.lighter)
+        // Re-engage: nothing counted yet, the held count and its lighter reps stay
+        s.engage()
+        assertEquals(2, s.lighter)
+        // The new engagement's first rep replaces the held count: latest engagement wins
+        s.rep(base = 100.0)
+        assertEquals(1, s.reps.setReps)
+        assertEquals(0, s.lighter)
+        assertEquals(0.0, s.volume, 1e-9)
+    }
+
+    @Test
+    fun `T11 a held count of 1 replaced by a new engagement's first rep drops its lighter rep`() {
+        val s = Sim()
+        s.engage()
+        s.rep(base = 70.0)
+        s.release()
+        assertEquals(1, s.lighter)
+        s.engage()
+        s.rep(base = 100.0)
+        assertEquals(1, s.reps.setReps)
+        assertEquals(0, s.lighter)
+    }
+
+    @Test
+    fun `T11 a new set starts at 0 lighter reps, also logged mid-lift`() {
+        val s = Sim()
+        s.engage()
+        s.lighterReps(2, base = 70.0)
+        val logged = s.reps.generation
+        assertEquals(2, s.assisted.lighterRepsFor(logged))
+        // Logged with the weight still on: the set tracker starts a new set
+        s.reps.reset()
+        assertEquals(0, s.lighter)
+        s.rep(base = 100.0)
+        s.rep(base = 70.0)
+        assertEquals(2, s.reps.setReps)
+        assertEquals(1, s.lighter)
+        assertEquals(0, s.assisted.lighterRepsFor(logged))
+    }
+
+    @Test
+    fun `split keeps every rep full with nothing lighter`() {
+        assertEquals(AssistedRepTracker.Split(8, null, null), AssistedRepTracker.split(8, 0, 0.0))
+    }
+
+    @Test
+    fun `split saves the user's two examples`() {
+        assertEquals(AssistedRepTracker.Split(8, 20, 1400.0), AssistedRepTracker.split(28, 20, 1400.0))
+        assertEquals(AssistedRepTracker.Split(10, 5, 350.0), AssistedRepTracker.split(15, 5, 350.0))
+    }
+
+    @Test
+    fun `D9 a rep added by hand is full and one taken away is a full one first`() {
+        // 8 counted (3 lighter), +1 by hand
+        assertEquals(AssistedRepTracker.Split(6, 3, 210.0), AssistedRepTracker.split(9, 3, 210.0))
+        // 8 counted (3 lighter), -1 by hand
+        assertEquals(AssistedRepTracker.Split(4, 3, 210.0), AssistedRepTracker.split(7, 3, 210.0))
+        // Down to fewer reps than lighter ones: all logged reps lighter, their volume in proportion
+        assertEquals(AssistedRepTracker.Split(0, 2, 140.0), AssistedRepTracker.split(2, 3, 210.0))
+        assertEquals(AssistedRepTracker.Split(0, null, null), AssistedRepTracker.split(0, 3, 210.0))
+    }
+
+    @Test
+    fun `split rounds the lighter volume to a tenth of a pound`() {
+        assertEquals(AssistedRepTracker.Split(0, 2, 66.7), AssistedRepTracker.split(2, 3, 100.0))
+        assertEquals(AssistedRepTracker.Split(1, 2, 151.4), AssistedRepTracker.split(3, 2, 151.36))
+    }
+
+    @Test
+    fun `D10 a set of only lighter reps saves 0 full reps`() {
+        assertEquals(AssistedRepTracker.Split(0, 12, 840.0), AssistedRepTracker.split(12, 12, 840.0))
+    }
+
+    @Test
+    fun `the label shown beside COMPLETED REPS never shows more lighter reps than the count`() {
+        assertEquals(3, AssistedRepTracker.shownLighter(8, 3))
+        assertEquals(2, AssistedRepTracker.shownLighter(2, 3))
+        assertEquals(0, AssistedRepTracker.shownLighter(0, 3))
+        assertEquals("+3 Burnout", AssistedRepTracker.Shown(3, "burnout", true).text())
+        assertEquals("+1 Spotter", AssistedRepTracker.Shown(1, "spotter", true).text())
+        assertEquals("+2 lighter", AssistedRepTracker.Shown(2, null, true).text())
+        assertEquals("", AssistedRepTracker.Shown(0, "burnout", true).text())
+    }
+
+    private companion object {
+        const val KEY = "u-alex:0:ex-bench"
+        const val FRAME_MS = 33L
+        /** Frames that span one settle time and a bit (33 ms each). */
+        const val SETTLE_FRAMES = 17
+    }
+}

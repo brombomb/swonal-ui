@@ -1,0 +1,303 @@
+package com.swonal.kiosk.net
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.swonal.kiosk.model.AssistedRepTracker
+import com.swonal.kiosk.model.ExercisePref
+import com.swonal.kiosk.model.SwonalJson
+import com.swonal.kiosk.model.TelemetryFrame
+import com.swonal.kiosk.model.WorkoutBlock
+import com.swonal.kiosk.model.WorkoutBlockItem
+import com.swonal.kiosk.model.WorkoutTemplate
+import com.swonal.kiosk.util.IdleActivityTracker
+import com.swonal.kiosk.util.PlaintextTestCipher
+import fi.iki.elonen.NanoHTTPD
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Test
+import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
+
+/**
+ * Lighter reps as SwonalRepository runs them: frames carrying the motor's base weight feed the tracker,
+ * a logged set saves only full-weight reps as its reps (the lighter ones apart), and Auto-Adjust counts
+ * only full reps toward the rep goal, at the release and at the log. Same harness as
+ * [AutoAdjustRepositoryTest]; the tracker reads a test clock (33 ms a frame).
+ */
+class AssistedRepsRepositoryTest {
+
+    init {
+        IdleActivityTracker.clock = { System.nanoTime() / 1_000_000L }
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val loggedSets = CopyOnWriteArrayList<JsonObject>()
+    private lateinit var mockDaemon: NanoHTTPD
+    private lateinit var localDaemon: LocalDaemonFailSafeClient
+    private lateinit var repo: SwonalRepository
+    @Volatile private var clockMs = 1_000L
+
+    @BeforeEach
+    fun setUp() {
+        mockDaemon = object : NanoHTTPD("127.0.0.1", 0) {
+            override fun serve(session: IHTTPSession): Response =
+                newFixedLengthResponse(Response.Status.OK, "application/json", """{"ok":true}""")
+        }
+        mockDaemon.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
+        localDaemon = LocalDaemonFailSafeClient(
+            daemonBaseUrlProvider = { "http://127.0.0.1:${mockDaemon.listeningPort}" },
+            scope = scope,
+            uiAliveCheck = { true }
+        )
+        val tempDir = Files.createTempDirectory("swonal-assisted-reps-test-").toFile()
+        val prefs = SwonalPreferences(testContext(tempDir))
+        prefs.localDaemonUrl = "http://127.0.0.1:${mockDaemon.listeningPort}"
+        repo = SwonalRepository(
+            prefs = prefs,
+            scope = scope,
+            localDaemonOverride = localDaemon,
+            localDbPath = ":memory:",
+            seedCatalogJson = SEED,
+            secretCipherOverride = PlaintextTestCipher
+        )
+        repo.assistedRepClockForTest = { clockMs }
+        runBlocking {
+            repo.localEngine.initialize(SEED, includeDemoUsersAndRoutines = false)
+            repo.refreshAppState()
+        }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            repo.wsBroadcastFlow.collect { text ->
+                val obj = SwonalJson.parseToJsonElement(text).jsonObject
+                if (obj["type"]?.jsonPrimitive?.content == "set_logged") loggedSets += obj["setLog"]!!.jsonObject
+            }
+        }
+        assertEquals("u-alex", repo.uiStateFlow.value.activeUser?.id)
+        assertEquals(BENCH, repo.uiStateFlow.value.activeExercise?.id)
+    }
+
+    @AfterEach
+    fun tearDown() {
+        localDaemon.stop()
+        scope.cancel()
+        mockDaemon.stop()
+    }
+
+    private fun frame(on: Boolean, reps: Int = 0, lb: Double = 20.0, mode: String = "burnout", base: Double? = null) {
+        clockMs += FRAME_MS
+        repo.handleLocalTelemetryFrame(
+            TelemetryFrame(
+                weightEnabled = on, repCount = reps, targetWeightLb = lb, profileMode = mode,
+                motorBaseWeightLb = if (on) base else null
+            )
+        )
+    }
+
+    /**
+     * One lift at [lb]: [full] reps at full weight, then [lighter] reps the motor lowered to [lighterLb],
+     * released. With [fields] false the daemon sends no motor fields (an older daemon).
+     */
+    private fun lift(full: Int, lighter: Int, lb: Double = 20.0, lighterLb: Double = 14.0, fields: Boolean = true, release: Boolean = true) {
+        fun base(value: Double) = if (fields) value else null
+        var board = 0
+        frame(on = false, lb = lb)
+        repeat(SETTLE_FRAMES) { frame(on = true, lb = lb, base = base(lb)) }
+        repeat(full + lighter) { i ->
+            val repLb = if (i < full) lb else lighterLb
+            repeat(4) { frame(on = true, reps = board, lb = lb, base = base(repLb)) }
+            board++
+            frame(on = true, reps = board, lb = lb, base = base(lb))
+        }
+        if (release) frame(on = false, lb = lb)
+    }
+
+    private fun savedPref(target: Int): ExercisePref? =
+        runBlocking { repo.localEngine.getExercisePref("u-alex", BENCH, ExercisePref.routineScope(target)) }
+
+    private fun autoAdjustOn() {
+        repo.setAutoAdjustWeights(true)
+        awaitTrue("Auto-Adjust saved") { runBlocking { repo.localEngine.getAutoAdjustWeights("u-alex") } }
+    }
+
+    /** An AUTO Burnout bench step at goal [targetReps]; no history, so the first-time weight, 20 lb. */
+    private fun startBench(targetReps: Int) {
+        autoAdjustOn()
+        frame(on = false, lb = 50.0)
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(
+                id = "t-assist", userId = "u-alex", name = "Assist",
+                blocks = listOf(
+                    WorkoutBlock(
+                        items = listOf(
+                            WorkoutBlockItem(BENCH, sets = 3, targetReps = targetReps, mode = "burnout", targetWeightLb = 45.0, autoWeight = true)
+                        )
+                    )
+                )
+            )
+        )
+        awaitTrue("first-time weight") { repo.latestTelemetryFrame().targetWeightLb == 20.0 }
+    }
+
+    private fun JsonObject.int(key: String): Int? = this[key]?.jsonPrimitive?.intOrNull
+    private fun JsonObject.double(key: String): Double? = this[key]?.jsonPrimitive?.doubleOrNull
+
+    @Test
+    fun `goal 8, then 8 full and 20 Burnout reps save 8 reps + 20 lighter and keep the weight`() {
+        startBench(targetReps = 8)
+        lift(full = 8, lighter = 20)
+        // 28 reps reach the goal: the weight-off auto-log logs them
+        awaitTrue("set logged") { loggedSets.isNotEmpty() }
+        val set = loggedSets.single()
+        assertEquals(8, set.int("repsCompleted"))
+        assertEquals(20, set.int("assistedReps"))
+        assertEquals(280.0, set.double("assistedVolumeLb"))
+        assertEquals(440.0, set.double("volumeLb"))
+        awaitTrue("AUTO weight saved") { savedPref(8)?.lastReps == 8 }
+        assertEquals(20.0, savedPref(8)?.weightLb)
+    }
+
+    @Test
+    fun `goal 8, then 10 full and 5 Burnout reps add 10 percent`() {
+        startBench(targetReps = 8)
+        lift(full = 10, lighter = 5)
+        awaitTrue("set logged") { loggedSets.isNotEmpty() }
+        assertEquals(10, loggedSets.single().int("repsCompleted"))
+        assertEquals(5, loggedSets.single().int("assistedReps"))
+        awaitTrue("AUTO weight saved") { savedPref(8)?.lastReps == 10 }
+        assertEquals(22.0, savedPref(8)?.weightLb)
+    }
+
+    @Test
+    fun `an older daemon without the motor fields counts every rep as full, as before`() {
+        startBench(targetReps = 8)
+        lift(full = 8, lighter = 20, fields = false)
+        awaitTrue("set logged") { loggedSets.isNotEmpty() }
+        assertEquals(28, loggedSets.single().int("repsCompleted"))
+        assertNull(loggedSets.single().int("assistedReps"))
+        awaitTrue("AUTO weight saved") { savedPref(8)?.lastReps == 28 }
+        assertEquals(22.0, savedPref(8)?.weightLb)
+    }
+
+    @Test
+    fun `the release counts only full reps toward the goal before the set is logged`() {
+        startBench(targetReps = 10)
+        // 9 reps miss the goal of 10 (no auto-log); only 6 were full: missed by 4, -10%
+        lift(full = 6, lighter = 3)
+        awaitTrue("release saved") { savedPref(10)?.lastReps == 6 }
+        assertEquals(18.0, savedPref(10)?.weightLb)
+        assertEquals(emptyList<JsonObject>(), loggedSets.toList())
+    }
+
+    @Test
+    fun `a rep added by hand is a full rep in the logged set`() {
+        startBench(targetReps = 10)
+        lift(full = 6, lighter = 3)
+        assertEquals(true, repo.adjustSetReps(1))
+        repo.logCompletedSet()
+        awaitTrue("set logged") { loggedSets.isNotEmpty() }
+        assertEquals(7, loggedSets.single().int("repsCompleted"))
+        assertEquals(3, loggedSets.single().int("assistedReps"))
+        assertEquals(42.0, loggedSets.single().double("assistedVolumeLb"))
+    }
+
+    @Test
+    fun `COMPLETED REPS shows the lighter reps apart while they are held`() {
+        startBench(targetReps = 20)
+        lift(full = 5, lighter = 3, release = false)
+        assertEquals(8, repo.setRepCountFlow.value)
+        assertEquals(AssistedRepTracker.Shown(3, "burnout", true), repo.lighterRepsFlow.value)
+        // Held across the weight going off
+        frame(on = false)
+        assertEquals(AssistedRepTracker.Shown(3, "burnout", true), repo.lighterRepsFlow.value)
+        // Logged: the next set starts at 0, its slot kept while the mode has an assist
+        repo.logCompletedSet()
+        awaitTrue("set logged") { loggedSets.isNotEmpty() }
+        awaitTrue("count cleared") { repo.lighterRepsFlow.value == AssistedRepTracker.Shown(0, null, true) }
+        // A mode without an assist frees the slot
+        frame(on = false, mode = "standard")
+        assertEquals(AssistedRepTracker.Shown.NONE, repo.lighterRepsFlow.value)
+    }
+
+    private fun awaitTrue(what: String, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (System.currentTimeMillis() < deadline) {
+            if (condition()) return
+            Thread.sleep(20)
+        }
+        throw AssertionError("Timed out waiting for $what")
+    }
+
+    private class InMemorySharedPreferences : SharedPreferences {
+        private val data = mutableMapOf<String, Any?>()
+        override fun getAll(): MutableMap<String, *> = HashMap(data)
+        override fun getString(key: String?, defValue: String?): String? = data[key] as? String ?: defValue
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? = defValues
+        override fun getInt(key: String?, defValue: Int): Int = data[key] as? Int ?: defValue
+        override fun getLong(key: String?, defValue: Long): Long = data[key] as? Long ?: defValue
+        override fun getFloat(key: String?, defValue: Float): Float = data[key] as? Float ?: defValue
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean = data[key] as? Boolean ?: defValue
+        override fun contains(key: String?): Boolean = data.containsKey(key)
+        override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+        override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+        override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
+            private val pending = mutableMapOf<String, Any?>()
+            private var clearAll = false
+            override fun putString(key: String?, value: String?) = apply { if (key != null) pending[key] = value }
+            override fun putStringSet(key: String?, values: MutableSet<String>?) = apply { }
+            override fun putInt(key: String?, value: Int) = apply { if (key != null) pending[key] = value }
+            override fun putLong(key: String?, value: Long) = apply { if (key != null) pending[key] = value }
+            override fun putFloat(key: String?, value: Float) = apply { if (key != null) pending[key] = value }
+            override fun putBoolean(key: String?, value: Boolean) = apply { if (key != null) pending[key] = value }
+            override fun remove(key: String?) = apply { if (key != null) pending[key] = null }
+            override fun clear() = apply { clearAll = true }
+            override fun commit(): Boolean { apply(); return true }
+            override fun apply() {
+                if (clearAll) data.clear()
+                pending.forEach { (k, v) -> if (v == null) data.remove(k) else data[k] = v }
+            }
+        }
+    }
+
+    private fun testContext(dir: java.io.File): Context {
+        val prefs = InMemorySharedPreferences()
+        return object : android.content.ContextWrapper(null) {
+            override fun getFilesDir(): java.io.File = dir
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefs
+            override fun getApplicationContext(): Context = this
+        }
+    }
+
+    private companion object {
+        const val BENCH = "ex-bench"
+        const val FRAME_MS = 33L
+        /** Frames spanning one settle time and a bit. */
+        const val SETTLE_FRAMES = 17
+
+        val SEED = """
+            {
+              "users": [
+                { "id": "u-alex", "name": "Alex", "avatarColor": "#3B82F6", "weightUnit": "LB" },
+                { "id": "u-sam", "name": "Sam", "avatarColor": "#F97316", "weightUnit": "LB" }
+              ],
+              "exercises": [
+                { "id": "ex-bench", "name": "Bench Press", "muscleGroup": "Arms", "accessory": "HANDLES", "defaultWeight": 45, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" },
+                { "id": "ex-row", "name": "Seated Row", "muscleGroup": "Back", "accessory": "HANDLES", "defaultWeight": 40, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "LOW" },
+                { "id": "ex-press", "name": "Overhead Press", "muscleGroup": "Shoulders", "accessory": "HANDLES", "defaultWeight": 20, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "LOW" }
+              ]
+            }
+        """.trimIndent()
+    }
+}

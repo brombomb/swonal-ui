@@ -44,6 +44,7 @@ import com.swonal.kiosk.databinding.ActivityKioskBinding
 import com.swonal.kiosk.model.AccessoryCatalog
 import com.swonal.kiosk.model.ArmAlignmentHelper
 import com.swonal.kiosk.model.ArmPositionSets
+import com.swonal.kiosk.model.AssistedRepTracker
 import com.swonal.kiosk.model.AutoCompleteSetTimer
 import com.swonal.kiosk.model.ArmAlignmentStatus
 import com.swonal.kiosk.model.ArmPositions
@@ -651,6 +652,7 @@ class MainActivity : AppCompatActivity() {
         listOf(
             binding.tvCompletedReps,
             binding.tvTargetReps,
+            binding.tvLighterReps,
             binding.btnRepMinus,
             binding.btnRepPlus,
             binding.tvRestCountdown,
@@ -1127,6 +1129,14 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
+                // 1b*. Reps an assist made lighter: shown apart ("+3 Burnout"), the count above shows full reps.
+                launch {
+                    repo.lighterRepsFlow.collect { shown ->
+                        renderLighterReps(shown)
+                        renderCompletedReps(repo.setRepCountFlow.value)
+                    }
+                }
+
                 // 1b'. The lifter's −1 / +1 correction: named in the label, and it can enable −1 at 0 reps.
                 launch {
                     repo.setRepAdjustmentFlow.collect { adjustment ->
@@ -1365,10 +1375,26 @@ class MainActivity : AppCompatActivity() {
         lastPartnerKey = ""
     }
 
+    /** The set's full-weight reps: [reps] less the lighter ones shown beside them ([renderLighterReps]). */
     private fun renderCompletedReps(reps: Int) {
-        if (reps != lastRepCount) {
-            lastRepCount = reps
-            binding.tvCompletedReps.text = reps.toString()
+        val full = reps - AssistedRepTracker.shownLighter(reps, app.repository.lighterRepsFlow.value.lighterReps)
+        if (full != lastRepCount) {
+            lastRepCount = full
+            binding.tvCompletedReps.text = full.toString()
+        }
+    }
+
+    /**
+     * "+3 Burnout" beside COMPLETED REPS. Its fixed-width slot stays while the mode has an assist (or
+     * lighter reps are held), so the deck doesn't move as reps come in. Runs only when it changes.
+     */
+    private fun renderLighterReps(shown: AssistedRepTracker.Shown) {
+        val label = binding.tvLighterReps
+        label.text = shown.text()
+        label.visibility = when {
+            shown.lighterReps > 0 -> View.VISIBLE
+            shown.slot -> View.INVISIBLE
+            else -> View.GONE
         }
     }
 
@@ -2343,6 +2369,7 @@ class MainActivity : AppCompatActivity() {
         binding.tvRepsLabel.setTextColor(p.textMuted)
         binding.tvCompletedReps.setTextColor(p.textPrimary)
         binding.tvTargetReps.setTextColor(p.textMuted)
+        binding.tvLighterReps.setTextColor(p.textMuted)
         binding.btnRepMinus.background = p.elevatedPillDrawable(d, 12f)
         binding.btnRepPlus.background = p.elevatedPillDrawable(d, 12f)
         lastRepAdjustButtons = null

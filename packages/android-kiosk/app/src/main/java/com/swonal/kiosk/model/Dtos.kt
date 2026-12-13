@@ -105,7 +105,14 @@ data class TelemetryFrame(
      * aren't live, and it refuses any load sent with `require_disengaged` (code LINK_LOST). Older
      * daemons never send it.
      */
-    @SerialName("link_lost") val linkLost: Boolean = false
+    @SerialName("link_lost") val linkLost: Boolean = false,
+    /**
+     * The motor's own base weight and spotted weight (MotorTelemetry words 3 and 7) on hardware
+     * frames while engaged, else null (and never from older daemons). Read only to tell which reps
+     * an assist made lighter ([AssistedRepTracker]); never to drive the motor.
+     */
+    @SerialName("motor_base_weight_lb") val motorBaseWeightLb: Double? = null,
+    @SerialName("spotted_weight_lb") val spottedWeightLb: Double? = null
 )
 
 @Serializable
