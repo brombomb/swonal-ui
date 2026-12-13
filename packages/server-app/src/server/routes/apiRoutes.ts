@@ -17,6 +17,7 @@ import {
   WorkoutBlockSchema,
 } from '../mcp/mcpServer';
 import { RESISTANCE_MODES } from '../mcp/resistanceModes';
+import { COMPOSITE_MODES } from '../modeCombos';
 import { endDeletedActiveSession, sessionCoordinator } from '../services/sessionState';
 import {
   lastCompletedByTemplate,
@@ -159,6 +160,7 @@ const LogSetSchema = z.object({
       'perturbation',
       'reverse_chains',
       'eccentric_reduction',
+      ...COMPOSITE_MODES,
     ])
     .default('standard'),
   modifierPct: z.number().int().min(0).max(100).default(0),
@@ -278,9 +280,9 @@ const PUBLIC_USER_SELECT = {
         daemonConnected: bridge.isDaemonConnected(),
         tonalSyncConnected: bridge.isTonalSyncConnected?.() ?? false,
         experimentalModesEnabled: getExperimentalModesEnabled(),
-        // The modes a routine saved here may use (WorkoutItemSchema): the routine builder offers an experimental
-        // mode only if it is listed.
-        routineModes: RESISTANCE_MODES,
+        // The modes a routine saved here may use (WorkoutItemSchema), combined ones included: the routine builder
+        // offers an experimental mode only if it is listed.
+        routineModes: [...RESISTANCE_MODES, ...COMPOSITE_MODES],
         users,
         exercises,
         templates: templates.map((t) => ({

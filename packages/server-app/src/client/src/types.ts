@@ -1,3 +1,4 @@
+import { CompositeMode, weightPart } from './utils/modeCombos';
 import { WeightUnit } from './utils/units';
 
 export type ExperimentalDynamicMode =
@@ -16,7 +17,8 @@ export type DynamicMode =
   | 'spotter'
   | 'burnout'
   | 'smart_flex'
-  | ExperimentalDynamicMode;
+  | ExperimentalDynamicMode
+  | CompositeMode;
 
 export const EXPERIMENTAL_DYNAMIC_MODES: Array<{
   id: ExperimentalDynamicMode;
@@ -39,8 +41,10 @@ export function isExperimentalMode(mode: string): boolean {
   return EXPERIMENTAL_MODE_SET.has(mode);
 }
 
+/** Whether `mode` (any case) takes a modifier %: a combined mode does when its weight part does ("chains+burnout"). */
 export function modeSupportsModifier(mode: string): boolean {
-  return mode === 'eccentric' || mode === 'chains' || mode === 'smart_flex' || EXPERIMENTAL_MODE_SET.has(mode);
+  const weight = weightPart(mode);
+  return weight === 'eccentric' || weight === 'chains' || weight === 'smart_flex' || EXPERIMENTAL_MODE_SET.has(weight);
 }
 export type AccessoryType = 'HANDLES' | 'BAR' | 'ROPE' | 'ANKLE_STRAPS' | 'BODYWEIGHT';
 export type BlockType = 'WARMUP' | 'STRAIGHT_SET' | 'SUPERSET' | 'CIRCUIT';

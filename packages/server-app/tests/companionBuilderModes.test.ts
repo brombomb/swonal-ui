@@ -5,6 +5,7 @@ import { DEFAULT_USERS } from '../prisma/seed';
 import { prisma } from '../src/server/db';
 import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
 import { RESISTANCE_MODES } from '../src/server/mcp/resistanceModes';
+import { COMPOSITE_MODES } from '../src/server/modeCombos';
 import { EXPERIMENTAL_DYNAMIC_MODES } from '../src/client/src/types';
 import { experimentalRoutineModeOptions, parseRoutineModes } from '../src/client/src/utils/routineModes';
 
@@ -67,9 +68,9 @@ describe('server-app /api/state routineModes', () => {
     });
   }
 
-  it('lists the modes its routine validation accepts, none experimental', async () => {
+  it('lists the modes its routine validation accepts, the combined ones included, none experimental', async () => {
     const routineModes = await stateRoutineModes();
-    expect(routineModes).toEqual([...RESISTANCE_MODES]);
+    expect(routineModes).toEqual([...RESISTANCE_MODES, ...COMPOSITE_MODES]);
     for (const id of EXPERIMENTAL_IDS) expect(routineModes, id).not.toContain(id);
   });
 
@@ -85,8 +86,9 @@ describe('server-app /api/state routineModes', () => {
 
   it('refuses a routine with a step in any mode it does not list (why the builder must not offer one here)', async () => {
     const routineModes = parseListedModes(await stateRoutineModes());
-    const unlisted = [...EXPERIMENTAL_IDS, 'not_a_mode'].filter((mode) => !routineModes.includes(mode));
-    expect(unlisted).toEqual([...EXPERIMENTAL_IDS, 'not_a_mode']);
+    const notCombined = ['standard+spotter', 'spotter+burnout', 'chains+eccentric', 'bell_eccentric+spotter', 'CHAINS+BURNOUT'];
+    const unlisted = [...EXPERIMENTAL_IDS, 'not_a_mode', ...notCombined].filter((mode) => !routineModes.includes(mode));
+    expect(unlisted).toEqual([...EXPERIMENTAL_IDS, 'not_a_mode', ...notCombined]);
     const before = await prisma.workoutTemplate.count();
     for (const mode of unlisted) {
       const res = await saveRoutine(`Unlisted ${mode}`, ['standard', mode]);
@@ -115,7 +117,7 @@ describe('Companion builder: experimental mode choices', () => {
   });
 
   it('offers none on server-app, on an older kiosk that sends no list, or with experimental modes off', () => {
-    expect(experimentalRoutineModeOptions(true, [...RESISTANCE_MODES], 'eccentric')).toEqual([]);
+    expect(experimentalRoutineModeOptions(true, [...RESISTANCE_MODES, ...COMPOSITE_MODES], 'eccentric')).toEqual([]);
     expect(experimentalRoutineModeOptions(true, [], 'eccentric')).toEqual([]);
     expect(experimentalRoutineModeOptions(false, KIOSK_ROUTINE_MODES, 'eccentric')).toEqual([]);
   });
