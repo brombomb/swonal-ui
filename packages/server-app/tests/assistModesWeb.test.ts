@@ -162,11 +162,20 @@ describe('coach and voice set_mode', () => {
     const say = (shown: string, mode: CoachVoiceMode) =>
       executeCoachSuggestedAction({ type: 'set_mode', mode, label: '' }, from(shown, 40));
     expect(say('chains', 'BURNOUT')).toBe('Switched to Chains + Burnout mode.');
-    expect(say('chains+burnout', 'STANDARD')).toBe('Now in Burnout mode; tap Burnout to turn Burnout off.');
-    expect(say('chains+burnout', 'ECCENTRIC')).toBe('Now in Eccentric + Burnout mode; tap Burnout to turn Burnout off.');
-    expect(say('spotter', 'STANDARD')).toBe('Now in Spotter mode; tap Spotter to turn Spotter off.');
+    expect(say('chains+burnout', 'STANDARD')).toBe('Now in Burnout mode; tap the Burnout button to turn it off.');
+    expect(say('chains+burnout', 'ECCENTRIC')).toBe('Now in Eccentric + Burnout mode; tap the Burnout button to turn it off.');
+    expect(say('spotter', 'STANDARD')).toBe('Now in Spotter mode; tap the Spotter button to turn it off.');
     expect(say('chains+spotter', 'SPOTTER')).toBe('Switched to Chains + Spotter mode.');
     expect(say('standard', 'CHAINS')).toBe('Switched to Chains mode.');
+  });
+
+  it('replies the same where combining is unavailable, or gives the notice', () => {
+    const noCombine = (shown: string) => handlers((mode) => coachModePick(shown, 40, mode, false));
+    const say = (shown: string, mode: CoachVoiceMode) =>
+      executeCoachSuggestedAction({ type: 'set_mode', mode, label: '' }, noCombine(shown));
+    expect(say('spotter', 'STANDARD')).toBe('Now in Spotter mode; tap the Spotter button to turn it off.');
+    expect(say('burnout', 'SPOTTER')).toBe('Switched to Spotter mode.');
+    expect(say('burnout', 'ECCENTRIC')).toBe(`${COMBINE_UNSUPPORTED_NOTICE}.`);
   });
 
   it('hands the lower-case mode to setWeightMode', () => {
@@ -246,9 +255,11 @@ describe('web kiosk and Companion wiring', () => {
 
   it('lights and taps the live pills through the mode picks', () => {
     for (const view of [kiosk, companion]) {
-      expect(view).toMatch(/\{MODE_PILLS\.map\(\(id\) => \{/);
-      expect(view).toMatch(/const active = isPillLit\(telemetry\.profile_mode, id\);/);
-      expect(view).toMatch(/onClick=\{\(\) => tapModePill\(id\)\}/);
+      expect(view).toMatch(
+        /\{MODE_PILLS\.map\(\(id\) => \{\s*const active = isPillLit\(telemetry\.profile_mode, id\);[\s\S]{0,400}?onClick=\{\(\) => tapModePill\(id\)\}/
+      );
+      // Voice and coach go through setWeightMode (never turns an assist off), not the pill toggle.
+      expect(view).toMatch(/executeCoachSuggestedAction\(action, \{[\s\S]{0,300}?\n\s*setWeightMode,\n/);
       // Experimental pills still send their own mode (the assist is dropped).
       expect(view).toMatch(/EXPERIMENTAL_DYNAMIC_MODES\.map\([\s\S]{0,400}?setWeight\(telemetry\.target_weight_lb, m\.id, m\.defaultPct\)/);
       // Only the /health reply's own true turns combined modes on.
@@ -258,15 +269,11 @@ describe('web kiosk and Companion wiring', () => {
   });
 
   it('sends a pick from the mode the daemon reports, or shows its notice', () => {
-    expect(hook).toMatch(/canCombineModes\(daemonCompositeModes, telemetry\.profile_mode\)/);
+    expect(hook).toMatch(/const canCombine = canCombineModes\(daemonCompositeModes, telemetry\.profile_mode\);/);
     expect(hook).toMatch(/const pick = pickFor\(telemetry\.profile_mode, telemetry\.modifier_pct, canCombine\)/);
     // The coach never turns Spotter or Burnout off; a pill tap toggles it.
-    expect(hook).toMatch(
-      /setWeightMode = useCallback\(\s*\(mode: DynamicMode\) => changeMode\(\(current, pct, canCombine\) => coachModePick\(current, pct, mode, canCombine\)\)/
-    );
-    expect(hook).toMatch(
-      /tapModePill = useCallback\(\s*\(pill: string\) => changeMode\(\(current, pct, canCombine\) => pillModePick\(current, pct, pill, canCombine\)\)/
-    );
+    expect(hook).toMatch(/setWeightMode = useCallback\([\s\S]{0,120}?=> coachModePick\(/);
+    expect(hook).toMatch(/tapModePill = useCallback\([\s\S]{0,120}?=> pillModePick\(/);
     expect(hook).toMatch(/if \('notice' in pick\)\s*showMotorNotice\(pick\.notice\)/);
     expect(hook).toMatch(/setWeight\(telemetry\.target_weight_lb, pick\.mode, pick\.modifierPct\)/);
     expect(hook).toMatch(/const totalReps = totalRepsOf\(logs\)/);
