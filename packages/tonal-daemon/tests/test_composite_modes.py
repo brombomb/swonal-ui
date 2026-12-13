@@ -387,12 +387,14 @@ async def test_mock_frames_have_no_motor_fields_without_an_assist_or_weight():
 
 
 async def test_a_mock_frame_after_a_weight_off_has_no_motor_fields(monkeypatch):
+    """A frame built after a WEIGHT OFF carries no motor fields, even if the WEIGHT OFF came
+    between step() and the frame (no check yields there today; the test makes one)."""
     bridge = MotorBridge(_config(mock_mode=True))
     await bridge.set_target_weight(60.0, "chains+burnout", 50)
     await bridge.enable_resistance()
 
     async def weight_off_during_the_check(*_args) -> None:
-        await bridge.disable_resistance()  # lands after step(), before the frame is built
+        await bridge.disable_resistance()
 
     monkeypatch.setattr(bridge, "_check_bar_tilt_safety", weight_off_during_the_check)
     frame = await _first_mock_frame(bridge)
@@ -451,16 +453,20 @@ LIFTING = math.pi / 2.0  # extension 0.5, velocity +35
 LOWERING = 1.5 * math.pi  # extension 0.5, velocity -35
 
 
-def _mock_applied(profile: str, phase: float, target: float = 100.0, pct: int = 50, reps: int = 0):
-    sim = MockMotorSimulator()
-    sim.rep_progress = phase
-    return sim.step(0.0, True, target, profile, pct, reps)[4]
-
-
-def _mock_step(profile: str, phase: float, target: float = 100.0, pct: int = 50, reps: int = 0):
+def _mock_sim_after_step(profile: str, phase: float, target: float, pct: int, reps: int):
     sim = MockMotorSimulator()
     sim.rep_progress = phase
     applied = sim.step(0.0, True, target, profile, pct, reps)[4]
+    return sim, applied
+
+
+def _mock_applied(profile: str, phase: float, target: float = 100.0, pct: int = 50, reps: int = 0):
+    """The applied weight only, so the "unchanged" tests also run on the mock before this PR."""
+    return _mock_sim_after_step(profile, phase, target, pct, reps)[1]
+
+
+def _mock_step(profile: str, phase: float, target: float = 100.0, pct: int = 50, reps: int = 0):
+    sim, applied = _mock_sim_after_step(profile, phase, target, pct, reps)
     return applied, sim.last_base_weight_lb, sim.last_spotted_weight_lb
 
 

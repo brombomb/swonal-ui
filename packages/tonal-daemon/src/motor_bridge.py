@@ -317,9 +317,9 @@ class TelemetryFrame(BaseModel):
     right_cable: CableState = Field(default_factory=CableState)
     arm_positions: ArmPositions = Field(default_factory=ArmPositions)
     link_lost: bool = False  # True while the motor board link is down (values are not live)
-    # The motor's own base weight (telemetry word 3) and spotted weight (word 7), lb: on hardware
-    # frames while the board reads engaged; on mock frames while the weight is on with Spotter or
-    # Burnout (alone or combined). Else None.
+    # The motor's own base weight (telemetry word 3) and spotted weight (word 7), lb: on swolectl
+    # hardware frames while the board reads engaged; on mock frames while the weight is on with
+    # Spotter or Burnout (alone or combined). Else None.
     # What they show under Spotter / Burnout has not been measured on a Tonal.
     motor_base_weight_lb: Optional[float] = None
     spotted_weight_lb: Optional[float] = None
@@ -3923,7 +3923,8 @@ class MotorBridge:
                         load_lb=round(applied / 2.0, 1) if self.weight_enabled else 0.0,
                     ),
                     arm_positions=ArmPositions(**self._mock_sim.arm_positions),
-                    # Read again here, like applied: a WEIGHT OFF can land during the checks above.
+                    # Gated on weight_enabled at frame time, like applied, in case a check above
+                    # ever yields (today a cutoff only schedules its WEIGHT OFF as a task).
                     motor_base_weight_lb=(
                         self._mock_sim.last_base_weight_lb if self.weight_enabled else None
                     ),
