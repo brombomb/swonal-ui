@@ -90,8 +90,8 @@ class SetRepTracker {
         get() = heldAcrossRelease
 
     /**
-     * Moves on each time a new count starts: an engagement's first counted rep, which replaces what
-     * was held (latest engagement wins). Lets [AssistedRepTracker] drop the lighter reps it replaced.
+     * Moves on each time a new count starts: the first counted rep of a set or of an engagement, which
+     * replaces what was held (latest engagement wins). Lets [AssistedRepTracker] drop what it replaced.
      */
     var countStarts: Long = 0L
         private set

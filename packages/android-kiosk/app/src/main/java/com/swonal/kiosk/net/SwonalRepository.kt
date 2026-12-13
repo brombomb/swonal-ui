@@ -3676,9 +3676,10 @@ class SwonalRepository(
         val lighter = AssistedRepTracker.shownLighter(setRepTracker.setReps, assistedRepTracker.lighterRepsFor(setRepTracker.generation))
         val assist = if (lighter > 0) assistedRepTracker.lighterAssist ?: assistedRepTracker.frameAssist else null
         val slot = lighter > 0 || assistedRepTracker.frameAssist != null
+        val full = setRepTracker.setReps - lighter
         val shown = _lighterRepsFlow.value
-        if (shown.lighterReps != lighter || shown.assist != assist || shown.slot != slot) {
-            _lighterRepsFlow.value = AssistedRepTracker.Shown(lighter, assist, slot)
+        if (shown.fullReps != full || shown.lighterReps != lighter || shown.assist != assist || shown.slot != slot) {
+            _lighterRepsFlow.value = AssistedRepTracker.Shown(full, lighter, assist, slot)
         }
     }
 
@@ -8766,8 +8767,10 @@ class SwonalRepository(
                     return
                 }
             }
-            // Only full-weight reps are saved as reps_completed; the lighter ones apart (a +1 is full)
-            val split = AssistedRepTracker.split(reps, current.lighterReps, current.lighterVolumeLb)
+            // Only full-weight reps are saved as reps_completed; the lighter ones apart (a +1 is full),
+            // never more of them than the held count showed
+            val held = AssistedRepTracker.split(current.reps, current.lighterReps, current.lighterVolumeLb)
+            val split = AssistedRepTracker.split(reps, held.assistedReps ?: 0, held.assistedVolumeLb ?: 0.0)
             // Where this set was logged; the routine advances from here, not from wherever the UI is now.
             val loggedSteps = ui.routineSteps
             val loggedIdx = ui.currentStepIdx

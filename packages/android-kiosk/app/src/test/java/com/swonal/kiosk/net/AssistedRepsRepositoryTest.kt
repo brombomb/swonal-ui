@@ -211,6 +211,33 @@ class AssistedRepsRepositoryTest {
         assertEquals(7, loggedSets.single().int("repsCompleted"))
         assertEquals(3, loggedSets.single().int("assistedReps"))
         assertEquals(42.0, loggedSets.single().double("assistedVolumeLb"))
+        // The logged save, not the release's (6 full reps): 7 full reps toward the goal
+        awaitTrue("logged AUTO weight saved") { savedPref(10)?.lastReps == 7 }
+    }
+
+    @Test
+    fun `a set logged with the weight still on counts only its full reps toward the goal`() {
+        startBench(targetReps = 20)
+        lift(full = 5, lighter = 3, release = false)
+        repo.logCompletedSet()
+        awaitTrue("set logged") { loggedSets.isNotEmpty() }
+        assertEquals(5, loggedSets.single().int("repsCompleted"))
+        assertEquals(3, loggedSets.single().int("assistedReps"))
+        awaitTrue("AUTO weight saved") { savedPref(20)?.lastReps == 5 }
+        assertEquals(18.0, savedPref(20)?.weightLb)
+    }
+
+    @Test
+    fun `a typed count never brings back lighter reps taken away by hand`() {
+        startBench(targetReps = 10)
+        lift(full = 0, lighter = 2)
+        assertEquals(true, repo.adjustSetReps(-1))
+        assertEquals(true, repo.adjustSetReps(-1))
+        assertEquals(AssistedRepTracker.Shown(0, 0, null, true), repo.lighterRepsFlow.value)
+        repo.logCompletedSet(2)
+        awaitTrue("set logged") { loggedSets.isNotEmpty() }
+        assertEquals(2, loggedSets.single().int("repsCompleted"))
+        assertNull(loggedSets.single().int("assistedReps"))
     }
 
     @Test
@@ -218,14 +245,17 @@ class AssistedRepsRepositoryTest {
         startBench(targetReps = 20)
         lift(full = 5, lighter = 3, release = false)
         assertEquals(8, repo.setRepCountFlow.value)
-        assertEquals(AssistedRepTracker.Shown(3, "burnout", true), repo.lighterRepsFlow.value)
+        assertEquals(AssistedRepTracker.Shown(5, 3, "burnout", true), repo.lighterRepsFlow.value)
         // Held across the weight going off
         frame(on = false)
-        assertEquals(AssistedRepTracker.Shown(3, "burnout", true), repo.lighterRepsFlow.value)
+        assertEquals(AssistedRepTracker.Shown(5, 3, "burnout", true), repo.lighterRepsFlow.value)
+        // −1 takes a full rep first
+        assertEquals(true, repo.adjustSetReps(-1))
+        assertEquals(AssistedRepTracker.Shown(4, 3, "burnout", true), repo.lighterRepsFlow.value)
         // Logged: the next set starts at 0, its slot kept while the mode has an assist
         repo.logCompletedSet()
         awaitTrue("set logged") { loggedSets.isNotEmpty() }
-        awaitTrue("count cleared") { repo.lighterRepsFlow.value == AssistedRepTracker.Shown(0, null, true) }
+        awaitTrue("count cleared") { repo.lighterRepsFlow.value == AssistedRepTracker.Shown(0, 0, null, true) }
         // A mode without an assist frees the slot
         frame(on = false, mode = "standard")
         assertEquals(AssistedRepTracker.Shown.NONE, repo.lighterRepsFlow.value)

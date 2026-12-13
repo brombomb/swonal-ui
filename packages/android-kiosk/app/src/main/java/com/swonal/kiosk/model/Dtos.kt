@@ -107,8 +107,8 @@ data class TelemetryFrame(
      */
     @SerialName("link_lost") val linkLost: Boolean = false,
     /**
-     * The motor's own base weight and spotted weight (MotorTelemetry words 3 and 7) on hardware
-     * frames while engaged, else null (and never from older daemons). Read only to tell which reps
+     * The motor's own base weight and spotted weight (MotorTelemetry words 3 and 7) while engaged
+     * (the mock daemon simulates them), else null; older daemons never send them. Read only to tell which reps
      * an assist made lighter ([AssistedRepTracker]); never to drive the motor.
      */
     @SerialName("motor_base_weight_lb") val motorBaseWeightLb: Double? = null,

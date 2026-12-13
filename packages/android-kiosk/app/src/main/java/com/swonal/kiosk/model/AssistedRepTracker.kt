@@ -14,9 +14,10 @@ import kotlin.math.round
  *   daemon) is never lighter: every rep counts as full, as before.
  * - A rep is lighter after [DEBOUNCE_FRAMES] lighter frames in a row since the previous rep; it
  *   weighs the lowest of its lighter frames (base, else target − spotted), within 0 and the target.
- * - Frames are not judged for [SETTLE_MS] after the target or mode changes (the base lags), nor for
- *   the rest of an engagement whose first frames (before [SETTLE_MS] and its first rep) already read
- *   lighter [DEBOUNCE_FRAMES] times in a row: such fields can't be trusted.
+ * - Frames are not judged for [SETTLE_MS] after the target or mode changes (the base lags). An
+ *   engagement's first frames (before [SETTLE_MS] and its first rep) are only checked: if they already
+ *   read lighter [DEBOUNCE_FRAMES] times in a row, the fields can't be trusted and nothing more of
+ *   that engagement is judged.
  * - It follows [SetRepTracker]'s held count: a new set ([SetRepTracker.generation]) or a new count
  *   ([SetRepTracker.countStarts]: latest engagement wins) starts at 0.
  *
@@ -26,9 +27,10 @@ import kotlin.math.round
 class AssistedRepTracker {
     private var lighterReps = 0
     private var lighterVolumeLb = 0.0
-    /** The assist of the latest lighter rep, and of the latest frame's mode ("spotter" / "burnout" / null). */
+    /** The assist that lightened the latest lighter rep ("spotter" / "burnout"), or null. */
     var lighterAssist: String? = null
         private set
+    /** The assist part of the latest frame's mode, or null. */
     var frameAssist: String? = null
         private set
 
@@ -44,6 +46,7 @@ class AssistedRepTracker {
     private var lastMode: String? = null
     private var guardRun = 0
     private var lighterRun = 0
+    private var runLowestLb = Double.POSITIVE_INFINITY
     private var repLighter = false
     private var repAssist: String? = null
     private var repLowestLb = Double.POSITIVE_INFINITY
@@ -89,12 +92,15 @@ class AssistedRepTracker {
             lighterRun = 0
         } else if (lighterLb.isNaN() || engagementUntrusted || nowMs < settleUntilMs) {
             lighterRun = 0
+            runLowestLb = Double.POSITIVE_INFINITY
         } else {
             lighterRun++
-            repLowestLb = min(repLowestLb, lighterLb)
+            runLowestLb = min(runLowestLb, lighterLb)
+            // Only a qualifying run's frames weigh the rep: a shorter glitch before it doesn't
             if (lighterRun >= DEBOUNCE_FRAMES) {
                 repLighter = true
                 repAssist = assist
+                repLowestLb = min(repLowestLb, runLowestLb)
             }
         }
 
@@ -129,6 +135,7 @@ class AssistedRepTracker {
 
     private fun clearRep() {
         lighterRun = 0
+        runLowestLb = Double.POSITIVE_INFINITY
         repLighter = false
         repAssist = null
         repLowestLb = Double.POSITIVE_INFINITY
@@ -137,8 +144,8 @@ class AssistedRepTracker {
     /** A logged set's reps: [fullReps] count toward the goal; [assistedReps] null when none. */
     data class Split(val fullReps: Int, val assistedReps: Int?, val assistedVolumeLb: Double?)
 
-    /** What COMPLETED REPS shows beside the count: the lighter reps held and the assist's name. */
-    data class Shown(val lighterReps: Int, val assist: String?, val slot: Boolean) {
+    /** What COMPLETED REPS shows: the full reps, and beside them the lighter reps and the assist's name. */
+    data class Shown(val fullReps: Int, val lighterReps: Int, val assist: String?, val slot: Boolean) {
         /** "+3 Burnout" ("+3 lighter" with no assist named); empty with no lighter reps. */
         fun text(): String = when {
             lighterReps <= 0 -> ""
@@ -146,7 +153,7 @@ class AssistedRepTracker {
             else -> "+$lighterReps ${ModeCombos.label(assist)}"
         }
 
-        companion object { val NONE = Shown(0, null, false) }
+        companion object { val NONE = Shown(0, 0, null, false) }
     }
 
     companion object {

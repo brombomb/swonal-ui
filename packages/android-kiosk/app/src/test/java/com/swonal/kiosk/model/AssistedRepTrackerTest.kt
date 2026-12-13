@@ -87,6 +87,18 @@ class AssistedRepTrackerTest {
     }
 
     @Test
+    fun `lighter frames too few to count don't weigh the rep`() {
+        val s = Sim()
+        s.engage()
+        // Two glitch frames at 10 lb, a full one, then a real dip to 80 lb
+        listOf(10.0, 10.0, 100.0, 80.0, 80.0, 80.0).forEach { s.frame(base = it) }
+        s.boardReps++
+        s.frame(base = 100.0)
+        assertEquals(1, s.lighter)
+        assertEquals(80.0, s.volume, 1e-9)
+    }
+
+    @Test
     fun `spotter's spotted weight alone makes a rep lighter at target minus spotted`() {
         val s = Sim(mode = "chains+spotter")
         s.engage()
@@ -144,7 +156,7 @@ class AssistedRepTrackerTest {
     fun `an assist tapped while engaged counts lighter reps only after the settle time`() {
         val s = Sim(mode = "chains")
         s.engage()
-        // Without an assist a low base is never a lighter rep (chains lower the weight on purpose)
+        // Without an assist a low base is never a lighter rep
         s.rep(base = 70.0)
         assertEquals(0, s.lighter)
         s.mode = "chains+burnout"
@@ -384,10 +396,10 @@ class AssistedRepTrackerTest {
         assertEquals(3, AssistedRepTracker.shownLighter(8, 3))
         assertEquals(2, AssistedRepTracker.shownLighter(2, 3))
         assertEquals(0, AssistedRepTracker.shownLighter(0, 3))
-        assertEquals("+3 Burnout", AssistedRepTracker.Shown(3, "burnout", true).text())
-        assertEquals("+1 Spotter", AssistedRepTracker.Shown(1, "spotter", true).text())
-        assertEquals("+2 lighter", AssistedRepTracker.Shown(2, null, true).text())
-        assertEquals("", AssistedRepTracker.Shown(0, "burnout", true).text())
+        assertEquals("+3 Burnout", AssistedRepTracker.Shown(5, 3, "burnout", true).text())
+        assertEquals("+1 Spotter", AssistedRepTracker.Shown(5, 1, "spotter", true).text())
+        assertEquals("+2 lighter", AssistedRepTracker.Shown(5, 2, null, true).text())
+        assertEquals("", AssistedRepTracker.Shown(5, 0, "burnout", true).text())
     }
 
     private companion object {

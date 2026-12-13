@@ -1117,11 +1117,10 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
-                // 1b. COMPLETED REPS: the held set count (kept after weight off, when the V1 board zeroes
-                // its counter). A StateFlow, so this only runs when the count changes.
+                // 1b. COMPLETED REPS' label and −1 / +1 follow the held set count (kept after weight off,
+                // when the V1 board zeroes its counter); 1b* shows the count. Runs only when it changes.
                 launch {
-                    repo.setRepCountFlow.collect { reps ->
-                        renderCompletedReps(reps)
+                    repo.setRepCountFlow.collect {
                         // With the count: the repository publishes both together, so the label
                         // never names a correction the count shown no longer has.
                         binding.tvRepsLabel.text = RepAdjustPolicy.label(repo.setRepAdjustmentFlow.value)
@@ -1129,11 +1128,12 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
-                // 1b*. Reps an assist made lighter: shown apart ("+3 Burnout"), the count above shows full reps.
+                // 1b*. The count's full reps, and beside them the reps an assist made lighter ("+3 Burnout"),
+                // published together.
                 launch {
                     repo.lighterRepsFlow.collect { shown ->
+                        renderCompletedReps(shown.fullReps)
                         renderLighterReps(shown)
-                        renderCompletedReps(repo.setRepCountFlow.value)
                     }
                 }
 
@@ -1375,9 +1375,8 @@ class MainActivity : AppCompatActivity() {
         lastPartnerKey = ""
     }
 
-    /** The set's full-weight reps: [reps] less the lighter ones shown beside them ([renderLighterReps]). */
-    private fun renderCompletedReps(reps: Int) {
-        val full = reps - AssistedRepTracker.shownLighter(reps, app.repository.lighterRepsFlow.value.lighterReps)
+    /** The set's full-weight reps; the lighter ones show beside them ([renderLighterReps]). */
+    private fun renderCompletedReps(full: Int) {
         if (full != lastRepCount) {
             lastRepCount = full
             binding.tvCompletedReps.text = full.toString()
