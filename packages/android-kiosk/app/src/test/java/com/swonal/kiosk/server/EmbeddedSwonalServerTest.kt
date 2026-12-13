@@ -99,6 +99,20 @@ class EmbeddedSwonalServerTest {
     }
 
     @Test
+    fun `a Companion weight profile is one of the existing modes or exactly one of the six combined modes`() {
+        assertEquals(
+            setOf(
+                "STANDARD", "ECCENTRIC", "CHAINS", "SPOTTER", "BURNOUT", "SMART_FLEX",
+                "BELL_ECCENTRIC", "REVERSE_CHAINS_ECCENTRIC", "CHAINS_ECCENTRIC", "QUADRATIC_ECCENTRIC",
+                "PERTURBATION", "REVERSE_CHAINS", "ECCENTRIC_REDUCTION",
+                "ECCENTRIC+SPOTTER", "ECCENTRIC+BURNOUT", "CHAINS+SPOTTER", "CHAINS+BURNOUT",
+                "SMART_FLEX+SPOTTER", "SMART_FLEX+BURNOUT"
+            ),
+            EmbeddedSwonalServer.VALID_WEIGHT_PROFILES
+        )
+    }
+
+    @Test
     fun `only authenticated requests can occupy the readiness slot`() = runBlocking {
         val tempDir = Files.createTempDirectory("swonal-readiness-test-").toFile()
         val testScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -292,13 +306,15 @@ class EmbeddedSwonalServerTest {
                 val obj = SwonalJson.parseToJsonElement(r.body?.string().orEmpty()).jsonObject
                 assertTrue(obj["users"]?.jsonArray?.isNotEmpty() == true)
                 // The Companion's routine builder offers only the modes listed here: the kiosk saves the
-                // experimental ones too (server-app doesn't).
+                // experimental ones too (server-app doesn't), and the combined ones.
                 routineModes = obj["routineModes"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty()
                 assertEquals(
                     listOf(
                         "standard", "chains", "eccentric", "spotter", "burnout", "smart_flex",
                         "bell_eccentric", "reverse_chains_eccentric", "chains_eccentric", "quadratic_eccentric",
-                        "perturbation", "reverse_chains", "eccentric_reduction"
+                        "perturbation", "reverse_chains", "eccentric_reduction",
+                        "eccentric+spotter", "eccentric+burnout", "chains+spotter", "chains+burnout",
+                        "smart_flex+spotter", "smart_flex+burnout"
                     ),
                     routineModes
                 )
@@ -321,11 +337,11 @@ class EmbeddedSwonalServerTest {
                 val tpl = SwonalJson.parseToJsonElement(r.body?.string().orEmpty()).jsonObject
                 val items = tpl["blocks"]!!.jsonArray[0].jsonObject["items"]!!.jsonArray.map { it.jsonObject }
                 assertEquals(routineModes, items.map { it["mode"]!!.jsonPrimitive.content })
-                // Every step in a mode with a modifier keeps its %, the experimental ones included.
+                // Every step in a mode with a modifier keeps its %, the experimental and combined ones included.
                 val modifierPcts = items
                     .filter { com.swonal.kiosk.model.Units.modeSupportsModifier(it["mode"]!!.jsonPrimitive.content) }
                     .map { it["modifierPct"]!!.jsonPrimitive.int }
-                assertEquals(List(10) { 35 }, modifierPcts)
+                assertEquals(List(16) { 35 }, modifierPcts)
             }
             val createdUserId: String
             http.newCall(
@@ -698,6 +714,23 @@ class EmbeddedSwonalServerTest {
             }
             assertTrue(wsMessages.any { it.contains("Invalid weight profile") })
             assertEquals("smart_flex", repo.telemetryFlow.value.profileMode)
+            // A combined mode goes out whole, in lower case, with its weight mode's modifier.
+            ws.send("""{"type":"set_weight","weight_lb":20,"profile":"CHAINS+BURNOUT","modifier_pct":80}""")
+            assertEquals("chains+burnout", awaitProfileMode("chains+burnout"))
+            assertEquals(80, repo.telemetryFlow.value.modifierPct)
+            // An experimental mode with an assist, or Standard written out, is no mode: refused, nothing sent.
+            for (profile in listOf("perturbation+spotter", "standard+spotter", "chains+burnout+spotter")) {
+                val errorsBefore = wsMessages.count { it.contains("Invalid weight profile") }
+                ws.send("""{"type":"set_weight","weight_lb":20,"profile":"$profile"}""")
+                val refusedDeadline = System.currentTimeMillis() + 3000
+                while (System.currentTimeMillis() < refusedDeadline &&
+                    wsMessages.count { it.contains("Invalid weight profile") } == errorsBefore
+                ) {
+                    Thread.sleep(20)
+                }
+                assertEquals(errorsBefore + 1, wsMessages.count { it.contains("Invalid weight profile") }, profile)
+                assertEquals("chains+burnout", repo.telemetryFlow.value.profileMode, profile)
+            }
 
             ws.close(1000, "phone locked")
             closedLatch.await(3, TimeUnit.SECONDS)

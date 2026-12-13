@@ -319,6 +319,13 @@ class ExerciseHistoryQueriesDbTest {
         assertEquals(loaded[1], ExerciseHistoryRules.bestSet(loaded, bodyweight = false))
         assertEquals("Eccentric", ExerciseHistoryRules.modeLabel("eccentric"))
         assertEquals("Smart Flex", ExerciseHistoryRules.modeLabel("SMART_FLEX"))
+        assertEquals("Chains + Burnout", ExerciseHistoryRules.modeLabel("chains+burnout"))
+        assertEquals("Smart Flex + Spotter", ExerciseHistoryRules.modeLabel(" Smart_Flex+Spotter "))
+        // Every other mode keeps its words, as before.
+        assertEquals("Spotter", ExerciseHistoryRules.modeLabel("spotter"))
+        assertEquals("Reverse Chains Eccentric", ExerciseHistoryRules.modeLabel("reverse_chains_eccentric"))
+        assertEquals("Perturbation+spotter", ExerciseHistoryRules.modeLabel("perturbation+spotter"))
+        assertEquals("Wave Load", ExerciseHistoryRules.modeLabel(" wave load "))
         assertTrue(ExerciseHistoryRules.isStandardMode(" Standard "))
         assertTrue(ExerciseHistoryRules.isBodyweight("bodyweight"))
         assertFalse(ExerciseHistoryRules.isBodyweight("HANDLES"))

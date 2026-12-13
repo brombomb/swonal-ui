@@ -95,9 +95,10 @@ object ExerciseSettingsPolicy {
 
     /**
      * Free Lift: the remembered Free Lift settings, else the suggestion ([fallbackWeightLb]). On an exercise
-     * the lifter has never done, load-adding modes (chains / eccentric / smart flex) from the previous
-     * exercise ([currentMode]) reset to standard with a 0% modifier so they don't leak onto it; assist modes
-     * like Spotter stay as they are. A routine row ([pref] in a routine scope) is never Free Lift memory.
+     * the lifter has never done, a load-adding weight mode (chains / eccentric / smart flex) from the previous
+     * exercise ([currentMode], its [ModeCombos.weightPart]) resets to standard with a 0% modifier so it doesn't
+     * leak onto it, keeping any assist ("chains+burnout" becomes "burnout"); a mode with no load-adding weight
+     * part, like Spotter, stays as it is. A routine row ([pref] in a routine scope) is never Free Lift memory.
      */
     fun forFreeLift(
         exercise: Exercise,
@@ -107,11 +108,11 @@ object ExerciseSettingsPolicy {
     ): ExerciseSettings {
         val freePref = pref?.takeIf { it.scope == ExercisePref.SCOPE_FREE_LIFT }
         if (freePref == null) {
-            val resetMode = currentMode?.lowercase(Locale.US) in LOAD_MODES
+            val resetFrom = currentMode?.takeIf { ModeCombos.weightPart(it) in LOAD_MODES }
             return ExerciseSettings(
                 fallbackWeightLb,
-                if (resetMode) "standard" else null,
-                if (resetMode) 0 else null,
+                resetFrom?.let { ModeCombos.compose(ModeCombos.STANDARD, ModeCombos.assistPart(it)) },
+                if (resetFrom != null) 0 else null,
                 exercise.accessory,
                 remembered = false
             )
