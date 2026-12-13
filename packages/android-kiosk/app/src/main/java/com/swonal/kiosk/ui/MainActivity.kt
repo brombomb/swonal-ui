@@ -236,6 +236,7 @@ class MainActivity : AppCompatActivity() {
             keepClear = listOf(
                 binding.queuedWorkoutBanner,
                 binding.safetyCutoutBanner,
+                binding.motorUnreachableBanner,
                 binding.bootMotorNoticeBanner,
                 binding.centerLoadStage
             )
