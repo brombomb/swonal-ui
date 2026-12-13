@@ -26,6 +26,8 @@ describe('setVolume (same rules as the kiosk SetVolume)', () => {
     expect(setVolumeLb(100, 8, 12, 960)).toBe(1760);
     expect(setVolumeLb(33.73, 3, 1, 50)).toBeCloseTo(101.2 + 33.73, 9);
     expect(setVolumeLb(100, 0, 5, null)).toBe(0);
+    // Lighter reps beyond the 500-rep cap (full reps edited up) don't count.
+    expect(setVolumeLb(100, 495, 12, 960)).toBe(49_500 + 500);
   });
 
   it('lighter reps stay within what the rep cap leaves; their volume needs a count', () => {
@@ -285,6 +287,17 @@ describe('SetLog lighter reps through the API, sync and exports', () => {
     await push([syncSet(id, sid, { weightLb: 50, volumeLb: 400, revisionMs: stamp + 1_000 })], sid);
     expect(await prisma.setLog.findUniqueOrThrow({ where: { id } })).toMatchObject({ volumeLb: 400 + 600, assistedVolumeLb: 960 });
     expect((await prisma.workoutSession.findUniqueOrThrow({ where: { id: sid } })).totalVolume).toBe(1000);
+    // An older peer raised the reps to 495: only 5 lighter reps still fit under the 500-rep cap, so the
+    // volume counts at most 5 x 50 lb of them (the stored columns stay).
+    await push([syncSet(id, sid, { weightLb: 50, repsCompleted: 495, volumeLb: 24_750, revisionMs: stamp + 1_500 })], sid);
+    expect(await prisma.setLog.findUniqueOrThrow({ where: { id } })).toMatchObject({
+      volumeLb: 24_750 + 250,
+      assistedReps: 12,
+      assistedVolumeLb: 960,
+    });
+    // Exports show the lighter reps the volume counts.
+    const csvRow = (await (await fetch(`${baseUrl}/api/export/sessions.csv?userId=${userId}`)).text()).split('\n').find((line) => line.includes(sid));
+    expect(csvRow?.endsWith(',5,250')).toBe(true);
     // A peer that knows the columns sends the volume it counted with them: kept as sent.
     await push([syncSet(id, sid, { weightLb: 100, volumeLb: 1759.9, assistedReps: 12, assistedVolumeLb: 960, revisionMs: stamp + 2_000 })], sid);
     expect(await prisma.setLog.findUniqueOrThrow({ where: { id } })).toMatchObject({ weightLb: 100, volumeLb: 1759.9 });

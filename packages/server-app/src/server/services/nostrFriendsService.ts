@@ -10,6 +10,7 @@ import {
 import { SimplePool, useWebSocketImplementation as usePoolWebSocket } from 'nostr-tools/pool';
 import { useWebSocketImplementation as useRelayWebSocket } from 'nostr-tools/relay';
 import { prisma } from '../db';
+import { clampAssistedReps } from '../setVolume';
 import { isBlocksShape } from './exerciseValidation';
 import {
   parseSharedExerciseRefs,
@@ -436,7 +437,7 @@ export async function publishWorkout(
   const prs = summary.prs ?? [];
   const setLogs = summary.setLogs ?? [];
   const setsCount = setLogs.length;
-  const repsCount = setLogs.reduce((sum, s) => sum + (s.repsCompleted || 0) + (s.assistedReps || 0), 0);
+  const repsCount = setLogs.reduce((sum, s) => sum + (s.repsCompleted || 0) + (clampAssistedReps(s.assistedReps, s.repsCompleted || 0) ?? 0), 0);
 
   const payload = {
     type: 'workout_completion',
