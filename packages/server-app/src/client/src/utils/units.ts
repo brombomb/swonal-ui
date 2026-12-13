@@ -1,3 +1,5 @@
+import { weightPart } from './modeCombos';
+
 export type WeightUnit = 'LB' | 'KG';
 
 export const LB_TO_KG = 0.45359237;
@@ -27,7 +29,11 @@ export function stepDisplayWeight(
   return Math.min(200, Math.max(5, nextLb));
 }
 
-/** Modes whose modifier % adds load on top of the base weight (the daemon counts it toward the max). */
+/**
+ * Modes whose modifier % adds load on top of the base weight (the daemon counts it toward the max).
+ * The mode helpers below read a mode in any case, and a combined one by its weight part (weightPart):
+ * "chains+burnout" as Chains.
+ */
 const LOAD_ADDING_MODES = [
   'eccentric',
   'chains',
@@ -43,7 +49,7 @@ const LOAD_ADDING_MODES = [
 
 /** Starting modifier % when switching into a mode (matches the kiosk's Units.dynamicModeDefaultPct). */
 export function dynamicModeDefaultPct(mode: string): number {
-  return LOAD_ADDING_MODES.includes(mode) ? 25 : 0;
+  return LOAD_ADDING_MODES.includes(weightPart(mode)) ? 25 : 0;
 }
 
 /** The lowest modifier % the routine builder sets for a mode with a modifier (kiosk Units.clampModifierPctForMode). */
@@ -62,8 +68,9 @@ const CHAINS_HIGH_MODIFIER_PCT_STEP = 10;
  * experimental curve modes, 0 for the rest (the caps of the kiosk's Units.effectiveModifierPct).
  */
 export function maxModifierPctForMode(mode: string): number {
-  if (mode === 'chains') return MAX_CHAINS_MODIFIER_PCT;
-  return LOAD_ADDING_MODES.includes(mode) ? MAX_MODIFIER_PCT : 0;
+  const weight = weightPart(mode);
+  if (weight === 'chains') return MAX_CHAINS_MODIFIER_PCT;
+  return LOAD_ADDING_MODES.includes(weight) ? MAX_MODIFIER_PCT : 0;
 }
 
 /** A stored modifier % as a whole number; anything not a finite number counts as 0. */
