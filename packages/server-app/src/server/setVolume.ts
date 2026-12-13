@@ -28,11 +28,7 @@ export function clampAssistedVolumeLb(
   return Math.min(Math.max(assistedVolumeLb, 0), Math.max(assistedReps * weightLb, 0));
 }
 
-/**
- * A synced set's stored lighter-reps volume: capped by `assistedReps` x the machine's top weight, not by
- * the set's weight, which a peer may have edited since. Every engine then stores the same value, and
- * `setVolumeLb` caps it by the set's weight when it counts it.
- */
+/** A synced set's stored lighter-reps volume: capped by reps x 200 lb, not by the set's (editable) weight. */
 export function clampStoredAssistedVolumeLb(
   assistedReps: number | null | undefined,
   assistedVolumeLb: number | null | undefined
@@ -50,12 +46,11 @@ export function assistedColumns(
   return { assistedReps, assistedVolumeLb: clampAssistedVolumeLb(weightLb, assistedReps, input.assistedVolumeLb) };
 }
 
-/** The lighter-reps columns for a synced set: reps as above, volume as `clampStoredAssistedVolumeLb`. */
+/** A synced set's lighter-reps columns, as sent but each bounded alone (readers apply the 500-rep cap). */
 export function syncedAssistedColumns(
-  repsCompleted: number,
   input: { assistedReps?: number | null; assistedVolumeLb?: number | null }
 ): { assistedReps: number | null; assistedVolumeLb: number | null } {
-  const assistedReps = clampAssistedReps(input.assistedReps, repsCompleted);
+  const assistedReps = clampAssistedReps(input.assistedReps, 0);
   return { assistedReps, assistedVolumeLb: clampStoredAssistedVolumeLb(assistedReps, input.assistedVolumeLb) };
 }
 

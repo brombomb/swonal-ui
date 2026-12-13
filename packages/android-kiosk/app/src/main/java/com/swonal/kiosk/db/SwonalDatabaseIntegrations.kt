@@ -1115,7 +1115,7 @@ suspend fun SwonalDatabase.applyPulledSync(
             bindNullableText(s, 13, lifter)
             bindNullableLong(s, 14, if (sl.revisionMs != null && !sl.deletedAtMs.isOmittedMark()) sl.deletedAtMs else null)
             bindSetPlan(s, 15, SetPlan(sl.targetReps, sl.targetWeightLb, sl.blockIndex, sl.stepIndex).sanitized())
-            val assistedReps = SetVolume.assistedReps(sl.assistedReps, sl.repsCompleted)
+            val assistedReps = SetVolume.assistedReps(sl.assistedReps, 0) // as sent, bounded alone: readers apply the cap
             if (assistedReps != null) s.bindInt(19, assistedReps) else s.bindNull(19)
             val assistedVolumeLb = SetVolume.storedAssistedVolumeLb(assistedReps, sl.assistedVolumeLb)
             if (assistedVolumeLb != null) s.bindDouble(20, assistedVolumeLb) else s.bindNull(20)
