@@ -98,6 +98,7 @@ class LighterRepsHistoryDbTest {
         assertEquals(500, d.summary.reps)
         assertEquals(listOf(5), d.exercises.single().sets.map { it.assistedReps })
         db.withDb { c ->
+            assertEquals(listOf(5), workoutSetRowsUnlocked(c, alex, "w3").map { it.assistedReps })
             val w = awardWorkoutsUnlocked(c, alex, exercisesUnlocked(c)).single()
             assertEquals(500L, w.reps)
             assertEquals(w, awardWorkoutOf(w.sessionId, w.startMs, workoutSetRowsUnlocked(c, alex, "w3"), w.partnerJoinMs))

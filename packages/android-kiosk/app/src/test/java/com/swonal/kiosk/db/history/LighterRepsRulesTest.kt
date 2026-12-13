@@ -7,7 +7,7 @@ import org.junit.jupiter.api.Test
 class LighterRepsRulesTest {
 
     @Test
-    fun `a set's rep total adds its lighter reps, none when not measured`() {
+    fun `a set's rep total adds its lighter reps, none when not measured, never negative, within the 500-rep cap`() {
         assertEquals(20, HistoryRules.totalReps(8, 12))
         assertEquals(8, HistoryRules.totalReps(8, 0))
         assertEquals(8, HistoryRules.totalReps(8, null))
@@ -17,6 +17,7 @@ class LighterRepsRulesTest {
         // Only the lighter reps the 500-rep cap leaves after the full reps count.
         assertEquals(500, HistoryRules.totalReps(495, 12))
         assertEquals(500, HistoryRules.totalReps(500, 3))
+        assertEquals(510, HistoryRules.totalReps(510, 3))
     }
 
     @Test
