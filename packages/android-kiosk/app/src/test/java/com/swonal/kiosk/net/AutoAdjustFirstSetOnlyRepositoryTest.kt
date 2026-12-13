@@ -317,13 +317,18 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
         liftAndLog(reps = 12, lb = 20.0, nextIdx = 1)
         awaitTrue("adjusted weight saved") { autoRow()?.weightLb == 22.0 }
         val local = repo.uiStateFlow.value.sessionState.activeSessionId
-        // While set 2 saves, a server session_state puts the server's id for this workout on screen
+        // While set 2 saves, a server session_state puts the server's id for this workout on screen, and
+        // the session mirror doesn't put the engine's back before the set is noted
         repo.beforeSetSaveForTest = {
             repo.beforeSetSaveForTest = null
+            repo.sessionMirrorForTest = { }
             showSessionId("server-session")
         }
         liftAndLog(reps = 6, lb = 22.0, nextIdx = 2)
         awaitLiftsSaved(4)
+        // Still the server's id on screen: the set was noted under it (it is noted before the step advances)
+        assertEquals("server-session", repo.uiStateFlow.value.sessionState.activeSessionId)
+        repo.sessionMirrorForTest = null
         showSessionId(local)
         assertEquals(22.0, autoRow()?.weightLb)
         assertEquals(12, autoRow()?.lastReps)
