@@ -119,6 +119,8 @@ export interface WorkoutSummaryPayload {
     exercise?: { name?: string };
     weightLb: number;
     repsCompleted: number;
+    /** Lighter reps an assist gave the set (null = not measured): they count in the rep total. */
+    assistedReps?: number | null;
     volumeLb: number;
   }>;
   prs?: string[];
@@ -434,7 +436,7 @@ export async function publishWorkout(
   const prs = summary.prs ?? [];
   const setLogs = summary.setLogs ?? [];
   const setsCount = setLogs.length;
-  const repsCount = setLogs.reduce((sum, s) => sum + (s.repsCompleted || 0), 0);
+  const repsCount = setLogs.reduce((sum, s) => sum + (s.repsCompleted || 0) + (s.assistedReps || 0), 0);
 
   const payload = {
     type: 'workout_completion',

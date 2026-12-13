@@ -765,7 +765,12 @@ class EmbeddedApiRouter(
                     targetWeightLb = (b["targetWeightLb"] as? JsonPrimitive)?.doubleOrNull,
                     blockIndex = (b["blockIndex"] as? JsonPrimitive)?.intOrNull,
                     stepIndex = (b["stepIndex"] as? JsonPrimitive)?.intOrNull
-                )
+                ),
+                // Lighter reps an assist gave the set (same keys as server-app); absent, null or not a
+                // number = not measured. Out-of-range values are clamped like repsCompleted (SetVolume),
+                // where server-app answers 400.
+                assistedReps = (b["assistedReps"] as? JsonPrimitive)?.intOrNull,
+                assistedVolumeLb = (b["assistedVolumeLb"] as? JsonPrimitive)?.doubleOrNull
             )
             kioskLocked = kioskLocked || repo.uiStateFlow.value.authRequired
             logged

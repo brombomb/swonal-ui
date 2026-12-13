@@ -166,6 +166,10 @@ model SetLog {
   targetWeightLb Float?
   blockIndex     Int?
   stepIndex      Int?
+  // Lighter reps an assist (Spotter, Burnout) gave the set, apart from repsCompleted (full-weight
+  // reps only), and their volume, included in volumeLb. Null = not measured (src/server/setVolume.ts).
+  assistedReps     Int?
+  assistedVolumeLb Float?
   timestamp     DateTime       @default(now())
   updatedAt     DateTime       @default(now()) @updatedAt
   // The set's own lifter (partner mode logs several lifters into one session). Null = an older
