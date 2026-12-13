@@ -1,0 +1,44 @@
+package com.swonal.kiosk.model
+
+import java.util.Locale
+
+/**
+ * What a tap on one of the kiosk's mode pills asks for, worked out from the mode shown. A weight
+ * pill (Standard, Eccentric, Chains, Smart Flex) replaces the weight part and keeps the assist; an
+ * assist pill (Spotter, Burnout) turns that assist on, replacing the other, or off when it is the
+ * one on; any other mode (an experimental one) goes alone, so the assist goes with it. The mode
+ * strings are [ModeCombos]'.
+ */
+internal object ModePills {
+
+    /**
+     * The mode a tap on [tapped] leads to from the [shown] mode, lowercase; null when [tapped] is an
+     * assist and [shown] is an experimental mode, which never takes one. [toggle] false (VBT "Enable
+     * Spotter") never turns the assist off: [shown] (lowercased) comes back when it is on already.
+     */
+    fun next(shown: String, tapped: String, toggle: Boolean = true): String? {
+        val pill = tapped.lowercase(Locale.US)
+        val weight = ModeCombos.weightPart(shown)
+        val assist = ModeCombos.assistPart(shown)
+        return when {
+            pill in ModeCombos.WEIGHT_MODES -> ModeCombos.compose(pill, assist)
+            pill !in ModeCombos.ASSISTS -> pill
+            Units.isExperimentalMode(weight) -> null
+            // A mode the kiosk doesn't know: the assist alone, as before combined modes.
+            weight !in ModeCombos.WEIGHT_MODES -> pill
+            pill == assist -> if (toggle) weight else shown.lowercase(Locale.US)
+            else -> ModeCombos.compose(weight, pill)
+        }
+    }
+
+    /**
+     * The modifier % to send with [next] from [shown] at [shownPct]: [shownPct] (clamped for
+     * [next]) while the weight part stays the same and is above 0, else [next]'s default.
+     */
+    fun modifierPct(shown: String, shownPct: Int, next: String): Int =
+        if (shownPct > 0 && ModeCombos.weightPart(shown) == ModeCombos.weightPart(next)) {
+            Units.clampModifierPctForMode(next, shownPct)
+        } else {
+            Units.dynamicModeDefaultPct(next)
+        }
+}

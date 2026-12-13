@@ -50,6 +50,7 @@ import com.swonal.kiosk.model.ArmPositions
 import com.swonal.kiosk.model.ArmSetupDiagram
 import com.swonal.kiosk.model.ArmSetupDiagramState
 import com.swonal.kiosk.model.ColorMath
+import com.swonal.kiosk.model.ModeCombos
 import com.swonal.kiosk.model.SymmetryStatus
 import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.Units
@@ -137,6 +138,9 @@ class MainActivity : AppCompatActivity() {
     /** The −1 / +1 buttons' last rendered state (see [renderRepAdjust]); null forces a render. */
     private var lastRepAdjustButtons: RepAdjustPolicy.Buttons? = null
     private var lastWeightCenterInfo: String = ""
+    /** The mode [centerModeLabel] last named, and its name: worked out again only when the mode changes. */
+    private var centerModeOf: String? = null
+    private var centerModeName: String = ""
     private var lastArmSyncKey: String = ""
     private var lastArmExerciseId: String? = null
     private var lastArmStatus: ArmAlignmentStatus? = null
@@ -877,7 +881,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         // VBT Fatigue Spotter Alert
-        binding.btnEnableSpotterAlert.setOnClickListener { repo.setDynamicMode("spotter") }
+        binding.btnEnableSpotterAlert.setOnClickListener { repo.setAssist("spotter") }
 
         // Set Control Deck
         binding.btnCompleteSet.setOnClickListener { repo.logCompletedSet() }
@@ -1416,7 +1420,7 @@ class MainActivity : AppCompatActivity() {
         val pr1Rm = ui.activeExercisePr?.oneRepMaxEst
         val centerInfo = when {
             pr1Rm != null && pr1Rm > 0 -> "${((frame.targetWeightLb / pr1Rm) * 100.0).roundToInt()}% 1RM"
-            frame.modifierPct > 0 -> "+${frame.modifierPct}% ${frame.profileMode.uppercase(Locale.US)}"
+            frame.modifierPct > 0 -> "+${frame.modifierPct}% ${centerModeLabel(frame.profileMode)}"
             else -> ui.weightLimits.rangeLabel(unit)
         }
         if (centerInfo != lastWeightCenterInfo) {
@@ -1443,6 +1447,15 @@ class MainActivity : AppCompatActivity() {
             ui.experimentalModesEnabled
         )
         renderAutoCompleteCountdown(ui)
+    }
+
+    /** [mode]'s name for the dial centre, upper case ("CHAINS + BURNOUT"), named again only when it changes (30 Hz path). */
+    private fun centerModeLabel(mode: String): String {
+        if (mode != centerModeOf) {
+            centerModeOf = mode
+            centerModeName = ModeCombos.label(mode).uppercase(Locale.US)
+        }
+        return centerModeName
     }
 
     /**
@@ -2032,17 +2045,21 @@ class MainActivity : AppCompatActivity() {
 
         val p = currentPalette
         val d = resources.displayMetrics.density
+        // A weight pill lights for the weight part, an assist pill for the assist: "chains+burnout" lights both.
+        val weightPart = ModeCombos.weightPart(norm)
+        val assistPart = ModeCombos.assistPart(norm)
         val modes = listOf(
             Triple("standard", "Standard", binding.btnModeStandard),
-            Triple("spotter", "Spotter", binding.btnModeSpotter),
-            Triple("burnout", "Burnout", binding.btnModeBurnout),
             Triple("eccentric", "Eccentric", binding.btnModeEccentric),
             Triple("chains", "Chains", binding.btnModeChains),
-            Triple("smart_flex", "Smart Flex", binding.btnModeSmartFlex)
+            Triple("smart_flex", "Smart Flex", binding.btnModeSmartFlex),
+            Triple("spotter", "Spotter", binding.btnModeSpotter),
+            Triple("burnout", "Burnout", binding.btnModeBurnout)
         )
         modes.forEach { (id, label, view) ->
-            val selected = norm == id
+            val selected = id == weightPart || id == assistPart
             view.text = label
+            view.isSelected = selected
             view.background = if (selected) p.accentPillDrawable(d, 12f) else p.elevatedPillDrawable(d, 12f)
             view.setTextColor(if (selected) p.accentTextColor else p.textPrimary)
         }

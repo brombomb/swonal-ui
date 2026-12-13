@@ -122,6 +122,11 @@ data class KioskUiState(
     val autoAdjustWeights: Boolean = false,
     val experimentalModesEnabled: Boolean = false,
     val daemonExperimentalModesUnsupported: Boolean = false,
+    /**
+     * True only while the daemon's last `/health` read said it can run a combined mode
+     * (`composite_modes: true`); false before any read, after one that failed, or from an older daemon.
+     */
+    val compositeModesSupported: Boolean = false,
     val musicProviders: List<MusicProviderInfo> = emptyList(),
     val musicState: MusicPlaybackState = MusicPlaybackState(),
     val musicDevices: List<MusicDevice> = emptyList(),
@@ -1724,6 +1729,8 @@ class SwonalRepository(
                         if (health != null) {
                             noteDirectHoldSupport(ws, health)
                             applyDaemonHealth(health)
+                        } else {
+                            _uiStateFlow.update { it.copy(compositeModesSupported = false) }
                         }
                         scheduleLaunchRestoreIfPending()
                         if (prefs.experimentalModesEnabled || experimentalSyncPending.get()) {
@@ -2165,7 +2172,11 @@ class SwonalRepository(
             ?: runCatching {
                 if (prefs.syncMode == SyncMode.SERVER_SYNC && prefs.syncServerUrl.isNotBlank()) api.getDaemonHealth() else null
             }.getOrNull()
-        if (health != null) applyDaemonHealth(health)
+        if (health != null) {
+            applyDaemonHealth(health)
+        } else {
+            _uiStateFlow.update { it.copy(compositeModesSupported = false) }
+        }
     }
 
     /**
@@ -2213,7 +2224,9 @@ class SwonalRepository(
     private fun applyDaemonHealth(health: DaemonHealth) {
         val limits = WeightLimits.fromDaemon(health)
         val previous = _uiStateFlow.value.weightLimits
-        _uiStateFlow.update { it.copy(isMockMode = health.mockMode, weightLimits = limits) }
+        _uiStateFlow.update {
+            it.copy(isMockMode = health.mockMode, weightLimits = limits, compositeModesSupported = health.compositeModes == true)
+        }
         if (limits != previous) {
             // The overload pill was worked out against the old range
             val ui = _uiStateFlow.value
@@ -5563,7 +5576,19 @@ class SwonalRepository(
         }
     }
 
-    fun setDynamicMode(mode: String) {
+    /**
+     * A mode pill tap ([mode] is the pill's own mode): sends the mode [ModePills.next] makes of the
+     * one shown, at the weight shown, allowed while engaged like the lifter's other buttons. A weight
+     * pill keeps the assist, an assist pill turns it on or off. Nothing is sent, and the lifter is
+     * told why, for an experimental mode while they're off, an assist in an experimental mode, or a
+     * combined mode the daemon hasn't said it can run ([KioskUiState.compositeModesSupported]).
+     */
+    fun setDynamicMode(mode: String) = changeMode(mode, toggle = true)
+
+    /** Turns [assist] (Spotter or Burnout) on with the weight mode shown, never off: VBT "Enable Spotter". */
+    fun setAssist(assist: String) = changeMode(assist, toggle = false)
+
+    private fun changeMode(mode: String, toggle: Boolean) {
         if (_uiStateFlow.value.authRequired) return
         val current = _telemetryFlow.value
         val norm = mode.lowercase(Locale.US)
@@ -5573,12 +5598,19 @@ class SwonalRepository(
             )
             return
         }
-        val targetPct = if (current.profileMode.equals(norm, ignoreCase = true) && current.modifierPct > 0) {
-            Units.clampModifierPctForMode(norm, current.modifierPct)
-        } else {
-            Units.dynamicModeDefaultPct(norm)
+        val next = ModePills.next(current.profileMode, norm, toggle)
+        if (next == null) {
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage(ASSIST_WITH_EXPERIMENTAL_MESSAGE))
+            return
         }
-        setWeight(current.targetWeightLb, norm, targetPct, allowWhileEngaged = true)
+        // setAssist with that assist on already: nothing to change.
+        if (!toggle && next == current.profileMode.lowercase(Locale.US)) return
+        if (ModeCombos.isComposite(next) && !_uiStateFlow.value.compositeModesSupported) {
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage(COMPOSITE_MODES_UNSUPPORTED_MESSAGE))
+            return
+        }
+        val targetPct = ModePills.modifierPct(current.profileMode, current.modifierPct, next)
+        setWeight(current.targetWeightLb, next, targetPct, allowWhileEngaged = true)
     }
 
     fun stepModifierPct(deltaPct: Int) {
@@ -6793,9 +6825,9 @@ class SwonalRepository(
     /**
      * Under [telemetryLock]: what a Free Lift pick of [exercise] loads for [userId]: their remembered
      * Free Lift weight, mode and modifier on it, else [fallbackWeightLb] (the PR-based suggestion; null
-     * leaves the weight), with load-adding modes reset to standard at 0% on an exercise they never did
-     * ([ExerciseSettingsPolicy.forFreeLift]). The attachment is not part of it: it resolves through
-     * [KioskUiState.accessoryFor].
+     * leaves the weight), with a load-adding weight mode reset to standard at 0% on an exercise they
+     * never did, keeping Spotter or Burnout ([ExerciseSettingsPolicy.forFreeLift]). The attachment is
+     * not part of it: it resolves through [KioskUiState.accessoryFor].
      */
     private fun freeLiftSettingsLocked(userId: String?, exercise: Exercise, fallbackWeightLb: Double?): ExerciseSettings {
         val pref = userId?.let { rememberedCache.freeLift(it, exercise.id) }
@@ -10550,6 +10582,15 @@ class SwonalRepository(
          * another weight off.
          */
         const val COACH_WEIGHT_OFF_REPLY = "Weight release requested."
+
+        /** Spotter or Burnout tapped in an experimental mode, which never takes one: nothing is sent. */
+        internal const val ASSIST_WITH_EXPERIMENTAL_MESSAGE =
+            "Spotter and Burnout don't combine with experimental modes. Pick Standard, Eccentric, Chains or Smart Flex first."
+
+        /** A combined mode picked while the daemon hasn't said it can run one: nothing is sent. */
+        internal const val COMPOSITE_MODES_UNSUPPORTED_MESSAGE =
+            "The motor daemon hasn't confirmed it can combine Spotter or Burnout with another mode. Run an App Update, then try again."
+
         /**
          * Home Assistant's workout_completed event describes the whole session (every lifter's sets and
          * volume), so its PR count is whole-session too; only the Nostr share is the owner's own.
