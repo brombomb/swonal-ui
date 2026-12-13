@@ -66,8 +66,8 @@ internal object ModeWording {
 
     /** What a combined mode's [assist] adds to its weight mode's description. */
     private fun assistSentence(assist: String?): String = when (assist) {
-        "spotter" -> " • Spotter: less weight if you slow down or stall mid-rep"
-        "burnout" -> " • Burnout: less weight as you fatigue"
+        "spotter" -> " • Spotter: lighter if you stall"
+        "burnout" -> " • Burnout: lighter as you fatigue"
         else -> ""
     }
 

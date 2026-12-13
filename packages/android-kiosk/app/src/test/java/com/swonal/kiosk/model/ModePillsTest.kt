@@ -7,8 +7,6 @@ import org.junit.jupiter.api.Test
 /** What a mode pill tap asks for, from every kind of mode shown ([ModePills]). */
 class ModePillsTest {
 
-    private val weightPills = listOf("standard", "eccentric", "chains", "smart_flex")
-
     @Test
     fun `a weight pill replaces the weight part and keeps the assist`() {
         val table = listOf(
@@ -104,7 +102,7 @@ class ModePillsTest {
         fun mainPct(shown: String, shownPct: Int, tapped: String): Int =
             if (shown == tapped && shownPct > 0) Units.clampModifierPctForMode(tapped, shownPct) else Units.dynamicModeDefaultPct(tapped)
 
-        val noAssist = weightPills + Units.EXPERIMENTAL_DYNAMIC_MODES
+        val noAssist = ModeCombos.WEIGHT_MODES + Units.EXPERIMENTAL_DYNAMIC_MODES
         noAssist.forEach { shown ->
             noAssist.forEach { tapped ->
                 assertEquals(tapped, ModePills.next(shown, tapped), "$shown + $tapped")

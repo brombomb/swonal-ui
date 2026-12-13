@@ -124,7 +124,8 @@ data class KioskUiState(
     val daemonExperimentalModesUnsupported: Boolean = false,
     /**
      * True only while the daemon's last `/health` read said it can run a combined mode
-     * (`composite_modes: true`); false before any read, after one that failed, or from an older daemon.
+     * (`composite_modes: true`); false before any read, after one that failed, from an older daemon,
+     * and while the daemon is disconnected.
      */
     val compositeModesSupported: Boolean = false,
     val musicProviders: List<MusicProviderInfo> = emptyList(),
@@ -1720,7 +1721,9 @@ class SwonalRepository(
                     _uiStateFlow.update {
                         it.copy(
                             localFailSafeConnected = connected,
-                            daemonConnected = if (it.syncMode == SyncMode.STANDALONE) connected else it.daemonConnected
+                            daemonConnected = if (it.syncMode == SyncMode.STANDALONE) connected else it.daemonConnected,
+                            // A daemon that comes back may be another version: its /health says again.
+                            compositeModesSupported = connected && it.compositeModesSupported
                         )
                     }
                     if (connected) {
@@ -1730,7 +1733,7 @@ class SwonalRepository(
                             noteDirectHoldSupport(ws, health)
                             applyDaemonHealth(health)
                         } else {
-                            _uiStateFlow.update { it.copy(compositeModesSupported = false) }
+                            noteDaemonHealthUnread()
                         }
                         scheduleLaunchRestoreIfPending()
                         if (prefs.experimentalModesEnabled || experimentalSyncPending.get()) {
@@ -2172,12 +2175,11 @@ class SwonalRepository(
             ?: runCatching {
                 if (prefs.syncMode == SyncMode.SERVER_SYNC && prefs.syncServerUrl.isNotBlank()) api.getDaemonHealth() else null
             }.getOrNull()
-        if (health != null) {
-            applyDaemonHealth(health)
-        } else {
-            _uiStateFlow.update { it.copy(compositeModesSupported = false) }
-        }
+        if (health != null) applyDaemonHealth(health) else noteDaemonHealthUnread()
     }
+
+    /** No `/health` could be read: nothing it said holds any more, so no combined mode goes out. */
+    private fun noteDaemonHealthUnread() = _uiStateFlow.update { it.copy(compositeModesSupported = false) }
 
     /**
      * The direct daemon socket whose daemon's `/health` was last read while that socket was open, and
@@ -5583,10 +5585,18 @@ class SwonalRepository(
      * told why, for an experimental mode while they're off, an assist in an experimental mode, or a
      * combined mode the daemon hasn't said it can run ([KioskUiState.compositeModesSupported]).
      */
-    fun setDynamicMode(mode: String) = changeMode(mode, toggle = true)
+    fun setDynamicMode(mode: String) {
+        changeMode(mode, toggle = true)
+    }
 
-    /** Turns [assist] (Spotter or Burnout) on with the weight mode shown, never off: VBT "Enable Spotter". */
-    fun setAssist(assist: String) = changeMode(assist, toggle = false)
+    /**
+     * Turns [assist] (Spotter or Burnout; anything else is ignored) on with the weight mode shown,
+     * replacing the other assist, and never turns it off: VBT "Enable Spotter". Refused like a pill
+     * tap ([setDynamicMode]) in an experimental mode or for a combined mode the daemon hasn't confirmed.
+     */
+    fun setAssist(assist: String) {
+        if (assist.lowercase(Locale.US) in ModeCombos.ASSISTS) changeMode(assist, toggle = false)
+    }
 
     private fun changeMode(mode: String, toggle: Boolean) {
         if (_uiStateFlow.value.authRequired) return
@@ -5607,6 +5617,8 @@ class SwonalRepository(
         if (!toggle && next == current.profileMode.lowercase(Locale.US)) return
         if (ModeCombos.isComposite(next) && !_uiStateFlow.value.compositeModesSupported) {
             _effectsFlow.tryEmit(KioskEffect.ShowMessage(COMPOSITE_MODES_UNSUPPORTED_MESSAGE))
+            // A read that failed (a daemon busy just after a restart) is tried again, so the next tap can go out.
+            scope.launch { refreshDaemonHealth() }
             return
         }
         val targetPct = ModePills.modifierPct(current.profileMode, current.modifierPct, next)
@@ -10589,7 +10601,7 @@ class SwonalRepository(
 
         /** A combined mode picked while the daemon hasn't said it can run one: nothing is sent. */
         internal const val COMPOSITE_MODES_UNSUPPORTED_MESSAGE =
-            "The motor daemon hasn't confirmed it can combine Spotter or Burnout with another mode. Run an App Update, then try again."
+            "The motor daemon hasn't confirmed it can combine Spotter or Burnout with another mode. Checking again: if this repeats, run an App Update."
 
         /**
          * Home Assistant's workout_completed event describes the whole session (every lifter's sets and

@@ -238,7 +238,7 @@ Once installed, Swonal Kiosk automatically boots on the Tonal wall display:
 - **Screen Brightness**: Drag the **Brightness** slider (5%–100%) in the top-right gear popup or under **Settings → Application Settings → Admin & System → Display & Screen Sleep** to adjust screen brightness live and persist it system-wide.
 - **Phone Companion & Swocial**: Open `http://<TONAL_IP>:53013/companion` on your smartphone (or scan the on-screen **Companion QR** modal) to queue exercises, adjust weight, build routines, view friends' workouts, and share routines directly over local Wi-Fi.
 - **Hardware Safety**: Pressing **WEIGHT OFF** immediately cuts cable tension locally (`<5ms`). Weights also automatically disengage when switching workouts/exercises, when the kiosk app disconnects (or the `tonal-daemon` watchdog triggers — while remote `/companion` phone disconnects leave active Kiosk resistance untouched), or after 45 seconds of cable inactivity. Optional `DAEMON_API_TOKEN` authentication protects `:8765` across the LAN.
-- **Resistance Modes**: On the Tonal screen, Spotter or Burnout turns on alongside Chains, Eccentric or Smart Flex (tap the lit one again to turn it off); experimental modes never combine.
+- **Resistance Modes**: On the Tonal screen, Spotter or Burnout turns on alongside Chains, Eccentric or Smart Flex (tap the lit one again to turn it off) with a `tonal-daemon` from the same release; experimental modes never combine.
 - **Remote Screen View**: View and control the Tonal display remotely from your computer using:
   ```bash
   ./scripts/scrcpy.sh

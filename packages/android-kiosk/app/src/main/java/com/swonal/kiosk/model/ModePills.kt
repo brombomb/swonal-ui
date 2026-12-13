@@ -6,8 +6,8 @@ import java.util.Locale
  * What a tap on one of the kiosk's mode pills asks for, worked out from the mode shown. A weight
  * pill (Standard, Eccentric, Chains, Smart Flex) replaces the weight part and keeps the assist; an
  * assist pill (Spotter, Burnout) turns that assist on, replacing the other, or off when it is the
- * one on; any other mode (an experimental one) goes alone, so the assist goes with it. The mode
- * strings are [ModeCombos]'.
+ * one on; any other mode (an experimental one) is picked on its own, which drops the assist. The
+ * mode strings are [ModeCombos]'.
  */
 internal object ModePills {
 
@@ -33,7 +33,7 @@ internal object ModePills {
 
     /**
      * The modifier % to send with [next] from [shown] at [shownPct]: [shownPct] (clamped for
-     * [next]) while the weight part stays the same and is above 0, else [next]'s default.
+     * [next]) when it is above 0 and the weight part stays the same, else [next]'s default.
      */
     fun modifierPct(shown: String, shownPct: Int, next: String): Int =
         if (shownPct > 0 && ModeCombos.weightPart(shown) == ModeCombos.weightPart(next)) {

@@ -552,7 +552,7 @@ data class DaemonHealth(
     // Whether the daemon holds button engages for a step load now (hold_button_engage); null from
     // daemons without the command, which ignore it.
     @SerialName("step_load_hold") val stepLoadHold: Boolean? = null,
-    // Whether the daemon runs a combined mode ("chains+burnout"); null from daemons that can't.
+    // Whether the daemon runs a combined mode ("chains+burnout"); null from daemons older than combined modes.
     @SerialName("composite_modes") val compositeModes: Boolean? = null
 )
 
