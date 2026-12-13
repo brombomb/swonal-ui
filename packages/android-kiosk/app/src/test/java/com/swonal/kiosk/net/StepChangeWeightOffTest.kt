@@ -2,6 +2,7 @@ package com.swonal.kiosk.net
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.swonal.kiosk.audio.SwonalSoundEngine
 import com.swonal.kiosk.db.collectSyncPushRequest
 import com.swonal.kiosk.db.markPushedClean
 import com.swonal.kiosk.db.useStmt
@@ -1714,6 +1715,43 @@ class StepChangeWeightOffTest {
             withTimeout(5_000) { while (accessoriesSent() != listOf("HANDLES")) delay(20) }
         }
         assertEquals(listOf("expect:HANDLES", "set:HANDLES"), attachmentCommands())
+    }
+
+    @Test
+    fun `a button engage held for a mode switch says so and is no cutout`() = withRepo {
+        startRepo()
+        startRoutine()
+        // A lift just released, its rep counted: a cutout now would mark it (no Auto-Adjust from it); a held press
+        // must not.
+        listOf(0, 1).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
+        repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false))
+        val cues = java.util.concurrent.CopyOnWriteArrayList<SwonalSoundEngine.Cue>()
+        val collector = CoroutineScope(Dispatchers.Unconfined).launch(start = CoroutineStart.UNDISPATCHED) {
+            repo.effectsFlow.collect { if (it is KioskEffect.PlayCue) cues += it.cue }
+        }
+        try {
+            // The daemon's mode-switch hold (Switch to Custom / Stock) refused a press.
+            val held = messagesFrom(1) {
+                daemonSends(
+                    """{"type":"safety_event","reason":"MODE_SWITCH_IN_PROGRESS","source":"button",""" +
+                        """"message":"Refused: mode switch to Custom in progress; the weight stays off until it finishes",""" +
+                        """"timestamp":1.0}"""
+                )
+            }
+            assertEquals(listOf(MODE_SWITCH_IN_PROGRESS_MESSAGE), held)
+            assertNull(repo.uiStateFlow.value.safetyEvent, "a held press showed the SAFETY CUTOUT banner")
+            assertFalse(lastLiftMarkedCutout(), "a held press marked the lift a cutout")
+            assertFalse(SwonalSoundEngine.Cue.SAFETY_CUTOUT in cues, "a held press played the cutout cue: $cues")
+
+            // A real cutout is handled as before.
+            daemonSends("""{"type":"safety_event","reason":"BAR_TILT","delta":30.0,"timestamp":2.0}""")
+            withTimeout(5_000) { while (repo.uiStateFlow.value.safetyEvent == null) delay(20) }
+            assertEquals("BAR_TILT", repo.uiStateFlow.value.safetyEvent?.reason)
+            assertTrue(lastLiftMarkedCutout(), "the check above can't see a cutout")
+            withTimeout(5_000) { while (SwonalSoundEngine.Cue.SAFETY_CUTOUT !in cues) delay(20) }
+        } finally {
+            collector.cancel()
+        }
     }
 
     @Test

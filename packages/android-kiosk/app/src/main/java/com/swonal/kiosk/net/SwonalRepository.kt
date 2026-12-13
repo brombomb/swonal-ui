@@ -425,6 +425,11 @@ const val ACCESSORY_PENDING_MESSAGE = "Attachment still syncing, press the butto
 const val STEP_LOAD_PENDING_MESSAGE =
     "The next step's weight loads once this set is logged. Log the set, or tap Weight On to continue this set."
 /**
+ * The daemon held a handle / bar button engage: a mode switch (Custom / Stock) is handing the motor over, and every
+ * engage is held until it finishes. The daemon turns the weight off on such a press.
+ */
+const val MODE_SWITCH_IN_PROGRESS_MESSAGE = "Mode switch in progress. The weight stays off until it finishes."
+/**
  * As [STEP_LOAD_PENDING_MESSAGE], once the set is logged: the next step's load is still held back (a lock, a
  * refusal's backoff, a part the motor refused and the kiosk sends again), or sent with no frame showing its
  * weight on the motor yet.
@@ -3903,8 +3908,8 @@ class SwonalRepository(
         }
         if (heldMessage != null) {
             // The daemon refused a handle / bar button engage (the attachment declared for the step shown
-            // hasn't reached it yet, or a Companion's step load waits for the set shown to be logged):
-            // nothing engaged, nothing was cut. Not a cutout (no banner to acknowledge, no cutout cue, the
+            // hasn't reached it yet, a Companion's step load waits for the set shown to be logged, or a mode
+            // switch is under way): nothing engaged, nothing was cut. Not a cutout (no banner to acknowledge, no cutout cue, the
             // countdown keeps running); just say so.
             val now = System.currentTimeMillis()
             if (now - heldPressShownAtMs > 1_000L || event.reason != heldPressShownReason) {
@@ -12408,6 +12413,8 @@ class SwonalRepository(
         const val ACCESSORY_PENDING = "ACCESSORY_PENDING"
         /** safety_event reason for a button engage the daemon held (hold_button_engage, see updateButtonEngageHoldLocked). */
         const val STEP_LOAD_PENDING = "STEP_LOAD_PENDING"
+        /** safety_event reason for a button engage the daemon held while a mode switch (Custom / Stock) runs. */
+        const val MODE_SWITCH_IN_PROGRESS = "MODE_SWITCH_IN_PROGRESS"
         /** A cutout reported this soon after a release can be that released lift's ([CutoutAttribution]). */
         private const val CUTOUT_GRACE_MS = 500L
         private const val AUTO_ADJUST_WRITE_ATTEMPTS = 3
