@@ -5581,10 +5581,10 @@ class SwonalRepository(
     /**
      * A mode pill tap ([mode] is the pill's own mode): sends the mode [ModePills.next] makes of the
      * one shown, at the weight shown, allowed while engaged like the lifter's other buttons. A weight
-     * pill keeps the assist, an assist pill turns it on or off. Nothing is sent, and the lifter is
-     * told why, for an experimental mode while they're off, an assist in an experimental mode, or a
-     * combined mode other than the one shown that the daemon hasn't said it can run
-     * ([KioskUiState.compositeModesSupported]).
+     * pill keeps the assist, an assist pill turns it on or off. Where that would combine but can't (an
+     * assist in an experimental mode, or a combined mode other than the one shown that the daemon
+     * hasn't said it can run, [KioskUiState.compositeModesSupported]), the pill's own mode goes alone,
+     * as before combined modes. Nothing is sent for an experimental mode while they're off.
      */
     fun setDynamicMode(mode: String) {
         changeMode(mode, toggle = true)
@@ -5592,8 +5592,8 @@ class SwonalRepository(
 
     /**
      * Turns [assist] (Spotter or Burnout; anything else is ignored) on with the weight mode shown,
-     * replacing the other assist, and never turns it off: VBT "Enable Spotter". Refused like a pill
-     * tap ([setDynamicMode]) in an experimental mode or for a combined mode the daemon hasn't confirmed.
+     * replacing the other assist, and never turns it off: VBT "Enable Spotter". Where it can't combine
+     * (see [setDynamicMode]) it is the assist alone, as before combined modes.
      */
     fun setAssist(assist: String) {
         if (assist.lowercase(Locale.US) in ModeCombos.ASSISTS) changeMode(assist, toggle = false)
@@ -5609,22 +5609,16 @@ class SwonalRepository(
             )
             return
         }
-        val next = ModePills.next(current.profileMode, norm, toggle)
-        if (next == null) {
-            _effectsFlow.tryEmit(KioskEffect.ShowMessage(ASSIST_WITH_EXPERIMENTAL_MESSAGE))
-            return
-        }
-        val unchanged = next == current.profileMode.lowercase(Locale.US)
+        val shown = current.profileMode.lowercase(Locale.US)
+        val combined = ModePills.next(shown, norm, toggle)
+        // The mode shown (a routine step's) goes out again unchanged, as a lit pill's re-tap does on main.
+        val canCombine = combined == shown || _uiStateFlow.value.compositeModesSupported
+        // Can't combine (an experimental mode shown, or not confirmed): the pill's own mode, as on main.
+        val next = if (combined == null || (ModeCombos.isComposite(combined) && !canCombine)) norm else combined
+        // A read that failed (a daemon busy just after a restart) is tried again, so a later pick can combine.
+        if (combined != null && next != combined) scope.launch { refreshDaemonHealth() }
         // setAssist with that assist on already: nothing to change.
-        if (!toggle && unchanged) return
-        // The mode shown (a routine step's) goes out again unchanged, as a lit pill's re-tap does on main;
-        // a daemon that can't run it refuses it whole.
-        if (ModeCombos.isComposite(next) && !unchanged && !_uiStateFlow.value.compositeModesSupported) {
-            _effectsFlow.tryEmit(KioskEffect.ShowMessage(COMPOSITE_MODES_UNSUPPORTED_MESSAGE))
-            // A read that failed (a daemon busy just after a restart) is tried again, so the next tap can go out.
-            scope.launch { refreshDaemonHealth() }
-            return
-        }
+        if (!toggle && next == shown) return
         val targetPct = ModePills.modifierPct(current.profileMode, current.modifierPct, next)
         setWeight(current.targetWeightLb, next, targetPct, allowWhileEngaged = true)
     }
@@ -10598,14 +10592,6 @@ class SwonalRepository(
          * another weight off.
          */
         const val COACH_WEIGHT_OFF_REPLY = "Weight release requested."
-
-        /** Spotter or Burnout tapped in an experimental mode, which never takes one: nothing is sent. */
-        internal const val ASSIST_WITH_EXPERIMENTAL_MESSAGE =
-            "Spotter and Burnout don't combine with experimental modes. Pick Standard, Eccentric, Chains or Smart Flex first."
-
-        /** A combined mode picked while the daemon hasn't said it can run one: nothing is sent. */
-        internal const val COMPOSITE_MODES_UNSUPPORTED_MESSAGE =
-            "The motor daemon hasn't confirmed it can combine Spotter or Burnout with another mode. Checking again: if this repeats, run an App Update."
 
         /**
          * Home Assistant's workout_completed event describes the whole session (every lifter's sets and

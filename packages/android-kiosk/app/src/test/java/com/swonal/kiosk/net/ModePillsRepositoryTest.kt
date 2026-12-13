@@ -40,7 +40,7 @@ import java.util.concurrent.atomic.AtomicReference
 /**
  * The kiosk's mode pills on the repository ([SwonalRepository.setDynamicMode], [SwonalRepository.setAssist]): what
  * goes to the daemon for each tap, and that a combined mode goes out only to a daemon whose `/health` says it runs one
- * (`composite_modes: true`), with nothing sent otherwise.
+ * (`composite_modes: true`): otherwise the pill's own mode goes alone, as before combined modes.
  */
 class ModePillsRepositoryTest {
 
@@ -106,9 +106,6 @@ class ModePillsRepositoryTest {
 
         /** Every command type the daemon received, in order (pings left out). */
         fun commandTypes(): List<String> = synchronized(wsCommands) { wsCommands.mapNotNull { it["type"]?.jsonPrimitive?.content } }
-
-        /** How many times the daemon has answered /health so far. */
-        fun healthReadCount(): Int = healthReads.get()
 
         /** Waits until the daemon has received [count] set_weight commands. */
         suspend fun awaitWeightSends(count: Int) {
@@ -265,25 +262,25 @@ class ModePillsRepositoryTest {
     }
 
     @Test
-    fun `an older daemon gets no combined mode, the lifter is told, and single modes still go out`() = withRepo {
+    fun `an older daemon gets the pill's own mode, as before combined modes`() = withRepo {
         // It said true, then a daemon without the field answers: false again.
         readHealth(COMPOSITE_HEALTH) { it.compositeModesSupported }
         readHealth(OLD_HEALTH) { !it.compositeModesSupported }
+
         daemonShows("chains", 40)
-
-        assertSendsNothing { repo.setDynamicMode("burnout") }
+        repo.setDynamicMode("burnout")
+        awaitWeightSends(1)
         daemonShows("spotter", 0)
-        assertSendsNothing { repo.setDynamicMode("chains") }
+        repo.setDynamicMode("chains")
+        awaitWeightSends(2)
         daemonShows("eccentric", 25)
-        assertSendsNothing { repo.setAssist("spotter") }
-        assertEquals(List(3) { SwonalRepository.COMPOSITE_MODES_UNSUPPORTED_MESSAGE }, messages())
-
-        // Standard with Spotter or Burnout is a single mode every daemon runs.
-        daemonShows("standard", 0)
-        repo.setDynamicMode("burnout")
-        repo.setDynamicMode("burnout")
-        awaitWeightSends(5)
-        assertEquals(listOf("burnout 0%", "standard 0%"), weightSends().takeLast(2))
+        repo.setAssist("spotter")
+        awaitWeightSends(3)
+        daemonShows("smart_flex", 40)
+        repo.setDynamicMode("smart_flex")
+        awaitWeightSends(4)
+        assertEquals(listOf("burnout 0%", "chains 25%", "spotter 0%", "smart_flex 40%"), weightSends())
+        assertTrue(messages().isEmpty(), "${messages()}")
     }
 
     @Test
@@ -296,61 +293,37 @@ class ModePillsRepositoryTest {
         daemonShows("smart_flex+spotter", 30)
         repo.setDynamicMode("standard")
         awaitWeightSends(2)
-        // Its lit weight pill sends the mode it shows again, as on main, unchecked.
+        // Its lit weight pill sends the mode it shows again, as a lit pill's re-tap does on main.
         daemonShows("chains+burnout", 40)
         repo.setDynamicMode("chains")
         awaitWeightSends(3)
-        assertEquals(listOf("chains 40%", "spotter 0%", "chains+burnout 40%"), weightSends())
+        // Another combined mode from it isn't confirmed: the pill's own mode.
+        daemonShows("chains+burnout", 40)
+        repo.setDynamicMode("eccentric")
+        awaitWeightSends(4)
+        daemonShows("chains+burnout", 40)
+        repo.setDynamicMode("spotter")
+        awaitWeightSends(5)
+        assertEquals(listOf("chains 40%", "spotter 0%", "chains+burnout 40%", "eccentric 25%", "spotter 0%"), weightSends())
         assertTrue(messages().isEmpty(), "${messages()}")
-
-        // Another combined mode from it is a switch the daemon hasn't confirmed: nothing goes out.
-        daemonShows("chains+burnout", 40)
-        assertSendsNothing { repo.setDynamicMode("eccentric") }
-        daemonShows("chains+burnout", 40)
-        assertSendsNothing { repo.setDynamicMode("spotter") }
-        assertEquals(List(2) { SwonalRepository.COMPOSITE_MODES_UNSUPPORTED_MESSAGE }, messages())
     }
 
     @Test
-    fun `a refused combined mode reads the daemon's health again, so the next tap can go out`() = withRepo {
+    fun `a pick that couldn't combine reads the daemon's health again, so a later one can`() = withRepo {
         // No /health read yet, as when the read at connect failed (a daemon busy just after a restart); it answers now.
         assertFalse(repo.uiStateFlow.value.compositeModesSupported)
         healthJson.set(COMPOSITE_HEALTH)
         daemonShows("chains", 40)
 
-        assertSendsNothing { repo.setDynamicMode("burnout") }
-        assertEquals(listOf(SwonalRepository.COMPOSITE_MODES_UNSUPPORTED_MESSAGE), messages())
+        repo.setDynamicMode("burnout")
+        awaitWeightSends(1)
+        assertEquals(listOf("burnout 0%"), weightSends())
         withTimeout(AWAIT_MS) { while (!repo.uiStateFlow.value.compositeModesSupported) delay(10) }
 
         daemonShows("chains", 40)
         repo.setDynamicMode("burnout")
         awaitWeightSends(2)
         assertEquals("chains+burnout 40%", weightSends().last())
-    }
-
-    @Test
-    fun `while the kiosk is locked no pill or Enable Spotter does anything`() = withRepo {
-        // An older daemon: unlocked, these taps would each show a message and read /health again.
-        readHealth(OLD_HEALTH) { !it.compositeModesSupported }
-        daemonShows("chains", 40)
-        repo.localEngine.configureAuth(enabled = true, passcode = "2468", trustLocalhost = false)
-        repo.bootstrapAndConnect()
-        assertTrue(repo.uiStateFlow.value.authRequired, "the kiosk didn't lock")
-        val reads = healthReadCount()
-        val shownMessages = messages()
-
-        repo.setDynamicMode("burnout")
-        repo.setDynamicMode("eccentric")
-        repo.setAssist("spotter")
-        // WEIGHT OFF is allowed while locked: the next motor command the daemon gets, so any send from the taps came first.
-        repo.disableWeight()
-        withTimeout(AWAIT_MS) { while ("disable_weight" !in commandTypes()) delay(10) }
-
-        assertTrue(weightSends().isEmpty(), "${weightSends()}")
-        assertEquals("chains", repo.telemetryFlow.value.profileMode)
-        // The check that proves the lock: unlocked, the combined-mode taps would each have shown a message.
-        assertEquals(shownMessages, messages())
-        assertEquals(reads, healthReadCount())
     }
 
     @Test
@@ -362,25 +335,27 @@ class ModePillsRepositoryTest {
         readHealth("not json") { !it.compositeModesSupported }
 
         daemonShows("eccentric", 25)
-        assertSendsNothing { repo.setDynamicMode("spotter") }
-        assertEquals(listOf(SwonalRepository.COMPOSITE_MODES_UNSUPPORTED_MESSAGE), messages())
+        repo.setDynamicMode("spotter")
+        awaitWeightSends(1)
+        assertEquals(listOf("spotter 0%"), weightSends())
     }
 
     @Test
-    fun `Spotter or Burnout in an experimental mode sends nothing, and an experimental pick drops the assist`() = withRepo {
+    fun `Spotter or Burnout in an experimental mode goes alone, and an experimental pick drops the assist`() = withRepo {
         readHealth(COMPOSITE_HEALTH) { it.compositeModesSupported }
         prefs.experimentalModesEnabled = true
         daemonShows("perturbation", 25)
-
-        assertSendsNothing { repo.setDynamicMode("spotter") }
+        repo.setDynamicMode("burnout")
+        awaitWeightSends(1)
         daemonShows("perturbation", 25)
-        assertSendsNothing { repo.setAssist("spotter") }
-        assertEquals(List(2) { SwonalRepository.ASSIST_WITH_EXPERIMENTAL_MESSAGE }, messages())
+        repo.setAssist("spotter")
+        awaitWeightSends(2)
 
         daemonShows("chains+burnout", 40)
         repo.setDynamicMode("perturbation")
         awaitWeightSends(3)
-        assertEquals("perturbation 25%", weightSends().last())
+        assertEquals(listOf("burnout 0%", "spotter 0%", "perturbation 25%"), weightSends())
+        assertTrue(messages().isEmpty(), "${messages()}")
     }
 
     @Test
@@ -394,7 +369,28 @@ class ModePillsRepositoryTest {
 
         daemonShows("chains+spotter", 60)
         assertSendsNothing { repo.setAssist("spotter") }
+        daemonShows("spotter", 0)
+        assertSendsNothing { repo.setAssist("spotter") }
         assertTrue(messages().isEmpty(), "${messages()}")
+    }
+
+    @Test
+    fun `while the kiosk is locked no pill or Enable Spotter sends anything`() = withRepo {
+        readHealth(COMPOSITE_HEALTH) { it.compositeModesSupported }
+        daemonShows("chains", 40)
+        repo.localEngine.configureAuth(enabled = true, passcode = "2468", trustLocalhost = false)
+        repo.bootstrapAndConnect()
+        assertTrue(repo.uiStateFlow.value.authRequired, "the kiosk didn't lock")
+
+        repo.setDynamicMode("burnout")
+        repo.setDynamicMode("eccentric")
+        repo.setAssist("spotter")
+        // WEIGHT OFF is allowed while locked: the next motor command the daemon gets, so any send from the taps came first.
+        repo.disableWeight()
+        withTimeout(AWAIT_MS) { while ("disable_weight" !in commandTypes()) delay(10) }
+
+        assertTrue(weightSends().isEmpty(), "${weightSends()}")
+        assertEquals("chains", repo.telemetryFlow.value.profileMode)
     }
 
     private companion object {
