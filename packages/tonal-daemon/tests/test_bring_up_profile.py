@@ -2368,6 +2368,53 @@ async def test_the_bring_up_profile_never_falls_below_a_configured_minimum(monke
         await _stop_loop(bridge)
 
 
+def test_shutdown_releases_the_motor_even_when_the_audio_teardown_fails(monkeypatch, record_path):
+    """The daemon's shutdown still releases the motor port (its disengage) and drains the queued
+    record writes when stopping the audio bridge raised; that error still propagates."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    monkeypatch.delenv("MOCK_TONAL", raising=False)
+    board = ProfileBoard("board", [])
+    calls: list = []
+
+    def make_bridge(config):
+        bridge = MotorBridge(_config(), controller=board)
+        real_release = bridge.release_port
+        real_finish = bridge.finish_record_writes
+
+        async def release():
+            calls.append("release_port")
+            await real_release()
+
+        async def finish_record_writes(*args, **kwargs):
+            calls.append("finish_record_writes")
+            return await real_finish(*args, **kwargs)
+
+        bridge.release_port = release
+        bridge.finish_record_writes = finish_record_writes
+        return bridge
+
+    monkeypatch.setattr(daemon_main, "MotorBridge", make_bridge)
+    monkeypatch.setattr(
+        daemon_main,
+        "BLEHandleManager",
+        lambda cfg, cb, mock_mode=False: BLEHandleManager(cfg, cb, mock_mode=True),
+    )
+    monkeypatch.setattr(
+        daemon_main,
+        "LibrespotBridge",
+        lambda mock_mode=False: MagicMock(
+            start=AsyncMock(), stop=AsyncMock(side_effect=RuntimeError("audio stop failed"))
+        ),
+    )
+    before_shutdown: list = []
+    with pytest.raises(RuntimeError, match="audio stop failed"):
+        with TestClient(daemon_main.app):
+            before_shutdown.append(len(board.log))
+    assert calls == ["release_port", "finish_record_writes"]
+    # The release's own disengage went out during the shutdown.
+    assert "disable_resistance" in [what for _, what in board.log[before_shutdown[0]:]]
+
+
 def test_shutdown_drains_record_writes_even_when_the_port_release_fails(monkeypatch, record_path):
     """The daemon's shutdown waits for the queued record writes also when releasing the motor
     port raised; the release's error still propagates. Here a deletion is queued behind a

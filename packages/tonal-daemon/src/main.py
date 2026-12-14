@@ -258,17 +258,23 @@ async def lifespan(_: FastAPI):
     try:
         yield
     finally:
-        if librespot is not None:
-            await librespot.stop()
-        if ble is not None:
-            await ble.disconnect_all()
-        if motor is not None:
+        # Each step runs even if the one before it raised or was cancelled: the BLE teardown, then
+        # the motor's release (its disengage), then the record drain.
+        try:
+            if librespot is not None:
+                await librespot.stop()
+        finally:
             try:
-                await motor.release_port()
+                if ble is not None:
+                    await ble.disconnect_all()
             finally:
-                # A firmware-record write still queued would be dropped when the loop ends, also
-                # when the release failed (its error still propagates).
-                await motor.finish_record_writes()
+                if motor is not None:
+                    try:
+                        await motor.release_port()
+                    finally:
+                        # A firmware-record write still queued would be dropped when the loop
+                        # ends, also when the release failed (its error still propagates).
+                        await motor.finish_record_writes()
 
 
 async def _start_services() -> None:
