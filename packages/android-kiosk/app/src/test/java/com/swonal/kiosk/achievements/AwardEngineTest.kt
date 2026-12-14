@@ -74,25 +74,26 @@ class AwardEngineTest {
 
     @Test
     fun `catalog holds the agreed numbers`() {
-        fun check(l: AwardCatalog.Ladder, t: LongArray, p: IntArray, step: Long?) {
+        fun check(l: AwardCatalog.Ladder, t: LongArray, p: IntArray, step: Long?, repeatPoints: Int?) {
             assertEquals(t.size, l.tierCount, "${l.id} tier count")
             assertArrayEquals(t, LongArray(l.tierCount) { l.thresholdOf(it + 1)!! }, "${l.id} thresholds")
             assertArrayEquals(p, IntArray(l.tierCount) { l.pointsOf(it + 1)!! }, "${l.id} points")
             assertEquals(step, l.endlessStep, "${l.id} endless step")
+            assertEquals(repeatPoints, l.repeatPoints, "${l.id} repeat points")
         }
         check(
             AwardCatalog.TOTAL_WEIGHT,
             longArrayOf(10_000, 100_000, 500_000, 1_000_000, 2_500_000, 5_000_000),
             intArrayOf(10, 25, 75, 100, 150, 250),
-            1_000_000
+            1_000_000,
+            100
         )
-        check(AwardCatalog.WORKOUTS, longArrayOf(1, 10, 50, 100, 250, 500), intArrayOf(10, 25, 75, 100, 150, 250), 100)
-        check(AwardCatalog.WEEKLY_STREAK, longArrayOf(4, 12, 26, 52), intArrayOf(25, 75, 150, 250), 26)
-        check(AwardCatalog.PRS_SET, longArrayOf(10, 50, 100, 250), intArrayOf(25, 75, 150, 250), 100)
-        check(AwardCatalog.EXERCISES_TRIED, longArrayOf(5, 15, 30, 50), intArrayOf(10, 25, 75, 150), null)
-        check(AwardCatalog.REPS, longArrayOf(1_000, 10_000, 50_000, 100_000), intArrayOf(25, 75, 150, 250), 50_000)
-        check(AwardCatalog.HEAVY_HITTER, longArrayOf(100, 150, 200), intArrayOf(25, 50, 100), null)
-        assertEquals(250, AwardCatalog.ENDLESS_POINTS)
+        check(AwardCatalog.WORKOUTS, longArrayOf(1, 10, 50, 100, 250, 500), intArrayOf(10, 25, 75, 100, 150, 250), 100, 100)
+        check(AwardCatalog.WEEKLY_STREAK, longArrayOf(4, 12, 26, 52), intArrayOf(25, 75, 150, 250), 26, 250)
+        check(AwardCatalog.PRS_SET, longArrayOf(10, 50, 100, 250), intArrayOf(25, 75, 150, 250), 150, 250)
+        check(AwardCatalog.EXERCISES_TRIED, longArrayOf(5, 15, 30, 50), intArrayOf(10, 25, 75, 150), null, null)
+        check(AwardCatalog.REPS, longArrayOf(1_000, 10_000, 50_000, 100_000), intArrayOf(25, 75, 150, 250), 50_000, 250)
+        check(AwardCatalog.HEAVY_HITTER, longArrayOf(100, 150, 200), intArrayOf(25, 50, 100), null, null)
         assertEquals(AwardId.entries.take(7), AwardCatalog.LADDERS.map { it.id })
         assertEquals(15, AwardCatalog.badgePoints(AwardId.PR_HAUL))
         assertEquals(5, AwardCatalog.badgePoints(AwardId.BIG_DAY))
@@ -111,6 +112,27 @@ class AwardEngineTest {
     }
 
     @Test
+    fun `an endless repeat pays at the top tier's rate`() {
+        // repeatPoints / endlessStep == top points / (top threshold - the tier below's), cross-multiplied.
+        val repeating = AwardCatalog.LADDERS.filter { it.endlessStep != null }
+        assertEquals(
+            listOf(AwardId.TOTAL_WEIGHT, AwardId.WORKOUTS, AwardId.WEEKLY_STREAK, AwardId.PRS_SET, AwardId.REPS),
+            repeating.map { it.id }
+        )
+        for (l in repeating) {
+            assertTrue(l.tierCount >= 2, "${l.id} needs a tier below its top")
+            val top = l.thresholdOf(l.tierCount)!!
+            val gap = top - l.thresholdOf(l.tierCount - 1)!!
+            val topPoints = l.pointsOf(l.tierCount)!!.toLong()
+            val repeatPoints = l.repeatPoints!!.toLong()
+            val rates = "+$repeatPoints every ${l.endlessStep} vs +$topPoints over $gap"
+            assertEquals(topPoints * l.endlessStep!!, repeatPoints * gap, "${l.id}: $rates")
+            assertEquals(l.repeatPoints, l.pointsOf(l.tierCount + 1), "${l.id} first repeat's points")
+        }
+        for (l in AwardCatalog.LADDERS.filter { it.endlessStep == null }) assertNull(l.repeatPoints, "${l.id} repeat points")
+    }
+
+    @Test
     fun `endless thresholds continue from the top tier`() {
         assertEquals(6_000_000L, AwardCatalog.TOTAL_WEIGHT.thresholdOf(7))
         assertEquals(7_000_000L, AwardCatalog.TOTAL_WEIGHT.thresholdOf(8))
@@ -118,40 +140,50 @@ class AwardEngineTest {
         assertEquals(78L, AwardCatalog.WEEKLY_STREAK.thresholdOf(5))
         assertEquals(104L, AwardCatalog.WEEKLY_STREAK.thresholdOf(6))
         assertEquals(150_000L, AwardCatalog.REPS.thresholdOf(5))
-        assertEquals(350L, AwardCatalog.PRS_SET.thresholdOf(5))
+        assertEquals(400L, AwardCatalog.PRS_SET.thresholdOf(5))
+        assertEquals(550L, AwardCatalog.PRS_SET.thresholdOf(6))
         assertNull(AwardCatalog.EXERCISES_TRIED.thresholdOf(5))
         assertNull(AwardCatalog.HEAVY_HITTER.thresholdOf(4))
         assertNull(AwardCatalog.WORKOUTS.thresholdOf(0))
         assertNull(AwardCatalog.WORKOUTS.thresholdOf(6 + AwardCatalog.MAX_ENDLESS_REPEATS + 1))
-        assertEquals(250, AwardCatalog.TOTAL_WEIGHT.pointsOf(7))
+        assertEquals(100, AwardCatalog.TOTAL_WEIGHT.pointsOf(7))
+        assertEquals(100, AwardCatalog.WORKOUTS.pointsOf(7))
+        assertEquals(250, AwardCatalog.WEEKLY_STREAK.pointsOf(5))
+        assertEquals(250, AwardCatalog.PRS_SET.pointsOf(5))
+        assertEquals(250, AwardCatalog.REPS.pointsOf(5))
         assertEquals(10, AwardCatalog.TOTAL_WEIGHT.pointsOf(1))
         // Points exist exactly where a threshold does.
         assertNull(AwardCatalog.EXERCISES_TRIED.pointsOf(5))
         assertNull(AwardCatalog.WORKOUTS.pointsOf(0))
         assertNull(AwardCatalog.WORKOUTS.pointsOf(6 + AwardCatalog.MAX_ENDLESS_REPEATS + 1))
-        assertEquals(250, AwardCatalog.WORKOUTS.pointsOf(6 + AwardCatalog.MAX_ENDLESS_REPEATS))
+        assertEquals(100, AwardCatalog.WORKOUTS.pointsOf(6 + AwardCatalog.MAX_ENDLESS_REPEATS))
     }
 
     @Test
     fun `a ladder keeps its own copy of the tiers`() {
         val t = longArrayOf(5, 10)
         val p = intArrayOf(1, 2)
-        val ladder = AwardCatalog.Ladder(AwardId.REPS, t, p, endlessStep = 5)
+        val ladder = AwardCatalog.Ladder(AwardId.REPS, t, p, endlessStep = 5, repeatPoints = 3)
         t[0] = 99
         p[0] = 99
         assertEquals(5L, ladder.thresholdOf(1))
         assertEquals(1, ladder.pointsOf(1))
         assertEquals(2, ladder.tierCount)
         assertEquals(15L, ladder.thresholdOf(3))
+        assertEquals(3, ladder.pointsOf(3))
     }
 
     @Test
     fun `catalog rejects malformed ladders and ladder ids as badges`() {
-        assertThrows<IllegalArgumentException> { AwardCatalog.Ladder(AwardId.REPS, longArrayOf(1, 2), intArrayOf(1), null) }
-        assertThrows<IllegalArgumentException> { AwardCatalog.Ladder(AwardId.REPS, longArrayOf(), intArrayOf(), null) }
-        assertThrows<IllegalArgumentException> { AwardCatalog.Ladder(AwardId.REPS, longArrayOf(5, 5), intArrayOf(1, 2), null) }
-        assertThrows<IllegalArgumentException> { AwardCatalog.Ladder(AwardId.REPS, longArrayOf(5, 6), intArrayOf(1, -2), null) }
-        assertThrows<IllegalArgumentException> { AwardCatalog.Ladder(AwardId.REPS, longArrayOf(5, 6), intArrayOf(1, 2), 0) }
+        assertThrows<IllegalArgumentException> { AwardCatalog.Ladder(AwardId.REPS, longArrayOf(1, 2), intArrayOf(1), null, null) }
+        assertThrows<IllegalArgumentException> { AwardCatalog.Ladder(AwardId.REPS, longArrayOf(), intArrayOf(), null, null) }
+        assertThrows<IllegalArgumentException> { AwardCatalog.Ladder(AwardId.REPS, longArrayOf(5, 5), intArrayOf(1, 2), null, null) }
+        assertThrows<IllegalArgumentException> { AwardCatalog.Ladder(AwardId.REPS, longArrayOf(5, 6), intArrayOf(1, -2), null, null) }
+        assertThrows<IllegalArgumentException> { AwardCatalog.Ladder(AwardId.REPS, longArrayOf(5, 6), intArrayOf(1, 2), 0, 1) }
+        // Repeat points come exactly with an endless step, and can't be negative.
+        assertThrows<IllegalArgumentException> { AwardCatalog.Ladder(AwardId.REPS, longArrayOf(5, 6), intArrayOf(1, 2), 5, null) }
+        assertThrows<IllegalArgumentException> { AwardCatalog.Ladder(AwardId.REPS, longArrayOf(5, 6), intArrayOf(1, 2), null, 1) }
+        assertThrows<IllegalArgumentException> { AwardCatalog.Ladder(AwardId.REPS, longArrayOf(5, 6), intArrayOf(1, 2), 5, -1) }
         for (ladder in AwardCatalog.LADDERS) {
             assertThrows<IllegalArgumentException> { AwardCatalog.badgePoints(ladder.id) }
         }
@@ -205,7 +237,7 @@ class AwardEngineTest {
         val six = compute(build(AwardId.TOTAL_WEIGHT, 6_000_000.0)).of(AwardId.TOTAL_WEIGHT).last()
         assertEquals(7, six.tier)
         assertEquals(6_000_000L, six.threshold)
-        assertEquals(250, six.points)
+        assertEquals(100, six.points)
         val eight = compute(build(AwardId.TOTAL_WEIGHT, 8_000_000.0)).of(AwardId.TOTAL_WEIGHT)
         assertEquals(listOf(6_000_000L, 7_000_000L, 8_000_000L), eight.drop(6).map { it.threshold })
 
@@ -213,6 +245,7 @@ class AwardEngineTest {
         val w600 = compute(build(AwardId.WORKOUTS, 600.0)).of(AwardId.WORKOUTS).last()
         assertEquals(7 to 600L, w600.tier to w600.threshold)
         assertEquals("w0599", w600.sessionId)
+        assertEquals(100, w600.points)
 
         assertEquals(4, compute(build(AwardId.WEEKLY_STREAK, 77.0)).of(AwardId.WEEKLY_STREAK).size)
         val s78 = compute(build(AwardId.WEEKLY_STREAK, 78.0)).of(AwardId.WEEKLY_STREAK).last()
@@ -220,7 +253,10 @@ class AwardEngineTest {
         assertEquals(250, s78.points)
 
         assertEquals(150_000L, compute(build(AwardId.REPS, 150_000.0)).of(AwardId.REPS).last().threshold)
-        assertEquals(350L, compute(build(AwardId.PRS_SET, 350.0)).of(AwardId.PRS_SET).last().threshold)
+        // PRs set repeats every 150 after 250: 380 PRs earn no repeat yet, 400 earn the first.
+        assertEquals((1..4).toList(), compute(build(AwardId.PRS_SET, 380.0)).tiers(AwardId.PRS_SET))
+        val p400 = compute(build(AwardId.PRS_SET, 400.0)).of(AwardId.PRS_SET).last()
+        assertEquals(Triple(5, 400L, 250), Triple(p400.tier, p400.threshold, p400.points))
         // Ladders without an endless step stop at their top tier.
         assertEquals((1..4).toList(), compute(build(AwardId.EXERCISES_TRIED, 80.0)).tiers(AwardId.EXERCISES_TRIED))
         assertEquals((1..3).toList(), compute(build(AwardId.HEAVY_HITTER, 400.0)).tiers(AwardId.HEAVY_HITTER))

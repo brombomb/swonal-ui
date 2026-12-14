@@ -34,6 +34,25 @@ class PrCelebrationAwardsTest {
     // ---- withAwards ----
 
     @Test
+    fun `the top award's icon travels to either card, drawn but never announced`() {
+        val lines = listOf(AwardLine("Strong week", 10, "💪"), AwardLine("50 PRs set", 75, "🏆"))
+        val card = PrCelebration.withAwards(null, lines, 100, 185, null, "#00FF00", "k") as Award
+        assertEquals("🏆", card.icon)
+        assertEquals("🏆", card.summary.icon)
+        assertEquals("🏆 ", card.summary.iconPrefix)
+        val prCard = PrCelebration.withAwards(pr, lines, 100, 185, null, null, "k") as Celebrate
+        assertEquals("🏆", prCard.award?.icon)
+        for (ev in listOf<Event>(card, prCard)) {
+            assertTrue("🏆" !in ev.announcement, "announced: ${ev.announcement}")
+            assertTrue("🏆" !in PrCelebration.updateAnnouncement(ev))
+        }
+        assertTrue("🏆" !in card.detail)
+        assertTrue("🏆" !in prCard.awardLine.orEmpty())
+        // Without an icon, nothing is drawn before the title.
+        assertEquals("", AwardSummary("Big day", 5, 0).iconPrefix)
+    }
+
+    @Test
     fun `no awards leaves the PR event exactly as it was`() {
         assertSame(pr, PrCelebration.withAwards(pr, emptyList(), 0, 0, null, null, "set-1"))
         assertSame(first, PrCelebration.withAwards(first, emptyList(), 0, 0, null, null, "set-1"))

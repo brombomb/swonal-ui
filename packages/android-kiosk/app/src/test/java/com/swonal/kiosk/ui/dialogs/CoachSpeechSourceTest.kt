@@ -27,6 +27,38 @@ class CoachSpeechSourceTest {
     }
 
     @Test
+    fun `a withdrawn answer is cleared from the dialog and never spoken`() {
+        val dialog = source(File(sourceRoot, "com/swonal/kiosk/ui/dialogs/CoachPromptDialog.kt"))
+        // The reply observer: a cleared answer (another lifter now) drops what waits for text-to-speech and stops
+        // what is being read, whether or not a newer question is still loading (that branch shows "Thinking..."
+        // and returns nothing else), so the next lifter never hears it. Then the prompt shows again.
+        val observer = dialog.indexOf("repo.uiStateFlow.collect { st ->")
+        assertTrue(observer >= 0, "the dialog's reply observer changed")
+        val loading = dialog.indexOf("if (st.coachLoading) {", observer)
+        val withdrawn = dialog.indexOf("if (reply.isNullOrBlank()) {", observer)
+        assertTrue(withdrawn in (observer + 1) until loading, "a withdrawn answer is cleaned up only once nothing loads")
+        val clearedBody = dialog.substring(withdrawn, loading)
+        for (line in listOf("pendingSpeech = null", "lastSpokenReply = null")) {
+            assertTrue(line in clearedBody, "a cleared answer doesn't do: $line")
+        }
+        assertTrue("speakOnTonalSpeaker" !in clearedBody, "a cleared answer is spoken")
+        // One already being read is stopped, and the music it ducked comes back up (stop() reports no onDone).
+        val stopping = clearedBody.substringAfter("if (lastSpokenReply != null) {", "")
+        assertTrue("tts?.stop()" in stopping, "a withdrawn answer being read keeps playing")
+        assertTrue("setCoachTtsDucked(false)" in stopping.substringBefore("}"), "stopping a withdrawn answer leaves music ducked")
+        // With nothing loading, the box shows the prompt again.
+        val actionStart = dialog.indexOf("val act = st.coachAction", loading)
+        val shown = dialog.substring(loading, actionStart)
+        assertTrue("replyBox.text = EMPTY_PROMPT" in shown.substringAfterLast("} else {"), "a cleared answer stays on screen")
+        // Speech queued before text-to-speech was ready goes out only if it is still the answer shown, and not
+        // once Sound Mute is on.
+        assertTrue(
+            "if (!queued.isNullOrBlank() && shown != null && shown.coachReply == queued && !shown.soundMuted) {" in dialog,
+            "queued speech is spoken without checking it is still the answer shown, unmuted"
+        )
+    }
+
+    @Test
     fun `no other kiosk source speaks text aloud`() {
         val speakers = sourceRoot.walkTopDown()
             .filter { it.isFile && it.extension == "kt" && ttsCall.containsMatchIn(source(it)) }
@@ -35,8 +67,8 @@ class CoachSpeechSourceTest {
         assertEquals(
             setOf(
                 "com/swonal/kiosk/ui/dialogs/CoachPromptDialog.kt",
-                // Speaks the agent call's replies as they are: the call stops inline Voice for the whole call
-                // and mutes its own microphone while it speaks.
+                // Speaks what AgentCallManager hands it, every sentence through spokenCoachText
+                // (AgentCallManagerTest); the call also stops inline Voice for the whole call.
                 "com/swonal/kiosk/ui/dialogs/AgentCallDialog.kt"
             ),
             speakers,
