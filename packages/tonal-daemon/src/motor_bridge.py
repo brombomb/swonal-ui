@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import functools
 import glob
 import inspect
 import json
@@ -13,7 +15,7 @@ import struct
 import threading
 import time
 import weakref
-from typing import Any, Callable, Dict, Optional, Union
+from typing import Any, Callable, Dict, Optional, Tuple, Union
 
 from pydantic import BaseModel, Field
 
@@ -92,6 +94,33 @@ TELEMETRY_LOOP_FAULT_RETRY_SEC = 2.0
 # Telemetry-loop errors are logged (with their traceback) at most once per this many seconds,
 # with a count of the ones not logged since, instead of one line per failed tick (~10 per second).
 TELEMETRY_LOOP_ERROR_LOG_INTERVAL_SEC = 10.0
+
+# Event-loop stall watchdog (LoopStallWatchdog). The heartbeat watchdog, the bar-tilt, inactivity
+# and uncommanded-engage checks and the link recovery all run in the hardware telemetry loop. If it
+# stops ticking (the asyncio event loop is blocked, or the loop task hangs on an await), the process
+# stays up with none of them running, and the supervisor only restarts a daemon that exits. No tick
+# for this long, in hardware mode once the loop has ticked and while no motor link reconnect or port
+# release is running, ends the process. It is a backstop behind the loop's own cutoffs, so it is
+# longer than the heartbeat watchdog's default watchdog_timeout_sec (5 s).
+LOOP_STALL_TIMEOUT_SEC = 10.0
+LOOP_STALL_CHECK_INTERVAL_SEC = 1.0
+# A motor link reconnect pauses the watchdog (see _pauses_loop_stall_watchdog()), and so does
+# release_port()'s loop stop and port close: swolectl's handshake alone can wait 4 x 3 s for frames,
+# plus up to 1 s per write and LINK_DISENGAGE_CONFIRM_SEC. Pauses stop covering a loop that hasn't
+# ticked once the oldest one in progress has lasted this long, and no tick at all for this plus
+# LOOP_STALL_TIMEOUT_SEC is a stall whatever pauses there are (see LoopStallWatchdog.check()).
+LOOP_STALL_PAUSE_MAX_SEC = 60.0
+# How long the watchdog waits for its last-resort WEIGHT OFF and its CRITICAL log line before it
+# exits anyway (swolectl's serial write timeout is 1 s).
+LOOP_STALL_EXIT_GRACE_SEC = 1.5
+# The exit status the supervisor logs for a stall ("daemon exited (status 70)"; EX_SOFTWARE).
+LOOP_STALL_EXIT_CODE = 70
+# supervise-daemon.sh sets SWONAL_SUPERVISED=1 and its own pid for the daemon it starts. Only a
+# daemon whose supervisor is still there to restart it exits on a stall (see
+# LoopStallWatchdog.restart_blocker()): started any other way (start-daemon.sh's fallback without
+# the supervisor, by hand), nothing would start it again and do the startup disengage.
+LOOP_STALL_SUPERVISED_ENV = "SWONAL_SUPERVISED"
+LOOP_STALL_SUPERVISOR_PID_ENV = "SWONAL_SUPERVISOR_PID"
 
 
 def quantize_arm_rotation_notch(raw_value: int, prev_notch: int = 1) -> int:
@@ -310,6 +339,27 @@ UNKNOWN_ACCESSORY = "UNKNOWN"
 # The longest owner an expect_accessory may name (an app's id for its declaration; see
 # MotorBridge.set_expected_accessory).
 MAX_DECLARATION_OWNER_LEN = 64
+# The maintenance lock (the kiosk's app updater and Restart / Shut Down, see set_maintenance_lock())
+# is kept on disk while held, so a daemon restarted meanwhile (the loop-stall watchdog's exit, a
+# crash the supervisor restarts, the updater's own daemon restart) comes up locked. A kept lock
+# holds at most this long after the last acquire, and never past a reboot: it can't keep a
+# motor locked for good if nothing comes back to release it. A live client re-acquires to extend
+# it (the Restart / Shut Down keeper does every 5 s); a single acquire covers an app update.
+MAINTENANCE_LOCK_KEEP_SEC = 15 * 60.0
+# How long a daemon waits for the kept maintenance lock to be read at startup before it takes the
+# file for unreadable (held for MAINTENANCE_LOCK_KEEP_SEC). Engages are refused until it answers.
+MAINTENANCE_LOCK_RESTORE_TIMEOUT_SEC = 5.0
+DEFAULT_MAINTENANCE_LOCK_PATH = "/data/local/swonal-maintenance-lock.json"
+BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id"
+
+
+def _boot_id() -> Optional[str]:
+    """This boot's id (Linux), or None if it can't be read."""
+    try:
+        with open(BOOT_ID_PATH, encoding="ascii") as f:
+            return f.read().strip() or None
+    except Exception:
+        return None
 
 
 class ButtonEngageRefused(RuntimeError):
@@ -342,6 +392,13 @@ class MotorPortReleasedError(RuntimeError):
     """WEIGHT OFF while the motor port is released to Stock mode with the weight counted as
     possibly on: nothing can be sent, so it is not acknowledged (REST 503, a WebSocket error),
     and the weight stays counted as possibly on until the next Custom bring-up confirms off."""
+
+
+class MaintenanceLockNotKeptError(RuntimeError):
+    """A maintenance-lock acquire that is not acknowledged (REST 503; the kiosk's app updater then
+    aborts and releases it): its lock file could not be written (or there is none, in hardware
+    mode), so a restart would come up unlocked, though the lock holds in this daemon; or the lock
+    was released before the acquire was answered."""
 
 
 class DisengageNotConfirmedError(RuntimeError):
@@ -617,8 +674,461 @@ class _LatchSampleTap:
         return samples
 
 
+# Set once the loop-stall watchdog has committed to exit (LoopStallWatchdog.check()). From then on
+# the motor controller writes WEIGHT OFF frames only (see _stall_gated()). Never cleared: the
+# process is about to end.
+_STALL_EXIT_COMMITTED = threading.Event()
+
+
+@functools.lru_cache(maxsize=None)
+def _stall_gated(controller_cls: type) -> type:
+    """swolectl's Controller, dropping every frame but a WEIGHT OFF once _STALL_EXIT_COMMITTED is
+    set: an enable or a new target already handed to a worker thread must not reach the board
+    after the watchdog's last-resort WEIGHT OFF. The check runs under the write lock the write
+    itself takes (made re-entrant, so swolectl's _send() can take it again), so a write already
+    in progress when the exit is committed finishes before the WEIGHT OFF, and none starts after
+    the commit."""
+    from swolectl.controller import ControllerError
+    from swolectl.messages import MessageType, ResistanceState
+
+    class StallGatedController(controller_cls):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            self._write_lock = threading.RLock()
+
+        def _send(self, message_type: int, payload: bytes = b"", *, destination: int = 1) -> Any:
+            with self._write_lock:
+                if _STALL_EXIT_COMMITTED.is_set() and not (
+                    message_type == MessageType.RESISTANCE_TOGGLE
+                    and int.from_bytes(bytes(payload[:2]), "little") == ResistanceState.DISABLED
+                ):
+                    raise ControllerError(
+                        "the daemon is exiting after a telemetry-loop stall: only WEIGHT OFF is "
+                        "sent to the motor board"
+                    )
+                return super()._send(message_type, payload, destination=destination)
+
+    return StallGatedController
+
+
+class LoopStallWatchdog:
+    """Ends the process when the hardware telemetry loop stops ticking, so the supervisor can
+    restart the daemon (see LOOP_STALL_TIMEOUT_SEC); with no supervisor to restart it, only logs
+    CRITICAL.
+
+    A daemon thread, not an asyncio task: it has to run while the event loop doesn't. The loop
+    calls tick() at the top of every iteration (good, failed and link-lost ones alike). The first
+    tick of a loop task arms the watchdog and starts the thread. release_port() (Stock mode or
+    shutdown) keeps it armed while it cancels the loop and closes the port (begin_release()), and
+    disarms it once the port is closed, so the next loop task's first tick arms it again from a
+    fresh timestamp. A loop task that ends any other way stays armed: its cutoffs no longer run,
+    so that ends in a restart too. Never armed in mock mode.
+
+    pause() covers work during which the loop legitimately doesn't tick: a motor link reconnect,
+    and release_port()'s loop stop and port close. The loop's own reconnect runs on the loop's
+    task, waits for _cmd_lock (behind a bring-up, say) and holds it through swolectl's handshake
+    for seconds; initialize()'s during an outage holds the lock while the loop's waits behind it.
+    Nothing else legitimately stops the ticks: the loop's cutoffs
+    run their WEIGHT OFF beside it (see MotorBridge._dispatch_loop_stop()), so a bring-up it
+    doesn't run itself (a re-init) doesn't pause it, as a pause would only delay catching a loop
+    that stalls meanwhile. While a pause is in progress the loop not ticking is no stall, until
+    the oldest pause in progress has lasted LOOP_STALL_PAUSE_MAX_SEC. A tick or the end of a pause
+    restarts the timeout (the loop needs a moment to get the lock and tick again). Overlapping or
+    repeated pauses can't put it off for
+    ever: no tick at all for LOOP_STALL_PAUSE_MAX_SEC + LOOP_STALL_TIMEOUT_SEC (70 s) is a stall
+    whatever pauses there are. A loop that keeps ticking never fires, however long a pause lasts.
+
+    It exits only if a supervisor is there to restart it (restart_blocker(), checked at each
+    stall). Otherwise it never touches the motor: no WEIGHT OFF, no commit (below), no exit. The
+    daemon runs on as it would without the watchdog, which keeps watching and logs CRITICAL (see
+    _alarm()) about every LOOP_STALL_TIMEOUT_SEC while the loop stays stalled.
+
+    Committing to an exit and starting or ending a release are exclusive (all under _lock): once
+    check() has committed, begin_release() and disarm() refuse, so release_port() keeps the port
+    (or, if the commit came while it was closing, still fails) and a Stock handoff stops there,
+    before the Stock app is enabled. From the commit on, the controller writes WEIGHT OFF
+    frames only (see _stall_gated()).
+
+    On a supervised stall it sends a last-resort WEIGHT OFF (if an open controller with a
+    synchronous disengage is there and motor commands are allowed, see _weight_off_call()) and
+    logs CRITICAL, each from a thread of its own that it waits for at most
+    LOOP_STALL_EXIT_GRACE_SEC (the stalled loop may hold a lock either one needs), then calls
+    os._exit(LOOP_STALL_EXIT_CODE). Whether the daemon is restarted is the supervisor's call. A
+    restarted daemon's first motor command is a disengage, sent once its handshake has returned,
+    and it waits for the board to report resistance off (see _bring_up_link_unlocked(): the state
+    starts as DISCONNECTED, so the weight counts as possibly on). A read-only daemon can send
+    neither.
+
+    Limit: the thread needs the GIL, so a hang inside a C call that holds it is not caught.
+    """
+
+    def __init__(self, bridge: "MotorBridge", clock: Callable[[], float] = time.monotonic):
+        self._bridge = bridge
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._last_tick: Optional[float] = None  # None: disarmed. The end of a pause sets it too.
+        self._last_real_tick: Optional[float] = None  # the loop's own last tick
+        self._thread_retry_at = float("-inf")  # after a failed thread start, retry from then
+        self._task: Optional[asyncio.Task] = None  # the loop task that armed it
+        self._event_loop: Optional[asyncio.AbstractEventLoop] = None
+        self._pauses: list[float] = []  # start times of the pauses in progress
+        self._thread: Optional[threading.Thread] = None
+        self._fired = False
+        self._alarmed_at: Optional[float] = None  # unsupervised: the last stall alarm
+        # The last CRITICAL line's thread: one at a time, so a blocked log sink can't pile them up.
+        self._log_worker: Optional[threading.Thread] = None
+
+    @staticmethod
+    def restart_blocker() -> Optional[str]:
+        """None if a supervisor is there to restart this daemon when it exits, else why not: it was
+        not started by supervise-daemon.sh, or that supervisor is gone (this process's parent is
+        someone else, e.g. init once the supervisor was killed). Read at each stall, not once: the
+        parent can change. No disk I/O: a stall can be a blocked filesystem. The supervisor's own
+        no-restart cases (its stop file, Stock Tonal owning the motor) are not checked here."""
+        env = os.environ
+        if env.get(LOOP_STALL_SUPERVISED_ENV) != "1":
+            return "%s=1 is not set (not started by supervise-daemon.sh)" % (
+                LOOP_STALL_SUPERVISED_ENV
+            )
+        supervisor = env.get(LOOP_STALL_SUPERVISOR_PID_ENV, "")
+        if not supervisor.isdecimal() or int(supervisor) != os.getppid():
+            return "its supervisor (pid %s) is no longer its parent" % (supervisor or "unknown")
+        return None
+
+    @property
+    def armed(self) -> bool:
+        return self._last_tick is not None
+
+    def tick(self) -> None:
+        """Called by the hardware telemetry loop at the top of each iteration. Never raises."""
+        if self._bridge.mock_mode:
+            return
+        now = self._clock()
+        task = asyncio.current_task()
+        with self._lock:
+            arming = self._task is not task or self._last_tick is None
+            if arming:
+                self._task = task
+                self._event_loop = asyncio.get_running_loop()
+            self._last_tick = now
+            self._last_real_tick = now
+            thread = None
+            start_error: Optional[Exception] = None
+            if self._thread is None and now >= self._thread_retry_at:
+                try:
+                    thread = self._thread = threading.Thread(
+                        target=self._run, name="swonal-loop-stall-watchdog", daemon=True
+                    )
+                except Exception as exc:  # e.g. MemoryError: never end the telemetry loop
+                    self._thread_retry_at = now + LOOP_STALL_TIMEOUT_SEC
+                    start_error = exc
+        if arming and task is not None:
+            task.add_done_callback(self._on_task_done)
+        if thread is not None:
+            try:
+                thread.start()
+            except Exception as exc:  # never end the telemetry loop: retry later
+                with self._lock:
+                    if self._thread is thread:
+                        self._thread = None
+                    self._thread_retry_at = now + LOOP_STALL_TIMEOUT_SEC
+                start_error = exc
+        if start_error is not None:
+            logger.error(
+                "Loop-stall watchdog thread could not start (retrying in %.0f s): %s",
+                LOOP_STALL_TIMEOUT_SEC,
+                start_error,
+            )
+
+    def begin_release(self) -> bool:
+        """release_port() is about to stop the telemetry loop on purpose and close the port. False,
+        and nothing changed, once check() has committed to the exit: the caller must not release
+        the port. Otherwise the watchdog stays armed, but stopping the loop task is no longer
+        reported as unexpected: the release runs its loop stop and port close in a pause(), so a
+        close stuck behind a hung write (swolectl's close sends its own disable under its write
+        lock) still ends in the stall exit once that pause has run out. disarm() once the port is
+        closed. A release that raises or is cancelled before that leaves the watchdog armed with no
+        loop task: with no cutoffs running, a supervised daemon then exits once the timeout passes
+        (intended, as for a loop task that ends without release_port())."""
+        with self._lock:
+            if self._fired:
+                return False
+            self._task = None
+            return True
+
+    def disarm(self) -> bool:
+        """The telemetry loop has stopped on purpose and the port is closed (release_port()).
+        False, and nothing changed, once check() has committed to the exit: the caller must not
+        report the port released."""
+        with self._lock:
+            if self._fired:
+                return False
+            self._task = None
+            self._last_tick = None
+            return True
+
+    def _on_task_done(self, task: "asyncio.Task") -> None:
+        with self._lock:
+            unexpected = self._task is task and self._last_tick is not None
+        if unexpected:
+            exc = None if task.cancelled() else task.exception()
+            logger.critical(
+                "Hardware telemetry loop ended without release_port() (%s): its cutoffs are not "
+                "running. If the daemon keeps running, the loop-stall watchdog %s once it has "
+                "seen no tick for %.0f s (longer during a reconnect).",
+                "cancelled" if task.cancelled() else "returned" if exc is None else repr(exc),
+                "exits, after a best-effort WEIGHT OFF if the link allows motor commands (the "
+                "supervisor decides on a restart),"
+                if self.restart_blocker() is None
+                else "logs CRITICAL (nothing would restart this daemon)",
+                LOOP_STALL_TIMEOUT_SEC,
+                exc_info=exc,
+            )
+
+    @contextlib.contextmanager
+    def pause(self):
+        """See the class docstring. Leaving restarts the timeout if armed: the loop may have been
+        waiting behind this pause, and needs a moment to get the lock and tick again."""
+        with self._lock:
+            started = self._clock()
+            self._pauses.append(started)
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._pauses.remove(started)
+                if self._last_tick is not None:
+                    self._last_tick = self._clock()
+
+    def _run(self) -> None:
+        while True:
+            try:
+                time.sleep(LOOP_STALL_CHECK_INTERVAL_SEC)
+                with self._lock:
+                    loop = self._event_loop
+                    if loop is not None and loop.is_closed():
+                        # The daemon is shutting down (or a test's event loop ended). A tick on
+                        # a new event loop starts a new thread.
+                        self._thread = None
+                        return
+                if self.check() and self._fired:
+                    return  # exiting; an alarm without an exit keeps watching
+            except Exception as exc:  # keep watching: this thread is the only one that would
+                logger.error("Loop-stall watchdog check failed: %s", exc)
+
+    def check(self) -> bool:
+        """One watchdog pass. Fires (and returns True) on a stall: no tick for longer than
+        LOOP_STALL_TIMEOUT_SEC, unless a pause is in progress and the oldest one has lasted no
+        longer than LOOP_STALL_PAUSE_MAX_SEC; or no tick of the loop's own for longer than
+        LOOP_STALL_PAUSE_MAX_SEC + LOOP_STALL_TIMEOUT_SEC, whatever pauses there are."""
+        now = self._clock()
+        with self._lock:
+            loop = self._event_loop
+            if (
+                self._fired
+                or self._last_tick is None
+                or self._bridge.mock_mode
+                or loop is None
+                or loop.is_closed()
+                or not loop.is_running()
+            ):
+                return False
+            stalled_for = now - self._last_tick
+            # The end of a pause sets _last_tick, not _last_real_tick (both are set when armed).
+            real_tick = self._last_real_tick if self._last_real_tick is not None else now
+            silent_for = now - real_tick
+            if silent_for > LOOP_STALL_PAUSE_MAX_SEC + LOOP_STALL_TIMEOUT_SEC:
+                reason = "no tick for %.1f s" % silent_for
+            elif stalled_for <= LOOP_STALL_TIMEOUT_SEC:
+                return False
+            elif self._pauses:
+                paused_for = now - min(self._pauses)
+                if paused_for <= LOOP_STALL_PAUSE_MAX_SEC:
+                    return False  # the loop may be in its reconnect, or released
+                reason = "no tick for %.1f s, during a reconnect or port release" % stalled_for
+                reason += " running for %.1f s" % paused_for
+            else:
+                reason = "no tick for %.1f s" % stalled_for
+            blocker = self.restart_blocker()
+            if blocker is None:
+                self._fired = True
+                _STALL_EXIT_COMMITTED.set()  # no frame but a WEIGHT OFF from now on
+                # Read with the commit, under the lock: a test's patched os._exit must still be
+                # the one used (see conftest.py).
+                exit_process = os._exit
+            else:
+                # Nothing would restart this daemon: leave the motor alone and keep watching.
+                # While the loop stays stalled, log again every timeout.
+                alarmed = self._alarmed_at
+                if alarmed is not None and now - alarmed <= LOOP_STALL_TIMEOUT_SEC:
+                    return False
+                self._alarmed_at = now
+        if blocker is None:
+            self._fire(reason, exit_process)
+        else:
+            self._alarm(reason, blocker)
+        return True
+
+    def _fire(self, reason: str, exit_process: Callable[[int], Any]) -> None:
+        try:
+            self._last_resort(reason)
+        finally:
+            # Whatever failed above: exiting is what lets the supervisor restart the daemon.
+            exit_process(LOOP_STALL_EXIT_CODE)
+
+    def _alarm(self, reason: str, blocker: str) -> None:
+        """An unsupervised stall: the CRITICAL line only, not waited for. No motor command: with
+        nothing to restart the daemon, it runs on as it would without the watchdog."""
+        self._start_log(
+            "Hardware telemetry loop STALLED (%s): the heartbeat watchdog, the bar-tilt, "
+            "inactivity and uncommanded-engage checks and the link recovery are not running. "
+            "Not exiting, as nothing would restart this daemon: %s. No WEIGHT OFF is sent from "
+            "here; the daemon keeps running, and this repeats about every %.0f s while the loop "
+            "stays stalled. Restart it with start-daemon.sh (which stops only `python3 -m "
+            "src.main`: stop any other start first), or turn the Tonal off."
+            % (reason, blocker, LOOP_STALL_TIMEOUT_SEC)
+        )
+
+    def _start_log(self, message: str) -> Optional[threading.Thread]:
+        """Logs CRITICAL from a thread of its own (a log write to a stuck flash is one way the loop
+        stalls). None, and no line, while the last such thread is still running, or if it can't
+        start."""
+        with self._lock:
+            previous = self._log_worker
+            if previous is not None and previous.is_alive():
+                return None
+            try:
+                worker = threading.Thread(
+                    target=logger.critical, args=(message,), name="swonal-stall-log", daemon=True
+                )
+            except Exception:  # nothing to report it with that can't block
+                return None
+            self._log_worker = worker
+        try:  # started outside the lock, as in tick()
+            worker.start()
+        except Exception:
+            with self._lock:
+                if self._log_worker is worker:
+                    self._log_worker = None
+            return None
+        return worker
+
+    def _last_resort(self, reason: str) -> None:
+        """The last-resort WEIGHT OFF and the CRITICAL line, each from a worker thread, waited for
+        at most LOOP_STALL_EXIT_GRACE_SEC together."""
+        try:
+            off, no_off = self._weight_off_call()
+        except Exception as exc:
+            off, no_off = None, "Could not look up the motor controller's disengage (%s)" % exc
+        # Real time, not self._clock: this bounds how long the exit can wait.
+        deadline = time.monotonic() + LOOP_STALL_EXIT_GRACE_SEC
+        # Each worker made and started on its own, the WEIGHT OFF first: one that can't start
+        # (e.g. thread exhaustion) must not stop the other, and the log says what was sent.
+        started = []
+        if off is not None:
+            try:
+                worker = threading.Thread(
+                    target=self._last_resort_weight_off,
+                    args=(off,),
+                    name="swonal-stall-weight-off",
+                    daemon=True,
+                )
+                worker.start()
+            except Exception as exc:
+                no_off = "The last-resort WEIGHT OFF's thread could not start (%s)" % exc
+            else:
+                started.append(worker)
+        restart = (
+            "the supervisor decides whether to restart the daemon (its stop file or Stock Tonal "
+            "owning the motor can stop it). A restarted daemon's first "
+            "motor command is a disengage, which it waits for the board to confirm."
+        )
+        if started:
+            action = (
+                "Sending a last-resort WEIGHT OFF (best effort: a blocked motor link can keep it "
+                "from going out before the exit), then exiting with status %d; %s"
+                % (LOOP_STALL_EXIT_CODE, restart)
+            )
+        else:
+            action = "%s: no WEIGHT OFF sent. Exiting with status %d; %s" % (
+                no_off,
+                LOOP_STALL_EXIT_CODE,
+                restart,
+            )
+        log_worker = self._start_log(
+            "Hardware telemetry loop STALLED (%s): the heartbeat watchdog, the bar-tilt, "
+            "inactivity and uncommanded-engage checks and the link recovery are not running. "
+            "No frame but a WEIGHT OFF goes to the motor board from now on. %s" % (reason, action)
+        )
+        if log_worker is not None:
+            started.append(log_worker)
+        for worker in started:
+            worker.join(max(0.0, deadline - time.monotonic()))
+
+    def _weight_off_call(self) -> tuple[Optional[Callable[[], Any]], str]:
+        """The controller's synchronous disengage, or None and why there is none."""
+        bridge = self._bridge
+        if not bridge._motor_commands_allowed():
+            return None, "Read-only link (swolectl refuses every motor command)"
+        ctrl = bridge._controller
+        if ctrl is None:
+            return None, "No motor controller"
+        if not getattr(ctrl, "is_open", True):
+            # E.g. a reconnect's new controller before its bring-up opened the port.
+            return None, "The motor controller is not open"
+        off = getattr(ctrl, "disable_resistance", None)
+        if not callable(off):
+            off = getattr(ctrl, "disable_power", None)
+        if not callable(off):
+            return None, "The motor controller has no disengage call"
+        if inspect.iscoroutinefunction(off):
+            # An async (test/mock) controller would need the event loop that is stalled.
+            return None, "The motor controller's disengage is async"
+        return off, ""
+
+    @staticmethod
+    def _last_resort_weight_off(off: Callable[[], Any]) -> None:
+        """Best effort, from a worker thread. The asyncio _cmd_lock can't be taken from another
+        thread, and the stalled loop may hold it, so this goes straight to swolectl: its _send()
+        takes its own threading lock, so the frame can't interleave with one the loop is writing.
+        If that lock is held by a write that hangs, this thread waits, but _fire() does not."""
+        try:
+            # Not through _write_disengage(): its record only matters to a process that goes on,
+            # and this one exits next.
+            off()
+        except Exception as exc:
+            logger.warning("Loop-stall last-resort WEIGHT OFF failed: %s", exc)
+
+
+def _pauses_loop_stall_watchdog(method: Callable[..., Any]) -> Callable[..., Any]:
+    """Decorator for MotorBridge coroutines that can keep the telemetry loop from ticking for
+    seconds without a stall (see LoopStallWatchdog.pause()): a motor link reconnect, the loop's own
+    (it waits for _cmd_lock and runs swolectl's handshake on the loop's task) or initialize()'s
+    during an outage (the loop's own waits behind it). Not a bring-up the loop doesn't
+    run itself (a re-init, _bring_up_link_unlocked()): the loop keeps ticking through it, as its
+    cutoffs never wait for its _cmd_lock (their WEIGHT OFF runs beside the loop, see
+    _dispatch_loop_stop()) and every swolectl call in it runs in a worker thread. Pausing for one
+    would only delay catching a loop that stalls meanwhile, by up to LOOP_STALL_PAUSE_MAX_SEC."""
+
+    @functools.wraps(method)
+    async def wrapper(self: "MotorBridge", *args: Any, **kwargs: Any) -> Any:
+        with self._loop_stall.pause():
+            return await method(self, *args, **kwargs)
+
+    return wrapper
+
+
 class MotorBridge:
-    """Manages communication with Tonal V1 Luminary Micro controller or offline mock."""
+    """Manages communication with Tonal V1 Luminary Micro controller or offline mock.
+
+    The kept maintenance lock (a lock held across a daemon restart, see _load_maintenance_lock())
+    is read in one of two ways. The daemon's own bridge, the one main.py's lifespan builds
+    (MotorBridge(config) on the running event loop, with no controller or controller_factory
+    handed in), reads it in a worker thread: it starts locked, and engages are refused until the
+    read answers (see _restore_maintenance_lock()), so a stalled /data never delays the startup
+    WEIGHT OFF. Every other bridge (one handed a controller or factory, as the tests' are, or one
+    built with no running loop) reads it in the constructor, as before.
+    read_lock_in_background=True/False overrides that choice."""
 
     @property
     def state(self) -> str:
@@ -644,7 +1154,12 @@ class MotorBridge:
         config: dict,
         controller: Any = None,
         controller_factory: Optional[Callable[[str], Any]] = None,
+        read_lock_in_background: Optional[bool] = None,
     ):
+        """read_lock_in_background: read the kept maintenance lock in a worker thread, starting
+        locked (see _restore_maintenance_lock()), instead of here. By default only the daemon's
+        own bridge does: built on its event loop (main.py's lifespan), opening its own port (no
+        controller handed in). Any other caller reads it here, at once."""
         self.config = config
         env_mock = os.getenv("MOCK_TONAL", "").strip().lower() in {"1", "true", "yes"}
         self.mock_mode = env_mock or bool(config.get("daemon", {}).get("mock_mode", False))
@@ -763,6 +1278,53 @@ class MotorBridge:
         else:
             self._expected_persisted = self.expected_accessory != UNKNOWN_ACCESSORY
         self._expected_seq = 0
+        lock_path = daemon_cfg.get("maintenance_lock_path")
+        if isinstance(lock_path, str):
+            lock_path = lock_path.strip()
+        if not lock_path and not self.mock_mode:
+            # Hardware mode always keeps it (an empty setting too): a lock that isn't kept would
+            # be lost by a restart mid-update.
+            lock_path = DEFAULT_MAINTENANCE_LOCK_PATH
+        self._maintenance_lock_path: Optional[Path] = Path(lock_path) if lock_path else None
+        # Decided with the path, from the mode the daemon started in: a hardware daemon must keep
+        # the lock on disk to acknowledge an acquire (see set_maintenance_lock()).
+        self._maintenance_lock_file_required = not self.mock_mode
+        # Set only for a lock kept from before a restart (see _load_maintenance_lock()): the
+        # time.monotonic() at which it lapses unless a client acquires it again. A lock a client
+        # acquired in this process holds until it is released.
+        self._maintenance_lock_until: Optional[float] = None
+        # Lock-file writes run off the event loop and outside _cmd_lock (see
+        # _persist_maintenance_lock()), one at a time in the order they were asked for.
+        self._lock_persist_lock = asyncio.Lock()
+        self._lock_persist_tasks: set = set()
+        self._lock_persist_failing = False  # logs a repeated failure once (a keeper retries)
+        self._lock_releases = 0  # releases (and lapses) so far: an acquire they overtake isn't acked
+        # Set while the kept lock is being read at startup (see _restore_maintenance_lock()).
+        self._maintenance_lock_restoring = False
+        self._maintenance_lock_restored = asyncio.Event()
+        loop: Optional[asyncio.AbstractEventLoop] = None
+        try:
+            running: Optional[asyncio.AbstractEventLoop] = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if read_lock_in_background is None:
+            read_lock_in_background = controller is None and controller_factory is None
+        if read_lock_in_background and running is not None and self._maintenance_lock_path:
+            loop = running
+        if loop is None:
+            self.maintenance_locked, self._maintenance_lock_until = self._load_maintenance_lock(
+                time.monotonic()
+            )
+            self._maintenance_lock_restored.set()
+        else:
+            # The daemon: the file is read in a worker thread, so a stalled /data never holds up
+            # the startup WEIGHT OFF or the watchdog. Locked until it answers: engages are refused
+            # meanwhile (the read normally takes milliseconds), never queued.
+            self.maintenance_locked = True
+            self._maintenance_lock_restoring = True
+            task = loop.create_task(self._restore_maintenance_lock())
+            self._lock_persist_tasks.add(task)
+            task.add_done_callback(self._lock_persist_tasks.discard)
         self.cable_zero_offsets = {"left": 0.0, "right": 0.0}
         self.last_calibrated_at: Optional[float] = None
 
@@ -789,13 +1351,15 @@ class MotorBridge:
         # _latest_disengage_write_confirmed()), kept across ALL writers. Every disengage write
         # (WEIGHT OFF and the cutoffs, the fail-safe's, a bring-up's or reconnect's own) goes
         # through _write_disengage(), which updates it when the write starts and when it ends,
-        # whichever write that is. _off_write_gen counts the writes started (a "did one start
-        # since?" counter). _off_writes_in_flight: started, not ended. _off_write_failed: a write
-        # raised or was cancelled, and none has returned since. _off_write_boundary: the point in
-        # the controller's receive stream where the most recent write RETURNED (an _RxMark, from
-        # any writer, in completion order); only a sample the board provably sent after it
-        # confirms (see _RxOrder). None before any write (and after a read-only bring-up or
-        # reconnect, see _mark_disengaged()).
+        # whichever write that is, but two whose record would never be read: the loop-stall
+        # watchdog's last-resort one (the process exits next) and the one swolectl's close() sends
+        # to a controller being discarded. _off_write_gen counts the writes started (a "did one
+        # start since?" counter). _off_writes_in_flight: started, not ended. _off_write_failed: a
+        # write raised or was cancelled, and none has returned since. _off_write_boundary: the point
+        # in the controller's receive stream where the most recent write RETURNED (an _RxMark, from
+        # any writer, in completion order); only a sample the board provably sent after it confirms
+        # (see _RxOrder). None before any write (and after a read-only bring-up or reconnect, see
+        # _mark_disengaged()).
         self._off_write_gen = 0
         # The count of the latest disengage write whose settle window completed (see
         # _send_disengage_after_reconnect()): a bring-up, re-init or reconnect that fails or is
@@ -809,6 +1373,7 @@ class MotorBridge:
         self._off_epoch = 0
         self._telemetry_callbacks: list[Callable[[dict], Any]] = []
         self._loop_task: Optional[asyncio.Task] = None
+        self._loop_stall = LoopStallWatchdog(self)  # ticked by _hardware_telemetry_loop()
         self._controller = controller
         self._frame_callback_ctrl: Any = None  # the controller _on_swolectl_frame is registered on
         self._arm_cache_path = Path(
@@ -1507,7 +2072,7 @@ class MotorBridge:
         # (registered first, so it has placed a frame before any other callback sees it): the
         # disengage confirmation counts only samples provably sent after the write (_RxOrder).
         rx = _RxOrder()
-        ctrl = Controller(
+        ctrl = _stall_gated(Controller)(
             port=port, safety=safety, transport_factory=_rx_transport_factory(rx, SerialTransport)
         )
         rx.controller = ctrl
@@ -1850,7 +2415,9 @@ class MotorBridge:
         self, ctrl: Any, keep_lock_if_cancelled: bool = False, held: bool = False
     ) -> Any:
         """Send one disengage write to `ctrl` and record it as the latest one, the record
-        _board_disengage_confirmed() reads. Every disengage write goes through here.
+        _board_disengage_confirmed() reads. Every disengage write goes through here but two whose
+        record would never be read: the loop-stall watchdog's last-resort one (the process exits
+        next) and the one swolectl's close() sends to a controller being discarded.
 
         Returns the receive-stream mark taken when the write returned (see _RxOrder): only a
         sample the board provably sent after it confirms anything. While it runs it counts as in
@@ -1955,7 +2522,8 @@ class MotorBridge:
     async def _enable_resistance_unlocked(self) -> None:
         if self._link_lost and not self.mock_mode:
             raise RuntimeError("Cannot enable resistance: motor board link lost (reconnecting)")
-        if self.maintenance_locked:
+        self._refuse_engage_while_lock_unread()
+        if self._maintenance_lock_active():
             raise RuntimeError("Cannot enable resistance: system update maintenance lock active")
         if self.state == "FAULT":
             raise RuntimeError("Cannot enable resistance: Motor controller in FAULT state")
@@ -2062,6 +2630,7 @@ class MotorBridge:
         """Engage motor resistance (serialized under command lock)."""
         if self._link_lost and not self.mock_mode:  # refuse now, don't queue behind a reconnect
             raise RuntimeError("Cannot enable resistance: motor board link lost (reconnecting)")
+        self._refuse_engage_while_lock_unread()  # at once, not after waiting for the lock
         epoch = self._off_epoch
         async with self._cmd_lock:
             self._refuse_enable_after_weight_off(epoch)
@@ -2321,6 +2890,16 @@ class MotorBridge:
             raise asyncio.CancelledError()
         return error
 
+    def _refuse_engage_while_lock_unread(self) -> None:
+        """Raise while the daemon's startup read of the kept maintenance lock hasn't answered
+        (see _restore_maintenance_lock()): a retryable refusal, before the engage waits for
+        _cmd_lock and again under it. Never waited for: a waiting engage could undo a WEIGHT OFF
+        asked for meanwhile."""
+        if self._maintenance_lock_restoring:
+            raise RuntimeError(
+                "Cannot enable resistance: daemon starting, maintenance lock not read yet; ask again"
+            )
+
     def _refuse_enable_after_weight_off(self, epoch: int) -> None:
         """Raise if the weight was turned off after this enable was asked for, by a WEIGHT OFF
         that went past the lock during a bring-up or by the bring-up's own disengage: the enable
@@ -2332,28 +2911,254 @@ class MotorBridge:
             )
 
     async def set_maintenance_lock(self, locked: bool) -> dict:
-        """Engage/release maintenance lock (immediately disengages weight and blocks all engagement paths)."""
-        async with self._cmd_lock:
-            self.maintenance_locked = bool(locked)
-            # Sent whenever one can be, not only while weight_enabled: no reading proves the
-            # board's newest state (see automatic_disengage_wanted()).
-            if self.maintenance_locked and self.automatic_disengage_wanted():
+        """Engage/release maintenance lock (immediately disengages weight and blocks all engagement paths).
+
+        Kept on disk while held, so a restarted daemon comes up locked (see
+        _load_maintenance_lock()). The lock and the WEIGHT OFF take effect under _cmd_lock; the
+        file is written after, outside it and off the event loop, so it never delays a WEIGHT OFF
+        or a telemetry tick (see _persist_maintenance_lock()). The reply's "persisted" says
+        whether the file write worked (None with no file configured, as in mock mode); an acquire
+        whose file could not be written is not acknowledged (MaintenanceLockNotKeptError, REST
+        503): it holds in this daemon, but a restart would lose it. Nor is an acquire whose lock
+        was released (or lapsed) before it is answered, even if another acquire then took it
+        again: its reply would describe a lock and a weight that no longer hold."""
+        persist = None
+        try:
+            async with self._cmd_lock:
+                self.maintenance_locked = bool(locked)
+                self._maintenance_lock_restoring = False  # a client's lock replaces the kept one
+                if not locked:
+                    self._lock_releases += 1
+                releases = self._lock_releases
+                # An acquire or a release replaces a lock kept from before a restart.
+                self._maintenance_lock_until = None
                 try:
-                    # hold_on None: after a stuck stop's FAULT it reports nothing off, like the
-                    # cutoffs and the other automatic disengages (see _run_loop_stop()).
-                    await self._disable_resistance_unlocked(hold_on=None)
-                except MotorPortReleasedError as exc:
-                    # Stock mode: nothing can be sent. The lock still holds (it blocks the next
-                    # engage), and the weight stays counted as possibly on, but the acquire is
-                    # not acknowledged (REST 503): a caller (the kiosk's app updater) takes any
-                    # success for "the weight is off and stays off".
-                    logger.warning("Maintenance lock set without a WEIGHT OFF: %s", exc)
-                    raise
-            return {
-                "maintenance_locked": self.maintenance_locked,
-                "weight_enabled": self.weight_enabled,
-                "state": self.state,
-            }
+                    # Sent whenever one can be, not only while weight_enabled: no reading proves
+                    # the board's newest state (see automatic_disengage_wanted()).
+                    if self.maintenance_locked and self.automatic_disengage_wanted():
+                        try:
+                            # hold_on None: after a stuck stop's FAULT it reports nothing off,
+                            # like the cutoffs and the other automatic disengages (see
+                            # _run_loop_stop()).
+                            await self._disable_resistance_unlocked(hold_on=None)
+                        except MotorPortReleasedError as exc:
+                            # Stock mode: nothing can be sent. The lock still holds (it blocks
+                            # the next engage), and the weight stays counted as possibly on, but
+                            # the acquire is not acknowledged (REST 503): a caller (the kiosk's
+                            # app updater) takes any success for "the weight is off and stays
+                            # off".
+                            logger.warning("Maintenance lock set without a WEIGHT OFF: %s", exc)
+                            raise
+                finally:
+                    # After the WEIGHT OFF (never ahead of it), and even when it failed, as the
+                    # lock still holds. Only queued here: the write runs once _cmd_lock is free.
+                    persist = self._schedule_maintenance_lock_persist()
+                reply = {
+                    "maintenance_locked": self.maintenance_locked,
+                    "weight_enabled": self.weight_enabled,
+                    "state": self.state,
+                }
+        except Exception:
+            if persist is not None:
+                # Not acknowledged either way; the write still finishes before the error is
+                # answered, so a caller that asks again finds it done.
+                await asyncio.shield(persist)
+            raise
+        assert persist is not None  # a coroutine: always on a running loop
+        written, persisted = await asyncio.shield(persist)
+        reply["persisted"] = persisted
+        if not locked and written:
+            # An acquire came after this release, before its answer: the file holds that lock.
+            reply["maintenance_locked"] = True
+            reply["superseded"] = True
+        if locked and (
+            not written or not self.maintenance_locked or self._lock_releases != releases
+        ):
+            # A release came after this acquire, before its answer: the file write this acquire
+            # waited for removed the lock (it writes the lock as it stands then), or the lock is
+            # no longer held. Not acknowledged: the caller must not take the motor for locked.
+            raise MaintenanceLockNotKeptError(
+                "Maintenance lock released before it was saved: not acknowledged"
+            )
+        if locked and (
+            persisted is False or (persisted is None and self._maintenance_lock_file_required)
+        ):
+            raise MaintenanceLockNotKeptError(
+                "Maintenance lock set, but it could not be kept for a daemon restart (lock file "
+                "not written): not acknowledged"
+            )
+        return reply
+
+    def _maintenance_lock_active(self) -> bool:
+        """The maintenance lock blocks engages: held, and if kept from before a restart, not
+        lapsed (see _load_maintenance_lock()). A lapsed kept lock is released here."""
+        if not self.maintenance_locked:
+            return False
+        until = self._maintenance_lock_until
+        if until is None or time.monotonic() < until:
+            return True
+        logger.warning(
+            "The maintenance lock kept from before the daemon restart lapsed with no client "
+            "releasing it: engages are allowed again."
+        )
+        self.maintenance_locked = False
+        self._maintenance_lock_until = None
+        self._lock_releases += 1
+        self._schedule_maintenance_lock_persist()
+        return False
+
+    def _load_maintenance_lock(self, now: float) -> Tuple[bool, Optional[float]]:
+        """Whether a maintenance lock kept from before a daemon restart still holds (the kiosk's
+        app updater takes it once, so a daemon that restarts mid-update must not come up
+        unlocked). It holds until a client releases or acquires it, or until it lapses: at most
+        MAINTENANCE_LOCK_KEEP_SEC after the last acquire, and never past a reboot. A file that
+        can't be read could only have been written while locked, so it holds for a full
+        MAINTENANCE_LOCK_KEEP_SEC from now. Returns whether it holds, with the time.monotonic()
+        at which it lapses; changes nothing itself (it may run in a worker thread)."""
+        path = self._maintenance_lock_path
+        if path is None:
+            return False, None
+        try:
+            # No exists() check first: on Python 3.8 it raises (PermissionError) for a parent
+            # directory the daemon can't enter, which would abort construction.
+            kept = json.loads(path.read_text(encoding="utf-8"))
+            kept_boot = kept.get("boot_id")
+            until = float(kept["until_monotonic"])
+            if not math.isfinite(until):
+                raise ValueError("deadline %r" % until)
+        except FileNotFoundError:
+            return False, None
+        except Exception as exc:
+            logger.warning(
+                "Unreadable kept maintenance lock %s (%s): engages stay refused for %.0f s, "
+                "until a client releases it",
+                path,
+                exc,
+                MAINTENANCE_LOCK_KEEP_SEC,
+            )
+            return True, now + MAINTENANCE_LOCK_KEEP_SEC
+        boot = _boot_id()
+        if (kept_boot and boot and kept_boot != boot) or until <= now:
+            # Taken before a reboot, or lapsed: drop it.
+            try:
+                path.unlink()
+            except Exception as exc:
+                logger.warning("Could not remove the lapsed maintenance lock %s: %s", path, exc)
+            return False, None
+        # Same boot, or the boot can't be told: time.monotonic() counts from boot, so a deadline
+        # from an earlier boot can lie far ahead; never more than a full keep period from now.
+        until = min(until, now + MAINTENANCE_LOCK_KEEP_SEC)
+        logger.warning(
+            "Maintenance lock kept from before the daemon restart: engages stay refused until a "
+            "client releases it, or for at most %.0f s",
+            until - now,
+        )
+        return True, until
+
+    async def _restore_maintenance_lock(self) -> None:
+        """Read the kept maintenance lock at startup, in a worker thread, ahead of any lock-file
+        write (_lock_persist_lock): the daemon starts locked and the motor is brought up and
+        disengaged meanwhile. A read that fails or doesn't answer within
+        MAINTENANCE_LOCK_RESTORE_TIMEOUT_SEC leaves the lock held, as for an unreadable file; a
+        client's acquire or release before the answer replaces it."""
+        async with self._lock_persist_lock:
+            loop = asyncio.get_running_loop()
+            read = loop.run_in_executor(None, self._load_maintenance_lock, time.monotonic())
+            try:
+                kept = await asyncio.wait_for(
+                    asyncio.shield(read), MAINTENANCE_LOCK_RESTORE_TIMEOUT_SEC
+                )
+            except asyncio.CancelledError:
+                # Shutdown: stays locked, and later writes still wait for the read.
+                self._maintenance_lock_restored.set()
+                await _finish_even_if_cancelled(asyncio.wait([read]))
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "Kept maintenance lock not read (%s): engages stay refused for %.0f s, until "
+                    "a client releases it",
+                    str(exc) or type(exc).__name__,
+                    MAINTENANCE_LOCK_KEEP_SEC,
+                )
+                kept = (True, time.monotonic() + MAINTENANCE_LOCK_KEEP_SEC)
+            if self._maintenance_lock_restoring:
+                self._maintenance_lock_restoring = False
+                self.maintenance_locked, self._maintenance_lock_until = kept
+            self._maintenance_lock_restored.set()
+            # A read still running may yet remove a lapsed file: later writes wait for it.
+            await _finish_even_if_cancelled(asyncio.wait([read]))
+
+    def _schedule_maintenance_lock_persist(self) -> Optional[asyncio.Task]:
+        """Queue a lock-file write for the lock as it stands when the write starts (see
+        _persist_maintenance_lock()) and return its task. With no running event loop (only a
+        synchronous caller outside the daemon), it is written here and None is returned."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._save_maintenance_lock(self.maintenance_locked)
+            return None
+        task = loop.create_task(self._persist_maintenance_lock())
+        # Held until done: not cancelled with a caller that stops waiting (a closed request).
+        self._lock_persist_tasks.add(task)
+        task.add_done_callback(self._lock_persist_tasks.discard)
+        return task
+
+    async def _persist_maintenance_lock(self) -> Tuple[bool, Optional[bool]]:
+        """One lock-file write, after any earlier one finished (_lock_persist_lock), for the lock
+        as it stands when this write starts: a later acquire or release queues its own write
+        behind this one, so a write that runs late can never bring back a released lock, and a
+        release's removal always lands after an earlier acquire's write. The write runs in a
+        worker thread, never on the event loop, and never under _cmd_lock. Returns the state it
+        wrote (held or released) with _save_maintenance_lock()'s result, so the request that
+        queued it can tell whether a later one superseded it."""
+        async with self._lock_persist_lock:
+            locked = self.maintenance_locked
+            loop = asyncio.get_running_loop()
+            # Even if this task is cancelled: the thread finishes its write anyway, and the next
+            # write must not start beside it, so this one keeps _lock_persist_lock until it does.
+            result = await _finish_even_if_cancelled(
+                loop.run_in_executor(None, self._save_maintenance_lock, locked)
+            )
+            return locked, result
+
+    def _save_maintenance_lock(self, locked: bool) -> Optional[bool]:
+        """Keep the maintenance lock for after a restart, or remove the kept one once released:
+        True if that worked, False if not, None when no file is configured (mock mode). Blocking
+        file I/O: run in a worker thread (see _persist_maintenance_lock()). A failure leaves the
+        lock in memory as it is: an acquire is then not acknowledged, and a failed removal leaves
+        a restarted daemon locked until the kept lock lapses."""
+        path = self._maintenance_lock_path
+        if path is None:
+            return None
+        try:
+            if not locked:
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    pass
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                kept = {
+                    "boot_id": _boot_id(),
+                    "until_monotonic": time.monotonic() + MAINTENANCE_LOCK_KEEP_SEC,
+                }
+                tmp = path.with_name(path.name + ".tmp")
+                with open(str(tmp), "w", encoding="utf-8") as f:
+                    f.write(json.dumps(kept))
+                    f.flush()
+                    # On disk before the rename: a power cut must not leave an empty file, which
+                    # would read as unreadable (held) at the next boot.
+                    os.fsync(f.fileno())
+                os.replace(str(tmp), str(path))
+        except Exception as exc:
+            # Once per run of failures: a kiosk keeper re-acquiring every second must not flood
+            # the log of a full disk.
+            log = logger.debug if self._lock_persist_failing else logger.warning
+            log("Could not keep the maintenance lock in %s: %s", path, exc)
+            self._lock_persist_failing = True
+            return False
+        self._lock_persist_failing = False
+        return True
 
     def _toggle_turns_off(self) -> bool:
         """A toggle turns the weight off while it is on, and in FAULT (where enables are refused
@@ -2410,6 +3215,8 @@ class MotorBridge:
             return self.weight_enabled
         if from_button and not self._toggle_turns_off():
             self._check_button_engage_allowed()
+        if not self._toggle_turns_off():
+            self._refuse_engage_while_lock_unread()  # an engage; turning off is never refused
         epoch = self._off_epoch
         async with self._cmd_lock:
             if self._toggle_turns_off():
@@ -3090,6 +3897,7 @@ class MotorBridge:
                 )
             await asyncio.sleep(0.02)
 
+    @_pauses_loop_stall_watchdog
     async def _try_reconnect(self) -> bool:
         """Close the dead controller, reopen the (re-enumerated) port, disengage first."""
         async with self._cmd_lock:
@@ -3342,11 +4150,13 @@ class MotorBridge:
           before it releases the lock), or closing the old port (a write stuck inside swolectl
           holds its write lock, and the close sends its own disable first). Only process exit
           releases a stuck port (neither wait is abandoned). The reconnect, and with it the
-          telemetry loop, then stays blocked until the daemon is restarted (by hand: the
-          supervisor restarts it only once it exits): the bridge stays in FAULT with weight_enabled True, enables are
-          refused, and WEIGHT OFF waits for _cmd_lock. Before it blocks, the recovery step
-          sends one link-lost frame (link_lost true; like every link-lost frame it shows
-          weight_enabled false and 0 lb, which confirms nothing); then no frames are sent.
+          telemetry loop, then stays blocked until the daemon exits: the loop-stall watchdog
+          ends a supervised daemon once the reconnect's pause has run out (see
+          LoopStallWatchdog), and an unsupervised one must be restarted by hand. Meanwhile the
+          bridge stays in FAULT with weight_enabled True, enables are refused, and WEIGHT OFF
+          waits for _cmd_lock. Before it blocks, the recovery step sends one link-lost frame
+          (link_lost true; like every link-lost frame it shows weight_enabled false and 0 lb,
+          which confirms nothing); then no frames are sent.
         - LINK_LOST_IO_ERRORS failed loop stops in a row on this link (counted apart from the
           frame-error streak) declare the link lost: the reconnect closes it, reopens it and
           disengages first. Counted: a watchdog, bar-tilt or inactivity stop whose write fails,
@@ -3702,6 +4512,7 @@ class MotorBridge:
     async def _hardware_telemetry_loop(self) -> None:
         self._end_loop_error_streak(recovered=False)
         while True:
+            self._loop_stall.tick()
             try:
                 # First, on every tick: a stuck loop stop, or stops that keep failing, are dealt
                 # with whatever the cutoffs, the heartbeat or the link do (see the method).
@@ -3966,7 +4777,20 @@ class MotorBridge:
                 # thread whose stop was cancelled). Count the weight as possibly on (FAULT) and
                 # keep it so after the close: the next Custom bring-up disengages and confirms
                 # first. A read-only link can't send one at all: its record is left as it was.
+                # (A failed write already counts so, see _disable_resistance_unlocked(); this also
+                # covers a disengage refused before its write, e.g. on a lost link.) Set before
+                # the stall check below, so a refused release leaves it the same way.
                 possibly_on = release_off_failed and not self._read_only_link()
+                if possibly_on:
+                    self.weight_enabled = True
+                    self.state = "FAULT"
+                if not self._loop_stall.begin_release():  # before the loop stops: no stall
+                    # The watchdog has committed to exit (within LOOP_STALL_EXIT_GRACE_SEC): keep
+                    # the port, and the weight as recorded above; a restart disengages first.
+                    raise RuntimeError(
+                        "The daemon is restarting after a telemetry-loop stall: the motor port is "
+                        "not released (WEIGHT OFF attempted)"
+                    )
                 if possibly_on:
                     logger.critical(
                         "Releasing the motor port without a disengage that went out: the weight "
@@ -3974,25 +4798,34 @@ class MotorBridge:
                         "write; if it never returns, only a daemon restart releases the port (use "
                         "the power switch if in doubt)."
                     )
-                    self.weight_enabled = True
-                    self.state = "FAULT"
                 elif release_off_failed:
                     pass  # read-only: nothing could be sent, nothing is reported off
                 elif ctrl is None and not self.mock_mode:
                     pass  # no port open (e.g. a second release): nothing written, nothing reported
                 else:
                     self.weight_enabled = False
-                if self._loop_task and not self._loop_task.done():
-                    self._loop_task.cancel()
-                    try:
-                        await self._loop_task
-                    except asyncio.CancelledError:
-                        pass
-                self._loop_task = None
+                # Stopping the loop ends its ticks, but the watchdog stays armed until the port is
+                # closed, paused like a reconnect: a close stuck behind a hung disengage write
+                # still ends in the stall exit (see LoopStallWatchdog.begin_release()).
+                with self._loop_stall.pause():
+                    if self._loop_task and not self._loop_task.done():
+                        self._loop_task.cancel()
+                        try:
+                            await self._loop_task
+                        except asyncio.CancelledError:
+                            pass
+                    self._loop_task = None
 
-                if self._controller:
-                    await _invoke_controller(self._controller.close)
-                    self._controller = None
+                    if self._controller:
+                        await _invoke_controller(self._controller.close)
+                        self._controller = None
+                if not self._loop_stall.disarm():
+                    # The watchdog committed to exit while the port was closing: the process exits
+                    # next, so the release must not count as done (no Stock launch).
+                    raise RuntimeError(
+                        "The daemon is restarting after a telemetry-loop stall during the motor "
+                        "release (WEIGHT OFF attempted)"
+                    )
                 # Link-loss state belonged to the controller just closed; the next initialize()
                 # (switch_to_custom) opens a fresh link and must not start in recovery.
                 self._link_lost = False
