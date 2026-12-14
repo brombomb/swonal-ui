@@ -747,7 +747,6 @@ class AwardCelebrationTest {
         /** How long before now [Kiosk.nineEarlierWorkouts] dates its workouts: over four empty weeks, under a year. */
         const val EARLIER_DAYS_AGO = 60L
         const val DAY_MS = 24L * 60 * 60 * 1000
-
         /** The top award's icon in these celebrations (10 workouts), which the overlay draws. */
         val WORKOUTS_ICON = AwardIcons.of(AwardId.WORKOUTS)
         /** As `PrCelebrationOverlay`'s: how many replaced keys it remembers. */
