@@ -362,7 +362,9 @@ class SetLogAssistedRepsDbTest {
             assertEquals(44_100.0 + 900.0, db.storedSet(set.id).volumeLb)
 
             // A peer that knows the columns sends the volume it counted with them: kept as sent.
-            val l1Edit = mine.copy(weightLb = 100.0, volumeLb = 1759.9, revisionMs = mine.updatedAtMs + 2_000)
+            // Newer than the local edit just made (stamped from the clock), however long the test took.
+            val localRevision = db.collectSyncPushRequest().setLogs.single { it.id == set.id }.updatedAtMs
+            val l1Edit = mine.copy(weightLb = 100.0, volumeLb = 1759.9, revisionMs = localRevision + 1_000)
             db.applyPulledSync(SyncPullResponse(serverTimeMs = 2, setLogs = listOf(l1Edit))) { emptySet() }
             assertEquals(listOf<Any?>(100.0, 1759.9), db.storedSet(set.id).let { listOf(it.weightLb, it.volumeLb) })
         } finally {
