@@ -465,8 +465,7 @@ export const STEP_LOAD_PENDING_FALLBACK =
   "The button didn't turn the weight on: the next step's weight loads once this set is logged.";
 
 /** Said for a MODE_SWITCH_IN_PROGRESS hold (the daemon's own message is written for logs). */
-export const MODE_SWITCH_IN_PROGRESS_NOTICE =
-  "The button didn't turn the weight on: a mode switch is in progress. Weight On is blocked until it finishes.";
+export const MODE_SWITCH_IN_PROGRESS_NOTICE = 'Mode switch in progress. Weight On is blocked until it finishes.';
 
 /**
  * What to tell the lifter about a `safety_event` that is a Smart Handle / Bar engage the daemon held rather than a
