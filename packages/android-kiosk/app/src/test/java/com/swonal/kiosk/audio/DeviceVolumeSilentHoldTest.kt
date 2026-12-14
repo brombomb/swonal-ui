@@ -123,7 +123,7 @@ class DeviceVolumeSilentHoldTest {
     fun `a volume key during the hold is undone`() {
         controller.setSilentHold(true)
         streams.music = 6 // the key changed the stream itself
-        controller.adoptCurrentLevel()
+        assertFalse(controller.adoptCurrentLevel(), "held: nothing adopted, so the press keeps its starting level")
 
         assertEquals(0, streams.music, "0 put back")
         assertEquals(9, controller.state.value.savedIndex, "the key's level not adopted")

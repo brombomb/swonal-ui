@@ -163,13 +163,14 @@ class DeviceVolumeController(
      * nothing is saved.
      *
      * Returns false when Android refused a read, so nothing was saved and the caller may try again;
-     * true once the stream's level is the saved one (or, while held, once the hold's 0 was put back:
-     * there is nothing to adopt then).
+     * true once the stream's level is the saved one. While held it returns false: nothing is adopted (the
+     * hold's 0 is put back), so a key press keeps its starting level and a change it makes after the hold
+     * ends is still adopted.
      */
     fun adoptCurrentLevel(): Boolean {
         if (_state.value.silentHold) {
             applyToStreams(_state.value)
-            return true
+            return false
         }
         val current = readIndex() ?: return false
         if (known && current == _state.value.effectiveIndex) return true
