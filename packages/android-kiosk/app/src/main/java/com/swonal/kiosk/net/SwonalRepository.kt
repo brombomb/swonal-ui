@@ -7051,9 +7051,11 @@ class SwonalRepository(
     }
 
     /**
-     * Under [telemetryLock], once a set of the routine [step] is saved, after [rememberLoggedLocked]: an AUTO
+     * Under [telemetryLock], once a set of the routine [step] is saved, after [rememberLoggedLocked] (and, for a
+     * Companion's AUTO step, after [rememberCompanionAutoLocked], so a lift it remembers is admitted first): an AUTO
      * step's set is its exercise's first logged one for "First Set Only" even with no lift noted for it (reps
-     * entered with nothing counted), unless one is recorded already. The same session as [firstSetGatedLocked].
+     * entered with nothing counted, or nothing lifted on the kiosk), unless one is recorded already. The same
+     * session as [firstSetGatedLocked].
      */
     private fun noteFirstSetLoggedLocked(lifterId: String, exerciseId: String, step: RoutineStep?) {
         if (step == null || step.exerciseId != exerciseId || !step.autoWeight || !autoAdjustKnownFor(lifterId)) return
@@ -7725,7 +7727,8 @@ class SwonalRepository(
     /**
      * For a phone's set log in a routine the Companion runs (its body's `autoStep`): the AUTO step the set was
      * lifted on, its [targetReps] rep goal and its own [mode] and [modifierPct], for [logRemoteSet] to remember the
-     * lift at, as the kiosk's own AUTO sets are. Only the fields [withAutoFieldsLocked] reads matter.
+     * lift at, as the kiosk's own AUTO sets are. Only the fields [withAutoFieldsLocked] and [noteFirstSetLoggedLocked]
+     * read matter.
      */
     fun companionAutoStep(exerciseId: String, targetReps: Int, mode: String, modifierPct: Int): RoutineStep =
         RoutineStep(
@@ -10386,7 +10389,9 @@ class SwonalRepository(
      * @param autoStep the AUTO routine step the set was lifted on, when a Companion running a routine names it
      *   ([companionAutoStep]). If the set is the one shown and the kiosk shows no routine, the lift is also
      *   remembered at its rep goal for a lifter with Auto-Adjust ON ([rememberCompanionAutoLocked]), so their
-     *   next AUTO set there loads the adjusted weight, as after the kiosk's own AUTO sets.
+     *   next AUTO set there loads the adjusted weight, as after the kiosk's own AUTO sets. Such a set is also the
+     *   exercise's first logged set for Auto-Adjust "First Set Only" ([noteFirstSetLoggedLocked]), with or without
+     *   a lift.
      * @return failure ([IllegalStateException], its message for the client) when nothing was
      *   logged: another log still running after [LOG_SET_WAIT_MS], or the routine step shown is
      *   already logged for that lifter and waiting to advance. A set numbered other than the
@@ -10535,6 +10540,9 @@ class SwonalRepository(
 
                     // A Companion-run routine's AUTO set: also its AUTO weight's memory (the kiosk shows no step).
                     remoteNoted = remoteNoted?.let { rememberCompanionAutoLocked(it, autoStep, ui) }
+                    // With no lift to remember, still its exercise's first logged set for "First Set Only". After the
+                    // lift above, which the gate admits as the first set when there is one.
+                    if (ui.routineSteps.isEmpty()) ui.activeExercise?.let { noteFirstSetLoggedLocked(lifterId, it.id, autoStep) }
                 }
                 if (consumed) {
                     // The set's reps and countdown are used up, in the same locked check that
