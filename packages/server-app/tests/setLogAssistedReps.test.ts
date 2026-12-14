@@ -281,6 +281,15 @@ describe('SetLog lighter reps through the API, sync and exports', () => {
     );
     expect(await prisma.setLog.findUniqueOrThrow({ where: { id: oldPeer } })).toMatchObject({ assistedReps: null, assistedVolumeLb: null, volumeLb: 800 });
     expect(await prisma.setLog.findUniqueOrThrow({ where: { id: withSplit } })).toMatchObject({ assistedReps: 12, assistedVolumeLb: 960 });
+    // An edit (newer revision) is applied, with the volume it sent, and still leaves the stored columns alone.
+    await push([syncSet(withSplit, sid, { weightLb: 90, volumeLb: 1680, assistedReps: 2, assistedVolumeLb: 80, revisionMs: stamp + 60_000 })], sid);
+    expect(await prisma.setLog.findUniqueOrThrow({ where: { id: withSplit } })).toMatchObject({
+      weightLb: 90,
+      volumeLb: 1680,
+      revisionMs: stamp + 60_000,
+      assistedReps: 12,
+      assistedVolumeLb: 960,
+    });
   });
 
   it("an edit from a peer without the columns keeps the stored lighter reps' volume", async () => {
