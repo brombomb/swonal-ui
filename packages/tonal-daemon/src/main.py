@@ -210,7 +210,7 @@ async def _disengage_after_ws_loss(client_host: str) -> None:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     """Initialize and cleanly tear down MotorBridge, BLEHandleManager, ModeSwitcher, and LibrespotBridge."""
-    global motor, ble, switcher, librespot
+    global motor, ble, switcher  # librespot is set in _start_services()
     config = load_config()
     motor = MotorBridge(config)
     exposure_warning = _lan_exposure_warning(config, motor.mock_mode)
