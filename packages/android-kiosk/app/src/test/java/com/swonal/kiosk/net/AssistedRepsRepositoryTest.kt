@@ -211,6 +211,8 @@ class AssistedRepsRepositoryTest {
     @Test
     fun `a weight-off auto-log that waits keeps its lighter reps when the lifter lifts again meanwhile`() {
         startBench(targetReps = 8)
+        val saved = CopyOnWriteArrayList<ExercisePref>()
+        repo.beforeRememberedSaveForTest = { saved += it }
         val logSetMutex = SwonalRepository::class.java.getDeclaredField("logSetMutex")
             .apply { isAccessible = true }.get(repo) as kotlinx.coroutines.sync.Mutex
         val busy = AtomicInteger(0)
@@ -241,9 +243,13 @@ class AssistedRepsRepositoryTest {
         assertEquals(8, loggedSets.single().int("repsCompleted"))
         assertEquals(2, loggedSets.single().int("assistedReps"))
         assertEquals(28.0, loggedSets.single().double("assistedVolumeLb"))
-        // Auto-Adjust counts the 8 full reps: no step up
-        awaitTrue("AUTO weight saved") { savedPref(8)?.lastReps == 8 }
-        assertEquals(20.0, savedPref(8)?.weightLb)
+        // Auto-Adjust counts the 8 full reps at the release and at the log: no save steps the weight up
+        runBlocking { kotlinx.coroutines.withTimeout(5_000) { repo.awaitRememberedSavesForTest() } }
+        repo.beforeRememberedSaveForTest = null
+        val autoSaves = saved.filter { it.scope == ExercisePref.routineScope(8) }
+        assertTrue(autoSaves.size >= 2, "the release's and the log's AUTO saves")
+        assertEquals(listOf(8), autoSaves.map { it.lastReps }.distinct())
+        assertEquals(listOf(20.0), autoSaves.map { it.weightLb }.distinct())
     }
 
     @Test
