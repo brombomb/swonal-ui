@@ -16,7 +16,7 @@ import kotlin.math.min
  *   frames (before [SETTLE_MS] and its first rep) are only checked: if they already read lighter [DEBOUNCE_FRAMES]
  *   times in a row, the fields can't be trusted and nothing more of that engagement is judged.
  * - It follows [SetRepTracker]'s held count: a new set ([SetRepTracker.generation]), a new count
- *   ([SetRepTracker.countStarts]: latest engagement wins) or a board count that drops starts at 0. Readers cap it at the count
+ *   ([SetRepTracker.countId]: latest engagement wins) or a board count that drops starts at 0. Readers cap it at the count
  *   ([shownLighter], [split]) and a −1 trims it ([trimTo]): it only moves reps from full to lighter, never adds a rep or
  *   raises a weight. [onFrame] allocates nothing (30 Hz). Not thread-safe: SwonalRepository calls it under its telemetry lock.
  */
@@ -31,7 +31,7 @@ class AssistedRepTracker {
         private set
 
     private var generation = Long.MIN_VALUE
-    private var countStarts = Long.MIN_VALUE
+    private var countId = Long.MIN_VALUE
     private var lastCounted = 0
     private var weightWasOn = false
     private var engagedAtMs = 0L
@@ -63,13 +63,13 @@ class AssistedRepTracker {
     /** One live frame (never a cached replay), with [SetRepTracker]'s values after it took the frame; [nowMs] monotonic. */
     fun onFrame(
         weightOn: Boolean, linkLost: Boolean, targetLb: Double, mode: String, baseLb: Double?, spottedLb: Double?,
-        countedReps: Int, setGeneration: Long, setCountStarts: Long, nowMs: Long
+        countedReps: Int, setGeneration: Long, setCountId: Long, nowMs: Long
     ) {
         // A new set, a new count (a later engagement's first rep replaces the held one) or a count that
         // dropped (the board restarted it): nothing held. The rep under way keeps its frames: it is the new count's
-        if (setGeneration != generation || setCountStarts != countStarts || countedReps < lastCounted) {
+        if (setGeneration != generation || setCountId != countId || countedReps < lastCounted) {
             generation = setGeneration
-            countStarts = setCountStarts
+            countId = setCountId
             lighterReps = 0
             lighterVolumeLb = 0.0
             lighterAssist = null

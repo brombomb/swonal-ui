@@ -24,6 +24,9 @@ package com.swonal.kiosk.model
  * - Each new set gets a new [generation]. A log queued for a set (the disengage auto-log, a "No reps
  *   counted" confirmation) carries the generation it was queued in and is dropped if the set has
  *   ended by the time it runs.
+ * - [countId] names the count held: it changes with each new set and with each engagement's first
+ *   counted rep (the latest engagement wins), so a lift released with one count is not credited with
+ *   a later engagement's reps.
  *
  * Manual adjustment (the +1 / −1 buttons on COMPLETED REPS, [adjust]): the board can miss reps on
  * short moves (a calf raise travels about 2.7 in), so the lifter can add a rep it missed, or take
@@ -74,6 +77,16 @@ class SetRepTracker {
         private set
 
     /**
+     * Names the count held: changes when the set ends (as [generation] does) and when an engagement's
+     * board count starts, at its first counted rep (from 0, or from a reset's baseline; it replaces a
+     * count held from an earlier engagement). The lifter's corrections don't change it: they edit the
+     * count held. A lift's load recorded with this at its release belongs to the count only while it
+     * is unchanged (SwonalRepository logs a set at that load). Lets [AssistedRepTracker] drop what a new count replaced.
+     */
+    var countId: Long = 0L
+        private set
+
+    /**
      * Whether the set is held for the −1 / +1 buttons with the weight off: reps counted, a
      * correction, or a tap accepted for it (so a set counted only by hand and taken back to 0 can
      * still get its +1 back). False once the set ends.
@@ -88,13 +101,6 @@ class SetRepTracker {
      */
     val heldFromEarlierEngagement: Boolean
         get() = heldAcrossRelease
-
-    /**
-     * Moves on each time a new count starts: the first counted rep of a set or of an engagement, which
-     * replaces what was held (latest engagement wins). Lets [AssistedRepTracker] drop what it replaced.
-     */
-    var countStarts: Long = 0L
-        private set
 
     /** A tap was accepted for the current set (cleared with the correction). */
     private var tapped = false
@@ -125,7 +131,6 @@ class SetRepTracker {
         val counted = reps - baseline
         if (counted > 0) {
             if (lastCounted <= 0) {
-                countStarts++
                 // The first rep of a later engagement replaces the held count, and the correction
                 // made to it (also one made by hand alone, with no board count, before the weight
                 // went off, and a tap made on that held count after the re-grip). One made in this
@@ -135,6 +140,7 @@ class SetRepTracker {
                     tapped = false
                 }
                 heldAcrossRelease = false
+                countId++
             }
             countedReps = counted
             // The board restarted its count below a −1 correction: keep the sum at 0, not below it,
@@ -190,6 +196,7 @@ class SetRepTracker {
         tapped = false
         heldAcrossRelease = false
         generation++
+        countId++
     }
 
     companion object {

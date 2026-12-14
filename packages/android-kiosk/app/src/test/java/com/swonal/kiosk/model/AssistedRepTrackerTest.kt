@@ -25,7 +25,7 @@ class AssistedRepTrackerTest {
             reps.onFrame(boardReps, KEY, weightOn)
             assisted.onFrame(
                 weightOn, linkLost, target, mode, if (weightOn) base else null, if (weightOn) spotted else null,
-                reps.countedReps, reps.generation, reps.countStarts, nowMs
+                reps.countedReps, reps.generation, reps.countId, nowMs
             )
         }
 
