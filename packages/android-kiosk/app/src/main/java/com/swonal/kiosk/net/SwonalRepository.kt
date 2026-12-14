@@ -3359,6 +3359,9 @@ class SwonalRepository(
             syncSetRepKey(_uiStateFlow.value)
             if (releaseLogPendingLocked()) return false
             if (!setRepTracker.adjust(delta)) return false
+            // A −1 past the full reps takes lighter ones for good; a mid-lift log's share drops with them
+            val dropped = assistedRepTracker.trimTo(setRepTracker.generation, setRepTracker.setReps)
+            if (setRepTracker.generation == consumedRepsGeneration) consumedLighterReps -= dropped
             // With the weight on, a count of this engagement corrected by hand is this lift's (a set
             // the board counted nothing for is remembered at release, as a counted one): not a held
             // count from an earlier engagement, which a re-grip that counted nothing doesn't own.

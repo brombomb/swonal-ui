@@ -331,6 +331,29 @@ class AssistedRepsRepositoryTest {
     }
 
     @Test
+    fun `a lighter rep taken away by hand stays away when a rep is added back or lifted`() {
+        startBench(targetReps = 10)
+        lift(full = 0, lighter = 2, release = false)
+        // No full rep to take: −1 takes a lighter one, for good
+        assertEquals(true, repo.adjustSetReps(-1))
+        assertEquals(AssistedRepTracker.Shown(0, 1, "burnout", true), repo.lighterRepsFlow.value)
+        // A +1 by hand is a full rep
+        assertEquals(true, repo.adjustSetReps(1))
+        assertEquals(AssistedRepTracker.Shown(1, 1, "burnout", true), repo.lighterRepsFlow.value)
+        // −1 takes the full rep; a full rep lifted next is full too
+        assertEquals(true, repo.adjustSetReps(-1))
+        repeat(4) { frame(on = true, reps = 2, base = 20.0) }
+        frame(on = true, reps = 3, base = 20.0)
+        assertEquals(AssistedRepTracker.Shown(1, 1, "burnout", true), repo.lighterRepsFlow.value)
+        repo.logCompletedSet()
+        awaitTrue("set logged") { loggedSets.isNotEmpty() }
+        assertEquals(1, loggedSets.single().int("repsCompleted"))
+        assertEquals(1, loggedSets.single().int("assistedReps"))
+        assertEquals(14.0, loggedSets.single().double("assistedVolumeLb"))
+        awaitTrue("AUTO weight saved") { savedPref(10)?.lastReps == 1 }
+    }
+
+    @Test
     fun `COMPLETED REPS shows the lighter reps apart while they are held`() {
         startBench(targetReps = 20)
         lift(full = 5, lighter = 3, release = false)

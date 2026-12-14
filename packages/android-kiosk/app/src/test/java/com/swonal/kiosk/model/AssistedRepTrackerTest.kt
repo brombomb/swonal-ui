@@ -460,6 +460,30 @@ class AssistedRepTrackerTest {
     }
 
     @Test
+    fun `a correction below the lighter reps trims them for good, their volume in proportion`() {
+        val s = Sim()
+        s.engage()
+        s.rep(base = 80.0)
+        s.rep(base = 70.0)
+        // Down to 2: nothing above the lighter reps to trim
+        assertEquals(0, s.assisted.trimTo(s.reps.generation, 2))
+        // Another set's correction never trims this one's
+        assertEquals(0, s.assisted.trimTo(s.reps.generation + 1, 0))
+        assertEquals(2, s.lighter)
+        assertEquals(true, s.reps.adjust(-1))
+        assertEquals(1, s.assisted.trimTo(s.reps.generation, s.reps.setReps))
+        assertEquals(1, s.lighter)
+        assertEquals(75.0, s.volume, 1e-9)
+        // A full rep lifted next counts as full: the trimmed rep doesn't come back
+        s.fullReps(1)
+        assertEquals(2, s.reps.setReps)
+        assertEquals(1, s.lighter)
+        assertEquals(1, s.assisted.trimTo(s.reps.generation, -3))
+        assertEquals(0, s.lighter)
+        assertEquals(0.0, s.volume, 1e-9)
+    }
+
+    @Test
     fun `a set of only lighter reps saves 0 full reps`() {
         assertEquals(AssistedRepTracker.Split(0, 12, 840.0), AssistedRepTracker.split(12, 12, 840.0))
     }
