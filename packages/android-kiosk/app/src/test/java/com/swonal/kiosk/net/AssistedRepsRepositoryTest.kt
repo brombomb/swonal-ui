@@ -185,6 +185,28 @@ class AssistedRepsRepositoryTest {
         assertEquals(22.0, savedPref(8)?.weightLb)
     }
 
+    @Test
+    fun `a set logged after the dial moved keeps its lighter reps apart, at the weight it was lifted at`() {
+        startBench(targetReps = 30)
+        // 28 reps miss the goal of 30: no auto-log at the release
+        lift(full = 8, lighter = 20)
+        // The lifter sets up the next set before tapping Log
+        repo.setWeight(30.0, "burnout", 0)
+        frame(on = false, lb = 30.0)
+        repo.logCompletedSet()
+        awaitTrue("set logged") { loggedSets.isNotEmpty() }
+        val set = loggedSets.single()
+        // Logged at the 20 lb lifted, the lighter reps apart: 8 x 20 + 280, counted once
+        assertEquals(20.0, set.double("weightLb"))
+        assertEquals(8, set.int("repsCompleted"))
+        assertEquals(20, set.int("assistedReps"))
+        assertEquals(280.0, set.double("assistedVolumeLb"))
+        assertEquals(440.0, set.double("volumeLb"))
+        // Auto-Adjust counts the 8 full reps, from the 20 lb lifted (not the 30 lb dial)
+        awaitTrue("AUTO weight saved") { savedPref(30)?.lastReps == 8 }
+        assertTrue(savedPref(30)!!.weightLb < 20.0)
+    }
+
     /**
      * Lifts set [n] ([full] full reps then [lighter] lighter ones at [lb]), which reaches the goal so the
      * weight-off auto-log logs it, and waits for the next step to load. The motor reads 99 lb just before
