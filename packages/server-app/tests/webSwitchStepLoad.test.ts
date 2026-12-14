@@ -62,7 +62,7 @@ describe('a lifter switch during a routine', () => {
     expect(body).toMatch(/if \(currentStep\) \{\s*load = routineStepLoad\(currentStep\);\s*\} else \{/);
     // The best is read only in a free lift (the else branch).
     expect(body.indexOf('/api/prs/')).toBeGreaterThan(body.indexOf('load = routineStepLoad(currentStep);'));
-    expect(body).toMatch(/sendStepIntent\(null, load, userId\)/);
+    expect(body).toMatch(/sendStepIntent\(null, load, userId, lifterSeq\)/);
     // The switch's step load joins the step's earlier loads, counted at the step's own count.
     expect(body).toMatch(
       /stepLoadsForStepRef\.current = stepLoadsWithSwitchLoad\(\s*stepLoadsForStepRef\.current,\s*sameStepLoads,\s*appLoadSeqAtStepChangeRef\.current\s*\);/
