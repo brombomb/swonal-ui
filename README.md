@@ -70,6 +70,14 @@ adb connect <TONAL_IP>:5555
 adb install -r swonal-kiosk.apk
 ```
 
+**Downgrading the kiosk:** Android refuses an older version unless the install allows a downgrade, and older builds can't safely start in the same boot as a pending Restart or Shut Down. So:
+1. Fully reboot Tonal (or power-cycle it with the switch on the back), and don't tap Restart or Shut Down after that reboot.
+2. Install the older APK with the downgrade flag, either `adb install -r -d /path/to/older-swonal-kiosk.apk` or `./scripts/install-device.sh --allow-downgrade --kiosk-apk /path/to/older-swonal-kiosk.apk`, adding your usual options such as `--target <TONAL_IP>:5555`. The installer doesn't look in the current directory: without `--kiosk-apk` it uses `packages/device-assets/swonal-kiosk.apk` or this checkout's release build. Without `-d` / `--allow-downgrade`, Android refuses the older version.
+3. Check that the older version is the one installed: `adb shell dumpsys package com.swonal.kiosk | grep version`. Its `versionName` / `versionCode` must match the older APK. If they don't, the install failed (`adb install` fails outright; the installer only warns and carries on), so the current kiosk is still installed: repeat step 2.
+4. Reboot Tonal again.
+
+Why the reboot first: older builds don't read the newer pending-power record, so if they start in the same boot as a Restart or Shut Down that may still be pending, they could release the motor lock that command relies on. A fresh boot has no pending same-boot power command. A reboot only after installing isn't enough, because `scripts/install-device.sh` launches the kiosk at its last step (it has no option to skip that), and the kiosk can also start as the home app as soon as it is installed.
+
 Everything works locally on the Tonal tablet with zero external server required — on-device SQLite DB (145 exercises + SVG diagrams), native Routine Builder, Spotify Keymaster PKCE speaker pairing, offline/BYOK AI Voice Coach, Home Assistant webhooks, Nostr Swocial, and the embedded `:53013` Companion Web UI (`http://<TONAL_IP>:53013/companion`).
 
 **Incremental In-App Delta Updates:** After initial installation, Swonal Kiosk checks GitHub Releases and downloads compact `BSDIFF40` binary delta patches (`swonal-kiosk-delta-from-<prevTag>.bsdiff`) when upgrading from the previous release, reconstructing the exact signed `arm64-v8a` APK locally in bounded memory and verifying SHA-256 against `swonal-kiosk-checksums.json` before root installation. If no matching delta is available or verification fails, the updater automatically falls back to downloading the full APK.
@@ -142,12 +150,13 @@ When running the optional `server-app` sync server, the built-in MCP server expo
 ### Real-Time Voice Coach, Offline Vosk STT & On-Device HTTPS (`:53443`)
 > 📖 **Full Setup Guide:** See [`docs/HTTPS_AND_VOICE.md`](docs/HTTPS_AND_VOICE.md) for step-by-step instructions on **Offline Kiosk Voice (Vosk)**, enabling **On-Device HTTPS (`:53443`)**, and trusting the local Root CA (`/api/tls/ca.crt`) on iOS/Android for Phone Companion mic support.
 
-- **On-Device Offline Voice (Vosk over `AudioRecord`)**: Tap the **Voice** pill beside the **Device Volume** bar on the Tonal screen. Works 100% natively on stock AOSP 6.0 Tonal V1 tablets with zero Google Play Services and no HTTPS required (downloads the ~40 MB English model once, then runs offline).
+- **On-Device Offline Voice (Vosk over `AudioRecord`)**: Tap the **Voice** pill beside the **Device Volume** bar on the Tonal screen. Works 100% natively on stock AOSP 6.0 Tonal V1 tablets with zero Google Play Services and no HTTPS required (the English model ships inside the APK; it runs offline). Weight-off phrases act at once; other commands show a button to tap, or the built-in coach's reply names the control to tap, in the coach row; that row shows only after an AI Coach provider other than the built-in local coach, an API key or a base URL is saved (see the guide).
 - **Phone Companion Voice over On-Device HTTPS (`:53443`)**: Enable opt-in on-device HTTPS in Kiosk **Settings → Application Settings**, download and trust `http://<TONAL_IP>:53013/api/tls/ca.crt` on your phone, and open `https://<TONAL_IP>:53443/companion` to use AirPods/phone mic voice commands without a reverse proxy:
   - **Weight Deltas & Targets**: *"Add 5 pounds"*, *"Increase weight by ten"*, *"Drop 5 pounds"*, *"Set weight to 50 pounds"* (supports both digits and spoken number words).
-  - **Weight Engage / Disengage**: *"Weight on"*, *"Engage weight"*, *"Weight off"*, *"Rack weight"*.
+  - **Weight Engage / Disengage**: *"Weight off"*, *"Rack weight"* (*"Weight on"* and *"Engage weight"* only get a reply naming the weight button).
   - **Dynamic Training Modes**: *"Switch to chains mode"*, *"Eccentric mode"*, *"Spotter mode"*, *"Burnout mode"*, *"Standard mode"*.
   - **Workouts & Exercises**: *"Next exercise"*, *"Previous exercise"*, *"Switch to Barbell Bicep Curl"*, *"Skip rest"*, *"Complete set"*.
+  - **Tap to apply**: a weight-off phrase, even inside a longer phrase, sends a weight off as soon as you pause; *"weight on"* is not offered (hold or double-tap the weight button); every other command shows an **Apply** button under Voice Control and changes nothing until you tap it, because the phone may also hear the Tonal's own speech.
 - **Live Audio Encouragement & VBT Coaching**: Speaks real-time coaching cues directly into your AirPods on weight engage, rep milestones (first rep, halfway, final 2 reps, target reached), PR celebrations (*"Boom! New personal record!"*), and >=25% velocity drop fatigue alerts.
 - **Built-In Offline Coach + BYOK LLM Support**: Works 100% offline out-of-the-box on the Tonal, or connect OpenAI, Anthropic, Google Gemini, or local Ollama directly from the tablet (API keys encrypted at rest with **Android Keystore AES-256-GCM** via `SecretCipher`, and `0600` encrypted storage if using the optional server).
 

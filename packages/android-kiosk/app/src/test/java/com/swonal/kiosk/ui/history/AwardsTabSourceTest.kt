@@ -89,12 +89,13 @@ class AwardsTabSourceTest {
     }
 
     @Test
-    fun `sections render in order - score headline, weekly streak, next up, then ladders and badges`() {
+    fun `sections render in order - score headline, weekly streak, trophy case, next up, then ladders and badges`() {
         val render = Regex("""private fun render\(state: AwardState, key: AwardsTabModel\.LoadKey\) \{([\s\S]*?)\n    }""")
             .find(tab)?.groupValues?.get(1) ?: error("render not found")
         val calls = listOf(
             "renderHeader(AwardsTabModel.header(state, key.weekStart))",
-            "renderNextUp(AwardsTabModel.nextUp(state.progress, key.unit))",
+            "AwardsTrophyCase(host, ::sectionTitle).render(body, state, key)",
+            "renderNextUp(AwardsTabModel.nextUp(state.progress, state.earned, key.unit))",
             "AwardsCollection(host, ::sectionTitle).render(body, state, key)"
         )
         val at = calls.map { render.indexOf(it) }
