@@ -1,6 +1,7 @@
 package com.swonal.kiosk.db.history
 
 import androidx.sqlite.execSQL
+import com.swonal.kiosk.achievements.AwardTopSet
 import com.swonal.kiosk.achievements.awardWorkoutOf
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.achievements.awardWorkoutsUnlocked
@@ -183,16 +184,31 @@ class LighterRepsHistoryDbTest {
     }
 
     @Test
-    fun `award workouts add lighter reps in both the SQL and the row path, the heaviest set stays on full reps`() = runBlocking {
+    fun `award workouts add lighter reps in both the SQL and the row path, the heaviest set and top sets stay on full reps`() = runBlocking {
         seed()
         db.withDb { c ->
             val workouts = awardWorkoutsUnlocked(c, alex, exercisesUnlocked(c)).sortedBy { it.startMs }
             assertEquals(listOf(16L, w1Reps.toLong()), workouts.map { it.reps })
             assertEquals(listOf(80.0, 100.0), workouts.map { it.heaviestLb })
+            // Level up's top set: 100 x 10, not 100 x 8 + 12 lighter (20) or the all-lighter 120 lb set.
+            assertEquals(mapOf(press to AwardTopSet(100.0, 10, bodyweight = false)), workouts.last().topSets)
             for (w in workouts) {
                 assertEquals(awardWorkoutOf(w.sessionId, w.startMs, workoutSetRowsUnlocked(c, alex, w.sessionId), w.partnerJoinMs), w)
             }
             assertEquals(listOf(12, 0, 6, 0), workoutSetRowsUnlocked(c, alex, "w1").map { it.assistedReps })
+        }
+    }
+
+    @Test
+    fun `a workout with only lighter reps counts its reps for awards but has no top set or heaviest set`() = runBlocking {
+        session("w5", t0)
+        set("l1", "w5", t0 + 5 * min, 120.0, 0, 6, mode = "spotter", volume = 600.0)
+        db.withDb { c ->
+            val w = awardWorkoutsUnlocked(c, alex, exercisesUnlocked(c)).single()
+            assertEquals(6L, w.reps)
+            assertEquals(emptyMap<String, AwardTopSet>(), w.topSets)
+            assertEquals(null, w.heaviestLb)
+            assertEquals(w, awardWorkoutOf(w.sessionId, w.startMs, workoutSetRowsUnlocked(c, alex, "w5"), w.partnerJoinMs))
         }
     }
 }
