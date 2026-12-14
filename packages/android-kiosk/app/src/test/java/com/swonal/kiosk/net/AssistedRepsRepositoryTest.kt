@@ -185,6 +185,55 @@ class AssistedRepsRepositoryTest {
         assertEquals(22.0, savedPref(8)?.weightLb)
     }
 
+    /**
+     * Lifts set [n] ([full] full reps then [lighter] lighter ones at [lb]), which reaches the goal so the
+     * weight-off auto-log logs it, and waits for the next step to load. The motor reads 99 lb just before
+     * the step advances, so the wait sees the weight that step loads, not one left on from before.
+     */
+    private fun liftSetAndAwaitNextLoad(n: Int, full: Int, lighter: Int, lb: Double, lighterLb: Double, nextLb: Double) {
+        repo.beforeLogSetAdvanceForTest = {
+            repo.beforeLogSetAdvanceForTest = null
+            frame(on = false, lb = 99.0)
+        }
+        lift(full = full, lighter = lighter, lb = lb, lighterLb = lighterLb)
+        awaitTrue("set $n logged") { loggedSets.size == n }
+        awaitTrue("step $n") { repo.uiStateFlow.value.currentStepIdx == n }
+        // The step advanced through the log that ran the hook, so the wait below sees the weight it loads
+        assertNull(repo.beforeLogSetAdvanceForTest)
+        awaitTrue("set ${n + 1} loads $nextLb lb") { repo.latestTelemetryFrame().targetWeightLb == nextLb }
+    }
+
+    @Test
+    fun `First Set Only on, goal 8, then 8 full and 20 Burnout reps keep the weight, and set 2 adjusts nothing`() {
+        assertTrue(repo.setAutoAdjustFirstSetOnly(true, "u-alex"))
+        startBench(targetReps = 8)
+        // Set 1: 28 reps, 8 at full weight: met, not beaten by 2, so set 2 loads the same 20 lb
+        liftSetAndAwaitNextLoad(1, full = 8, lighter = 20, lb = 20.0, lighterLb = 14.0, nextLb = 20.0)
+        assertEquals(8, loggedSets[0].int("repsCompleted"))
+        assertEquals(20, loggedSets[0].int("assistedReps"))
+        awaitTrue("AUTO weight saved") { savedPref(8)?.lastReps == 8 }
+        assertEquals(20.0, savedPref(8)?.weightLb)
+        // Set 2: 10 full reps would add 10% as a first set; as a later set it adjusts nothing, so set 3 loads 20 lb
+        liftSetAndAwaitNextLoad(2, full = 10, lighter = 0, lb = 20.0, lighterLb = 14.0, nextLb = 20.0)
+        assertEquals(10, loggedSets[1].int("repsCompleted"))
+    }
+
+    @Test
+    fun `First Set Only on, goal 8, then 10 full and 5 Burnout reps add 10 percent once`() {
+        assertTrue(repo.setAutoAdjustFirstSetOnly(true, "u-alex"))
+        startBench(targetReps = 8)
+        // Set 1: 10 full reps beat the goal by 2: +10%, loaded for set 2
+        liftSetAndAwaitNextLoad(1, full = 10, lighter = 5, lb = 20.0, lighterLb = 14.0, nextLb = 22.0)
+        assertEquals(10, loggedSets[0].int("repsCompleted"))
+        assertEquals(5, loggedSets[0].int("assistedReps"))
+        awaitTrue("AUTO weight saved") { savedPref(8)?.lastReps == 10 }
+        assertEquals(22.0, savedPref(8)?.weightLb)
+        // Set 2: 3 full + 20 Burnout would step the weight down as a first set; as a later set it keeps 22 lb for set 3
+        liftSetAndAwaitNextLoad(2, full = 3, lighter = 20, lb = 22.0, lighterLb = 15.0, nextLb = 22.0)
+        assertEquals(3, loggedSets[1].int("repsCompleted"))
+        assertEquals(20, loggedSets[1].int("assistedReps"))
+    }
+
     @Test
     fun `Spotter reps the motor reports as spotted are saved apart, at the weight lifted`() {
         startBench(targetReps = 8)
