@@ -2984,7 +2984,7 @@ class SwonalRepository(
                     if (ui.autoCompleteTimerSec == 0 && finishHolds == 0 && autoReps != null && stepKey != lastAutoLoggedStepKey) {
                         lastAutoLoggedStepKey = stepKey
                         shouldAutoLogReps = autoReps
-                        shouldAutoLogClaim = SetClaim(setRepTracker.generation, ui.sessionState.activeSessionId)
+                        shouldAutoLogClaim = syncSetRepKey(ui).let { it.claim.copy(held = AssistedRepTracker.split(it.reps, it.lighterReps, it.lighterVolumeLb)) }
                         // In this block, before the log is launched: no tap lands between the count it
                         // takes and the refusal (see adjustSetReps).
                         releaseLogClaim = shouldAutoLogClaim
@@ -3620,7 +3620,7 @@ class SwonalRepository(
      * The set a queued log is for: the tracker's [SetRepTracker.generation] and the workout session
      * when it was queued. The log runs only if both still match (see [logCompletedSetInternal]).
      */
-    private data class SetClaim(val generation: Long, val sessionId: String?)
+    private data class SetClaim(val generation: Long, val sessionId: String?, val held: AssistedRepTracker.Split? = null)
 
     /** The current set's held count (with its lighter reps and their volume), and the claim a log queued for it now carries. */
     private data class CurrentSet(val reps: Int, val claim: SetClaim, val lighterReps: Int, val lighterVolumeLb: Double)
@@ -8768,9 +8768,9 @@ class SwonalRepository(
                     return
                 }
             }
-            // Only full-weight reps are saved as reps_completed; the lighter ones apart (a +1 is full),
-            // never more of them than the held count showed
-            val held = AssistedRepTracker.split(current.reps, current.lighterReps, current.lighterVolumeLb)
+            // Only full-weight reps are saved as reps_completed; the lighter ones apart (a +1 is full), never more
+            // than the held count showed (a release's [SetClaim.held]: a later engagement's first rep clears the tracker's)
+            val held = claim?.held ?: AssistedRepTracker.split(current.reps, current.lighterReps, current.lighterVolumeLb)
             val split = AssistedRepTracker.split(reps, held.assistedReps ?: 0, held.assistedVolumeLb ?: 0.0)
             // Where this set was logged; the routine advances from here, not from wherever the UI is now.
             val loggedSteps = ui.routineSteps

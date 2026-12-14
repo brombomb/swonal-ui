@@ -59,12 +59,15 @@ class AssistedRepTracker {
         weightOn: Boolean, linkLost: Boolean, targetLb: Double, mode: String, baseLb: Double?, spottedLb: Double?,
         countedReps: Int, setGeneration: Long, setCountStarts: Long, nowMs: Long
     ) {
-        // A new set, a new count (a later engagement's first rep replaces the held one) or a count that
-        // dropped (the board restarted it): nothing held
+        // A new set (and the rep under way: not that set's), a new count (a later engagement's first rep
+        // replaces the held one, its own rep kept) or a count that dropped (the board restarted it): nothing held
         if (setGeneration != generation || setCountStarts != countStarts || countedReps < lastCounted) {
+            if (setGeneration != generation) clearRep()
             generation = setGeneration
             countStarts = setCountStarts
-            clearHeld()
+            lighterReps = 0
+            lighterVolumeLb = 0.0
+            lighterAssist = null
             lastCounted = 0
         }
         val assist = ModeCombos.assistPart(mode)
@@ -120,12 +123,6 @@ class AssistedRepTracker {
         if (baseLb != null && baseLb <= targetLb - max(MIN_DROP_LB, DROP_FRACTION * targetLb)) return baseLb
         if (spottedLb != null && spottedLb >= MIN_SPOTTED_LB && spottedLb <= targetLb - MIN_SPOTTED_LB) return targetLb - spottedLb
         return Double.NaN
-    }
-
-    private fun clearHeld() {
-        lighterReps = 0
-        lighterVolumeLb = 0.0
-        lighterAssist = null
     }
 
     private fun clearRep() {

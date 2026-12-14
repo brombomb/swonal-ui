@@ -27,10 +27,13 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Lighter reps as SwonalRepository runs them: frames carrying the motor's base weight feed the tracker,
@@ -203,6 +206,41 @@ class AssistedRepsRepositoryTest {
         assertEquals(56.0, loggedSets.single().double("assistedVolumeLb"))
         awaitTrue("AUTO weight saved") { savedPref(8)?.lastReps == 8 }
         assertEquals(20.0, savedPref(8)?.weightLb)
+    }
+
+    @Test
+    fun `a weight-off auto-log that waits keeps its lighter reps when the lifter lifts again meanwhile`() {
+        startBench(targetReps = 8)
+        val logSetMutex = SwonalRepository::class.java.getDeclaredField("logSetMutex")
+            .apply { isAccessible = true }.get(repo) as kotlinx.coroutines.sync.Mutex
+        val busy = AtomicInteger(0)
+        val retried = AtomicBoolean(false)
+        repo.onLogSetBusyForTest = { busy.incrementAndGet() }
+        repo.afterLogSetBusyRetryForTest = { retried.set(true) }
+        try {
+            // Another log (a partner's phone log, say) holds the set-log lock as the weight goes off
+            assertTrue(logSetMutex.tryLock())
+            try {
+                lift(full = 8, lighter = 2)
+                awaitTrue("auto-log waiting") { busy.get() >= 1 }
+                // Lifted again before it runs: that engagement's first rep (full) replaces the held count
+                repeat(SETTLE_FRAMES) { frame(on = true, base = 20.0) }
+                repeat(4) { frame(on = true, base = 20.0) }
+                frame(on = true, reps = 1, base = 20.0)
+                assertEquals(1, repo.setRepCountFlow.value)
+            } finally {
+                logSetMutex.unlock()
+            }
+            awaitTrue("auto-log retried") { retried.get() }
+        } finally {
+            repo.onLogSetBusyForTest = null
+            repo.afterLogSetBusyRetryForTest = null
+        }
+        // The released 10 reps, split as they were counted: never saved as 10 full reps
+        awaitTrue("set logged") { loggedSets.isNotEmpty() }
+        assertEquals(8, loggedSets.single().int("repsCompleted"))
+        assertEquals(2, loggedSets.single().int("assistedReps"))
+        assertEquals(28.0, loggedSets.single().double("assistedVolumeLb"))
     }
 
     @Test
