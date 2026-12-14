@@ -707,10 +707,11 @@ async def test_a_cancelled_re_sent_disengage_keeps_the_weight_possibly_on(monkey
 
 async def test_a_weight_off_returning_during_a_cancelled_re_init_keeps_it_possibly_on(monkeypatch):
     """As above, and a WEIGHT OFF sent past the re-init's lock is still in flight when the
-    re-init is cancelled: it returns during the re-init's cleanup (which waits for it). A
-    returned write is no latch reading, and the latch read on with nothing confirming it off
-    since, so the re-init still ends in FAULT with the weight counted as possibly on (#240's
-    _disengage_unconfirmed_since(), checked after the cleanup)."""
+    re-init is cancelled: it returns during the re-init's cleanup (which waits for it) and clears
+    weight_enabled. The board takes it (the newest sample reads the latch off), but no sample
+    sent after that write arrives (the reader stops): a returned write is no confirmation, so the
+    re-init still ends in FAULT with the weight counted as possibly on (#240's
+    _disengage_unconfirmed_since(), checked after the cleanup), not on the latch reading alone."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 5.0)
     monkeypatch.setattr(MotorBridge, "UNCOMMANDED_LATCH_GRACE_SEC", 10.0)  # not the guard's
@@ -733,6 +734,9 @@ async def test_a_weight_off_returning_during_a_cancelled_re_init_keeps_it_possib
             await asyncio.sleep(0.005)
 
         def hold_the_weight_off():
+            board.disable_takes_effect = True  # this one takes: its own sample reads off
+            board._stop.set()  # ... and no sample comes after it
+            board._thread.join(timeout=1.0)
             held.set()
             go_on.wait(5.0)
 
@@ -747,7 +751,8 @@ async def test_a_weight_off_returning_during_a_cancelled_re_init_keeps_it_possib
         with pytest.raises(asyncio.CancelledError):
             await re_init
         assert go_on.is_set()  # the cleanup waited for the WEIGHT OFF
-        assert board.telemetry.device_enabled is True
+        assert board.telemetry.device_enabled is False  # the latch reads off ...
+        assert not bridge._latest_disengage_write_confirmed()  # ... in no sample after the write
         assert bridge.state == "FAULT" and bridge.weight_enabled is True
         with pytest.raises(RuntimeError, match="FAULT"):
             await bridge.enable_resistance()
@@ -757,6 +762,38 @@ async def test_a_weight_off_returning_during_a_cancelled_re_init_keeps_it_possib
         board.on_configure = None
         if off is not None:
             await asyncio.gather(off, return_exceptions=True)
+        await _stop_loop(bridge)
+
+
+@pytest.mark.parametrize("profile", ["full", "weight_only"])
+async def test_the_bring_up_profile_ends_a_pending_experimental_revert_only_in_full(
+    monkeypatch, profile
+):
+    """The bring-up's minimum standard profile, written in full, ends a revert to standard still
+    owed (the board now holds standard), as any supported profile written in full does. A
+    controller that takes only a weight (no swolectl messages) keeps the board's profile, so the
+    revert stays owed for the next enable."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    board = ProfileBoard("board", log)
+    bridge = MotorBridge(_config(), controller=board)
+    await bridge.initialize()
+    try:
+        bridge._pending_experimental_revert = True  # e.g. experimental modes turned off
+        if profile == "weight_only":
+            monkeypatch.setitem(sys.modules, "swolectl.messages", None)  # its import fails
+        mark = len(log)
+        await bridge.initialize()  # a re-init
+        sent = [what for who, what in log[mark:] if isinstance(what, tuple)]
+        assert len(sent) == 1
+        if profile == "full":
+            assert _is_minimum_standard(sent[0][1])
+            assert bridge._pending_experimental_revert is False
+        else:
+            assert sent[0][1] == MIN_LB  # the weight alone
+            assert bridge._pending_experimental_revert is True
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+    finally:
         await _stop_loop(bridge)
 
 

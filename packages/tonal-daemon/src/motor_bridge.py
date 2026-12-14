@@ -106,7 +106,8 @@ LOOP_STALL_TIMEOUT_SEC = 10.0
 LOOP_STALL_CHECK_INTERVAL_SEC = 1.0
 # A motor link reconnect pauses the watchdog (see _pauses_loop_stall_watchdog()), and so does
 # release_port()'s loop stop and port close: swolectl's handshake alone can wait 4 x 3 s for frames,
-# plus up to 1 s per write and LINK_DISENGAGE_CONFIRM_SEC. Pauses stop covering a loop that hasn't
+# plus up to 1 s per write and LINK_DISENGAGE_CONFIRM_SEC (the bring-up's minimum-profile write and
+# a disengage re-sent before and after it add about 5 s more). Pauses stop covering a loop that hasn't
 # ticked once the oldest one in progress has lasted this long, and no tick at all for this plus
 # LOOP_STALL_TIMEOUT_SEC is a stall whatever pauses there are (see LoopStallWatchdog.check()).
 LOOP_STALL_PAUSE_MAX_SEC = 60.0
@@ -3012,9 +3013,10 @@ class MotorBridge:
         idle re-init, whose own disengage bumps nothing). One asked for after it is not. If it is
         cancelled before the board confirms the disengage, the bridge stays in FAULT with the
         weight counted as possibly on: the latch read on, and nothing has confirmed it off since.
-        A WEIGHT OFF that returns during the caller's cleanup doesn't change that: the caller's
-        cancel handler checks _disengage_unconfirmed_since() after it, and this disengage started
-        since and wasn't settled."""
+        A WEIGHT OFF that returns during the caller's cleanup clears weight_enabled, but the
+        caller's cancel handler checks _disengage_unconfirmed_since() after it: the weight counts
+        as possibly on again unless the latest disengage write, from any writer, is confirmed by a
+        sample the board provably sent after it that reads the latch off (#240's standard)."""
         if not self._hardware_reports_engaged():
             return
         logger.warning(
