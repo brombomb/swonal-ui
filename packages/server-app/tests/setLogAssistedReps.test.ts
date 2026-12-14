@@ -24,7 +24,9 @@ describe('setVolume (same rules as the kiosk SetVolume)', () => {
   it('volume is full reps x weight plus the lighter reps volume, capped at their reps x weight', () => {
     expect(setVolumeLb(100, 8)).toBe(800);
     expect(setVolumeLb(100, 8, 12, 960)).toBe(1760);
-    expect(setVolumeLb(33.73, 3, 1, 50)).toBeCloseTo(101.2 + 33.73, 9);
+    // Each part rounds to 0.1 lb, a tie up; a set's volume stays on the 0.1 lb grid.
+    expect(setVolumeLb(33.73, 3, 1, 50)).toBeCloseTo(101.2 + 33.7, 9);
+    expect(setVolumeLb(20, 1, 1, 14.25)).toBeCloseTo(20 + 14.3, 9);
     expect(setVolumeLb(100, 0, 5, null)).toBe(0);
     // Lighter reps beyond the 500-rep cap (full reps edited up) don't count.
     expect(setVolumeLb(100, 495, 12, 960)).toBe(49_500 + 500);

@@ -155,6 +155,11 @@ class SetLogAssistedRepsDbTest {
             val plain = engine.logSet(sess.id, "u-1", "ex-1", 2, "standard", 0, 100.0, 8, restSeconds = 0).setLog
             assertEquals(listOf<Any?>(null, null, 800.0), listOf(plain.assistedReps, plain.assistedVolumeLb, plain.volumeLb))
             assertEquals(2560.0, db.getSessionWithLogs(sess.id)!!.totalVolume)
+
+            // A lighter rep at a quarter pound: the workout's stored total and its summed read agree.
+            val quarter = engine.createSession("u-1")
+            val logged = engine.logSet(quarter.id, "u-1", "ex-1", 1, "burnout", 0, 20.0, 1, restSeconds = 0, assistedReps = 1, assistedVolumeLb = 14.25)
+            assertEquals(listOf(34.3, 34.3), listOf(logged.totalVolume, db.getSessionWithLogs(quarter.id)!!.totalVolume))
         } finally {
             db.close()
         }
