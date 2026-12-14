@@ -48,10 +48,13 @@ import { publishWorkout } from '../services/nostrFriendsService';
 import { LIVE_SESSION, LIVE_SET, recomputeSessionVolume, workingMaxWeightLb } from '../services/historyEdits';
 import { rotationWeightHold } from '../services/rotationWeight';
 import {
+  effectiveModifierPct,
   estimateOneRepMaxLb,
   formatWeight,
+  isExperimentalSetMode,
   MAX_WEIGHT_LB,
   MIN_WEIGHT_LB,
+  safeBaseWeightLb,
   WeightUnit,
 } from '../utils/units';
 import {
@@ -140,33 +143,100 @@ const CreateSessionSchema = z.object({
   templateId: z.string().uuid().optional().nullable(),
 });
 
+/** The modes a logged set (and the step it is followed by) can name. */
+const SET_MODES = [
+  'standard',
+  'eccentric',
+  'chains',
+  'spotter',
+  'burnout',
+  'smart_flex',
+  'bell_eccentric',
+  'reverse_chains_eccentric',
+  'chains_eccentric',
+  'quadratic_eccentric',
+  'perturbation',
+  'reverse_chains',
+  'eccentric_reduction',
+] as const;
+
+/**
+ * The routine step a logged set is followed by, sent by the web client so a Work-In rotation can give the partner a
+ * load for the step they lift next. `targetReps` and `autoWeight` describe an AUTO step for a kiosk (Auto-Adjust);
+ * server-app has none and loads an AUTO step's own weight, as for any lifter, so an odd value of either is dropped
+ * on its own rather than the whole step.
+ */
+const NextStepSchema = z.object({
+  exerciseId: z.string().uuid(),
+  mode: z.enum(SET_MODES),
+  modifierPct: z.number().int().min(0).max(100),
+  targetWeightLb: z.number(),
+  targetReps: z.number().int().min(1).optional().catch(undefined),
+  autoWeight: z.boolean().optional().catch(undefined),
+});
+
 const LogSetSchema = z.object({
   userId: z.string().uuid().optional(),
   exerciseId: z.string().uuid(),
   setNumber: z.number().int().min(1),
-  mode: z
-    .enum([
-      'standard',
-      'eccentric',
-      'chains',
-      'spotter',
-      'burnout',
-      'smart_flex',
-      'bell_eccentric',
-      'reverse_chains_eccentric',
-      'chains_eccentric',
-      'quadratic_eccentric',
-      'perturbation',
-      'reverse_chains',
-      'eccentric_reduction',
-    ])
-    .default('standard'),
+  mode: z.enum(SET_MODES).default('standard'),
   modifierPct: z.number().int().min(0).max(100).default(0),
   weightLb: z.number().min(MIN_WEIGHT_LB).max(MAX_WEIGHT_LB),
   repsCompleted: z.number().int().min(0).max(500),
   rpe: z.number().min(1).max(10).optional().nullable(),
   restSeconds: z.number().int().min(0).max(600).default(60),
+  // Optional, from newer web clients: one that is missing or malformed is left out, so the set is still saved and
+  // the rotation loads the partner for this set, as for an older client.
+  nextStep: NextStepSchema.nullish().catch(undefined),
 }).merge(SetPlanSchema);
+
+/**
+ * What a Work-In rotation after [set] loads the partner for: the step they lift next when the client named one that
+ * differs from the set (another exercise, or the same one in another mode or effective %) in a mode the daemon takes
+ * (an experimental one only once the owner has opted in), else the set itself. `fallbackLb` is their weight when they
+ * have no best on the exercise: the step's prescribed weight, or the set's.
+ */
+function partnerLoadStep(set: z.infer<typeof LogSetSchema>): {
+  exerciseId: string;
+  mode: (typeof SET_MODES)[number];
+  modifierPct: number;
+  fallbackLb: number;
+} {
+  const next = set.nextStep;
+  if (
+    next &&
+    (!isExperimentalSetMode(next.mode) || getExperimentalModesEnabled()) &&
+    (next.exerciseId !== set.exerciseId ||
+      next.mode !== set.mode ||
+      effectiveModifierPct(next.mode, next.modifierPct) !== effectiveModifierPct(set.mode, set.modifierPct))
+  ) {
+    return { exerciseId: next.exerciseId, mode: next.mode, modifierPct: next.modifierPct, fallbackLb: next.targetWeightLb };
+  }
+  return loggedLoadStep(set);
+}
+
+/** The logged [set] itself, as [partnerLoadStep] gives it when no next step applies. */
+function loggedLoadStep(set: z.infer<typeof LogSetSchema>): ReturnType<typeof partnerLoadStep> {
+  return { exerciseId: set.exerciseId, mode: set.mode, modifierPct: set.modifierPct, fallbackLb: set.weightLb };
+}
+
+/**
+ * The server's own rotation load for [step] at the partner's best [maxLb] on its exercise (null: none): 85% of it,
+ * else the step's weight, sized for the mode and sent with the % that mode uses (a base whose added load would take
+ * the total over 200 lb is refused by the daemon, and the previous lifter's weight would stay on). Flagged, so the
+ * daemon refuses it while the weight is engaged (or its board link is down) instead of changing the weight mid-lift.
+ */
+function rotationLoad(step: ReturnType<typeof partnerLoadStep>, maxLb: number | null) {
+  const rawTarget = maxLb != null ? Math.round((maxLb * 0.85) / 5) * 5 : step.fallbackLb;
+  const modifierPct = effectiveModifierPct(step.mode, step.modifierPct);
+  return {
+    type: 'set_weight',
+    weight_lb: safeBaseWeightLb(rawTarget, step.mode, modifierPct),
+    profile: step.mode,
+    modifier_pct: modifierPct,
+    require_disengaged: true,
+  };
+}
 
 /** Whether any string (key or value) anywhere in a parsed JSON value contains `needle`. */
 function jsonMentions(value: unknown, needle: string): boolean {
@@ -1120,32 +1190,69 @@ const PUBLIC_USER_SELECT = {
         const otherSetWeightsAtRotation = rotationWeightHold.otherSetWeightRevision();
         // A daemon socket close during the lookup: the weight was made for a link that's gone.
         const daemonLinkAtRotation = rotationWeightHold.daemonLinkRevision();
-        // From the partner's live sets, so an edited or deleted set (History, sync) can't raise it.
-        const partnerMaxLb = await workingMaxWeightLb(prisma, nextUserId, parsed.exerciseId);
-        const rawTarget = partnerMaxLb != null
-          ? Math.round((partnerMaxLb * 0.85) / 5) * 5
-          : parsed.weightLb;
-        const partnerTargetLb = Math.min(
-          MAX_WEIGHT_LB,
-          Math.max(MIN_WEIGHT_LB, rawTarget)
-        );
-
-        // The server's own load: flagged, so the daemon refuses it while the weight is engaged (or its board
-        // link is down) instead of changing the weight mid-lift. A refused rotation weight is held and resent
-        // once the daemon's telemetry reads the weight off (see RotationWeightHold).
-        const rotationWeight = {
-          type: 'set_weight',
-          weight_lb: partnerTargetLb,
-          profile: parsed.mode,
-          modifier_pct: parsed.modifierPct,
-          require_disengaged: true,
+        // The partner's best on an exercise, from their live sets, so an edited or deleted set (History, sync) can't
+        // raise it. Each exercise is looked up once. A lookup that fails is logged and noted, never thrown: the set is
+        // saved and the partner rotated by then, so failing the log would leave the client unadvanced, and a retry
+        // would save the set twice.
+        const partnerMaxLbs = new Map<string, number | null>();
+        const failedLookups = new Set<string>();
+        const lookUpPartnerMax = async (exerciseId: string): Promise<void> => {
+          if (partnerMaxLbs.has(exerciseId) || failedLookups.has(exerciseId)) return;
+          try {
+            partnerMaxLbs.set(exerciseId, await workingMaxWeightLb(prisma, nextUserId, exerciseId));
+          } catch (err) {
+            console.warn(`[Work-In] Partner best-weight lookup failed for exercise ${exerciseId}:`, err);
+            failedLookups.add(exerciseId);
+          }
         };
-        const announceRotation = () =>
+        // For the routine step the partner lifts next when it differs from this set, else for this set.
+        const loggedStep = loggedLoadStep(parsed);
+        // An experimental next step goes out only while the owner is opted in, which they can turn on or off during
+        // any lookup (the daemon would refuse an experimental mode they've opted out of, and the previous lifter's
+        // weight would stay on). So both it and the logged set are looked up, and the step is chosen only once they
+        // are in, with nothing awaited between that choice and the send below.
+        const next = parsed.nextStep;
+        await lookUpPartnerMax(partnerLoadStep(parsed).exerciseId);
+        if (next && isExperimentalSetMode(next.mode)) {
+          await lookUpPartnerMax(next.exerciseId);
+          await lookUpPartnerMax(loggedStep.exerciseId);
+        }
+        // A next step whose lookup failed gives way to the logged set, looked up only then.
+        if (failedLookups.has(partnerLoadStep(parsed).exerciseId)) await lookUpPartnerMax(loggedStep.exerciseId);
+        // Looked up above: a next step that isn't experimental is chosen (or not) whatever the opt-in. One whose lookup
+        // failed gives way to the logged set; if that one's failed too, no weight goes out (below). Nor does a logged
+        // set's experimental mode given way to after the owner opted out (the daemon would refuse it, and the previous
+        // lifter's weight would stay on).
+        let partnerStep = partnerLoadStep(parsed);
+        let gaveWay = false;
+        if (failedLookups.has(partnerStep.exerciseId)) {
+          partnerStep = loggedStep;
+          gaveWay = true;
+        }
+        const noPartnerLoad =
+          failedLookups.has(partnerStep.exerciseId) ||
+          (gaveWay && isExperimentalSetMode(partnerStep.mode) && !getExperimentalModesEnabled());
+        const partnerMaxLb = partnerMaxLbs.get(partnerStep.exerciseId) ?? null;
+        // A refused rotation weight is held and resent once the daemon's telemetry reads the weight off (see
+        // RotationWeightHold).
+        const rotationWeight = rotationLoad(partnerStep, partnerMaxLb);
+        const partnerTargetLb = rotationWeight.weight_lb;
+        // If the owner opts out of experimental modes while an experimental weight is held, the hold resends the
+        // logged set's load instead (the daemon would refuse the held one, and the previous lifter's weight would stay
+        // on); with no load that isn't experimental, it drops the held one.
+        // (Not if the logged set's lookup failed: then the held weight is dropped.)
+        const heldFallback =
+          isExperimentalSetMode(partnerStep.mode) && !isExperimentalSetMode(loggedStep.mode) &&
+          partnerMaxLbs.has(loggedStep.exerciseId)
+            ? rotationLoad(loggedStep, partnerMaxLbs.get(loggedStep.exerciseId) ?? null)
+            : undefined;
+        // [exerciseId]: the exercise the weight is for, the step the partner lifts next when it was loaded for that.
+        const announceRotation = (exerciseId: string) =>
           bridge.broadcastToClients({
             type: 'partner_rotated',
             userId: nextUserId,
             targetWeightLb: partnerTargetLb,
-            exerciseId: parsed.exerciseId,
+            exerciseId,
           });
         const stateNow = sessionCoordinator.getState();
         const stillThisRotation =
@@ -1169,10 +1276,21 @@ const PUBLIC_USER_SELECT = {
             // history, the kiosk its app state); none loads or shows its targetWeightLb, which here is the weight
             // this rotation would have made, not the client's that is on the motor. A changed lifter or session
             // announces itself (state_changed), and a newer rotation announces its own, so an older broadcast
-            // after it would name a stale lifter out of order: those stay silent.
-            announceRotation();
+            // after it would name a stale lifter out of order: those stay silent. It names the logged exercise, as
+            // before next steps: no load was made for the next one, and a kiosk showing that one in Free Lift would
+            // load the partner's remembered weight on it over the client's newer one.
+            announceRotation(parsed.exerciseId);
           }
+        } else if (noPartnerLoad) {
+          // The partner's best couldn't be read for the step that goes out, nor a load for the logged set: no weight goes out
+          // (the partner's turn starts on the weight the motor has), and any held one is an older lifter's. The
+          // rotation stands, so the response says so and the logging client loads no next step over it; it is
+          // announced for the logged exercise, as no load was made for the next one.
+          rotationWeightHold.unsentRotation();
+          partnerRotationSuperseded = true;
+          announceRotation(parsed.exerciseId);
         } else {
+          let sent = false;
           if (rotationWeightHold.daemonLinkRevision() !== daemonLinkAtRotation) {
             // The daemon socket closed during the lookup. The daemon that came back may have restarted, or anyone
             // may have set a weight while the link was down, so this weight never goes out on the new link. The
@@ -1180,7 +1298,8 @@ const PUBLIC_USER_SELECT = {
             // partner's turn; it is the same as a rotation weight with no link to send it on.
             rotationWeightHold.unsentRotation();
           } else if (bridge.sendToDaemon(rotationWeight)) {
-            rotationWeightHold.sentRotation(rotationWeight, Date.now(), rotationScope);
+            rotationWeightHold.sentRotation(rotationWeight, Date.now(), rotationScope, heldFallback);
+            sent = true;
           } else {
             rotationWeightHold.unsentRotation();
           }
@@ -1189,7 +1308,10 @@ const PUBLIC_USER_SELECT = {
             rotatedToUserId: nextUserId,
             targetWeightLb: partnerTargetLb,
           };
-          announceRotation();
+          // The next step's exercise only once its weight went out: one never sent (no link, or one that closed during
+          // the lookup) is announced for the logged exercise, as before next steps, so a kiosk showing the next one in
+          // Free Lift doesn't take the message as leave to load the partner's remembered weight on it.
+          announceRotation(sent ? partnerStep.exerciseId : parsed.exerciseId);
         }
       } else {
         const handoff = sessionCoordinator.workInHandoffSince(activeState);

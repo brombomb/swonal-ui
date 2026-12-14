@@ -223,7 +223,7 @@ internal object AwardsTabModel {
         }
         AwardId.WORKOUTS, AwardId.WEEKLY_STREAK, AwardId.PRS_SET, AwardId.EXERCISES_TRIED, AwardId.REPS,
         AwardId.PR_HAUL, AwardId.BIG_DAY, AwardId.WORK_IN, AwardId.FULL_BODY_WEEK, AwardId.COMEBACK,
-        AwardId.STRONG_WEEK, AwardId.MODE_EXPLORER ->
+        AwardId.STRONG_WEEK, AwardId.MODE_EXPLORER, AwardId.NEW_HIGH, AwardId.LEVEL_UP, AwardId.ANNIVERSARY ->
             "${grouped(floor(p.current).toLong())}$separator${grouped(p.target.toLong())}"
     }
 
