@@ -241,6 +241,7 @@ class PostWorkoutSummaryDialog : BaseSwonalDialog() {
             }
             content.addView(hrCard)
         }
+        StrengthSummaryLine.attach(this, content, session, repo, p)
 
         val muscleVols = ownSets
             .groupBy { it.exercise?.muscleGroup ?: "Other" }
