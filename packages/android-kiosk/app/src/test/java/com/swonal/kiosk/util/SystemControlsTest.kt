@@ -5,6 +5,8 @@ import com.swonal.kiosk.receiver.DaemonPresence
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Test
 
 class SystemControlsTest {
@@ -95,12 +97,64 @@ class SystemControlsTest {
         }
     }
 
+    private fun freshUncertainty() = OwnershipUncertainty(OwnershipUncertainty.InMemoryStore()).apply { load() }
+
+    @Test
+    fun `stock tonal re-enable probes first and picks the enable command from that probe`() = runTest {
+        fun answer(stdout: String) = RootShell.CommandResult(0, stdout, "")
+        val cases = listOf(
+            answer("swonal-daemon-probe:absent") to DaemonPresence.NOT_FOUND,
+            answer("swonal-daemon-probe:found:/data/adb/service.d/98-swonal-daemon.sh") to DaemonPresence.INSTALLED,
+            RootShell.CommandResult(2, "swonal-daemon-probe:not-root", "") to DaemonPresence.UNKNOWN,
+            null to DaemonPresence.UNKNOWN
+        )
+        for ((probeAnswer, expected) in cases) {
+            val ran = mutableListOf<String>()
+            val applied = StockTonalControl.applyDisabled(false, freshUncertainty()) { cmd ->
+                ran += cmd
+                if (ran.size == 1) probeAnswer else answer("")
+            }
+            assertEquals(
+                listOf(BootPlanner.daemonProbeCommand(), StockTonalControl.enableCommand(expected)),
+                ran,
+                "probe answer $probeAnswer"
+            )
+            assertEquals(expected, applied.daemon, "probe answer $probeAnswer")
+            assertEquals(0, applied.command?.exitCode, "probe answer $probeAnswer")
+        }
+    }
+
+    @Test
+    fun `stock tonal disable runs only the disable command, without a probe`() = runTest {
+        val ran = mutableListOf<String>()
+        val applied = StockTonalControl.applyDisabled(true, freshUncertainty()) { ran += it; RootShell.CommandResult(0, "", "") }
+        assertEquals(listOf(StockTonalControl.DISABLE_NOW_CMD), ran)
+        assertEquals(null, applied.daemon)
+    }
+
+    @Test
+    fun `a re-enable cancelled after the probe, during pm enable, keeps ownership uncertain`() = runTest {
+        val uncertainty = freshUncertainty()
+        val ran = mutableListOf<String>()
+        val thrown = runCatching {
+            StockTonalControl.applyDisabled(false, uncertainty) { cmd ->
+                ran += cmd
+                if (ran.size == 1) RootShell.CommandResult(0, "swonal-daemon-probe:absent", "")
+                else throw CancellationException("Settings closed")
+            }
+        }.exceptionOrNull()
+        assertTrue(thrown is CancellationException, "got $thrown")
+        assertEquals(StockTonalControl.enableCommand(DaemonPresence.NOT_FOUND), ran.last())
+        assertTrue(uncertainty.isUncertain())
+    }
+
     @Test
     fun `stock tonal enable message says when the motor service stayed off and why`() {
         assertEquals("Stock Tonal re-enabled", StockTonalControl.enabledMessage(DaemonPresence.NOT_FOUND))
         val installed = StockTonalControl.enabledMessage(DaemonPresence.INSTALLED)
         assertTrue(installed.startsWith("Stock Tonal apps re-enabled. The stock motor service stays off"), installed)
-        assertTrue("running Swonal daemon" in installed, installed)
+        assertTrue("through the Swonal daemon" in installed, installed)
+        assertTrue("If the daemon isn't running, turn the Tonal off and on first" in installed, installed)
         val unknown = StockTonalControl.enabledMessage(DaemonPresence.UNKNOWN)
         assertTrue("couldn't check for the Swonal daemon" in unknown, unknown)
         assertTrue("pm enable ${BootPlanner.MCB_SERVICE_PACKAGE}" in unknown, unknown)

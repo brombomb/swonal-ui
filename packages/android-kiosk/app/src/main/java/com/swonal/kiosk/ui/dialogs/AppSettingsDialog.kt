@@ -1996,7 +1996,8 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                 "and the stock motor service mcb.service); this persists across reboots and hides the Stock Tonal UI " +
                 "shortcut. Enabled: runs `pm enable` on the Stock Tonal apps and launcher. If the Swonal daemon is " +
                 "installed (or root can't check), the stock motor service stays off so the daemon keeps the motor and its " +
-                "supervisor keeps restarting it; switching with Stock Tonal UI turns it on through the running daemon. " +
+                "supervisor keeps restarting it; switching with Stock Tonal UI turns it on through the daemon (if the " +
+                "daemon isn't running, turn the Tonal off and on first). " +
                 "When the kiosk confirms no daemon is installed, it is re-enabled too. " +
                 "The daemon's boot scripts may disable Stock Tonal again at the next boot."
         )

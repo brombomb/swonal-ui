@@ -95,8 +95,8 @@ object StockTonalControl {
      * [DaemonPresence.NOT_FOUND]. With no daemon installed there is no supervisor for an enabled
      * motor service to disarm, so the toggle gives Stock Tonal its motor back directly, as it
      * always did. With the daemon installed, or the probe unanswered, that is left to the Stock
-     * handoff ([com.swonal.kiosk.net.StockHandoffFallback] uses the same rule when the daemon
-     * doesn't answer).
+     * handoff. When the daemon doesn't answer, [com.swonal.kiosk.net.StockHandoffFallback] uses
+     * the same probe rule, and also goes ahead when the motor service already reads enabled.
      */
     fun enablesMotorService(daemon: DaemonPresence): Boolean = daemon == DaemonPresence.NOT_FOUND
 
@@ -142,8 +142,10 @@ object StockTonalControl {
 
     /**
      * Runs [DISABLE_NOW_CMD], or the read-only [BootPlanner.daemonProbeCommand] and then
-     * [enableCommand], as root, each giving up after [BootPlanner.ROOT_COMMAND_TIMEOUT_MS]. Marks
-     * ownership uncertain for the rest of this boot first ([trackOwnershipChange]).
+     * [enableCommand], as root, each giving up after [BootPlanner.ROOT_COMMAND_TIMEOUT_MS] (so a
+     * re-enable whose su never answers waits up to twice that). Marks ownership uncertain for the
+     * rest of this boot first ([trackOwnershipChange]). The enable still runs after an unanswered
+     * probe: it re-enables the stock apps, and leaves the motor service off.
      */
     suspend fun applyDisabled(
         disabled: Boolean,
@@ -173,7 +175,8 @@ object StockTonalControl {
         DaemonPresence.NOT_FOUND -> "Stock Tonal re-enabled"
         DaemonPresence.INSTALLED ->
             "Stock Tonal apps re-enabled. The stock motor service stays off until you choose Stock Tonal UI " +
-                "in Quick Preferences, which hands it the motor through the running Swonal daemon"
+                "in Quick Preferences, which hands it the motor through the Swonal daemon. If the daemon isn't " +
+                "running, turn the Tonal off and on first so it starts again"
         DaemonPresence.UNKNOWN ->
             "Stock Tonal apps re-enabled, but root couldn't check for the Swonal daemon, so the stock motor " +
                 "service stays off. Without the daemon, run 'pm enable ${BootPlanner.MCB_SERVICE_PACKAGE}' as root"
