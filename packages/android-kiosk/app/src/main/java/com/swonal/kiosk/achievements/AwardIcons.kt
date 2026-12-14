@@ -29,5 +29,8 @@ object AwardIcons {
         AwardId.COMEBACK -> "🌅" // 🌅 U+1F305 sunrise
         AwardId.STRONG_WEEK -> "💪" // 💪 U+1F4AA flexed biceps
         AwardId.MODE_EXPLORER -> "🔭" // 🔭 U+1F52D telescope
+        AwardId.NEW_HIGH -> "📈" // 📈 U+1F4C8 chart increasing
+        AwardId.LEVEL_UP -> "🆙" // 🆙 U+1F199 UP! button
+        AwardId.ANNIVERSARY -> "🎂" // 🎂 U+1F382 birthday cake
     }
 }
