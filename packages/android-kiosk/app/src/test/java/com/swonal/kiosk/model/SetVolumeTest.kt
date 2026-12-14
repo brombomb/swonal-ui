@@ -10,8 +10,11 @@ class SetVolumeTest {
     fun `volume is full reps x weight plus the lighter reps' volume`() {
         assertEquals(800.0, SetVolume.volumeLb(100.0, 8))
         assertEquals(1760.0, SetVolume.volumeLb(100.0, 8, 12, 960.0))
-        // Full reps round to 0.1 lb as before; the lighter volume is capped at its reps x weight.
-        assertEquals(101.2 + 33.73, SetVolume.volumeLb(33.73, 3, 1, 50.0), 1e-9)
+        // Each part rounds to 0.1 lb (full reps as before); the lighter volume is capped at its reps x weight.
+        assertEquals(101.2 + 33.7, SetVolume.volumeLb(33.73, 3, 1, 50.0), 1e-9)
+        // The lighter part rounds a tie up, like server-app and SQLite's ROUND, so a set's volume stays on
+        // the 0.1 lb grid and its workout's total reads the same stored or summed.
+        assertEquals(20.0 + 14.3, SetVolume.volumeLb(20.0, 1, 1, 14.25), 1e-9)
         assertEquals(0.0, SetVolume.volumeLb(100.0, 0, 5, null))
         // Lighter reps beyond the 500-rep cap (full reps edited up) don't count.
         assertEquals(49_500.0 + 500.0, SetVolume.volumeLb(100.0, 495, 12, 960.0))
