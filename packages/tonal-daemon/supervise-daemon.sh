@@ -407,6 +407,12 @@ run() {
         exit 1
     fi
     log INFO "supervisor pid $$ started (restart after ${RESTART_DELAY} s, doubled after each further exit before the daemon came up, up to ${RESTART_DELAY_MAX} s)"
+    # Tells the daemon that this process restarts it: its loop-stall watchdog ends a stalled
+    # daemon only while this is still its parent
+    # (LoopStallWatchdog.restart_blocker() in src/motor_bridge.py).
+    SWONAL_SUPERVISED=1
+    SWONAL_SUPERVISOR_PID=$$
+    export SWONAL_SUPERVISED SWONAL_SUPERVISOR_PID
     protect_from_oom_killer
     restarts=0
     quick_exits=0
