@@ -3266,7 +3266,8 @@ class MotorBridge:
         ValueError, not MotorLoadRefused: its reply has no code, so no client owes the load or
         re-sends it (a coded refusal, ENGAGED or LINK_LOST, is re-sent once the weight is off or
         the link is back; this one clears only with a power cycle or a passing bring-up). The
-        kiosk shows the message; the web UI shows no code-less error."""
+        kiosk shows the message; the web UI shows no code-less error, except that a step load
+        it owed and re-sent is then reported not loaded (never re-sent)."""
         problem = self.firmware_status()["firmware_problem"]
         if problem is None:
             return
