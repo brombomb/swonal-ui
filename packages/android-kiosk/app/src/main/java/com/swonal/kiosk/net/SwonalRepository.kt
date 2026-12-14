@@ -10666,6 +10666,16 @@ class SwonalRepository(
         return true
     }
 
+    /**
+     * Whether the Swonal daemon is installed on this Tonal (the boot hook's read-only probe, one bounded
+     * root call). [com.swonal.kiosk.receiver.DaemonPresence.UNKNOWN] when root failed or timed out.
+     */
+    suspend fun probeDaemonInstall(): com.swonal.kiosk.receiver.DaemonPresence = withContext(Dispatchers.IO) {
+        runCatching {
+            StockHandoffFallback.probeDaemonInstall { com.swonal.kiosk.util.BoundedShell.su(it, StockHandoffFallback.ROOT_TIMEOUT_MS) }
+        }.getOrDefault(com.swonal.kiosk.receiver.DaemonPresence.UNKNOWN)
+    }
+
     suspend fun switchToStockMode(): Boolean {
         if (_uiStateFlow.value.authRequired) return false
         if (stockHandoffBlockedByBoot()) return false
@@ -10677,16 +10687,28 @@ class SwonalRepository(
             return false
         }
         val ok = try {
-            // Standalone: the API client would call this kiosk's own embedded route, which can't
-            // claim the change this call already holds, so retry the daemon directly instead.
-            localDaemon.switchToStockModeDirect() ||
-                if (hasRemoteSync()) {
+            var switched = localDaemon.switchToStockModeDirect()
+            if (!switched && localDaemon.fetchDirectHealth() == null) {
+                // The daemon doesn't answer. If it isn't installed (or stock already has the motor),
+                // nothing of ours holds the motor: re-enable the stock motor service and apps with root
+                // and open Stock Tonal, as the daemon's handoff would. A daemon that answers but refuses
+                // (e.g. weight engaged), or one that is installed and may be restarting, never gets this.
+                switched = withContext(Dispatchers.IO) {
+                    runCatching {
+                        StockHandoffFallback.returnMotorToStock(
+                            su = { com.swonal.kiosk.util.BoundedShell.su(it, StockHandoffFallback.ROOT_TIMEOUT_MS) },
+                            log = { android.util.Log.w("SwonalRepo", it) }
+                        )
+                    }.getOrDefault(false)
+                }
+            }
+            if (!switched) {
+                switched = if (hasRemoteSync()) {
                     // The Home Server may forward this to this Tonal's daemon: marked first, like
                     // the direct call.
                     com.swonal.kiosk.util.StockTonalControl.trackOwnershipChange {
                         try {
-                            api.switchToStockMode()
-                            true
+                            StockHandoffFallback.stockApiAccepted(api.switchToStockMode())
                         } catch (e: kotlinx.coroutines.CancellationException) {
                             throw e
                         } catch (_: Exception) {
@@ -10696,6 +10718,8 @@ class SwonalRepository(
                 } else {
                     localDaemon.switchToStockModeDirect()
                 }
+            }
+            switched
         } catch (e: com.swonal.kiosk.util.OwnershipUncertainty.MarkerNotSavedException) {
             // Not sent: the record that keeps Restart safe couldn't be saved first.
             _effectsFlow.tryEmit(KioskEffect.ShowMessage(e.message.orEmpty()))
