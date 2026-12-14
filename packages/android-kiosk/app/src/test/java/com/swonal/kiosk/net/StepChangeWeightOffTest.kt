@@ -6153,6 +6153,10 @@ class StepChangeWeightOffTest {
             // The kiosk's own step change to the bar is refused under load: BAR is owed, the motor stays on HANDLES.
             refuseLoads.set(LOAD_REFUSED_ENGAGED)
             repo.stepRoutine(1)
+            // The mock daemon reads the kiosk's commands on its own thread. The step change's reset_reps comes after its
+            // BAR and 30 lb, so once it is in, both reached the daemon while it refused loads: on a slow runner they
+            // could otherwise land after the refusals end and the commands are cleared, as if sent later, unrefused.
+            withTimeout(5_000) { while ("reset_reps" !in commandTypes()) delay(20) }
             withTimeout(5_000) { while (repo.pendingAttachmentResendForTest() != "BAR") delay(20) }
             refuseLoads.set(null)
             daemonReports(weightOn = true)
@@ -6162,8 +6166,12 @@ class StepChangeWeightOffTest {
             ws.send(stepLoad("s1", "HANDLES", 45.0))
             received.awaitStepLoad("s1", "owed")
             whileDaemonStreams(weightOn = false) {
-                withTimeout(10_000) { while (commands("set_weight").isEmpty()) delay(20) }
-                delay(500)
+                // Frames keep coming until the step load is answered, as a real daemon's do: its HANDLES and 45 lb wait
+                // out the backoff the refusals started.
+                withTimeoutOrNull(10_000) { while (received.stepLoadStates("s1").lastOrNull() != "sent") delay(20) }
+                    ?: fail("the step load wasn't answered sent: ${received.stepLoadStates("s1")} ${motorLog()}")
+                withTimeout(5_000) { while ("set_weight:45.0!" !in motorLog()) delay(20) } // the mock records it on its own thread
+                delay(500) // room for the owed BAR to go out (it mustn't)
             }
             received.awaitStepLoad("s1", "sent")
             assertTrue(accessoriesSent().none { it == "BAR" }, "the older BAR went out over the step's HANDLES: ${motorLog()}")
@@ -8076,5 +8084,31 @@ class StepChangeWeightOffTest {
         liveFrameShows("Front Squat")
         withTimeoutOrNull(5_000) { while (motorLog().none { it.startsWith("set_weight:70.0") }) delay(20) }
         assertTrue(motorLog().any { it.startsWith("set_weight:70.0!") }, "${motorLog()}")
+    }
+
+    @Test
+    fun `a dial tap while the startup restore is being applied sends no enable, and engages once it is`() = withRepo {
+        startRepo()
+        startRoutine()
+        // Installed when the process starts: a Restart / Shut Down from an earlier process may be pending.
+        com.swonal.kiosk.util.MotorAdmission.installStartupGate()
+        try {
+            whileDaemonStreams(weightOn = false) {
+                // Fresh off telemetry (a restarted daemon): still no engage.
+                delay(300)
+                clearCommands()
+                repo.toggleWeight()
+                delay(500)
+                assertTrue("enable_weight" !in motorLog(), "no engage before the restore is applied: ${motorLog()}")
+                assertTrue(repo.isEngageBlockedForPowerAction())
+                // Applied, nothing pending: the gate is lifted, and the dial engages.
+                com.swonal.kiosk.util.MotorAdmission.liftStartupGate()
+                delay(400)
+                repo.toggleWeight()
+                withTimeout(5_000) { while ("enable_weight" !in motorLog()) delay(20) }
+            }
+        } finally {
+            com.swonal.kiosk.util.MotorAdmission.liftStartupGate()
+        }
     }
 }
