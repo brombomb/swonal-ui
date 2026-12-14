@@ -9,8 +9,13 @@ import kotlin.math.abs
  * Android side lives in [com.swonal.kiosk.ui.ScreenSleepController].
  */
 object ScreenSleepPolicy {
-    /** Selectable timeouts in minutes. `0` means Off (the default). */
-    val TIMEOUT_CHOICES_MINUTES: List<Int> = listOf(0, 5, 10, 15, 30, 60)
+    /** Longest timeout in minutes; the keypad saves anything longer as this. `0` means Off (the default). */
+    const val MAX_TIMEOUT_MINUTES: Int = 120
+
+    /** Quick choices on the keypad, in minutes (`0` = Off). Any whole number 0..[MAX_TIMEOUT_MINUTES] can be typed. */
+    val QUICK_CHOICES_MINUTES: List<Int> = listOf(0, 5, 10, 15, 30, 45, 60, MAX_TIMEOUT_MINUTES)
+
+    const val RANGE_HINT: String = "0 = Off  •  1 – $MAX_TIMEOUT_MINUTES minutes  •  more is saved as $MAX_TIMEOUT_MINUTES"
 
     /** How long the "Going to sleep" countdown is shown before the screen turns off. */
     const val WARNING_WINDOW_MS: Long = 30_000L
@@ -41,14 +46,18 @@ object ScreenSleepPolicy {
         object Sleep : Decision()
     }
 
-    /** Unknown or legacy values fall back to Off so a bad pref can never cause surprise sleeps. */
+    /** Values outside 0..[MAX_TIMEOUT_MINUTES] fall back to Off so a bad pref can never cause surprise sleeps. */
     fun normalizeTimeout(minutes: Int): Int =
-        if (minutes in TIMEOUT_CHOICES_MINUTES) minutes else 0
+        if (minutes in 0..MAX_TIMEOUT_MINUTES) minutes else 0
 
-    /** Next value when the settings row is tapped (Off → 5 → 10 → 15 → 30 → 60 → Off). */
-    fun nextTimeout(currentMinutes: Int): Int {
-        val idx = TIMEOUT_CHOICES_MINUTES.indexOf(normalizeTimeout(currentMinutes))
-        return TIMEOUT_CHOICES_MINUTES[(idx + 1) % TIMEOUT_CHOICES_MINUTES.size]
+    /**
+     * Minutes to save for a number chosen on the keypad: whole minutes, anything above
+     * [MAX_TIMEOUT_MINUTES] saved as [MAX_TIMEOUT_MINUTES]. Null (keypad stays open) when negative or not finite.
+     */
+    fun chooseTimeout(value: Double): Int? = when {
+        value.isNaN() || value.isInfinite() || value < 0.0 -> null
+        value > MAX_TIMEOUT_MINUTES -> MAX_TIMEOUT_MINUTES
+        else -> value.toInt()
     }
 
     fun label(minutes: Int): String {

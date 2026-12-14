@@ -1,6 +1,8 @@
 package com.swonal.kiosk.util
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
 
@@ -10,6 +12,22 @@ class TelemetryFrameCounterTest {
         counter.snapshot().let { now ->
             WeightOffConfirmation.evaluate(now.frames - baseline.frames, now.offRun, engagedNow = false, timedOut = false)
         }
+
+    @Test
+    fun `a weight-on pulse between two readings is still seen`() {
+        val c = TelemetryFrameCounter()
+        c.record(true) // before the mark: doesn't count
+        c.record(false)
+        val mark = c.snapshot()
+        assertFalse(TelemetryFrameCounter.weightOnBetween(mark, c.snapshot()))
+        c.record(false)
+        assertFalse(TelemetryFrameCounter.weightOnBetween(mark, c.snapshot()))
+        c.record(true)
+        c.record(false)
+        c.record(false)
+        // Reads off now, but one frame since the mark read on.
+        assertTrue(TelemetryFrameCounter.weightOnBetween(mark, c.snapshot()))
+    }
 
     @Test
     fun `off run resets on an engaged frame`() {

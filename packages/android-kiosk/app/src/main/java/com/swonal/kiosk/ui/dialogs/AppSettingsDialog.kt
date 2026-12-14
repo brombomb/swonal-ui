@@ -193,6 +193,21 @@ open class AppSettingsDialog : BaseSwonalDialog() {
 
     private var weekStartRow: WeekStartRow? = null
 
+    /** The Auto-Adjust "First Set Only" row on screen and its note. */
+    private class FirstSetOnlyRow(val row: View, val note: View)
+
+    private var firstSetOnlyRow: FirstSetOnlyRow? = null
+
+    /** "First Set Only" shows only while Auto-Adjust Weights is On; its value is kept while hidden. */
+    private fun syncFirstSetOnlyRow(autoAdjustOn: Boolean) {
+        val r = firstSetOnlyRow ?: return
+        val visibility = if (autoAdjustOn) View.VISIBLE else View.GONE
+        if (r.row.visibility != visibility) {
+            r.row.visibility = visibility
+            r.note.visibility = visibility
+        }
+    }
+
     private fun weekStartLabel(day: Int): String = DateFormatSymbols(Locale.US).weekdays[day]
 
     /** Shows the active profile's saved week start (e.g. changed by a sync) unless a save is running. */
@@ -251,6 +266,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                             val label = autoAdjustLabel(st.autoAdjustWeights)
                             if (tv.text.toString() != label) tv.text = label
                         }
+                        syncFirstSetOnlyRow(st.autoAdjustWeights)
                         liveRestTimerTv?.let { tv ->
                             val label = RestTimerSettings.enabledLabel(st.restTimerPrefs.enabled)
                             if (tv.text.toString() != label) tv.text = label
@@ -340,6 +356,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         liveOutdatedDaemonBanner = null
         liveAutoCompleteTimerTv = null
         liveAutoAdjustTv = null
+        firstSetOnlyRow = null
         liveRestTimerTv = null
         liveDefaultRestTv = null
         liveCoachRow = null
@@ -534,8 +551,47 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             val enabled = !repo.uiStateFlow.value.autoAdjustWeights
             repo.setAutoAdjustWeights(enabled)
             autoAdjValTv.text = autoAdjustLabel(repo.uiStateFlow.value.autoAdjustWeights)
+            syncFirstSetOnlyRow(repo.uiStateFlow.value.autoAdjustWeights)
         }
         prefsCard.addView(autoAdjRow)
+        // Nested under Auto-Adjust (per profile, Off by default): in a routine, adjust each exercise once per workout
+        val (firstSetRow, firstSetValTv) = makeLargeToggleRow(
+            "First Set Only",
+            autoAdjustLabel(repo.isAutoAdjustFirstSetOnly(cardUserId))
+        )
+        (firstSetRow.layoutParams as LinearLayout.LayoutParams).marginStart = dp(24)
+        firstSetRow.setOnClickListener {
+            // Saved for the profile this card shows; refused while locked or once another lifter is active
+            val enabled = !repo.isAutoAdjustFirstSetOnly(cardUserId)
+            if (!repo.setAutoAdjustFirstSetOnly(enabled, cardUserId)) {
+                val now = repo.uiStateFlow.value
+                val reason = when {
+                    now.authRequired -> "Unlock Swonal before changing First Set Only"
+                    now.activeUser == null -> "Not saved: no lifter is selected"
+                    else -> "Not saved: another lifter is active now"
+                }
+                Toast.makeText(requireContext(), reason, Toast.LENGTH_SHORT).show()
+            }
+            firstSetValTv.text = autoAdjustLabel(repo.isAutoAdjustFirstSetOnly(cardUserId))
+        }
+        prefsCard.addView(firstSetRow)
+        val firstSetNote = TextView(requireContext()).apply {
+            text = "On: in a routine, Auto-Adjust changes each exercise's weight only from its first set of the workout. Later sets of that exercise keep that weight."
+            textSize = 12f
+            setTextColor(p.textMuted)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = -dp(4)
+                bottomMargin = dp(10)
+                marginStart = dp(28)
+                marginEnd = dp(4)
+            }
+        }
+        prefsCard.addView(firstSetNote)
+        firstSetOnlyRow = FirstSetOnlyRow(firstSetRow, firstSetNote)
+        syncFirstSetOnlyRow(ui.autoAdjustWeights)
 
         // Accent Color Swatches
         prefsCard.addView(makeSectionLabel("Accent Color"))
@@ -901,14 +957,12 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             val key = apiKeyInput.text.toString().trim().takeIf { it.isNotEmpty() }
             val baseUrl = baseUrlInput.text.toString().trim()
             viewLifecycleOwner.lifecycleScope.launch {
-                runCatching {
-                    repo.updateCoachConfig(
-                        provider = prov,
-                        apiKey = key,
-                        model = model,
-                        baseUrl = baseUrl
-                    )
-                }.onSuccess {
+                // Through the repository, so the coach row follows the new settings without a restart.
+                val saved = runCatching {
+                    repo.saveCoachConfig(provider = prov, model = model, apiKey = key, baseUrl = baseUrl)
+                }
+                if (!isAdded) return@launch
+                saved.onSuccess {
                     apiKeyInput.setText("")
                     Toast.makeText(requireContext(), "AI Coach saved ($prov)", Toast.LENGTH_SHORT).show()
                 }.onFailure { err ->
@@ -1639,15 +1693,25 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         brightnessBox.addView(seekBar)
         card.addView(brightnessBox)
 
-        var minutes = app.prefs.screenSleepTimeoutMinutes
         val (row, valueTv) = makeLargeToggleRow(
             "Sleep screen after inactivity",
-            ScreenSleepPolicy.label(minutes)
+            ScreenSleepPolicy.label(app.prefs.screenSleepTimeoutMinutes)
         )
+        // Drop a result left from a keypad confirmed while this row wasn't shown, then refresh on each new one.
+        parentFragmentManager.clearFragmentResult(ScreenSleepTimeoutDialog.RESULT_KEY)
+        parentFragmentManager.setFragmentResultListener(ScreenSleepTimeoutDialog.RESULT_KEY, viewLifecycleOwner) { _, _ ->
+            valueTv.text = ScreenSleepPolicy.label(app.prefs.screenSleepTimeoutMinutes)
+        }
         row.setOnClickListener {
-            minutes = ScreenSleepPolicy.nextTimeout(minutes)
-            app.prefs.screenSleepTimeoutMinutes = minutes
-            valueTv.text = ScreenSleepPolicy.label(minutes)
+            // Safety: the keypad would cover WEIGHT OFF (it also closes, with Settings, if weight engages while open).
+            if (repo.isWeightCurrentlyEngaged()) {
+                Toast.makeText(requireContext(), "Disengage weight before changing the sleep timer", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val fm = parentFragmentManager
+            if (!fm.isStateSaved && fm.findFragmentByTag(ScreenSleepTimeoutDialog.TAG) == null) {
+                ScreenSleepTimeoutDialog().show(fm, ScreenSleepTimeoutDialog.TAG)
+            }
         }
         card.addView(row)
 
@@ -1868,6 +1932,12 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                 Toast.makeText(requireContext(), "Disengage weight before changing Stock Tonal state", Toast.LENGTH_LONG).show()
                 return@setOnClickListener
             }
+            // Not during a Restart / Shut Down attempt: it may be about to restart without a
+            // weight-off confirmation because Swonal owns the motor (claimed first, then checked).
+            com.swonal.kiosk.util.StockTonalControl.tryClaimOwnershipChange()?.let { refusal ->
+                Toast.makeText(requireContext(), refusal, Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
             val nextDisabled = !stockDisabled
             stockBusy = true
             stockValueTv.text = if (nextDisabled) "Disabling..." else "Enabling..."
@@ -1875,7 +1945,15 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                 try {
                     val result = com.swonal.kiosk.util.StockTonalControl.applyDisabled(nextDisabled)
                     if (!isAdded) return@launch
-                    if (result.exitCode == 0) {
+                    if (result == null || result.exitCode == com.swonal.kiosk.util.RootShell.OUTCOME_UNKNOWN) {
+                        // Stopped waiting: the change may still land.
+                        stockValueTv.text = "Not confirmed"
+                        Toast.makeText(
+                            requireContext(),
+                            "Couldn't confirm the Stock Tonal change; it may still finish. Reopen Settings to see the current state.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    } else if (result.exitCode == 0) {
                         stockDisabled = nextDisabled
                         app.prefs.stockTonalDisabled = nextDisabled
                         stockValueTv.text = stockLabel(nextDisabled)
@@ -1897,8 +1975,15 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                             Toast.LENGTH_LONG
                         ).show()
                     }
+                } catch (e: com.swonal.kiosk.util.OwnershipUncertainty.MarkerNotSavedException) {
+                    // Nothing ran: the record that keeps Restart safe couldn't be saved first.
+                    if (isAdded) {
+                        stockValueTv.text = stockLabel(stockDisabled)
+                        Toast.makeText(requireContext(), e.message, Toast.LENGTH_LONG).show()
+                    }
                 } finally {
                     stockBusy = false
+                    com.swonal.kiosk.util.StockTonalControl.releaseOwnershipChange()
                 }
             }
         }
@@ -2136,9 +2221,10 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                 val safe = repo.disableWeightAndAwait()
                 if (!safe) {
                     Toast.makeText(requireContext(), "Disengage weight before switching to Stock mode", Toast.LENGTH_LONG).show()
-                } else {
+                } else if (repo.switchToStockMode()) {
+                    // Only once the hand-off went through (it can be refused, e.g. during a Restart).
+                    if (!isAdded) return@launch
                     com.swonal.kiosk.service.StockOverlayService.start(requireContext())
-                    repo.switchToStockMode()
                     Toast.makeText(requireContext(), "Launching Stock Tonal with Return-to-Swonal pill...", Toast.LENGTH_SHORT).show()
                 }
             }

@@ -10,9 +10,9 @@ class KeypadDraftTest {
     private val dot = KeypadDraft.DOT
 
     /**
-     * Presses [keys] in order on a keypad that opened on [start], the way [NumericKeypadDialog] does:
-     * only the first key may start a new number, and only when [replaceOnFirstKey] is on. Returns the
-     * number after each key.
+     * Presses [keys] in order on a keypad that opened on [start]. With [replaceOnFirstKey] on, the first
+     * key may start a new number, as [KeypadEntry] does; off, every key acts like a later key. Returns
+     * the number after each key.
      */
     private fun press(
         start: String,
@@ -29,7 +29,7 @@ class KeypadDraftTest {
     }
 
     @Test
-    fun `off, a digit adds to the value the keypad opened on (the main keypads)`() {
+    fun `off, a digit adds to the shown number (any key after the first)`() {
         assertEquals(listOf("35"), press("3", "5", replaceOnFirstKey = false))
         assertEquals(listOf("451", "4513", "45135"), press("45", "1", "3", "5", replaceOnFirstKey = false))
         assertEquals(listOf("42.5"), press("42.", "5", replaceOnFirstKey = false, allowDecimal = true))

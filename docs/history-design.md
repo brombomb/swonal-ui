@@ -63,6 +63,9 @@ comparisons, and the exercise chart.
 - Previous/next month arrows and a **Today** button.
 - Workout days shaded in 4 levels by that day's volume compared with the lifter's own last 90 days
   (one shade when there's too little history).
+- A **Week** column ends each row: the week's workout count over its volume ("3" over "12.4k lb"),
+  "—" for a past or current week with none, blank for a week that hasn't started. A week that
+  crosses a month edge counts all 7 days. Display only.
 - Tap a day: one workout opens it; several show a short list first.
 
 ## 6. Week and month summaries
