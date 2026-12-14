@@ -64,7 +64,7 @@ export function countedAssistedVolumeLb(
   return clampAssistedVolumeLb(weightLb, clampAssistedReps(assistedReps, repsCompleted), assistedVolumeLb);
 }
 
-/** The set's volume: full-weight reps x `weightLb` (to 0.1 lb), plus the lighter reps' counted volume. */
+/** The set's volume: full-weight reps x `weightLb` (to 0.1 lb), plus the lighter reps' counted volume (to 0.1 lb, a tie up). */
 export function setVolumeLb(
   weightLb: number,
   repsCompleted: number,
@@ -72,5 +72,5 @@ export function setVolumeLb(
   assistedVolumeLb: number | null = null
 ): number {
   const counted = countedAssistedVolumeLb(weightLb, repsCompleted, assistedReps, assistedVolumeLb) ?? 0;
-  return Math.round(weightLb * repsCompleted * 10) / 10 + counted;
+  return Math.round(weightLb * repsCompleted * 10) / 10 + Math.round(counted * 10) / 10;
 }
