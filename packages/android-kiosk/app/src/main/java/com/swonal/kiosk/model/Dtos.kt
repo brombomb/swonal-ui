@@ -7,6 +7,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.SerialDescriptor
@@ -384,7 +385,23 @@ data class WorkoutSession(
 @Serializable
 data class PartnerRotation(
     val rotatedToUserId: String,
-    val targetWeightLb: Double
+    val targetWeightLb: Double,
+    /**
+     * Never in the payload: the partner's weight for the routine step they lift next when it differs
+     * from the logged set (another exercise, mode or %), in that step's mode and %: for the kiosk's own
+     * log, sent with the advance to it; for a Companion's log that names its next step, sent with the
+     * switch to the partner while the kiosk runs no routine of its own. In the engine's result
+     * [targetWeightLb] is still the one for the logged set's exercise (the kiosk's own log sends it at
+     * once; the answer to a Companion's log carries the weight loaded). Null: no such step, or a failed
+     * lookup (on the kiosk's own log, flagged with [nextStepLookupFailed]).
+     */
+    @Transient val nextStepTargetLb: Double? = null,
+    /**
+     * The kiosk's own routine log only, never in the payload: there is such a step, but the partner's
+     * weight for it couldn't be worked out ([nextStepTargetLb] is null for that reason). The kiosk then
+     * holds the logged step rather than show the next one over the logged set's load.
+     */
+    @Transient val nextStepLookupFailed: Boolean = false
 )
 
 @Serializable
@@ -628,11 +645,30 @@ data class CoachConfig(
     val supportedProviders: List<CoachProviderOption> = emptyList()
 )
 
+/**
+ * What the coach offers to do. The kiosk keeps only `set_weight_delta` (by [deltaLb]),
+ * `set_weight_target` (to [weightLb]; both canonical pounds) and `skip_rest`
+ * (SwonalRepository.sanitizeCoachAction), and applies one only when the lifter taps it.
+ */
 @Serializable
 data class CoachSuggestedAction(
     val type: String,
     val deltaLb: Double? = null,
-    val label: String = ""
+    /** A weight target, canonical lb. The coach HTTP payloads (`/api/coach/ask`) name it `targetLb`. */
+    val weightLb: Double? = null,
+    val label: String = "",
+    /**
+     * The lifter whose question this suggestion answers, set as the kiosk shows it: only they can
+     * apply it. Kiosk-side only, never in a payload.
+     */
+    @Transient val answeredForUserId: String? = null,
+    /**
+     * For a `set_weight_target`: the load the dial sends for it when its button is shown, canonical lb
+     * (SwonalRepository.sanitizeCoachAction: on the dial's half pounds, or a range end that isn't,
+     * as itself), which its label shows. A tap sends exactly this, or nothing. Kiosk-side only, never
+     * in a payload.
+     */
+    @Transient val offeredLb: Double? = null
 )
 
 @Serializable

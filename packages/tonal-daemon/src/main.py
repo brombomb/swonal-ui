@@ -32,6 +32,7 @@ from src.motor_bridge import (
     MAX_DECLARATION_OWNER_LEN,
     MotorBridge,
     MotorLoadRefused,
+    MotorPortReleasedError,
 )
 
 logging.basicConfig(
@@ -187,9 +188,10 @@ async def handle_ble_event(event: dict) -> None:
 
 
 async def _disengage_after_ws_loss(client_host: str) -> None:
-    """Kiosk / last WebSocket client went away while weight was engaged: disengage."""
+    """Kiosk / last WebSocket client went away: disengage (see
+    MotorBridge.automatic_disengage_wanted())."""
     try:
-        await motor.disable_resistance()
+        await motor.disengage_automatically()
     except Exception as exc:
         # Nothing to report to: the client is gone. A failed disengage leaves weight_enabled True
         # and the state FAULT, so nothing believes the weight is off. If the board link is down,
@@ -219,6 +221,10 @@ async def lifespan(_: FastAPI):
     def broadcast_telemetry(data: dict) -> None:
         if not active_websockets:
             return
+        if data.get("type") == "telemetry":
+            # Says this daemon answers a flagged load with load_applied once its write returned (see
+            # _load_applied_reply), so an app knows to wait for that rather than take a frame for it.
+            data = dict(data, load_acks=True)
         payload = json.dumps(data)
         try:
             loop = asyncio.get_running_loop()
@@ -338,6 +344,8 @@ async def get_health():
         "minimum_resistance_lb": motor.min_weight,
         "maximum_resistance_lb": motor.max_weight,
         "experimental_modes_enabled": motor.experimental_modes_enabled,
+        # Answers a flagged set_weight / set_accessory with load_applied once it went to the motor.
+        "load_acks": True,
     }
 
 
@@ -352,6 +360,35 @@ def _requires_disengaged(data: dict) -> bool:
 def _load_refused_reply(command: str, exc: MotorLoadRefused) -> str:
     return json.dumps(
         {"type": "error", "code": exc.code, "command": command, "message": str(exc)}
+    )
+
+
+def _engage_error_reply(command, exc):
+    """A failed toggle_weight / enable_weight / disable_weight, naming its command, so no app
+    takes it for an error answering a load of its own (one naming no command)."""
+    return json.dumps({"type": "error", "command": command, "message": str(exc)})
+
+
+def _load_applied_reply(command: str, data: dict) -> str:
+    """The answer to a flagged set_weight / set_accessory that went to the motor.
+
+    Sent only after the command returned: for set_weight, after the controller write returned, so
+    never for one whose write failed and put the previous target back (that one raises instead).
+    Telemetry shows a set_weight's target while its write is still in flight, so an app that must
+    know a load landed waits for this, not for a frame. Names the request it answers (None when the
+    message named none or an invalid one), as an accessory_expectation reply does.
+    """
+    request = data.get("request")
+    return json.dumps(
+        {
+            "type": "load_applied",
+            "command": command,
+            "request": (
+                request
+                if isinstance(request, str) and 0 < len(request) <= MAX_DECLARATION_OWNER_LEN
+                else None
+            ),
+        }
     )
 
 
@@ -402,27 +439,26 @@ async def websocket_endpoint(websocket: WebSocket):
                     await websocket.send_text(
                         json.dumps({"type": "error", "message": str(exc)})
                     )
+                else:
+                    # Not once the board link was declared lost during the write (the telemetry
+                    # loop does that without the command lock): it may not have reached the board.
+                    if _requires_disengaged(data) and not getattr(motor, "_link_lost", False):
+                        await websocket.send_text(_load_applied_reply(msg_type, data))
             elif msg_type == "toggle_weight":
                 try:
                     await motor.toggle_resistance()
                 except RuntimeError as exc:
-                    await websocket.send_text(
-                        json.dumps({"type": "error", "message": str(exc)})
-                    )
+                    await websocket.send_text(_engage_error_reply(msg_type, exc))
             elif msg_type == "enable_weight":
                 try:
                     await motor.enable_resistance()
                 except RuntimeError as exc:
-                    await websocket.send_text(
-                        json.dumps({"type": "error", "message": str(exc)})
-                    )
+                    await websocket.send_text(_engage_error_reply(msg_type, exc))
             elif msg_type == "disable_weight":
                 try:
                     await motor.disable_resistance()
                 except RuntimeError as exc:  # e.g. motor board link lost
-                    await websocket.send_text(
-                        json.dumps({"type": "error", "message": str(exc)})
-                    )
+                    await websocket.send_text(_engage_error_reply(msg_type, exc))
             elif msg_type == "set_accessory":
                 try:
                     await motor.set_accessory(
@@ -435,6 +471,9 @@ async def websocket_endpoint(websocket: WebSocket):
                     await websocket.send_text(
                         json.dumps({"type": "error", "message": str(exc)})
                     )
+                else:
+                    if _requires_disengaged(data):
+                        await websocket.send_text(_load_applied_reply(msg_type, data))
             elif msg_type == "expect_accessory":
                 # Opt-in: the attachment of the step this app shows (null clears it). While it
                 # differs from the active one, handle / bar button presses can't engage.
@@ -519,12 +558,14 @@ async def websocket_endpoint(websocket: WebSocket):
         if websocket in active_websockets:
             active_websockets.remove(websocket)
         client_host = getattr(getattr(websocket, "client", None), "host", "")
-        if motor is not None and motor.weight_enabled and (
+        if motor is not None and motor.automatic_disengage_wanted() and (
             client_host in ("127.0.0.1", "::1", "localhost") or not active_websockets
         ):
-            logger.warning(
-                "Safety disengage: kiosk/last WebSocket client (%s) disconnected while weight was engaged.",
+            logger.log(
+                logging.WARNING if motor.weight_enabled else logging.INFO,
+                "Safety disengage: kiosk/last WebSocket client (%s) disconnected (weight %s).",
                 client_host,
+                "engaged" if motor.weight_enabled else "recorded off; sent anyway",
             )
             await _disengage_after_ws_loss(client_host)
     except Exception as exc:
@@ -532,7 +573,7 @@ async def websocket_endpoint(websocket: WebSocket):
         if websocket in active_websockets:
             active_websockets.remove(websocket)
         client_host = getattr(getattr(websocket, "client", None), "host", "")
-        if motor is not None and motor.weight_enabled and (
+        if motor is not None and motor.automatic_disengage_wanted() and (
             client_host in ("127.0.0.1", "::1", "localhost") or not active_websockets
         ):
             await _disengage_after_ws_loss(client_host)
@@ -676,7 +717,17 @@ async def route_motor_maintenance(req: MaintenanceLockRequest):
     """Acquire/release motor maintenance lock (e.g., during kiosk APK updates)."""
     if motor is None:
         raise HTTPException(status_code=503, detail="Motor bridge unavailable")
-    return await motor.set_maintenance_lock(req.locked)
+    try:
+        return await motor.set_maintenance_lock(req.locked)
+    except MotorPortReleasedError as exc:
+        # The lock is set, but no WEIGHT OFF could be sent (Stock mode, weight possibly on):
+        # not acknowledged, so an updater doesn't take it for a safe, locked motor.
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        # E.g. the acquire's WEIGHT OFF failed (link lost, I/O error): the lock is set, the
+        # weight counts as possibly on (FAULT), and nothing is acknowledged.
+        logger.error("Maintenance lock change failed: %s", exc)
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @app.post("/api/motor/experimental-modes")

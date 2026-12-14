@@ -54,6 +54,14 @@ import { sessionCoordinator } from './services/sessionState';
 import { ACCESSORIES, declarationOwnerOf, declarationRequestOf, expectedAccessoryOf } from './accessories';
 import { ROTATION_REFUSAL_MATCH_MS, rotationWeightHold } from './services/rotationWeight';
 import { homeAssistantBus } from './integrations/homeAssistantBus';
+import {
+  CommandDaemonState,
+  DaemonDecisionRelay,
+  tagDaemonFrame,
+  tagKioskFrame,
+  untaggedFrame,
+  type DaemonLoadRefusal,
+} from './daemonDecision';
 
 export interface SwonalServerOptions {
   port?: number;
@@ -78,6 +86,13 @@ export interface SwonalServerHandle {
  * board-link reconnect) must still reach its sender unmarked, or the kiosk owes nothing for it.
  */
 export const CLIENT_REFUSAL_MATCH_MS = 10_000;
+
+/**
+ * How long a forwarded load's request id is kept to route the daemon's load_applied to its sender: well past the
+ * client's own wait (OWED_LOAD_REFUSAL_MATCH_MS), so a slow write's answer still finds it, and bounded so ids the
+ * daemon never answers don't pile up.
+ */
+export const LOAD_ACK_ROUTE_MS = 60_000;
 
 /**
  * safety_event reasons for a Smart Handle / Bar engage the daemon held instead of a cutout: ACCESSORY_PENDING (an
@@ -226,9 +241,11 @@ export async function createSwonalServer(
   // from it whether the daemon link dropped while it was away (such as a daemon restart it missed). A restart of this
   // server starts a new link too, so it reads as one.
   let daemonLinkId: string | null = null;
-  // Whether the daemon's last frame on its current socket reported its motor-board link down (read from the
-  // daemon's own frames, also while sync telemetry replaces them in latestTelemetry).
-  let daemonBoardLinkLost = false;
+  // The daemon's own state on its current socket (weight on or off, its motor-board link, how fresh): read from its
+  // own frames, also while sync telemetry replaces them in latestTelemetry, for the load checks below.
+  const commandDaemon = new CommandDaemonState();
+  // While a paired kiosk's frames are shown in place of the daemon's, the daemon's decision fields go out on their own.
+  const daemonDecisions = new DaemonDecisionRelay();
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   let closing = false;
@@ -338,6 +355,13 @@ export async function createSwonalServer(
   let lastSetAccessorySender: { client: WebSocket; atMs: number } | null = null;
   // When the server last forwarded each /ws client's set_accessory to the daemon (see relayUnattributedRefusal).
   const lastSetAccessoryForwardAt = new Map<WebSocket, number>();
+  // Each flagged set_weight / set_accessory a /ws client sent naming a request id goes to the daemon under an id of
+  // the server's own (keyed here), never the client's: two clients may name the same id, and each must still get only
+  // its own answer. The daemon's load_applied names the server's id and goes to that client only, naming the
+  // client's own id again. Kept LOAD_ACK_ROUTE_MS, and dropped with the daemon link.
+  const loadAckRoutes = new Map<string, { client: WebSocket; request: string; atMs: number }>();
+  const loadAckPrefix = `srv-${crypto.randomUUID().slice(0, 8)}`;
+  let loadAckCount = 0;
   // The clock these are read on: monotonic, so an NTP sync or a manual clock set between a forward and
   // its refusal can't move the refusal out of its window and send it to its own sender marked as another client's.
   const monoNowMs = () => performance.now();
@@ -380,6 +404,22 @@ export async function createSwonalServer(
       const recent = at !== undefined && now - at >= 0 && now - at <= CLIENT_REFUSAL_MATCH_MS;
       client.send(recent ? own : others);
     }
+  };
+
+  // server-app's own refusal of a load (CommandDaemonState.loadRefusal), coded as the daemon's.
+  const daemonLoadRefusalMessage = (
+    command: 'set_weight' | 'set_accessory',
+    refusal: DaemonLoadRefusal
+  ): Record<string, unknown> => {
+    // The engaged texts as before (a kiosk test quotes the set_weight one).
+    const what = command === 'set_weight' ? 'weight' : 'the attachment';
+    const message =
+      refusal.reason === 'engaged'
+        ? `Cannot change ${what} from remote WebSocket while resistance is engaged`
+        : refusal.reason === 'link_lost'
+          ? 'Refused: motor board link lost (reconnecting)'
+          : `Cannot change ${what} from remote WebSocket: the daemon hasn't reported the weight off just now`;
+    return { type: 'error', code: refusal.code, command, message };
   };
 
   const sendToDaemon = (msg: Record<string, unknown>): boolean => {
@@ -549,6 +589,7 @@ export async function createSwonalServer(
       ws.on('open', () => {
         daemonConnected = true;
         daemonLinkId = crypto.randomUUID();
+        commandDaemon.reset();
         broadcastToClients({ type: 'daemon_status', connected: true, daemonLinkId });
         ws.send(JSON.stringify({ type: 'ping' }));
         syncPersistedExperimentalModesOnReconnect();
@@ -560,12 +601,15 @@ export async function createSwonalServer(
           if (msg.type === 'telemetry') {
             // A Work-In rotation weight the daemon refused goes out on its first frame reading the weight off.
             rotationWeightHold.onDaemonTelemetry(msg, Date.now(), sendToDaemon);
-            daemonBoardLinkLost = msg.link_lost === true;
+            commandDaemon.frame(msg, monoNowMs());
             // Suppress direct/mock daemon telemetry while a paired tablet is streaming live sync telemetry
             if (tonalSyncClients.size > 0 && Date.now() - lastSyncTelemetryAt < 10_000) {
+              // What a browser decides an owed step load from must still be this daemon's (daemonDecision.ts).
+              const decision = daemonDecisions.next(msg, daemonLinkId, monoNowMs());
+              if (decision) broadcastToClients(decision);
               return;
             }
-            latestTelemetry = normalizeTelemetryFrame(msg, latestTelemetry);
+            latestTelemetry = normalizeTelemetryFrame(untaggedFrame(msg), latestTelemetry);
             publishHaState();
           } else if (msg.type === 'error') {
             // A refusal of the server's own Work-In rotation weight holds it for a resend (see RotationWeightHold).
@@ -605,6 +649,20 @@ export async function createSwonalServer(
               }
               return;
             }
+          } else if (msg.type === 'load_applied') {
+            // A flagged load went to the motor (the daemon's write returned): only the client whose load it named (by
+            // the server's own id) is told, with that client's request id. One naming no request, or one this server
+            // didn't forward (its own rotation weight, an older client's), goes to no one.
+            const request = typeof msg.request === 'string' ? msg.request : '';
+            const route = request ? loadAckRoutes.get(request) : undefined;
+            if (route) {
+              loadAckRoutes.delete(request);
+              const age = monoNowMs() - route.atMs;
+              if (age >= 0 && age <= LOAD_ACK_ROUTE_MS && route.client.readyState === WebSocket.OPEN) {
+                route.client.send(JSON.stringify({ ...msg, request: route.request }));
+              }
+            }
+            return;
           } else if (msg.type === 'safety_event') {
             // A Smart Handle / Bar engage the daemon held (HELD_BUTTON_ENGAGE_REASONS) is no cutout: nothing engaged
             // and nothing was cut, so no safety fault or cutout goes to Home Assistant (the kiosk reports none
@@ -632,7 +690,13 @@ export async function createSwonalServer(
               })
               .catch(() => {});
           }
-          broadcastToClients(msg);
+          // A frame says it is this daemon's, on this link (daemonDecision.ts).
+          if (msg.type === 'telemetry') {
+            daemonDecisions.frameRelayed();
+            broadcastToClients(tagDaemonFrame(msg, daemonLinkId));
+          } else {
+            broadcastToClients(msg);
+          }
         } catch {
           // Ignore malformed frame
         }
@@ -641,8 +705,10 @@ export async function createSwonalServer(
       ws.on('close', () => {
         daemonConnected = false;
         daemonLinkId = null;
-        daemonBoardLinkLost = false;
+        commandDaemon.reset();
         daemonWs = null;
+        // A load forwarded on that link is never answered on the next one.
+        loadAckRoutes.clear();
         // A rotation weight held for this link never goes out on the next one (see daemonDisconnected).
         rotationWeightHold.daemonDisconnected();
         broadcastToClients({ type: 'daemon_status', connected: false, daemonLinkId: null });
@@ -764,25 +830,41 @@ export async function createSwonalServer(
           // off to switch it).
           const clientFlagged =
             (type === 'set_weight' || type === 'set_accessory') && msg.require_disengaged === true;
-          // A flagged set_accessory gets the same two cached checks as any set_weight (below), so a daemon
-          // older than the flag (v2.10.0) never switches the attachment under load or with its board link
-          // down. An unflagged one is the kiosk touchscreen's own pick or engage handoff, sent here while the
-          // kiosk's local daemon link is down: the daemon turns the weight off first and runs the enable behind
-          // it on the attachment shown, as it does over the kiosk's local link.
+          // A flagged set_accessory gets the same check against the daemon's own state as any set_weight
+          // (below), so a daemon older than the flag (v2.10.0) never switches the attachment under load or with
+          // its board link down. An unflagged one is the kiosk touchscreen's own pick or engage handoff, sent here
+          // while the kiosk's local daemon link is down: the daemon turns the weight off first and runs the enable
+          // behind it on the attachment shown, as it does over the kiosk's local link.
+          // A flagged weight names what it is for, as this server commits it: the lifter and the workout (null: Free
+          // Lift). Checked on receipt: refused if either isn't the current one here (a switch or another workout
+          // committed while it was on its way), never forwarded, and its request never routed, so no load_applied can
+          // report it loaded. A weight forwarded before such a change isn't undone by it. Not passed on to the daemon.
+          const forUserId = msg.forUserId;
+          const forSessionId = msg.forSessionId;
+          delete msg.forUserId;
+          delete msg.forSessionId;
+          const current = sessionCoordinator.getState();
+          if (
+            type === 'set_weight' &&
+            clientFlagged &&
+            ((typeof forUserId === 'string' && forUserId !== current.activeUserId) ||
+              ((typeof forSessionId === 'string' || forSessionId === null) && forSessionId !== current.activeSessionId))
+          ) {
+            console.warn('[ws] refused a step weight for a lifter or workout no longer current');
+            client.send(
+              JSON.stringify({
+                type: 'error',
+                code: 'NOT_CURRENT',
+                command: 'set_weight',
+                message: 'Refused: another lifter or workout is current',
+              })
+            );
+            return;
+          }
           if (type === 'set_accessory' && clientFlagged && daemonConnected) {
-            const code = latestTelemetry.weight_enabled ? 'ENGAGED' : daemonBoardLinkLost ? 'LINK_LOST' : null;
-            if (code) {
-              client.send(
-                JSON.stringify({
-                  type: 'error',
-                  code,
-                  command: 'set_accessory',
-                  message:
-                    code === 'ENGAGED'
-                      ? 'Cannot change the attachment from remote WebSocket while resistance is engaged'
-                      : 'Refused: motor board link lost (reconnecting)',
-                })
-              );
+            const refusal = commandDaemon.loadRefusal(monoNowMs());
+            if (refusal) {
+              client.send(JSON.stringify(daemonLoadRefusalMessage('set_accessory', refusal)));
               return;
             }
           }
@@ -800,28 +882,25 @@ export async function createSwonalServer(
             // every client with a set_weight forwarded in the last 10 s, and marked to the rest (see
             // relayUnattributedRefusal). With no daemon socket a flagged load is answered LINK_LOST below
             // instead (nothing reached the motor), whatever the last cached frame read.
-            if (latestTelemetry.weight_enabled && (daemonConnected || !clientFlagged)) {
+            // With a daemon socket, the check reads the daemon's own frames (commandDaemon), not latestTelemetry,
+            // which a paired kiosk's frames replace: refused while its last frame reads the weight on, while its
+            // motor-board link is down (the daemon would refuse it LINK_LOST anyway, and one older than the flag
+            // would queue it behind the reconnect; answering here keeps it from dropping a held rotation weight it
+            // never replaces), and while its state is unknown (no frame on this link yet, or none for
+            // DAEMON_STATE_FRESH_MS), as unknown is never taken for off.
+            if (daemonConnected) {
+              const refusal = commandDaemon.loadRefusal(monoNowMs());
+              if (refusal) {
+                client.send(JSON.stringify(daemonLoadRefusalMessage('set_weight', refusal)));
+                return;
+              }
+            } else if (latestTelemetry.weight_enabled && !clientFlagged) {
               client.send(
                 JSON.stringify({
                   type: 'error',
                   code: 'ENGAGED',
                   command: 'set_weight',
                   message: 'Cannot change weight from remote WebSocket while resistance is engaged',
-                })
-              );
-              return;
-            }
-            // The same while the daemon's last frame reports its motor-board link down, flagged or not: the
-            // daemon would refuse it (LINK_LOST) anyway (one older than the flag would queue it behind the
-            // reconnect), and answering here keeps it from dropping a held rotation weight it never replaces.
-            // With no daemon socket, there is no such frame and this check is skipped.
-            if (daemonConnected && daemonBoardLinkLost) {
-              client.send(
-                JSON.stringify({
-                  type: 'error',
-                  code: 'LINK_LOST',
-                  command: 'set_weight',
-                  message: 'Refused: motor board link lost (reconnecting)',
                 })
               );
               return;
@@ -868,14 +947,25 @@ export async function createSwonalServer(
             (type === 'enable_weight' || (type === 'toggle_weight' && !latestTelemetry.weight_enabled)) &&
             latestTelemetry.safety_event
           ) {
+            // Named by its command, so a client never takes it for a load's terminal error (one naming no command).
             client.send(
               JSON.stringify({
                 type: 'error',
+                command: type,
                 message: `Cannot engage weight during active safety event: ${latestTelemetry.safety_event}`,
               })
             );
             return;
           }
+          // The daemon answers a flagged load that went to the motor with load_applied, naming its request: it goes
+          // out under an id of the server's own, so only the client that sent it is told (see the daemon message
+          // handler), whatever id another client names.
+          const loadRequest = clientFlagged ? declarationRequestOf(msg) : '';
+          const ackRequest = loadRequest ? `${loadAckPrefix}-${++loadAckCount}` : '';
+          if (ackRequest) msg.request = ackRequest;
+          // Any other load goes with no request at all: the daemon answers every set_weight (the server flags each
+          // one) naming the request it came with, and a client's own id there could match another client's route.
+          else if (type === 'set_weight' || type === 'set_accessory') delete msg.request;
           const sent = sendToDaemon(msg);
           if (!sent && clientFlagged) {
             // No daemon link, so nothing reached the motor: answered like the daemon's LINK_LOST refusal, to the
@@ -896,6 +986,13 @@ export async function createSwonalServer(
           if (sent && type === 'set_accessory' && clientFlagged) {
             lastSetAccessorySender = { client, atMs: monoNowMs() };
             lastSetAccessoryForwardAt.set(client, lastSetAccessorySender.atMs);
+          }
+          if (sent && ackRequest) {
+            const nowMs = monoNowMs();
+            for (const [request, route] of loadAckRoutes) {
+              if (nowMs - route.atMs > LOAD_ACK_ROUTE_MS) loadAckRoutes.delete(request);
+            }
+            loadAckRoutes.set(ackRequest, { client, request: loadRequest, atMs: nowMs });
           }
           if (sent && type === 'set_weight') {
             rotationWeightHold.otherSetWeightSent();
@@ -1003,8 +1100,9 @@ export async function createSwonalServer(
           client.send(JSON.stringify({ type: 'pong', serverTimeMs: Date.now() }));
         } else if (type === 'telemetry') {
           lastSyncTelemetryAt = Date.now();
-          latestTelemetry = normalizeTelemetryFrame(msg, latestTelemetry);
-          broadcastToClients(latestTelemetry);
+          latestTelemetry = normalizeTelemetryFrame(untaggedFrame(msg), latestTelemetry);
+          // The kiosk's frame, not the daemon's, though merged over its last one (daemonDecision.ts).
+          broadcastToClients(tagKioskFrame(latestTelemetry));
           publishHaState();
         } else if (type === 'session_event' && typeof msg.eventType === 'string') {
           void homeAssistantBus.publishSessionEvent(
