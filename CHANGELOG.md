@@ -2,6 +2,13 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.34.2](https://github.com/brombomb/swonal-ui/compare/v2.34.1...v2.34.2) (2026-12-14)
+
+
+### Bug Fixes
+
+* **kiosk:** never load a guessed AUTO weight before the saved ones are read ([#281](https://github.com/brombomb/swonal-ui/issues/281)) ([501afad](https://github.com/brombomb/swonal-ui/commit/501afad02b351d0ff876da122de32272719cfeb9))
+
 ## [2.34.1](https://github.com/brombomb/swonal-ui/compare/v2.34.0...v2.34.1) (2026-12-14)
 
 
