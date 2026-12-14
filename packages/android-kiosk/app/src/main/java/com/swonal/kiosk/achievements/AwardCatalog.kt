@@ -12,11 +12,21 @@ object AwardCatalog {
     /**
      * A ladder of [tierCount] fixed tiers: tier `t` (1-based) is reached at `thresholds[t - 1]` and is
      * worth `points[t - 1]`. After the top tier, an [endlessStep] ladder repeats every [endlessStep] for
-     * [ENDLESS_POINTS] each, up to [MAX_ENDLESS_REPEATS] repeats. Both arrays are copied and validated on
-     * construction and never exposed, so no caller can change the catalog; read it with [thresholdOf]
-     * and [pointsOf].
+     * [repeatPoints] each, up to [MAX_ENDLESS_REPEATS] repeats; a ladder has both [endlessStep] and
+     * [repeatPoints] or neither. The two arrays are copied and validated on construction and never
+     * exposed, so no caller can change the catalog; read it with [thresholdOf] and [pointsOf].
+     *
+     * The catalog pays a repeat at the top tier's rate: `repeatPoints / endlessStep` equals the top tier's
+     * points over its gap from the tier below (checked by `AwardEngineTest`).
      */
-    class Ladder(val id: AwardId, thresholds: LongArray, points: IntArray, val endlessStep: Long?) {
+    class Ladder(
+        val id: AwardId,
+        thresholds: LongArray,
+        points: IntArray,
+        val endlessStep: Long?,
+        /** Points for each endless repeat; set exactly when [endlessStep] is. */
+        val repeatPoints: Int?
+    ) {
         private val thresholds: LongArray = thresholds.copyOf()
         private val points: IntArray = points.copyOf()
 
@@ -30,6 +40,8 @@ object AwardCatalog {
             require((1 until t.size).all { t[it] > t[it - 1] }) { "thresholds must rise" }
             require(p.all { it >= 0 }) { "points can't be negative" }
             require(endlessStep == null || endlessStep > 0) { "the endless step must be positive" }
+            require((endlessStep == null) == (repeatPoints == null)) { "an endless step needs repeat points, and only it does" }
+            require(repeatPoints == null || repeatPoints >= 0) { "repeat points can't be negative" }
         }
 
         /**
@@ -44,16 +56,13 @@ object AwardCatalog {
             return if (repeat > MAX_ENDLESS_REPEATS) null else thresholds.last() + repeat * step
         }
 
-        /** Points for [tier]: its own points, [ENDLESS_POINTS] for an endless repeat, null when [thresholdOf] is null. */
+        /** Points for [tier]: its own points, [repeatPoints] for an endless repeat, null when [thresholdOf] is null. */
         fun pointsOf(tier: Int): Int? = when {
             thresholdOf(tier) == null -> null
             tier <= points.size -> points[tier - 1]
-            else -> ENDLESS_POINTS
+            else -> repeatPoints
         }
     }
-
-    /** Points for each endless repeat after a ladder's top tier. */
-    const val ENDLESS_POINTS = 250
 
     /**
      * Guard against corrupt values (e.g. a 1e15 lb set): no ladder awards more endless repeats than this.
@@ -65,23 +74,55 @@ object AwardCatalog {
         AwardId.TOTAL_WEIGHT,
         longArrayOf(10_000, 100_000, 500_000, 1_000_000, 2_500_000, 5_000_000),
         intArrayOf(10, 25, 75, 100, 150, 250),
-        endlessStep = 1_000_000
+        endlessStep = 1_000_000,
+        repeatPoints = 100
     )
     val WORKOUTS = Ladder(
         AwardId.WORKOUTS,
         longArrayOf(1, 10, 50, 100, 250, 500),
         intArrayOf(10, 25, 75, 100, 150, 250),
-        endlessStep = 100
+        endlessStep = 100,
+        repeatPoints = 100
     )
 
     /** Longest run of consecutive weeks with a workout. */
-    val WEEKLY_STREAK = Ladder(AwardId.WEEKLY_STREAK, longArrayOf(4, 12, 26, 52), intArrayOf(25, 75, 150, 250), endlessStep = 26)
-    val PRS_SET = Ladder(AwardId.PRS_SET, longArrayOf(10, 50, 100, 250), intArrayOf(25, 75, 150, 250), endlessStep = 100)
-    val EXERCISES_TRIED = Ladder(AwardId.EXERCISES_TRIED, longArrayOf(5, 15, 30, 50), intArrayOf(10, 25, 75, 150), endlessStep = null)
-    val REPS = Ladder(AwardId.REPS, longArrayOf(1_000, 10_000, 50_000, 100_000), intArrayOf(25, 75, 150, 250), endlessStep = 50_000)
+    val WEEKLY_STREAK = Ladder(
+        AwardId.WEEKLY_STREAK,
+        longArrayOf(4, 12, 26, 52),
+        intArrayOf(25, 75, 150, 250),
+        endlessStep = 26,
+        repeatPoints = 250
+    )
+    val PRS_SET = Ladder(
+        AwardId.PRS_SET,
+        longArrayOf(10, 50, 100, 250),
+        intArrayOf(25, 75, 150, 250),
+        endlessStep = 150,
+        repeatPoints = 250
+    )
+    val EXERCISES_TRIED = Ladder(
+        AwardId.EXERCISES_TRIED,
+        longArrayOf(5, 15, 30, 50),
+        intArrayOf(10, 25, 75, 150),
+        endlessStep = null,
+        repeatPoints = null
+    )
+    val REPS = Ladder(
+        AwardId.REPS,
+        longArrayOf(1_000, 10_000, 50_000, 100_000),
+        intArrayOf(25, 75, 150, 250),
+        endlessStep = 50_000,
+        repeatPoints = 250
+    )
 
     /** Heaviest single set (lb), bodyweight exercises and 0-rep sets excluded. */
-    val HEAVY_HITTER = Ladder(AwardId.HEAVY_HITTER, longArrayOf(100, 150, 200), intArrayOf(25, 50, 100), endlessStep = null)
+    val HEAVY_HITTER = Ladder(
+        AwardId.HEAVY_HITTER,
+        longArrayOf(100, 150, 200),
+        intArrayOf(25, 50, 100),
+        endlessStep = null,
+        repeatPoints = null
+    )
 
     /** Every ladder, in [AwardId] declaration order (for screens that list them all). */
     val LADDERS: List<Ladder> = listOf(TOTAL_WEIGHT, WORKOUTS, WEEKLY_STREAK, PRS_SET, EXERCISES_TRIED, REPS, HEAVY_HITTER)

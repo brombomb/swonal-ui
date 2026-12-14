@@ -47,7 +47,8 @@ import java.util.TimeZone
 /**
  * The small flame + "N" on the active lifter's profile pill: their current weekly streak, read with
  * History's own [historyWeeklyStreakFor] (as History's Summary tile does) so the two always agree.
- * Shown only while "Try new History" is on and the streak is at least 1 week. No score on the main screen.
+ * Shown only while the streak is at least 1 week. The Strength Score badge ([StrengthBadge]) sits
+ * before it on the same pill.
  *
  * The flame is added to the pill after the pills are built ([onPillsRebuilt]) and whenever a new
  * streak arrives ([show]); it never lives in the pill builder, which may also build menu rows.
@@ -76,7 +77,7 @@ object StreakFlame {
     private const val HOUR_MS = 60L * 60 * 1000
     private const val MIN_TICK_MS = 1_000L
 
-    private const val FLAME_VIEW_TAG = "streak_flame"
+    internal const val FLAME_VIEW_TAG = "streak_flame"
     private const val ICON_DP = 14
     private const val ICON_GAP_DP = 3
     private const val MARGIN_START_DP = 8

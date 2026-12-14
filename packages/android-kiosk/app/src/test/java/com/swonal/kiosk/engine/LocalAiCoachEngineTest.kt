@@ -1,9 +1,15 @@
 package com.swonal.kiosk.engine
 
 import com.swonal.kiosk.db.SwonalDatabase
+import com.swonal.kiosk.model.CoachSuggestedAction
+import com.swonal.kiosk.model.WeightLimits
+import com.swonal.kiosk.net.SwonalRepository
+import com.swonal.kiosk.ui.views.DialTap
+import com.swonal.kiosk.ui.views.dialTapAction
 import com.swonal.kiosk.util.CryptoCompat
 import com.swonal.kiosk.util.PlaintextTestCipher
 import com.swonal.kiosk.util.UrlSecurity
+import java.io.File
 import kotlinx.coroutines.runBlocking
 import okhttp3.Dns
 import okhttp3.Interceptor
@@ -132,6 +138,127 @@ class LocalAiCoachEngineTest {
             }
         listOf("weight on", "engage weight", "toggle weight", "Form cue?", "track it", "drop 5 pounds", "")
             .forEach { assertFalse(LocalAiCoachEngine.isDisengageCommand(it), it) }
+    }
+
+    @Test
+    fun `ask carries a weight target and replies with what a tap does`() = runBlocking {
+        val coach = LocalAiCoachEngine(lifterDb("LB"), PlaintextTestCipher)
+        val target = coach.ask("u-1", "set weight to forty five pounds", currentWeightLb = 30.0)
+        assertEquals(CoachSuggestedAction(type = "set_weight_target", weightLb = 45.0, label = "Set Weight to 45 lb"), target.suggestedAction)
+        assertEquals("Tap to set 45 LB.", target.reply)
+        assertEquals("The dial allows 5–200 LB. Tap to set 200 LB.", coach.ask("u-1", "set weight to 250").reply)
+
+        val add = coach.ask("u-1", "add 5 pounds", currentWeightLb = 45.0)
+        assertEquals("Tap the button for 5 LB more.", add.reply)
+        val drop = coach.ask("u-1", "drop 5 pounds", currentWeightLb = 45.0)
+        assertEquals("Tap the button for 5 LB less.", drop.reply)
+    }
+
+    @Test
+    fun `a weight target stays inside the daemon's range`() = runBlocking {
+        val coach = LocalAiCoachEngine(lifterDb("LB"), PlaintextTestCipher)
+        val target = coach.ask("u-1", "set weight to 100", weightLimits = WeightLimits(minLb = 5.0, maxLb = 60.0))
+        assertEquals(60.0, target.suggestedAction?.weightLb)
+        assertEquals("The dial allows 5–60 LB. Tap to set 60 LB.", target.reply)
+    }
+
+    @Test
+    fun `a capped voice step says so, and labels show what is sent in the lifter's unit`() = runBlocking {
+        val coach = LocalAiCoachEngine(lifterDb("LB"), PlaintextTestCipher)
+        val capped = coach.ask("u-1", "add 50 pounds", currentWeightLb = 45.0)
+        assertEquals("Coach steps are capped at 20 LB. Tap the button for 20 LB more.", capped.reply)
+        assertEquals("Add +20 lb", capped.suggestedAction?.label)
+        assertEquals(20.0, capped.suggestedAction?.deltaLb)
+
+        val kilos = LocalAiCoachEngine.detectVoiceCommand("add 5 kilos")
+        assertEquals("Add +11 lb", kilos?.label)
+        val kgLifter = LocalAiCoachEngine.detectVoiceCommand("drop 10 pounds", defaultUnit = "KG")
+        assertEquals("Drop -4.5 kg", kgLifter?.label)
+        val kgCapped = LocalAiCoachEngine(lifterDb("KG"), PlaintextTestCipher).ask("u-1", "add 20")
+        assertEquals("Coach steps are capped at 9.1 KG. Tap the button for 9.1 KG more.", kgCapped.reply)
+    }
+
+    @Test
+    fun `a kg weight target reads as the dial and its range show it`() = runBlocking {
+        val kg = LocalAiCoachEngine(lifterDb("KG"), PlaintextTestCipher).ask("u-1", "set weight to 100")
+        assertEquals("The dial allows 2.5–90.5 KG. Tap to set 90.5 KG.", kg.reply)
+        assertEquals("Set Weight to 90.5 kg", kg.suggestedAction?.label)
+        assertEquals("Set 90.5 KG", SwonalRepository.sanitizeCoachAction(kg.suggestedAction, "KG")?.label)
+    }
+
+    @Test
+    fun `local replies never claim the kiosk did something it didn't`() = runBlocking {
+        val coach = LocalAiCoachEngine(lifterDb("LB"), PlaintextTestCipher)
+        val claims = listOf("Setting", "Switched", "Moving", "logged!", "engaged", "skipped", "Switching", "Going back", "Target is now")
+        for (prompt in listOf(
+            "set weight to 50", "add 5", "drop 5", "eccentric mode", "chains mode", "next exercise",
+            "previous exercise", "switch to bench press", "complete set", "skip rest", "weight on", "toggle weight",
+            "weight off", "set weight to 500", "switch to next set", "switch to weight on", "switch to complete set"
+        )) {
+            val reply = coach.ask("u-1", prompt, currentWeightLb = 45.0).reply
+            assertTrue(claims.none { reply.contains(it) }, "$prompt -> $reply")
+            assertTrue(reply.contains("tap ", ignoreCase = true), "$prompt -> $reply")
+            // Heard back by Voice, a reply must ask for nothing: no weight off, and no command to offer again.
+            assertFalse(LocalAiCoachEngine.isDisengageCommand(reply), "$prompt -> $reply")
+            assertNull(LocalAiCoachEngine.detectVoiceCommand(reply), "$prompt -> $reply")
+        }
+    }
+
+    @Test
+    fun `a dial instruction names the dial status its tap needs, and no tap it names engages unasked`() = runBlocking {
+        val coach = LocalAiCoachEngine(lifterDb("LB"), PlaintextTestCipher)
+        val engage = LocalAiCoachEngine.COACH_DIAL_ENGAGE_REPLY
+        val release = LocalAiCoachEngine.COACH_DIAL_RELEASE_REPLY
+        val toggle = LocalAiCoachEngine.COACH_DIAL_TOGGLE_REPLY
+        val change = LocalAiCoachEngine.COACH_DIAL_CHANGE_REPLY
+        assertEquals(engage, coach.ask("u-1", "weight on").reply)
+        assertEquals(toggle, coach.ask("u-1", "toggle weight").reply)
+        // A tap as the dial resolves it, for each status it can show; "away" is a tap off the number.
+        fun tap(on: Boolean, unknown: Boolean, onNumber: Boolean) =
+            dialTapAction(startedForWeightOff = unknown, statusUnknown = unknown, weightEnabled = on, editTap = onNumber)
+        // The dial prints these under its number (LoadDialView.update): TARGET with the weight off, APPLIED with it
+        // on, STATUS UNKNOWN with no motor status.
+        val dial = File("src/main/java/com/swonal/kiosk/ui/views/LoadDialView.kt").readText()
+        assertTrue("if (enabled) \"APPLIED\" else \"TARGET\"" in dial && "UNKNOWN_STATUS_LABEL = \"STATUS UNKNOWN\"" in dial)
+        val off = "When the kiosk's dial reads TARGET under the number"
+        // Engage: only a dial reading TARGET, away from the number; that tap engages (TOGGLE from off).
+        assertTrue(engage.startsWith(off) && "away from the number" in engage, engage)
+        assertEquals(DialTap.TOGGLE, tap(on = false, unknown = false, onNumber = false))
+        // On the number it would open the keypad instead, which the instruction rules out.
+        assertEquals(DialTap.EDIT_WEIGHT, tap(on = false, unknown = false, onNumber = true))
+        // Release: APPLIED or STATUS UNKNOWN; every tap there releases (TOGGLE from on) or is WEIGHT OFF.
+        assertEquals(release, coach.ask("u-1", "weight off").reply)
+        assertTrue(release.startsWith("When the kiosk's dial reads APPLIED or STATUS UNKNOWN under the number"), release)
+        for (onNumber in listOf(false, true)) {
+            assertEquals(DialTap.TOGGLE, tap(on = true, unknown = false, onNumber = onNumber))
+            for (on in listOf(false, true)) assertEquals(DialTap.WEIGHT_OFF, tap(on = on, unknown = true, onNumber = onNumber))
+        }
+        // The release instruction never names the weight-off dial (TARGET), whose tap would engage.
+        assertFalse("TARGET" in release, release)
+        // Toggle: both halves, each with its own label; a weight change: the step buttons, or the number on TARGET.
+        assertTrue(toggle.startsWith(off) && "away from the number to engage" in toggle && "when it reads APPLIED, tap it to release" in toggle, toggle)
+        // A weight change, step buttons included (they change the load live while APPLIED), only on TARGET.
+        assertTrue(change.startsWith("$off, ") && "tapping the number" in change, change)
+        assertFalse(Regex("plus|minus|\\+|-\\d").containsMatchIn(change), change)
+        // None suggests an engage tap for a dial with no status, nor puts "weight" by "on" or "off" (one dropped
+        // word from a phrase Voice acts on).
+        val nearOnOff = Regex("\\bweight\\W+(?:\\w+\\W+)?(?:on|off)\\b", RegexOption.IGNORE_CASE)
+        for (reply in listOf(engage, release, toggle, change)) {
+            assertFalse("UNKNOWN" in reply.substringBefore("to engage", ""), reply)
+            assertNull(nearOnOff.find(reply), reply)
+        }
+        // Heard back by Voice (as it is spoken), none asks for anything: no weight off, no weight on, no command.
+        for (reply in listOf(engage, release, toggle, change)) {
+            for (heard in listOf(reply, LocalAiCoachEngine.spokenCoachText(reply))) {
+                assertFalse(LocalAiCoachEngine.isDisengageCommand(heard), heard)
+                assertNull(LocalAiCoachEngine.detectVoiceCommand(heard), heard)
+            }
+            assertEquals(reply, LocalAiCoachEngine.spokenCoachText(reply))
+        }
+    }
+
+    private suspend fun lifterDb(unit: String): SwonalDatabase = SwonalDatabase(":memory:", PlaintextTestCipher).apply {
+        seedIfEmpty("""{ "users": [ { "id": "u-1", "name": "Alex", "weightUnit": "$unit" } ] }""", includeDemoUsersAndRoutines = true)
     }
 
     @Test
