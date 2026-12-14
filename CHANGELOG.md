@@ -2,6 +2,16 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.34.1](https://github.com/brombomb/swonal-ui/compare/v2.34.0...v2.34.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* give a Work-In partner the next routine step's weight from the Companion and home server ([#273](https://github.com/brombomb/swonal-ui/issues/273)) ([1e89fa3](https://github.com/brombomb/swonal-ui/commit/1e89fa3d18a9d2b1d4bd6542cc37a43395febae5))
+* **kiosk:** log the weight a set was lifted at, and base "+5" on it ([#274](https://github.com/brombomb/swonal-ui/issues/274)) ([ee6dcd1](https://github.com/brombomb/swonal-ui/commit/ee6dcd144c9ef095b35775f39aec3536ae9f4224))
+* **kiosk:** remember AUTO weights for sets logged from the Companion ([#280](https://github.com/brombomb/swonal-ui/issues/280)) ([df4062a](https://github.com/brombomb/swonal-ui/commit/df4062ace05b596322cd8f6433937687afe8e1e4))
+* **web:** load the routine step's weight on a Companion lifter switch ([#278](https://github.com/brombomb/swonal-ui/issues/278)) ([7a4c2a8](https://github.com/brombomb/swonal-ui/commit/7a4c2a8956252f343ae599c04758498f69befc4b))
+
 ## [2.34.0](https://github.com/brombomb/swonal-ui/compare/v2.33.0...v2.34.0) (2026-12-14)
 
 
