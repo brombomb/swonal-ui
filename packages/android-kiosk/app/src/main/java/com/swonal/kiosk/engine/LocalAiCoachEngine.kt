@@ -7,6 +7,7 @@ import com.swonal.kiosk.model.CoachProviderOption
 import com.swonal.kiosk.model.CoachSuggestedAction
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.Units
+import com.swonal.kiosk.model.WeightLimits
 import com.swonal.kiosk.net.SwonalTlsConfig
 import com.swonal.kiosk.util.SecretCipher
 import com.swonal.kiosk.util.UrlSecurity
@@ -57,7 +58,12 @@ data class ExtendedCoachSuggestedAction(
     val mode: String? = null,
     val exerciseQuery: String? = null,
     val enabled: Boolean? = null,
-    val label: String = ""
+    val label: String = "",
+    /**
+     * A spoken weight step larger than the most a coach step may change, or a spoken weight outside
+     * the range the motor allows, brought inside it.
+     */
+    val capped: Boolean = false
 )
 
 /**
@@ -182,15 +188,16 @@ class LocalAiCoachEngine(
         currentWeightLb: Double? = null,
         repCount: Int? = null,
         meanVelocity: Double? = null,
-        velocityDropPct: Double? = null
+        velocityDropPct: Double? = null,
+        weightLimits: WeightLimits = WeightLimits.DEFAULT
     ): CoachAskResponse {
-        val out = askDetailed(userId, prompt, exerciseName, currentWeightLb, repCount, meanVelocity, velocityDropPct)
+        val out = askDetailed(userId, prompt, exerciseName, currentWeightLb, repCount, meanVelocity, velocityDropPct, weightLimits)
         return CoachAskResponse(
             provider = out.provider,
             model = out.model,
             reply = out.reply,
             suggestedAction = out.suggestedAction?.let {
-                CoachSuggestedAction(type = it.type, deltaLb = it.deltaLb, label = it.label)
+                CoachSuggestedAction(type = it.type, deltaLb = it.deltaLb, weightLb = it.targetLb, label = it.label)
             }
         )
     }
@@ -202,9 +209,10 @@ class LocalAiCoachEngine(
         currentWeightLb: Double? = null,
         repCount: Int? = null,
         meanVelocity: Double? = null,
-        velocityDropPct: Double? = null
+        velocityDropPct: Double? = null,
+        weightLimits: WeightLimits = WeightLimits.DEFAULT
     ): JsonObject {
-        val out = askDetailed(userId, prompt, exerciseName, currentWeightLb, repCount, meanVelocity, velocityDropPct)
+        val out = askDetailed(userId, prompt, exerciseName, currentWeightLb, repCount, meanVelocity, velocityDropPct, weightLimits)
         return buildJsonObject {
             put("provider", out.provider)
             put("model", out.model)
@@ -235,6 +243,14 @@ class LocalAiCoachEngine(
         val suggestedAction: ExtendedCoachSuggestedAction?
     )
 
+    /**
+     * The coach's answer to [prompt]. Its suggested action is what the lifter's words ask for
+     * ([detectVoiceCommand]; a weight target kept inside [weightLimits]), whichever provider answers.
+     * The built-in coach's reply to a command never says it was done: it says what tapping the
+     * suggestion does or which kiosk control to tap (the kiosk applies a weight step, a weight target
+     * or a rest skip only on a tap of the suggestion, and drops every other command), in words
+     * [detectVoiceCommand] doesn't read as a command, so Voice hearing the reply asks for nothing.
+     */
     private suspend fun askDetailed(
         userId: String,
         prompt: String,
@@ -242,14 +258,23 @@ class LocalAiCoachEngine(
         currentWeightLb: Double?,
         repCount: Int?,
         meanVelocity: Double?,
-        velocityDropPct: Double?
+        velocityDropPct: Double?,
+        weightLimits: WeightLimits
     ): DetailedAskResult {
         val st = loadStored()
         val user = db.getUserById(userId)
         val unit = if (Units.isKg(user?.weightUnit ?: "LB")) "KG" else "LB"
         val prs = db.listPrs(userId).take(6)
         val recentSessions = db.listSessions(userId, limit = 3)
-        val action = detectVoiceCommand(prompt, defaultUnit = unit)
+        val action = detectVoiceCommand(prompt, defaultUnit = unit)?.let { cmd ->
+            val target = cmd.targetLb
+            if (cmd.type == "set_weight_target" && target != null) {
+                val inRange = weightLimits.clamp(target)
+                cmd.copy(targetLb = inRange, label = weightTargetLabel(inRange, unit), capped = cmd.capped || inRange != target)
+            } else {
+                cmd
+            }
+        }
 
         val contextSummary = listOfNotNull(
             "Lifter: ${user?.name ?: "Athlete"} ($unit).",
@@ -290,24 +315,33 @@ class LocalAiCoachEngine(
 
         // Built-in Offline Local Heuristic Coach
         if (action != null) {
-            val curW = currentWeightLb ?: 45.0
             val reply = when (action.type) {
                 "set_weight_delta" -> {
                     val d = action.deltaLb ?: 0.0
-                    val nextW = (curW + d).coerceIn(Units.MIN_WEIGHT_LB, Units.MAX_WEIGHT_LB)
-                    val verb = if (d > 0) "Adding" else "Dropping"
-                    val absDisplay = Units.formatCompactWeight(abs(d), unit)
-                    "$verb $absDisplay $unit. Target is now ${Units.formatCompactWeight(nextW, unit)} $unit."
+                    val tap = "Tap the button for ${coachWeightText(abs(d), unit)} ${if (d > 0) "more" else "less"}."
+                    if (action.capped) "Coach steps are capped at ${coachWeightText(MAX_VOICE_DELTA_LB, unit)}. $tap" else tap
                 }
-                "set_weight_target" -> "Setting target weight to ${Units.formatCompactWeight(action.targetLb ?: curW, unit)} $unit."
-                "set_mode" -> "Switched to ${(action.mode ?: "standard").lowercase(Locale.US)} mode. Lock in your form!"
-                "set_weight_enabled" -> if (action.enabled == true) "Weight engaged. Control the eccentric and drive hard!" else "Weight off. Great set, catch your breath."
-                "next_exercise" -> "Moving to the next exercise."
-                "prev_exercise" -> "Going back to the previous exercise."
-                "select_exercise" -> "Switching to ${action.exerciseQuery}."
-                "complete_set" -> "Set logged! Solid work, take your rest."
-                "skip_rest" -> "Rest timer skipped. Let's get after this set!"
-                else -> "Got it, ${user?.name ?: "athlete"} — ready to ${action.label.lowercase(Locale.US)}."
+                "set_weight_target" -> action.targetLb?.let { lb ->
+                    val tap = "Tap to set ${coachWeightText(lb, unit, exact = false)}."
+                    if (action.capped) "The dial allows ${weightLimits.rangeLabel(unit)}. $tap" else tap
+                } ?: COACH_DIAL_CHANGE_REPLY
+                // The button's name only: "eccentric mode" would read as the command again.
+                "set_mode" -> "Tap ${modeButtonName(action.mode)} in the mode row."
+                // Each names the dial status its tap needs ([COACH_DIAL_ENGAGE_REPLY]). No weight-off or
+                // weight-on phrase: Voice would act on it, or ask again.
+                "set_weight_enabled" -> if (action.enabled == true) COACH_DIAL_ENGAGE_REPLY else COACH_DIAL_RELEASE_REPLY
+                "toggle_weight" -> COACH_DIAL_TOGGLE_REPLY
+                // In a routine these buttons read Next Step / Prev Step.
+                "next_exercise" -> "Tap Next to move on."
+                "prev_exercise" -> "Tap Prev to go back."
+                // The lifter's words, unless Voice hearing them back would read a command in them.
+                "select_exercise" -> "Tap Routines & Exercises to pick ${action.exerciseQuery}."
+                    .takeIf { detectVoiceCommand(it, unit) == null && !isDisengageCommand(it) }
+                    ?: "Tap Routines & Exercises to pick it."
+                "complete_set" -> "Tap Complete to log the set."
+                "skip_rest" -> "Tap the button to end your rest."
+                // Not the label: Voice hearing it back could read the command again.
+                else -> "Use the kiosk controls for that."
             }
             return DetailedAskResult("local", DEFAULT_LOCAL_MODEL, reply, fallbackReason, action)
         }
@@ -535,7 +569,33 @@ class LocalAiCoachEngine(
          * "stop weight release" from "Stop, rack it".
          */
         private const val SPOKEN_DISENGAGE_REPLACEMENT = "motor off"
-        private const val MAX_VOICE_DELTA_LB = 20.0
+
+        /*
+         * What a tap on the load dial does depends on what it shows ([dialTapAction]): with the weight off
+         * ("TARGET" under the number), a tap on the number opens the keypad and anywhere else engages; with the
+         * weight on ("APPLIED"), any tap releases; with no motor status ("STATUS UNKNOWN", "--"), any tap is
+         * WEIGHT OFF. So each reply below names the label its tap needs, as the dial prints it, and none
+         * suggests an engage while the status is unknown. The labels, not the pill's words: "weight" next to
+         * "on" or "off", even as "the weight is off", is one dropped word from a phrase Voice acts on.
+         */
+        /** Engage: only from a dial reading TARGET, away from the number (which opens the keypad). */
+        const val COACH_DIAL_ENGAGE_REPLY =
+            "When the kiosk's dial reads TARGET under the number, tap it away from the number to engage."
+        /** Release: a tap on a dial reading APPLIED, or STATUS UNKNOWN, where any tap is WEIGHT OFF. */
+        const val COACH_DIAL_RELEASE_REPLY =
+            "When the kiosk's dial reads APPLIED or STATUS UNKNOWN under the number, tap it to release."
+        const val COACH_DIAL_TOGGLE_REPLY =
+            "When the kiosk's dial reads TARGET under the number, tap it away from the number to engage; when it reads APPLIED, tap it to release."
+        /**
+         * A weight change: the weight step buttons or the number (the keypad), both only while the dial reads
+         * TARGET: the steppers, and the EXTRA LOAD buttons beside them, change the load live while it reads
+         * APPLIED, and a tap just off the number engages. No button labels ("+5" read aloud would be heard as
+         * a weight step). Reached only for a weight target with no weight.
+         */
+        const val COACH_DIAL_CHANGE_REPLY =
+            "When the kiosk's dial reads TARGET under the number, change the weight with the weight step buttons or by tapping the number."
+        /** The most one coach weight step changes the load, either way (the kiosk's cap too). */
+        const val MAX_VOICE_DELTA_LB = 20.0
         private val SELECT_EX_REGEX = Regex(
             "^(?:switch\\s+(?:exercise\\s+|workout\\s+|movement\\s+)?to|change\\s+(?:exercise\\s+|workout\\s+|movement\\s+)?to|select\\s+exercise|load\\s+exercise|start\\s+exercise|do)\\s+(.+)$",
             RegexOption.IGNORE_CASE
@@ -577,15 +637,36 @@ class LocalAiCoachEngine(
         private fun roundHalfLb(lb: Double): Double =
             kotlin.math.round(lb * 2.0) / 2.0
 
-        private fun toCanonicalDeltaLb(spokenVal: Double, unit: String): Double {
-            val rawLb = if (unit == "KG") spokenVal * Units.KG_TO_LB else spokenVal
-            return roundHalfLb(rawLb).coerceIn(0.5, MAX_VOICE_DELTA_LB)
+        /** [spokenVal] in [unit] as pounds, to the nearest half pound. */
+        private fun spokenLb(spokenVal: Double, unit: String): Double =
+            roundHalfLb(if (unit == "KG") spokenVal * Units.KG_TO_LB else spokenVal)
+
+        private fun toCanonicalDeltaLb(spokenVal: Double, unit: String): Double =
+            spokenLb(spokenVal, unit).coerceIn(0.5, MAX_VOICE_DELTA_LB)
+
+        /**
+         * [weightLb] as the coach shows it to a lifter who uses [unit]: "5 LB", or kg. A step ([exact])
+         * shows kg to the tenth ("2.3 KG"), so a half-pound step never reads as 0 kg; a weight
+         * (`exact = false`) is rounded as the dial and its range show it.
+         */
+        fun coachWeightText(weightLb: Double, unit: String, exact: Boolean = true): String =
+            "${Units.formatCompactWeight(weightLb, unit, exact)} ${if (Units.isKg(unit)) "KG" else "LB"}"
+
+        private fun weightTargetLabel(targetLb: Double, unit: String): String =
+            "Set Weight to ${coachWeightText(targetLb, unit, exact = false).lowercase(Locale.US)}"
+
+        /** The kiosk's mode-row button for [mode] ([detectVoiceCommand]'s `set_mode`). */
+        private fun modeButtonName(mode: String?): String = when (mode) {
+            "ECCENTRIC" -> "Eccentric"
+            "CHAINS" -> "Chains"
+            "SPOTTER" -> "Spotter"
+            "BURNOUT" -> "Burnout"
+            "SMART_FLEX" -> "Smart Flex"
+            else -> "Standard"
         }
 
-        private fun toCanonicalTargetLb(spokenVal: Double, unit: String): Double {
-            val rawLb = if (unit == "KG") spokenVal * Units.KG_TO_LB else spokenVal
-            return roundHalfLb(rawLb).coerceIn(Units.MIN_WEIGHT_LB, Units.MAX_WEIGHT_LB)
-        }
+        private fun toCanonicalTargetLb(spokenVal: Double, unit: String): Double =
+            spokenLb(spokenVal, unit).coerceIn(Units.MIN_WEIGHT_LB, Units.MAX_WEIGHT_LB)
 
         /** [prompt] trimmed and lowercased, without trailing sentence punctuation, as the command regexes expect. */
         private fun normalizeCommandText(prompt: String): String =
@@ -617,33 +698,33 @@ class LocalAiCoachEngine(
                 val rawNum = parseSpokenNumber(m.groupValues[1]) ?: return@let
                 val unit = resolveSpokenUnit(m.groupValues.getOrNull(2), defaultUnit)
                 val deltaLb = toCanonicalDeltaLb(rawNum, unit)
-                val fmt = if (rawNum % 1.0 == 0.0) rawNum.toInt().toString() else rawNum.toString()
                 return ExtendedCoachSuggestedAction(
                     "set_weight_delta",
                     deltaLb = deltaLb,
-                    label = "Add +$fmt ${unit.lowercase(Locale.US)}"
+                    label = "Add +${coachWeightText(deltaLb, defaultUnit).lowercase(Locale.US)}",
+                    capped = spokenLb(rawNum, unit) > MAX_VOICE_DELTA_LB
                 )
             }
             DROP_REGEX.find(q)?.let { m ->
                 val rawNum = parseSpokenNumber(m.groupValues[1]) ?: return@let
                 val unit = resolveSpokenUnit(m.groupValues.getOrNull(2), defaultUnit)
                 val deltaLb = -toCanonicalDeltaLb(rawNum, unit)
-                val fmt = if (rawNum % 1.0 == 0.0) rawNum.toInt().toString() else rawNum.toString()
                 return ExtendedCoachSuggestedAction(
                     "set_weight_delta",
                     deltaLb = deltaLb,
-                    label = "Drop -$fmt ${unit.lowercase(Locale.US)}"
+                    label = "Drop -${coachWeightText(-deltaLb, defaultUnit).lowercase(Locale.US)}",
+                    capped = spokenLb(rawNum, unit) > MAX_VOICE_DELTA_LB
                 )
             }
             TARGET_REGEX.find(q)?.let { m ->
                 val rawNum = parseSpokenNumber(m.groupValues[1]) ?: return@let
                 val unit = resolveSpokenUnit(m.groupValues.getOrNull(2), defaultUnit)
                 val targetLb = toCanonicalTargetLb(rawNum, unit)
-                val fmt = if (rawNum % 1.0 == 0.0) rawNum.toInt().toString() else rawNum.toString()
                 return ExtendedCoachSuggestedAction(
                     "set_weight_target",
                     targetLb = targetLb,
-                    label = "Set Weight to $fmt ${unit.lowercase(Locale.US)}"
+                    label = weightTargetLabel(targetLb, defaultUnit),
+                    capped = targetLb != spokenLb(rawNum, unit)
                 )
             }
 

@@ -436,6 +436,8 @@ export interface CoachSuggestedAction {
   exerciseQuery?: string;
   enabled?: boolean;
   label: string;
+  /** Companion only: the weight a voice mode change's button names, when the new mode changes the current one. */
+  offeredLb?: number;
 }
 
 export interface AiCoachPublicConfig {
