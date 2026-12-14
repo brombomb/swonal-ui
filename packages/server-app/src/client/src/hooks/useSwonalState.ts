@@ -1739,8 +1739,8 @@ export function useSwonalState() {
             setSessionState((prev) => ({ ...prev, queuedWorkout: msg.workout }));
           } else if (msg.type === 'safety_event') {
             // A Smart Handle / Bar engage the daemon held (ACCESSORY_PENDING, STEP_LOAD_PENDING,
-            // MODE_SWITCH_IN_PROGRESS): no cutout (nothing engaged, nothing was cut), so no banner or cutout cue,
-            // as on the kiosk; the lifter is told why.
+            // MODE_SWITCH_IN_PROGRESS): held, not cut (the daemon's weight off for the press is best effort), so no
+            // banner or cutout cue, as on the kiosk; the lifter is told why.
             const held = heldButtonEngageNotice(msg, accessoryDeclaration.current);
             if (held) {
               showMotorNotice(held);

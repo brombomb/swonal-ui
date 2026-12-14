@@ -13696,8 +13696,13 @@ def _fake_ble():
     return ble
 
 
-def _hw_bridge(ctrl) -> MotorBridge:
-    return MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+def _hw_bridge(ctrl, tmp_path=None) -> MotorBridge:
+    """A live-mode bridge on a fake controller. Pass tmp_path for a test that declares an attachment,
+    so the declaration is written there and not to the device path (/data/local/...)."""
+    config = make_test_config(mock_mode=False, watchdog_timeout_sec=60.0)
+    if tmp_path is not None:
+        config["daemon"]["expected_accessory_path"] = str(tmp_path / "expected-accessory.json")
+    return MotorBridge(config, controller=ctrl)
 
 
 async def _stop_loop_if_running(bridge: MotorBridge) -> None:
@@ -13943,8 +13948,8 @@ def test_websocket_engage_refused_during_mode_switch_with_error_code(monkeypatch
                         "type": "error",
                         "code": "MODE_SWITCH_IN_PROGRESS",
                         "command": command,
-                        "message": "Refused: mode switch to Custom in progress; the weight "
-                        "stays off until it finishes",
+                        "message": "Refused: mode switch to Custom in progress; Weight On is "
+                        "blocked until it finishes",
                     }
                     assert bridge.weight_enabled is False
                 ws.send_json({"type": "disable_weight"})
@@ -14484,13 +14489,13 @@ async def test_switch_to_stock_from_fault_goes_ahead_unless_the_latch_reads_on(m
 # --- A refused button press is answered with a disengage (tonal-dsx.146) ---
 
 
-async def _refused_press_bridge(monkeypatch, cause: str):
+async def _refused_press_bridge(monkeypatch, cause: str, tmp_path):
     """An idle live-link bridge set up so that a handle press's engage is refused for `cause`.
     The uncommanded-engage guard is kept out of it (only the press's own answer may act)."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     log: list = []
     ctrl = LinkFakeController("ctrl", log)
-    bridge = _hw_bridge(ctrl)
+    bridge = _hw_bridge(ctrl, tmp_path)
     monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 1e9)
     broadcasts = _capture_broadcasts(monkeypatch, bridge)
     await bridge.initialize()
@@ -14515,13 +14520,13 @@ async def _refused_press_bridge(monkeypatch, cause: str):
         ("fault", None),
     ],
 )
-async def test_refused_button_press_turns_off_the_boards_own_engage(monkeypatch, cause, reason):
+async def test_refused_button_press_turns_off_the_boards_own_engage(monkeypatch, tmp_path, cause, reason):
     """Build 16 on a Tonal V1 (12-12, B4.2): a handle press at the end of a switch to Custom
     (after its bring-up had confirmed the weight off) was refused by the switch's hold, but the
     motor board engages by itself on a button-2 press. Nothing answered the press, so ~0.5 s of
     resistance stood, with no app on screen, until the uncommanded-engage guard turned it off.
     Every refused press is now answered with a disengage before the clients are told."""
-    bridge, ctrl, log, broadcasts = await _refused_press_bridge(monkeypatch, cause)
+    bridge, ctrl, log, broadcasts = await _refused_press_bridge(monkeypatch, cause, tmp_path)
     try:
         if cause != "fault":
             # The board engaged by itself on the press. (In FAULT a latch that reads on makes the
@@ -14542,11 +14547,11 @@ async def test_refused_button_press_turns_off_the_boards_own_engage(monkeypatch,
         await _stop_loop(bridge)
 
 
-async def test_refused_press_disengage_goes_past_a_mode_switch_bring_up(monkeypatch):
+async def test_refused_press_disengage_goes_past_a_mode_switch_bring_up(monkeypatch, tmp_path):
     """A press during a switch to Custom's bring-up (it holds the command lock through the board's
     handshake) is refused by the switch's hold, and its disengage goes out at once, past the lock,
     as WEIGHT OFF does: it neither waits for the bring-up nor deadlocks with the switch."""
-    bridge, ctrl, log, broadcasts = await _refused_press_bridge(monkeypatch, "mode_switch")
+    bridge, ctrl, log, broadcasts = await _refused_press_bridge(monkeypatch, "mode_switch", tmp_path)
     entered, release = _held_handshake(ctrl)
     init = asyncio.ensure_future(bridge.initialize(disable_first=True))
     try:
@@ -14570,11 +14575,11 @@ async def test_refused_press_disengage_goes_past_a_mode_switch_bring_up(monkeypa
         await _stop_loop(bridge)
 
 
-async def test_refused_press_sends_nothing_on_a_read_only_link(monkeypatch):
+async def test_refused_press_sends_nothing_on_a_read_only_link(monkeypatch, tmp_path):
     """A read-only daemon (allow_motor_commands False): swolectl refuses disable too, so the
     refused press sends nothing (the refused write would put an idle bridge in FAULT). It is
     still broadcast."""
-    bridge, ctrl, log, broadcasts = await _refused_press_bridge(monkeypatch, "mode_switch")
+    bridge, ctrl, log, broadcasts = await _refused_press_bridge(monkeypatch, "mode_switch", tmp_path)
     try:
         bridge.config["safety"]["allow_motor_commands"] = False
         ctrl._new_sample(device_enabled=True)
@@ -14611,10 +14616,10 @@ async def test_refused_press_on_a_lost_link_neither_writes_nor_waits_for_the_loc
         bridge._cmd_lock.release()
 
 
-async def test_disengage_after_refused_press_never_raises(monkeypatch, caplog):
+async def test_disengage_after_refused_press_never_raises(monkeypatch, tmp_path, caplog):
     """Best effort: a failed disengage is logged (CRITICAL) and reported as not sent, so the button
     handler still tells the clients. The failed write leaves FAULT, as any failed WEIGHT OFF."""
-    bridge, ctrl, log, broadcasts = await _refused_press_bridge(monkeypatch, "mode_switch")
+    bridge, ctrl, log, broadcasts = await _refused_press_bridge(monkeypatch, "mode_switch", tmp_path)
     try:
         def disable_eio():
             ctrl._write("disable_resistance")

@@ -1734,7 +1734,7 @@ class StepChangeWeightOffTest {
             val held = messagesFrom(1) {
                 daemonSends(
                     """{"type":"safety_event","reason":"MODE_SWITCH_IN_PROGRESS","source":"button",""" +
-                        """"message":"Refused: mode switch to Custom in progress; the weight stays off until it finishes",""" +
+                        """"message":"Refused: mode switch to Custom in progress; Weight On is blocked until it finishes",""" +
                         """"timestamp":1.0}"""
                 )
             }
@@ -1747,8 +1747,9 @@ class StepChangeWeightOffTest {
             daemonSends("""{"type":"safety_event","reason":"BAR_TILT","delta":30.0,"timestamp":2.0}""")
             withTimeout(5_000) { while (repo.uiStateFlow.value.safetyEvent == null) delay(20) }
             assertEquals("BAR_TILT", repo.uiStateFlow.value.safetyEvent?.reason)
-            assertTrue(lastLiftMarkedCutout(), "the check above can't see a cutout")
+            // The cue goes out after the cutout is attributed to the lift (the banner goes up before it).
             withTimeout(5_000) { while (SwonalSoundEngine.Cue.SAFETY_CUTOUT !in cues) delay(20) }
+            assertTrue(lastLiftMarkedCutout(), "the check above can't see a cutout")
         } finally {
             collector.cancel()
         }

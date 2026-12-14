@@ -499,7 +499,7 @@ class ModeSwitchEngageRefused(RuntimeError):
     code = "MODE_SWITCH_IN_PROGRESS"
 
     def __init__(self, reason: str) -> None:
-        super().__init__("Refused: %s in progress; the weight stays off until it finishes" % reason)
+        super().__init__("Refused: %s in progress; Weight On is blocked until it finishes" % reason)
         self.reason = reason
 
 

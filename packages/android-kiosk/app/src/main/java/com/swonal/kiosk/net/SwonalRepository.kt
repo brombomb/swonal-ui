@@ -426,9 +426,10 @@ const val STEP_LOAD_PENDING_MESSAGE =
     "The next step's weight loads once this set is logged. Log the set, or tap Weight On to continue this set."
 /**
  * The daemon held a handle / bar button engage: a mode switch (Custom / Stock) is handing the motor over, and every
- * engage is held until it finishes. The daemon turns the weight off on such a press.
+ * engage is held until it finishes. The daemon sends a weight off on such a press (best effort: the message says
+ * the engage is blocked, not that the board is off).
  */
-const val MODE_SWITCH_IN_PROGRESS_MESSAGE = "Mode switch in progress. The weight stays off until it finishes."
+const val MODE_SWITCH_IN_PROGRESS_MESSAGE = "Mode switch in progress. Weight On is blocked until it finishes."
 /**
  * As [STEP_LOAD_PENDING_MESSAGE], once the set is logged: the next step's load is still held back (a lock, a
  * refusal's backoff, a part the motor refused and the kiosk sends again), or sent with no frame showing its
@@ -3909,8 +3910,9 @@ class SwonalRepository(
         if (heldMessage != null) {
             // The daemon refused a handle / bar button engage (the attachment declared for the step shown
             // hasn't reached it yet, a Companion's step load waits for the set shown to be logged, or a mode
-            // switch is under way): nothing engaged, nothing was cut. Not a cutout (no banner to acknowledge, no cutout cue, the
-            // countdown keeps running); just say so.
+            // switch is under way): the engage was held, not cut (the daemon answers the press with a weight
+            // off, best effort). Not a cutout (no banner to acknowledge, no cutout cue, the countdown keeps
+            // running); just say so.
             val now = System.currentTimeMillis()
             if (now - heldPressShownAtMs > 1_000L || event.reason != heldPressShownReason) {
                 heldPressShownAtMs = now

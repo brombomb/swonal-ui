@@ -466,11 +466,12 @@ export const STEP_LOAD_PENDING_FALLBACK =
 
 /** Said for a MODE_SWITCH_IN_PROGRESS hold (the daemon's own message is written for logs). */
 export const MODE_SWITCH_IN_PROGRESS_NOTICE =
-  "The button didn't turn the weight on: a mode switch is in progress. The weight stays off until it finishes.";
+  "The button didn't turn the weight on: a mode switch is in progress. Weight On is blocked until it finishes.";
 
 /**
  * What to tell the lifter about a `safety_event` that is a Smart Handle / Bar engage the daemon held rather than a
- * cutout (the weight was off and stays off, nothing was cut), or null for any other reason (a real cutout).
+ * cutout (the engage was held, not cut; the daemon's weight off for the press is best effort), or null for any
+ * other reason (a real cutout).
  * ACCESSORY_PENDING: [accessoryPendingNotice], [ownDeclaration] being the attachment this client declares.
  * STEP_LOAD_PENDING: the daemon's own message. MODE_SWITCH_IN_PROGRESS: [MODE_SWITCH_IN_PROGRESS_NOTICE].
  */
