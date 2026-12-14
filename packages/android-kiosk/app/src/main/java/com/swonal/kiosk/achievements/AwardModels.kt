@@ -11,7 +11,8 @@ import java.util.TimeZone
 /** Every award, in display order. The first seven are ladders (see [AwardCatalog.LADDERS]); the rest are badges. */
 enum class AwardId {
     TOTAL_WEIGHT, WORKOUTS, WEEKLY_STREAK, PRS_SET, EXERCISES_TRIED, REPS, HEAVY_HITTER,
-    PR_HAUL, BIG_DAY, WORK_IN, FULL_BODY_WEEK, COMEBACK, STRONG_WEEK, MODE_EXPLORER
+    PR_HAUL, BIG_DAY, WORK_IN, FULL_BODY_WEEK, COMEBACK, STRONG_WEEK, MODE_EXPLORER,
+    NEW_HIGH, LEVEL_UP, ANNIVERSARY
 }
 
 /** One workout of the lifter: a live session with ≥1 of their live sets and a readable start. */
@@ -36,8 +37,19 @@ data class AwardWorkout(
      * First live set by any other lifter in the session (the workout's start when none of their set
      * times is readable); null if no other lifter has a live set. The engine only checks presence.
      */
-    val partnerJoinMs: Long?
+    val partnerJoinMs: Long?,
+    /** Per exercise with a set of ≥ 1 rep: its top set, which Level up compares with last time. */
+    val topSets: Map<String, AwardTopSet> = emptyMap()
 )
+
+/**
+ * One exercise's top set in one workout, from its sets with reps ≥ 1 (Level up compares it with the
+ * same exercise's top set last time). A weighted exercise's top set is its heaviest finite weight
+ * ([weightLb]) and the most reps at exactly that weight ([reps]); [weightLb] is null when none of
+ * those sets has a finite weight (corrupt rows), and such a top set never beats or is beaten. A
+ * [bodyweight] exercise's top set is the most reps in one set, whatever its weight ([weightLb] null).
+ */
+data class AwardTopSet(val weightLb: Double?, val reps: Int, val bodyweight: Boolean)
 
 /** One live set of a workout, in logged order (used to cut a workout before/after a set). */
 data class AwardSetRow(
@@ -57,8 +69,9 @@ data class AwardSetRow(
 
 /**
  * Builds a workout from its rows (null when [rows] is empty). Every row counts for every total, 0-rep
- * sets included, and the rep total adds each set's lighter reps; only the heaviest set needs full-weight
- * reps ≥ 1 and a non-bodyweight exercise. A non-finite weight or volume (corrupt row) is ignored; the
+ * sets included, and the rep total adds each set's lighter reps; only the heaviest set and the top sets
+ * ([AwardTopSet]) need full-weight reps ≥ 1 (and read full-weight reps only), and the heaviest set a
+ * non-bodyweight exercise. A non-finite weight or volume (corrupt row) is ignored; the
  * row's other fields still count. Modes count as [addExplorerModes] counts them.
  */
 fun awardWorkoutOf(sessionId: String, startMs: Long, rows: List<AwardSetRow>, partnerJoinMs: Long?): AwardWorkout? {
@@ -70,6 +83,7 @@ fun awardWorkoutOf(sessionId: String, startMs: Long, rows: List<AwardSetRow>, pa
     val exercises = HashSet<String>()
     val groups = HashSet<String?>()
     val modes = HashSet<String>()
+    val tops = HashMap<String, TopSetTally>()
     for (r in rows) {
         reps += HistoryRules.totalReps(r.reps, r.assistedReps)
         if (r.volumeLb.isFinite()) volume += r.volumeLb
@@ -80,8 +94,55 @@ fun awardWorkoutOf(sessionId: String, startMs: Long, rows: List<AwardSetRow>, pa
         exercises += r.exerciseId
         groups += r.catalogGroup
         addExplorerModes(r.mode, modes)
+        if (r.reps >= 1) {
+            val weight = if (r.weightLb.isFinite()) r.weightLb else null
+            tops.getOrPut(r.exerciseId) { TopSetTally() }.add(weight, r.reps, r.reps, r.bodyweight)
+        }
     }
-    return AwardWorkout(sessionId, startMs, rows.size, reps, volume, prs, heaviest, exercises, groups, modes, partnerJoinMs)
+    return AwardWorkout(
+        sessionId, startMs, rows.size, reps, volume, prs, heaviest, exercises, groups, modes, partnerJoinMs,
+        tops.mapValues { it.value.topSet() }
+    )
+}
+
+/**
+ * One exercise's top set in one workout ([AwardTopSet]), built from its sets with reps ≥ 1 one at a
+ * time ([awardWorkoutOf]) or a group of sets at a time (the award read groups them by mode and weight
+ * in SQL). Groups merge exactly as single sets do, so both give the same top set.
+ */
+internal class TopSetTally {
+    private var heaviestLb: Double? = null
+    private var repsAtHeaviest = 0
+    private var mostReps = 0
+    private var bodyweight = false
+
+    /**
+     * Adds sets with reps ≥ 1 of the exercise: their heaviest finite weight [heaviestLb] (null when none
+     * is finite), the most reps at exactly that weight [repsAtHeaviest], and the most reps in any of them
+     * [mostReps]. [bodyweight] is the exercise's catalog flag.
+     */
+    fun add(heaviestLb: Double?, repsAtHeaviest: Int, mostReps: Int, bodyweight: Boolean) {
+        val top = this.heaviestLb
+        if (heaviestLb != null) {
+            if (top == null || heaviestLb > top) {
+                this.heaviestLb = heaviestLb
+                this.repsAtHeaviest = repsAtHeaviest
+            } else if (heaviestLb == top && repsAtHeaviest > this.repsAtHeaviest) {
+                this.repsAtHeaviest = repsAtHeaviest
+            }
+        }
+        if (mostReps > this.mostReps) this.mostReps = mostReps
+        if (bodyweight) this.bodyweight = true
+    }
+
+    fun topSet(): AwardTopSet {
+        val heaviest = heaviestLb
+        return when {
+            bodyweight -> AwardTopSet(null, mostReps, bodyweight = true)
+            heaviest == null -> AwardTopSet(null, 0, bodyweight = false)
+            else -> AwardTopSet(heaviest, repsAtHeaviest, bodyweight = false)
+        }
+    }
 }
 
 /**
