@@ -1,4 +1,4 @@
-import type { AccessoryType, DynamicMode, StepLoadStatus } from '../types';
+import type { AccessoryType, DynamicMode, RoutineStep, StepLoadStatus } from '../types';
 import { setWeightCommand } from './units';
 
 // The motor messages this client sends and what it tells the lifter about the answers. The client only asks: a
@@ -10,6 +10,31 @@ export interface WeightLoad {
   weightLb: number;
   mode: DynamicMode;
   modifierPct: number;
+  /**
+   * An AUTO routine step's exercise and rep goal: a kiosk loads the lifter's own AUTO weight for them (Auto-Adjust),
+   * and [weightLb], the step's own weight, only where it has none to give (Auto-Adjust off, or a kiosk too old to
+   * know AUTO step loads). While it can't tell the lifter's AUTO weight yet it refuses the load (AUTO_UNKNOWN) rather
+   * than load [weightLb]. server-app has no Auto-Adjust, so its flagged set_weight carries the step's own weight.
+   * `oneStepRoutine` (this client's own, not sent): the step is its routine's only one, so that refusal can't be
+   * answered by going to the step again ([AUTO_UNKNOWN_ONE_STEP]).
+   */
+  auto?: { exerciseId: string; targetReps: number; oneStepRoutine?: true };
+}
+
+/** The load a routine [step] asks for: its weight, mode and modifier, and for an AUTO step what picks the lifter's. */
+export function routineStepLoad(
+  step: Pick<RoutineStep, 'targetWeightLb' | 'mode' | 'modifierPct' | 'autoWeight' | 'exerciseId' | 'targetReps'>,
+  routineStepCount?: number
+): WeightLoad {
+  const oneStep = routineStepCount === 1 ? { oneStepRoutine: true as const } : {};
+  return {
+    weightLb: step.targetWeightLb,
+    mode: step.mode,
+    modifierPct: step.modifierPct,
+    ...(step.autoWeight === true
+      ? { auto: { exerciseId: step.exerciseId, targetReps: step.targetReps, ...oneStep } }
+      : {}),
+  };
 }
 
 /** The weight fields for [load], sized as the kiosk sizes them ([setWeightCommand]). */
@@ -43,7 +68,8 @@ export function setAccessoryMessage(accessory: AccessoryType, requireDisengaged 
 /**
  * The step_load asking a kiosk for a step's attachment and weight. The kiosk sends it while the weight is
  * off and owes it while the weight is on, answering with step_load_status for [id]. [userId]: drop it if the
- * active lifter is no longer this one by the time it arrives.
+ * active lifter is no longer this one by the time it arrives. An AUTO step's load ([WeightLoad.auto]) adds
+ * `auto: true` with the step's exerciseId and targetReps; weight_lb stays the step's own weight.
  */
 export function stepLoadMessage(
   id: string,
@@ -57,6 +83,7 @@ export function stepLoadMessage(
     ...(userId ? { userId } : {}),
     ...(accessory ? { accessory } : {}),
     ...(load ? weightFields(load) : {}),
+    ...(load?.auto ? { auto: true, exerciseId: load.auto.exerciseId, targetReps: load.auto.targetReps } : {}),
   };
 }
 
@@ -69,23 +96,58 @@ export function stepLoadStatusNotice(status: Pick<StepLoadStatus, 'state' | 'mes
   return typeof status.message === 'string' && status.message ? status.message : null;
 }
 
+/** A step_load this client sent for the step shown: its id, and how many app loads it had sent then (appLoadSeqRef). */
+export interface SentStepLoad {
+  id: string;
+  seq: number;
+  /** An AUTO step that is its routine's only one, as it was sent ([WeightLoad.auto]). */
+  oneStepRoutine?: true;
+}
+
 /**
  * What a step_load_status does to the notice shown: `{ show }` its message, `'clear'` a step load's notice that no
- * longer holds, or null. Only the answer to this client's newest step load ([newestId]) counts. Once that one is
- * sent, any step load's notice shown ([noticeStepLoadId] not null) is cleared, an older one's too: an owed load it
- * spoke of was replaced by the one that just went out. A notice about something else (a refused manual load) stays.
+ * longer holds, or null. Only the answer to this client's newest step load ([newestId]) counts, except an
+ * AUTO_UNKNOWN refusal (below). Once that one is sent, any step load's notice shown ([noticeStepLoadId] not null) is
+ * cleared, an older one's too: an owed load it spoke of was replaced by the one that just went out. A notice about
+ * something else (a refused manual load) stays.
+ *
+ * `untilStepChanges`: an AUTO step refused because the kiosk can't tell its weight yet (AUTO_UNKNOWN). Nothing was
+ * loaded and nothing loads its AUTO weight later (a lifter switch can still load a weight, DECISIONS.md limit 6),
+ * while the motor is ready to engage on the previous step's load, so the lifter
+ * is told until the step changes, as for a refused step load on server-app (isStepLoadRefusal). A `'clear'` leaves
+ * that kept notice: a newer load for the same step (a lifter switch's weight) doesn't load what the refused one didn't.
+ * For the same reason an AUTO_UNKNOWN refusal of an older load for the step shown ([stepLoads]: the step loads sent for
+ * it) is shown too, even when that newer load was sent before the refusal came back; one for a step the lifter has
+ * left is not, even the newest load when the step change that left it sent none. `sentAtSeq`: the refused load's
+ * own [SentStepLoad.seq], so a newer load sent since doesn't keep the notice past the next step change
+ * (stepChangeClearsStepLoadRefusal). A refused load sent for a routine's only step ([SentStepLoad.oneStepRoutine]):
+ * the kiosk's "go to the step again" can't be done (Next and Prev don't move), so its notice is AUTO_UNKNOWN_ONE_STEP.
  */
 export function stepLoadAnswerEffect(
-  status: Pick<StepLoadStatus, 'id' | 'state' | 'message'>,
+  status: Pick<StepLoadStatus, 'id' | 'state' | 'message' | 'reason'>,
   newestId: string | null,
-  noticeStepLoadId: string | null
-): { show: string } | 'clear' | null {
-  if (status.id === null || status.id !== newestId) return null;
+  noticeStepLoadId: string | null,
+  stepLoads: readonly SentStepLoad[]
+): { show: string; untilStepChanges?: true; sentAtSeq?: number } | 'clear' | null {
+  if (status.id === null) return null;
   const notice = stepLoadStatusNotice(status);
+  if (notice !== null && status.state === 'refused' && status.reason === 'AUTO_UNKNOWN') {
+    // The newest load too, only while it is the step shown's: a step change that sends none leaves it newest.
+    const sent = stepLoads.find((load) => load.id === status.id);
+    if (!sent) return null;
+    return { show: sent.oneStepRoutine ? AUTO_UNKNOWN_ONE_STEP : notice, untilStepChanges: true, sentAtSeq: sent.seq };
+  }
+  if (status.id !== newestId) return null;
   if (notice) return { show: notice };
   return noticeStepLoadId !== null ? 'clear' : null;
 }
 
+/**
+ * An AUTO_UNKNOWN refusal's notice in a one-step routine ([stepLoadAnswerEffect]): the kiosk's own message tells the
+ * lifter to go to the step again, which a routine with no other step can't do.
+ */
+export const AUTO_UNKNOWN_ONE_STEP =
+  "The kiosk was still loading this lifter's AUTO weight, so this step's attachment and weight were not loaded. Set them yourself before lifting.";
 export const ACCESSORY_REFUSED_WEIGHT_ON = 'Turn the weight off first to change the attachment.';
 export const WEIGHT_REFUSED_WEIGHT_ON = 'Turn the weight off first to change the weight.';
 export const LOAD_REFUSED_LINK_LOST = "The motor is reconnecting, so that change didn't load. Try again once it is back.";
