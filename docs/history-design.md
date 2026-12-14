@@ -29,8 +29,9 @@ This project also lays the data groundwork for a future achievements system (not
 - **Lighter reps count in rep totals, not records.** Reps an assist made lighter (`assisted_reps`, as many
   as the 500-rep cap leaves after the full reps) count in every rep total (History, Calendar, Lifetime,
   Summary, Exercise History, awards, the post-workout summary, the shared workout). A set with only
-  lighter reps still counts in volume, the chart's volume and set count, and muscle readiness. Best sets,
-  PRs, records, the chart's best and estimate, and Last Time use full-weight reps only.
+  lighter reps still counts in volume, the chart's volume and set count, and muscle readiness (a workout
+  with no full-weight rep of the exercise has no chart point). Best sets, PRs, records, the chart's best,
+  estimate and most reps, and Last Time use full-weight reps only.
 - **Server copy.** server-app stores the same synced data (set lifter, week start, edits and
   deletion marks) so sync keeps working. No web screens yet. Today sync treats sets as
   append-only on both sides, so edits/deletes need sync changes (PR 14b).
