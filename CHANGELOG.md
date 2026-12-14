@@ -2,6 +2,22 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.34.0](https://github.com/brombomb/swonal-ui/compare/v2.33.0...v2.34.0) (2026-12-14)
+
+
+### New Features
+
+* **kiosk:** New high, Level up and Anniversary awards ([#289](https://github.com/brombomb/swonal-ui/issues/289)) ([5af99ae](https://github.com/brombomb/swonal-ui/commit/5af99ae6c64beba6d5a0d886e822188cab08ea75))
+* **kiosk:** Strength Score over time chart ([#268](https://github.com/brombomb/swonal-ui/issues/268)) ([4f054f3](https://github.com/brombomb/swonal-ui/commit/4f054f36ae6e19bd2d828cf7f4406f885beb95b9))
+* **kiosk:** what counts toward the Strength Score ([#269](https://github.com/brombomb/swonal-ui/issues/269)) ([c439ff4](https://github.com/brombomb/swonal-ui/commit/c439ff4ce9b24e012624ab0cf94811998bda9490))
+
+
+### Bug Fixes
+
+* **kiosk:** color History's Calendar days and body map with one easy-to-read load scale ([#284](https://github.com/brombomb/swonal-ui/issues/284)) ([454be8e](https://github.com/brombomb/swonal-ui/commit/454be8e63f875784840384331ca9fedcf093ece3))
+* **kiosk:** give a Work-In partner the next routine step's exercise, mode and % ([#256](https://github.com/brombomb/swonal-ui/issues/256)) ([51f3a67](https://github.com/brombomb/swonal-ui/commit/51f3a67797d44cfd8975bb82926c7b1e89ffb91d))
+* resolve AUTO step weights when a workout runs from the Companion ([#261](https://github.com/brombomb/swonal-ui/issues/261)) ([e5c8e53](https://github.com/brombomb/swonal-ui/commit/e5c8e53e009f031f70eeca9f306acdc43dd044b8))
+
 ## [2.33.0](https://github.com/brombomb/swonal-ui/compare/v2.32.0...v2.33.0) (2026-12-14)
 
 
