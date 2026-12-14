@@ -134,11 +134,14 @@ class DeviceVolumeController(
      * only for a key that changed the stream ([VolumeKeyAdoption] decides). A stream already at the
      * effective level changes nothing, so it can't turn a mute into a level of 0 that the coach would
      * raise.
+     *
+     * Returns false when Android refused a read, so nothing was saved and the caller may try again;
+     * true once the stream's level is the saved one.
      */
-    fun adoptCurrentLevel() {
-        val current = readIndex() ?: return
-        if (known && current == _state.value.effectiveIndex) return
-        val max = readMaxOrNull() ?: return
+    fun adoptCurrentLevel(): Boolean {
+        val current = readIndex() ?: return false
+        if (known && current == _state.value.effectiveIndex) return true
+        val max = readMaxOrNull() ?: return false
         // restore() never got far enough to load the saved last audible level: load it now, so
         // adopting a key press doesn't overwrite it with nothing.
         if (!known && prefs.deviceVolumeIndex != DeviceVolumePolicy.NONE) {
@@ -153,6 +156,7 @@ class DeviceVolumeController(
         persist(next)
         mirrorSystem(next.effectiveIndex, max)
         publish(next)
+        return true
     }
 
     /**

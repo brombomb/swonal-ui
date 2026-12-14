@@ -25,13 +25,14 @@ class VolumeKeyAdoption(private val volume: DeviceVolumeController) {
 
     /**
      * Call after the window handled the event (posted, so the key's change has landed). Adopts the
-     * stream's level when the key moved it. [pressEnded] is true for the key-up.
+     * stream's level when the key moved it. [pressEnded] is true for the key-up. The press keeps its
+     * starting level until an adoption succeeds, so a later event of the press retries one Android
+     * refused.
      */
     fun afterKey(pressEnded: Boolean) {
         val before = levelBeforePress
         val now = volume.currentStreamIndex()
-        if (before != null && now != null && now != before) {
-            volume.adoptCurrentLevel()
+        if (before != null && now != null && now != before && volume.adoptCurrentLevel()) {
             levelBeforePress = now
         }
         if (pressEnded) levelBeforePress = null
