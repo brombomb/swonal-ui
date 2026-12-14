@@ -1,5 +1,6 @@
 package com.swonal.kiosk.net
 
+import com.swonal.kiosk.achievements.AwardIcons
 import com.swonal.kiosk.achievements.AwardText
 import com.swonal.kiosk.achievements.EarnedAward
 import com.swonal.kiosk.db.SwonalDatabase
@@ -274,7 +275,7 @@ internal class AwardCelebrations(
     private fun show(set: SetToCheck, awards: SetAwards?): Outcome {
         if (awards == null || awards.userId != set.lifterId || awards.sessionId != set.sessionId) return Outcome.NONE
         if (awards.earned.isEmpty()) return Outcome.NONE
-        val lines = awards.earned.map { PrCelebration.AwardLine(awardTitle(it, set.unit), it.points) }
+        val lines = awards.earned.map { PrCelebration.AwardLine(awardTitle(it, set.unit), it.points, AwardIcons.of(it.id)) }
         // Non-null: withAwards returns null only for no awards and no PR event.
         val event = checkNotNull(
             PrCelebration.withAwards(set.prEvent, lines, awards.scoreBefore, awards.scoreAfter, set.lifterName, set.accentHex, set.setId)
