@@ -14,6 +14,7 @@ import {
   safeBaseWeightLb,
   setWeightCommand,
 } from '../src/client/src/utils/units';
+import * as serverUnits from '../src/server/utils/units';
 
 const EXPERIMENTAL_IDS = EXPERIMENTAL_DYNAMIC_MODES.map((m) => m.id);
 const SINGLE_MODES = ['standard', 'eccentric', 'chains', 'spotter', 'burnout', 'smart_flex'];
@@ -169,6 +170,35 @@ describe('client mode helpers read a combined mode by its weight part', () => {
     const missing = undefined as unknown as string;
     expect(modeSupportsModifier(missing)).toBe(false);
     expect(maxModifierPctForMode(missing)).toBe(0);
+  });
+});
+
+describe("server units (Work-In partner load) read a combined mode by its weight part", () => {
+  it('sizes a combined mode as its weight mode', () => {
+    expect(serverUnits.effectiveModifierPct('chains+burnout', 80)).toBe(80);
+    expect(serverUnits.effectiveModifierPct('eccentric+spotter', 80)).toBe(60);
+    expect(serverUnits.effectiveModifierPct('smart_flex+burnout', 80)).toBe(60);
+    expect(serverUnits.safeBaseWeightLb(180, 'chains+burnout', 50)).toBe(serverUnits.safeBaseWeightLb(180, 'chains', 50));
+    expect(serverUnits.isExperimentalSetMode('chains+burnout')).toBe(false);
+  });
+
+  it('gives every existing mode the same % as before, and the same answers as the client', () => {
+    // main's rule before combined modes: Chains 0-100, the other load-adding modes 0-60, the rest 0.
+    const before = (mode: string, pct: number) =>
+      mode === 'chains'
+        ? Math.min(100, Math.max(0, pct))
+        : ['eccentric', 'smart_flex', ...EXPERIMENTAL_IDS].includes(mode)
+          ? Math.min(60, Math.max(0, pct))
+          : 0;
+    for (const mode of [...SINGLE_MODES, ...EXPERIMENTAL_IDS]) {
+      for (const pct of [-5, 0, 25, 60, 80, 120]) {
+        expect(serverUnits.effectiveModifierPct(mode, pct), `${mode} ${pct}`).toBe(before(mode, pct));
+      }
+    }
+    for (const mode of [...SINGLE_MODES, ...EXPERIMENTAL_IDS, ...serverCombos.COMPOSITE_MODES]) {
+      expect(serverUnits.effectiveModifierPct(mode, 80), mode).toBe(effectiveModifierPct(mode, 80));
+      expect(serverUnits.safeBaseWeightLb(190, mode, 80), mode).toBe(safeBaseWeightLb(190, mode, 80));
+    }
   });
 });
 

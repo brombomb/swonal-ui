@@ -38,3 +38,21 @@ internal object KeypadDraft {
         }
     }
 }
+
+/**
+ * The number a keypad shows: it opens on [initial], the first key may start a new number
+ * ([KeypadDraft.next] `startNew`), and later keys edit it.
+ */
+internal class KeypadEntry(initial: String, private val allowDecimal: Boolean, private val maxDigits: Int) {
+    var text: String = initial
+        private set
+
+    private var keyPressed = false
+
+    /** Applies [key] and returns the new [text]. */
+    fun press(key: String): String {
+        text = KeypadDraft.next(text, key, allowDecimal, maxDigits, startNew = !keyPressed)
+        keyPressed = true
+        return text
+    }
+}

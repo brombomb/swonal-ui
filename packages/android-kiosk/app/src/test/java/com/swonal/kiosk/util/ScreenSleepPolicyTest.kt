@@ -3,6 +3,7 @@ package com.swonal.kiosk.util
 import com.swonal.kiosk.util.ScreenSleepPolicy.Decision
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -11,31 +12,65 @@ class ScreenSleepPolicyTest {
     private val minute = 60_000L
 
     @Test
-    fun `off by default and for unknown values`() {
+    fun `off by default and for values outside 0 to 120`() {
         assertEquals(0, ScreenSleepPolicy.normalizeTimeout(0))
-        assertEquals(0, ScreenSleepPolicy.normalizeTimeout(7))
         assertEquals(0, ScreenSleepPolicy.normalizeTimeout(-5))
+        assertEquals(0, ScreenSleepPolicy.normalizeTimeout(121))
+        assertEquals(0, ScreenSleepPolicy.normalizeTimeout(999))
         assertEquals(Decision.Disabled, ScreenSleepPolicy.decide(0, 10 * 60 * minute, blocked = false))
-        assertEquals(Decision.Disabled, ScreenSleepPolicy.decide(7, 10 * 60 * minute, blocked = false))
+        assertEquals(Decision.Disabled, ScreenSleepPolicy.decide(121, 10 * 60 * minute, blocked = false))
     }
 
     @Test
-    fun `settings row cycles through all choices and wraps to Off`() {
-        val seen = mutableListOf<Int>()
-        var current = 0
-        repeat(ScreenSleepPolicy.TIMEOUT_CHOICES_MINUTES.size) {
-            current = ScreenSleepPolicy.nextTimeout(current)
-            seen += current
-        }
-        assertEquals(listOf(5, 10, 15, 30, 60, 0), seen)
-        assertEquals(5, ScreenSleepPolicy.nextTimeout(42))
+    fun `any whole number of minutes from 1 to 120 is kept`() {
+        assertEquals(1, ScreenSleepPolicy.normalizeTimeout(1))
+        assertEquals(7, ScreenSleepPolicy.normalizeTimeout(7))
+        assertEquals(120, ScreenSleepPolicy.normalizeTimeout(120))
+        // Every value the old fixed choices could store survives the upgrade.
+        listOf(5, 10, 15, 30, 60).forEach { assertEquals(it, ScreenSleepPolicy.normalizeTimeout(it)) }
+        assertEquals(Decision.Awake, ScreenSleepPolicy.decide(7, 0L, blocked = false))
+    }
+
+    @Test
+    fun `keypad value is saved as whole minutes, capped at 120`() {
+        assertEquals(0, ScreenSleepPolicy.chooseTimeout(0.0))
+        assertEquals(1, ScreenSleepPolicy.chooseTimeout(1.0))
+        assertEquals(7, ScreenSleepPolicy.chooseTimeout(7.0))
+        assertEquals(120, ScreenSleepPolicy.chooseTimeout(120.0))
+        assertEquals(120, ScreenSleepPolicy.chooseTimeout(121.0))
+        assertEquals(120, ScreenSleepPolicy.chooseTimeout(999.0))
+    }
+
+    @Test
+    fun `keypad rejects negative or non-finite values`() {
+        assertNull(ScreenSleepPolicy.chooseTimeout(-1.0))
+        assertNull(ScreenSleepPolicy.chooseTimeout(Double.NaN))
+        assertNull(ScreenSleepPolicy.chooseTimeout(Double.POSITIVE_INFINITY))
+        assertNull(ScreenSleepPolicy.chooseTimeout(Double.NEGATIVE_INFINITY))
+    }
+
+    @Test
+    fun `quick choices start with Off and stay in range`() {
+        val choices = ScreenSleepPolicy.QUICK_CHOICES_MINUTES
+        assertEquals(listOf(0, 5, 10, 15, 30, 45, 60, 120), choices)
+        choices.forEach { assertEquals(it, ScreenSleepPolicy.normalizeTimeout(it)) }
     }
 
     @Test
     fun `labels`() {
         assertEquals("Off", ScreenSleepPolicy.label(0))
         assertEquals("15 min", ScreenSleepPolicy.label(15))
-        assertEquals("Off", ScreenSleepPolicy.label(3))
+        assertEquals("7 min", ScreenSleepPolicy.label(7))
+        assertEquals("120 min", ScreenSleepPolicy.label(120))
+        assertEquals("Off", ScreenSleepPolicy.label(121))
+    }
+
+    @Test
+    fun `a 1 minute timeout warns at 30 seconds idle and sleeps at 60`() {
+        assertEquals(Decision.Awake, ScreenSleepPolicy.decide(1, 29_999L, blocked = false))
+        assertEquals(Decision.Warning(30), ScreenSleepPolicy.decide(1, 30_000L, blocked = false))
+        assertEquals(Decision.Sleep, ScreenSleepPolicy.decide(1, minute, blocked = false))
+        assertEquals(Decision.Blocked, ScreenSleepPolicy.decide(1, minute, blocked = true))
     }
 
     @Test

@@ -1,17 +1,22 @@
 package com.swonal.kiosk.util
 
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Executes privileged system shell commands via root (su).
  */
 object RootShell {
     private const val TAG = "RootShell"
+
+    /** Starts the su process; a test seam. */
+    internal var startProcess: (Array<String>) -> Process = { Runtime.getRuntime().exec(it) }
 
     suspend fun run(command: String): CommandResult = withContext(Dispatchers.IO) {
         runSync(command)
@@ -89,8 +94,12 @@ object RootShell {
     }
 
     suspend fun runWithTimeout(command: String, timeoutMs: Long): CommandResult? {
+        val started = AtomicReference<Process?>(null)
         val process = try {
-            withContext(Dispatchers.IO) { Runtime.getRuntime().exec(arrayOf("su", "-c", command)) }
+            withContext(Dispatchers.IO) { startProcess(arrayOf("su", "-c", command)).also { started.set(it) } }
+        } catch (e: CancellationException) {
+            started.get()?.let { runCatching { it.destroy() } }
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Failed to run root command: $command", e)
             return CommandResult(EXEC_FAILED, "", e.message ?: "Unknown error")
@@ -106,10 +115,15 @@ object RootShell {
                 CommandResult(OUTCOME_UNKNOWN, "", e.message ?: "Unknown error")
             }
         }
-        return withTimeoutOrNull(timeoutMs) { result.await() } ?: run {
-            Log.w(TAG, "Root command timed out after ${timeoutMs}ms: $command")
+        return try {
+            withTimeoutOrNull(timeoutMs) { result.await() } ?: run {
+                Log.w(TAG, "Root command timed out after ${timeoutMs}ms: $command")
+                runCatching { process.destroy() }
+                null
+            }
+        } catch (e: CancellationException) {
             runCatching { process.destroy() }
-            null
+            throw e
         }
     }
 
