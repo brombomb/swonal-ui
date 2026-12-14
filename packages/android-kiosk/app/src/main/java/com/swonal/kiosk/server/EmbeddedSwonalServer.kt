@@ -1001,7 +1001,8 @@ class EmbeddedSwonalServer(
         const val EXPERIMENTAL_MODES_OFF =
             "Experimental resistance modes are off on the kiosk: pick another mode, or turn them on under Settings > Admin & System"
 
-        private val VALID_WEIGHT_PROFILES = setOf(
+        /** The weight profiles a client may name, in upper case (the daemon takes them in lower case). */
+        internal val VALID_WEIGHT_PROFILES = setOf(
             "STANDARD",
             "ECCENTRIC",
             "CHAINS",

@@ -374,7 +374,7 @@ describe('the web client owes a step load refused while the weight is on (server
     expect(start.replace(/\s+/g, ' ')).toContain('routineStepLoad(firstStep, steps.length), targetUserId, lifterSeq, // The workout this reply started: its session_state may not be here yet. session?.id ?? null );');
     expect(switchUser.indexOf(takenPlain)).toBeGreaterThan(switchUser.indexOf('lifterChosen(userId);'));
     expect(switchUser.indexOf(takenPlain)).toBeLessThan(switchUser.indexOf('await '));
-    expect(switchUser.replace(/\s+/g, ' ')).toContain('modifierPct: telemetry.modifier_pct }, userId, lifterSeq );');
+    expect(switchUser.replace(/\s+/g, ' ')).toContain('const asked = sendStepIntent(null, load, userId, lifterSeq);');
     // On server-app the weight is left out of both the record and the send (weightForChosenLifter).
     const send = callback('sendStepIntent');
     const flagged = send.slice(send.indexOf('// server-app or an older kiosk'));
