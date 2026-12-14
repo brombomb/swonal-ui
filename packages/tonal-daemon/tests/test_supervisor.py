@@ -592,3 +592,41 @@ def test_an_early_return_from_wait_while_the_daemon_lives_is_not_an_exit(rig):
     os.kill(rig.daemon_pids()[0], signal.SIGKILL)
     rig.wait_starts(2, timeout=5)
     assert "daemon exited (status 137, signal 9)" in rig.log_text()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the pids of Windows shells are not the process's")
+@pytest.mark.parametrize("shell", SHELLS)
+def test_the_daemon_is_told_its_supervisor_restarts_it(shell, tmp_path):
+    """The daemon's loop-stall watchdog exits only while SWONAL_SUPERVISED=1 and its parent is
+    SWONAL_SUPERVISOR_PID (motor_bridge.LoopStallWatchdog.restart_blocker())."""
+    stop = tmp_path / "supervisor.stop"
+    # Records what the daemon sees, then ends the run (the stop file: no restart).
+    (tmp_path / "fake_daemon.sh").write_text(
+        'echo "${SWONAL_SUPERVISED-unset} ${SWONAL_SUPERVISOR_PID-unset} $PPID" > seen\n'
+        'touch "%s"\n' % stop
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SWONAL_SUPERVIS")}
+    env.update(
+        SWONAL_DAEMON_DIR=str(tmp_path),  # the supervisor runs the daemon from there
+        SWONAL_DAEMON_LOG=str(tmp_path / "daemon.log"),
+        SWONAL_SUPERVISOR_PIDFILE=str(tmp_path / "supervisor.pid"),
+        SWONAL_SUPERVISOR_STOPFILE=str(stop),
+        SWONAL_DAEMON_CMD="sh fake_daemon.sh",
+        SWONAL_PM=str(tmp_path / "no-pm"),
+    )
+    sup = subprocess.Popen(
+        shell + [str(SUPERVISOR), "run"],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        assert sup.wait(timeout=20) == 0
+    finally:
+        if sup.poll() is None:
+            sup.kill()
+            sup.wait()
+    supervised, supervisor, parent = (tmp_path / "seen").read_text().split()
+    assert supervised == "1"
+    assert supervisor == parent == str(sup.pid)  # the daemon's parent is the supervisor
