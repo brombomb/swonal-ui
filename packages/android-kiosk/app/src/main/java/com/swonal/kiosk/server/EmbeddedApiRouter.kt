@@ -18,6 +18,7 @@ import com.swonal.kiosk.model.PersonalRecord
 import com.swonal.kiosk.model.RoutineSort
 import com.swonal.kiosk.model.SetPlan
 import com.swonal.kiosk.model.SwonalJson
+import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutSession
 import com.swonal.kiosk.model.WorkoutTemplate
@@ -210,7 +211,8 @@ class EmbeddedApiRouter(
         val daemonOk = repo.uiStateFlow.value.daemonConnected || repo.localDaemon.connected.value
         val state = engine.getAppState(daemonOk).copy(
             heartRate = repo.freshLiveHeartRate(),
-            experimentalModesEnabled = repo.prefs.experimentalModesEnabled
+            experimentalModesEnabled = repo.prefs.experimentalModesEnabled,
+            routineModes = Units.ROUTINE_MODES
         )
         return jsonOk(SwonalJson.encodeToString(AppStateResponse.serializer(), state))
     }
@@ -1010,7 +1012,7 @@ class EmbeddedApiRouter(
             }
             m == Method.POST && segs.getOrNull(2) == "config" -> {
                 val b = parseJsonBody(session)
-                val cfg = repo.localAiCoach.setConfig(
+                val cfg = repo.updateCoachConfig(
                     provider = b["provider"]?.jsonPrimitive?.contentOrNull,
                     model = b["model"]?.jsonPrimitive?.contentOrNull,
                     apiKey = b["apiKey"]?.jsonPrimitive?.contentOrNull,

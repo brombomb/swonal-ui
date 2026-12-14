@@ -38,6 +38,11 @@ class StepLoadStatus(
         const val MESSAGE_SENT = "Step load sent"
         const val MESSAGE_SUPERSEDED = "A newer load replaced this step load"
 
+        /** A step load refused ([REASON_INVALID]), attachment and weight, because its mode is experimental and they are off. */
+        const val MESSAGE_EXPERIMENTAL_MODES_OFF =
+            "Experimental resistance modes are off on the kiosk, so this step's attachment and weight were not loaded. " +
+                "Set another mode for this step, or turn them on under Settings > Admin & System."
+
         /** What the Companion shows for [reason]. */
         fun reasonMessage(reason: String): String = when (reason) {
             REASON_ENGAGED -> "Next weight loads when you turn the weight off"

@@ -60,6 +60,8 @@ def _config(allow_motor_commands: bool = True) -> dict:
 
 
 _BOARDS: list = []
+_RX_OTHER_FRAME = SimpleNamespace(message_type=0x1025)  # e.g. electrical telemetry
+_RX_MOTOR_FRAME = SimpleNamespace(message_type=0x1024)
 
 
 @pytest.fixture
@@ -84,6 +86,12 @@ class ProfileBoard:
     whatever the board itself holds (``held``). The board engages with ``held``, whether the
     enable comes from the daemon or from a handle button it handles in firmware
     (press_handle()). Its reader thread streams telemetry at about 50 Hz.
+
+    It keeps the daemon's receive-order record (swonal_rx_order, see _RxOrder) as swolectl's
+    transport and frame callback would: each new sample is one read of 600 bytes issued with
+    nothing waiting, decoding a non-motor frame and then the new motor frame. The first read
+    after a disengage write only sets its mark's threshold, so the second sample after the write
+    is the first the daemon counts as sent after it.
     """
 
     def __init__(
@@ -105,11 +113,14 @@ class ProfileBoard:
         self.disable_takes_effect = True
         self.on_configure = None  # called before a profile write is applied
         self.on_send_raw = None  # called on each raw write (the arm-sensor queries)
+        self.on_disable = None  # called after a disengage write is logged, before it applies
         self.read_only = False  # swolectl's SafetyPolicy refuses every motor command
         self.broken = False
         self.closed = False
         self.telemetry = self._sample(latch_on)
         self._lock = threading.Lock()
+        self.swonal_rx_order = motor_bridge_mod._RxOrder()
+        self.swonal_rx_order.controller = self
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._stream, daemon=True)
         self._thread.start()
@@ -129,7 +140,12 @@ class ProfileBoard:
     def _new_sample(self, latch_on=None) -> None:
         with self._lock:
             on = self.telemetry.device_enabled if latch_on is None else latch_on
+            rx = self.swonal_rx_order
+            rx.on_read_pending(rx.on_read_issue(), 0)  # a read issued with nothing waiting
+            rx.on_read_return(600)
+            rx.on_frame(_RX_OTHER_FRAME)
             self.telemetry = self._sample(on)
+            rx.on_frame(_RX_MOTOR_FRAME)  # stored first, then placed, as swolectl does
 
     def _stream(self) -> None:
         while not self._stop.wait(0.02):
@@ -178,6 +194,8 @@ class ProfileBoard:
 
     def disable_resistance(self):
         self._write("disable_resistance")
+        if self.on_disable is not None:
+            self.on_disable()
         if self.disable_takes_effect:
             self._new_sample(latch_on=False)
         else:
@@ -273,12 +291,9 @@ async def test_reinit_and_stock_to_custom_write_the_minimum_profile(monkeypatch,
             board, name = first, "first"
         mark = len(_writes(log, name))
         await bridge.initialize()
-        # A re-init that finds the weight off (recorded off, latch reading off) sends no
-        # disengage; after Stock nobody knows, so it disengages first.
-        expected = [("configure_resistance", MIN_LB)]
-        if path == "stock_to_custom":
-            expected.insert(0, "disable_resistance")
-        assert _writes(log, name)[mark:] == expected
+        # Every bring-up on a writable link disengages first (#240): a re-init that finds the
+        # weight off too (a redundant disengage is harmless), and after Stock nobody knows.
+        assert _writes(log, name)[mark:] == ["disable_resistance", ("configure_resistance", MIN_LB)]
         assert _is_minimum_standard(board.held)
         assert bridge.state == "IDLE_WEIGHT_OFF"
         assert bridge.target_weight_lb == MIN_LB and bridge.profile_mode == "standard"
@@ -585,9 +600,9 @@ async def test_a_press_during_the_profile_write_that_stays_on_faults_the_bring_u
 
 
 async def _idle_re_init_with_a_press_during_the_profile_write(board, bridge, stick=False):
-    """Start an idle re-init (weight recorded off, latch reading off: no disengage of its own)
-    whose profile write a handle press lands on. Returns the re-init task once the write has
-    gone out, with the worker thread held until release() is called."""
+    """Start an idle re-init (weight recorded off, latch reading off: its own disengage refuses
+    no queued enable) whose profile write a handle press lands on. Returns the re-init task once
+    the write has gone out, with the worker thread held until release() is called."""
     written = threading.Event()
     go_on = threading.Event()
 
@@ -608,7 +623,7 @@ async def _idle_re_init_with_a_press_during_the_profile_write(board, bridge, sti
 
 
 async def test_an_enable_queued_before_a_re_sent_disengage_is_refused(monkeypatch):
-    """An idle re-init sends no disengage of its own, so it doesn't refuse queued enables. A
+    """An idle re-init's own disengage doesn't refuse queued enables (the weight was known off). A
     press during its profile write makes it disengage after all: an enable that was already
     waiting for the lock must then be refused, not engage the board once the re-init ends, and
     so must one asked for while the board's confirmation of that disengage is awaited."""
@@ -629,7 +644,9 @@ async def test_an_enable_queued_before_a_re_sent_disengage_is_refused(monkeypatc
         assert not enable.done()
         release()
         deadline = time.monotonic() + 5.0
-        sent = [("configure_resistance", MIN_LB), "disable_resistance"]
+        # The re-init's own disengage (#240: on a writable link even when idle), the profile,
+        # then the re-sent disengage.
+        sent = ["disable_resistance", ("configure_resistance", MIN_LB), "disable_resistance"]
         while _writes(log, "board")[mark:] != sent:
             assert time.monotonic() < deadline, "the re-sent disengage never went out"
             await asyncio.sleep(0.005)
@@ -641,10 +658,7 @@ async def test_an_enable_queued_before_a_re_sent_disengage_is_refused(monkeypatc
             await enable
         with pytest.raises(RuntimeError, match="turned off"):
             await during
-        assert _writes(log, "board")[mark:] == [
-            ("configure_resistance", MIN_LB),
-            "disable_resistance",
-        ]
+        assert _writes(log, "board")[mark:] == sent
         assert board.telemetry.device_enabled is False
         assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
         await bridge.enable_resistance()  # one asked for after the disengage still engages
@@ -673,7 +687,7 @@ async def test_a_cancelled_re_sent_disengage_keeps_the_weight_possibly_on(monkey
         )
         release()
         deadline = time.monotonic() + 5.0
-        sent = [("configure_resistance", MIN_LB), "disable_resistance"]
+        sent = ["disable_resistance", ("configure_resistance", MIN_LB), "disable_resistance"]
         while _writes(log, "board")[mark:] != sent:
             assert time.monotonic() < deadline, "the re-sent disengage never went out"
             await asyncio.sleep(0.005)
@@ -688,6 +702,61 @@ async def test_a_cancelled_re_sent_disengage_keeps_the_weight_possibly_on(monkey
             await bridge.enable_resistance()
     finally:
         board.on_configure = None
+        await _stop_loop(bridge)
+
+
+async def test_a_weight_off_returning_during_a_cancelled_re_init_keeps_it_possibly_on(monkeypatch):
+    """As above, and a WEIGHT OFF sent past the re-init's lock is still in flight when the
+    re-init is cancelled: it returns during the re-init's cleanup (which waits for it). A
+    returned write is no latch reading, and the latch read on with nothing confirming it off
+    since, so the re-init still ends in FAULT with the weight counted as possibly on (#240's
+    _disengage_unconfirmed_since(), checked after the cleanup)."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 5.0)
+    monkeypatch.setattr(MotorBridge, "UNCOMMANDED_LATCH_GRACE_SEC", 10.0)  # not the guard's
+    log: list = []
+    board = ProfileBoard("board", log)
+    bridge = MotorBridge(_config(), controller=board)
+    await bridge.initialize()
+    off = None
+    held = threading.Event()
+    go_on = threading.Event()
+    try:
+        re_init, release = await _idle_re_init_with_a_press_during_the_profile_write(
+            board, bridge, stick=True
+        )
+        release()
+        deadline = time.monotonic() + 5.0
+        sent = [("configure_resistance", MIN_LB), "disable_resistance"]
+        while _writes(log, "board")[-2:] != sent:
+            assert time.monotonic() < deadline, "the re-sent disengage never went out"
+            await asyncio.sleep(0.005)
+
+        def hold_the_weight_off():
+            held.set()
+            go_on.wait(5.0)
+
+        board.on_disable = hold_the_weight_off
+        off = asyncio.ensure_future(bridge.disable_resistance())  # past the re-init's lock
+        while not held.is_set():
+            assert time.monotonic() < deadline, "the WEIGHT OFF never went out"
+            await asyncio.sleep(0.005)
+        assert not re_init.done()
+        re_init.cancel()
+        asyncio.get_running_loop().call_later(0.1, go_on.set)  # returns during the cleanup
+        with pytest.raises(asyncio.CancelledError):
+            await re_init
+        assert go_on.is_set()  # the cleanup waited for the WEIGHT OFF
+        assert board.telemetry.device_enabled is True
+        assert bridge.state == "FAULT" and bridge.weight_enabled is True
+        with pytest.raises(RuntimeError, match="FAULT"):
+            await bridge.enable_resistance()
+    finally:
+        go_on.set()
+        board.on_disable = None
+        board.on_configure = None
+        if off is not None:
+            await asyncio.gather(off, return_exceptions=True)
         await _stop_loop(bridge)
 
 
@@ -1688,45 +1757,27 @@ async def _experimental_board_back_from_stock(monkeypatch, record_path, log):
     return bridge, after_stock
 
 
-async def test_disabling_experimental_modes_on_an_unverified_link_writes_only_the_minimum(
+async def test_disabling_experimental_modes_on_an_unverified_link_writes_nothing(
     monkeypatch, record_path
 ):
     """After a Stock hand-off the board holds what Stock left, which can be below the daemon's
-    retained experimental target. On a warm board without a record (a link the bring-up itself
-    writes to), turning experimental modes off writes the bring-up's minimum standard profile,
-    never the retained target."""
+    retained experimental target. Turning experimental modes off writes nothing to the motor (as
+    on main: the revert is owed until the next enable), and on an unverified link that enable is
+    refused, so the retained target never reaches that board."""
     log: list = []
     bridge, after_stock = await _experimental_board_back_from_stock(monkeypatch, record_path, log)
     try:
-        after_stock.profile_error = None  # the board takes a write now
+        after_stock.profile_error = None  # the board would take a write now
         mark = len(_writes(log, "after_stock"))
         reply = await bridge.set_experimental_modes_enabled(False)
-        assert _writes(log, "after_stock")[mark:] == [("configure_resistance", MIN_LB)]
-        assert _is_minimum_standard(after_stock.held)
-        assert reply["status"] == "ok" and reply["experimental_modes_enabled"] is False
-        assert "revert_deferred" not in reply
-        assert bridge.target_weight_lb == MIN_LB and bridge.profile_mode == "standard"
-        assert bridge._pending_experimental_revert is False
-        assert bridge.state == "FAULT"  # the firmware is still not verified
-    finally:
-        await _stop_loop(bridge)
-
-
-async def test_a_minimum_revert_that_fails_on_an_unverified_link_is_deferred(
-    monkeypatch, record_path
-):
-    log: list = []
-    bridge, after_stock = await _experimental_board_back_from_stock(monkeypatch, record_path, log)
-    try:
-        mark = len(_writes(log, "after_stock"))
-        reply = await bridge.set_experimental_modes_enabled(False)  # the write fails again
-        assert _writes(log, "after_stock")[mark:] == [("configure_resistance", MIN_LB)]
+        assert _writes(log, "after_stock")[mark:] == []
         assert after_stock.held.base_tenths_lb == 200  # what Stock left
         assert reply["status"] == "ok" and reply["experimental_modes_enabled"] is False
-        assert "I/O error" in reply["revert_deferred"]
-        assert "power-cycle the Tonal to verify motor firmware" in reply["revert_deferred"]
         assert bridge._pending_experimental_revert is True
-        assert bridge.target_weight_lb == 100.0  # nothing was written
+        assert bridge.state == "FAULT"  # the firmware is still not verified
+        with pytest.raises(RuntimeError, match="FAULT"):
+            await bridge.enable_resistance()
+        assert _writes(log, "after_stock")[mark:] == []
     finally:
         await _stop_loop(bridge)
 
@@ -1751,9 +1802,9 @@ async def test_disabling_experimental_modes_on_a_contradicted_link_writes_nothin
         mark = len(_writes(log, "board"))
         reply = await bridge.set_experimental_modes_enabled(False)
         assert _writes(log, "board")[mark:] == []
-        assert "5.3.0.0" in reply["revert_deferred"]
-        assert "power-cycle the Tonal to verify motor firmware" in reply["revert_deferred"]
+        assert reply["status"] == "ok" and reply["experimental_modes_enabled"] is False
         assert bridge._pending_experimental_revert is True
+        assert "5.3.0.0" in bridge.firmware_status()["firmware_problem"]
     finally:
         await _stop_loop(bridge)
 
@@ -2125,7 +2176,6 @@ async def test_an_announcement_that_arrives_during_the_record_check_decides(
             await bridge.initialize()
         assert bridge.state == "FAULT"
         assert "announced firmware 9.9.9.9" in bridge.firmware_status()["firmware_problem"]
-        assert bridge._link_takes_minimum_profile is False
         assert await _wait_for(lambda: not record_path.exists())
     finally:
         await _stop_loop(bridge)
@@ -2345,7 +2395,6 @@ async def test_other_firmware_announced_during_the_re_sent_disengage_gets_no_pro
         assert pressed
         assert _writes(log, "board") == ["disable_resistance", "disable_resistance"]
         assert bridge.state == "FAULT"
-        assert bridge._link_takes_minimum_profile is False
         assert await bridge.finish_record_writes()  # the save, then the deletion
         assert not record_path.exists()
     finally:
@@ -2374,34 +2423,8 @@ async def test_a_reset_to_other_firmware_after_a_matching_announcement_is_refuse
             await bridge.initialize()
         assert bridge.state == "FAULT"
         assert "announced firmware 9.9.9.9" in bridge.firmware_status()["firmware_problem"]
-        assert bridge._link_takes_minimum_profile is False
         assert await bridge.finish_record_writes()  # the save, then the deletion
         assert not record_path.exists()
-    finally:
-        await _stop_loop(bridge)
-
-
-async def test_other_firmware_announced_before_an_experimental_revert_is_refused(
-    monkeypatch, record_path
-):
-    """A board that announced other firmware after its bring-up (it reset) gets no minimum
-    profile when experimental modes are turned off: the write refuses that firmware itself, so
-    the record (here one on disk) is deleted and the reason names the new firmware."""
-    log: list = []
-    bridge, after_stock = await _experimental_board_back_from_stock(monkeypatch, record_path, log)
-    try:
-        after_stock.profile_error = None  # the board would take a write
-        _write_record(record_path, firmware_version=FIRMWARE, verified_at=1.0)
-        after_stock.last_announcement = SimpleNamespace(firmware_version="9.9.9.9")
-        mark = len(_writes(log, "after_stock"))
-        reply = await bridge.set_experimental_modes_enabled(False)
-        assert _writes(log, "after_stock")[mark:] == []
-        assert "revert_deferred" in reply
-        assert bridge._link_takes_minimum_profile is False
-        assert "announced firmware 9.9.9.9" in bridge.firmware_status()["firmware_problem"]
-        assert await bridge.finish_record_writes()
-        assert not record_path.exists()
-        assert bridge.state == "FAULT"
     finally:
         await _stop_loop(bridge)
 

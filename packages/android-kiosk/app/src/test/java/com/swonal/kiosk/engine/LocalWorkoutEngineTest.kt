@@ -10,9 +10,11 @@ import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.model.ExercisePref as P
 import com.swonal.kiosk.model.RestTimerPrefs
 import com.swonal.kiosk.model.UnknownExerciseException
+import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.WeightLimits
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutBlockItem
+import com.swonal.kiosk.model.WorkoutTemplate
 import com.swonal.kiosk.util.Base64Compat
 import androidx.sqlite.execSQL
 import com.swonal.kiosk.util.IsoTime
@@ -463,6 +465,60 @@ class LocalWorkoutEngineTest {
         } finally {
             reopened.close()
         }
+    }
+
+    private fun blocksWithWeights(exerciseId: String, weightsLb: List<Double>) = listOf(
+        WorkoutBlock(
+            blockType = "STRAIGHT_SET",
+            restSeconds = 60,
+            items = weightsLb.map { WorkoutBlockItem(exerciseId = exerciseId, sets = 1, targetReps = 10, targetWeightLb = it) }
+        )
+    )
+
+    private fun WorkoutTemplate.weightsLb(): List<Double> = blocks.flatMap { b -> b.items.map { it.targetWeightLb } }
+
+    @Test
+    fun `rounds lb routine weights to the dial's 0_5 lb grid within 5-200 lb on create and update`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val alex = engine.listUsers()[0]
+        val ex = engine.getAppState(daemonConnected = true).exercises.first()
+
+        // A Companion step typed as 47.3 lb was stored as 47.3 (the motor gets 47.5).
+        val created = engine.createTemplate(
+            alex.id, "Typed lb", null, blocksWithWeights(ex.id, listOf(47.3, 47.2, 99.5, 250.0, 2.0)), unit = "LB"
+        )
+        assertEquals(listOf(47.5, 47.0, 99.5, 200.0, 5.0), created.weightsLb())
+
+        // Ties round to even, as the motor command does (clampWeightForDynamicMode).
+        val updated = engine.updateTemplate(
+            created.id, blocks = blocksWithWeights(ex.id, listOf(33.3, 61.9, 47.25, 47.75)), unit = "LB"
+        )
+        val expected = listOf(33.5, 62.0, 47.0, 48.0)
+        assertEquals(expected, updated!!.weightsLb())
+        assertEquals(expected, db.getTemplateById(created.id)!!.weightsLb())
+        assertEquals(expected, listOf(33.3, 61.9, 47.25, 47.75).map { Units.clampWeightForDynamicMode(it, "standard", 0) })
+    }
+
+    @Test
+    fun `saving canonical lb for a kg lifter's unchanged steps keeps every dial weight`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val alex = engine.listUsers()[0]
+        val ex = engine.getAppState(daemonConnected = true).exercises.first()
+        val dialGridLb = (10..400).map { it / 2.0 }
+        val tpl = engine.createTemplate(alex.id, "Every dial weight", null, blocksWithWeights(ex.id, dialGridLb), unit = "LB")
+        assertEquals(dialGridLb, tpl.weightsLb())
+        val shownKg = dialGridLb.map { Units.formatDisplayWeight(it, "KG") }
+
+        // Before: the builder saved the shown 0.5 kg values in kg, which moved 214 of the 391 weights.
+        val viaKg = engine.updateTemplate(tpl.id, blocks = blocksWithWeights(ex.id, shownKg), unit = "KG")!!
+        assertEquals(214, dialGridLb.indices.count { viaKg.weightsLb()[it] != dialGridLb[it] })
+
+        // The builder's save: nothing changed, so every step saves the lb it opened with.
+        engine.updateTemplate(tpl.id, blocks = blocksWithWeights(ex.id, dialGridLb), unit = "LB")
+        val opened = db.getTemplateById(tpl.id)!!.weightsLb()
+        val toSave = opened.indices.map { Units.routineStepWeightLbToSave(shownKg[it], "KG", opened[it]) }
+        val resaved = engine.updateTemplate(tpl.id, blocks = blocksWithWeights(ex.id, toSave), unit = "LB")!!
+        assertEquals(dialGridLb, resaved.weightsLb())
     }
 
     @Test

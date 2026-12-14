@@ -4,8 +4,11 @@ import androidx.sqlite.SQLiteConnection
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.history.HistoryCalendar
+import com.swonal.kiosk.history.MuscleReadiness
+import com.swonal.kiosk.model.ExerciseFields
 import com.swonal.kiosk.util.IsoTime
 import java.util.TimeZone
+import kotlinx.coroutines.CancellationException
 import kotlin.math.roundToInt
 
 // Week and month summaries (design §6). Same rules as HistoryQueries: the lifter's own live sets,
@@ -18,7 +21,13 @@ data class PeriodStats(
     /** PR events (firsts excluded) set in the lifter's workouts of the period. */
     val prs: Int = 0,
     /** Sets per display muscle group, in [HistoryRules.MUSCLE_GROUP_ORDER], empty groups left out. */
-    val setsPerGroup: Map<String, Int> = emptyMap()
+    val setsPerGroup: Map<String, Int> = emptyMap(),
+    /**
+     * Weighted sets per muscle ([SummaryRules.muscleLoad]), heaviest first: the detailed muscles of a
+     * catalog exercise's muscle profile, or an exercise's own muscle tags when it has no profile.
+     * Read for the period shown only; the previous period's stats leave it empty.
+     */
+    val muscleLoad: Map<String, Double> = emptyMap()
 ) {
     val isEmpty: Boolean get() = totals.workouts == 0
 }
@@ -74,6 +83,40 @@ object SummaryRules {
 
     fun percentChange(current: Long, previous: Long): Int? = percentChange(current.toDouble(), previous.toDouble())
 
+    /** One set's weight for each primary muscle it works, as in [MuscleReadiness.estimate]. */
+    const val PRIMARY_WEIGHT = 1.0
+
+    /** One set's weight for each secondary muscle it works, as in [MuscleReadiness.estimate]. */
+    const val SECONDARY_WEIGHT = 0.5
+
+    /** [sets] live sets of one exercise, with the exercise's catalog key and saved muscle tags. */
+    data class ExerciseSets(val catalogKey: String?, val muscleGroup: String?, val muscleGroupsJson: String?, val sets: Int)
+
+    /**
+     * Weighted sets per muscle, heaviest first (ties by name), picked the way [muscleReadiness] picks
+     * them: an exercise whose catalog key has a profile in [profiles] counts [PRIMARY_WEIGHT] per
+     * set for each primary muscle and [SECONDARY_WEIGHT] for each secondary one; any other exercise
+     * counts its saved muscle tags ([ExerciseFields.effectiveMuscleGroups]), the first as primary.
+     */
+    fun muscleLoad(rows: List<ExerciseSets>, profiles: Map<String, MuscleReadiness.MuscleProfile>): Map<String, Double> {
+        val load = HashMap<String, Double>()
+        for (row in rows) {
+            val profile = row.catalogKey?.let(profiles::get)
+            val muscles = profile?.let { it.primary + it.secondary } ?: ExerciseFields.effectiveMuscleGroups(
+                ExerciseFields.decodeMuscleGroups(row.muscleGroupsJson),
+                row.muscleGroup.orEmpty()
+            )
+            val primaryCount = profile?.primary?.size ?: 1
+            ExerciseFields.cleanMuscleGroups(muscles).forEachIndexed { index, muscle ->
+                val weight = if (index < primaryCount) PRIMARY_WEIGHT else SECONDARY_WEIGHT
+                load[muscle] = (load[muscle] ?: 0.0) + weight * row.sets
+            }
+        }
+        return load.entries
+            .sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key })
+            .associate { it.key to it.value }
+    }
+
     /** "+12%", "−5%" (true minus), "0%", or "—" when there's nothing to compare with. */
     fun formatChange(pct: Int?): String = when {
         pct == null -> "—"
@@ -115,26 +158,83 @@ private fun historyPrCountUnlocked(c: SQLiteConnection, userId: String, fromMs: 
 }
 
 /**
- * Totals, PR count and sets per muscle group for the lifter's workouts started in [fromMs, untilMs),
- * read under one lock so a sync write can't land between them (Sets and the muscle groups agree).
+ * Totals, PR count, sets per muscle group and muscle load for the lifter's workouts started in
+ * [fromMs, untilMs), read under one lock so a sync write can't land between them (Sets, the muscle
+ * groups and the muscle load agree). The muscle profiles load first, outside the lock.
  */
-suspend fun SwonalDatabase.historyPeriodStats(userId: String, fromMs: Long, untilMs: Long): PeriodStats =
-    if (untilMs <= fromMs) PeriodStats() else withDb { c -> historyPeriodStatsUnlocked(c, userId, fromMs, untilMs) }
+suspend fun SwonalDatabase.historyPeriodStats(userId: String, fromMs: Long, untilMs: Long): PeriodStats {
+    if (untilMs <= fromMs) return PeriodStats()
+    val profiles = summaryMuscleProfiles()
+    return withDb { c -> historyPeriodStatsUnlocked(c, userId, fromMs, untilMs, profiles) }
+}
 
-private fun SwonalDatabase.historyPeriodStatsUnlocked(c: SQLiteConnection, userId: String, fromMs: Long, untilMs: Long): PeriodStats {
+/** [historyPeriodStats] under a lock the caller holds; null [profiles] leaves the muscle load out. */
+private fun SwonalDatabase.historyPeriodStatsUnlocked(
+    c: SQLiteConnection,
+    userId: String,
+    fromMs: Long,
+    untilMs: Long,
+    profiles: Map<String, MuscleReadiness.MuscleProfile>?
+): PeriodStats {
     if (untilMs <= fromMs) return PeriodStats()
     val totals = HistoryRules.totalsOf(historyWorkoutsUnlocked(c, userId, fromMs, untilMs))
     afterSummaryTotalsForTest?.invoke()
     return PeriodStats(
         totals = totals,
         prs = historyPrCountUnlocked(c, userId, fromMs, untilMs),
-        setsPerGroup = historySetsPerMuscleGroupUnlocked(c, userId, fromMs, untilMs)
+        setsPerGroup = historySetsPerMuscleGroupUnlocked(c, userId, fromMs, untilMs),
+        muscleLoad = profiles?.let { SummaryRules.muscleLoad(historySetsPerExerciseUnlocked(c, userId, fromMs, untilMs), it) }.orEmpty()
     )
 }
 
 /**
+ * The catalog's muscle profiles for the body map, loaded outside the database lock. A catalog that
+ * can't be read leaves the map to the exercises' own muscle tags instead of failing the whole summary.
+ */
+private suspend fun SwonalDatabase.summaryMuscleProfiles(): Map<String, MuscleReadiness.MuscleProfile> =
+    try {
+        loadReadinessProfiles()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        emptyMap()
+    }
+
+/**
+ * The lifter's live sets per exercise in their workouts started in [fromMs, untilMs): the same sets
+ * the muscle-group bars count, with what [SummaryRules.muscleLoad] needs to place them.
+ */
+private fun SwonalDatabase.historySetsPerExerciseUnlocked(
+    c: SQLiteConnection,
+    userId: String,
+    fromMs: Long,
+    untilMs: Long
+): List<SummaryRules.ExerciseSets> = c.prepare(
+    """
+    SELECT ex.catalog_key, ex.muscle_group, ex.muscle_groups, COUNT(*)
+    FROM set_logs sl
+    JOIN workout_sessions ws ON ws.id = sl.session_id
+    LEFT JOIN exercises ex ON ex.id = sl.exercise_id
+    WHERE COALESCE(sl.user_id, ws.user_id) = ?1
+      AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL
+      AND $SUMMARY_STARTED_AT >= ?2 AND $SUMMARY_STARTED_AT < ?3
+    GROUP BY sl.exercise_id
+    """.trimIndent()
+).useStmt { s ->
+    s.bindText(1, userId)
+    s.bindText(2, summaryIsoBound(fromMs))
+    s.bindText(3, summaryIsoBound(untilMs))
+    buildList {
+        while (s.step()) {
+            add(SummaryRules.ExerciseSets(getNullableText(s, 0), getNullableText(s, 1), getNullableText(s, 2), s.getInt(3)))
+        }
+    }
+}
+
+/**
  * [period]'s summary for the lifter and the previous period's, compared per [SummaryRules.window].
- * Both periods are read under one lock, so the comparison is from one state of the database.
+ * Both periods are read under one lock, so the comparison is from one state of the database. The
+ * muscle load is read for [period] only, with the muscle profiles loaded before the lock.
  */
 suspend fun SwonalDatabase.historyPeriodSummary(
     userId: String,
@@ -147,12 +247,13 @@ suspend fun SwonalDatabase.historyPeriodSummary(
     if (w.currentUntilMs <= w.currentFromMs && w.previousUntilMs <= w.previousFromMs) {
         return PeriodSummary(period, w, PeriodStats(), PeriodStats())
     }
+    val profiles = summaryMuscleProfiles()
     return withDb { c ->
         PeriodSummary(
             period = period,
             window = w,
-            current = historyPeriodStatsUnlocked(c, userId, w.currentFromMs, w.currentUntilMs),
-            previous = historyPeriodStatsUnlocked(c, userId, w.previousFromMs, w.previousUntilMs)
+            current = historyPeriodStatsUnlocked(c, userId, w.currentFromMs, w.currentUntilMs, profiles),
+            previous = historyPeriodStatsUnlocked(c, userId, w.previousFromMs, w.previousUntilMs, profiles = null)
         )
     }
 }

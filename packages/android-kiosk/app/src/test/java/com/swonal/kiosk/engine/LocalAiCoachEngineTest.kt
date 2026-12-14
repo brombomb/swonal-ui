@@ -13,6 +13,8 @@ import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
@@ -60,6 +62,76 @@ class LocalAiCoachEngineTest {
         assertEquals(false, kill?.enabled)
 
         assertNull(LocalAiCoachEngine.detectVoiceCommand("how many calories did i burn"))
+    }
+
+    @Test
+    fun `spoken coach text never holds a weight off phrase, and the rest is unchanged`() {
+        // What an offline recognizer would write down on hearing the text read aloud: characters TTS doesn't
+        // say dropped, a number read as its own word ("5weight" is "five weight"), lowercase words without
+        // punctuation. TTS splitting "TapWeightOff" into words isn't modelled.
+        fun heard(spoken: String) = spoken.lowercase()
+            .replace(Regex("[\\u00AD\\u200B\\u200C\\u2060\\uFEFF]"), "")
+            .replace(Regex("(?<=\\p{N})(?=\\p{L})|(?<=\\p{L})(?=\\p{N})"), " ")
+            .replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+        listOf(
+            "Weight off. Great set, catch your breath.", "Rack it and rest for ninety seconds.",
+            "Hit EMERGENCY STOP if it hurts", "kill weight, then drop load and turn off weight",
+            "Tap the weight-off button.", "Lower the weight. Off you go!", "load off", "turn weight—off",
+            "rack...it", "Don't stop, rack it yet", "Stop weight off now", "weight weight off off",
+            "_Weight off_ and rest", "__rack it__", "Tap weight_off_button", "#WeightOff", "EmergencyStop",
+            "5weight off", "rack it2", "wei­ght off", "wei​ght off"
+        ).forEach {
+            val heard = heard(LocalAiCoachEngine.spokenCoachText(it))
+            assertFalse(LocalAiCoachEngine.isDisengageCommand(heard), "$it -> heard $heard")
+        }
+        mapOf(
+            "Weight off. Great set." to "motor off. Great set.",
+            "Tap the weight-off button." to "Tap the motor off button.",
+            "Turn weight off." to "motor off.",
+            "stop weight off" to "motor off off",
+            "_Weight off_ and rest" to "_motor off_ and rest",
+            "5weight off" to "5motor off",
+            "wei­ght off now" to "motor off now"
+        ).forEach { (reply, spoken) -> assertEquals(spoken, LocalAiCoachEngine.spokenCoachText(reply), reply) }
+        listOf(
+            "Keep your elbows tucked.", "Weight on, track it, and drop 5 pounds.", "Load the bar. Stop and breathe.",
+            "Use your bodyweight off the bench.", "weight 5 off"
+        ).forEach { assertEquals(it, LocalAiCoachEngine.spokenCoachText(it)) }
+        // The replacement must neither turn the weight off nor trigger any other voice command when heard.
+        assertFalse(LocalAiCoachEngine.isDisengageCommand("motor off"))
+        assertNull(LocalAiCoachEngine.detectVoiceCommand("motor off"))
+    }
+
+    @Test
+    fun `every weight off phrase turns the weight off when said, and is never said by the coach`() {
+        listOf(
+            "weight off", "turn weight off", "turn off weight", "stop weight", "rack weight", "rack it",
+            "kill weight", "drop load", "emergency stop", "disable weight", "load off"
+        ).forEach { phrase ->
+            assertTrue(LocalAiCoachEngine.isDisengageCommand(phrase), phrase)
+            val action = LocalAiCoachEngine.detectVoiceCommand(phrase)
+            assertEquals("set_weight_enabled", action?.type, phrase)
+            assertEquals(false, action?.enabled, phrase)
+            val spread = phrase.replace(" ", " \t  ")
+            assertTrue(LocalAiCoachEngine.isDisengageCommand(spread), spread)
+            assertEquals("motor off", LocalAiCoachEngine.spokenCoachText(phrase.uppercase()), phrase)
+        }
+        listOf("weightoff", "rack items", "overweight off", "kill weighting")
+            .forEach { assertFalse(LocalAiCoachEngine.isDisengageCommand(it), it) }
+    }
+
+    @Test
+    fun `a weight off phrase anywhere in a prompt is a disengage, even next to another command`() {
+        listOf("weight off", "Emergency stop!", "rack it", "kill weight", "load off.")
+            .forEach { assertTrue(LocalAiCoachEngine.isDisengageCommand(it), it) }
+        // detectVoiceCommand returns the other command for these, so only isDisengageCommand catches them.
+        listOf("toggle weight off", "next set rack it", "drop twenty pounds no kill weight", "rack it i'm done with set")
+            .forEach {
+                assertTrue(LocalAiCoachEngine.isDisengageCommand(it), it)
+                assertNotEquals("set_weight_enabled", LocalAiCoachEngine.detectVoiceCommand(it)?.type, it)
+            }
+        listOf("weight on", "engage weight", "toggle weight", "Form cue?", "track it", "drop 5 pounds", "")
+            .forEach { assertFalse(LocalAiCoachEngine.isDisengageCommand(it), it) }
     }
 
     @Test
