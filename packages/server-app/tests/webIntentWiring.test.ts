@@ -308,7 +308,7 @@ describe('a workout start or finish changes this client only once the server sai
     expect(gate).toBeGreaterThanOrEqual(0);
     expect(gate).toBeLessThan(log.indexOf('setCurrentStepIdx(nextIdx);'));
     const step = callback('stepRoutine');
-    const stepGate = step.indexOf('if (finishesInFlightRef.current > 0 || startsInFlightRef.current > 0) return;');
+    const stepGate = step.indexOf("if (finishesInFlightRef.current > 0 || startsInFlightRef.current > 0) return 'unchanged';");
     expect(stepGate).toBeGreaterThanOrEqual(0);
     expect(stepGate).toBeLessThan(step.indexOf('sendStepIntent('));
   });
