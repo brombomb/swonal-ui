@@ -105,6 +105,51 @@ export interface SentStepLoad {
 }
 
 /**
+ * The step loads sent for the step shown once a lifter switch's own ([switchLoads], the list its step load started)
+ * joins the ones sent for that step before it ([sameStepLoads]). The switch's load is for the step shown, so it is
+ * counted as that step's loads are: at [seqAtStepChange], the count the step was handled at, not its own. An
+ * AUTO_UNKNOWN refusal of it then clears with the next step change (stepChangeClearsStepLoadRefusal), and a step change
+ * that sends no load (a partner rotation's) drops it with the rest.
+ */
+export function stepLoadsWithSwitchLoad(
+  switchLoads: readonly SentStepLoad[],
+  sameStepLoads: readonly SentStepLoad[],
+  seqAtStepChange: number
+): SentStepLoad[] {
+  return [...switchLoads.map((load) => ({ ...load, seq: seqAtStepChange })), ...sameStepLoads];
+}
+
+/**
+ * The active lifter the server last reported (a `session_state` or `/api/state`), as it reported it: an id no lifter
+ * this client knows yet stays that id, not the lifter shown in its place. With how many changes of it this client
+ * has seen (it only grows).
+ */
+export interface ActiveLifterReport {
+  userId: string | null;
+  changes: number;
+}
+
+/** [prev] after the server reports [userId] active: the same report if that lifter was already reported, else a change. */
+export function nextActiveLifterReport(prev: ActiveLifterReport, userId: string | null | undefined): ActiveLifterReport {
+  const reported = userId ?? null;
+  return reported === prev.userId ? prev : { userId: reported, changes: prev.changes + 1 };
+}
+
+/**
+ * Whether a lifter switch's weight for [userId] is still theirs to send, from the active lifter the server reported
+ * when the switch was sent ([atSwitch]) and has reported since ([now]). Yes while nothing changed since (the switch
+ * not reported yet, or its lifter already active), or the one change since is to the lifter picked (the switch's
+ * own). No once any other change was reported: another lifter, also one this client doesn't know yet, one changed
+ * back to the lifter before, or the lifter picked again after another (B, C, then B): another client picked since,
+ * and that pick owns the weight. On server-app the weight is a `set_weight` with no lifter, so nothing else turns it
+ * away (a kiosk's step load names the lifter, and the kiosk drops it for another).
+ */
+export function switchWeightStillDue(userId: string, atSwitch: ActiveLifterReport, now: ActiveLifterReport): boolean {
+  if (now.changes === atSwitch.changes) return now.userId === atSwitch.userId;
+  return now.changes === atSwitch.changes + 1 && now.userId === userId;
+}
+
+/**
  * What a step_load_status does to the notice shown: `{ show }` its message, `'clear'` a step load's notice that no
  * longer holds, or null. Only the answer to this client's newest step load ([newestId]) counts, except an
  * AUTO_UNKNOWN refusal (below). Once that one is sent, any step load's notice shown ([noticeStepLoadId] not null) is
@@ -115,7 +160,8 @@ export interface SentStepLoad {
  * loaded and nothing loads its AUTO weight later (a lifter switch can still load a weight, DECISIONS.md limit 6),
  * while the motor is ready to engage on the previous step's load, so the lifter
  * is told until the step changes, as for a refused step load on server-app (isStepLoadRefusal). A `'clear'` leaves
- * that kept notice: a newer load for the same step (a lifter switch's weight) doesn't load what the refused one didn't.
+ * that kept notice: a newer load for the same step (a lifter switch's, a weight alone) doesn't load all the refused
+ * one didn't.
  * For the same reason an AUTO_UNKNOWN refusal of an older load for the step shown ([stepLoads]: the step loads sent for
  * it) is shown too, even when that newer load was sent before the refusal came back; one for a step the lifter has
  * left is not, even the newest load when the step change that left it sent none. `sentAtSeq`: the refused load's
