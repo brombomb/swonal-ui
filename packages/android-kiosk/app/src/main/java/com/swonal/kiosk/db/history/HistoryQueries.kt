@@ -4,6 +4,8 @@ import androidx.sqlite.SQLiteConnection
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.history.HistoryCalendar
+import com.swonal.kiosk.history.MuscleReadiness
+import com.swonal.kiosk.model.ExerciseFields
 import com.swonal.kiosk.util.IsoTime
 import java.util.TimeZone
 
@@ -26,6 +28,7 @@ private const val OWN_SETS = """
 
 /** 9999-12-31T23:59:59.999Z: the latest instant an ISO timestamp can hold, so "until forever" still compares. */
 private const val MAX_ISO_MS = 253_402_300_799_999L
+private const val DAY_MS = 24 * 60 * 60 * 1000L
 
 private fun isoBound(ms: Long): String = IsoTime.formatUtc(ms.coerceIn(0L, MAX_ISO_MS))
 
@@ -187,4 +190,77 @@ internal fun SwonalDatabase.historyWeeklyStreakUnlocked(c: SQLiteConnection, use
     }
     val weekStart = HistoryCalendar.resolveWeekStart(stored)
     return HistoryCalendar.weeklyStreak(historyWorkoutDayKeysUnlocked(c, userId, tz, nowMs), HistoryCalendar.dayKey(nowMs, tz), weekStart)
+}
+
+private data class ReadinessRow(
+    val timestamp: String,
+    val muscleGroup: String?,
+    val muscleGroupsJson: String?,
+    val inferredLifter: Boolean,
+    val volumeLb: Double,
+    val catalogKey: String?
+)
+
+/** Readiness uses each set's clock, including sets logged in a workout that is still active. */
+suspend fun SwonalDatabase.muscleReadiness(userId: String, nowMs: Long): MuscleReadiness.Estimate {
+    val profiles = loadReadinessProfiles()
+    val fromMs = nowMs - MuscleReadiness.WEEK_MS
+    val rows = withDb { c ->
+        beforeReadinessQueryForTest?.invoke()
+        val timestamp = utcIso("sl.timestamp")
+        // Both ownership branches can use idx_setlogs_user_time on the stored ISO date.
+        // Allow a day either side for restored offsets, then filter on the exact UTC instant.
+        c.prepare(
+            """
+            WITH candidates AS (
+                SELECT * FROM set_logs
+                WHERE user_id = ?1 AND timestamp >= ?2 AND timestamp < ?3 AND deleted_at_ms IS NULL
+                UNION ALL
+                SELECT * FROM set_logs
+                WHERE user_id IS NULL AND timestamp >= ?2 AND timestamp < ?3 AND deleted_at_ms IS NULL
+            )
+            SELECT $timestamp, ex.muscle_group, ex.muscle_groups,
+                   sl.user_id IS NULL OR sl.user_id_inferred = 1, sl.volume_lb, ex.catalog_key
+            FROM candidates sl
+            JOIN workout_sessions ws ON ws.id = sl.session_id
+            LEFT JOIN exercises ex ON ex.id = sl.exercise_id
+            WHERE ws.deleted_at_ms IS NULL AND (sl.user_id IS NOT NULL OR ws.user_id = ?1)
+              AND $timestamp > ?4 AND $timestamp <= ?5
+              AND (sl.reps_completed > 0 OR ex.tracking = 'time')
+            """.trimIndent()
+        ).useStmt { s ->
+            s.bindText(1, userId)
+            s.bindText(2, isoBound(fromMs - DAY_MS).take(10))
+            s.bindText(3, isoBound(nowMs + 2 * DAY_MS).take(10))
+            s.bindText(4, isoBound(fromMs))
+            s.bindText(5, isoBound(nowMs))
+            buildList {
+                while (s.step()) {
+                    add(ReadinessRow(
+                        s.getText(0),
+                        getNullableText(s, 1),
+                        getNullableText(s, 2),
+                        s.getInt(3) != 0,
+                        s.getDouble(4),
+                        getNullableText(s, 5)
+                    ))
+                }
+            }
+        }
+    }
+    val sets = rows.map { row ->
+        val profile = row.catalogKey?.let(profiles::get)
+        val groups = profile?.let { it.primary + it.secondary } ?: ExerciseFields.effectiveMuscleGroups(
+            ExerciseFields.decodeMuscleGroups(row.muscleGroupsJson),
+            row.muscleGroup.orEmpty()
+        )
+        MuscleReadiness.TrainingSet(
+            IsoTime.parseUtcMs(row.timestamp),
+            groups,
+            row.inferredLifter,
+            row.volumeLb,
+            profile?.primary?.size ?: 1
+        )
+    }
+    return MuscleReadiness.estimate(sets, nowMs)
 }

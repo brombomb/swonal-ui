@@ -19,11 +19,17 @@ object RestTimerSettings {
     /** Today's Free Lift rest, and the builder's default for a new block. */
     const val DEFAULT_SECONDS: Int = 60
 
-    /** Longest default rest offered in Settings: the same cap as a routine block's `restSeconds`. */
+    /**
+     * Longest rest the Settings and routine-builder keypads save: the server's cap on a routine
+     * block's `restSeconds`.
+     */
     const val MAX_SECONDS: Int = 600
 
-    /** Quick choices in the Settings picker and the routine builder's Rest button (0 = Off). */
+    /** Quick choices in the Settings picker and the routine builder's rest keypad (0 = Off). */
     val QUICK_CHOICES_SECONDS: List<Int> = listOf(0, 30, 45, 60, 75, 90, 120, 180)
+
+    /** Range line on the rest keypads. They show no range error, so it says what a longer value saves. */
+    const val RANGE_HINT: String = "0 – $MAX_SECONDS seconds  •  0 = no rest  •  more is saved as $MAX_SECONDS"
 
     /** Unknown or out-of-range values: negative is 0 (no rest), longer than [MAX_SECONDS] is clamped. */
     fun normalizeSeconds(seconds: Int): Int = seconds.coerceIn(0, MAX_SECONDS)
@@ -38,10 +44,6 @@ object RestTimerSettings {
         routineRestSec != null -> routineRestSec.coerceAtLeast(0)
         else -> normalizeSeconds(prefs.defaultSec)
     }
-
-    /** The routine builder's Rest button: the next quick choice after [current], wrapping to Off. */
-    fun nextBuilderRest(current: Int): Int =
-        QUICK_CHOICES_SECONDS.firstOrNull { it > current } ?: QUICK_CHOICES_SECONDS.first()
 
     /** The Default Rest row: "None" for 0 (the timer's own On/Off is a separate row), otherwise "N sec". */
     fun label(seconds: Int): String {

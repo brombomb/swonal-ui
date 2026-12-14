@@ -9,19 +9,43 @@ function source(name: string): string {
   return fs.readFileSync(path.resolve(__dirname, `../src/client/src/components/${name}`), 'utf8').replace(/\r\n/g, '\n');
 }
 
+/** The line before the one [index] is on: a conditional opening there (`&& (`) would mount what follows only sometimes. */
+function lineBefore(view: string, index: number): string {
+  return view.slice(view.lastIndexOf('\n', view.lastIndexOf('\n', index) - 1), index);
+}
+
+/** The start and end of the JSX element whose opening tag holds [index] (nested elements of the same tag counted). */
+function elementRange(view: string, index: number): [number, number] {
+  const open = view.lastIndexOf('<', index);
+  const tag = /^<(\w+)/.exec(view.slice(open))?.[1];
+  expect(tag, 'no tag').toBeTruthy();
+  const tags = new RegExp(`<${tag}[\\s>]|</${tag}>`, 'g');
+  tags.lastIndex = open;
+  let depth = 0;
+  for (let match = tags.exec(view); match; match = tags.exec(view)) {
+    depth += match[0].startsWith('</') ? -1 : 1;
+    if (depth === 0) return [open, match.index + match[0].length];
+  }
+  throw new Error(`no closing </${tag}>`);
+}
+
 describe('motor notices are announced and hide no other feedback', () => {
-  it('Companion: one live region always mounted, with the motor notice and the toast each on its own line', () => {
+  it('Companion: the motor notice and the toast each in a live region always mounted, each on its own line', () => {
     const view = source('CompanionView.tsx');
-    const region = view.indexOf('<div role="status" aria-live="polite"');
-    expect(region, 'no persistent live region').toBeGreaterThanOrEqual(0);
-    // Not inside a conditional: the line before it opens no `&& (`.
-    const before = view.slice(view.lastIndexOf('\n', view.lastIndexOf('\n', region) - 1), region);
-    expect(before).not.toContain('&& (');
-    const body = view.slice(region, view.indexOf('{/* Main Content */}', region));
-    expect(body).toContain('{swonal.motorNotice && (');
-    expect(body).toContain('<span>{swonal.motorNotice}</span>');
-    expect(body).toContain('{toast && (');
-    expect(body).toContain('<span>{toast}</span>');
+    // The notice's text: a live region of its own, visually hidden while empty.
+    const notice = view.indexOf('<span role="status" aria-live="polite"');
+    expect(notice, 'no persistent motor notice live region').toBeGreaterThanOrEqual(0);
+    expect(lineBefore(view, notice)).not.toContain('&& (');
+    const noticeRegion = view.slice(...elementRange(view, notice));
+    expect(noticeRegion).toContain("className={swonal.motorNotice ? undefined : 'sr-only'}");
+    expect(noticeRegion).toContain('{swonal.motorNotice}');
+    // The toast: its own live region, after it, never hidden by it.
+    const toast = view.indexOf('<div role="status" aria-live="polite">', notice);
+    expect(toast, 'no persistent toast live region').toBeGreaterThan(notice);
+    expect(lineBefore(view, toast)).not.toContain('&& (');
+    const toastRegion = view.slice(...elementRange(view, toast));
+    expect(toastRegion).toContain('{toast && (');
+    expect(toastRegion).toContain('<span>{toast}</span>');
     expect(view).not.toContain('swonal.motorNotice || toast');
   });
 
@@ -36,5 +60,21 @@ describe('motor notices are announced and hide no other feedback', () => {
     expect(element).toContain("'sr-only'");
     expect(element).toContain('{swonal.motorNotice && (');
     expect(element).toContain('<span>{swonal.motorNotice}</span>');
+  });
+
+  it("keeps the unconfirmed load's dismissal out of every live region, so its label isn't read as the notice", () => {
+    for (const name of ['CompanionView.tsx', 'KioskView.tsx']) {
+      const view = source(name);
+      const button = view.indexOf('onClick={swonal.dismissUnconfirmedLoad}');
+      expect(button, `${name}: no dismissal`).toBeGreaterThanOrEqual(0);
+      let regions = 0;
+      // Any live region: a status or alert role, or aria-live on its own.
+      for (const match of view.matchAll(/role="(status|alert)"|aria-live=/g)) {
+        const [start, end] = elementRange(view, match.index);
+        expect(button < start || button > end, `${name}: dismissal inside the live region at ${start}`).toBe(true);
+        regions += 1;
+      }
+      expect(regions, `${name}: no live region`).toBeGreaterThan(0);
+    }
   });
 });

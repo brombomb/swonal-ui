@@ -1,5 +1,5 @@
 import { CoachSuggestedAction, DynamicMode, Exercise } from '../types';
-import { dynamicModeDefaultPct, formatDisplayWeight, KG_TO_LB, WeightUnit } from './units';
+import { dynamicModeDefaultPct, formatDisplayWeight, KG_TO_LB, safeBaseWeightLb, WeightUnit } from './units';
 import type { LogSetResult } from './setReps';
 
 const NUMBER_WORDS: Record<string, number> = {
@@ -57,6 +57,190 @@ function parseSpokenNumber(token: string): number | null {
 const NUMBER_TOKEN_PATTERN =
   '(?:\\d+(?:\\.\\d+)?|twenty[-\\s]five|thirty[-\\s]five|forty[-\\s]five|fifty[-\\s]five|sixty[-\\s]five|seventy[-\\s]five|eighty[-\\s]five|ninety[-\\s]five|one\\s+hundred|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)';
 
+/** Phrases asking for the weight off (the kiosk's LocalAiCoachEngine DISENGAGE_PHRASES). */
+const DISENGAGE_PHRASES = [
+  'weight off',
+  'turn weight off',
+  'turn off weight',
+  'stop weight',
+  'rack weight',
+  'rack it',
+  'kill weight',
+  'drop load',
+  'emergency stop',
+  'disable weight',
+  'load off',
+];
+/** [DISENGAGE_PHRASES] in lowercased command text, words split by whitespace. */
+const DISENGAGE_PATTERN = new RegExp(`\\b(?:${DISENGAGE_PHRASES.map((p) => p.split(' ').join('\\s+')).join('|')})\\b`);
+/**
+ * Latin letters (without × and ÷), as a character-class body: Unicode property escapes aren't in the build target
+ * (ES2018).
+ */
+const SPOKEN_LETTERS = 'A-Za-z\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u024F';
+/**
+ * [DISENGAGE_PHRASES] in text to speak, as the kiosk's SPOKEN_DISENGAGE_REGEX: any case, words split by anything
+ * but a letter or digit ("Weight-off", "rack. it"), and not inside a longer word. The letter before it is captured
+ * ($1), not looked behind for: lookbehind is not in the build target either, and a RegExp built at runtime isn't
+ * transpiled, so it would throw when this module loads on an older browser.
+ */
+const SPOKEN_DISENGAGE_PATTERN = new RegExp(
+  `(^|[^${SPOKEN_LETTERS}])(?:${DISENGAGE_PHRASES.map((p) => p.split(' ').join(`[^${SPOKEN_LETTERS}0-9]*`)).join(
+    '|'
+  )})(?![${SPOKEN_LETTERS}])`,
+  'gi'
+);
+/** Characters text-to-speech doesn't say, which could hide a phrase inside a word (the kiosk's list). */
+const SILENT_CHARACTERS = /[­​‌⁠﻿]/g;
+
+/**
+ * Whether [prompt] asks for the weight off anywhere in it, also next to another command ("next set rack it"),
+ * for which matchClientVoiceCommand returns the other command.
+ */
+export function isDisengageVoiceCommand(prompt: string): boolean {
+  return DISENGAGE_PATTERN.test(prompt.trim().toLowerCase().replace(/[.!?]+$/g, ''));
+}
+
+/**
+ * [text] as the Companion speaks it: each weight-off phrase reads "motor off", as the kiosk's spokenCoachText
+ * speaks its replies, so the phone's own microphone hearing it doesn't send a weight off.
+ */
+export function spokenVoiceText(text: string): string {
+  return text.replace(SILENT_CHARACTERS, '').replace(SPOKEN_DISENGAGE_PATTERN, '$1motor off');
+}
+
+/**
+ * [weightLb] as a voice button shows it, in [unit]: a step ([exact]) in kg to the tenth, so a half-pound step
+ * never reads as 0 kg; a weight as the dial rounds it.
+ */
+function labelWeight(weightLb: number, unit: WeightUnit, exact: boolean): string {
+  return `${formatDisplayWeight(weightLb, unit, exact)} ${unit === 'KG' ? 'kg' : 'lb'}`;
+}
+
+/**
+ * [action] labeled with what a tap sends, in [unit]: a step capped at 20 lb either way, a weight inside 5–200 lb.
+ * Other actions keep their label.
+ */
+export function voiceActionLabel(action: CoachSuggestedAction, unit: WeightUnit): string {
+  if (action.type === 'set_weight_delta' && action.deltaLb !== undefined) {
+    const deltaLb = Math.max(-20, Math.min(20, action.deltaLb));
+    return deltaLb >= 0 ? `Add +${labelWeight(deltaLb, unit, true)}` : `Drop -${labelWeight(-deltaLb, unit, true)}`;
+  }
+  if (action.type === 'set_weight_target' && action.targetLb !== undefined) {
+    return `Set Weight to ${labelWeight(Math.max(5, Math.min(200, action.targetLb)), unit, false)}`;
+  }
+  return action.label;
+}
+
+/** A voice mode as a tap sends it, with the modifier % it gets ([dynamicModeDefaultPct]). */
+function voiceMode(voiceModeName: string | undefined): { mode: DynamicMode; modifierPct: number } {
+  const mode = (voiceModeName ?? 'STANDARD').toLowerCase() as DynamicMode;
+  return { mode, modifierPct: dynamicModeDefaultPct(mode) };
+}
+
+/** A mode change's [voiceMode]; null for any other action. */
+function voiceModeChange(action: CoachSuggestedAction): { mode: DynamicMode; modifierPct: number } | null {
+  return action.type === 'set_mode' ? voiceMode(action.mode) : null;
+}
+
+/**
+ * [action] as the Companion offers it, so a tap sends what its button shows: a weight lowered to what the dial
+ * sends in [profile] at [modifierPct] ([safeBaseWeightLb]: 5–200 lb, less in a mode that adds load), labeled with
+ * it ([voiceActionLabel]); a mode change that changes the current weight ([currentLb]) to fit the new mode (lowers
+ * it, or raises it to 5 lb), labeled with the weight it sends ([CoachSuggestedAction.offeredLb]).
+ */
+export function offeredVoiceAction(
+  action: CoachSuggestedAction,
+  unit: WeightUnit,
+  profile: string,
+  modifierPct: number,
+  currentLb: number
+): CoachSuggestedAction {
+  const modeChange = voiceModeChange(action);
+  if (modeChange) {
+    const sendsLb = safeBaseWeightLb(currentLb, modeChange.mode, modeChange.modifierPct);
+    return sendsLb === Math.round(currentLb * 2) / 2
+      ? { ...action, offeredLb: undefined }
+      : { ...action, offeredLb: sendsLb, label: `${action.label}, ${labelWeight(sendsLb, unit, false)}` };
+  }
+  const shown =
+    action.type === 'set_weight_target' && action.targetLb !== undefined
+      ? { ...action, targetLb: safeBaseWeightLb(action.targetLb, profile, modifierPct) }
+      : action;
+  return { ...shown, label: voiceActionLabel(shown, unit) };
+}
+
+/**
+ * Whether the dial still sends [action]'s load as its button showed it, from [currentLb] in [profile] at
+ * [modifierPct]: a weight, or the current one plus a step (at most 20 lb), on the dial's half pounds and not cut
+ * down by the range or the mode ([safeBaseWeightLb]); for a mode change, the weight its button named
+ * ([CoachSuggestedAction.offeredLb]), or, if it named none, the current weight, not lowered by the new mode.
+ * Anything else always is.
+ */
+export function voiceActionFitsDial(
+  action: CoachSuggestedAction,
+  currentLb: number,
+  profile: string,
+  modifierPct: number
+): boolean {
+  const modeChange = voiceModeChange(action);
+  if (modeChange) {
+    const sendsLb = safeBaseWeightLb(currentLb, modeChange.mode, modeChange.modifierPct);
+    return sendsLb === (action.offeredLb ?? Math.round(currentLb * 2) / 2);
+  }
+  let loadLb: number;
+  if (action.type === 'set_weight_delta' && action.deltaLb !== undefined) {
+    loadLb = currentLb + Math.max(-20, Math.min(20, action.deltaLb));
+  } else if (action.type === 'set_weight_target' && action.targetLb !== undefined) {
+    loadLb = action.targetLb;
+  } else {
+    return true;
+  }
+  const onDial = Math.round(loadLb * 2) / 2;
+  return safeBaseWeightLb(onDial, profile, modifierPct) === onDial;
+}
+
+/**
+ * What a tap says when the dial can no longer send its load as shown ([voiceActionFitsDial]): the range in
+ * [profile] at [modifierPct]; nothing is sent. With [modeName], the reply names that mode (pass its profile).
+ */
+export function voiceDialRangeReply(unit: WeightUnit, profile: string, modifierPct: number, modeName?: string): string {
+  const top = safeBaseWeightLb(200, profile, modifierPct);
+  const range = `${formatDisplayWeight(5, unit)}–${formatDisplayWeight(top, unit)} ${unit === 'KG' ? 'kg' : 'lb'}`;
+  return `${modeName ? `In ${modeName} the dial` : 'The dial'} allows ${range} now. Ask the Coach again.`;
+}
+
+/** What a tap of a mode change says when the weight it named no longer applies, though the new mode keeps it. */
+export const VOICE_WEIGHT_CHANGED_REPLY = 'The weight changed since. Ask the Coach again.';
+
+/**
+ * What a tap of [action] says when the dial can no longer send it as shown ([voiceActionFitsDial]): the range in
+ * [profile] at [modifierPct]; for a mode change, the new mode's range, or, when the new mode keeps the current
+ * weight ([currentLb]) and only the weight its button named changed, [VOICE_WEIGHT_CHANGED_REPLY].
+ */
+export function voiceActionRangeReply(
+  action: CoachSuggestedAction,
+  unit: WeightUnit,
+  profile: string,
+  modifierPct: number,
+  currentLb: number
+): string {
+  const modeChange = voiceModeChange(action);
+  if (!modeChange) return voiceDialRangeReply(unit, profile, modifierPct);
+  if (safeBaseWeightLb(currentLb, modeChange.mode, modeChange.modifierPct) === Math.round(currentLb * 2) / 2) {
+    return VOICE_WEIGHT_CHANGED_REPLY;
+  }
+  const modeName = modeChange.mode.charAt(0).toUpperCase() + modeChange.mode.slice(1);
+  return voiceDialRangeReply(unit, modeChange.mode, modeChange.modifierPct, modeName);
+}
+
+/** The weight off a heard weight-off phrase runs. */
+export const VOICE_WEIGHT_OFF_ACTION: CoachSuggestedAction = {
+  type: 'set_weight_enabled',
+  enabled: false,
+  label: 'Turn Weight Off',
+};
+
 /**
  * Fast client-side voice command matcher for zero-latency execution from AirPods / Bluetooth mics.
  */
@@ -89,7 +273,7 @@ export function matchClientVoiceCommand(
       return {
         type: 'set_weight_delta',
         deltaLb,
-        label: `Add +${rawNum} ${unit.toLowerCase()}`,
+        label: voiceActionLabel({ type: 'set_weight_delta', deltaLb, label: '' }, activeUnit),
       };
     }
   }
@@ -107,7 +291,7 @@ export function matchClientVoiceCommand(
       return {
         type: 'set_weight_delta',
         deltaLb,
-        label: `Drop -${rawNum} ${unit.toLowerCase()}`,
+        label: voiceActionLabel({ type: 'set_weight_delta', deltaLb, label: '' }, activeUnit),
       };
     }
   }
@@ -126,7 +310,7 @@ export function matchClientVoiceCommand(
       return {
         type: 'set_weight_target',
         targetLb,
-        label: `Set Weight to ${rawNum} ${unit.toLowerCase()}`,
+        label: voiceActionLabel({ type: 'set_weight_target', targetLb, label: '' }, activeUnit),
       };
     }
   }
@@ -203,16 +387,8 @@ export function matchClientVoiceCommand(
   if (/\b(?:toggle\s+weight)\b/.test(q)) {
     return { type: 'toggle_weight', label: 'Toggle Weight' };
   }
-  if (
-    /\b(?:weight\s+off|turn\s+weight\s+off|turn\s+off\s+weight|stop\s+weight|rack\s+weight|rack\s+it|kill\s+weight|drop\s+load|emergency\s+stop|disable\s+weight|load\s+off)\b/.test(
-      q
-    )
-  ) {
-    return {
-      type: 'set_weight_enabled',
-      enabled: false,
-      label: 'Turn Weight Off',
-    };
+  if (DISENGAGE_PATTERN.test(q)) {
+    return VOICE_WEIGHT_OFF_ACTION;
   }
   if (
     /\b(?:weight\s+on|turn\s+weight\s+on|turn\s+on\s+weight|start\s+weight|engage\s+weight|enable\s+weight|load\s+on)\b/.test(
@@ -253,17 +429,159 @@ export function findMatchingExercise(exercises: Exercise[], query: string): Exer
   return null;
 }
 
+/**
+ * Whether a heard command runs as soon as it is heard: only a weight off. Every other command waits for a tap
+ * (a phone near the Tonal can hear the kiosk's own speech).
+ */
+export function voiceActionRunsAtOnce(action: CoachSuggestedAction): boolean {
+  return action.type === 'set_weight_enabled' && action.enabled === false;
+}
+
+/**
+ * Whether a heard command would engage the weight ("weight on", or a toggle). It is not offered: one tap of an
+ * offer must not engage the motor, so the reply names the weight button instead.
+ */
+export function voiceActionNeedsEngageControl(action: CoachSuggestedAction): boolean {
+  return (action.type === 'set_weight_enabled' && action.enabled === true) || action.type === 'toggle_weight';
+}
+
+/** Shown instead of an offer to engage. */
+export const VOICE_ENGAGE_REPLY = 'Hold or double-tap the weight button to engage.';
+
+/** Whether a tapped offer changes the load, which waits for the weight off: a step, a weight or a mode. */
+export function voiceActionWaitsForWeightOff(action: CoachSuggestedAction): boolean {
+  return action.type === 'set_weight_delta' || action.type === 'set_weight_target' || action.type === 'set_mode';
+}
+
+/**
+ * Whether an offer acts on the workout as it stands (the set shown, the routine step, the rest): it goes once the
+ * workout moves on, so a tap never completes or skips a later set than the one it was heard for.
+ */
+export function voiceActionFollowsWorkout(action: CoachSuggestedAction): boolean {
+  return (
+    action.type === 'complete_set' ||
+    action.type === 'next_exercise' ||
+    action.type === 'prev_exercise' ||
+    action.type === 'skip_rest'
+  );
+}
+
+/**
+ * Where the workout stands, for [voiceActionFollowsWorkout]: the session, the exercise, the routine step's set,
+ * and the set boundaries this client has seen ([setGeneration]: a set logged here or by another client, also in
+ * Free Lift, where no step changes).
+ */
+export function voiceWorkoutPosition(
+  sessionId: string | null | undefined,
+  exerciseId: string | null | undefined,
+  step: { stepIndex: number; setNumber: number } | null | undefined,
+  setGeneration: number
+): string {
+  return [sessionId ?? '', exerciseId ?? '', step?.stepIndex ?? '', step?.setNumber ?? '', setGeneration].join('|');
+}
+
+/**
+ * Whether a workout offer ([voiceActionFollowsWorkout]) heard at one position ([heardWorkoutAt], and the rest timer
+ * it saw, [heardRestAt]) no longer applies now: the workout moved on, or, for a Skip Rest, the rest timer changed (a
+ * new rest, or time added on another device), so it would skip a rest it wasn't heard for.
+ */
+export function voiceOfferMovedOn(
+  action: CoachSuggestedAction,
+  heardWorkoutAt: string,
+  heardRestAt: number | null,
+  workoutAtNow: string,
+  restAtNow: number | null
+): boolean {
+  if (!voiceActionFollowsWorkout(action)) return false;
+  return heardWorkoutAt !== workoutAtNow || (action.type === 'skip_rest' && heardRestAt !== restAtNow);
+}
+
+/** Shown instead of a workout offer heard before the workout moved on. */
+export const VOICE_WORKOUT_CHANGED_REPLY = 'The workout changed since. Say it again.';
+
+/**
+ * What to act on when a recognizer ends with words still [pending] (interim and confirmed) of which the browser
+ * confirmed [confirmed]: a weight-off phrase anywhere in them (a weight off is always allowed, confirmed or not);
+ * otherwise the words only if the browser confirmed all of them, so a half-confirmed "set weight to" never goes
+ * out without its number; else nothing.
+ */
+export function voiceQueryOnRecognizerEnd(pending: string, confirmed: string): string {
+  const all = pending.trim();
+  if (isDisengageVoiceCommand(all)) return all;
+  return all && confirmed.trim() === all ? all : '';
+}
+
+/**
+ * Where an utterance was heard: the workout position ([voiceWorkoutPosition]), rest timer and active lifter when
+ * its first words came, not when the pause after it ends, and whether the Companion's own speech may be what was
+ * heard ([heardOverOwnSpeech]).
+ */
+export type VoiceHeardAt = {
+  workoutAt: string;
+  restAt: number | null;
+  lifterId: string | null;
+  overOwnSpeech: boolean;
+};
+
+/** Shown (not spoken) for a command heard while the Companion's own speech may be playing ([heardOverOwnSpeech]). */
+export const VOICE_OVER_OWN_SPEECH_REPLY = 'Not acted on while the Companion was speaking. Say it again.';
+
+/** How long after the Companion stops speaking the microphone may still deliver its words. */
+export const OWN_SPEECH_TAIL_MS = 1000;
+
+/**
+ * The longest the Companion's speech of [text] is taken to last: a slow pace for its length, plus a margin. A
+ * browser can cut speech off without an end event (Chrome stops a long utterance) and leave `speaking` set; past
+ * this, that flag no longer counts as its own speech.
+ */
+export function ownSpeechLimitMs(text: string): number {
+  return 3000 + text.length * 100;
+}
+
+/** The Companion's own speech as [heardOverOwnSpeech] reads it, all times on one monotonic clock. */
+export type OwnSpeech = {
+  /** The browser reports speech playing or queued. */
+  speaking: boolean;
+  /** When the Companion last started speaking, and how long that may last ([ownSpeechLimitMs]); null before any. */
+  startedAtMs: number | null;
+  limitMs: number;
+  /** When its last speech ended or was cut off; null before any. */
+  endedAtMs: number | null;
+};
+
+/**
+ * Whether what the microphone hears at [nowMs] may be the Companion's own speech: the browser reports speech
+ * playing or queued within [OwnSpeech.limitMs] of the Companion's last start, or its speech ended less than
+ * [OWN_SPEECH_TAIL_MS] before. An utterance heard then (at any of its results) runs only as a weight off (the
+ * Companion never says one: [spokenVoiceText]); anything else in it is ignored, so a reply such as "switch to
+ * Spotter mode" offers nothing.
+ */
+export function heardOverOwnSpeech(own: OwnSpeech, nowMs: number): boolean {
+  const playing = own.speaking && own.startedAtMs !== null && nowMs - own.startedAtMs < own.limitMs;
+  return playing || (own.endedAtMs !== null && nowMs - own.endedAtMs < OWN_SPEECH_TAIL_MS);
+}
+
+/** Shown when a tapped coach weight change meets the weight on (the kiosk's own message). */
+export const COACH_LOAD_WHILE_ENGAGED_REPLY = 'Disengage weight before applying Coach load change';
+
+/** Shown when a heard command is offered as a button to tap. */
+export const VOICE_SUGGESTION_REPLY = 'Tap the suggestion to apply it.';
+
 export interface VoiceActionHandlers {
   currentWeightLb: number;
   activeUnit: WeightUnit;
   exercises: Exercise[];
-  setTargetWeight: (weightLb: number, mode?: DynamicMode, modifierPct?: number) => void;
-  setWeightEnabled: (enabled: boolean) => void;
-  toggleWeight: () => void;
-  setWeightMode: (mode: DynamicMode, modifierPct?: number) => void;
-  stepRoutine: (delta: number) => void;
-  selectExercise: (exercise: Exercise) => void;
-  skipRest: () => void;
+  /**
+   * The senders below return false when nothing was sent (the connection to the Tonal is down); anything else
+   * (true, or nothing, for a handler that can't tell) is taken as sent.
+   */
+  setTargetWeight: (weightLb: number, mode?: DynamicMode, modifierPct?: number) => boolean | void;
+  setWeightEnabled: (enabled: boolean) => boolean | void;
+  toggleWeight: () => boolean | void;
+  setWeightMode: (mode: DynamicMode, modifierPct?: number) => boolean | void;
+  stepRoutine: (delta: number) => StepRoutineResult | void;
+  selectExercise: (exercise: Exercise) => boolean | void;
+  skipRest: () => boolean | void;
   /** Logs the set, or opens the rep prompt when nothing was counted; says which. */
   completeSet: () => LogSetResult | Promise<LogSetResult>;
 }
@@ -295,7 +613,60 @@ export const COMPLETE_SET_UNCONFIRMED_REPLY =
   "Couldn't confirm the set was logged. Check your history before logging it again.";
 
 /**
- * Executes a CoachSuggestedAction immediately against UI state and returns a crisp spoken confirmation string.
+ * What a command says when nothing was sent because the connection to the Tonal is down. Shared with the web
+ * kiosk view, where there is no button to tap again: a Companion tap adds that ([VOICE_NOT_SENT_TAP_AGAIN_REPLY]).
+ */
+export const VOICE_NOT_SENT_REPLY = 'Not connected to the Tonal, so nothing was sent.';
+
+/** A tapped Companion offer that sent nothing: the button stays. */
+export const VOICE_NOT_SENT_TAP_AGAIN_REPLY = `${VOICE_NOT_SENT_REPLY} Tap again once it reconnects.`;
+
+/**
+ * What a weight off says when nothing was sent because the connection to the Tonal is down. The weight's state is
+ * unknown then, so it names only the power switch, which stops the motor either way: a handle or Tonal button
+ * toggles the weight, and would engage one already off. Holds no weight phrase, also as written: the web kiosk
+ * view speaks its replies as they are, and a microphone hearing one would act on it.
+ */
+export const VOICE_WEIGHT_OFF_NOT_SENT_REPLY =
+  "Not connected to the Tonal, so nothing was sent. If the motor is still pulling, use the power switch on the back of the Tonal.";
+
+/** What an engage that was sent says (the web kiosk view runs a heard engage): only that it was requested. */
+export const VOICE_ENGAGE_SENT_REPLY = 'Engage requested.';
+
+/** What a weight off that was sent says. */
+export const VOICE_WEIGHT_OFF_REPLY = 'Weight release requested.';
+
+/**
+ * Whether [reply] answers a weight off, sent or not. A weight off is about the machine, not the lifter: its
+ * reply (such as where the power switch is) stays on screen and keeps being read when another lifter is active.
+ */
+export function isWeightOffVoiceReply(reply: string): boolean {
+  return reply === VOICE_WEIGHT_OFF_REPLY || reply === VOICE_WEIGHT_OFF_NOT_SENT_REPLY;
+}
+
+/** Whether [reply] says nothing was sent (the connection to the Tonal is down): no "done" chime for it. */
+export function voiceReplySentNothing(reply: string): boolean {
+  return reply === VOICE_NOT_SENT_REPLY || reply === VOICE_WEIGHT_OFF_NOT_SENT_REPLY;
+}
+
+/** What the Companion says when Voice stops listening before the browser confirmed what was said. */
+export const VOICE_UNCONFIRMED_REPLY = "Didn't catch all of that. Say it again.";
+
+/** What Next or Prev says when there is no step or exercise to move to (or a workout finish or start is out). */
+export const VOICE_STEP_UNCHANGED_REPLY = 'Nothing to move to right now, so nothing changed.';
+
+/** What Next or Prev did ([VoiceActionHandlers.stepRoutine]): moved, sent nothing (not connected), or stayed. */
+export type StepRoutineResult = 'moved' | 'not_connected' | 'unchanged';
+
+function stepReply(result: StepRoutineResult | void, moved: string): string {
+  if (result === 'not_connected') return VOICE_NOT_SENT_REPLY;
+  if (result === 'unchanged') return VOICE_STEP_UNCHANGED_REPLY;
+  return moved;
+}
+
+/**
+ * Executes a CoachSuggestedAction immediately against UI state and returns a crisp spoken confirmation string,
+ * worded so a microphone hearing it doesn't read it as a command again.
  */
 export function executeCoachSuggestedAction(
   action: CoachSuggestedAction,
@@ -308,8 +679,9 @@ export function executeCoachSuggestedAction(
       // deltaLb is ALWAYS canonical pounds from matchClientVoiceCommand / AI coach endpoints
       const deltaLbCanonical = Math.max(-20, Math.min(20, action.deltaLb ?? 0));
       const nextLb = Math.max(5, Math.min(200, handlers.currentWeightLb + deltaLbCanonical));
-      handlers.setTargetWeight(nextLb);
-      const dispDelta = formatDisplayWeight(Math.abs(deltaLbCanonical), handlers.activeUnit);
+      if (handlers.setTargetWeight(nextLb) === false) return VOICE_NOT_SENT_REPLY;
+      // To the tenth, as the button showed it ("Add +2.3 kg").
+      const dispDelta = formatDisplayWeight(Math.abs(deltaLbCanonical), handlers.activeUnit, true);
       const dispTarget = formatDisplayWeight(nextLb, handlers.activeUnit);
       const verb = deltaLbCanonical >= 0 ? 'Adding' : 'Dropping';
       return `${verb} ${dispDelta} ${unitLabel}. Target is now ${dispTarget} ${unitLabel}.`;
@@ -318,35 +690,34 @@ export function executeCoachSuggestedAction(
       // targetLb is ALWAYS canonical pounds
       const targetLbCanonical = action.targetLb ?? handlers.currentWeightLb;
       const clampedLb = Math.max(5, Math.min(200, targetLbCanonical));
-      handlers.setTargetWeight(clampedLb);
+      if (handlers.setTargetWeight(clampedLb) === false) return VOICE_NOT_SENT_REPLY;
       const dispTarget = formatDisplayWeight(clampedLb, handlers.activeUnit);
-      return `Setting weight to ${dispTarget} ${unitLabel}.`;
+      return `Target set to ${dispTarget} ${unitLabel}.`;
     }
     case 'set_mode': {
-      const rawMode = (action.mode ?? 'STANDARD').toLowerCase() as DynamicMode;
-      handlers.setWeightMode(rawMode, dynamicModeDefaultPct(rawMode));
+      const { mode: rawMode, modifierPct } = voiceMode(action.mode);
+      if (handlers.setWeightMode(rawMode, modifierPct) === false) return VOICE_NOT_SENT_REPLY;
       const modeName = rawMode.charAt(0).toUpperCase() + rawMode.slice(1);
-      return `Switched to ${modeName} mode.`;
+      return `Now in ${modeName}.`;
     }
     case 'next_exercise': {
-      handlers.stepRoutine(1);
-      return 'Moving to next exercise.';
+      return stepReply(handlers.stepRoutine(1), 'Moving on.');
     }
     case 'prev_exercise': {
-      handlers.stepRoutine(-1);
-      return 'Going back to previous exercise.';
+      return stepReply(handlers.stepRoutine(-1), 'Going back one.');
     }
     case 'select_exercise': {
       const query = action.exerciseQuery ?? '';
       const matched = findMatchingExercise(handlers.exercises, query);
       if (matched) {
-        handlers.selectExercise(matched);
+        if (handlers.selectExercise(matched) === false) return VOICE_NOT_SENT_REPLY;
         return `Switching to ${matched.name}.`;
       }
-      return `Could not find exercise matching ${query}.`;
+      // Not the lifter's words: a microphone hearing them back could read a command in them.
+      return 'Could not find that exercise.';
     }
     case 'skip_rest': {
-      handlers.skipRest();
+      if (handlers.skipRest() === false) return VOICE_NOT_SENT_REPLY;
       return "Rest timer skipped. Let's work!";
     }
     case 'complete_set': {
@@ -362,17 +733,67 @@ export function executeCoachSuggestedAction(
     }
     case 'set_weight_enabled': {
       const enable = Boolean(action.enabled);
-      handlers.setWeightEnabled(enable);
-      return enable
-        ? "Weight engaged. Let's work!"
-        : 'Weight off. Rack it and recover.';
+      if (handlers.setWeightEnabled(enable) === false) {
+        return enable ? VOICE_NOT_SENT_REPLY : VOICE_WEIGHT_OFF_NOT_SENT_REPLY;
+      }
+      // Only the request went out: the dial shows whether the board engaged. Not "weight on", which is itself the
+      // engage command: the web kiosk view speaks this reply as written and runs a heard engage at once.
+      return enable ? VOICE_ENGAGE_SENT_REPLY : VOICE_WEIGHT_OFF_REPLY;
     }
     case 'toggle_weight': {
-      handlers.toggleWeight();
+      // Not the weight-off wording: with the weight off, a toggle engages, and "release it with the Tonal's own
+      // controls" could send the lifter to a control that engages it.
+      if (handlers.toggleWeight() === false) return VOICE_NOT_SENT_REPLY;
       return 'Toggling weight.';
     }
     default:
       return action.label;
+  }
+}
+
+/** A clock that never steps back, for [ownSpeechEndedAtMs]. */
+function monotonicNowMs(): number {
+  return typeof performance !== 'undefined' ? performance.now() : Date.now();
+}
+
+/** When the Companion's last speech ([speakCoachAudio]) started, and may last until ([ownSpeechLimitMs]). */
+let ownSpeechStartedAtMs: number | null = null;
+let ownSpeechLimit = 0;
+/** When the Companion's last speech ([speakCoachAudio]) ended or was cut off ([monotonicNowMs]); null before any. */
+let ownSpeechEndedAtMs: number | null = null;
+/** The utterance being spoken, kept so the browser can't collect it before its end event (a Chrome bug). */
+let ownUtterance: SpeechSynthesisUtterance | null = null;
+
+/** Whether the microphone may now be hearing the Companion's own speech ([heardOverOwnSpeech]). */
+export function companionSpeechMayBeHeard(): boolean {
+  const synth = typeof window !== 'undefined' && 'speechSynthesis' in window ? window.speechSynthesis : null;
+  return heardOverOwnSpeech(
+    {
+      speaking: Boolean(synth && (synth.speaking || synth.pending)),
+      startedAtMs: ownSpeechStartedAtMs,
+      limitMs: ownSpeechLimit,
+      endedAtMs: ownSpeechEndedAtMs,
+    },
+    monotonicNowMs()
+  );
+}
+
+/**
+ * Stops what the Companion is saying, such as a reply for a lifter who is no longer active, unless it is a weight
+ * off's reply ([isWeightOffVoiceReply]), which is read to the end. Cut off, it counts as ended now, so the
+ * microphone still ignores the echo just after it ([heardOverOwnSpeech]).
+ */
+export function stopCoachAudio() {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  if (ownUtterance && isWeightOffVoiceReply(ownUtterance.text)) return;
+  try {
+    window.speechSynthesis.cancel();
+  } catch {
+    // Ignore speech synthesis errors in headless environments
+  }
+  if (ownUtterance) {
+    ownUtterance = null;
+    ownSpeechEndedAtMs = monotonicNowMs();
   }
 }
 
@@ -383,6 +804,13 @@ export function speakCoachAudio(text: string, soundMuted = false) {
     const utter = new SpeechSynthesisUtterance(text);
     utter.rate = 1.05;
     utter.pitch = 1.0;
+    utter.onend = utter.onerror = () => {
+      ownSpeechEndedAtMs = monotonicNowMs();
+      if (ownUtterance === utter) ownUtterance = null;
+    };
+    ownUtterance = utter;
+    ownSpeechStartedAtMs = monotonicNowMs();
+    ownSpeechLimit = ownSpeechLimitMs(text);
     window.speechSynthesis.speak(utter);
   } catch {
     // Ignore speech synthesis errors in headless environments

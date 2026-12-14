@@ -5,6 +5,7 @@ import {
   finishFailedNotice,
   LOAD_REFUSED_LINK_LOST,
   LOAD_REFUSED_LOCKED,
+  STEP_LOAD_REFUSED_NOT_CURRENT,
   refusalNotice,
   STEP_LOAD_REFUSED_WEIGHT_ON,
   STEP_LOAD_REFUSED_LINK_LOST,
@@ -103,6 +104,10 @@ describe('refusalNotice', () => {
     expect(refusalNotice({ type: 'error', command: 'set_weight', code: 'ENGAGED' })).toBe(WEIGHT_REFUSED_WEIGHT_ON);
     expect(refusalNotice({ type: 'error', command: 'set_weight', code: 'LINK_LOST' })).toBe(LOAD_REFUSED_LINK_LOST);
     expect(refusalNotice({ type: 'error', command: 'set_accessory', code: 'LOCKED' })).toBe(LOAD_REFUSED_LOCKED);
+    // server-app refused a step's weight meant for a lifter no longer active: not loaded, and the lifter is told.
+    expect(refusalNotice({ type: 'error', command: 'set_weight', code: 'NOT_CURRENT' }, true)).toBe(
+      STEP_LOAD_REFUSED_NOT_CURRENT
+    );
   });
 
   it("says a step's app-made load was not loaded when the weight was on", () => {
@@ -134,6 +139,8 @@ describe('refusalNotice', () => {
     }
     expect(isStepLoadRefusal(STEP_LOAD_REFUSED_WEIGHT_ON)).toBe(true);
     expect(isStepLoadRefusal(STEP_LOAD_REFUSED_LINK_LOST)).toBe(true);
+    // Kept until the step changes: the lifter now lifting still has to set that weight.
+    expect(isStepLoadRefusal(STEP_LOAD_REFUSED_NOT_CURRENT)).toBe(true);
     expect(isStepLoadRefusal(LOAD_REFUSED_LINK_LOST)).toBe(false);
     expect(refusalNotice({ type: 'error', command: 'set_weight', code: 'ENGAGED', origin: 'other-client' }, true)).toBeNull();
   });
@@ -156,6 +163,38 @@ describe('refusalNotice', () => {
     expect(refusalNotice({ type: 'error', command: 'toggle_weight', code: 'ENGAGED' })).toBeNull();
     expect(refusalNotice({ type: 'error', command: 'set_weight', code: 'INVALID' })).toBeNull();
     expect(refusalNotice({ type: 'telemetry', command: 'set_weight', code: 'ENGAGED' })).toBeNull();
+  });
+
+  it("shows a kiosk's own set_weight refusal with no code by its reason, as a passing notice", () => {
+    // The kiosk's refusal of a weight in an experimental mode turned off there: not the motor's, so no code.
+    const reason =
+      'Experimental resistance modes are off on the kiosk: pick another mode, or turn them on under Settings > Admin & System';
+    const msg = { type: 'error', command: 'set_weight', message: reason };
+    expect(refusalNotice(msg)).toBe(reason);
+    expect(refusalNotice(msg, true)).toBe(reason);
+    expect(refusalNotice(msg, { set_weight: true, set_accessory: false })).toBe(reason);
+    // Passing: it never becomes the notice kept until the step changes, so it can't clear or replace one.
+    expect(isStepLoadRefusal(reason)).toBe(false);
+    // Still silent: marked as someone else's, with no reason, or with no command (server-app's own and the
+    // daemon's code-less errors name none), and for another command.
+    expect(refusalNotice({ ...msg, origin: 'other-client' })).toBeNull();
+    expect(refusalNotice({ type: 'error', command: 'set_weight' })).toBeNull();
+    expect(refusalNotice({ type: 'error', command: 'set_weight', message: '' })).toBeNull();
+    expect(refusalNotice({ type: 'error', message: reason })).toBeNull();
+    expect(refusalNotice({ type: 'error', command: 'set_accessory', message: reason })).toBeNull();
+  });
+
+  it('answers a refusal with a code by its code, whatever its message', () => {
+    expect(refusalNotice({ type: 'error', command: 'set_weight', code: 'ENGAGED', message: 'Refused: weight is engaged' })).toBe(
+      WEIGHT_REFUSED_WEIGHT_ON
+    );
+    expect(refusalNotice({ type: 'error', command: 'set_weight', code: 'LINK_LOST', message: 'Refused' }, true)).toBe(
+      STEP_LOAD_REFUSED_LINK_LOST
+    );
+    expect(refusalNotice({ type: 'error', command: 'set_weight', code: 'LOCKED', message: 'Kiosk is locked' })).toBe(
+      LOAD_REFUSED_LOCKED
+    );
+    expect(refusalNotice({ type: 'error', command: 'set_weight', code: 'INVALID', message: 'Invalid' })).toBeNull();
   });
 });
 
@@ -181,17 +220,17 @@ describe('stepLoadAnswerEffect', () => {
   const sent = { id: 'web-2', state: 'sent' as const, message: 'Step load sent' };
 
   it("shows the newest step load's owed answer, and ignores an older one's", () => {
-    expect(stepLoadAnswerEffect(owed, 'web-2', null)).toEqual({ show: owed.message });
-    expect(stepLoadAnswerEffect(owed, 'web-3', null)).toBeNull();
+    expect(stepLoadAnswerEffect(owed, 'web-2', null, [])).toEqual({ show: owed.message });
+    expect(stepLoadAnswerEffect(owed, 'web-3', null, [])).toBeNull();
   });
 
   it("clears an older step load's owed notice once the newest one is sent", () => {
-    expect(stepLoadAnswerEffect(sent, 'web-2', 'web-1')).toBe('clear');
-    expect(stepLoadAnswerEffect(sent, 'web-2', 'web-2')).toBe('clear');
+    expect(stepLoadAnswerEffect(sent, 'web-2', 'web-1', [])).toBe('clear');
+    expect(stepLoadAnswerEffect(sent, 'web-2', 'web-2', [])).toBe('clear');
   });
 
   it('leaves a notice about something else, and changes nothing for an older answer', () => {
-    expect(stepLoadAnswerEffect(sent, 'web-2', null)).toBeNull();
-    expect(stepLoadAnswerEffect(sent, 'web-3', 'web-1')).toBeNull();
+    expect(stepLoadAnswerEffect(sent, 'web-2', null, [])).toBeNull();
+    expect(stepLoadAnswerEffect(sent, 'web-3', 'web-1', [])).toBeNull();
   });
 });

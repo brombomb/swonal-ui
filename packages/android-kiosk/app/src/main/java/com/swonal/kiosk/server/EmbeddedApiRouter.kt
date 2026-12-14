@@ -5,7 +5,9 @@ import com.swonal.kiosk.db.SyncPullResponse
 import com.swonal.kiosk.db.applyPulledSync
 import com.swonal.kiosk.db.exportRestoreBundle
 import com.swonal.kiosk.db.getFriendActivityByEventId
+import com.swonal.kiosk.db.history.muscleReadiness
 import com.swonal.kiosk.engine.LocalWorkoutEngine
+import com.swonal.kiosk.engine.PartnerNextStep
 import com.swonal.kiosk.heartrate.HeartRateLiveSnapshot
 import com.swonal.kiosk.heartrate.HeartRateZones
 import com.swonal.kiosk.model.AppStateResponse
@@ -15,8 +17,10 @@ import com.swonal.kiosk.model.ExerciseFields
 import com.swonal.kiosk.model.NetworkInfo
 import com.swonal.kiosk.model.PersonalRecord
 import com.swonal.kiosk.model.RoutineSort
+import com.swonal.kiosk.model.RoutineStep
 import com.swonal.kiosk.model.SetPlan
 import com.swonal.kiosk.model.SwonalJson
+import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutSession
 import com.swonal.kiosk.model.WorkoutTemplate
@@ -33,6 +37,7 @@ import fi.iki.elonen.NanoHTTPD.Method
 import fi.iki.elonen.NanoHTTPD.Response
 import fi.iki.elonen.NanoHTTPD.Response.Status
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
@@ -64,19 +69,39 @@ class EmbeddedApiRouter(
     private val repo: SwonalRepository
 ) {
     private val engine: LocalWorkoutEngine get() = repo.localEngine
+    private val readinessMutex = Mutex()
 
     fun dispatch(
         session: IHTTPSession,
         path: String,
-        auth: EmbeddedSwonalServer.RequestAuthContext
+        authenticate: suspend () -> EmbeddedSwonalServer.RequestAuthContext?
     ): Response = runBlocking {
-        val m = session.method
+        val auth = authenticate()
+            ?: return@runBlocking server.jsonError(Status.UNAUTHORIZED, "Passcode authentication required")
         val segs = path.trim('/').split('/').map { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
-        if (segs.isEmpty() || segs[0] != "api") {
-            return@runBlocking server.jsonError(Status.NOT_FOUND, "Not found")
+        val isReadiness = session.method == Method.GET && segs.size == 3 && segs[0] == "api" && segs[1] == "readiness"
+        if (isReadiness && !readinessMutex.tryLock()) {
+            return@runBlocking server.jsonError(Status.SERVICE_UNAVAILABLE, "Muscle readiness is busy")
+                .apply { addHeader("Retry-After", "1") }
         }
-        val resource = segs.getOrNull(1) ?: ""
-        when (resource) {
+        try {
+            dispatchAuthorized(session, path, segs, auth)
+        } finally {
+            if (isReadiness) readinessMutex.unlock()
+        }
+    }
+
+    private suspend fun dispatchAuthorized(
+        session: IHTTPSession,
+        path: String,
+        segs: List<String>,
+        auth: EmbeddedSwonalServer.RequestAuthContext
+    ): Response {
+        val m = session.method
+        if (segs.firstOrNull() != "api") {
+            return server.jsonError(Status.NOT_FOUND, "Not found")
+        }
+        return when (segs.getOrNull(1)) {
             "health" -> handleHealth()
             "state" -> handleState()
             "network-info" -> handleNetworkInfo(session, m, segs)
@@ -87,6 +112,7 @@ class EmbeddedApiRouter(
             "sessions" -> handleSessions(session, m, segs)
             "sets" -> handleStandaloneSet(session, m)
             "prs" -> handlePrs(m, segs)
+            "readiness" -> handleReadiness(m, segs)
             "overload" -> handleOverload(m, segs)
             "export" -> handleExports(session, m, segs)
             "admin" -> handleAdmin(session, m, segs)
@@ -187,7 +213,8 @@ class EmbeddedApiRouter(
         val daemonOk = repo.uiStateFlow.value.daemonConnected || repo.localDaemon.connected.value
         val state = engine.getAppState(daemonOk).copy(
             heartRate = repo.freshLiveHeartRate(),
-            experimentalModesEnabled = repo.prefs.experimentalModesEnabled
+            experimentalModesEnabled = repo.prefs.experimentalModesEnabled,
+            routineModes = Units.ROUTINE_MODES
         )
         return jsonOk(SwonalJson.encodeToString(AppStateResponse.serializer(), state))
     }
@@ -715,12 +742,32 @@ class EmbeddedApiRouter(
         // Absent (a Free Lift set from the Companion) = the lifter's Default Rest; their rest timer
         // setting can also turn it off (see LocalWorkoutEngine.logSet).
         val restSeconds = (b["restSeconds"] as? JsonPrimitive)?.intOrNull
+        // The routine's plan (server-app's SetPlanSchema); absent, null or not a number = no plan, and an
+        // out-of-range value none (sanitized, as the log keeps it): a Free Lift set doesn't count as a routine's.
+        val plan = SetPlan(
+            targetReps = (b["targetReps"] as? JsonPrimitive)?.intOrNull,
+            targetWeightLb = (b["targetWeightLb"] as? JsonPrimitive)?.doubleOrNull,
+            blockIndex = (b["blockIndex"] as? JsonPrimitive)?.intOrNull,
+            stepIndex = (b["stepIndex"] as? JsonPrimitive)?.intOrNull
+        ).sanitized()
+        // The step this set is followed by, when the Companion runs a routine (server-app's NextStepSchema): a
+        // Work-In partner's weight is for it. Missing or malformed = none, as from an older client.
+        val partnerNextStep = (b["nextStep"] as? JsonObject)?.let(::companionNextStep)
+        // The AUTO step this set was lifted on, when the Companion runs a routine: its lift is remembered there
+        // too, as the kiosk's own AUTO sets are. Missing, malformed or another rep goal than the set's plan = none,
+        // as from an older client (the set's history and the memory never disagree on the rep goal).
+        val autoStep = (b["autoStep"] as? JsonObject)?.let { companionAutoStep(exerciseId, it) }
+            ?.takeIf { it.targetReps == plan.targetReps }
+        // A set of a routine (it names its next step, or its plan places it) never gives the partner Free Lift memory.
+        val inRoutine = partnerNextStep != null || plan.blockIndex != null || plan.stepIndex != null
         // Logged like the kiosk's own sets (one at a time, under logSetMutex), and scoped to what the
         // kiosk shows. On its own it never disengages, advances or changes the exercise. Only if this
         // is the set shown does it end that set (held reps and the board's rep counter reset,
         // Auto-Complete cancelled). A due Work-In rotation then switches the lifter like a profile
         // tap, and the partner's weight is sent, or owed until the weight is off (see logRemoteSet).
-        val res = repo.logRemoteSet(sessionId, exerciseId, b["userId"]?.jsonPrimitive?.contentOrNull, setNumber) { lifterId ->
+        val res = repo.logRemoteSet(
+            sessionId, exerciseId, b["userId"]?.jsonPrimitive?.contentOrNull, setNumber, partnerNextStep, autoStep
+        ) { lifterId ->
             val logged = engine.logSet(
                 sessionId = sessionId,
                 userId = lifterId,
@@ -733,14 +780,9 @@ class EmbeddedApiRouter(
                 rpe = rpe,
                 restSeconds = restSeconds,
                 remote = true,
-                rememberedPartnerWeightLb = repo.remoteFreeLiftPartnerWeightLb(sessionId, exerciseId),
-                // The routine's plan (server-app's SetPlanSchema); absent, null or not a number = no plan.
-                plan = SetPlan(
-                    targetReps = (b["targetReps"] as? JsonPrimitive)?.intOrNull,
-                    targetWeightLb = (b["targetWeightLb"] as? JsonPrimitive)?.doubleOrNull,
-                    blockIndex = (b["blockIndex"] as? JsonPrimitive)?.intOrNull,
-                    stepIndex = (b["stepIndex"] as? JsonPrimitive)?.intOrNull
-                )
+                rememberedPartnerWeightLb = if (inRoutine) null else repo.remoteFreeLiftPartnerWeightLb(sessionId, exerciseId),
+                partnerNextStep = partnerNextStep,
+                plan = plan
             )
             kioskLocked = kioskLocked || repo.uiStateFlow.value.authRequired
             logged
@@ -751,10 +793,71 @@ class EmbeddedApiRouter(
         return jsonOk(SwonalJson.encodeToString(res), Status.CREATED)
     }
 
+    /**
+     * A logged set's `nextStep` ({exerciseId, mode, modifierPct, targetWeightLb, targetReps?, autoWeight?}), or
+     * null if one of its first four fields is missing, of the wrong type or out of range. Its mode is one a
+     * `set_weight` may name (an experimental one only when opted in), since the partner's weight goes out in it.
+     * Only JSON `true` makes it AUTO, and only with a rep goal a routine's plan takes and an exercise the kiosk has
+     * (as a `step_load`'s AUTO step); otherwise it loads the step's own weight, as server-app loads every step.
+     */
+    private fun companionNextStep(o: JsonObject): PartnerNextStep? {
+        val exerciseId = (o["exerciseId"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() } ?: return null
+        val mode = (o["mode"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.uppercase(Locale.US)
+            ?.takeIf { it in EmbeddedSwonalServer.VALID_WEIGHT_PROFILES }?.lowercase(Locale.US) ?: return null
+        if (Units.isExperimentalMode(mode) && !repo.prefs.experimentalModesEnabled) return null
+        val modifierPct = (o["modifierPct"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull?.takeIf { it in 0..100 } ?: return null
+        val targetWeightLb = (o["targetWeightLb"] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull?.takeIf { it.isFinite() } ?: return null
+        val autoRepGoal = if ((o["autoWeight"] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull == true) {
+            (o["targetReps"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+                ?.takeIf { it in 1..SetPlan.MAX_TARGET_REPS && repo.uiStateFlow.value.exercises.any { ex -> ex.id == exerciseId } }
+        } else {
+            null
+        }
+        return repo.companionPartnerNextStep(exerciseId, mode, modifierPct, targetWeightLb, autoRepGoal)
+    }
+
+    /**
+     * A logged set's `autoStep` ({targetReps, mode, modifierPct}: the AUTO routine step the set was lifted on), or
+     * null if one of them is missing, of the wrong type or out of range: a rep goal of 1 to [SetPlan.MAX_TARGET_REPS], a mode
+     * a `set_weight` may name (an experimental one only when opted in, as the step could only run then) and a % in
+     * 0..100, on an exercise the kiosk has.
+     */
+    private fun companionAutoStep(exerciseId: String, o: JsonObject): RoutineStep? {
+        if (repo.uiStateFlow.value.exercises.none { it.id == exerciseId }) return null
+        val targetReps = (o["targetReps"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+            ?.takeIf { it in 1..SetPlan.MAX_TARGET_REPS } ?: return null
+        val mode = (o["mode"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.uppercase(Locale.US)
+            ?.takeIf { it in EmbeddedSwonalServer.VALID_WEIGHT_PROFILES }?.lowercase(Locale.US) ?: return null
+        if (Units.isExperimentalMode(mode) && !repo.prefs.experimentalModesEnabled) return null
+        val modifierPct = (o["modifierPct"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull?.takeIf { it in 0..100 } ?: return null
+        return repo.companionAutoStep(exerciseId, targetReps, mode, modifierPct)
+    }
+
     private suspend fun handlePrs(m: Method, segs: List<String>): Response {
         if (m != Method.GET || segs.size < 3) return server.jsonError(Status.NOT_FOUND, "Not found")
         val prs = engine.getPrs(segs[2])
         return jsonOk(SwonalJson.encodeToString(ListSerializer(PersonalRecord.serializer()), prs))
+    }
+
+    private suspend fun handleReadiness(m: Method, segs: List<String>): Response {
+        if (m != Method.GET || segs.size != 3) return server.jsonError(Status.NOT_FOUND, "Not found")
+        val readiness = engine.db.muscleReadiness(segs[2], System.currentTimeMillis())
+        return jsonOk(buildJsonObject {
+            put("modelVersion", readiness.modelVersion)
+            put("volumeLb", readiness.volumeLb)
+            put("muscles", buildJsonArray {
+                readiness.muscles.forEach { muscle ->
+                    add(buildJsonObject {
+                        put("group", muscle.group)
+                        put("weightedSets", muscle.weightedSets)
+                        put("recentWeightedSets", muscle.recentWeightedSets)
+                        put("recentExposure", muscle.recentExposure)
+                        put("lastTrainedMs", muscle.lastTrainedMs)
+                        put("inferredSets", muscle.inferredSets)
+                    })
+                }
+            })
+        }.toString())
     }
 
     private suspend fun handleOverload(m: Method, segs: List<String>): Response {
@@ -868,9 +971,20 @@ class EmbeddedApiRouter(
                         com.swonal.kiosk.receiver.BootMotorGate.STOCK_HANDOFF_REFUSED_MESSAGE
                     )
                 }
-                if (repo.isWeightCurrentlyEngaged()) repo.disableWeightAndAwait()
-                val ok = repo.localDaemon.switchToStockModeDirect()
-                jsonOk("""{"ok":$ok,"mode":"STOCK"}""")
+                // Not during a Restart / Shut Down attempt (see MotorAdmission).
+                com.swonal.kiosk.util.StockTonalControl.tryClaimOwnershipChange()?.let { refusal ->
+                    return server.jsonError(Status.CONFLICT, refusal)
+                }
+                try {
+                    if (repo.isWeightCurrentlyEngaged()) repo.disableWeightAndAwait()
+                    val ok = repo.localDaemon.switchToStockModeDirect()
+                    jsonOk("""{"ok":$ok,"mode":"STOCK"}""")
+                } catch (e: com.swonal.kiosk.util.OwnershipUncertainty.MarkerNotSavedException) {
+                    // Not sent: the record that keeps Restart safe couldn't be saved first.
+                    server.jsonError(Status.SERVICE_UNAVAILABLE, e.message.orEmpty())
+                } finally {
+                    com.swonal.kiosk.util.StockTonalControl.releaseOwnershipChange()
+                }
             }
             m == Method.POST && route == "mode/custom" -> {
                 val ok = repo.localDaemon.switchToCustomModeDirect()
@@ -966,7 +1080,7 @@ class EmbeddedApiRouter(
             }
             m == Method.POST && segs.getOrNull(2) == "config" -> {
                 val b = parseJsonBody(session)
-                val cfg = repo.localAiCoach.setConfig(
+                val cfg = repo.updateCoachConfig(
                     provider = b["provider"]?.jsonPrimitive?.contentOrNull,
                     model = b["model"]?.jsonPrimitive?.contentOrNull,
                     apiKey = b["apiKey"]?.jsonPrimitive?.contentOrNull,
@@ -996,7 +1110,8 @@ class EmbeddedApiRouter(
                     currentWeightLb = b["currentWeightLb"]?.jsonPrimitive?.doubleOrNull ?: telemetry.targetWeightLb,
                     repCount = b["repCount"]?.jsonPrimitive?.intOrNull ?: telemetry.repCount,
                     meanVelocity = b["meanVelocity"]?.jsonPrimitive?.doubleOrNull,
-                    velocityDropPct = b["velocityDropPct"]?.jsonPrimitive?.doubleOrNull
+                    velocityDropPct = b["velocityDropPct"]?.jsonPrimitive?.doubleOrNull,
+                    weightLimits = repo.coachWeightLimits()
                 )
                 // Clamp / sanitize HTTP-returned Coach actions against sudden load spikes or remote motor engagement
                 val rawAct = res["suggestedAction"] as? JsonObject

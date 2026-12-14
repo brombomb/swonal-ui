@@ -65,8 +65,8 @@ class PeriodSummaryScreen(private var kind: PeriodKind, private var anchorMs: Lo
 
 /**
  * The body shared by [SummaryTab] and [PeriodSummaryScreen]: optional 7 days/30 days/Week/Month toggle, arrows,
- * the period's numbers with their change vs the previous period, sets per muscle group, and the
- * weekly streak. Data loads on Dispatchers.IO; a newer load (or a closed view) drops older results.
+ * the period's numbers with their change vs the previous period, a body map of the muscles worked
+ * ([BodyMapView]) above the sets per muscle group, and the weekly streak. Data loads on Dispatchers.IO; a newer load (or a closed view) drops older results.
  *
  * [anchorMs] is any instant in the period shown (see [HistoryCalendar.anchorOf]); null means "the
  * period holding now", which for a rolling window is the one ending today.
@@ -256,7 +256,13 @@ internal class PeriodSummaryPanel(
         // Two rows: the four toggle pills share the full width (as the six History tabs above them do),
         // and the arrows leave the label the rest of its row, wrapping to two lines only if it must.
         if (showKindToggle) {
-            val toggle = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+            val toggle = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                // A horizontal LinearLayout lines children up by their first baseline unless told not to. That
+                // pushed the two-line pills down until "LAST" sat on "Week"'s baseline, so they hung lower than
+                // the one-line pills; with it off, all four share one top.
+                isBaselineAligned = false
+            }
             SummaryPanelRules.TOGGLE.forEachIndexed { i, t ->
                 // One height for all four, so "LAST / 7 Days" and the one-line "Week" line up.
                 toggle.addView(togglePill(t, active = t.kind == kind), LinearLayout.LayoutParams(0, host.dp(56), 1f).apply {
@@ -357,6 +363,13 @@ internal class PeriodSummaryPanel(
             typeface = SwonalFonts.interBold(ctx)
             setPadding(0, 0, 0, host.dp(6))
         })
+        // The body map shows the period's muscles above the bars, which keep the numbers and the change.
+        if (cur.setsPerGroup.isNotEmpty()) {
+            addView(BodyMapView(ctx, p).apply { setLoad(cur.muscleLoad, hasSets = cur.totals.sets > 0) },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = host.dp(12)
+                })
+        }
         val groups = HistoryRules.MUSCLE_GROUP_ORDER.filter { (cur.setsPerGroup[it] ?: 0) > 0 || (prev.setsPerGroup[it] ?: 0) > 0 }
         if (groups.isEmpty()) {
             addView(mutedText("No sets yet.", 14f).apply { setPadding(0, host.dp(4), 0, host.dp(8)) })

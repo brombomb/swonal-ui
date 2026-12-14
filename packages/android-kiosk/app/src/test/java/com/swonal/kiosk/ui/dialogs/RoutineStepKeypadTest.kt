@@ -1,5 +1,6 @@
 package com.swonal.kiosk.ui.dialogs
 
+import com.swonal.kiosk.model.RestTimerSettings
 import com.swonal.kiosk.model.WeightLimits
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -34,6 +35,64 @@ class RoutineStepKeypadTest {
             listOf(null, null, 1, 9, 100, 100),
             listOf(0.0, Double.POSITIVE_INFINITY, 1.0, 9.0, 100.0, 150.0).map { reps(it) }
         )
+    }
+
+    @Test
+    fun `rest is 0 to 600 seconds, 0 is no rest, more than 600 saves 600`() {
+        val rest = { v: Double -> RoutineStepKeypad.chooseCount(RoutineStepField.REST, v) }
+        assertEquals(
+            listOf(null, null, null, 0, 45, 75, 600, 600, 600),
+            listOf(-1.0, Double.NaN, Double.POSITIVE_INFINITY, 0.0, 45.0, 75.0, 600.0, 601.0, 999.0).map(rest)
+        )
+        // Every quick choice, Off (0) included, is saved as is
+        RestTimerSettings.QUICK_CHOICES_SECONDS.forEach { assertEquals(it, rest(it.toDouble())) }
+        assertEquals(
+            listOf("Off", "30 s", "45 s", "60 s", "75 s", "90 s", "120 s", "180 s"),
+            RestTimerSettings.QUICK_CHOICES_SECONDS.map { RoutineStepKeypad.restPresetLabel(it) }
+        )
+    }
+
+    private fun fits(
+        field: RoutineStepField,
+        keypadToken: String? = "t",
+        blockExists: Boolean = true,
+        stepExerciseId: String? = "bench",
+        resultExerciseId: String = "bench",
+        resultUnit: String = "LB"
+    ) = RoutineStepKeypad.fitsDrafts(
+        field, keypadToken, "t", blockExists, stepExerciseId, resultExerciseId, resultUnit, draftUnit = "LB"
+    )
+
+    @Test
+    fun `a rest value goes into its block only while that block is there, for the same drafts`() {
+        assertEquals(
+            listOf(true, false, false, false),
+            listOf(
+                fits(RoutineStepField.REST, stepExerciseId = null, resultExerciseId = ""),
+                fits(RoutineStepField.REST, blockExists = false, stepExerciseId = null, resultExerciseId = ""),
+                fits(RoutineStepField.REST, keypadToken = "old", stepExerciseId = null, resultExerciseId = ""),
+                fits(RoutineStepField.REST, keypadToken = null, stepExerciseId = null, resultExerciseId = "")
+            )
+        )
+        // Rest is in seconds: the drafts' weight unit doesn't matter
+        assertTrue(fits(RoutineStepField.REST, stepExerciseId = null, resultExerciseId = "", resultUnit = "KG"))
+    }
+
+    @Test
+    fun `a step value goes into its step only while it holds the same exercise in the same unit`() {
+        RoutineStepField.entries.filter { it != RoutineStepField.REST }.forEach { field ->
+            assertEquals(
+                listOf(true, false, false, false, false),
+                listOf(
+                    fits(field),
+                    fits(field, stepExerciseId = null),
+                    fits(field, stepExerciseId = "squat"),
+                    fits(field, resultUnit = "KG"),
+                    fits(field, keypadToken = "old")
+                ),
+                field.name
+            )
+        }
     }
 
     @Test
@@ -145,6 +204,7 @@ class RoutineStepKeypadTest {
         assertEquals("Bench Press: Target Weight (KG)", RoutineStepKeypad.title(RoutineStepField.WEIGHT, "Bench Press", "KG"))
         assertEquals("Bench Press: Sets", RoutineStepKeypad.title(RoutineStepField.SETS, "Bench Press", "LB"))
         assertEquals("Bench Press: Target Reps", RoutineStepKeypad.title(RoutineStepField.REPS, "Bench Press", "LB"))
+        assertEquals("Block 2: Rest", RoutineStepKeypad.title(RoutineStepField.REST, "Block 2", "KG"))
     }
 
     @Test
@@ -164,6 +224,10 @@ class RoutineStepKeypadTest {
         )
         assertEquals("1 – 20 sets  •  more is saved as 20", RoutineStepKeypad.rangeHint(RoutineStepField.SETS, "LB", default))
         assertEquals("1 – 100 reps  •  more is saved as 100", RoutineStepKeypad.rangeHint(RoutineStepField.REPS, "KG", default))
+        assertEquals(
+            "0 – 600 seconds  •  0 = no rest  •  more is saved as 600",
+            RoutineStepKeypad.rangeHint(RoutineStepField.REST, "LB", default)
+        )
     }
 
     @Test
@@ -172,9 +236,10 @@ class RoutineStepKeypadTest {
             listOf(
                 "Turn weight off to change the weight",
                 "Turn weight off to change the sets",
-                "Turn weight off to change the reps"
+                "Turn weight off to change the reps",
+                "Turn weight off to change the rest"
             ),
-            listOf(RoutineStepField.WEIGHT, RoutineStepField.SETS, RoutineStepField.REPS).map {
+            listOf(RoutineStepField.WEIGHT, RoutineStepField.SETS, RoutineStepField.REPS, RoutineStepField.REST).map {
                 RoutineStepKeypad.weightOnMessage(it)
             }
         )

@@ -5,6 +5,7 @@ import com.swonal.kiosk.achievements.AwardId
 import com.swonal.kiosk.achievements.AwardProgress
 import com.swonal.kiosk.achievements.AwardState
 import com.swonal.kiosk.achievements.AwardText
+import com.swonal.kiosk.achievements.EarnedAward
 import com.swonal.kiosk.history.HistoryCalendar
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.WeightLimits
@@ -18,7 +19,9 @@ import kotlin.math.floor
  * Pure logic for the Awards tab ([AwardsTab]), unit-tested without Android views: the text and row
  * builders, and the reload key, result expiry and day-boundary wait. Award names and weight thresholds come from
  * [AwardText]; this file only adds the tab's own wording (header, this-week line, progress numbers).
- * Each section has its own builder, so a new section is a new function and the existing ones don't change.
+ * Each section has its own builder, so a new section is a new function and the existing ones don't change;
+ * the Ladders and Badges sections' builders are in [AwardsCollectionModel]. Every row carries its award's
+ * icon badge ([AwardBadges]), built from the same earned awards.
  */
 internal object AwardsTabModel {
 
@@ -51,12 +54,18 @@ internal object AwardsTabModel {
         val tzId: String
     )
 
-    /** The header's texts. */
+    /** The texts of the tab's top: the score headline and the Weekly streak section. */
     data class Header(
+        /** The score headline's value, grouped: "1,250 pts". */
         val score: String,
+        /** What TalkBack reads for the score headline: "Score: 1,250 points". */
+        val scoreDescription: String,
         val currentStreak: String,
         val longestStreak: String,
+        /** The Weekly streak section's status line ([thisWeekLine]). */
         val thisWeek: String,
+        /** [thisWeek] as TalkBack reads it: the same words without the emoji. */
+        val thisWeekSpoken: String,
         /** The current week already has a workout. */
         val thisWeekDone: Boolean
     )
@@ -64,6 +73,8 @@ internal object AwardsTabModel {
     /** One "Next up" row: an award the lifter is working toward and how far along they are. */
     data class NextUp(
         val id: AwardId,
+        /** The award's icon badge: earned (and its ladder's metal) once any tier or instance is. */
+        val badge: AwardBadge,
         /** The award's name ([AwardText.name]). */
         val name: String,
         /** "7 / 10", "45,000 / 100,000 lb", "95 / 100 lb". */
@@ -76,23 +87,44 @@ internal object AwardsTabModel {
         val description: String
     )
 
-    fun header(state: AwardState, weekStart: Int): Header = Header(
-        score = grouped(state.score.toLong()),
-        currentStreak = weeks(state.streak.current),
-        longestStreak = weeks(state.streak.longest),
-        thisWeek = thisWeekLine(state.thisWeekHasWorkout, state.streak.current, weekStart),
-        thisWeekDone = state.thisWeekHasWorkout
+    /** One tile of the trophy case: an award the lifter has earned. */
+    data class Trophy(
+        val id: AwardId,
+        val badge: AwardBadge,
+        /** The award's name ([AwardText.name]). */
+        val name: String,
+        /** A ladder's highest tier reached ([AwardText.tierLabel], "1,000,000 lb"); a badge's count ("×12", "×1"). */
+        val detail: String,
+        /** What TalkBack reads for the tile: "Total weight, 1,000,000 lb." or "Big day, earned 12 times." */
+        val description: String
     )
 
+    /** The trophy case's line while nothing is earned yet (the Workouts ladder's first tier is one workout). */
+    const val TROPHY_CASE_EMPTY = "Your first award is one workout away."
+
+    fun header(state: AwardState, weekStart: Int): Header {
+        val score = grouped(state.score.toLong())
+        return Header(
+            score = "$score pts",
+            scoreDescription = "Score: $score points",
+            currentStreak = weeks(state.streak.current),
+            longestStreak = weeks(state.streak.longest),
+            thisWeek = thisWeekLine(state.thisWeekHasWorkout, state.streak.current, weekStart),
+            thisWeekSpoken = thisWeekLine(state.thisWeekHasWorkout, state.streak.current, weekStart, spoken = true),
+            thisWeekDone = state.thisWeekHasWorkout
+        )
+    }
+
     /**
-     * "This week: done" once this week has a workout; otherwise what keeps the streak alive. History's
+     * The Weekly streak section's status line: praise once this week has a workout; otherwise the day
+     * the lifter's week ends ([weekStart]) while a streak is alive, or a nudge to start one. History's
      * streak doesn't break until the current week is over, so a current streak is still the run that
-     * ended last week.
+     * ended last week. [spoken] leaves out the emoji, for TalkBack.
      */
-    fun thisWeekLine(thisWeekHasWorkout: Boolean, currentStreak: Int, weekStart: Int): String = when {
-        thisWeekHasWorkout -> "This week: done"
-        currentStreak <= 0 -> "Lift this week to start a streak"
-        else -> "Not yet: lift by ${dayName(lastDayOfWeek(weekStart))} to keep your ${grouped(currentStreak.toLong())}-week streak"
+    fun thisWeekLine(thisWeekHasWorkout: Boolean, currentStreak: Int, weekStart: Int, spoken: Boolean = false): String = when {
+        thisWeekHasWorkout -> if (spoken) DONE_LINE else "$DONE_LINE $DONE_EMOJI"
+        currentStreak <= 0 -> "Lift this week to start a streak!"
+        else -> "Lift by ${dayName(lastDayOfWeek(weekStart))} to keep your weekly streak going!"
     }
 
     /** The [Calendar] day constant of the last day of a week that starts on [weekStart]. */
@@ -108,24 +140,71 @@ internal object AwardsTabModel {
      * The [count] entries of [progress] closest to done (highest current / target), ties in [AwardId]
      * order. Entries without a positive, finite target and a finite current value are left out.
      */
-    fun nextUp(progress: List<AwardProgress>, unit: String, count: Int = NEXT_UP_COUNT): List<NextUp> =
-        progress
+    fun nextUp(progress: List<AwardProgress>, earned: List<EarnedAward>, unit: String, count: Int = NEXT_UP_COUNT): List<NextUp> {
+        val highest = AwardBadges.highestTiers(earned)
+        return progress
             .filter { it.target > 0.0 && it.target.isFinite() && it.current.isFinite() }
             .sortedWith(compareByDescending<AwardProgress> { fraction(it) }.thenBy { it.id.ordinal })
             .take(count)
-            .map { row(it, unit) }
+            .map { row(it, AwardBadges.of(it.id, highest), unit) }
+    }
+
+    /**
+     * The trophy case: one tile per award in [earned] (the engine's list, in workout order), the most
+     * recently earned first. A ladder shows its highest tier reached, its endless repeats included; a badge
+     * how many times it was earned. Ties (awards earned in the same workout) keep [AwardId] order. Empty
+     * when nothing is earned: the tab then shows [TROPHY_CASE_EMPTY].
+     */
+    fun trophyCase(earned: List<EarnedAward>, unit: String): List<Trophy> {
+        // Per award: its highest tier's earning and its latest earning (the engine lists workouts oldest first).
+        val top = LinkedHashMap<AwardId, EarnedAward>()
+        val latest = HashMap<AwardId, EarnedAward>()
+        for (award in earned) {
+            val shown = top[award.id]
+            if (shown == null || award.tier >= shown.tier) top[award.id] = award
+            latest[award.id] = award
+        }
+        val newestFirst = compareByDescending<AwardId> { checkNotNull(latest[it]).sessionStartMs }
+            .thenByDescending { checkNotNull(latest[it]).sessionId }
+            .thenBy { it.ordinal }
+        return top.keys.sortedWith(newestFirst).map { id ->
+            val award = checkNotNull(top[id])
+            val name = AwardText.name(id)
+            val isLadder = AwardCatalog.LADDERS.any { it.id == id }
+            val detail: String
+            val spoken: String
+            if (isLadder) {
+                detail = AwardText.tierLabel(award, unit)
+                spoken = detail
+            } else {
+                // A badge's tier is its instance number, so its highest is how many times it was earned
+                // (as the Badges section's "×N").
+                val times = award.tier
+                detail = "${AwardsCollectionModel.REPEATS_PREFIX}${grouped(times.toLong())}"
+                spoken = "earned ${AwardsCollectionModel.timesSpoken(times)}"
+            }
+            Trophy(id, AwardBadges.of(id, award.tier), name, detail, "$name, $spoken.")
+        }
+    }
+
+    /**
+     * How many tiles at least [minTilePx] wide, [gapPx] apart, fit across [widthPx] (the trophy case's
+     * grid, [AwardTileGrid]); always at least 1, so a narrow screen still shows one column.
+     */
+    fun gridColumns(widthPx: Int, minTilePx: Int, gapPx: Int): Int =
+        if (minTilePx <= 0) 1 else ((widthPx + gapPx) / (minTilePx + gapPx)).coerceAtLeast(1)
 
     /** current / target, clamped to 0..1. */
     fun fraction(p: AwardProgress): Float = (p.current / p.target).coerceIn(0.0, 1.0).toFloat()
 
-    private fun row(p: AwardProgress, unit: String): NextUp {
+    private fun row(p: AwardProgress, badge: AwardBadge, unit: String): NextUp {
         val name = AwardText.name(p.id)
         val progressText = progressText(p, unit)
         val points = nextPoints(p)
         val pointsText = points?.let { AwardText.pointsText(it) }.orEmpty()
         val spoken = progressText(p, unit, SPOKEN_SEPARATOR)
         val description = if (points == null) "$name: $spoken" else "$name: $spoken, next award ${grouped(points.toLong())} points"
-        return NextUp(p.id, name, progressText, pointsText, fraction(p), description)
+        return NextUp(p.id, badge, name, progressText, pointsText, fraction(p), description)
     }
 
     /**
@@ -144,7 +223,7 @@ internal object AwardsTabModel {
         }
         AwardId.WORKOUTS, AwardId.WEEKLY_STREAK, AwardId.PRS_SET, AwardId.EXERCISES_TRIED, AwardId.REPS,
         AwardId.PR_HAUL, AwardId.BIG_DAY, AwardId.WORK_IN, AwardId.FULL_BODY_WEEK, AwardId.COMEBACK,
-        AwardId.STRONG_WEEK, AwardId.MODE_EXPLORER ->
+        AwardId.STRONG_WEEK, AwardId.MODE_EXPLORER, AwardId.NEW_HIGH, AwardId.LEVEL_UP, AwardId.ANNIVERSARY ->
             "${grouped(floor(p.current).toLong())}$separator${grouped(p.target.toLong())}"
     }
 
@@ -237,6 +316,12 @@ internal object AwardsTabModel {
     private val UNCLAMPED = WeightLimits(minLb = 0.0, maxLb = Double.MAX_VALUE)
 
     private const val TENTHS = 10.0
+
+    /** The status line once this week has a workout, as TalkBack reads it… */
+    private const val DONE_LINE = "You've lifted this week. Great work!"
+
+    /** …and the flexed biceps (U+1F4AA) shown after it. */
+    private const val DONE_EMOJI = "💪"
 
     /** Between the current value and the target on screen ("7 / 10")… */
     private const val SEPARATOR = " / "

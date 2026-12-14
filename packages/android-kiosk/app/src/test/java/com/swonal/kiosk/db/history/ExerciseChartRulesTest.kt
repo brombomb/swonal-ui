@@ -14,11 +14,19 @@ class ExerciseChartRulesTest {
         set(y, m - 1, d, h, 0, 0)
     }.timeInMillis
 
-    private fun row(session: String, startMs: Long, weight: Double, reps: Int, mode: String = "standard") =
-        ExerciseChartRules.SetInWorkout(session, startMs, ExerciseHistoryRules.SetRow(weight, reps, mode))
+    private fun row(
+        session: String,
+        startMs: Long,
+        weight: Double,
+        reps: Int,
+        mode: String = "standard",
+        volume: Double = weight * reps
+    ) = ExerciseChartRules.SetInWorkout(session, startMs, ExerciseHistoryRules.SetRow(weight, reps, mode), volume)
 
-    private fun point(session: String, startMs: Long) =
-        ExerciseChartPoint(session, startMs, PrRule.Best(100.0, 5), "standard", 116.7, PrRule.Best(100.0, 5), "standard", 5, hadPr = false)
+    private fun point(session: String, startMs: Long) = ExerciseChartPoint(
+        session, startMs, PrRule.Best(100.0, 5), "standard", 116.7, PrRule.Best(100.0, 5), "standard", 5,
+        volumeLb = 500.0, setCount = 1, hadPr = false
+    )
 
     @Test
     fun `points use the best-set rule, skip rep-less sets and order by time`() {
@@ -72,6 +80,28 @@ class ExerciseChartRulesTest {
         val t = ms(2026, 6, 1)
         val p = ExerciseChartRules.points(listOf(row("a", t, 0.0, 12), row("a", t, 0.0, 15)), emptySet(), bodyweight = true).single()
         assertEquals(15.0, ExerciseChartRules.value(p, ExerciseChartRules.Metric.REPS))
+    }
+
+    @Test
+    fun `volume sums the stored volume of every set with a rep, of any mode`() {
+        val t = ms(2026, 6, 1)
+        val points = ExerciseChartRules.points(
+            listOf(
+                row("a", t, 100.0, 5),
+                row("a", t, 100.0, 7, mode = "chains", volume = 742.5), // the stored volume, not weight × reps
+                row("a", t, 300.0, 0, volume = 999.0), // no rep: neither summed nor counted
+                row("b", t + 1000, 50.0, 10),
+                row("c", t + 2000, 80.0, 0, volume = 0.0) // a workout with no rep: no point
+            ),
+            prSessions = emptySet(),
+            bodyweight = false
+        )
+        assertEquals(listOf("a", "b"), points.map { it.sessionId })
+        assertEquals(1242.5, points[0].volumeLb, 1e-9)
+        assertEquals(2, points[0].setCount)
+        assertEquals(1242.5, ExerciseChartRules.value(points[0], ExerciseChartRules.Metric.VOLUME), 1e-9)
+        assertEquals(500.0, points[1].volumeLb, 1e-9)
+        assertEquals(1, points[1].setCount)
     }
 
     @Test

@@ -35,6 +35,8 @@ export interface CatalogExercise {
   muscleGroup: string;
   /** Every muscle group the move works, main one first. */
   muscleGroups: string[];
+  /** Readiness metadata keyed to the exercise, independent of exercise-row reconciliation. */
+  muscleProfile?: { primary: string[]; secondary: string[] };
   accessory: string;
   recommendedHeight: number;
   recommendedRotation: number;

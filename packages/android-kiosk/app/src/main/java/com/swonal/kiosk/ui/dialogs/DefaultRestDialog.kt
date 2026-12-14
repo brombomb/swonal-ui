@@ -1,13 +1,8 @@
 package com.swonal.kiosk.ui.dialogs
 
 import android.os.Bundle
-import android.view.View
 import android.widget.Toast
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.lifecycleScope
-import androidx.lifecycle.repeatOnLifecycle
 import com.swonal.kiosk.model.RestTimerSettings
-import kotlinx.coroutines.launch
 
 /**
  * Picker for a profile's Default Rest: the rest after a Free Lift set and for new routine-builder
@@ -17,16 +12,14 @@ import kotlinx.coroutines.launch
  * became active is not saved. Safety: it covers WEIGHT OFF together with Settings, so as soon as
  * either telemetry stream reports weight engaged it closes itself and Settings.
  */
-class DefaultRestDialog : NumericKeypadDialog() {
+class DefaultRestDialog : SettingsKeypadDialog() {
 
     private var currentSec: Int = RestTimerSettings.DEFAULT_SECONDS
     private val openedForUserId: String? get() = arguments?.getString(ARG_USER_ID)
 
     override val headerTitle: String = "Default Rest"
     override val unitLabel: String = "SEC"
-    // The shared keypad shows no range error: a longer value is saved as the maximum, so say so.
-    override val rangeHint: String =
-        "0 – ${RestTimerSettings.MAX_SECONDS} seconds  •  0 = no rest  •  more is saved as ${RestTimerSettings.MAX_SECONDS}"
+    override val rangeHint: String = RestTimerSettings.RANGE_HINT
     override val submitLabel: String = "Set Rest"
     override val presets: List<Preset> = RestTimerSettings.QUICK_CHOICES_SECONDS.map { sec ->
         Preset(if (sec == 0) "None" else "$sec s", sec.toDouble())
@@ -39,27 +32,6 @@ class DefaultRestDialog : NumericKeypadDialog() {
         val ui = repo.uiStateFlow.value
         val uid = openedForUserId ?: ui.activeUser?.id
         currentSec = uid?.let { ui.restTimerPrefsByUser[it]?.defaultSec } ?: RestTimerSettings.DEFAULT_SECONDS
-    }
-
-    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
-        super.onViewCreated(view, savedInstanceState)
-        viewLifecycleOwner.lifecycleScope.launch {
-            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                launch { repo.telemetryFlow.collect { if (it.weightEnabled || repo.isWeightCurrentlyEngaged()) closeWithSettings() } }
-                launch { repo.localDaemon.localTelemetry.collect { if (it.weightEnabled || repo.isWeightCurrentlyEngaged()) closeWithSettings() } }
-                if (repo.isWeightCurrentlyEngaged()) closeWithSettings()
-            }
-        }
-    }
-
-    /** Closes this picker and Settings under it (shown in the same fragment manager), so WEIGHT OFF is exposed. */
-    private fun closeWithSettings() {
-        if (!isAdded || isRemoving) return
-        val fm = parentFragmentManager
-        dismissAllowingStateLoss()
-        fm.fragments.filterIsInstance<AppSettingsDialog>()
-            .filter { it.isAdded && !it.isRemoving }
-            .forEach { it.dismissAllowingStateLoss() }
     }
 
     override fun initialDraft(): String = currentSec.toString()

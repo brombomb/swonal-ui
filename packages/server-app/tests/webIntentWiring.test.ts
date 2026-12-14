@@ -62,13 +62,16 @@ describe('the web client asks for step loads and never turns the weight off to m
     const supported = body.indexOf('if (stepLoadsSupportedRef.current) {');
     expect(supported).toBeGreaterThanOrEqual(0);
     expect(body.indexOf('stepLoadMessage(', supported)).toBeGreaterThan(supported);
-    expect(body).toContain('setAccessoryMessage(accessory, true)');
-    expect(body).toContain('setWeightMessage(load.weightLb, load.mode, load.modifierPct, true)');
+    // The flagged pair goes out through sendFlaggedStepLoad (an owed step load's delivery uses it too).
+    expect(body.indexOf('sendFlaggedStepLoad(ws, { accessory, load: sentLoad });')).toBeGreaterThan(supported);
+    // Both flagged (flaggedStepLoadMessages, tests/owedStepLoad.test.ts).
+    const flagged = callback('sendFlaggedStepLoad');
+    expect(flagged).toContain('flaggedStepLoadMessages({ accessory, load }, requests)');
     expect(hook).toContain('stepLoadsSupportedRef.current = msg.stepLoads === true;');
     // A refusal of the flagged loads says the step's load was not loaded; the lifter's own pick resets that.
     // Per command: the lifter's own tap of one kind doesn't take the refusal of the step's other load.
-    expect(body).toContain('if (accessory) lastLoadWasAppRef.current.set_accessory = true;');
-    expect(body).toContain('if (load) lastLoadWasAppRef.current.set_weight = true;');
+    expect(flagged).toContain('if (accessory) lastLoadWasAppRef.current.set_accessory = true;');
+    expect(flagged).toContain('if (load) lastLoadWasAppRef.current.set_weight = true;');
     expect(callback('setWeight')).toContain('lastLoadWasAppRef.current.set_weight = false;');
     expect(callback('setWeight')).not.toContain('set_accessory = false');
     expect(callback('setAccessory')).toContain('lastLoadWasAppRef.current.set_accessory = false;');
@@ -77,12 +80,13 @@ describe('the web client asks for step loads and never turns the weight off to m
   });
 
   it('names the lifter of every step load made for a lifter, so the kiosk drops it after a switch', () => {
-    expect(callback('logCompletedSet')).toMatch(/const lifterId = activeUser\.id;[\s\S]*await [\s\S]*sendStepIntent\([\s\S]*?,\s*lifterId\s*\)/);
-    expect(callback('startWorkoutTemplate')).toMatch(/sendStepIntent\([\s\S]*?,\s*targetUserId\s*\)/);
+    // Its count of lifter changes too, so server-app never owes its weight for a lifter chosen meanwhile.
+    expect(callback('logCompletedSet')).toMatch(/const lifterId = activeUser\.id;[\s\S]*await [\s\S]*sendStepIntent\([\s\S]*?,\s*lifterId,\s*lifterSeq,\s*sessionId\s*\)/);
+    expect(callback('startWorkoutTemplate')).toMatch(/sendStepIntent\([\s\S]*?,\s*targetUserId,\s*lifterSeq,[\s\S]*?session\?\.id \?\? null\s*\)/);
     const step = callback('stepRoutine');
     expect(step.match(/sendStepIntent\(/g)).toHaveLength(2);
     expect(step.match(/activeUser\?\.id\s*\)/g)).toHaveLength(2);
-    expect(callback('switchUser')).toMatch(/sendStepIntent\([\s\S]*?,\s*userId\s*\)/);
+    expect(callback('switchUser')).toMatch(/sendStepIntent\([\s\S]*?,\s*userId,\s*lifterSeq\s*\)/);
     expect(callback('selectFreeExercise')).toMatch(/sendStepIntent\([\s\S]*?,\s*activeUser\?\.id\s*\)/);
     expect(callback('completeWorkout')).toMatch(/const lifterId = activeUser\?\.id;[\s\S]*sendStepIntent\([^)]*,\s*lifterId\)/);
   });
@@ -112,11 +116,13 @@ describe('the web client asks for step loads and never turns the weight off to m
   });
 
   it("keeps a refused step load's notice until the step changes", () => {
-    expect(hook).toContain('showMotorNotice(notice, null, isStepLoadRefusal(notice));');
+    expect(hook).toContain(
+      'showMotorNotice(notice, null, isStepLoadRefusal(notice) || isUnconfirmedLoadNotice(notice));'
+    );
     const show = callback('showMotorNotice');
     expect(show).toContain('motorNoticeStickyRef.current = notice;');
     expect(show.indexOf('if (untilStepChanges) {')).toBeLessThan(show.indexOf('setTimeout('));
-    expect(show).toContain('motorNoticeStickySeqRef.current = appLoadSeqRef.current;');
+    expect(show).toContain('motorNoticeStickySeqRef.current = stickySeq ?? appLoadSeqRef.current;');
     // A passing notice doesn't drop it: it is shown again once that notice's few seconds are up.
     expect(show).not.toMatch(/motorNoticeStickyRef\.current = (false|null|untilStepChanges)/);
     expect(show.slice(show.indexOf('setTimeout('))).toContain('setMotorNotice(motorNoticeStickyRef.current);');
@@ -126,7 +132,8 @@ describe('the web client asks for step loads and never turns the weight off to m
     const effect = hook.indexOf('if (\n      motorNoticeStickyRef.current &&');
     expect(effect).toBeGreaterThanOrEqual(0);
     const end = hook.indexOf('}, [', effect);
-    expect(hook.slice(end, hook.indexOf(';', end))).toBe('}, [stepKey])');
+    // A workout started or ended is a step change too, even on the same step index and exercise.
+    expect(hook.slice(end, hook.indexOf(';', end))).toBe('}, [stepKey, routineSteps])');
     const body = hook.slice(effect, end);
     expect(body).toContain(
       'stepChangeClearsStepLoadRefusal(motorNoticeStickySeqRef.current, appLoadSeqAtStepChangeRef.current)'
@@ -137,9 +144,13 @@ describe('the web client asks for step loads and never turns the weight off to m
       body.indexOf('setMotorNotice(null);')
     );
     // Each flagged app load is counted before it goes out, so its refusal is tagged with it.
+    // A delivery of an owed load (tests/owedStepLoadWiring.test.ts) is not counted: its refusal is the step's again.
     const send = callback('sendStepIntent');
-    expect(send.indexOf('appLoadSeqRef.current += 1;')).toBeGreaterThanOrEqual(0);
-    expect(send.indexOf('appLoadSeqRef.current += 1;')).toBeLessThan(send.indexOf('setAccessoryMessage(accessory, true)'));
+    const flagged = send.indexOf('sendFlaggedStepLoad(ws, { accessory, load: sentLoad });');
+    expect(flagged).toBeGreaterThanOrEqual(0);
+    const bump = send.lastIndexOf('appLoadSeqRef.current += 1;', flagged);
+    expect(bump).toBeGreaterThan(send.indexOf('// server-app or an older kiosk'));
+    expect(callback('sendFlaggedStepLoad')).not.toContain('appLoadSeqRef');
   });
 
   it('never resends a step load on reconnect', () => {
@@ -149,12 +160,13 @@ describe('the web client asks for step loads and never turns the weight off to m
     expect(body).not.toContain('step_load');
   });
 
-  it('shows only the answer to its own newest step load', () => {
+  it("shows only the answer to its own newest step load (and a same-step load's AUTO_UNKNOWN refusal)", () => {
     const at = hook.indexOf("msg.type === 'step_load_status'");
     expect(at).toBeGreaterThanOrEqual(0);
-    // stepLoadAnswerEffect (motorCommands.test.ts) ignores any answer but the newest step load's.
-    expect(hook.slice(at, at + 400)).toContain(
-      'stepLoadAnswerEffect(status, lastStepLoadIdRef.current, motorNoticeStepLoadIdRef.current)'
+    // stepLoadAnswerEffect (motorCommands.test.ts) ignores any answer but the newest step load's (and an AUTO_UNKNOWN
+    // refusal of one sent for the step shown: autoStepLoad.test.ts).
+    expect(hook.slice(at, at + 600).replace(/\s+/g, ' ')).toContain(
+      'stepLoadAnswerEffect( status, lastStepLoadIdRef.current, motorNoticeStepLoadIdRef.current, stepLoadsForStepRef.current )'
     );
   });
 
@@ -308,7 +320,7 @@ describe('a workout start or finish changes this client only once the server sai
     expect(gate).toBeGreaterThanOrEqual(0);
     expect(gate).toBeLessThan(log.indexOf('setCurrentStepIdx(nextIdx);'));
     const step = callback('stepRoutine');
-    const stepGate = step.indexOf('if (finishesInFlightRef.current > 0 || startsInFlightRef.current > 0) return;');
+    const stepGate = step.indexOf("if (finishesInFlightRef.current > 0 || startsInFlightRef.current > 0) return 'unchanged';");
     expect(stepGate).toBeGreaterThanOrEqual(0);
     expect(stepGate).toBeLessThan(step.indexOf('sendStepIntent('));
   });
@@ -401,5 +413,270 @@ describe('the Companion has a Finish Workout button, as the kiosk has', () => {
     for (const onClick of ['void finishActiveWorkout()', 'stepRoutine(-1)', 'stepRoutine(1)']) {
       expect(button(onClick), onClick).toContain('disabled={swonal.busy !== null}');
     }
+  });
+});
+
+describe("on server-app the web client declares a refused step's attachment to the daemon", () => {
+  /** The body of the hook's `ws.onmessage` branch for [type], up to the next branch. */
+  function branch(type: string): string {
+    const start = hook.indexOf(`msg.type === '${type}'`);
+    expect(start, `no ${type} branch`).toBeGreaterThanOrEqual(0);
+    const end = hook.indexOf('} else if (', start);
+    return hook.slice(start, end);
+  }
+
+  it("declares the step's attachment when its flagged set_accessory is refused", () => {
+    const error = branch('error');
+    const refused = error.indexOf("if (notice && isStepLoadRefusal(notice) && msg.command === 'set_accessory') {");
+    expect(refused).toBeGreaterThanOrEqual(0);
+    expect(error.slice(refused)).toContain('accessoryDeclaration.stepAttachmentRefused()');
+  });
+
+  it('notes a declaration the server had no daemon link for, and shows no notice for it', () => {
+    const error = branch('error');
+    const own = error.indexOf("if (msg.command === 'expect_accessory') {");
+    expect(own).toBeGreaterThanOrEqual(0);
+    expect(own).toBeLessThan(error.indexOf('refusalNotice('));
+    expect(error.slice(own, error.indexOf('refusalNotice('))).toContain(
+      "if (msg.code === 'LINK_LOST') accessoryDeclaration.notSent();"
+    );
+    // server-app refuses no clear for its owner: that is the daemon's NOT_OWNER, an accessory_expectation.
+    expect(error.slice(own, error.indexOf('refusalNotice('))).not.toContain('clearRefused');
+  });
+
+  it("moves a held declaration with each step's attachment, before that attachment goes out", () => {
+    const send = callback('sendFlaggedStepLoad');
+    const moved = send.indexOf('accessoryDeclaration.stepAttachmentSent(accessory)');
+    expect(moved).toBeGreaterThanOrEqual(0);
+    expect(moved).toBeLessThan(send.indexOf('flaggedStepLoadMessages('));
+    // Only on the flagged path: a kiosk that holds step loads declares them itself.
+    const intent = callback('sendStepIntent');
+    expect(intent.indexOf('sendFlaggedStepLoad(')).toBeGreaterThan(
+      intent.indexOf('if (stepLoadsSupportedRef.current) {')
+    );
+  });
+
+  it("never clears it from telemetry, live or cached: a frame matching the attachment may be a paired kiosk's", () => {
+    // With a kiosk streaming, server-app merges its frames over the cached daemon frame, so a frame showing the
+    // declared attachment doesn't show the daemon has it. The daemon checks its own attachment before holding a press.
+    expect(branch('telemetry')).not.toContain('accessoryDeclaration');
+    expect(hook).not.toContain('liveFrame');
+    expect(hook).not.toContain('liveAccessoryRef');
+  });
+
+  it('declares it again whenever the server reports its daemon link up, and notes a daemon link drop when down', () => {
+    const status = branch('daemon_status');
+    const up = status.indexOf('if (msg.connected && msg.stepLoads !== true) {');
+    const down = status.indexOf('} else {', up);
+    expect(up).toBeGreaterThanOrEqual(0);
+    expect(down).toBeGreaterThan(up);
+    expect(status.slice(up, down)).toContain('accessoryDeclaration.reconnected()');
+    expect(status.slice(down)).toContain('accessoryDeclaration.linkDropped(true);');
+  });
+
+  it("notes a drop of its own socket, and the daemon's replies, so an unconfirmed clear goes out again", () => {
+    const close = hook.indexOf('ws.onclose = () => {');
+    expect(hook.slice(close, hook.indexOf('};', close))).toContain('accessoryDeclaration.linkDropped();');
+    expect(branch('accessory_expectation')).toContain(
+      'const retry = accessoryDeclaration.clearRefused(msg.owner, msg.request, msg.persisted);'
+    );
+    // An earlier owner's unsaved clear a refusal leaves owed goes out at once.
+    expect(branch('accessory_expectation')).toContain('if (retry) ws.send(JSON.stringify(retry));');
+    expect(branch('accessory_expectation')).toContain(
+      // With the request id each reply names: only a clear's own reply settles it.
+      'else accessoryDeclaration.replied(msg.expected_accessory, msg.persisted, msg.superseded, msg.request);'
+    );
+  });
+
+  it('keeps its declaration per tab, with the id of the mount that stored it', () => {
+    const create = hook.indexOf(
+      'function createAccessoryDeclaration(daemonLinkId: () => string | null): DeclarationTracker {'
+    );
+    expect(create).toBeGreaterThanOrEqual(0);
+    const body = hook.slice(create, hook.indexOf('\n}\n', create));
+    // Its own id, made with it: a remount of the hook (Lock Now) is a new owner, so it takes over what the earlier
+    // mount left instead of taking that for its own. Named in every message it sends, and stored with what it
+    // declares, with the daemon link a clear it couldn't save failed on (see storeDeclaration).
+    expect(body).toContain('const ownerId = Math.random().toString(36).slice(2, 10);');
+    // With the owner an unsaved clear names, kept apart from a newer declaration.
+    expect(body).toContain('new AccessoryDeclaration((declared, unsavedClearOwners) => {');
+    expect(body).toContain(
+      'storeDeclaration(window.sessionStorage, declared, ownerId, daemonLinkId(), unsavedClearOwners);'
+    );
+    expect(body).toContain('}, ownerId);');
+    expect(hook).toContain('createAccessoryDeclaration(() => daemonLinkIdRef.current)');
+    expect(hook.indexOf('const daemonLinkIdRef = useRef<string | null>(null);')).toBeLessThan(
+      hook.indexOf('createAccessoryDeclaration(() => daemonLinkIdRef.current)')
+    );
+    expect(hook).not.toContain('PAGE_ID');
+    // Not taken as left behind when made: that waits for the owner check below.
+    expect(body).not.toContain('leftBehind');
+  });
+
+  it("clears on mount what a gone owner left behind, and never an open (or silent) tab's copy (a duplicated tab)", () => {
+    const start = hook.indexOf('if (channel) answerOwnerProbes(channel, declarationOwnerId);');
+    expect(start).toBeGreaterThanOrEqual(0);
+    const effect = hook.slice(
+      hook.lastIndexOf('useEffect(() => {', start),
+      hook.indexOf('}, [accessoryDeclaration, declarationOwnerId, sendDeclaration]);', start)
+    );
+    // The decision (see declarationOwner.test.ts), then the clear: at once if the daemon link is up, else on connect.
+    const decide = effect.indexOf(
+      'void takeOverIfLeftBehind(storage, channel, declarationOwnerId, () => cancelled).then((leftBehind) => {'
+    );
+    expect(decide).toBeGreaterThanOrEqual(0);
+    const after = effect.slice(decide);
+    expect(after).toContain('if (!leftBehind || cancelled) return;');
+    // Cleared naming the owner that declared it; a clear the daemon couldn't save only once another daemon link than
+    // the one it failed on is seen (now, or by the next daemon_status: the id it is compared with is seeded).
+    // One whose resend was out with no reply yet (pending) goes out again on any link, the same one included.
+    const read = after.indexOf(
+      'const { owner, held, unsavedClearLink, unsavedClearOwners, unsavedClearPending } =\n          leftBehindDeclaration(storage);'
+    );
+    expect(read).toBeGreaterThanOrEqual(0);
+    const left = after.indexOf(
+      'accessoryDeclaration.leftBehind(owner, unsavedClearOwners, held, unsavedClearPending);'
+    );
+    expect(left).toBeGreaterThan(read);
+    const seed = after.indexOf('if (daemonLinkIdRef.current === null) daemonLinkIdRef.current = unsavedClearLink;');
+    expect(seed).toBeGreaterThan(left);
+    const missed = after.indexOf('else if (missedDaemonLinkDrop(unsavedClearLink, daemonLinkIdRef.current)) {');
+    expect(missed).toBeGreaterThan(seed);
+    const dropped = after.indexOf('accessoryDeclaration.linkDropped(true);', missed);
+    const send = after.indexOf(
+      'if (declarationLinkUpRef.current) sendDeclaration(accessoryDeclaration.reconnected());'
+    );
+    expect(dropped).toBeGreaterThan(missed);
+    expect(send).toBeGreaterThan(dropped);
+    expect(effect).toContain('cancelled = true;');
+    expect(effect).toContain('channel?.close();');
+    // Its proof it is gone, for the next mount in this tab: noted as it goes (unmount, and a page unload that won't
+    // come back), and dropped as it starts (StrictMode's repeated setup ran the cleanup in between).
+    expect(effect.indexOf('noteOwnerOpen(storage, declarationOwnerId);')).toBeLessThan(decide);
+    expect(effect).toContain("if (storage && !event.persisted) noteOwnerClosed(storage, declarationOwnerId);");
+    expect(effect).toContain("window.addEventListener('pagehide', onPageHide);");
+    const cleanup = effect.slice(effect.indexOf('return () => {'));
+    expect(cleanup).toContain("window.removeEventListener('pagehide', onPageHide);");
+    expect(cleanup).toContain('if (storage) noteOwnerClosed(storage, declarationOwnerId);');
+  });
+
+  it('notes a daemon link drop it missed while its own socket was down (another daemon link id on reconnect)', () => {
+    const status = branch('daemon_status');
+    const up = status.indexOf('if (msg.connected && msg.stepLoads !== true) {');
+    const down = status.indexOf('} else {', up);
+    const upBranch = status.slice(up, down);
+    // Checked against the id last seen before that one is replaced, and noted before the re-send, so a clear the
+    // daemon couldn't save goes out now (the decision: missedDaemonLinkDrop in accessoryDeclaration.test.ts).
+    const missed = upBranch.indexOf('if (missedDaemonLinkDrop(daemonLinkIdRef.current, msg.daemonLinkId)) {');
+    expect(missed).toBeGreaterThanOrEqual(0);
+    const dropped = upBranch.indexOf('accessoryDeclaration.linkDropped(true);', missed);
+    expect(dropped).toBeGreaterThan(missed);
+    const stored = upBranch.indexOf(
+      "daemonLinkIdRef.current = typeof msg.daemonLinkId === 'string' ? msg.daemonLinkId : null;"
+    );
+    expect(stored).toBeGreaterThan(dropped);
+    expect(upBranch.indexOf('accessoryDeclaration.reconnected()')).toBeGreaterThan(stored);
+    expect(status.slice(down)).toContain('daemonLinkIdRef.current = null;');
+  });
+
+  it('tracks whether a declaration sent now reaches the daemon', () => {
+    const status = branch('daemon_status');
+    const down = status.indexOf('} else {');
+    expect(status.slice(0, down)).toContain('declarationLinkUpRef.current = true;');
+    expect(status.slice(down)).toContain('declarationLinkUpRef.current = false;');
+    const close = hook.indexOf('ws.onclose = () => {');
+    expect(hook.slice(close, hook.indexOf('};', close))).toContain('declarationLinkUpRef.current = false;');
+  });
+
+  it("moves it to the lifter's own pick at once, before the pick goes out", () => {
+    const pick = callback('setAccessory');
+    const moved = pick.indexOf('sendDeclaration(accessoryDeclaration.lifterPicked(accessory));');
+    expect(moved).toBeGreaterThanOrEqual(0);
+    expect(moved).toBeLessThan(pick.indexOf('sendWs(setAccessoryMessage(accessory, true));'));
+    expect(pick).toContain('[sendWs, sendDeclaration, accessoryDeclaration, owedStepLoad, owedLoadEmptied]');
+  });
+
+  it("clears a session end skipped while this client's finish was out, once that finish fails", () => {
+    const apply = callback('applySharedSessionId');
+    const skipped = apply.indexOf('} else if (!nextSessionId && finishesInFlightRef.current > 0) {');
+    expect(skipped).toBeGreaterThan(apply.indexOf('if (sessionEndClearsDeclaration('));
+    expect(apply.slice(skipped + 1)).toMatch(/^[^}]*skippedEndRef\.current = sharedSessionIdRef\.current;/);
+    const finish = callback('completeWorkout');
+    const failed = finish.indexOf('if ((!resp || !resp.ok) && finishedHereRef.current === sessionId) {');
+    const applied = finish.indexOf('if (skippedEndRef.current === sessionId && seq === workoutStartSeqRef.current) {');
+    expect(applied).toBeGreaterThan(failed);
+    expect(finish.slice(applied)).toMatch(/^[^}]*sendDeclaration\(accessoryDeclaration\.workoutEnded\(\)\);/);
+    expect(applied).toBeLessThan(finish.indexOf('if (!resp) {'));
+    // Forgotten once this finish is answered, either way.
+    const forgot = finish.indexOf('if (skippedEndRef.current === sessionId) skippedEndRef.current = null;');
+    expect(forgot).toBeGreaterThan(applied);
+    expect(forgot).toBeLessThan(finish.indexOf('if (!resp) {'));
+  });
+
+  it("applies a bootstrap reply's session only if no session_state came while it was out", () => {
+    const boot = callback('refreshBootstrap');
+    const start = boot.indexOf('const sessionStateSeqAtStart = sessionStateWsSeqRef.current;');
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(start).toBeLessThan(boot.indexOf("await fetch('/api/state'"));
+    const guard = boot.indexOf('if (sessionStateWsSeqRef.current === sessionStateSeqAtStart) {');
+    expect(guard).toBeGreaterThan(start);
+    const guarded = boot.slice(guard, boot.indexOf('}', guard));
+    expect(guarded).toContain('applySharedSessionId(data.sessionState?.activeSessionId);');
+    expect(guarded).toContain('setSessionState(data.sessionState);');
+    expect(boot.slice(0, guard)).not.toContain('applySharedSessionId(');
+    const ws = branch('session_state');
+    expect(ws.indexOf('sessionStateWsSeqRef.current += 1;')).toBeGreaterThanOrEqual(0);
+    expect(ws.indexOf('sessionStateWsSeqRef.current += 1;')).toBeLessThan(ws.indexOf('applySharedSessionId('));
+  });
+
+  it('clears it when the shared workout ends with none after it (on another device), not when replaced', () => {
+    const apply = callback('applySharedSessionId');
+    const ended = apply.indexOf('if (isWorkoutEnded(sharedSessionIdRef.current, nextSessionId)) {');
+    expect(ended).toBeGreaterThanOrEqual(0);
+    const cleared = apply.indexOf(
+      'if (sessionEndClearsDeclaration(sharedSessionIdRef.current, nextSessionId, finishedHereRef.current)) {'
+    );
+    expect(cleared).toBeGreaterThan(ended);
+    expect(apply.slice(cleared)).toMatch(/^[^}]*sendDeclaration\(accessoryDeclaration\.workoutEnded\(\)\);/);
+    expect(cleared).toBeLessThan(apply.indexOf('sharedSessionIdRef.current = nextSessionId ?? null;'));
+    expect(apply).toContain('[resetSetReps, sendDeclaration, accessoryDeclaration]');
+    // Defined before it, as its callback uses it.
+    expect(hook.indexOf('const sendDeclaration = useCallback(')).toBeLessThan(
+      hook.indexOf('const applySharedSessionId = useCallback(')
+    );
+  });
+
+  it('clears it when a finish leaves the workout, before the exercise attachment is asked for', () => {
+    const finish = callback('completeWorkout');
+    const sameSeq = finish.indexOf('if (seq !== workoutStartSeqRef.current) return true;');
+    const cleared = finish.indexOf('sendDeclaration(accessoryDeclaration.workoutEnded());', sameSeq);
+    expect(cleared).toBeGreaterThan(sameSeq);
+    expect(cleared).toBeLessThan(finish.indexOf('sendStepIntent(activeExercise.accessory, null, lifterId)'));
+  });
+
+  it("notes its own finish before it goes out, so that finish's session update clears nothing, and restores it on failure", () => {
+    const finish = callback('completeWorkout');
+    const noted = finish.indexOf('finishedHereRef.current = sessionId;');
+    expect(noted).toBeGreaterThanOrEqual(0);
+    // Before the request (a session update can come before its reply) and before the moved-on check.
+    expect(noted).toBeLessThan(finish.indexOf("resp = await fetch(`/api/sessions/"));
+    expect(finish.indexOf('const finishedBefore = finishedHereRef.current;')).toBeLessThan(noted);
+    const failed = finish.indexOf('if ((!resp || !resp.ok) && finishedHereRef.current === sessionId) {');
+    expect(failed).toBeGreaterThan(noted);
+    const restored = finish.indexOf('finishedHereRef.current = finishedBefore;');
+    expect(restored).toBeGreaterThan(failed);
+    expect(restored).toBeLessThan(finish.indexOf('if (!resp) {'));
+    expect(finish.indexOf('if (!resp) {')).toBeGreaterThan(failed);
+  });
+
+  it('shows a held button engage as a notice, not as a safety cutout', () => {
+    const safety = branch('safety_event');
+    const held = safety.indexOf('const held = heldButtonEngageNotice(msg, accessoryDeclaration.current);');
+    expect(held).toBeGreaterThanOrEqual(0);
+    const heldBody = safety.slice(held, safety.indexOf('setSafetyEvent('));
+    expect(heldBody).toContain('if (held) {');
+    expect(heldBody).toContain('showMotorNotice(held);');
+    expect(heldBody).toContain('return;');
+    expect(heldBody).not.toContain('playSafetyCutout');
   });
 });

@@ -126,7 +126,7 @@ class AgentCallDialog : BaseSwonalDialog() {
             isClickable = true
             isFocusable = true
             setOnClickListener {
-                repo.disableWeight()
+                repo.disableWeight(reportIfUnanswered = true)
                 Toast.makeText(requireContext(), "Weight off requested", Toast.LENGTH_SHORT).show()
             }
             minWidth = dp(48)
@@ -543,7 +543,7 @@ class AgentCallDialog : BaseSwonalDialog() {
         } else {
             null
         }
-        manager?.sendSpokenText(text, ctxString, unit)
+        manager?.sendSpokenText(text, ctxString)
     }
 
     private fun ensureMicOrRequestAndListen() {

@@ -31,9 +31,11 @@ import java.util.Locale
 import java.util.TimeZone
 
 /**
- * Awards tab: the lifter's score, current and longest weekly streak, what this week still needs, and
- * the awards closest to done ("Next up"). Everything is computed from History data by [awardsFor]; a
- * failed read shows an error row, never zeros.
+ * Awards tab, top to bottom: the lifter's score as the headline of the "Awards" title row; the Weekly
+ * streak section (current and longest streak, and what this week still needs); the trophy case, every
+ * award earned so far ([AwardsTrophyCase]); the awards closest to done ("Next up"); then every ladder and
+ * badge ([AwardsCollection]). Every award shows its round icon badge ([awardIconBadge]). Everything is computed from
+ * History data by [awardsFor]; a failed read shows an error row, never zeros.
  */
 class AwardsTab : HistoryPage {
     override val title: String = "Awards"
@@ -286,7 +288,9 @@ private class AwardsPanel(
         memory.beginView()
         body.removeAllViews()
         renderHeader(AwardsTabModel.header(state, key.weekStart))
-        renderNextUp(AwardsTabModel.nextUp(state.progress, key.unit))
+        AwardsTrophyCase(host, ::sectionTitle).render(body, state, key)
+        renderNextUp(AwardsTabModel.nextUp(state.progress, state.earned, key.unit))
+        AwardsCollection(host, ::sectionTitle).render(body, state, key)
         hasContent = true
         // After layout, so the content is tall enough to scroll back to where it was.
         scroller.post {
@@ -295,11 +299,43 @@ private class AwardsPanel(
         }
     }
 
+    /**
+     * The tab's top: the "Awards" title with the score headline on its right ("SCORE 1,250 pts", one
+     * TalkBack stop), then the Weekly streak section: the current and longest streak tiles and this
+     * week's status line (read by TalkBack without its emoji).
+     */
     private fun renderHeader(h: AwardsTabModel.Header) {
-        body.addView(sectionTitle("Awards"))
         body.addView(LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
-            val tiles = listOf("Score" to h.score, "Current streak" to h.currentStreak, "Longest streak" to h.longestStreak)
+            // Baseline-aligned (the default), so the score sits on the title's baseline.
+            addView(sectionTitle("Awards"), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                contentDescription = h.scoreDescription
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                addView(mutedText("SCORE", 14f).apply {
+                    typeface = SwonalFonts.interBold(ctx)
+                    maxLines = 1
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                })
+                addView(TextView(ctx).apply {
+                    text = h.score
+                    textSize = 20f
+                    typeface = SwonalFonts.interBlack(ctx)
+                    setTextColor(p.textPrimary)
+                    maxLines = 1
+                    setPadding(host.dp(10), 0, 0, 0)
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                })
+                // The value (the last child) gives the group its baseline, for the row above. Set only
+                // after the children are added: the setter throws for an index that isn't a child yet.
+                baselineAlignedChildIndex = childCount - 1
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        })
+        body.addView(sectionTitle("Weekly streak").apply { setPadding(0, host.dp(16), 0, host.dp(10)) })
+        body.addView(LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            val tiles = listOf("Current streak" to h.currentStreak, "Longest streak" to h.longestStreak)
             tiles.forEachIndexed { i, (label, value) ->
                 addView(tile(label, value), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                     if (i < tiles.lastIndex) marginEnd = host.dp(10)
@@ -309,6 +345,7 @@ private class AwardsPanel(
         })
         body.addView(TextView(ctx).apply {
             text = h.thisWeek
+            contentDescription = h.thisWeekSpoken
             textSize = 16f
             typeface = SwonalFonts.interSemiBold(ctx)
             setTextColor(if (h.thisWeekDone) p.successText else p.textPrimary)
@@ -329,9 +366,14 @@ private class AwardsPanel(
         rows.forEach { body.addView(nextUpRow(it)) }
     }
 
-    /** Name and points on top, the progress bar under them, the numbers at the end of the bar. */
+    /**
+     * The award's icon badge, then its name and points over the progress bar, with the numbers at the end
+     * of the bar.
+     */
     private fun nextUpRow(r: AwardsTabModel.NextUp): View = LinearLayout(ctx).apply {
-        orientation = LinearLayout.VERTICAL
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        isBaselineAligned = false
         background = p.surfaceCardDrawable(density, 16f)
         setPadding(host.dp(16), host.dp(12), host.dp(16), host.dp(12))
         minimumHeight = host.dp(56)
@@ -341,51 +383,55 @@ private class AwardsPanel(
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             .apply { bottomMargin = host.dp(10) }
+        addView(awardIconBadge(ctx, p, density, r.badge, host.dp(ICON_DP)),
+            LinearLayout.LayoutParams(host.dp(ICON_DP), host.dp(ICON_DP)).apply { marginEnd = host.dp(ICON_GAP_DP) })
         addView(LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.VERTICAL
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-            addView(TextView(ctx).apply {
-                text = r.name
-                textSize = 16f
-                typeface = SwonalFonts.interBold(ctx)
-                setTextColor(p.textPrimary)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addView(mutedText(r.pointsText, 14f).apply {
-                typeface = SwonalFonts.interBold(ctx)
-                maxLines = 1
-            })
+            addView(nextUpText(r))
+            addView(nextUpBar(r))
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+    }
+
+    /** A Next up row's name and points. */
+    private fun nextUpText(r: AwardsTabModel.NextUp): View = LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        addView(TextView(ctx).apply {
+            text = r.name
+            textSize = 16f
+            typeface = SwonalFonts.interBold(ctx)
+            setTextColor(p.textPrimary)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        addView(mutedText(r.pointsText, 14f).apply {
+            typeface = SwonalFonts.interBold(ctx)
+            maxLines = 1
         })
-        addView(LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, host.dp(8), 0, 0)
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-            addView(progressBar(r.fraction), LinearLayout.LayoutParams(0, host.dp(BAR_HEIGHT_DP), 1f))
-            addView(TextView(ctx).apply {
-                text = r.progressText
-                textSize = 14f
-                typeface = SwonalFonts.monoBold(ctx)
-                setTextColor(p.textPrimary)
-                gravity = Gravity.END
-                maxLines = 1
-                setPadding(host.dp(12), 0, 0, 0)
-            })
+    }
+
+    /** A Next up row's progress bar with its numbers at the end. */
+    private fun nextUpBar(r: AwardsTabModel.NextUp): View = LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(0, host.dp(8), 0, 0)
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        addView(progressBar(r.fraction), LinearLayout.LayoutParams(0, host.dp(BAR_HEIGHT_DP), 1f))
+        addView(TextView(ctx).apply {
+            text = r.progressText
+            textSize = 14f
+            typeface = SwonalFonts.monoBold(ctx)
+            setTextColor(p.textPrimary)
+            gravity = Gravity.END
+            maxLines = 1
+            setPadding(host.dp(12), 0, 0, 0)
         })
     }
 
     /** A track with its filled share: the fill weighted by [fraction], the rest empty. */
-    private fun progressBar(fraction: Float): View = LinearLayout(ctx).apply {
-        orientation = LinearLayout.HORIZONTAL
-        background = p.elevatedPillDrawable(density, BAR_RADIUS_DP, interactive = false)
-        if (fraction > 0f) {
-            addView(View(ctx).apply { background = p.accentPillDrawable(density, BAR_RADIUS_DP, interactive = false) },
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, fraction))
-        }
-        if (fraction < 1f) addView(View(ctx), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f - fraction))
-    }
+    private fun progressBar(fraction: Float): View = awardProgressBar(ctx, p, density, fraction, BAR_RADIUS_DP)
 
     private fun tile(label: String, value: String): View = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
@@ -452,5 +498,9 @@ private class AwardsPanel(
         const val TAG = "AwardsTab"
         const val BAR_HEIGHT_DP = 10
         const val BAR_RADIUS_DP = 5f
+
+        /** A Next up row's icon badge, and the gap after it. */
+        const val ICON_DP = 40
+        const val ICON_GAP_DP = 12
     }
 }

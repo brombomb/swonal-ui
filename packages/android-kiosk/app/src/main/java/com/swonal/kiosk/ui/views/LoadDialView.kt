@@ -34,6 +34,8 @@ import kotlin.math.sin
  * - Subtle pulsing `WEIGHT ON` pill while engaged
  * - Safety-first touch handling: when `weightEnabled == true`, ANY tap on the center disk disengages
  *   weight immediately (never accidentally opens the keypad during live load!).
+ * - No motor status ([setMotorStatusUnknown]): no ON/OFF claimed from a stale frame, and ANY tap on the
+ *   center disk is WEIGHT OFF ([onWeightOff]), never an engage or the keypad.
  */
 class LoadDialView @JvmOverloads constructor(
     context: Context,
@@ -43,13 +45,22 @@ class LoadDialView @JvmOverloads constructor(
 
     var onToggleWeight: (() -> Unit)? = null
     var onEditWeightClick: (() -> Unit)? = null
+    /** A tap while the motor status is unknown ([setMotorStatusUnknown]): always WEIGHT OFF. */
+    var onWeightOff: (() -> Unit)? = null
 
     private var palette: SwonalPalette = SwonalThemeTokens.resolve("dark", "#00F0FF")
     private var weightEnabled: Boolean = false
     private var targetWeightLb: Double = 25.0
     private var appliedResistanceLb: Double = 0.0
     private var activeUnit: String = "LB"
+    /** The motor software isn't answering: the last frame's weight state is shown as unknown. */
+    private var statusUnknown: Boolean = false
 
+    /** Whether the dial looks engaged: telemetry says so and the status is known. */
+    private val engagedLook: Boolean
+        get() = weightEnabled && !statusUnknown
+
+    private var maxWeightLb: Double = Units.MAX_WEIGHT_LB
     private var targetProgress: Float = 0.125f
     private var animatedProgress: Float = 0.125f
     private var lastFrameMs: Long = 0L
@@ -58,6 +69,8 @@ class LoadDialView @JvmOverloads constructor(
     private var engageAnimator: ValueAnimator? = null
     private var pressed: Boolean = false
     private var downOnWeightNumber: Boolean = false
+    /** The press began while the dial showed no motor status ("TAP: WEIGHT OFF"): it stays WEIGHT OFF. */
+    private var downForWeightOff: Boolean = false
 
     // Cached text strings & metrics (zero allocations in onDraw)
     private var cachedWeightStr: String = "25"
@@ -134,41 +147,74 @@ class LoadDialView @JvmOverloads constructor(
         unit: String,
         maxLb: Double = Units.MAX_WEIGHT_LB
     ) {
-        val stateChanged = (enabled != weightEnabled)
+        val lookBefore = engagedLook
         weightEnabled = enabled
         targetWeightLb = targetLb
         appliedResistanceLb = appliedLb
         activeUnit = unit
+        maxWeightLb = maxLb
 
-        val shown = if (enabled) appliedLb else targetLb
-        // A full ring is the top of the range you can dial (the daemon's cap when it reports one).
-        targetProgress = (shown / maxLb.coerceAtLeast(1.0)).coerceIn(0.025, 1.0).toFloat()
-
-        val newWeightStr = Units.formatDialWeightString(shown, unit, exact = enabled)
-        if (newWeightStr != cachedWeightStr) {
-            cachedWeightStr = newWeightStr
-            recomputeWeightTextMetrics()
-        }
-        cachedUnitLabel = "${if (enabled) "APPLIED" else "TARGET"} ${unit.uppercase()}"
-        cachedPillLabel = if (enabled) "WEIGHT ON" else "WEIGHT OFF"
-
-        if (stateChanged) {
-            engageAnimator?.cancel()
-            engageAnimator = ValueAnimator.ofFloat(engagedFactor, if (enabled) 1f else 0f).apply {
-                duration = 280L
-                interpolator = DecelerateInterpolator()
-                addUpdateListener {
-                    engagedFactor = it.animatedValue as Float
-                    invalidate()
-                }
-                start()
-            }
-            lastShaderEngaged = null
-            rebuildShaders()
-        }
+        refreshLabels()
+        if (engagedLook != lookBefore) animateEngagedLook()
 
         if (lastFrameMs == 0L) lastFrameMs = SystemClock.uptimeMillis()
         invalidate()
+    }
+
+    /**
+     * While [unknown] (the motor software isn't answering), the dial claims neither WEIGHT ON nor
+     * WEIGHT OFF from the last frame: it shows no weight, "STATUS UNKNOWN", and a "TAP: WEIGHT OFF"
+     * pill in warning colors, and any tap on the disk is [onWeightOff]. Called on changes only.
+     */
+    fun setMotorStatusUnknown(unknown: Boolean) {
+        if (unknown == statusUnknown) return
+        val lookBefore = engagedLook
+        statusUnknown = unknown
+        refreshLabels()
+        if (engagedLook != lookBefore) animateEngagedLook()
+        invalidate()
+    }
+
+    /** Ring fill, weight number, unit label and pill text for the current telemetry and status. */
+    private fun refreshLabels() {
+        val enabled = weightEnabled
+        val shown = if (enabled) appliedResistanceLb else targetWeightLb
+        // A full ring is the top of the range you can dial (the daemon's cap when it reports one).
+        targetProgress = if (statusUnknown) {
+            MIN_PROGRESS
+        } else {
+            (shown / maxWeightLb.coerceAtLeast(1.0)).coerceIn(MIN_PROGRESS.toDouble(), 1.0).toFloat()
+        }
+
+        val newWeightStr = if (statusUnknown) UNKNOWN_WEIGHT else Units.formatDialWeightString(shown, activeUnit, exact = enabled)
+        // An action, not a state, while the status is unknown: "WEIGHT OFF" there would read as "the weight is off".
+        val newPillLabel = when {
+            statusUnknown -> UNKNOWN_STATUS_PILL
+            enabled -> "WEIGHT ON"
+            else -> "WEIGHT OFF"
+        }
+        if (newWeightStr != cachedWeightStr || newPillLabel != cachedPillLabel) {
+            cachedWeightStr = newWeightStr
+            cachedPillLabel = newPillLabel
+            recomputeWeightTextMetrics()
+        }
+        cachedUnitLabel = if (statusUnknown) UNKNOWN_STATUS_LABEL else "${if (enabled) "APPLIED" else "TARGET"} ${activeUnit.uppercase()}"
+    }
+
+    private fun animateEngagedLook() {
+        val engaged = engagedLook
+        engageAnimator?.cancel()
+        engageAnimator = ValueAnimator.ofFloat(engagedFactor, if (engaged) 1f else 0f).apply {
+            duration = 280L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener {
+                engagedFactor = it.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
+        lastShaderEngaged = null
+        rebuildShaders()
     }
 
     override fun onDetachedFromWindow() {
@@ -241,6 +287,10 @@ class LoadDialView @JvmOverloads constructor(
         weightTextPaint.textSize = (if (cachedWeightStr.length >= 4) 114f else 140f) * cachedScale
         cachedNumHalfW = (weightTextPaint.measureText(cachedWeightStr) * 0.52f).coerceAtLeast(52f * cachedScale)
         pillTextPaint.textSize = 18f * cachedScale
+        // A longer label (UNKNOWN_STATUS_PILL) shrinks to fit inside the pill.
+        val maxPillTextW = PILL_TEXT_MAX_W * cachedScale
+        val pillTextW = pillTextPaint.measureText(cachedPillLabel)
+        if (pillTextW > maxPillTextW) pillTextPaint.textSize *= maxPillTextW / pillTextW
         pillTextPaint.getFontMetrics(pillFm)
     }
 
@@ -275,7 +325,7 @@ class LoadDialView @JvmOverloads constructor(
             Shader.TileMode.CLAMP
         )
 
-        rebuildDiskShader(weightEnabled)
+        rebuildDiskShader(engagedLook)
     }
 
     private fun rebuildDiskShader(engaged: Boolean) {
@@ -319,6 +369,7 @@ class LoadDialView @JvmOverloads constructor(
             animatedProgress = targetProgress
         }
 
+        val engaged = engagedLook
         val cx = cachedCx
         val cy = cachedCy
         val r = cachedDialRadius
@@ -340,9 +391,9 @@ class LoadDialView @JvmOverloads constructor(
         canvas.drawCircle(cx, cy, r, trackPaint)
 
         // 3. 60-Tick concentric compass ring (2 batched drawLines calls)
-        val baseTickColor = if (weightEnabled) palette.accentPrimary else palette.textMuted
+        val baseTickColor = if (engaged) palette.accentPrimary else palette.textMuted
         majorTickPaint.strokeWidth = 2.2f * scale
-        majorTickPaint.color = ColorMath.withAlpha(baseTickColor, if (weightEnabled) 0.58f else 0.34f)
+        majorTickPaint.color = ColorMath.withAlpha(baseTickColor, if (engaged) 0.58f else 0.34f)
         canvas.drawLines(majorTickPts, majorTickPaint)
 
         minorTickPaint.strokeWidth = 1.1f * scale
@@ -351,7 +402,7 @@ class LoadDialView @JvmOverloads constructor(
 
         // 4. Progress arc
         progressPaint.strokeWidth = ringStroke
-        progressPaint.color = if (weightEnabled) {
+        progressPaint.color = if (engaged) {
             palette.accentPrimary
         } else {
             ColorMath.withAlpha(palette.textMuted, 0.38f)
@@ -368,17 +419,17 @@ class LoadDialView @JvmOverloads constructor(
             canvas.drawCircle(cx, cy, cachedDiskRadius * 1.18f, diskGlowPaint)
         }
 
-        rebuildDiskShader(weightEnabled)
+        rebuildDiskShader(engaged)
         canvas.drawCircle(cx, cy, cachedDiskRadius, diskFillPaint)
 
         // Inner bevel rim on idle disk
-        if (!weightEnabled) {
+        if (!engaged) {
             diskRimPaint.strokeWidth = 3f * scale
             canvas.drawCircle(cx, cy, cachedDiskRadius - 2.5f * scale, diskRimPaint)
         }
 
         diskBorderPaint.strokeWidth = 4f * scale
-        diskBorderPaint.color = if (weightEnabled) palette.accentPrimary else palette.borderSubtle
+        diskBorderPaint.color = if (engaged) palette.accentPrimary else palette.borderSubtle
         canvas.drawCircle(cx, cy, cachedDiskRadius, diskBorderPaint)
 
         // 6. Center weight number
@@ -401,12 +452,12 @@ class LoadDialView @JvmOverloads constructor(
         canvas.drawText(cachedUnitLabel, cx, unitBaseline, unitLabelPaint)
 
         // 8. Status pill ("WEIGHT ON" pulses gently while engaged)
-        val pillW = 214f * scale
+        val pillW = PILL_W * scale
         val pillH = 54f * scale
         val pillTop = unitBaseline + 24f * scale
         pillRect.set(cx - pillW * 0.5f, pillTop, cx + pillW * 0.5f, pillTop + pillH)
 
-        val pillPulseAlpha = if (weightEnabled) {
+        val pillPulseAlpha = if (engaged) {
             needsNextFrame = true
             val phase = (nowMs % 1600L) / 1600.0 * 2.0 * PI
             (0.82 + 0.18 * sin(phase)).toFloat()
@@ -414,18 +465,26 @@ class LoadDialView @JvmOverloads constructor(
             1f
         }
 
-        pillBgPaint.color = if (weightEnabled) {
-            ColorMath.withAlpha(palette.accentPrimary, pillPulseAlpha)
-        } else {
-            palette.bgElevated
+        pillBgPaint.color = when {
+            engaged -> ColorMath.withAlpha(palette.accentPrimary, pillPulseAlpha)
+            statusUnknown -> palette.warningBg
+            else -> palette.bgElevated
         }
         canvas.drawRoundRect(pillRect, pillH * 0.5f, pillH * 0.5f, pillBgPaint)
 
         pillBorderPaint.strokeWidth = 2f * scale
-        pillBorderPaint.color = if (weightEnabled) palette.accentPrimary else palette.borderTopHighlight
+        pillBorderPaint.color = when {
+            engaged -> palette.accentPrimary
+            statusUnknown -> palette.warningBorder
+            else -> palette.borderTopHighlight
+        }
         canvas.drawRoundRect(pillRect, pillH * 0.5f, pillH * 0.5f, pillBorderPaint)
 
-        pillTextPaint.color = if (weightEnabled) palette.accentTextColor else palette.textPrimary
+        pillTextPaint.color = when {
+            engaged -> palette.accentTextColor
+            statusUnknown -> palette.warningText
+            else -> palette.textPrimary
+        }
         val pillTextY = pillRect.centerY() - (pillFm.ascent + pillFm.descent) * 0.5f
         canvas.drawText(cachedPillLabel, cx, pillTextY, pillTextPaint)
 
@@ -443,21 +502,25 @@ class LoadDialView @JvmOverloads constructor(
             MotionEvent.ACTION_DOWN -> {
                 if (!insideDisk) return false
                 pressed = true
-                // Safety-first: only allow keypad tap when weight is OFF!
-                downOnWeightNumber = !weightEnabled && weightTextHitRect.contains(event.x, event.y)
+                // Safety-first: only allow keypad tap when weight is OFF (and known to be)!
+                downOnWeightNumber = !weightEnabled && !statusUnknown && weightTextHitRect.contains(event.x, event.y)
+                downForWeightOff = statusUnknown
                 invalidate()
                 return true
             }
             MotionEvent.ACTION_UP -> {
                 val startedOnNum = downOnWeightNumber
+                val startedForWeightOff = downForWeightOff
                 pressed = false
                 downOnWeightNumber = false
+                downForWeightOff = false
                 invalidate()
                 if (insideDisk) {
-                    if (!weightEnabled && startedOnNum && weightTextHitRect.contains(event.x, event.y)) {
-                        onEditWeightClick?.invoke()
-                    } else {
-                        onToggleWeight?.invoke()
+                    val editTap = startedOnNum && weightTextHitRect.contains(event.x, event.y)
+                    when (dialTapAction(startedForWeightOff, statusUnknown, weightEnabled, editTap)) {
+                        DialTap.WEIGHT_OFF -> onWeightOff?.invoke()
+                        DialTap.EDIT_WEIGHT -> onEditWeightClick?.invoke()
+                        DialTap.TOGGLE -> onToggleWeight?.invoke()
                     }
                     performClick()
                 }
@@ -466,6 +529,7 @@ class LoadDialView @JvmOverloads constructor(
             MotionEvent.ACTION_CANCEL -> {
                 pressed = false
                 downOnWeightNumber = false
+                downForWeightOff = false
                 invalidate()
                 return true
             }
@@ -477,4 +541,34 @@ class LoadDialView @JvmOverloads constructor(
         super.performClick()
         return true
     }
+
+    private companion object {
+        /** The ring's smallest fill, so it never vanishes. */
+        const val MIN_PROGRESS = 0.025f
+        const val UNKNOWN_WEIGHT = "--"
+        const val UNKNOWN_STATUS_LABEL = "STATUS UNKNOWN"
+        const val UNKNOWN_STATUS_PILL = "TAP: WEIGHT OFF"
+        /** The status pill's width, and the widest its label may be, in dial units (scaled by cachedScale). */
+        const val PILL_W = 214f
+        const val PILL_TEXT_MAX_W = 186f
+    }
+}
+
+/** What a finished tap on the load dial does. */
+internal enum class DialTap { WEIGHT_OFF, EDIT_WEIGHT, TOGGLE }
+
+/**
+ * The action for a tap that ended inside the dial. With no motor status it is WEIGHT OFF, whatever
+ * the last frame said; so is a press that began on "TAP: WEIGHT OFF" when frames came back before
+ * it ended, so that press can never engage. [editTap]: it began and ended on the weight number.
+ */
+internal fun dialTapAction(
+    startedForWeightOff: Boolean,
+    statusUnknown: Boolean,
+    weightEnabled: Boolean,
+    editTap: Boolean
+): DialTap = when {
+    startedForWeightOff || statusUnknown -> DialTap.WEIGHT_OFF
+    !weightEnabled && editTap -> DialTap.EDIT_WEIGHT
+    else -> DialTap.TOGGLE
 }

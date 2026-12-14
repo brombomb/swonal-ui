@@ -1,6 +1,7 @@
 import React from 'react';
-import { ArrowLeft, Calendar, Dumbbell, Settings, Smartphone, TrendingUp, Trophy } from 'lucide-react';
+import { Activity, ArrowLeft, Calendar, Dumbbell, Settings, Smartphone, TrendingUp, Trophy } from 'lucide-react';
 import { useSwonalState } from '../hooks/useSwonalState';
+import { MuscleRecoveryMap } from './MuscleRecoveryMap';
 import { ProgressionAnalytics } from './ProgressionAnalytics';
 import { formatDisplayWeight, getContrastTextColor } from '../utils/units';
 
@@ -20,7 +21,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ swonal }) => {
         className="sticky top-0 z-20 border-b px-4 py-3"
         style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-dialog)' }}
       >
-        <div className="max-w-4xl mx-auto flex flex-wrap items-center justify-between gap-3">
+        <div className="max-w-[1440px] mx-auto flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             {!isSyncHub ? (
               <>
@@ -91,15 +92,24 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ swonal }) => {
         </div>
       </header>
 
-      <main className="max-w-4xl mx-auto px-4 pt-6 space-y-6">
-        <ProgressionAnalytics
-          sessions={sessions}
-          personalRecords={personalRecords}
-          unit={activeUnit}
-        />
+      <nav aria-label="History sections" className="recovery-nav">
+        <a href="#overview"><Activity size={17} /> Overview</a>
+        <a href="#workouts"><Calendar size={17} /> Workouts</a>
+        <a href="#records"><Trophy size={17} /> PRs</a>
+        <a href="#analytics"><TrendingUp size={17} /> Analytics</a>
+      </nav>
+      <main className="max-w-[1440px] mx-auto px-4 pt-6 space-y-6">
+        {activeUser && <MuscleRecoveryMap key={activeUser.id} userId={activeUser.id} history={sessions} unit={activeUnit} />}
+        <div id="analytics" className="scroll-mt-24">
+          <ProgressionAnalytics
+            sessions={sessions}
+            personalRecords={personalRecords}
+            unit={activeUnit}
+          />
+        </div>
 
         {/* Personal Records */}
-        <section className="surface-card rounded-3xl p-6 space-y-3">
+        <section id="records" className="surface-card rounded-3xl p-6 space-y-3 scroll-mt-24">
           <div className="flex items-center gap-2">
             <Trophy size={20} style={{ color: 'var(--accent-primary)' }} />
             <h2 className="text-lg font-black">Personal Records ({personalRecords.length})</h2>
@@ -136,7 +146,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ swonal }) => {
         </section>
 
         {/* Recent Sessions */}
-        <section className="surface-card rounded-3xl p-6 space-y-3">
+        <section id="workouts" className="surface-card rounded-3xl p-6 space-y-3 scroll-mt-24">
           <div className="flex items-center gap-2">
             <Calendar size={20} style={{ color: 'var(--accent-primary)' }} />
             <h2 className="text-lg font-black">Recent Workout Sessions ({sessions.length})</h2>

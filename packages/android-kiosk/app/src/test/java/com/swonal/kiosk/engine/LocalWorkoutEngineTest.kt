@@ -8,11 +8,15 @@ import com.swonal.kiosk.db.applyPulledSync
 import com.swonal.kiosk.db.exportRestoreBundle
 import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.model.ExercisePref as P
+import com.swonal.kiosk.model.PartnerRotation
 import com.swonal.kiosk.model.RestTimerPrefs
+import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.UnknownExerciseException
+import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.WeightLimits
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutBlockItem
+import com.swonal.kiosk.model.WorkoutTemplate
 import com.swonal.kiosk.util.Base64Compat
 import androidx.sqlite.execSQL
 import com.swonal.kiosk.util.IsoTime
@@ -32,6 +36,7 @@ import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
 import java.io.File
 import java.nio.file.Path
+import kotlin.math.round
 
 class LocalWorkoutEngineTest {
 
@@ -463,6 +468,60 @@ class LocalWorkoutEngineTest {
         } finally {
             reopened.close()
         }
+    }
+
+    private fun blocksWithWeights(exerciseId: String, weightsLb: List<Double>) = listOf(
+        WorkoutBlock(
+            blockType = "STRAIGHT_SET",
+            restSeconds = 60,
+            items = weightsLb.map { WorkoutBlockItem(exerciseId = exerciseId, sets = 1, targetReps = 10, targetWeightLb = it) }
+        )
+    )
+
+    private fun WorkoutTemplate.weightsLb(): List<Double> = blocks.flatMap { b -> b.items.map { it.targetWeightLb } }
+
+    @Test
+    fun `rounds lb routine weights to the dial's 0_5 lb grid within 5-200 lb on create and update`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val alex = engine.listUsers()[0]
+        val ex = engine.getAppState(daemonConnected = true).exercises.first()
+
+        // A Companion step typed as 47.3 lb was stored as 47.3 (the motor gets 47.5).
+        val created = engine.createTemplate(
+            alex.id, "Typed lb", null, blocksWithWeights(ex.id, listOf(47.3, 47.2, 99.5, 250.0, 2.0)), unit = "LB"
+        )
+        assertEquals(listOf(47.5, 47.0, 99.5, 200.0, 5.0), created.weightsLb())
+
+        // Ties round to even, as the motor command does (clampWeightForDynamicMode).
+        val updated = engine.updateTemplate(
+            created.id, blocks = blocksWithWeights(ex.id, listOf(33.3, 61.9, 47.25, 47.75)), unit = "LB"
+        )
+        val expected = listOf(33.5, 62.0, 47.0, 48.0)
+        assertEquals(expected, updated!!.weightsLb())
+        assertEquals(expected, db.getTemplateById(created.id)!!.weightsLb())
+        assertEquals(expected, listOf(33.3, 61.9, 47.25, 47.75).map { Units.clampWeightForDynamicMode(it, "standard", 0) })
+    }
+
+    @Test
+    fun `saving canonical lb for a kg lifter's unchanged steps keeps every dial weight`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val alex = engine.listUsers()[0]
+        val ex = engine.getAppState(daemonConnected = true).exercises.first()
+        val dialGridLb = (10..400).map { it / 2.0 }
+        val tpl = engine.createTemplate(alex.id, "Every dial weight", null, blocksWithWeights(ex.id, dialGridLb), unit = "LB")
+        assertEquals(dialGridLb, tpl.weightsLb())
+        val shownKg = dialGridLb.map { Units.formatDisplayWeight(it, "KG") }
+
+        // Before: the builder saved the shown 0.5 kg values in kg, which moved 214 of the 391 weights.
+        val viaKg = engine.updateTemplate(tpl.id, blocks = blocksWithWeights(ex.id, shownKg), unit = "KG")!!
+        assertEquals(214, dialGridLb.indices.count { viaKg.weightsLb()[it] != dialGridLb[it] })
+
+        // The builder's save: nothing changed, so every step saves the lb it opened with.
+        engine.updateTemplate(tpl.id, blocks = blocksWithWeights(ex.id, dialGridLb), unit = "LB")
+        val opened = db.getTemplateById(tpl.id)!!.weightsLb()
+        val toSave = opened.indices.map { Units.routineStepWeightLbToSave(shownKg[it], "KG", opened[it]) }
+        val resaved = engine.updateTemplate(tpl.id, blocks = blocksWithWeights(ex.id, toSave), unit = "LB")!!
+        assertEquals(dialGridLb, resaved.weightsLb())
     }
 
     @Test
@@ -1338,6 +1397,133 @@ class LocalWorkoutEngineTest {
         assertEquals(taylor.id, res.partnerRotation?.rotatedToUserId)
         assertEquals(taylor.id, engine.getSessionState().activeUserId)
         assertEquals(listOf(taylor.id), lifterWeights)
+        assertEquals(1, repsResetCount)
+    }
+
+    @Test
+    fun `a Work-In partner gets the logged set's weight at once and their weight for a differing next step back`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val state = engine.getAppState(daemonConnected = true)
+        val (alex, taylor) = state.users
+        val bench = state.exercises.first { it.name == "Bench Press" }
+        val taylorPrs = engine.getPrs(taylor.id).associateBy { it.exerciseId }
+        val withPr = state.exercises.first { it.id != bench.id && (taylorPrs[it.id]?.maxWeightLb ?: 0.0) > 0.0 }
+        val noPr = state.exercises.first { it.id != bench.id && taylorPrs[it.id] == null }
+        val sent = mutableListOf<Pair<String, Triple<Double, String, Int>>>()
+        engine = LocalWorkoutEngine(
+            db = db,
+            daemonSetWeight = { w, p, m -> daemonWeights += Triple(w, p, m) },
+            daemonResetReps = { repsResetCount++ },
+            daemonSetLifterWeight = { id, w, p, m, _ -> sent += id to Triple(w, p, m) }
+        )
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val session = engine.createSession(alex.id, templateId = null)
+        val asked = mutableListOf<String>()
+        fun next(exerciseId: String, mode: String, pct: Int, lb: Double) =
+            PartnerNextStep(exerciseId, mode, pct) { uid -> asked += uid; lb }
+        // Alex logs bench at 100 lb with chains 25%; each case starts on Alex's turn. Whatever comes next,
+        // Taylor's weight for the logged bench goes out at once, as before: 85% of their 135 lb bench PR,
+        // in the logged chains at 25%, so a step held as logged keeps a load that matches it
+        val benchLoad = taylor.id to Triple(115.0, "chains", 25)
+        suspend fun alexLogs(nextStep: PartnerNextStep?, remote: Boolean = false): PartnerRotation {
+            engine.activateUser(alex)
+            engine.setActiveSession(session.id, null)
+            engine.setPartnerMode(true, listOf(alex.id, taylor.id))
+            val res = engine.logSet(
+                sessionId = session.id, userId = alex.id, exerciseId = bench.id, setNumber = 1,
+                mode = "chains", modifierPct = 25, weightLb = 100.0, repsCompleted = 8, remote = remote,
+                partnerNextStep = nextStep
+            )
+            val rotation = res.partnerRotation!!
+            assertEquals(taylor.id, rotation.rotatedToUserId)
+            assertEquals(115.0, rotation.targetWeightLb, 0.01)
+            return rotation
+        }
+
+        // Another exercise Taylor has a PR on: 85% of it (to 5 lb), for that step
+        val prTarget = round(taylorPrs.getValue(withPr.id).maxWeightLb * 0.85 / 5.0) * 5.0
+        val withPrRotation = alexLogs(next(withPr.id, "standard", 0, 60.0))
+        assertEquals(prTarget, withPrRotation.nextStepTargetLb!!, 0.01)
+        assertFalse(withPrRotation.nextStepLookupFailed)
+        assertEquals(listOf(benchLoad), sent)
+        assertTrue(asked.isEmpty(), "a PR comes before the step's weight")
+        // Never in the payload: phones and server-app see the rotation as before
+        val json = SwonalJson.encodeToString(PartnerRotation.serializer(), withPrRotation)
+        assertFalse("nextStepTargetLb" in json, json)
+        assertFalse("nextStepLookupFailed" in json, json)
+
+        // No PR on it: the step's weight for Taylor
+        sent.clear()
+        assertEquals(60.0, alexLogs(next(noPr.id, "eccentric", 20, 60.0)).nextStepTargetLb!!, 0.01)
+        assertEquals(listOf(benchLoad), sent)
+        assertEquals(listOf(taylor.id), asked)
+
+        // A load-adding next step caps the weight for its own mode and %: 190 lb with chains 50% peaks
+        // over 200 lb, so 133 lb
+        assertEquals(133.0, alexLogs(next(noPr.id, "chains", 50, 190.0)).nextStepTargetLb!!, 0.01)
+
+        // The same exercise in another mode: the same 85% of the bench PR, for that step's mode
+        asked.clear()
+        assertEquals(115.0, alexLogs(next(bench.id, "standard", 0, 60.0)).nextStepTargetLb!!, 0.01)
+        // The same exercise, mode and % next: nothing more, and the step's weight isn't asked for
+        assertNull(alexLogs(next(bench.id, "chains", 25, 60.0)).nextStepTargetLb)
+        // Nor for a routine's last step or Free Lift
+        assertNull(alexLogs(null).nextStepTargetLb)
+        assertTrue(asked.isEmpty())
+        // A phone's log that names its next step gets it worked out too (the repository decides whether it
+        // loads), and nothing is sent for a phone's log
+        val sentBeforePhoneLog = sent.size
+        assertEquals(60.0, alexLogs(next(noPr.id, "standard", 0, 60.0), remote = true).nextStepTargetLb!!, 0.01)
+        assertEquals(listOf(taylor.id), asked)
+        assertEquals(sentBeforePhoneLog, sent.size)
+        assertTrue(sent.all { it == benchLoad }, "$sent")
+        assertTrue(daemonWeights.isEmpty(), "sent as the partner's own weight only")
+    }
+
+    @Test
+    fun `a failed lookup of the partner's next-step weight still logs the set and sends the logged set's weight`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val state = engine.getAppState(daemonConnected = true)
+        val (alex, taylor) = state.users
+        val bench = state.exercises.first { it.name == "Bench Press" }
+        val taylorPrs = engine.getPrs(taylor.id).associateBy { it.exerciseId }
+        val noPr = state.exercises.first { it.id != bench.id && taylorPrs[it.id] == null }
+        val sent = mutableListOf<Pair<String, Triple<Double, String, Int>>>()
+        engine = LocalWorkoutEngine(
+            db = db,
+            daemonSetWeight = { w, p, m -> daemonWeights += Triple(w, p, m) },
+            daemonResetReps = { repsResetCount++ },
+            daemonSetLifterWeight = { id, w, p, m, _ -> sent += id to Triple(w, p, m) }
+        )
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val session = engine.createSession(alex.id, templateId = null)
+        engine.activateUser(alex)
+        engine.setActiveSession(session.id, null)
+        engine.setPartnerMode(true, listOf(alex.id, taylor.id))
+        var asked = 0
+        // Taylor has no PR on the next step's exercise, so its weight for them is looked up, and fails.
+        val failing = PartnerNextStep(noPr.id, "standard", 0) { asked++; error("step weight unavailable") }
+
+        val res = engine.logSet(
+            sessionId = session.id, userId = alex.id, exerciseId = bench.id, setNumber = 1,
+            mode = "chains", modifierPct = 25, weightLb = 100.0, repsCompleted = 8,
+            partnerNextStep = failing
+        )
+
+        assertEquals(1, asked)
+        // As on main: the set is saved and Taylor is rotated to with their weight for the logged bench
+        // (85% of their 135 lb PR, in the logged chains at 25%), and no weight for the next step: flagged, so
+        // the kiosk holds the logged step rather than show the next one over the logged set's load
+        assertEquals(alex.id, res.setLog.userId)
+        assertEquals(listOf(res.setLog.id), db.getSessionWithLogs(session.id)!!.setLogs.map { it.id })
+        val rotation = res.partnerRotation!!
+        assertEquals(taylor.id, rotation.rotatedToUserId)
+        assertEquals(115.0, rotation.targetWeightLb, 0.01)
+        assertNull(rotation.nextStepTargetLb)
+        assertTrue(rotation.nextStepLookupFailed, "the failed lookup is flagged")
+        assertEquals(taylor.id, engine.getSessionState().activeUserId)
+        assertEquals(listOf(taylor.id to Triple(115.0, "chains", 25)), sent)
+        assertTrue(daemonWeights.isEmpty(), "sent as the partner's own weight only")
         assertEquals(1, repsResetCount)
     }
 

@@ -32,13 +32,14 @@ const RAW = JSON.parse(fs.readFileSync(path.join(CATALOG_DIR, 'exercises.json'),
   exercises: Record<string, unknown>[];
 };
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const FIELDS: Record<keyof CatalogExercise, 'string' | 'number' | 'boolean' | 'number[]' | 'string[]'> = {
+const FIELDS: Record<keyof CatalogExercise, 'string' | 'number' | 'boolean' | 'number[]' | 'string[]' | 'object'> = {
   id: 'string',
   key: 'string',
   rev: 'number',
   name: 'string',
   muscleGroup: 'string',
   muscleGroups: 'string[]',
+  muscleProfile: 'object',
   accessory: 'string',
   recommendedHeight: 'number',
   recommendedRotation: 'number',
@@ -260,7 +261,7 @@ describe('legacy-seed.json (the values older seeds wrote)', () => {
         expect(Object.keys(v).sort(), l.key).toEqual(
           // The 12 old columns: an older seed wrote none of the later fields.
           Object.keys(FIELDS)
-            .filter((f) => !['id', 'key', 'rev', 'muscleGroups', 'sides', 'place', 'tracking'].includes(f))
+            .filter((f) => !['id', 'key', 'rev', 'muscleGroups', 'muscleProfile', 'sides', 'place', 'tracking'].includes(f))
             .sort()
         );
       }
@@ -278,6 +279,7 @@ describe('legacy-seed.json (the values older seeds wrote)', () => {
         key: _key,
         rev: _rev,
         muscleGroups: _muscleGroups,
+        muscleProfile: _muscleProfile,
         sides: _sides,
         place: _place,
         tracking: _tracking,

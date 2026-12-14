@@ -12,6 +12,8 @@
  * Keep it in step with those when a mode changes.
  */
 
+import type { WeightUnit } from '../utils/units';
+
 export const RESISTANCE_MODES = [
   'standard',
   'eccentric',
@@ -228,7 +230,20 @@ export const ITEM_ACCESSORY_DESCRIPTION =
 /** Description of the workout tools' unit field. */
 export const WEIGHT_UNIT_DESCRIPTION =
   'Unit of every targetWeightLb in blocks. Left out: the lifter\'s own weight unit setting, so KG for a KG lifter. ' +
-  'Send "LB" whenever the weights are in pounds.';
+  'Send "LB" whenever the weights are in pounds, including blocks read back from list_workout_templates, ' +
+  'queue_workout_for_session or swonal://users/{userId}/workouts (those are always pounds, marked unit "LB").';
+
+/**
+ * Unit of every targetWeightLb the MCP tools and resources return: routines store them in pounds
+ * whatever the lifter's own unit (DECISIONS.md §2).
+ */
+export const STORED_WEIGHT_UNIT: WeightUnit = 'LB';
+
+/** Appended to the tools and resources that return routine blocks, so a round trip keeps the weights. */
+export const RETURNED_WEIGHTS_NOTE =
+  'Every targetWeightLb in the returned blocks is in pounds (unit "LB"), whatever the lifter\'s own unit; ' +
+  'send unit "LB" with them to update_workout_template or create_custom_workout, ' +
+  'else a KG lifter\'s weights are read as kilograms.';
 
 /** The `swonal://modes` resource body. */
 export function resistanceModesDocument() {

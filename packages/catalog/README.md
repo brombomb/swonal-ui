@@ -64,10 +64,11 @@ Each entry has the same fields as an exercise row, plus `key` and `rev`:
 | --- | --- |
 | `id` | `uuidv5(SWONAL_CATALOG_NAMESPACE, key)`, see below |
 | `key` | stable slug, lowercase words joined by `-` (e.g. `bench-press`) |
-| `rev` | content revision, an integer from 1; bump it whenever you change the entry |
+| `rev` | content revision, an integer from 1. Bump it when changing fields reconciled into stored exercise rows |
 | `name` | unique, shown in the UI |
 | `muscleGroup` | the main group, e.g. `Chest`, `Back`, `Legs / Posterior`; must be `muscleGroups[0]` |
-| `muscleGroups` | every group the move works, main one first; no blanks or duplicates |
+| `muscleGroups` | exercise category tags, main one first. Entries are unique and nonblank |
+| `muscleProfile` | readiness metadata with `primary` and `secondary` muscle lists. Both engines read it directly from the catalog |
 | `accessory` | `HANDLES`, `BAR`, `ROPE`, `ANKLE_STRAPS` or `BODYWEIGHT` |
 | `recommendedHeight` / `recommendedRotation` / `recommendedAngle` | arm positions (height 1-12, rotation 1-6, angle 1-5) |
 | `allowedHeights` / `allowedRotations` / `allowedAngles` | acceptable positions; `[]` = only the recommended value. A non-empty set must contain the recommended value |
@@ -115,3 +116,38 @@ is not supported yet).
    keys/names/ids, the id formula, enum values, position ranges and allowed sets.
 
 Write names and notes yourself; don't copy text or media from other fitness apps.
+
+## History-based muscle readiness
+
+Open **History & PRs** and select a lifter to see the front and back muscle
+maps. Use the **Inspect a muscle** picker, the map, or a recent-load row to
+see the last trained date. The colors represent recent training load. The view
+shows a baseline message for a profile without qualifying sets and keeps custom
+muscle names in the list. The embedded kiosk and optional local server serve
+the same view and use their local set history.
+
+![History & PRs showing front and back muscle maps and a scrollable recent-load table](../../docs/screenshots/server_muscle_recovery.png)
+
+The screenshot uses sample workouts. The map and table show load from the
+last 72 hours. The view refreshes when it returns to the foreground and every
+minute while visible. Select a muscle on the map to see its last logged set
+within seven days.
+
+Model version 3 reads the `muscleProfile` field on each built-in exercise in
+`exercises.json`. Each profile has a nonempty list of primary muscles and an
+explicit list of secondary muscles, which can be empty for isolation exercises. Each primary
+contributes 1 weighted set and each secondary contributes 0.5. These are
+exercise-based estimates. Custom or unmatched exercises use their saved
+muscle tags, with the first tag treated as primary.
+
+The readiness response includes seven-day volume, weighted sets
+(`weightedSets`), last trained time, and inferred ownership count. It also
+reports 72-hour weighted sets (`recentWeightedSets`) and recent exposure per
+muscle. Exposure fades linearly over 72 hours. Both engines derive the view from live sets.
+Set ownership takes precedence over legacy session ownership, so edits,
+deletions and undo affect the next view.
+
+The kiosk accepts one authenticated readiness request at a time. An overlapping
+authenticated request gets HTTP 503 with a one-second `Retry-After` header.
+Requests rejected by the kiosk's access policy receive HTTP 401. History keeps
+the last successful result visible if a refresh fails.
