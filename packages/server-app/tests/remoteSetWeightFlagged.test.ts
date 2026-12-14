@@ -7,7 +7,7 @@ import { ROTATION_REFUSAL_MATCH_MS, rotationWeightHold } from '../src/server/ser
 import { sessionCoordinator } from '../src/server/services/sessionState';
 
 // A remote set_weight must never change the resistance while the weight is engaged. The server's own check
-// uses its last telemetry frame, which can still read the weight off just after a kiosk Weight On the daemon
+// uses the daemon's last frame, which can still read the weight off just after a kiosk Weight On the daemon
 // already ran, so every set_weight a /ws client sends goes to the daemon flagged require_disengaged: the
 // daemon, which checks weight_enabled when the command runs, refuses it, and the refusal reaches the client.
 describe('remote set_weight forwarded to the daemon', () => {
@@ -68,7 +68,18 @@ describe('remote set_weight forwarded to the daemon', () => {
     await prisma.$disconnect();
   });
 
-  beforeEach(() => {
+  // The daemon's own last frame, fresh and reading the weight off: the server refuses any set_weight while its state
+  // is unknown or stale (DAEMON_STATE_FRESH_MS), so each test starts from one.
+  async function freshWeightOffFrame() {
+    const before = received.length;
+    daemonSocket!.send(JSON.stringify({ type: 'telemetry', weight_enabled: false, target_weight_lb: 40 }));
+    await until('a fresh weight-off frame relayed', () =>
+      received.slice(before).some((m) => m.type === 'telemetry' && m.weight_enabled === false && m.snapshot !== true)
+    );
+  }
+
+  beforeEach(async () => {
+    await freshWeightOffFrame();
     toDaemon.length = 0;
     received.length = 0;
     motorEngaged = false;
@@ -233,6 +244,8 @@ describe('remote set_weight forwarded to the daemon', () => {
       client.send(JSON.stringify({ type: 'set_weight', weight_lb: 50, require_disengaged: true }));
       await until("K's set_weight forwarded", () => toDaemon.some((m) => m.type === 'set_weight' && m.weight_lb === 50));
       offsetMs = CLIENT_REFUSAL_MATCH_MS + 1000;
+      // The daemon still reports, so its state is fresh on the moved clock too.
+      await freshWeightOffFrame();
       daemonSocket!.on('message', refuseBoth);
       p1.ws.send(JSON.stringify({ type: 'set_weight', weight_lb: 60 }));
       await until("P1's set_weight forwarded", () => toDaemon.some((m) => m.type === 'set_weight' && m.weight_lb === 60));

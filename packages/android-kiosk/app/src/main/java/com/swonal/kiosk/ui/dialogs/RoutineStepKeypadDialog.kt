@@ -88,9 +88,6 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
     override val presetHeightDp: Int = TOUCH_TARGET_DP
     override val clearHeightDp: Int = TOUCH_TARGET_DP
 
-    /** It opens on the current value; typing starts a new number ("3 sets", then 5, is 5 sets). */
-    override val replaceDraftOnFirstKey: Boolean = true
-
     override fun prepare() {
         limits = repo.uiStateFlow.value.weightLimits
     }
