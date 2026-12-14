@@ -241,6 +241,9 @@ class AssistedRepsRepositoryTest {
         assertEquals(8, loggedSets.single().int("repsCompleted"))
         assertEquals(2, loggedSets.single().int("assistedReps"))
         assertEquals(28.0, loggedSets.single().double("assistedVolumeLb"))
+        // Auto-Adjust counts the 8 full reps: no step up
+        awaitTrue("AUTO weight saved") { savedPref(8)?.lastReps == 8 }
+        assertEquals(20.0, savedPref(8)?.weightLb)
     }
 
     @Test

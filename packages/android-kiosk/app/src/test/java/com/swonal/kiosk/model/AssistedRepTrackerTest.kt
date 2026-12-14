@@ -359,20 +359,24 @@ class AssistedRepTrackerTest {
     }
 
     @Test
-    fun `a set reset mid-rep doesn't carry that rep's lighter frames into the new set`() {
+    fun `a set reset mid-rep keeps that rep's lighter frames, since the rep counts in the new set`() {
         val s = Sim()
         s.engage()
         s.fullReps(2)
         // A lighter run long enough to weigh the rep under way, then the set is reset with the weight on
+        // (a mid-lift log): the board's count at the reset is the new set's baseline
         repeat(4) { s.frame(base = 70.0) }
         s.reps.reset()
-        // The new set's first rep is done at full weight
-        s.rep(base = 100.0)
+        // The board counts that rep, after full-weight frames: the new set's first rep, and lighter
+        repeat(2) { s.frame(base = 100.0) }
+        s.boardReps++
+        s.frame(base = 100.0)
         assertEquals(1, s.reps.setReps)
-        assertEquals(0, s.lighter)
-        assertEquals(0.0, s.volume, 1e-9)
-        // Its later lighter reps still count
-        s.rep(base = 70.0)
+        assertEquals(1, s.lighter)
+        assertEquals(70.0, s.volume, 1e-9)
+        // The next rep at full weight is full
+        s.rep(base = 100.0)
+        assertEquals(2, s.reps.setReps)
         assertEquals(1, s.lighter)
     }
 

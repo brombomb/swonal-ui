@@ -3618,7 +3618,8 @@ class SwonalRepository(
 
     /**
      * The set a queued log is for: the tracker's [SetRepTracker.generation] and the workout session
-     * when it was queued. The log runs only if both still match (see [logCompletedSetInternal]).
+     * when it was queued. The log runs only if both still match (see [logCompletedSetInternal]). Only the
+     * weight-off auto-log sets [held]: its count's split, used in place of the tracker's once both match.
      */
     private data class SetClaim(val generation: Long, val sessionId: String?, val held: AssistedRepTracker.Split? = null)
 
