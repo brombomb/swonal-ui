@@ -158,7 +158,15 @@ class SwonalPreferences(context: Context) {
             prefs.getString(KEY_DAEMON_URL, DEFAULT_DAEMON_URL) ?: DEFAULT_DAEMON_URL
         )
         set(value) {
-            prefs.edit().putString(KEY_DAEMON_URL, normalizeLoopbackDaemonUrl(value)).apply()
+            val normalized = normalizeLoopbackDaemonUrl(value)
+            // One writer at a time, so the comparison and the save can't interleave with another.
+            synchronized(com.swonal.kiosk.util.DaemonEndpoint) {
+                val changed = normalized != localDaemonUrl
+                prefs.edit().putString(KEY_DAEMON_URL, normalized).apply()
+                // After the save: a Restart / Shut Down that reads the generation after this uses the
+                // new value throughout; one that read it before refuses (see DaemonEndpoint).
+                if (changed) com.swonal.kiosk.util.DaemonEndpoint.endpointChanged()
+            }
         }
 
     var apiToken: String?
@@ -445,6 +453,15 @@ class SwonalPreferences(context: Context) {
         String(cipher.doFinal(ct), Charsets.UTF_8)
     }
 
+    // --- Auto-Adjust "First Set Only" (per profile, kiosk-only, Off by default) ---
+
+    fun isAutoAdjustFirstSetOnly(userId: String): Boolean =
+        prefs.getBoolean("$KEY_AUTO_ADJUST_FIRST_SET_ONLY_PREFIX$userId", false)
+
+    fun setAutoAdjustFirstSetOnly(userId: String, enabled: Boolean) {
+        prefs.edit().putBoolean("$KEY_AUTO_ADJUST_FIRST_SET_ONLY_PREFIX$userId", enabled).apply()
+    }
+
     // --- Heart Rate Preferences (per profile + workout checkpoint) ---
 
     var heartRateDraft: String?
@@ -528,6 +545,7 @@ class SwonalPreferences(context: Context) {
         private const val KEY_BOOT_MOTOR_NOTICE_DISMISSED = "boot_motor_notice_dismissed"
         private const val KEY_SAFETY_DISCLAIMER_VERSION = "safety_disclaimer_accepted_version"
         private const val KEY_HEART_RATE_DRAFT = "heart_rate_draft_json"
+        private const val KEY_AUTO_ADJUST_FIRST_SET_ONLY_PREFIX = "auto_adjust_first_set_only:"
         private const val KEY_HR_MAX_PREFIX = "hr_max_"
         private const val KEY_HR_ZONES_PREFIX = "hr_zones_"
         private const val KEY_HR_SENSOR_ADDR_PREFIX = "hr_sensor_addr_"

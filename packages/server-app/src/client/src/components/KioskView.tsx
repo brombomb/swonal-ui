@@ -90,6 +90,7 @@ import { RepCountDialog } from './RepCountDialog';
 import { MusicPickerDialog } from './MusicPickerDialog';
 import { RoutineListControls, useRoutineSort } from './RoutineListControls';
 import { archiveRoutine, isArchived, visibleRoutines } from '../utils/routineList';
+import { nextKeypadDraft } from '../utils/keypadDraft';
 import {
   AiCoachPublicConfig,
   CoachSuggestedAction,
@@ -114,6 +115,7 @@ import {
   executeCoachSuggestedAction,
   matchClientVoiceCommand,
   speakCoachAudio,
+  voiceReplySentNothing,
 } from '../utils/voiceCommands';
 
 const ACCENT_SWATCHES = [
@@ -228,6 +230,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
   const diagnosticsDialogRef = useRef<HTMLDialogElement>(null);
   const weightDialogRef = useRef<HTMLDialogElement>(null);
   const [weightInputDraft, setWeightInputDraft] = useState<string>('');
+  const [weightReplaceNext, setWeightReplaceNext] = useState(true);
 
   // Friends & Nostr P2P Modal State
   const [friendsKioskTab, setFriendsKioskTab] = useState<'mycode' | 'feed' | 'add'>('mycode');
@@ -415,8 +418,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
 
   const executeVoiceAction = useCallback(
     (action: CoachSuggestedAction): string | Promise<string> => {
-      soundEngine.playVoiceCommandExecuted();
-      return executeCoachSuggestedAction(action, {
+      const reply = executeCoachSuggestedAction(action, {
         currentWeightLb: telemetry.target_weight_lb,
         activeUnit,
         exercises,
@@ -429,6 +431,9 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
         skipRest,
         completeSet,
       });
+      // No "done" chime for a command that sent nothing.
+      if (typeof reply !== 'string' || !voiceReplySentNothing(reply)) soundEngine.playVoiceCommandExecuted();
+      return reply;
     },
     [
       telemetry.target_weight_lb,
@@ -1859,6 +1864,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                         ? displayWeight.toFixed(1).replace(/\.0$/, '')
                         : String(Math.round(displayWeight));
                     setWeightInputDraft(currentShown);
+                    setWeightReplaceNext(true);
                     weightDialogRef.current?.showModal();
                   }}
                   onKeyDown={(e) => {
@@ -1870,6 +1876,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                           ? displayWeight.toFixed(1).replace(/\.0$/, '')
                           : String(Math.round(displayWeight));
                       setWeightInputDraft(currentShown);
+                      setWeightReplaceNext(true);
                       weightDialogRef.current?.showModal();
                     }
                   }}
@@ -3267,15 +3274,9 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
               key={key}
               type="button"
               onClick={() => {
-                if (key === 'Clear') {
-                  setWeightInputDraft('');
-                } else if (key === '⌫') {
-                  setWeightInputDraft((prev) => prev.slice(0, -1));
-                } else {
-                  setWeightInputDraft((prev) =>
-                    prev === '0' ? key : prev.length < 4 ? `${prev}${key}` : prev
-                  );
-                }
+                // The first key after opening replaces the shown weight (see nextKeypadDraft).
+                setWeightInputDraft((prev) => nextKeypadDraft(prev, key, weightReplaceNext, 4));
+                setWeightReplaceNext(false);
               }}
               className="elevated-pill py-3.5 rounded-2xl font-mono font-black text-xl hover:opacity-85"
             >
