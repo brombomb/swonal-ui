@@ -2958,6 +2958,7 @@ class SwonalRepository(
             // The count and the lifter's correction in it together (a later engagement's first rep
             // clears the correction, SetRepTracker.onFrame): never a new count with an old "· 3 ADDED".
             publishSetRepsLocked()
+            if (frame.weightEnabled) weightOnFramesSeen.incrementAndGet()
             _telemetryFlow.value = frame
             // Any frame reading the weight on, live or not: closing the prompt only uncovers WEIGHT OFF.
             if (frame.weightEnabled) dismissRepPromptLocked()
@@ -3796,6 +3797,26 @@ class SwonalRepository(
      * refused or block engaging on the server. With no fresh frame from either link,
      * weightOffConfirmed still can't confirm "off", so attachment changes and engaging stay held.
      */
+    /** Frames shown (any source, live or replayed) that read the weight on; see [weightOnMark]. */
+    private val weightOnFramesSeen = AtomicLong(0L)
+
+    /** Where both telemetry sources stand now, for [weightOnFrameSince]. */
+    class WeightOnMark internal constructor(
+        internal val local: com.swonal.kiosk.util.TelemetryFrameCounter.Snapshot,
+        internal val shownOn: Long
+    )
+
+    fun weightOnMark(): WeightOnMark = WeightOnMark(localDaemon.telemetrySnapshot(), weightOnFramesSeen.get())
+
+    /**
+     * Whether any frame since [mark], from the local daemon's socket or the frames shown (server
+     * or local), read the weight on, however briefly. Counted as the frames arrive, not sampled,
+     * so an on-then-off pulse between two readings latches.
+     */
+    fun weightOnFrameSince(mark: WeightOnMark): Boolean =
+        com.swonal.kiosk.util.TelemetryFrameCounter.weightOnBetween(mark.local, localDaemon.telemetrySnapshot()) ||
+            weightOnFramesSeen.get() != mark.shownOn
+
     fun isWeightCurrentlyEngaged(): Boolean {
         if (_telemetryFlow.value.weightEnabled) return true
         if (localDaemon.lastLocalTelemetry.value?.weightEnabled != true) return false
@@ -3943,10 +3964,10 @@ class SwonalRepository(
         }
 
         if (isEngageBlockedForPowerAction()) {
-            val message = if (com.swonal.kiosk.util.DevicePower.lockedUntilReboot.get()) {
-                com.swonal.kiosk.util.DevicePower.LOCKED_UNTIL_REBOOT_MESSAGE
-            } else {
-                "Tonal is restarting or shutting down"
+            val message = when {
+                com.swonal.kiosk.util.DevicePower.lockedUntilReboot.get() -> com.swonal.kiosk.util.DevicePower.LOCKED_UNTIL_REBOOT_MESSAGE
+                com.swonal.kiosk.util.MotorAdmission.startupGateInstalled() -> com.swonal.kiosk.util.ENGAGE_BEFORE_RESTORE_MESSAGE
+                else -> "Tonal is restarting or shutting down"
             }
             _effectsFlow.tryEmit(KioskEffect.ShowMessage(message))
             return
@@ -4233,6 +4254,9 @@ class SwonalRepository(
     }
 
     fun isEngageBlockedForPowerAction(): Boolean {
+        // Startup: a Restart / Shut Down from an earlier kiosk process may be pending until the
+        // restore's result is applied (MotorAdmission's startup gate).
+        if (com.swonal.kiosk.util.MotorAdmission.startupGateInstalled()) return true
         val until = powerActionEngageBlockUntilMs.get()
         return until > 0L && (until == Long.MAX_VALUE || monotonicNowMs() < until)
     }
@@ -4244,21 +4268,36 @@ class SwonalRepository(
      * as proof, and server-relayed frames never do. Fails with
      * [WeightOffConfirmation.Result.NO_RESPONSE] if the local daemon didn't acknowledge the request.
      */
-    suspend fun disableWeightAndConfirmOff(timeoutMs: Long = 3_000L): WeightOffConfirmation.Result {
+    suspend fun disableWeightAndConfirmOff(timeoutMs: Long = 3_000L): WeightOffConfirmation.Result =
+        disableWeightAndConfirmOffMarked(timeoutMs).result
+
+    /**
+     * [disableWeightAndConfirmOff], with the [WeightOnMark] at the reading that decided it: for
+     * [WeightOffConfirmation.Result.CONFIRMED_OFF], the frames counted up to the confirming
+     * snapshot, so [weightOnFrameSince] catches a weight-on frame after that reading even if the
+     * weight reads off again before the caller looks (a Restart / Shut Down's veto starts here).
+     */
+    suspend fun disableWeightAndConfirmOffMarked(
+        timeoutMs: Long = 3_000L
+    ): com.swonal.kiosk.util.PowerActionLockPolicy.OffConfirmation<WeightOnMark> {
         // Best effort only: the server may not be connected to this Tonal's daemon.
         sendWs(buildJsonObject { put("type", "disable_weight") })
         val localSent = localDaemon.disableWeightAcknowledged()
         // Baseline once the daemon has acknowledged applying the disable: only frames after it count.
         val localBefore = localDaemon.telemetrySnapshot().frames
         if (!localSent) {
-            return if (isWeightCurrentlyEngaged()) {
+            val result = if (isWeightCurrentlyEngaged()) {
                 WeightOffConfirmation.Result.STILL_ENGAGED
             } else {
                 WeightOffConfirmation.Result.NO_RESPONSE
             }
+            return com.swonal.kiosk.util.PowerActionLockPolicy.OffConfirmation(result, weightOnMark())
         }
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
         while (true) {
+            // The shown-frame count first: a frame shown between the two reads then counts as after
+            // the mark (the safe side).
+            val shownBefore = weightOnFramesSeen.get()
             val now = localDaemon.telemetrySnapshot()
             val result = WeightOffConfirmation.evaluate(
                 newLocalFrames = now.frames - localBefore,
@@ -4266,7 +4305,9 @@ class SwonalRepository(
                 engagedNow = isWeightCurrentlyEngaged(),
                 timedOut = SystemClock.elapsedRealtime() >= deadline
             )
-            if (result != null) return result
+            if (result != null) {
+                return com.swonal.kiosk.util.PowerActionLockPolicy.OffConfirmation(result, WeightOnMark(now, shownBefore))
+            }
             delay(50L)
         }
     }
@@ -10638,24 +10679,54 @@ class SwonalRepository(
     suspend fun switchToStockMode(): Boolean {
         if (_uiStateFlow.value.authRequired) return false
         if (stockHandoffBlockedByBoot()) return false
-        var ok = localDaemon.switchToStockModeDirect()
-        if (!ok && localDaemon.fetchDirectHealth() == null) {
-            // The daemon doesn't answer. If it isn't installed (or stock already has the motor),
-            // nothing of ours holds the motor: re-enable the stock motor service and apps with root
-            // and open Stock Tonal, as the daemon's handoff would. A daemon that answers but refuses
-            // (e.g. weight engaged), or one that is installed and may be restarting, never gets this.
-            ok = withContext(Dispatchers.IO) {
-                runCatching {
-                    StockHandoffFallback.returnMotorToStock(
-                        su = { com.swonal.kiosk.util.BoundedShell.su(it, StockHandoffFallback.ROOT_TIMEOUT_MS) },
-                        log = { android.util.Log.w("SwonalRepo", it) }
-                    )
-                }.getOrDefault(false)
-            }
+        // Not during a Restart / Shut Down attempt: it may be about to restart without a weight-off
+        // confirmation because Swonal owns the motor (claimed first, then checked; see
+        // StockTonalControl.ownershipChangeInProgress).
+        com.swonal.kiosk.util.StockTonalControl.tryClaimOwnershipChange()?.let { refusal ->
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage(refusal))
+            return false
         }
-        // The embedded route answers 200 with "ok": false when its own daemon switch failed: only an
-        // answer that says the switch happened counts, so a refused fallback stays refused.
-        if (!ok) ok = runCatching { StockHandoffFallback.stockApiAccepted(api.switchToStockMode()) }.getOrDefault(false)
+        val ok = try {
+            var switched = localDaemon.switchToStockModeDirect()
+            if (!switched && localDaemon.fetchDirectHealth() == null) {
+                // The daemon doesn't answer. If it isn't installed (or stock already has the motor),
+                // nothing of ours holds the motor: re-enable the stock motor service and apps with root
+                // and open Stock Tonal, as the daemon's handoff would. A daemon that answers but refuses
+                // (e.g. weight engaged), or one that is installed and may be restarting, never gets this.
+                switched = withContext(Dispatchers.IO) {
+                    runCatching {
+                        StockHandoffFallback.returnMotorToStock(
+                            su = { com.swonal.kiosk.util.BoundedShell.su(it, StockHandoffFallback.ROOT_TIMEOUT_MS) },
+                            log = { android.util.Log.w("SwonalRepo", it) }
+                        )
+                    }.getOrDefault(false)
+                }
+            }
+            if (!switched) {
+                switched = if (hasRemoteSync()) {
+                    // The Home Server may forward this to this Tonal's daemon: marked first, like
+                    // the direct call.
+                    com.swonal.kiosk.util.StockTonalControl.trackOwnershipChange {
+                        try {
+                            StockHandoffFallback.stockApiAccepted(api.switchToStockMode())
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            false
+                        }
+                    }
+                } else {
+                    localDaemon.switchToStockModeDirect()
+                }
+            }
+            switched
+        } catch (e: com.swonal.kiosk.util.OwnershipUncertainty.MarkerNotSavedException) {
+            // Not sent: the record that keeps Restart safe couldn't be saved first.
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage(e.message.orEmpty()))
+            return false
+        } finally {
+            com.swonal.kiosk.util.StockTonalControl.releaseOwnershipChange()
+        }
         if (ok) {
             _effectsFlow.tryEmit(KioskEffect.ShowMessage("Handed motor daemon to Stock Tonal mode"))
         } else {
