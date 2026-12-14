@@ -61,7 +61,7 @@ import { findMissingExerciseId } from '../utils/missingExercise';
 import { endOfSetCueDelayMs, type LoggedSetMark, repCueFor, repCueTarget } from '../utils/repCues';
 import { applyCompletedSession } from '../utils/routineList';
 import { parseRoutineModes } from '../utils/routineModes';
-import { restFieldForStep, setPlanForStep } from '../utils/setPlan';
+import { nextStepFieldForLog, restFieldForStep, setPlanForStep } from '../utils/setPlan';
 import {
   finishFailedNotice,
   FINISH_UNREACHABLE,
@@ -86,6 +86,7 @@ import {
   nextActiveLifterReport,
   WeightLoad,
 } from '../utils/motorCommands';
+import type { StepRoutineResult } from '../utils/voiceCommands';
 import {
   autoLogReps,
   decideRepsToLog,
@@ -575,6 +576,9 @@ export function useSwonalState() {
   const setRepTrackerRef = useRef(new SetRepTracker());
   const setRepCountRef = useRef(0);
   const [setRepCount, setSetRepCount] = useState(0);
+  // The tracker's generation as of its last reset: changes at each set boundary this client sees (a set logged
+  // here or by another client, reps reset, workout started or ended, a new set key), also in Free Lift.
+  const [setGeneration, setSetGeneration] = useState(0);
   const setKey = setKeyOf({
     userId: activeUser?.id,
     stepIdx: currentStepIdx,
@@ -604,6 +608,7 @@ export function useSwonalState() {
   const resetSetReps = useCallback(() => {
     setRepTrackerRef.current.reset();
     publishSetReps(setRepTrackerRef.current.setReps);
+    setSetGeneration(setRepTrackerRef.current.generation);
   }, [publishSetReps]);
   useEffect(() => {
     // New user, routine step or exercise: a new set (the tracker also notices on the next frame).
@@ -774,12 +779,15 @@ export function useSwonalState() {
     root.style.setProperty('--accent-muted', hexToRgba(activeUser.accentColor, 0.15));
   }, [activeUser]);
 
-  const sendWs = useCallback((payload: Record<string, unknown>) => {
+  /** Sends [payload] on the socket if it is open; whether it did (nothing is queued while it isn't). */
+  const sendWs = useCallback((payload: Record<string, unknown>): boolean => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify(payload));
       // The lifter's own weight (setWeight, the only set_weight sent here): a lifter switch's pending load gives way.
       if (payload.type === 'set_weight') manualWeightSeqRef.current += 1;
+      return true;
     }
+    return false;
   }, []);
 
   // A declaration this tab's storage holds from an earlier mount: a reload's, or this page's before a remount (both
@@ -1461,30 +1469,53 @@ export function useSwonalState() {
 
   // Motor Actions: the lifter's own changes. The server refuses them while the weight is on (the lifter is told).
   const setWeight = useCallback(
-    (weightLb: number, profile: DynamicMode = telemetry.profile_mode, modifierPct = telemetry.modifier_pct) => {
+    (
+      weightLb: number,
+      profile: DynamicMode = telemetry.profile_mode,
+      modifierPct = telemetry.modifier_pct
+    ): boolean => {
       lastLoadWasAppRef.current.set_weight = false;
-      sendWs(setWeightMessage(weightLb, profile, modifierPct));
+      return sendWs(setWeightMessage(weightLb, profile, modifierPct));
     },
     [sendWs, telemetry.profile_mode, telemetry.modifier_pct]
   );
 
-  const toggleWeight = useCallback(() => {
-    setSafetyEvent(null);
-    sendWs({ type: 'toggle_weight' });
-  }, [sendWs]);
+  // A coach suggestion the lifter tapped: flagged, so the motor refuses it under load even when this client's
+  // telemetry still reads the weight off.
+  const setCoachWeight = useCallback(
+    (
+      weightLb: number,
+      profile: DynamicMode = telemetry.profile_mode,
+      modifierPct = telemetry.modifier_pct
+    ): boolean => {
+      lastLoadWasAppRef.current.set_weight = false;
+      return sendWs(setWeightMessage(weightLb, profile, modifierPct, true));
+    },
+    [sendWs, telemetry.profile_mode, telemetry.modifier_pct]
+  );
+
+  // A safety notice is cleared only once the request went out: one that couldn't be sent leaves it showing, and
+  // says the connection is down.
+  const toggleWeight = useCallback((): boolean => {
+    const sent = sendWs({ type: 'toggle_weight' });
+    if (sent) setSafetyEvent(null);
+    else showMotorNotice(NOT_CONNECTED);
+    return sent;
+  }, [sendWs, showMotorNotice]);
 
   const setWeightEnabled = useCallback(
-    (enabled: boolean) => {
-      setSafetyEvent(null);
-      sendWs({ type: enabled ? 'enable_weight' : 'disable_weight' });
+    (enabled: boolean): boolean => {
+      const sent = sendWs({ type: enabled ? 'enable_weight' : 'disable_weight' });
+      if (sent) setSafetyEvent(null);
+      else showMotorNotice(NOT_CONNECTED);
+      return sent;
     },
-    [sendWs]
+    [sendWs, showMotorNotice]
   );
 
   const setWeightMode = useCallback(
-    (mode: DynamicMode, modifierPct?: number) => {
-      setWeight(telemetry.target_weight_lb, mode, modifierPct ?? dynamicModeDefaultPct(mode));
-    },
+    (mode: DynamicMode, modifierPct?: number): boolean =>
+      setWeight(telemetry.target_weight_lb, mode, modifierPct ?? dynamicModeDefaultPct(mode)),
     [setWeight, telemetry.target_weight_lb]
   );
 
@@ -1645,12 +1676,13 @@ export function useSwonalState() {
 
   // Workout Routine & Logging
   const selectFreeExercise = useCallback(
-    (exercise: Exercise) => {
+    // Whether it was asked for (false: the socket is closed, and a notice says so).
+    (exercise: Exercise): boolean => {
       // With the socket closed the exercise's load can't be asked for: change nothing rather than show an
       // exercise whose attachment and weight never come.
       if (wsRef.current?.readyState !== WebSocket.OPEN) {
         showMotorNotice(NOT_CONNECTED);
-        return;
+        return false;
       }
       workoutStartSeqRef.current += 1;
       setActiveTemplateName(null);
@@ -1665,6 +1697,7 @@ export function useSwonalState() {
         suggested !== null ? { weightLb: suggested, mode: 'standard', modifierPct: 0 } : null,
         activeUser?.id
       );
+      return true;
     },
     [activeUser?.id, personalRecords, sendStepIntent, showMotorNotice]
   );
@@ -1944,6 +1977,8 @@ export function useSwonalState() {
           ...restFieldForStep(currentStep),
           // The routine's plan for this set (all null in a free lift).
           ...setPlanForStep(currentStep, activeExercise.id),
+          // The step this set is followed by, for a Work-In partner's load (none on the last step or in a free lift).
+          ...nextStepFieldForLog(currentStep ? routineSteps[currentStepIdx + 1] : null),
         }),
       });
 
@@ -2248,20 +2283,22 @@ export function useSwonalState() {
   );
 
   const stepRoutine = useCallback(
-    (delta: number) => {
+    // Whether it moved: 'not_connected' when the socket is closed (a notice says so), 'unchanged' when there is
+    // no step or exercise to move to, or a workout finish or start is still out.
+    (delta: number): StepRoutineResult => {
       // With the socket closed the step's load can't be asked for: keep the step rather than show one whose
       // attachment and weight never come.
       const socketOpen = wsRef.current?.readyState === WebSocket.OPEN;
       if (routineSteps.length > 0) {
         // A finish or start is out (a voice "next" during it): stay put, or the finish would leave this client on
         // that step, and the start would leave the old routine shown over the new workout's session.
-        if (finishesInFlightRef.current > 0 || startsInFlightRef.current > 0) return;
+        if (finishesInFlightRef.current > 0 || startsInFlightRef.current > 0) return 'unchanged';
         const nextIdx = Math.max(0, Math.min(routineSteps.length - 1, currentStepIdx + delta));
         // A press at either end changes nothing, so it leaves a pending start alone.
-        if (nextIdx === currentStepIdx) return;
+        if (nextIdx === currentStepIdx) return 'unchanged';
         if (!socketOpen) {
           showMotorNotice(NOT_CONNECTED);
-          return;
+          return 'not_connected';
         }
         workoutStartSeqRef.current += 1;
         setCurrentStepIdx(nextIdx);
@@ -2276,19 +2313,19 @@ export function useSwonalState() {
           routineStepLoad(step, routineSteps.length),
           activeUser?.id
         );
-        return;
+        return 'moved';
       }
       // Also works when the selected exercise is gone: it then picks one from the library.
       const nextEx = nextFreeLiftExercise(exercises, activeExercise?.id ?? null, delta);
-      if (nextEx) {
-        if (!socketOpen) {
-          showMotorNotice(NOT_CONNECTED);
-          return;
-        }
-        workoutStartSeqRef.current += 1;
-        setSelectedExerciseId(nextEx.id);
-        sendStepIntent(nextEx.accessory, null, activeUser?.id);
+      if (!nextEx) return 'unchanged';
+      if (!socketOpen) {
+        showMotorNotice(NOT_CONNECTED);
+        return 'not_connected';
       }
+      workoutStartSeqRef.current += 1;
+      setSelectedExerciseId(nextEx.id);
+      sendStepIntent(nextEx.accessory, null, activeUser?.id);
+      return 'moved';
     },
     [routineSteps, currentStepIdx, exercises, activeExercise, activeUser?.id, sendStepIntent, showMotorNotice]
   );
@@ -2550,6 +2587,7 @@ export function useSwonalState() {
     sendWs,
     setWeight,
     setTargetWeight: setWeight,
+    setCoachWeight,
     toggleWeight,
     setWeightEnabled,
     setWeightMode,
@@ -2568,6 +2606,7 @@ export function useSwonalState() {
     logCompletedSet,
     completeSet,
     setRepCount,
+    setGeneration,
     resetReps,
     repConfirm,
     confirmRepCount,
