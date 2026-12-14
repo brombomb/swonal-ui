@@ -193,8 +193,34 @@ data class SwonalPalette(
     val criticalBorder: Int,
     val criticalText: Int,
     val successBg: Int,
-    val successText: Int
+    val successText: Int,
+    /**
+     * History's load scale, lightest to heaviest: mint, yellow, orange, pink-red. The Calendar's
+     * workout days and the Summary body map's muscles both use it. Mint, yellow and pink-red are the
+     * web muscle map's low, mid and high load colors, with orange between. Each level is its own hue,
+     * so neighboring levels stay apart (also for red-green color blindness), and the scale is the
+     * same whatever the accent. The light theme uses deeper versions of the same hues, so each stays
+     * 3:1 from the light surfaces and carries white text. Read it through [historyLoadLevel].
+     */
+    val historyLoadLevels: List<Int>,
+    /**
+     * Text drawn on a [historyLoadLevels] fill (a Calendar day's number): dark text on the dark
+     * theme's bright fills, white on the light theme's deep fills; 4.5:1 on every level.
+     */
+    val historyLoadLevelText: Int
 ) {
+    init {
+        require(historyLoadLevels.size == HISTORY_LOAD_LEVELS) { "historyLoadLevels needs $HISTORY_LOAD_LEVELS colors" }
+    }
+
+    /** History's load color for [level], 1 (lightest) .. [HISTORY_LOAD_LEVELS] (heaviest), clamped to that range. */
+    fun historyLoadLevel(level: Int): Int = historyLoadLevels[level.coerceIn(1, HISTORY_LOAD_LEVELS) - 1]
+
+    companion object {
+        /** How many levels History's load scale has (Calendar days, body map muscles). */
+        const val HISTORY_LOAD_LEVELS = 4
+    }
+
     private fun wrapRipple(content: Drawable, radiusPx: Float, interactive: Boolean): Drawable {
         if (!interactive) return content
         val pressColor = if (isDark) 0x26FFFFFF else 0x1A0F172A
@@ -417,7 +443,9 @@ object SwonalThemeTokens {
                 criticalBorder = 0xFFEF4444.toInt(),
                 criticalText = 0xFFFCA5A5.toInt(),
                 successBg = 0x4010B981,
-                successText = 0xFF6EE7B7.toInt()
+                successText = 0xFF6EE7B7.toInt(),
+                historyLoadLevels = listOf(0xFF60DEB0.toInt(), 0xFFF4C951.toInt(), 0xFFF79A5E.toInt(), 0xFFFA7899.toInt()),
+                historyLoadLevelText = 0xFF0F172A.toInt()
             )
         } else {
             SwonalPalette(
@@ -452,7 +480,9 @@ object SwonalThemeTokens {
                 criticalBorder = 0xFFDC2626.toInt(),
                 criticalText = 0xFF991B1B.toInt(),
                 successBg = 0x3310B981,
-                successText = 0xFF065F46.toInt()
+                successText = 0xFF065F46.toInt(),
+                historyLoadLevels = listOf(0xFF0B875F.toInt(), 0xFFA36905.toInt(), 0xFF9A3410.toInt(), 0xFFD62B6A.toInt()),
+                historyLoadLevelText = 0xFFFFFFFF.toInt()
             )
         }
     }

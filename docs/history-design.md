@@ -54,7 +54,7 @@ comparisons, and the exercise chart.
 
 - Replaces today's History screen.
 - Lifter pills at the top choose whose history you see; they apply to every tab.
-- Tabs: **Summary · Calendar · Exercises · PRs · Lifetime · Awards**.
+- Tabs: **Summary · Calendar · Exercises · PRs · Strength · Lifetime · Awards**.
 - Partner workouts show only the selected lifter's sets, labelled "Partner workout with …".
 
 ## 5. Calendar
@@ -62,7 +62,11 @@ comparisons, and the exercise chart.
 - Month grid, week starting on the profile's day, today highlighted, future days greyed.
 - Previous/next month arrows and a **Today** button.
 - Workout days shaded in 4 levels by that day's volume compared with the lifter's own last 90 days
-  (one shade when there's too little history).
+  (one shade when there's too little history), in History's load colors: mint, yellow, orange,
+  pink-red, the same scale as the Summary body map.
+- A **Week** column ends each row: the week's workout count over its volume ("3" over "12.4k lb"),
+  "—" for a past or current week with none, blank for a week that hasn't started. A week that
+  crosses a month edge counts all 7 days. Display only.
 - Tap a day: one workout opens it; several show a short list first.
 
 ## 6. Week and month summaries
@@ -78,11 +82,13 @@ comparisons, and the exercise chart.
   "Legs / Posterior".
 - **Body map** (above the muscle-group bars): front and back figures with each muscle shaded in 4
   levels by its weighted sets in the period, relative to the period's most-worked muscle, with a
-  "Lighter → More" legend. It counts the same sets as the bars. A catalog exercise counts each
-  primary muscle of its muscle profile as 1 set and each secondary one as 0.5. An exercise without a
-  profile counts its own muscle tags (the first as primary); broad tags such as "Chest" aren't drawn.
-  The figures and muscle names are the web History page's muscle map. Display-only (the regions are
-  too small to tap); the bars keep the numbers.
+  "Lighter → More" legend. The levels go mint, yellow, orange, pink-red (the web muscle map's
+  low/mid/high load colors, with orange between, shared with the Calendar), deeper on the light
+  theme; they don't follow the lifter's accent. Untrained muscles stay gray. It counts the same sets
+  as the bars. A catalog exercise counts each primary muscle of its muscle profile as 1 set and each
+  secondary one as 0.5. An exercise without a profile counts its own muscle tags (the first as
+  primary); broad tags such as "Chest" aren't drawn. The figures and muscle names are the web History
+  page's muscle map. Display-only (the regions are too small to tap); the bars keep the numbers.
 
 ## 7. Workout detail
 
@@ -194,6 +200,36 @@ The active lifter's pill on the main screen shows a dumbbell and their overall s
 the weekly streak flame ("Sam [dumbbell] 512 [flame] 3"; `ui/StrengthBadge.kt`). It is read again after any
 change to logged sets (a new set, a History edit or delete, a sync) or to an exercise, and hidden when the
 lifter has no score or the read fails.
+
+### Strength tab
+
+- History's Strength tab (between PRs and Lifetime; the tab labels stay on one line) shows the
+  selected lifter's Strength Score: the big overall number, "Average of the parts you train", and the
+  change since the previous workout that had a scored set ("▲ 8 since Mar 3" / "▼ 3 since …"; nothing
+  when it is unchanged or the first score). Below it, Upper body, Lower body and Core, each with its
+  muscle groups; a part the lifter hasn't trained reads "Not counted yet".
+- Between the score and the parts, "Over time" charts the score after each workout that had a scored set
+  (the exercise chart's view): Overall or one trained part (from that part's first score on, each scored
+  workout is a point; a workout that didn't train it repeats its score), over
+  3 months / 1 year / All (opens on the shortest range with two workouts). A ringed dot beat every earlier
+  score of that line, over all history; tapping one shows "Mar 3, 2026 · 512" (plus "New high" when it
+  is ringed). The chips only change the view, and start over when the tab rebuilds its body: a tab or
+  lifter switch, or a reload that changes what the tab shows (the report, the weight unit or the score
+  card). A reload that changes none of these keeps them. Hidden until the lifter has two scored workouts;
+  a range or part with fewer than two says so instead of drawing.
+- With no scored set yet it says "No Strength Score yet" and "Do any workout to get your first Strength
+  Score." A failed read shows an error with Try again, never zeros.
+- It reads `strengthReportFor` off the main thread and reloads while shown when a set is logged, edited or
+  undone, when the lifter's weight unit changes, or when an exercise is edited (a changed group,
+  accessory, place, sides or tracking can change what counts). Like the rest of History it stays viewable
+  while the kiosk is locked; it has no controls that change data or weights.
+- Below the score (and the region cards, when there is a score), "What counts toward your Strength
+  Score" lists the lifter's scored moves by region in the score's own order, each with its points, its
+  estimated 1RM in the lifter's unit and its workouts with a weighted set. "Not scored" lists every other
+  move the lifter did with its reason (bodyweight move, done off the Tonal, timed move, custom move
+  without a standard muscle group, no weighted sets yet, or exercise no longer in the library, when its
+  exercise row is missing). "How it works" sums up the rules in a few lines and shows even before the
+  first score. Read-only (`StrengthMovesSection`, text in `StrengthMovesModel`).
 
 ### Post-workout summary
 

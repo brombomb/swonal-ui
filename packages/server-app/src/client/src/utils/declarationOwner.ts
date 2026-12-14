@@ -5,7 +5,7 @@
 // a remount's). Anything else (no such note: an open tab this one was duplicated from, slow to answer, or a page that
 // ended without noting it) is never cleared from here: a hold left stale beats one dropped under an open tab.
 
-import { UNSAVED_CLEAR, type PersistedDeclaration } from './accessoryDeclaration';
+import { UNSAVED_CLEAR, UNSAVED_CLEAR_PENDING, type PersistedDeclaration } from './accessoryDeclaration';
 import { isAccessoryType } from './accessories';
 
 /** Where the declaration this tab holds is kept (sessionStorage), so a reload of the tab can clear it. */
@@ -16,8 +16,8 @@ export const DECLARED_BY_KEY = 'swonal_declared_accessory_page';
 export const DECLARATION_OWNER_KEY = 'swonal_declared_accessory_owner';
 /**
  * Set while a clear is owed as unsaved (answered `NOT_PERSISTED`, followed or refused by a declaration that wasn't
- * saved, or still owed when its page declared again): the id of the server's daemon link it failed on ('' unknown), so a reload sends it again only once another
- * link is seen.
+ * saved, or still owed when its page declared again): the id of the server's daemon link it failed on ('' unknown), so
+ * a reload sends it again only once another link is seen, unless its resend was out ([UNSAVED_CLEAR_PENDING_KEY]).
  */
 export const UNSAVED_CLEAR_LINK_KEY = 'swonal_declared_accessory_unsaved_clear';
 /**
@@ -25,6 +25,8 @@ export const UNSAVED_CLEAR_LINK_KEY = 'swonal_declared_accessory_unsaved_clear';
  * replaces.
  */
 export const UNSAVED_CLEAR_OWNER_KEY = 'swonal_declared_accessory_unsaved_clear_owner';
+/** Set while a clear of the first of those owners went out with no reply yet ([UNSAVED_CLEAR_PENDING]). */
+export const UNSAVED_CLEAR_PENDING_KEY = 'swonal_declared_accessory_unsaved_clear_pending';
 /**
  * The owner that last went away for good in this tab (a reload, a page closed, a remount): noted as it goes, so the
  * next mount here knows a declaration that owner stored was left behind.
@@ -54,6 +56,7 @@ function forgetDeclaration(storage: DeclarationStorage): void {
     DECLARATION_OWNER_KEY,
     UNSAVED_CLEAR_LINK_KEY,
     UNSAVED_CLEAR_OWNER_KEY,
+    UNSAVED_CLEAR_PENDING_KEY,
   ]) {
     storage.removeItem(key);
   }
@@ -72,9 +75,11 @@ export function storeDeclaration(
   daemonLinkId: string | null,
   unsavedClearOwners: string[] | null = null
 ): void {
-  if (declared === UNSAVED_CLEAR) {
+  if (declared === UNSAVED_CLEAR || declared === UNSAVED_CLEAR_PENDING) {
     // No declaration (nor a clear of one) owed any more: only the unsaved clears, under this owner.
     storage.setItem(DECLARED_ACCESSORY_KEY, UNSAVED_CLEAR);
+    if (declared === UNSAVED_CLEAR_PENDING) storage.setItem(UNSAVED_CLEAR_PENDING_KEY, '1');
+    else storage.removeItem(UNSAVED_CLEAR_PENDING_KEY);
     storage.setItem(DECLARED_BY_KEY, ownerId);
     storage.removeItem(DECLARATION_OWNER_KEY);
     storage.setItem(UNSAVED_CLEAR_LINK_KEY, daemonLinkId ?? '');
@@ -83,6 +88,7 @@ export function storeDeclaration(
     storage.setItem(DECLARED_ACCESSORY_KEY, declared);
     storage.setItem(DECLARED_BY_KEY, ownerId);
     storage.setItem(DECLARATION_OWNER_KEY, ownerId);
+    storage.removeItem(UNSAVED_CLEAR_PENDING_KEY);
     if (unsavedClearOwners === null) {
       storage.removeItem(UNSAVED_CLEAR_LINK_KEY);
       storage.removeItem(UNSAVED_CLEAR_OWNER_KEY);
@@ -119,6 +125,8 @@ export type LeftBehind = {
   unsavedClearLink: string | null;
   /** The owners those unsaved clears name; null when none is owed. */
   unsavedClearOwners: string[] | null;
+  /** Whether a clear of the first of them went out with no reply to it yet ([UNSAVED_CLEAR_PENDING]). */
+  unsavedClearPending: boolean;
 };
 
 /**
@@ -134,9 +142,10 @@ export function leftBehindDeclaration(storage: DeclarationStorage): LeftBehind {
       held: isAccessoryType(storage.getItem(DECLARED_ACCESSORY_KEY)),
       unsavedClearLink,
       unsavedClearOwners: unsavedClearLink === null ? null : ownerList(storage.getItem(UNSAVED_CLEAR_OWNER_KEY), owner),
+      unsavedClearPending: unsavedClearLink !== null && storage.getItem(UNSAVED_CLEAR_PENDING_KEY) !== null,
     };
   } catch {
-    return { owner: '', held: true, unsavedClearLink: null, unsavedClearOwners: null };
+    return { owner: '', held: true, unsavedClearLink: null, unsavedClearOwners: null, unsavedClearPending: false };
   }
 }
 
