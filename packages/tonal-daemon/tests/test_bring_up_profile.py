@@ -546,6 +546,57 @@ async def test_a_latch_on_before_the_profile_write_is_turned_off_again_first(mon
         await _stop_loop(bridge)
 
 
+async def test_a_weight_off_failing_before_the_profile_write_is_confirmed_off_again_first(
+    monkeypatch,
+):
+    """A WEIGHT OFF sent past the bring-up's lock during its arm-sensor queries fails, while the
+    latch still reads off: the latch alone doesn't let the minimum profile through. The bring-up
+    sends its disengage again and waits for the board to confirm it before the write, and the
+    failed WEIGHT OFF still leaves it in FAULT."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    board = ProfileBoard("board", log)
+    bridge = MotorBridge(_config(), controller=board)
+    loop = asyncio.get_running_loop()
+    weight_off: list = []
+
+    def fail_once():
+        board.on_disable = None
+        raise OSError(5, "write failed: [Errno 5] I/O error")
+
+    def weight_off_fails_once():
+        if weight_off:
+            return
+        board.on_disable = fail_once
+        fut = asyncio.run_coroutine_threadsafe(bridge.disable_resistance(), loop)
+        try:
+            fut.result(timeout=5.0)
+            weight_off.append(None)
+        except Exception as exc:  # the WEIGHT OFF's own failure
+            weight_off.append(exc)
+
+    board.on_send_raw = weight_off_fails_once
+    record_at_write: list = []
+    board.on_configure = lambda: record_at_write.append(
+        (board.telemetry.device_enabled, bridge._latest_disengage_write_confirmed())
+    )
+    try:
+        with pytest.raises(DisengageNotConfirmedError, match="I/O error"):
+            await bridge.initialize()
+        assert len(weight_off) == 1 and isinstance(weight_off[0], OSError)
+        assert _writes(log, "board") == [
+            "disable_resistance",  # the bring-up's own, confirmed
+            "disable_resistance",  # the WEIGHT OFF, failed
+            "disable_resistance",  # sent again before the profile, confirmed
+            ("configure_resistance", MIN_LB),
+        ]
+        assert record_at_write == [(False, True)]  # written only once confirmed off again
+        assert bridge.state == "FAULT" and bridge.weight_enabled is True
+    finally:
+        board.on_send_raw = None
+        await _stop_loop(bridge)
+
+
 async def test_a_press_during_the_profile_write_is_turned_off_before_the_bring_up_ends(
     monkeypatch,
 ):
@@ -1726,8 +1777,11 @@ async def test_a_stalled_record_delete_does_not_hold_the_command_lock(monkeypatc
 async def test_a_failed_weight_off_during_the_bring_up_is_reported_before_a_firmware_refusal(
     monkeypatch, record_path
 ):
-    """A WEIGHT OFF sent during the bring-up fails while the firmware can't be verified: the
-    failed WEIGHT OFF is what Switch to Custom Mode reports first."""
+    """A WEIGHT OFF sent during the bring-up fails while the firmware can't be verified: Switch
+    to Custom Mode reports first that the weight may be on. The failed WEIGHT OFF leaves the
+    latest disengage write unconfirmed, so the bring-up re-sends its disengage after the profile
+    write; that fails too here (the board takes no disengage), and its error, with the firmware
+    reason and its power-cycle hint, is what is raised."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     log: list = []
     board = ProfileBoard("warm", log, announcement=None)
@@ -1752,8 +1806,15 @@ async def test_a_failed_weight_off_during_the_bring_up_is_reported_before_a_firm
         with pytest.raises(DisengageNotConfirmedError) as raised:
             await bridge.initialize()
         assert type(raised.value) is DisengageNotConfirmedError
-        assert "WEIGHT OFF sent during the bring-up FAILED" in str(raised.value)
+        assert "the re-sent disengage was not confirmed" in str(raised.value)
+        assert "I/O error" in str(raised.value)
         assert "power-cycle the Tonal to verify motor firmware" in str(raised.value)
+        writes = _writes(log, "warm")
+        # The bring-up's own (confirmed), the WEIGHT OFF during the write (failed; its thread
+        # can log before or after the write) and the re-send after the write (failed).
+        assert writes[0] == "disable_resistance" and writes[-1] == "disable_resistance"
+        assert writes.count("disable_resistance") == 3
+        assert writes.count(("configure_resistance", MIN_LB)) == 1
         assert bridge.state == "FAULT" and bridge.weight_enabled is True
     finally:
         await asyncio.gather(*[t for t in offs if t is not None], return_exceptions=True)
@@ -2310,21 +2371,32 @@ async def test_the_bring_up_profile_never_falls_below_a_configured_minimum(monke
 def test_shutdown_drains_record_writes_even_when_the_port_release_fails(monkeypatch, record_path):
     """The daemon's shutdown waits for the queued record writes also when releasing the motor
     port raised; the release's error still propagates. Here a deletion is queued behind a
-    stalled save: dropped with the event loop, the save would leave the record behind."""
+    stalled save: dropped with the event loop, the save would leave the record behind. The save
+    stays stalled until the shutdown's drain starts (or the stall's 5 s cap), so only that
+    drain can let it finish in time."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     monkeypatch.delenv("MOCK_TONAL", raising=False)
     board = ProfileBoard("board", [])
+    release = threading.Event()
+    drains: list = []
 
     def make_bridge(config):
         bridge = MotorBridge(_config(), controller=board)
         real_release = bridge.release_port
+        real_finish = bridge.finish_record_writes
 
         async def release_fails():
             bridge._refuse_detected_firmware("Motor firmware not verified: other firmware")
             await real_release()
             raise OSError(5, "Input/output error")
 
+        async def finish_record_writes(*args, **kwargs):
+            drains.append(release.is_set())  # the save is still stalled when the drain starts
+            release.set()
+            return await real_finish(*args, **kwargs)
+
         bridge.release_port = release_fails
+        bridge.finish_record_writes = finish_record_writes
         return bridge
 
     monkeypatch.setattr(daemon_main, "MotorBridge", make_bridge)
@@ -2338,13 +2410,15 @@ def test_shutdown_drains_record_writes_even_when_the_port_release_fails(monkeypa
         "LibrespotBridge",
         lambda mock_mode=False: MagicMock(start=AsyncMock(), stop=AsyncMock()),
     )
-    release = threading.Event()
     _stall(monkeypatch, "_write_json_atomically", release)
-    with pytest.raises(OSError, match="Input/output error"):
-        with TestClient(daemon_main.app):
-            threading.Timer(0.3, release.set).start()  # the cold start's save is still stalled
-    time.sleep(0.6)  # the stalled save has ended by now, whatever the shutdown waited for
-    assert not record_path.exists()
+    try:
+        with pytest.raises(OSError, match="Input/output error"):
+            with TestClient(daemon_main.app):
+                pass  # the cold start's save stays stalled until the shutdown's drain
+        assert drains == [False]  # the drain ran, and found the save still stalled
+        assert not record_path.exists()  # the deletion queued behind it finished in the drain
+    finally:
+        release.set()  # bounded fallback: never leave the stalled save waiting
 
 
 @pytest.mark.parametrize("start", ["cold", "warm_without_record"])

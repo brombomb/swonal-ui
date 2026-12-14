@@ -2438,9 +2438,9 @@ class MotorBridge:
         uncommanded-engage guard and WEIGHT OFF keep working); if the firmware isn't verified or
         the profile isn't written, the bridge is then left in FAULT with weight_enabled True and
         MotorFirmwareNotVerifiedError or BringUpProfileNotWrittenError is raised (the firmware
-        first: only a power cycle clears it). If the latch read on again before or after the profile
-        write and a re-sent disengage wasn't confirmed, that DisengageNotConfirmedError is raised
-        instead."""
+        first: only a power cycle clears it). If the latch read on again, or the latest disengage
+        write was unconfirmed, before or after the profile write and a re-sent disengage wasn't
+        confirmed, that DisengageNotConfirmedError is raised instead."""
         expected_fw = self.config.get("serial", {}).get("expected_firmware", "5.2.18.0")
         if (
             self._frame_callback_ctrl is not self._controller
@@ -2486,11 +2486,17 @@ class MotorBridge:
         self.weight_enabled = True  # counts as possibly on (a stale profile, or not confirmed off)
         if redisengage_error is not None:
             logger.critical(
-                "Motor bring-up: the latch read on again (before or after the minimum-weight "
-                "profile) and the disengage was NOT confirmed (%s). Staying in FAULT; enables are "
-                "refused.",
+                "Motor bring-up: the latch read on again, or the latest disengage write was "
+                "unconfirmed (before or after the minimum-weight profile), and the re-sent "
+                "disengage was NOT confirmed (%s). Staying in FAULT; enables are refused.",
                 redisengage_error,
             )
+            if firmware_problem is not None:
+                # The weight may be on: say that first, and keep the firmware reason (its
+                # power-cycle hint) in the same error.
+                raise DisengageNotConfirmedError(
+                    "%s (and %s)" % (redisengage_error, firmware_problem)
+                ) from redisengage_error
             raise redisengage_error
         if profile_error is not None:
             logger.critical(
@@ -2918,11 +2924,13 @@ class MotorBridge:
         minimum, the weight the daemon reports at startup, once the weight is off.
 
         Caller holds _cmd_lock; the board confirmed the weight off, or its latch read off and no
-        disengage was needed. The profile is not written while the latest latch sample reads on:
-        if it reads on again (e.g. a handle press during the bring-up's arm-sensor queries), the
-        disengage is sent again and must be confirmed first, else DisengageNotConfirmedError is
-        raised. The latch is known only from samples, as for every load change (see
-        _check_disengaged_for_load()), and swolectl has no write that applies only while the
+        disengage was needed. The profile is not written while the latest latch sample reads on,
+        or while the shared record doesn't confirm the latest disengage write (e.g. a WEIGHT OFF
+        past the lock failed): if it reads on again (e.g. a handle press during the bring-up's
+        arm-sensor queries) or the latest write is unconfirmed, the disengage is sent again and
+        the board must confirm it first; a disengage write failure seen by then raises
+        DisengageNotConfirmedError, as does an unconfirmed re-send. The latch is known only from
+        samples, as for every load change (see _check_disengaged_for_load()), and swolectl has no write that applies only while the
         board is off: a press after the last sample can engage the board before the write lands.
         The write then changes that engaged load to the configured minimum, which is no more
         than any load the daemon itself sends (only a profile left by another writer, e.g. Stock,
@@ -3014,18 +3022,37 @@ class MotorBridge:
         refused once it gets the lock, even when the caller started with the weight known off (an
         idle re-init, whose own disengage bumps nothing). One asked for after it is not. If it is
         cancelled before the board confirms the disengage, the bridge stays in FAULT with the
-        weight counted as possibly on: the latch read on, and nothing has confirmed it off since.
+        weight counted as possibly on: the latch read on, or the latest disengage write was
+        unconfirmed, and nothing has confirmed it off since.
         A WEIGHT OFF that returns during the caller's cleanup clears weight_enabled, but the
         caller's cancel handler checks _disengage_unconfirmed_since() after it: the weight counts
         as possibly on again unless the latest disengage write, from any writer, is confirmed by a
-        sample the board provably sent after it that reads the latch off (#240's standard)."""
-        if not self._hardware_reports_engaged():
+        sample the board provably sent after it that reads the latch off (#240's standard).
+
+        The latch reading off is not enough on its own: the shared disengage record must also
+        confirm the latest disengage write (see _latest_disengage_write_confirmed()). A WEIGHT OFF
+        sent past the lock during the bring-up (e.g. during its arm-sensor queries) that failed,
+        is still in flight, or has no sample after it yet leaves the weight unconfirmed off: the
+        bring-up's disengage is sent again and the board must confirm it first, as for a latch
+        that reads on, and a disengage write failure seen by then raises. A write still in flight
+        once the re-send is confirmed doesn't hold up the profile: the board confirmed off after
+        the re-send. That WEIGHT OFF's own failure still faults the bring-up
+        (_end_bring_up_offs()); its path is not changed or delayed here."""
+        engaged = self._hardware_reports_engaged()
+        if not engaged and self._latest_disengage_write_confirmed():
             return
-        logger.warning(
-            "Motor board latched on after the bring-up confirmed it off (e.g. a handle button "
-            "the firmware handles): disengaging again %s",
-            when,
-        )
+        if engaged:
+            logger.warning(
+                "Motor board latched on after the bring-up confirmed it off (e.g. a handle "
+                "button the firmware handles): disengaging again %s",
+                when,
+            )
+        else:
+            logger.warning(
+                "The latest disengage write is not confirmed (a WEIGHT OFF during the bring-up "
+                "failed, or no sample has confirmed it yet): disengaging again %s",
+                when,
+            )
         self._off_epoch += 1
         try:
             await self._send_disengage_after_reconnect()
@@ -3035,8 +3062,9 @@ class MotorBridge:
             raise
         except Exception as exc:
             raise DisengageNotConfirmedError(
-                "Motor board latched on again during the bring-up (%s) and the disengage was not "
-                "confirmed: %s" % (when, exc)
+                "Motor board latched on again, or the latest disengage write was unconfirmed, "
+                "during the bring-up (%s) and the re-sent disengage was not confirmed: %s"
+                % (when, exc)
             ) from exc
         finally:
             self._off_epoch += 1  # also refuse what was asked for during the confirmation
@@ -3044,6 +3072,13 @@ class MotorBridge:
             raise DisengageNotConfirmedError(
                 "Motor board latched on again during the bring-up (%s) and its latch still reads "
                 "on after the disengage: it may be engaged" % when
+            )
+        if self._off_write_failed:
+            # A disengage write (e.g. a WEIGHT OFF past the lock) failed after this one was
+            # confirmed: nothing has confirmed the weight off since.
+            raise DisengageNotConfirmedError(
+                "A disengage write failed during the bring-up (%s) after the board confirmed the "
+                "weight off: it may be engaged" % when
             )
 
     async def poll_arm_sensors(self) -> None:
