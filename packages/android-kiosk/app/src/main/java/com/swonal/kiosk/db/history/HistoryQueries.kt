@@ -203,7 +203,10 @@ private data class ReadinessRow(
     val catalogKey: String?
 )
 
-/** Readiness uses each set's clock, including sets logged in a workout that is still active. */
+/**
+ * Readiness uses each set's clock, including sets logged in a workout that is still active. A set counts when it
+ * has a full-weight or lighter rep ([LIGHTER_REPS_SQL]), or its exercise is timed.
+ */
 suspend fun SwonalDatabase.muscleReadiness(userId: String, nowMs: Long): MuscleReadiness.Estimate {
     val profiles = loadReadinessProfiles()
     val fromMs = nowMs - MuscleReadiness.WEEK_MS
@@ -228,7 +231,7 @@ suspend fun SwonalDatabase.muscleReadiness(userId: String, nowMs: Long): MuscleR
             LEFT JOIN exercises ex ON ex.id = sl.exercise_id
             WHERE ws.deleted_at_ms IS NULL AND (sl.user_id IS NOT NULL OR ws.user_id = ?1)
               AND $timestamp > ?4 AND $timestamp <= ?5
-              AND (sl.reps_completed > 0 OR ex.tracking = 'time')
+              AND (sl.reps_completed > 0 OR $LIGHTER_REPS_SQL > 0 OR ex.tracking = 'time')
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, userId)

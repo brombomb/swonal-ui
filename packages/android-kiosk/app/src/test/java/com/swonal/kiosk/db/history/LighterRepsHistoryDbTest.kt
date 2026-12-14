@@ -143,6 +143,30 @@ class LighterRepsHistoryDbTest {
     }
 
     @Test
+    fun `muscle readiness counts a set with only lighter reps, never an empty one`() = runBlocking {
+        session("w4", t0)
+        set("r1", "w4", t0 + 5 * min, 120.0, 0, 6, mode = "spotter", volume = 600.0)
+        set("r2", "w4", t0 + 6 * min, 120.0, 0, null, volume = 0.0)
+        set("r3", "w4", t0 + 7 * min, 120.0, 0, 0, mode = "spotter", volume = 0.0)
+        set("r4", "w4", t0 + 8 * min, 120.0, 0, -2, mode = "spotter", volume = 0.0)
+        val estimate = db.muscleReadiness(alex, t0 + 60 * min)
+        assertEquals(listOf("Chest" to 1.0), estimate.muscles.map { it.group to it.weightedSets })
+        assertEquals(600.0, estimate.volumeLb)
+    }
+
+    @Test
+    fun `the exercise chart's volume and set count include a set with only lighter reps`() = runBlocking {
+        seed()
+        val point = db.exerciseChartPoints(alex, press).single { it.sessionId == "w1" }
+        assertEquals(1880.0 + 1000.0 + 600.0 + 450.0, point.volumeLb)
+        assertEquals(4, point.setCount)
+        // A workout with lighter reps only has no full-weight best, so no point.
+        session("w4", t0 + day)
+        set("l1", "w4", t0 + day + 5 * min, 120.0, 0, 6, mode = "spotter", volume = 600.0)
+        assertEquals(listOf("w0", "w1"), db.exerciseChartPoints(alex, press).map { it.sessionId })
+    }
+
+    @Test
     fun `charts, Last Time and year-in-review exercise bests stay on full reps`() = runBlocking {
         seed()
         val point = db.exerciseChartPoints(alex, press).single { it.sessionId == "w1" }
