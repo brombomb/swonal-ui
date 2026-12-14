@@ -126,7 +126,7 @@ class AgentCallDialog : BaseSwonalDialog() {
             isClickable = true
             isFocusable = true
             setOnClickListener {
-                repo.disableWeight()
+                repo.disableWeight(reportIfUnanswered = true)
                 Toast.makeText(requireContext(), "Weight off requested", Toast.LENGTH_SHORT).show()
             }
             minWidth = dp(48)

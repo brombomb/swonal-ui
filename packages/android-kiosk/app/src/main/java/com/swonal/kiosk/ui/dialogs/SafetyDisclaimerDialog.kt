@@ -107,7 +107,7 @@ class SafetyDisclaimerDialog : BaseSwonalDialog() {
         // Always-reachable emergency WEIGHT OFF control: works even when motor telemetry is
         // stale, disconnected, or unknown, and never records disclaimer acceptance.
         val weightOffBtn = makePillButton("WEIGHT OFF") {
-            repo.disableWeight()
+            repo.disableWeight(reportIfUnanswered = true)
             dismissForSafety()
         }.apply {
             textSize = 14f

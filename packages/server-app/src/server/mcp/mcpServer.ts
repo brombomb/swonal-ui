@@ -31,6 +31,8 @@ import {
   MODIFIER_PCT_DESCRIPTION,
   RESISTANCE_MODES,
   resistanceModesDocument,
+  RETURNED_WEIGHTS_NOTE,
+  STORED_WEIGHT_UNIT,
   TARGET_WEIGHT_DESCRIPTION,
   WEIGHT_UNIT_DESCRIPTION,
 } from './resistanceModes';
@@ -221,6 +223,7 @@ export async function getUserWorkouts(userId: string) {
   return {
     templates: templates.map((t) => ({
       ...t,
+      unit: STORED_WEIGHT_UNIT,
       blocks: JSON.parse(t.blocksJson),
     })),
     archivedTemplateCount,
@@ -559,7 +562,10 @@ export function createSwonalMcpServer(): McpServer {
     }),
     {
       title: 'User Workout Templates & Session Logs',
-      description: 'Custom workout templates and recent completed workout sessions.',
+      description:
+        'Custom workout templates and recent completed workout sessions. ' +
+        RETURNED_WEIGHTS_NOTE +
+        ' Session totalVolume and set logs\' weightLb, targetWeightLb and volumeLb are pounds too.',
       mimeType: 'application/json',
     },
     async (uri, variables) => {
@@ -627,7 +633,11 @@ export function createSwonalMcpServer(): McpServer {
     'get_user_strength_history',
     {
       title: 'Get User Strength History',
-      description: 'Retrieve past performance logs and 1RM metrics for a specific user and exercise.',
+      description:
+        'Retrieve past performance logs and 1RM metrics for a specific user and exercise. ' +
+        'unit (the call\'s, else the lifter\'s own setting) is the unit of the display* fields only: ' +
+        'the raw weights (recentLogs weightLb, targetWeightLb and volumeLb; personalRecord maxWeightLb and oneRepMaxEst) are always pounds, ' +
+        'so send unit "LB" with those to the workout tools.',
       schema: z.object({
         userId: z.string().uuid(),
         exerciseId: z.string().uuid(),
@@ -703,6 +713,7 @@ export function createSwonalMcpServer(): McpServer {
       title: 'Update Workout Template',
       description:
         'Update blocks, name, or description of an existing workout template. Blocks replace the whole routine. ' +
+        'Blocks read back from list_workout_templates, queue_workout_for_session or swonal://users/{userId}/workouts are in pounds: send unit "LB" with them. ' +
         WORKOUT_ITEM_TOOL_NOTE +
         ' ' +
         SIDES_TOOL_NOTE,
@@ -744,7 +755,9 @@ export function createSwonalMcpServer(): McpServer {
     {
       title: 'Queue Workout For Session',
       description:
-        'Pre-load a workout template onto the Tonal portrait screen so the lifter can walk up and start.',
+        'Pre-load a workout template onto the Tonal portrait screen so the lifter can walk up and start. ' +
+        'Returns the queued routine, blocks included. ' +
+        RETURNED_WEIGHTS_NOTE,
       schema: z.object({
         userId: z.string().uuid(),
         templateId: z.string().uuid(),
@@ -758,7 +771,11 @@ export function createSwonalMcpServer(): McpServer {
         content: [
           {
             type: 'text',
-            text: JSON.stringify({ status: 'queued', ...queued, ...(archived > 0 ? { templateArchived: true } : {}) }, null, 2),
+            text: JSON.stringify(
+              { status: 'queued', ...queued, unit: STORED_WEIGHT_UNIT, ...(archived > 0 ? { templateArchived: true } : {}) },
+              null,
+              2
+            ),
           },
         ],
       };
@@ -774,7 +791,8 @@ export function createSwonalMcpServer(): McpServer {
       description:
         'List saved routines (workout templates), without archived ones unless asked. archived: exclude (default), only, include. ' +
         'sort: newest (created, default), recent (last completed first, never-done after), name (A-Z). ' +
-        'Each entry has archivedAt and lastCompletedAt; set includeBlocks for the full blocks.',
+        'Each entry has archivedAt and lastCompletedAt; set includeBlocks for the full blocks (with unit). ' +
+        RETURNED_WEIGHTS_NOTE,
       schema: z.object({
         userId: z.string().uuid().optional(),
         archived: z.enum(ARCHIVED_FILTERS).default('exclude'),
@@ -802,7 +820,7 @@ export function createSwonalMcpServer(): McpServer {
           lastCompletedAt: t.lastCompletedAt ? t.lastCompletedAt.toISOString() : null,
           blockCount: blocks.length,
           setCount: countPlannedSets(blocks),
-          ...(includeBlocks ? { blocks } : {}),
+          ...(includeBlocks ? { unit: STORED_WEIGHT_UNIT, blocks } : {}),
         };
       });
       return {

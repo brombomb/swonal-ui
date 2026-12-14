@@ -13,7 +13,7 @@ import java.io.File
  */
 class AwardsTabSourceTest {
 
-    private fun source(name: String): String = File("src/main/java/com/swonal/kiosk/ui/history/$name").readText()
+    private fun source(name: String): String = File("src/main/java/com/swonal/kiosk/ui/history/$name").readText().replace("\r\n", "\n")
 
     private val tab by lazy { source("AwardsTab.kt") }
 
@@ -87,6 +87,57 @@ class AwardsTabSourceTest {
         // Only the clickable Try again takes D-pad focus; cards without a focused state don't.
         assertEquals(1, Regex("""isFocusable = true""").findAll(tab).count())
     }
+
+    @Test
+    fun `sections render in order - score headline, weekly streak, next up, then ladders and badges`() {
+        val render = Regex("""private fun render\(state: AwardState, key: AwardsTabModel\.LoadKey\) \{([\s\S]*?)\n    }""")
+            .find(tab)?.groupValues?.get(1) ?: error("render not found")
+        val calls = listOf(
+            "renderHeader(AwardsTabModel.header(state, key.weekStart))",
+            "renderNextUp(AwardsTabModel.nextUp(state.progress, key.unit))",
+            "AwardsCollection(host, ::sectionTitle).render(body, state, key)"
+        )
+        val at = calls.map { render.indexOf(it) }
+        assertTrue(at.all { it >= 0 }, "render lacks a section call: $at")
+        assertEquals(at.sorted(), at, "sections are out of order")
+        // Inside the header: the Awards title row with the score, then the Weekly streak section.
+        val header = headerSource()
+        val order = listOf(
+            "sectionTitle(\"Awards\")",
+            "text = h.score",
+            "sectionTitle(\"Weekly streak\")",
+            "\"Current streak\" to h.currentStreak",
+            "text = h.thisWeek"
+        ).map { header.indexOf(it) }
+        assertTrue(order.all { it >= 0 }, "the header lacks a part: $order")
+        assertEquals(order.sorted(), order, "the header's parts are out of order")
+    }
+
+    @Test
+    fun `the score is a headline on the Awards title row, not a tile, and reads as one stop`() {
+        val header = headerSource()
+        assertFalse(header.contains("\"Score\" to h.score"), "the score is still a tile")
+        assertEquals(listOf("\"Current streak\" to h.currentStreak", "\"Longest streak\" to h.longestStreak"),
+            Regex(""""\w+ streak" to h\.\w+""").findAll(header).map { it.value }.toList())
+        // The title and the score sit on one row; the score group is one TalkBack stop.
+        assertTrue(Regex("""orientation = LinearLayout\.HORIZONTAL[\s\S]*?addView\(sectionTitle\("Awards"\)""").containsMatchIn(header))
+        assertTrue(header.contains("contentDescription = h.scoreDescription"))
+        // The score group takes its baseline from the value, set only after its children are added:
+        // LinearLayout.setBaselineAlignedChildIndex throws for an index that isn't a child yet.
+        assertEquals(1, Regex("""baselineAlignedChildIndex""").findAll(tab).count())
+        assertTrue(
+            Regex("""text = h\.score\b[\s\S]*?}\)\s*(//[^\n]*\n\s*)*baselineAlignedChildIndex = childCount - 1\s*}, LinearLayout\.LayoutParams""")
+                .containsMatchIn(header),
+            "baselineAlignedChildIndex must be the score group's last statement, after the value is added"
+        )
+        // The status line reads without its emoji and keeps the success color once the week is done.
+        assertTrue(header.contains("contentDescription = h.thisWeekSpoken"))
+        assertTrue(header.contains("setTextColor(if (h.thisWeekDone) p.successText else p.textPrimary)"))
+    }
+
+    private fun headerSource(): String =
+        Regex("""private fun renderHeader\(h: AwardsTabModel\.Header\) \{([\s\S]*?)\n    }""")
+            .find(tab)?.groupValues?.get(1) ?: error("renderHeader not found")
 
     @Test
     fun `the tab keeps its scroll in its own field, not the ScrollView's`() {

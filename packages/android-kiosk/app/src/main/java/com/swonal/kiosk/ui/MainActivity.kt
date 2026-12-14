@@ -8,6 +8,7 @@ import android.graphics.Outline
 import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.LayerDrawable
 import android.media.AudioManager
 import android.os.Bundle
@@ -54,6 +55,11 @@ import com.swonal.kiosk.model.SymmetryStatus
 import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.VbtMetrics
+import com.swonal.kiosk.model.CardMode
+import com.swonal.kiosk.model.WorkoutCard
+import com.swonal.kiosk.model.WorkoutLayout
+import com.swonal.kiosk.model.WeightOffGate
+import com.swonal.kiosk.model.WorkoutLayoutGate
 import com.swonal.kiosk.model.PrHit
 import com.swonal.kiosk.model.RepAdjustPolicy
 import com.swonal.kiosk.model.SidesLabel
@@ -126,7 +132,9 @@ class MainActivity : AppCompatActivity() {
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            startInlineVoiceControl()
+            // The lifter's layout may have hidden the Voice toggle while the permission prompt was
+            // up (a profile handover): don't start Voice with no way to stop it.
+            if (shownLayout.offersVoiceToggle) startInlineVoiceControl()
         } else {
             Toast.makeText(this, "Microphone permission denied", Toast.LENGTH_SHORT).show()
         }
@@ -170,6 +178,19 @@ class MainActivity : AppCompatActivity() {
     private var lastObservedWeightEngaged: Boolean = false
     private var lastObservedAuthRequired: Boolean = false
 
+    /**
+     * The lifter's workout-screen layout as shown. [layoutGate] only lets it change while the weight
+     * is off, so cards never appear, shrink or vanish under a lifter mid-set.
+     */
+    private val layoutGate = WorkoutLayoutGate()
+    private val shownLayout: WorkoutLayout get() = layoutGate.applied
+    /** Whether the AI coach bar can show ([KioskUiState.coachConfigured]), held like [layoutGate]. */
+    private val coachBarGate = WeightOffGate(false)
+    private var layoutShowsSymmetry = true
+    private var layoutShowsVelocity = true
+    private var lastTimeText: String? = null
+    private var audioPopup: AudioControlsPopup? = null
+
     // Auto-Complete Set countdown on the Complete & Log Set button
     private var completeSetIdleBg: Drawable? = null
     private var completeSetCountdownBg: LayerDrawable? = null
@@ -209,6 +230,17 @@ class MainActivity : AppCompatActivity() {
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         binding = ActivityKioskBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        audioPopup = AudioControlsPopup(
+            dock = binding.musicDock,
+            row = binding.deviceVolumeRow,
+            keepClear = listOf(
+                binding.queuedWorkoutBanner,
+                binding.safetyCutoutBanner,
+                binding.motorUnreachableBanner,
+                binding.bootMotorNoticeBanner,
+                binding.centerLoadStage
+            )
+        )
         // PR 13: touch-through celebration layer that keeps clear of the WEIGHT OFF dial; under the
         // auth-lock scrim so a locked kiosk shows nothing.
         prCelebration = PrCelebrationOverlay(this, listOf(binding.loadDialView, binding.restTimerOverlay))
@@ -351,6 +383,7 @@ class MainActivity : AppCompatActivity() {
     override fun onStop() {
         profileMenu?.dismiss()
         super.onStop()
+        audioPopup?.dismiss()
         app.repository.markUiHeartbeat(false)
         // Physical safety: disengage live resistance if user switches away from kiosk
         if (app.repository.isWeightCurrentlyEngaged()) {
@@ -504,6 +537,14 @@ class MainActivity : AppCompatActivity() {
             if (inlineVoiceActive && !inlineVoiceLoading) p.successText else p.textPrimary
         )
         binding.tvVoiceControl.text = if (inlineVoiceLoading) "..." else "Voice"
+        // The top-bar speaker button (audio layout "Speaker button") shows when Voice is listening.
+        val listening = inlineVoiceActive && !inlineVoiceLoading
+        // Inset 4dp: a 48dp touch target that looks like the 40dp top-bar buttons beside it.
+        binding.btnAudioControls.background = InsetDrawable(
+            if (listening) p.successPillDrawable(d, 12f) else p.elevatedPillDrawable(d, 12f),
+            (4 * d).toInt()
+        )
+        binding.ivAudioControls.setColorFilter(if (listening) p.successText else p.accentInk)
     }
 
     /**
@@ -563,6 +604,8 @@ class MainActivity : AppCompatActivity() {
         }
 
     override fun onDestroy() {
+        audioPopup?.dismiss()
+        audioPopup = null
         bootMotorOutcomeListener?.let { app.prefs.unregisterBootMotorOutcomeListener(it) }
         bootMotorOutcomeListener = null
         stopInlineVoiceControl()
@@ -776,6 +819,23 @@ class MainActivity : AppCompatActivity() {
         binding.btnHardwareStatus.setOnClickListener {
             showDialogOnce("diagnostics") { DiagnosticsDialog() }
         }
+        binding.btnAudioControls.setOnClickListener { anchor ->
+            // Only while live telemetry confirms the weight off: it closes as the weight comes on,
+            // so it is never up mid-set.
+            if (audioPopup?.isShowing != true && !repo.workoutScreenMayChange()) {
+                val msg = if (repo.isWeightCurrentlyEngaged()) {
+                    "Turn the weight off to change the volume"
+                } else {
+                    "Waiting for the Tonal to report the weight off"
+                }
+                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            syncDeviceVolumeSlider()
+            if (audioPopup?.toggle(anchor, currentPalette) == AudioControlsPopup.ShowResult.NO_ROOM) {
+                Toast.makeText(this, "No room for the volume popup while a banner is showing", Toast.LENGTH_SHORT).show()
+            }
+        }
 
         // Banners
         binding.btnDismissQueued.setOnClickListener { repo.clearQueuedWorkout() }
@@ -833,8 +893,14 @@ class MainActivity : AppCompatActivity() {
 
         // Load Dial Interactions
         binding.loadDialView.onToggleWeight = { repo.toggleWeight() }
+        // The dial shows no motor status (the motor software isn't answering): a tap is WEIGHT OFF.
+        binding.loadDialView.onWeightOff = { repo.disableWeight(reportIfUnanswered = true) }
         binding.loadDialView.onEditWeightClick = {
-            if (!repo.isWeightCurrentlyEngaged()) {
+            if (repo.isMotorSoftwareUnreachable()) {
+                // Frames stopped, but the dial doesn't show it yet (it's polled): WEIGHT OFF, not a
+                // keypad over a stale "off".
+                repo.disableWeight(reportIfUnanswered = true)
+            } else if (!repo.isWeightCurrentlyEngaged()) {
                 showDialogOnce("weight_keypad") { WeightKeypadDialog() }
             }
         }
@@ -995,6 +1061,7 @@ class MainActivity : AppCompatActivity() {
         // Tactile press-scale, opacity dip & haptic/click feedback on all interactive kiosk buttons
         PressFeedback.attach(
             binding.btnPartnerMode,
+            binding.btnAudioControls,
             binding.btnCompanionQr,
             binding.btnSwocial,
             binding.btnHistory,
@@ -1077,6 +1144,7 @@ class MainActivity : AppCompatActivity() {
                     repo.telemetryFlow.collect { frame ->
                         renderTelemetryHotPath(frame, repo.uiStateFlow.value)
                         val engagedNow = frame.weightEnabled || repo.isWeightCurrentlyEngaged()
+                        onWeightObserved(engagedNow)
                         if (engagedNow) {
                             profileMenu?.dismiss()
                             dismissWorkoutSummaryForWeight()
@@ -1095,6 +1163,7 @@ class MainActivity : AppCompatActivity() {
                 launch {
                     repo.localDaemon.localTelemetry.collect { frame ->
                         val engagedNow = frame.weightEnabled || repo.isWeightCurrentlyEngaged()
+                        onWeightObserved(engagedNow)
                         if (engagedNow) {
                             profileMenu?.dismiss()
                             dismissWorkoutSummaryForWeight()
@@ -1106,6 +1175,15 @@ class MainActivity : AppCompatActivity() {
                             maybeShowPendingWorkoutSummary()
                         }
                         lastObservedWeightEngaged = engagedNow
+                    }
+                }
+
+                // 1a'. A server frame's "off" counts only once the repository has stamped it, after
+                // telemetryFlow published it (and a same frame after it doesn't emit): check a held
+                // layout or coach bar change again then, instead of waiting for a frame that differs.
+                launch {
+                    repo.serverFrameReconciledFlow.collect {
+                        onWeightObserved(repo.isWeightCurrentlyEngaged())
                     }
                 }
 
@@ -1139,7 +1217,10 @@ class MainActivity : AppCompatActivity() {
                 // lifter, exercise, workout or logged-set count changes; a newer lookup drops an older one.
                 launch {
                     LastTimeLine.texts(repo.localDb, repo.uiStateFlow, repo.setsLoggedFlow)
-                        .collect { text -> LastTimeLine.render(binding.tvLastTime, text) }
+                        .collect { text ->
+                            lastTimeText = text
+                            renderLastTime()
+                        }
                 }
 
                 // 1d. Live Heart Rate & Wearable status pill (filtered to active lifter)
@@ -1272,7 +1353,69 @@ class MainActivity : AppCompatActivity() {
                     StreakFlame.streaks(this@MainActivity, pills, repo.localDb, repo.uiStateFlow, repo.setsLoggedFlow, app.prefs)
                         .collect { shown -> StreakFlame.show(pills, shown, currentPalette) }
                 }
+
+                // 7. Motor software not answering (no live telemetry): the banner pointing at the
+                // power switch, and the dial's no-status look. Changes only (a StateFlow).
+                launch {
+                    repo.motorUnreachableFlow.collect { unreachable -> renderMotorUnreachable(unreachable) }
+                }
             }
+        }
+    }
+
+    /**
+     * Shows or hides the "motor software not responding" banner, switches the dial's no-status look
+     * ([LoadDialView.setMotorStatusUnknown]) and the hardware status pill's "NO TELEMETRY". The
+     * banner only adds itself above the load stage, which shrinks to fit: the WEIGHT OFF dial and
+     * rest timer stay uncovered and tappable.
+     */
+    private fun renderMotorUnreachable(unreachable: Boolean) {
+        binding.motorUnreachableBanner.visibility = if (unreachable) View.VISIBLE else View.GONE
+        binding.loadDialView.setMotorStatusUnknown(unreachable)
+        // The hardware status pill reads this state too (its key changes, so it redraws).
+        renderHardwareStatusPill(app.repository.uiStateFlow.value)
+    }
+
+    /** The hardware status pill and its pulsing dot; redraws only when what it shows changed. */
+    private fun renderHardwareStatusPill(ui: KioskUiState) {
+        val p = currentPalette
+        val d = resources.displayMetrics.density
+        // A socket kept open by the daemon's pong replies with no frames isn't a live 30 Hz link.
+        val noTelemetry = app.repository.motorUnreachableFlow.value
+        val hwKey = "${ui.syncMode}|${ui.syncConnected}|${ui.pendingSyncCount}|${ui.localFailSafeConnected}|${ui.wsConnected}|${ui.daemonConnected}|${ui.isMockMode}|$noTelemetry"
+        if (hwKey != lastHardwareStatusKey) {
+            lastHardwareStatusKey = hwKey
+            val dotDrawable = GradientDrawable().apply { shape = GradientDrawable.OVAL }
+            val connectedLive = ui.hardwareConnected && !noTelemetry
+            when {
+                connectedLive && ui.syncMode == com.swonal.kiosk.net.SyncMode.STANDALONE -> {
+                    binding.btnHardwareStatus.background = p.accentMutedDrawable(d, 12f, 1.5f)
+                    binding.tvHardwareStatus.text = if (ui.isMockMode) "MOCK 30Hz" else "STANDALONE 30Hz"
+                    binding.tvHardwareStatus.setTextColor(p.accentInk)
+                    dotDrawable.setColor(if (p.isDark) p.accentPrimary else p.accentInk)
+                }
+                connectedLive && ui.syncMode == com.swonal.kiosk.net.SyncMode.SERVER_SYNC -> {
+                    binding.btnHardwareStatus.background = p.accentMutedDrawable(d, 12f, 1.5f)
+                    val base = if (ui.isMockMode) "MOCK 30Hz" else "TONAL CDC 30Hz"
+                    binding.tvHardwareStatus.text = if (ui.syncConnected) {
+                        "$base • SYNC"
+                    } else if (ui.pendingSyncCount > 0) {
+                        "STANDALONE • Q${ui.pendingSyncCount}"
+                    } else {
+                        "$base • LOCAL"
+                    }
+                    binding.tvHardwareStatus.setTextColor(p.accentInk)
+                    dotDrawable.setColor(if (p.isDark) p.accentPrimary else p.accentInk)
+                }
+                else -> {
+                    binding.btnHardwareStatus.background = p.warningPillDrawable(d, 12f, interactive = true)
+                    binding.tvHardwareStatus.text = if (ui.hardwareConnected) "NO TELEMETRY" else "DAEMON WAIT"
+                    binding.tvHardwareStatus.setTextColor(p.warningText)
+                    dotDrawable.setColor(0xFFFBBF24.toInt())
+                }
+            }
+            binding.statusDot.background = dotDrawable
+            updateStatusDotPulse(connectedLive)
         }
     }
 
@@ -1356,7 +1499,9 @@ class MainActivity : AppCompatActivity() {
             binding.tvWeightCenterInfo.text = centerInfo
         }
 
-        val showTelemetry = ui.telemetryDisplayMode == TelemetryDisplayMode.ALWAYS
+        // Kiosk-wide VBT & Symmetry switch, then the lifter's layout (both halves hidden = no strip)
+        val showTelemetry = ui.telemetryDisplayMode == TelemetryDisplayMode.ALWAYS &&
+            (layoutShowsSymmetry || layoutShowsVelocity)
         val targetVis = if (showTelemetry) View.VISIBLE else View.GONE
         if (binding.telemetryStrip.visibility != targetVis) {
             binding.telemetryStrip.visibility = targetVis
@@ -1510,6 +1655,7 @@ class MainActivity : AppCompatActivity() {
         if (ui.authRequired) {
             profileMenu?.dismiss()
             prCelebration?.dismiss()
+            audioPopup?.dismiss()
             hideWorkoutSummaryForLock()
         } else {
             maybeShowPendingWorkoutSummary()
@@ -1529,6 +1675,9 @@ class MainActivity : AppCompatActivity() {
         }
         val p = currentPalette
         val d = resources.displayMetrics.density
+
+        // 2b. The lifter's workout-screen layout (applied only while live telemetry confirms the weight off)
+        syncWorkoutLayout(ui, !telemetry.weightEnabled && app.repository.workoutScreenMayChange())
 
         // 3. Household Profile Pills
         val usersKey = ui.users.joinToString("|") { "${it.id}:${it.name}:${it.accentColor}" } +
@@ -1569,41 +1718,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         // 5. Hardware Telemetry Status Pill + Pulsing Connected Dot
-        val hwKey = "${ui.syncMode}|${ui.syncConnected}|${ui.pendingSyncCount}|${ui.localFailSafeConnected}|${ui.wsConnected}|${ui.daemonConnected}|${ui.isMockMode}"
-        if (hwKey != lastHardwareStatusKey) {
-            lastHardwareStatusKey = hwKey
-            val dotDrawable = GradientDrawable().apply { shape = GradientDrawable.OVAL }
-            val connectedLive = ui.hardwareConnected
-            when {
-                connectedLive && ui.syncMode == com.swonal.kiosk.net.SyncMode.STANDALONE -> {
-                    binding.btnHardwareStatus.background = p.accentMutedDrawable(d, 12f, 1.5f)
-                    binding.tvHardwareStatus.text = if (ui.isMockMode) "MOCK 30Hz" else "STANDALONE 30Hz"
-                    binding.tvHardwareStatus.setTextColor(p.accentInk)
-                    dotDrawable.setColor(if (p.isDark) p.accentPrimary else p.accentInk)
-                }
-                connectedLive && ui.syncMode == com.swonal.kiosk.net.SyncMode.SERVER_SYNC -> {
-                    binding.btnHardwareStatus.background = p.accentMutedDrawable(d, 12f, 1.5f)
-                    val base = if (ui.isMockMode) "MOCK 30Hz" else "TONAL CDC 30Hz"
-                    binding.tvHardwareStatus.text = if (ui.syncConnected) {
-                        "$base • SYNC"
-                    } else if (ui.pendingSyncCount > 0) {
-                        "STANDALONE • Q${ui.pendingSyncCount}"
-                    } else {
-                        "$base • LOCAL"
-                    }
-                    binding.tvHardwareStatus.setTextColor(p.accentInk)
-                    dotDrawable.setColor(if (p.isDark) p.accentPrimary else p.accentInk)
-                }
-                else -> {
-                    binding.btnHardwareStatus.background = p.warningPillDrawable(d, 12f, interactive = true)
-                    binding.tvHardwareStatus.text = "DAEMON WAIT"
-                    binding.tvHardwareStatus.setTextColor(p.warningText)
-                    dotDrawable.setColor(0xFFFBBF24.toInt())
-                }
-            }
-            binding.statusDot.background = dotDrawable
-            updateStatusDotPulse(connectedLive)
-        }
+        renderHardwareStatusPill(ui)
 
         // 6. Queued Workout & Safety Cutout Banners
         val queued = ui.sessionState.queuedWorkout
@@ -1720,7 +1835,7 @@ class MainActivity : AppCompatActivity() {
         // On AUTO routine steps Auto-Adjust Weights already handles progression and the older +5 lb hint
         // could contradict it. Everywhere else (Free Lift, fixed-weight steps) Auto-Adjust doesn't apply.
         val autoAdjustHandles = ui.autoAdjustWeights && step?.autoWeight == true
-        if (overload != null && overload.ready && !autoAdjustHandles) {
+        if (overload != null && overload.ready && !autoAdjustHandles && !shownLayout.isHidden(WorkoutCard.PR_LINE)) {
             binding.overloadReadyPill.visibility = View.VISIBLE
             val bump = Units.formatCompactWeight(overload.recommendedBumpLb, ui.activeUnit)
             binding.tvOverloadReady.text = "+$bump ${ui.activeUnit} Ready"
@@ -1742,11 +1857,16 @@ class MainActivity : AppCompatActivity() {
         val nextStep = ui.nextStep
         // In Work-In the next set is the next partner's, so preview their attachment.
         val nextEx = ui.nextExercise?.let { ex -> ex.copy(accessory = ui.accessoryFor(ex, nextStep, ui.nextLifterId)) }
+        val upNextMode = shownLayout.modeOf(WorkoutCard.UP_NEXT)
+        binding.upNextCard.visibility = if (upNextMode == CardMode.HIDDEN) View.GONE else View.VISIBLE
         if (nextStep != null && nextEx != null) {
-            // The sides word goes in the heading: the one-line meta is cut off at the end.
-            binding.tvUpNextLabel.text = SidesLabel.upNextLabel(SidesLabel.sidesOf(nextEx))
-            binding.tvUpNextTitle.text = nextEx.name
-            binding.tvUpNextMeta.visibility = View.VISIBLE
+            val nextSides = SidesLabel.sidesOf(nextEx)
+            // The sides word goes in the heading: the one-line meta is cut off at the end. Compact shows
+            // the title line only (no heading), so the word goes at the start of that line instead.
+            binding.tvUpNextLabel.text = SidesLabel.upNextLabel(nextSides)
+            binding.tvUpNextTitle.text =
+                if (upNextMode == CardMode.COMPACT) SidesLabel.compactUpNextTitle(nextEx.name, nextSides) else nextEx.name
+            binding.tvUpNextMeta.visibility = if (upNextMode == CardMode.SHOWN) View.VISIBLE else View.GONE
             binding.tvUpNextMeta.text =
                 "${nextEx.accessory} • ${ArmPositionSets.targetCoords(nextEx)} • ${nextStep.targetReps} reps"
         } else {
@@ -1760,9 +1880,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         val coachCfg = ui.coachConfig
-        val showCoach = coachCfg != null &&
-            (coachCfg.provider != "local" || coachCfg.hasApiKey || !coachCfg.baseUrl.isNullOrBlank())
-        binding.inlineCoachRow.visibility = if (showCoach) View.VISIBLE else View.GONE
+        // A coach set up or removed mid-set shows or hides the bar once the weight is off (syncWorkoutLayout).
+        val showCoach = coachBarGate.applied
+        binding.inlineCoachRow.visibility =
+            if (showCoach && !shownLayout.isHidden(WorkoutCard.COACH)) View.VISIBLE else View.GONE
         if (showCoach) {
             binding.tvCoachPreview.text = ui.coachReply
                 ?: "Ask AI Coach (${coachCfg?.provider?.uppercase()}) about PRs, form, or say 'Add 5 lbs'..."
@@ -1783,6 +1904,58 @@ class MainActivity : AppCompatActivity() {
         renderVbtHotPath(app.repository.vbtFlow.value, ui)
     }
 
+    /**
+     * Offers the lifter's layout to [layoutGate] and, if it changed, lays the optional cards out
+     * again. Only hides or shrinks optional cards ([WorkoutCard]). Also offers whether a coach is set
+     * up to [coachBarGate] (the bar itself is shown by the render). Returns true when either changed.
+     */
+    private fun syncWorkoutLayout(ui: KioskUiState, mayChange: Boolean): Boolean {
+        val coachChanged = coachBarGate.offer(ui.coachConfigured, weightEngaged = !mayChange)
+        if (!layoutGate.offer(ui.workoutLayout, weightEngaged = !mayChange)) return coachChanged
+        applyWorkoutLayout(layoutGate.applied)
+        return true
+    }
+
+    /**
+     * Per telemetry frame: closes the audio popup while the weight is on, applies a held layout (or
+     * coach bar change) once live telemetry confirms the weight off ([com.swonal.kiosk.net.SwonalRepository.workoutScreenMayChange]).
+     */
+    private fun onWeightObserved(engagedNow: Boolean) {
+        if (engagedNow) {
+            if (audioPopup?.isShowing == true) audioPopup?.dismiss()
+        } else if (layoutGate.pending != null || coachBarGate.pending != null) {
+            val repo = app.repository
+            if (!repo.workoutScreenMayChange()) return
+            val ui = repo.uiStateFlow.value
+            if (syncWorkoutLayout(ui, mayChange = true)) renderDiscreteUiState(ui, repo.telemetryFlow.value)
+        }
+    }
+
+    /** The parts of a layout that don't depend on other state; the rest is read by the render functions. */
+    private fun applyWorkoutLayout(layout: WorkoutLayout) {
+        audioPopup?.dismiss()
+        layoutShowsSymmetry = layout.isShown(WorkoutCard.SYMMETRY)
+        layoutShowsVelocity = layout.isShown(WorkoutCard.VELOCITY)
+        binding.symmetryColumn.visibility = if (layoutShowsSymmetry) View.VISIBLE else View.GONE
+        binding.velocityColumn.visibility = if (layoutShowsVelocity) View.VISIBLE else View.GONE
+        binding.telemetryDivider.visibility =
+            if (layoutShowsSymmetry && layoutShowsVelocity) View.VISIBLE else View.GONE
+        binding.tvUpNextLabel.visibility =
+            if (layout.modeOf(WorkoutCard.UP_NEXT) == CardMode.SHOWN) View.VISIBLE else View.GONE
+        binding.prBadgePill.visibility = if (layout.isHidden(WorkoutCard.PR_LINE)) View.GONE else View.VISIBLE
+        if (!layout.offersVoiceToggle && inlineVoiceActive) stopInlineVoiceControl()
+        renderLastTime()
+    }
+
+    /** The "Last time" line: gone when the lifter hid it, otherwise as [LastTimeLine.render] shows it. */
+    private fun renderLastTime() {
+        if (shownLayout.isHidden(WorkoutCard.LAST_TIME)) {
+            if (binding.tvLastTime.visibility != View.GONE) binding.tvLastTime.visibility = View.GONE
+        } else {
+            LastTimeLine.render(binding.tvLastTime, lastTimeText)
+        }
+    }
+
     private fun updateStatusDotPulse(shouldPulse: Boolean) {
         if (shouldPulse) {
             if (statusDotAnimator == null) {
@@ -1801,7 +1974,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderMusicDock(ui: KioskUiState) {
-        binding.musicDock.visibility = View.VISIBLE
+        // The lifter's audio layout: the DEVICE volume + Voice row in the dock (today), behind a
+        // top-bar speaker button (popup), or hidden. The row shows with or without a music provider
+        // set up; a music error still shows in the dock.
+        val audioMode = shownLayout.modeOf(WorkoutCard.AUDIO)
+        val showAudioButton = audioMode == CardMode.BUTTON
+        binding.btnAudioControls.visibility = if (showAudioButton) View.VISIBLE else View.GONE
+        if (!showAudioButton) audioPopup?.dismiss()
+        val showRow = audioMode == CardMode.SHOWN
+        val hasError = ui.musicConfigured && !ui.musicError.isNullOrBlank()
+        binding.musicDock.visibility = if (showRow || hasError) View.VISIBLE else View.GONE
+        if (audioPopup?.isShowing != true) {
+            binding.deviceVolumeRow.visibility = if (showRow) View.VISIBLE else View.GONE
+        }
         if (!ui.musicConfigured) {
             binding.musicErrorRow.visibility = View.GONE
             binding.ivMuteChimes.setImageResource(if (ui.soundMuted) R.drawable.ic_volume_x else R.drawable.ic_activity)
@@ -2042,26 +2227,13 @@ class MainActivity : AppCompatActivity() {
         val showModifierRow = Units.modeSupportsModifier(norm)
         binding.modifierControlRow.visibility = if (showModifierRow) View.VISIBLE else View.GONE
         if (showModifierRow) {
-            val addedLb = Units.calculateDynamicAddedWeightLb(targetWeightLb, norm, effPct)
-            val addedDisp = Units.formatCompactWeight(addedLb, unit)
-            binding.tvModifierModeLabel.text = "${norm.replace('_', ' ').uppercase(Locale.US)} EXTRA LOAD"
-            binding.tvModifierValue.text = "+$effPct% (+$addedDisp $unit)"
+            // The load the modifier % adds (or, for Eccentric Reduction, takes off the lowering phase).
+            val modifierLb = Units.calculateDynamicAddedWeightLb(targetWeightLb, norm, effPct)
+            val modifierDisp = Units.formatCompactWeight(modifierLb, unit)
+            binding.tvModifierModeLabel.text = ModeWording.modifierLabel(norm)
+            binding.tvModifierValue.text = ModeWording.modifierValue(norm, effPct, modifierDisp, unit)
         }
-        binding.tvModeDescription.text = when (norm) {
-            "eccentric" -> "Eccentric — Adds +$effPct% extra load during the lowering phase"
-            "chains" -> "Chains — Progressively adds up to +$effPct% as you extend the cables"
-            "spotter" -> "Spotter — Automatically reduces weight if you slow down or stall mid-rep"
-            "burnout" -> "Burnout — Gradually drops weight as you fatigue so you can push further"
-            "smart_flex" -> "Smart Flex — Dynamically adds up to +$effPct% at your strongest point"
-            "bell_eccentric" -> "Experimental: Bell + Eccentric — Bell curve resistance with +$effPct% eccentric load"
-            "reverse_chains_eccentric" -> "Experimental: Rev Chains + Ecc — Heavier at start with +$effPct% eccentric load"
-            "chains_eccentric" -> "Experimental: Chains + Ecc — Progressive chains with +$effPct% eccentric load"
-            "quadratic_eccentric" -> "Experimental: Quad + Ecc — Quadratic ascending curve with +$effPct% eccentric load"
-            "perturbation" -> "Experimental: Perturbation — Oscillating stability load up to +$effPct%"
-            "reverse_chains" -> "Experimental: Reverse Chains — Heavier at the bottom (+$effPct%), lighter at full extension"
-            "eccentric_reduction" -> "Experimental: Eccentric Reduction — Reduces resistance during the lowering phase ($effPct%)"
-            else -> "Standard — Constant resistance through the full range of motion"
-        }
+        binding.tvModeDescription.text = ModeWording.description(norm, effPct)
     }
 
     private fun rebuildProfilePills(ui: KioskUiState) {
@@ -2220,6 +2392,11 @@ class MainActivity : AppCompatActivity() {
         binding.btnAckSafety.background = p.criticalBannerDrawable(d, 10f, interactive = true)
         binding.btnAckSafety.setTextColor(p.textPrimary)
 
+        binding.motorUnreachableBanner.background = p.criticalBannerDrawable(d, 14f)
+        binding.ivMotorUnreachableIcon.setColorFilter(p.criticalBorder)
+        binding.tvMotorUnreachableTitle.setTextColor(p.criticalText)
+        binding.tvMotorUnreachableBody.setTextColor(p.criticalText)
+
         binding.bootMotorNoticeBanner.background = p.warningPillDrawable(d, 14f)
         binding.ivBootMotorNoticeIcon.setColorFilter(p.warningText)
         binding.tvBootMotorNoticeTitle.setTextColor(p.warningText)
@@ -2237,6 +2414,7 @@ class MainActivity : AppCompatActivity() {
         binding.ivHistory.setColorFilter(p.accentInk)
         binding.btnQuickPrefs.background = p.elevatedPillDrawable(d, 12f)
         binding.ivQuickPrefs.setColorFilter(p.accentInk)
+        audioPopup?.dismiss()
 
         // Exercise Header
         binding.tvRoutinePill.background = p.accentPillDrawable(d, 99f, interactive = false)
@@ -2532,8 +2710,18 @@ class MainActivity : AppCompatActivity() {
                     return@launch
                 }
                 val confirmResult = repo.disableWeightAndConfirmOff()
-                if (confirmResult != com.swonal.kiosk.util.WeightOffConfirmation.Result.CONFIRMED_OFF ||
-                    repo.isWeightCurrentlyEngaged()
+                // With no daemon installed nothing can confirm the disengage (and nothing of ours drives
+                // the motor), so NO_RESPONSE then passes; an installed daemon that is quiet still stops here.
+                val daemon = if (confirmResult == com.swonal.kiosk.util.WeightOffConfirmation.Result.NO_RESPONSE) {
+                    repo.probeDaemonInstall()
+                } else {
+                    null
+                }
+                if (!com.swonal.kiosk.net.StockHandoffFallback.weightCheckAllowsHandoff(
+                        confirmResult,
+                        repo.isWeightCurrentlyEngaged(),
+                        daemon
+                    )
                 ) {
                     Toast.makeText(
                         applicationContext,
