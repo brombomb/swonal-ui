@@ -158,7 +158,15 @@ class SwonalPreferences(context: Context) {
             prefs.getString(KEY_DAEMON_URL, DEFAULT_DAEMON_URL) ?: DEFAULT_DAEMON_URL
         )
         set(value) {
-            prefs.edit().putString(KEY_DAEMON_URL, normalizeLoopbackDaemonUrl(value)).apply()
+            val normalized = normalizeLoopbackDaemonUrl(value)
+            // One writer at a time, so the comparison and the save can't interleave with another.
+            synchronized(com.swonal.kiosk.util.DaemonEndpoint) {
+                val changed = normalized != localDaemonUrl
+                prefs.edit().putString(KEY_DAEMON_URL, normalized).apply()
+                // After the save: a Restart / Shut Down that reads the generation after this uses the
+                // new value throughout; one that read it before refuses (see DaemonEndpoint).
+                if (changed) com.swonal.kiosk.util.DaemonEndpoint.endpointChanged()
+            }
         }
 
     var apiToken: String?
@@ -348,6 +356,22 @@ class SwonalPreferences(context: Context) {
             prefs.edit().putString(KEY_CACHED_EXERCISES, value).apply()
         }
 
+    /**
+     * Each lifter's workout-screen layout ([com.swonal.kiosk.model.WorkoutLayoutCodec] JSON) by user id.
+     * Kept on this kiosk only (not synced). Read once at start-up.
+     */
+    fun workoutLayoutJsonByUser(): Map<String, String> =
+        prefs.all.mapNotNull { (key, value) ->
+            val userId = key.removePrefix(KEY_WORKOUT_LAYOUT_PREFIX)
+            if (key.startsWith(KEY_WORKOUT_LAYOUT_PREFIX) && userId.isNotEmpty() && value is String) userId to value else null
+        }.toMap()
+
+    /** Saves a lifter's layout JSON; null (today's layout) removes the entry. */
+    fun setWorkoutLayoutJson(userId: String, json: String?) {
+        val key = KEY_WORKOUT_LAYOUT_PREFIX + userId
+        prefs.edit().apply { if (json == null) remove(key) else putString(key, json) }.apply()
+    }
+
     fun clearCredentials() {
         prefs.edit()
             .remove(KEY_API_TOKEN)
@@ -518,6 +542,7 @@ class SwonalPreferences(context: Context) {
         private const val KEY_HR_SENSOR_NAME_PREFIX = "hr_sensor_name_"
         private const val KEY_EXPERIMENTAL_MODES_ENABLED = "experimental_modes_enabled"
         private const val KEY_EXPERIMENTAL_MODES_SYNC_PENDING = "experimental_modes_sync_pending"
+        private const val KEY_WORKOUT_LAYOUT_PREFIX = "workout_screen_prefs_"
 
         fun normalizeBaseUrl(raw: String, fallback: String = DEFAULT_SERVER_URL): String {
             val trimmed = raw.trim().removeSuffix("/")
