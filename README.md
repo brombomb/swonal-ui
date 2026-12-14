@@ -70,6 +70,14 @@ adb connect <TONAL_IP>:5555
 adb install -r swonal-kiosk.apk
 ```
 
+**Downgrading the kiosk:** Android refuses an older version unless the install allows a downgrade, and older builds can't safely start in the same boot as a pending Restart or Shut Down. So:
+1. Fully reboot Tonal (or power-cycle it with the switch on the back), and don't tap Restart or Shut Down after that reboot.
+2. Install the older APK with the downgrade flag, either `adb install -r -d /path/to/older-swonal-kiosk.apk` or `./scripts/install-device.sh --allow-downgrade --kiosk-apk /path/to/older-swonal-kiosk.apk`, adding your usual options such as `--target <TONAL_IP>:5555`. The installer doesn't look in the current directory: without `--kiosk-apk` it uses `packages/device-assets/swonal-kiosk.apk` or this checkout's release build. Without `-d` / `--allow-downgrade`, Android refuses the older version.
+3. Check that the older version is the one installed: `adb shell dumpsys package com.swonal.kiosk | grep version`. Its `versionName` / `versionCode` must match the older APK. If they don't, the install failed (`adb install` fails outright; the installer only warns and carries on), so the current kiosk is still installed: repeat step 2.
+4. Reboot Tonal again.
+
+Why the reboot first: older builds don't read the newer pending-power record, so if they start in the same boot as a Restart or Shut Down that may still be pending, they could release the motor lock that command relies on. A fresh boot has no pending same-boot power command. A reboot only after installing isn't enough, because `scripts/install-device.sh` launches the kiosk at its last step (it has no option to skip that), and the kiosk can also start as the home app as soon as it is installed.
+
 Everything works locally on the Tonal tablet with zero external server required — on-device SQLite DB (145 exercises + SVG diagrams), native Routine Builder, Spotify Keymaster PKCE speaker pairing, offline/BYOK AI Voice Coach, Home Assistant webhooks, Nostr Swocial, and the embedded `:53013` Companion Web UI (`http://<TONAL_IP>:53013/companion`).
 
 **Incremental In-App Delta Updates:** After initial installation, Swonal Kiosk checks GitHub Releases and downloads compact `BSDIFF40` binary delta patches (`swonal-kiosk-delta-from-<prevTag>.bsdiff`) when upgrading from the previous release, reconstructing the exact signed `arm64-v8a` APK locally in bounded memory and verifying SHA-256 against `swonal-kiosk-checksums.json` before root installation. If no matching delta is available or verification fails, the updater automatically falls back to downloading the full APK.
@@ -186,6 +194,8 @@ Swonal Kiosk runs **100% standalone** directly on the Tonal tablet with zero sep
 - **Native Fullscreen Kiosk (`:53013` Embedded LAN Server)**: Deploys Swonal Kiosk with on-device SQLite persistence, built-in Web SPA (`http://<TONAL_IP>:53013/companion`), Nostr Swocial, Spotify Keymaster PKCE, and native Routine Builder.
 - **Embedded Browser Engine**: Prepares GeckoView ESR for high-performance rendering of `/history`, `/settings`, and `/admin` completely offline.
 - **Hardware Motor Bridge**: Configures the high-speed background service (`:8765`) that controls motor resistance and streams real-time 30Hz cable telemetry.
+- **Daemon Ships Inside the APK**: Every kiosk build bundles the matching `tonal-daemon` (`assets/daemon`). At boot, if no daemon is installed, or the one the kiosk itself installed differs from the bundled one, the kiosk deploys it (root; config is never overwritten; a daemon installed by `install-device.sh` or an update is left alone). Only when **Take over motor on boot** is on does it install the daemon's Magisk boot script and start the daemon; with it off, stock Tonal keeps the motor. It skips the deploy, and logs why, if Termux Python or its packages are missing; run the installer once for those.
+- **Stock Tonal UI Fallback**: *Switch to Stock Tonal UI* still works when the daemon isn't running: the kiosk re-enables the stock motor service and app with root.
 - **Persistent Wireless ADB**: Keeps wireless access active across reboots so you can manage and update your Tonal without cables (kiosk setting **Keep Wi-Fi ADB enabled on boot**; see [SECURITY.md](SECURITY.md#kiosk-boot-hook-wi-fi-adb--motor-handoff)).
 - **Automatic Storage Maintenance**: Cleans temporary installation files, caches, and logs automatically so your Tonal never runs low on disk space.
 - **Fast Incremental Updates (`--sync`)**: Pushes only changed files in seconds when deploying updates:
