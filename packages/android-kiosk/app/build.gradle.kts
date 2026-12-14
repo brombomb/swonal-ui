@@ -252,6 +252,45 @@ val syncCatalogAssets by tasks.registering {
 }
 android.sourceSets.getByName("main").assets.srcDir(catalogAssetsDir)
 
+// The Swonal motor daemon (packages/tonal-daemon) rides inside the APK so every kiosk build carries the
+// daemon it was released with: assets/daemon/**. BUNDLE_SHA256 (over every file's path and bytes) lets the
+// boot hook (DaemonDeployer) tell whether the copy on the Tonal is the one this APK ships.
+val daemonAssetsDir = layout.buildDirectory.dir("generated/daemonAssets")
+val syncDaemonAssets by tasks.registering {
+    val daemonRoot = file("../../tonal-daemon")
+    val dirs = listOf("src", "swolectl")
+    val files = listOf(
+        "pyproject.toml", "requirements-termux-py38.txt", "config.example.yaml",
+        "start-daemon.sh", "supervise-daemon.sh"
+    )
+    inputs.dir(daemonRoot.resolve("src"))
+    inputs.dir(daemonRoot.resolve("swolectl"))
+    inputs.files(files.map { daemonRoot.resolve(it) })
+    outputs.dir(daemonAssetsDir)
+    doLast {
+        val out = daemonAssetsDir.get().file("daemon").asFile
+        out.deleteRecursively()
+        out.mkdirs()
+        val digest = MessageDigest.getInstance("SHA-256")
+        val sources = mutableListOf<Pair<String, File>>()
+        for (d in dirs) {
+            daemonRoot.resolve(d).walkTopDown()
+                .filter { it.isFile && !it.path.contains("__pycache__") && !it.name.endsWith(".pyc") }
+                .forEach { sources += daemonRoot.toPath().relativize(it.toPath()).toString() to it }
+        }
+        for (f in files) sources += f to daemonRoot.resolve(f)
+        for ((rel, src) in sources.sortedBy { it.first }) {
+            val dest = File(out, rel)
+            dest.parentFile.mkdirs()
+            src.copyTo(dest, overwrite = true)
+            digest.update(rel.toByteArray())
+            digest.update(src.readBytes())
+        }
+        File(out, "BUNDLE_SHA256").writeText(digest.digest().joinToString("") { "%02x".format(it) })
+    }
+}
+android.sourceSets.getByName("main").assets.srcDir(daemonAssetsDir)
+
 val syncVoskModel by tasks.registering {
     val modelName = "vosk-model-small-en-us-0.15"
     val modelUrl = "https://alphacephei.com/vosk/models/$modelName.zip"
@@ -332,5 +371,5 @@ val syncVoskModel by tasks.registering {
 }
 
 tasks.matching { it.name == "preBuild" }.configureEach {
-    dependsOn(syncWebAssets, syncCatalogAssets, syncVoskModel)
+    dependsOn(syncWebAssets, syncCatalogAssets, syncDaemonAssets, syncVoskModel)
 }

@@ -2,6 +2,13 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.31.1](https://github.com/brombomb/swonal-ui/compare/v2.31.0...v2.31.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **kiosk:** keep the on-device HTTPS Root CA across restarts ([#296](https://github.com/brombomb/swonal-ui/issues/296)) ([ee37e5d](https://github.com/brombomb/swonal-ui/commit/ee37e5dec5e143e32369b0db6b952e16a700ca2a))
+
 ## [2.31.0](https://github.com/brombomb/swonal-ui/compare/v2.30.0...v2.31.0) (2026-12-10)
 
 
