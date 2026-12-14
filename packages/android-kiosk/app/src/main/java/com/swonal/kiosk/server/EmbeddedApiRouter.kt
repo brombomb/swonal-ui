@@ -971,9 +971,20 @@ class EmbeddedApiRouter(
                         com.swonal.kiosk.receiver.BootMotorGate.STOCK_HANDOFF_REFUSED_MESSAGE
                     )
                 }
-                if (repo.isWeightCurrentlyEngaged()) repo.disableWeightAndAwait()
-                val ok = repo.localDaemon.switchToStockModeDirect()
-                jsonOk("""{"ok":$ok,"mode":"STOCK"}""")
+                // Not during a Restart / Shut Down attempt (see MotorAdmission).
+                com.swonal.kiosk.util.StockTonalControl.tryClaimOwnershipChange()?.let { refusal ->
+                    return server.jsonError(Status.CONFLICT, refusal)
+                }
+                try {
+                    if (repo.isWeightCurrentlyEngaged()) repo.disableWeightAndAwait()
+                    val ok = repo.localDaemon.switchToStockModeDirect()
+                    jsonOk("""{"ok":$ok,"mode":"STOCK"}""")
+                } catch (e: com.swonal.kiosk.util.OwnershipUncertainty.MarkerNotSavedException) {
+                    // Not sent: the record that keeps Restart safe couldn't be saved first.
+                    server.jsonError(Status.SERVICE_UNAVAILABLE, e.message.orEmpty())
+                } finally {
+                    com.swonal.kiosk.util.StockTonalControl.releaseOwnershipChange()
+                }
             }
             m == Method.POST && route == "mode/custom" -> {
                 val ok = repo.localDaemon.switchToCustomModeDirect()
@@ -1069,7 +1080,7 @@ class EmbeddedApiRouter(
             }
             m == Method.POST && segs.getOrNull(2) == "config" -> {
                 val b = parseJsonBody(session)
-                val cfg = repo.localAiCoach.setConfig(
+                val cfg = repo.updateCoachConfig(
                     provider = b["provider"]?.jsonPrimitive?.contentOrNull,
                     model = b["model"]?.jsonPrimitive?.contentOrNull,
                     apiKey = b["apiKey"]?.jsonPrimitive?.contentOrNull,
