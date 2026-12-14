@@ -353,6 +353,40 @@ class AssistedRepsRepositoryTest {
         awaitTrue("AUTO weight saved") { savedPref(10)?.lastReps == 1 }
     }
 
+    /**
+     * A mid-lift log that left the set counting (a phone log whose set wasn't used up, or a Work-In log the engine
+     * didn't end): its reps and lighter reps are set as [SwonalRepository]'s log records them, since no flow a test can
+     * drive here keeps the set counting after a log. A −1 that then takes a lighter rep drops the log's share too, so
+     * the release still counts the lighter reps since the log as before: never more full reps.
+     */
+    @Test
+    fun `a lighter rep taken away by hand after a mid-lift log keeps the release's count of lighter reps since the log`() {
+        startBench(targetReps = 10)
+        lift(full = 0, lighter = 2, release = false)
+        val tracker = SwonalRepository::class.java.getDeclaredField("setRepTracker").apply { isAccessible = true }.get(repo)
+        val generation = tracker.javaClass.getMethod("getGeneration").invoke(tracker) as Long
+        fun field(name: String) = SwonalRepository::class.java.getDeclaredField(name).apply { isAccessible = true }
+        synchronized(field("telemetryLock").get(repo)!!) {
+            field("consumedReps").setInt(repo, 2)
+            field("consumedLighterReps").setInt(repo, 2)
+            field("consumedRepsGeneration").setLong(repo, generation)
+        }
+        // One more lighter rep, then −1 with no full rep left: it takes a lighter one
+        repeat(4) { frame(on = true, reps = 2, base = 14.0) }
+        frame(on = true, reps = 3, base = 20.0)
+        assertEquals(true, repo.adjustSetReps(-1))
+        assertEquals(AssistedRepTracker.Shown(0, 2, "burnout", true), repo.lighterRepsFlow.value)
+        // Two full reps, then let go: 2 reps since the log, 1 of them lighter (as before the trim), so 1 full rep
+        repeat(2) { i ->
+            repeat(4) { frame(on = true, reps = 3 + i, base = 20.0) }
+            frame(on = true, reps = 4 + i, base = 20.0)
+        }
+        frame(on = false)
+        awaitTrue("release saved") { savedPref(10)?.lastReps != null }
+        assertEquals(1, savedPref(10)?.lastReps)
+        assertEquals(emptyList<JsonObject>(), loggedSets.toList())
+    }
+
     @Test
     fun `COMPLETED REPS shows the lighter reps apart while they are held`() {
         startBench(targetReps = 20)
