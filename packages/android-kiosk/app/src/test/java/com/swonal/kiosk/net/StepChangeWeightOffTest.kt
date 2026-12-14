@@ -6985,7 +6985,6 @@ class StepChangeWeightOffTest {
         }
     }
 
-<<<<<<< HEAD
     // --- A Companion's lifter switch on an AUTO step (the web client's switchUser) ---
 
     /**
@@ -7140,7 +7139,6 @@ class StepChangeWeightOffTest {
             ws.close(1000, null)
         }
     }
-
 
     /** Marks the records shown as [userId]'s (null: nobody's), as they are while a lifter switch reads them. */
     private fun Harness.setShownRecordsOwner(userId: String?) {

@@ -151,13 +151,15 @@ describe('a lifter switch during a routine', () => {
     const sendIf = body.indexOf('if (\n          load &&');
     const condition = body.slice(sendIf, body.indexOf('const sameStepLoads', sendIf));
     expect(condition).toContain('manualWeightSeq === manualWeightSeqRef.current &&');
-    // Counted where the lifter's own weight goes out: setWeight sends it through sendWs, and nothing else sends a
-    // set_weight there (the app's own loads go out through sendStepIntent).
+    // Counted where the lifter's own weight goes out: setWeight, and setCoachWeight (a coach weight the lifter tapped),
+    // send it through sendWs, and nothing else sends a set_weight there (the app's own loads go out through
+    // sendStepIntent).
     const sendWsAt = hook.indexOf('const sendWs = useCallback(');
     const sendWs = hook.slice(sendWsAt, hook.indexOf('}, []);', sendWsAt));
     expect(sendWs).toContain("if (payload.type === 'set_weight') manualWeightSeqRef.current += 1;");
     expect(callback('setWeight')).toContain('sendWs(setWeightMessage(weightLb, profile, modifierPct));');
-    expect(hook.match(/sendWs\(setWeightMessage\(/g)).toHaveLength(1);
+    expect(callback('setCoachWeight')).toContain('sendWs(setWeightMessage(weightLb, profile, modifierPct, true));');
+    expect(hook.match(/sendWs\(setWeightMessage\(/g)).toHaveLength(2);
     expect(callback('sendStepIntent')).not.toContain('sendWs(');
   });
 

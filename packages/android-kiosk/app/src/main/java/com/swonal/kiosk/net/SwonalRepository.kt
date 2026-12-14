@@ -7060,6 +7060,7 @@ class SwonalRepository(
         val prs = if (autoAdjustFor(userId)) runCatchingCancellable { localEngine.getPrs(userId) }.getOrNull() else null
         return synchronized(telemetryLock) { routineStepWeightLocked(userId, step, prs) }
     }
+
     /**
      * After a set is logged: tells the lifter how Auto-Adjust changed their weight for [lift] (an AUTO step),
      * as "Next set" when the next set loads it ([nextStep], the same lifter next), else naming the exercise.

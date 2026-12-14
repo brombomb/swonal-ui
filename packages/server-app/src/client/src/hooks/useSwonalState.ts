@@ -783,7 +783,8 @@ export function useSwonalState() {
   const sendWs = useCallback((payload: Record<string, unknown>): boolean => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify(payload));
-      // The lifter's own weight (setWeight, the only set_weight sent here): a lifter switch's pending load gives way.
+      // The lifter's own weight (setWeight, or a coach weight they tapped, setCoachWeight: the only set_weights sent
+      // here): a lifter switch's pending load gives way.
       if (payload.type === 'set_weight') manualWeightSeqRef.current += 1;
       return true;
     }

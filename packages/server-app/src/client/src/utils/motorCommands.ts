@@ -148,6 +148,7 @@ export function switchWeightStillDue(userId: string, atSwitch: ActiveLifterRepor
   if (now.changes === atSwitch.changes) return now.userId === atSwitch.userId;
   return now.changes === atSwitch.changes + 1 && now.userId === userId;
 }
+
 /**
  * What a step_load_status does to the notice shown: `{ show }` its message, `'clear'` a step load's notice that no
  * longer holds, or null. Only the answer to this client's newest step load ([newestId]) counts, except an
