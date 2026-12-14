@@ -2,6 +2,27 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.33.0](https://github.com/brombomb/swonal-ui/compare/v2.32.0...v2.33.0) (2026-12-14)
+
+
+### New Features
+
+* **kiosk:** Auto-Adjust "First Set Only", adjust each exercise once per workout ([#304](https://github.com/brombomb/swonal-ui/issues/304)) ([ccefc1b](https://github.com/brombomb/swonal-ui/commit/ccefc1bf50875bd4c7eeaf1a615bf1613496f695))
+* **kiosk:** award icons and a trophy case on the Awards tab ([#288](https://github.com/brombomb/swonal-ui/issues/288)) ([034bb2a](https://github.com/brombomb/swonal-ui/commit/034bb2a102dc918bc3fc4422eb9cc10385e8febe))
+* **kiosk:** Strength tab in History ([#267](https://github.com/brombomb/swonal-ui/issues/267)) ([fbe2d94](https://github.com/brombomb/swonal-ui/commit/fbe2d944f4c28417ea098d2b9fbd588798adb1c7))
+* **kiosk:** the first key on a number keypad replaces the number it opened on ([#303](https://github.com/brombomb/swonal-ui/issues/303)) ([f7c2195](https://github.com/brombomb/swonal-ui/commit/f7c219537367a66ec61b18116783caf19c17e2ae))
+* **kiosk:** type the screen sleep timeout on a keypad ([#302](https://github.com/brombomb/swonal-ui/issues/302)) ([f9fd721](https://github.com/brombomb/swonal-ui/commit/f9fd721a0e1f6a506e0be01d57bc02ccc7ac5470))
+* **kiosk:** weekly totals on the History calendar ([#244](https://github.com/brombomb/swonal-ui/issues/244)) ([0a906fc](https://github.com/brombomb/swonal-ui/commit/0a906fc98dbd4ed87d4777fc71f0978b7bdb6a40))
+* **web:** the first key on the kiosk weight keypad replaces the shown weight ([#301](https://github.com/brombomb/swonal-ui/issues/301)) ([418e451](https://github.com/brombomb/swonal-ui/commit/418e451ce930d2abdb85fd4a37455c7aa947bd27))
+
+
+### Bug Fixes
+
+* **kiosk:** coach replies match what the kiosk did ([#275](https://github.com/brombomb/swonal-ui/issues/275)) ([745b4d9](https://github.com/brombomb/swonal-ui/commit/745b4d96ac0c773fca51cb021af2b6b8a7c6f6b4))
+* **kiosk:** hide the nav bar again when a History panel closes ([#286](https://github.com/brombomb/swonal-ui/issues/286)) ([6ea6659](https://github.com/brombomb/swonal-ui/commit/6ea6659a2897192645e6d9904eb27e9085bf654d))
+* **kiosk:** pay award repeats at the same rate as the ladder's last tier ([#287](https://github.com/brombomb/swonal-ui/issues/287)) ([6c1aaea](https://github.com/brombomb/swonal-ui/commit/6c1aaeab0aee28120499c711e97db0edef565bac))
+* **server-app:** Companion Voice offers heard commands as a tap ([#276](https://github.com/brombomb/swonal-ui/issues/276)) ([f2458f6](https://github.com/brombomb/swonal-ui/commit/f2458f6f5f0756f6f0883824dff16ef949ffb030))
+
 ## [2.32.0](https://github.com/brombomb/swonal-ui/compare/v2.31.1...v2.32.0) (2026-12-14)
 
 
