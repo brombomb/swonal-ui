@@ -2204,7 +2204,8 @@
                     android:paddingHorizontal="10dp">
 
                     <!-- Speaker icon + label: tap to mute / unmute the DEVICE volume. MainActivity widens
-                         its touch area to 48dp with a TouchDelegate on musicDock. -->
+                         its touch area to 48dp with a TouchDelegate on the view holding this row (musicDock, or the
+                         speaker-button popup). -->
                     <LinearLayout
                         android:id="@+id/btnDeviceMute"
                         android:layout_width="wrap_content"

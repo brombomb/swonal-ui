@@ -131,8 +131,11 @@ class MainActivity : AppCompatActivity() {
     private var deviceVolumeIconSilent: Boolean? = null
     /** Whether the DEVICE row last drew Silent Mode's lock (null = not drawn yet). */
     private var deviceVolumeHeldShown: Boolean? = null
-    /** The speaker icon's current 48dp touch area in musicDock coordinates, so a layout pass only rebuilds it on change. */
+    /** The speaker icon's current 48dp touch area in [deviceMuteTouchHost] coordinates, so a layout pass only rebuilds it on change. */
     private var deviceMuteTouchBounds: HitBounds? = null
+    /** The view holding the speaker icon's widened touch area: musicDock, or the speaker-button popup while the row is in it. */
+    private var deviceMuteTouchHost: ViewGroup? = null
+    private val deviceMuteTouchListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateDeviceMuteTouchTarget() }
     private val volumeKeys by lazy { VolumeKeyAdoption(app.deviceVolume) }
     private var statusDotAnimator: ObjectAnimator? = null
     private var inlineVoiceActive: Boolean = false
@@ -1223,47 +1226,65 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * The speaker icon is 34dp tall, inside the dock's row: a TouchDelegate on musicDock makes its touch
-     * area at least 48dp each way without moving anything. Rebuilt only when either view's layout changes.
+     * The speaker icon is 34dp tall. A TouchDelegate on the view holding the DEVICE row (musicDock, or the
+     * speaker-button popup while [AudioControlsPopup] has moved the row there) makes its touch area at
+     * least 48dp each way without moving anything. Rebuilt only when the row moves or a layout changes.
      */
     private fun installDeviceMuteTouchTarget() {
-        val listener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateDeviceMuteTouchTarget() }
-        binding.musicDock.addOnLayoutChangeListener(listener)
-        binding.btnDeviceMute.addOnLayoutChangeListener(listener)
+        binding.btnDeviceMute.addOnLayoutChangeListener(deviceMuteTouchListener)
+        binding.deviceVolumeRow.addOnLayoutChangeListener(deviceMuteTouchListener)
+        // The popup moves the row to another window and back: follow it to its new holder.
+        binding.deviceVolumeRow.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) = updateDeviceMuteTouchTarget()
+            override fun onViewDetachedFromWindow(v: View) = Unit
+        })
+        updateDeviceMuteTouchTarget()
     }
 
     private fun updateDeviceMuteTouchTarget() {
-        val dock = binding.musicDock
         val button = binding.btnDeviceMute
-        if (!isDescendantOf(button, dock) || button.width == 0 || button.height == 0) {
-            // Not laid out, or the row was moved out of the dock: no stale delegate pointing at it.
-            if (deviceMuteTouchBounds != null) {
+        val host = binding.deviceVolumeRow.parent as? ViewGroup
+        if (host !== deviceMuteTouchHost) {
+            // The row moved (dock to popup or back): no stale delegate left behind pointing at it.
+            deviceMuteTouchHost?.let { old ->
+                old.removeOnLayoutChangeListener(deviceMuteTouchListener)
+                if (deviceMuteTouchBounds != null) old.touchDelegate = null
+            }
+            deviceMuteTouchBounds = null
+            deviceMuteTouchHost = host
+            host?.addOnLayoutChangeListener(deviceMuteTouchListener)
+        }
+        if (host == null || !isDescendantOf(button, host) || button.width == 0 || button.height == 0 ||
+            host.width == 0 || host.height == 0
+        ) {
+            // Not laid out yet (its layout calls this again), or the row has no holder: no delegate.
+            if (host != null && deviceMuteTouchBounds != null) {
                 deviceMuteTouchBounds = null
-                dock.touchDelegate = null
+                host.touchDelegate = null
             }
             return
         }
         val rect = android.graphics.Rect(0, 0, button.width, button.height)
-        dock.offsetDescendantRectToMyCoords(button, rect)
+        host.offsetDescendantRectToMyCoords(button, rect)
         val bounds = TouchTargets.expandToMinimum(
             left = rect.left,
             top = rect.top,
             right = rect.right,
             bottom = rect.bottom,
             minSizePx = (MIN_TOUCH_TARGET_DP * resources.displayMetrics.density).roundToInt(),
-            containerWidth = dock.width,
-            containerHeight = dock.height
+            containerWidth = host.width,
+            containerHeight = host.height
         )
         if (bounds == deviceMuteTouchBounds) return
         deviceMuteTouchBounds = bounds
         rect.set(bounds.left, bounds.top, bounds.right, bounds.bottom)
         // Only while the icon is on screen: a GONE row isn't laid out again and keeps its old bounds, and an
-        // INVISIBLE one (or a hidden parent) keeps its space with nothing to see, so a tap on dock space where
-        // the icon was would otherwise toggle mute unseen.
-        dock.touchDelegate = object : android.view.TouchDelegate(rect, button) {
+        // INVISIBLE one (or a hidden parent) keeps its space with nothing to see, so a tap on space where the
+        // icon was would otherwise toggle mute unseen.
+        host.touchDelegate = object : android.view.TouchDelegate(rect, button) {
             override fun onTouchEvent(event: MotionEvent): Boolean {
                 if (button.isShown) return super.onTouchEvent(event)
-                // Hidden: deliver nothing, and the dock handles the tap as if there were no delegate. A
+                // Hidden: deliver nothing, and the holder handles the tap as if there were no delegate. A
                 // gesture this delegate sent to the icon (hidden after its DOWN) gets a cancel instead, so it
                 // ends without a click; a cancel to an idle icon is harmless.
                 val cancel = MotionEvent.obtain(event)

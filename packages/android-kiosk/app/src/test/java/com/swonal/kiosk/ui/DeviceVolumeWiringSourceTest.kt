@@ -181,6 +181,34 @@ class DeviceVolumeWiringSourceTest {
     }
 
     @Test
+    fun `the widened mute touch area follows the row into the speaker-button popup`() {
+        val main = source("com/swonal/kiosk/ui/MainActivity.kt")
+        val start = main.indexOf("private fun updateDeviceMuteTouchTarget()")
+        assertTrue(start >= 0, "no updateDeviceMuteTouchTarget() in MainActivity")
+        val end = main.indexOf("\n    }\n", start)
+        assertTrue(end > start, "can't find the end of updateDeviceMuteTouchTarget()")
+        val body = main.substring(start, end)
+        // The popup holds the row, and its padding gives room for 48dp; a delegate fixed on musicDock
+        // leaves the icon at 34dp there.
+        assertTrue(
+            Regex("val host = binding\\.deviceVolumeRow\\.parent as\\? ViewGroup").containsMatchIn(body),
+            "the widened area isn't put on whatever view holds the DEVICE row"
+        )
+        assertTrue(Regex("host\\.touchDelegate = object").containsMatchIn(body), "the delegate isn't installed on the row's holder")
+        assertFalse(Regex("(dock|musicDock)\\.touchDelegate = object").containsMatchIn(body), "the delegate is still tied to musicDock")
+        // Moving the row clears the old holder's delegate.
+        assertTrue(Regex("old\\.touchDelegate = null").containsMatchIn(body), "the previous holder keeps a stale delegate")
+        // The row changes window when it moves, so the move itself rebuilds the area.
+        assertTrue(
+            Regex("deviceVolumeRow\\.addOnAttachStateChangeListener\\(").containsMatchIn(main),
+            "moving the row into or out of the popup doesn't rebuild the widened area"
+        )
+        // The popup must hold the row itself (not a wrapper only as tall as the row) for this to work.
+        val popup = source("com/swonal/kiosk/ui/AudioControlsPopup.kt")
+        assertTrue(Regex("container\\.addView\\(\\s*row,").containsMatchIn(popup), "the popup no longer holds the row directly")
+    }
+
+    @Test
     fun `the safety cue plays on the alarm stream while the Tonal is silent, and nothing else does`() {
         val main = source("com/swonal/kiosk/ui/MainActivity.kt")
         // The repository's cues go through the one helper, which asks the controller.

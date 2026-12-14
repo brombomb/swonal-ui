@@ -546,6 +546,28 @@ class DeviceVolumeControllerTest {
     }
 
     @Test
+    fun `a key change Android refused to adopt mid-press is adopted on key-up`() {
+        val prefs = prefs()
+        val volumes = FakeStreamVolumes(musicIndex = 7)
+        val controller = DeviceVolumeController(volumes, prefs)
+        controller.restore()
+        val keys = VolumeKeyAdoption(controller)
+
+        keys.beforeKey(pressStart = true)
+        volumes.current[music] = 8 // the system handled volume up
+        volumes.failMaxReads = true // the adoption's range read is refused
+        keys.afterKey(pressEnded = false)
+        assertEquals(7, prefs.deviceVolumeIndex)
+
+        volumes.failMaxReads = false // reads recover before the key is released
+        keys.beforeKey(pressStart = false)
+        keys.afterKey(pressEnded = true)
+
+        assertEquals(8, prefs.deviceVolumeIndex)
+        assertEquals(8, controller.state.value.savedIndex)
+    }
+
+    @Test
     fun `a key-up without its key-down adopts nothing`() {
         val prefs = prefs()
         val volumes = FakeStreamVolumes(musicIndex = 7)

@@ -161,15 +161,19 @@ class DeviceVolumeController(
      * raise. While Silent Mode holds the Tonal silent, any change (a key, or a raise the volume-changed
      * receiver reports) is undone instead: 0 goes back on the stream, even before a level is known, and
      * nothing is saved.
+     *
+     * Returns false when Android refused a read, so nothing was saved and the caller may try again;
+     * true once the stream's level is the saved one (or, while held, once the hold's 0 was put back:
+     * there is nothing to adopt then).
      */
-    fun adoptCurrentLevel() {
+    fun adoptCurrentLevel(): Boolean {
         if (_state.value.silentHold) {
             applyToStreams(_state.value)
-            return
+            return true
         }
-        val current = readIndex() ?: return
-        if (known && current == _state.value.effectiveIndex) return
-        val max = readMaxOrNull() ?: return
+        val current = readIndex() ?: return false
+        if (known && current == _state.value.effectiveIndex) return true
+        val max = readMaxOrNull() ?: return false
         // restore() never got far enough to load the saved last audible level: load it now, so
         // adopting a key press doesn't overwrite it with nothing.
         if (!known && prefs.deviceVolumeIndex != DeviceVolumePolicy.NONE) {
@@ -184,6 +188,7 @@ class DeviceVolumeController(
         persist(next)
         mirrorSystem(next.effectiveIndex, max)
         publish(next)
+        return true
     }
 
     /**
