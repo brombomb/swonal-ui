@@ -2930,8 +2930,9 @@ class MotorBridge:
         arm-sensor queries) or the latest write is unconfirmed, the disengage is sent again and
         the board must confirm it first; a disengage write failure seen by then raises
         DisengageNotConfirmedError, as does an unconfirmed re-send. The latch is known only from
-        samples, as for every load change (see _check_disengaged_for_load()), and swolectl has no write that applies only while the
-        board is off: a press after the last sample can engage the board before the write lands.
+        samples, as for every load change (see _check_disengaged_for_load()), and swolectl has no
+        write that applies only while the board is off: a press after the last sample can engage
+        the board before the write lands.
         The write then changes that engaged load to the configured minimum, which is no more
         than any load the daemon itself sends (only a profile left by another writer, e.g. Stock,
         below a raised minimum, is raised by it). Once the write has returned, the latch is
@@ -3011,9 +3012,9 @@ class MotorBridge:
         return True
 
     async def _disengage_if_latched_on(self, when: str) -> None:
-        """If the newest latch sample reads on (e.g. a handle button the firmware handles),
-        disengage and wait for the board to confirm it, for _write_bring_up_profile() (caller
-        holds _cmd_lock). Raises DisengageNotConfirmedError if the disengage isn't confirmed or
+        """If the newest latch sample reads on (e.g. a handle button the firmware handles), or
+        the shared record doesn't confirm the latest disengage write (see below), disengage and
+        wait for the board to confirm it, for _write_bring_up_profile() (caller holds _cmd_lock). Raises DisengageNotConfirmedError if the disengage isn't confirmed or
         the latch still reads on after it.
 
         Like a bring-up that starts with the weight possibly on, it bumps _off_epoch, before the

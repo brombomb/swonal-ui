@@ -2411,12 +2411,23 @@ def test_shutdown_drains_record_writes_even_when_the_port_release_fails(monkeypa
         lambda mock_mode=False: MagicMock(start=AsyncMock(), stop=AsyncMock()),
     )
     _stall(monkeypatch, "_write_json_atomically", release)
+    saved = threading.Event()
+    stalled_save = motor_bridge_mod._write_json_atomically
+
+    def save_then_mark(*args, **kwargs):
+        try:
+            return stalled_save(*args, **kwargs)
+        finally:
+            saved.set()
+
+    monkeypatch.setattr(motor_bridge_mod, "_write_json_atomically", save_then_mark)
     try:
         with pytest.raises(OSError, match="Input/output error"):
             with TestClient(daemon_main.app):
                 pass  # the cold start's save stays stalled until the shutdown's drain
         assert drains == [False]  # the drain ran, and found the save still stalled
-        assert not record_path.exists()  # the deletion queued behind it finished in the drain
+        assert saved.is_set()  # the drain waited for the save it released
+        assert not record_path.exists()  # and for the deletion queued behind it
     finally:
         release.set()  # bounded fallback: never leave the stalled save waiting
 
