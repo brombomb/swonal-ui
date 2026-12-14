@@ -370,6 +370,67 @@ class AutoAdjustRepositoryTest {
     }
 
     /**
+     * Work-In: Alex logs a typed 40 lb Row set, and Sam (Auto-Adjust ON, 33 lb remembered for the next step, an AUTO
+     * Bench step at 10 reps, with no Bench best) lifts next. Sam's setting can't be read while [samReadFails] is
+     * set, so Sam's weight for that step, worked out as the set is logged, is held at the lowest. Returns once the
+     * step shows for Sam at the lowest weight.
+     */
+    private fun partnerAutoStepHeldAtTheLog(samReadFails: AtomicBoolean) {
+        runBlocking { repo.localEngine.setAutoAdjustWeights("u-sam", true) }
+        remember(ExercisePref("u-sam", BENCH, 33.0, scope = ExercisePref.routineScope(10)))
+        repo.beforeAutoAdjustReadForTest = { if (samReadFails.get()) throw java.io.IOException("read failed") }
+        assertNull(repo.autoAdjustKnownForTest("u-sam"))
+        frame(on = false, lb = 50.0)
+        startRowThenAutoBench()
+        repo.setPartnerMode(true, "u-sam")
+        awaitTrue("Work In") { repo.uiStateFlow.value.sessionState.partnerModeEnabled }
+        lift(reps = 10, lb = 40.0)
+        // The screen shows Sam by the advance, as the kiosk's session mirror does once the rotation is made (this
+        // repository isn't started, so the test mirrors it)
+        repo.beforeLogSetAdvanceForTest = {
+            repo.beforeLogSetAdvanceForTest = null
+            repo.mirrorSessionStateForTest()
+        }
+        repo.logCompletedSet(10)
+        awaitTrue("advanced") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        assertEquals("u-sam", repo.uiStateFlow.value.activeUser?.id)
+        awaitTrue("told") { AUTO_WEIGHT_STILL_READING in messages }
+        awaitTrue("lowest weight") { telemetry().targetWeightLb == lowestLb() }
+    }
+
+    @Test
+    fun `a Work-In partner's AUTO step held as the set is logged loads their AUTO weight once it can be read`() {
+        val samReadFails = AtomicBoolean(true)
+        partnerAutoStepHeldAtTheLog(samReadFails)
+        samReadFails.set(false)
+        // The retries wait 0.5, 1, 2 and 4 s
+        awaitTrue("Sam's AUTO weight", timeoutMs = 10_000) { telemetry().targetWeightLb == 33.0 }
+        assertTrue(AUTO_WEIGHT_UNREADABLE !in messages, "$messages")
+    }
+
+    @Test
+    fun `a Work-In partner's AUTO step that can't be read is told so, and its set lifted at the lowest saves nothing`() {
+        val samReadFails = AtomicBoolean(true)
+        partnerAutoStepHeldAtTheLog(samReadFails)
+        awaitTrue("told it couldn't be read", timeoutMs = 15_000) { AUTO_WEIGHT_UNREADABLE in messages }
+        assertEquals(lowestLb(), telemetry().targetWeightLb)
+        // Sam's setting is read after all, before the set is logged: the held step loads nothing late
+        samReadFails.set(false)
+        runBlocking { repo.refreshAppState() }
+        awaitTrue("Sam's setting read") { repo.autoAdjustKnownForTest("u-sam") == true }
+        assertEquals(lowestLb(), telemetry().targetWeightLb)
+        // Sam lifts the step at the lowest weight, all 10 reps, and logs it: it adjusts nothing, so the saved
+        // 33 lb stays (one adjusted from the lowest would replace it)
+        val logFinished = AtomicBoolean(false)
+        repo.beforeLogSetFinishForTest = { logFinished.set(true) }
+        lift(reps = 10, lb = lowestLb())
+        repo.logCompletedSet(10)
+        awaitTrue("logged") { logFinished.get() }
+        drainSaves()
+        assertEquals(33.0, savedPref("u-sam", BENCH, ExercisePref.routineScope(10))?.weightLb)
+    }
+
+    /**
      * Alex (Auto-Adjust ON, a 100 lb x 5 Bench best, nothing remembered at 12 reps) starts a routine: a fixed 40 lb
      * Bench step at 10 reps, then [autoSets] AUTO Bench sets at 12. The records shown stop being Alex's (as while a
      * read of them is out; the kiosk's own reads of them wait for [recordsMayLoad]) and Alex goes on to the AUTO step:

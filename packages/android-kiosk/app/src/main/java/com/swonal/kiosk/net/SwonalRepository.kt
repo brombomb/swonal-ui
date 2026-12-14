@@ -6867,6 +6867,9 @@ class SwonalRepository(
      */
     private val heldAutoLoadSeq = AtomicLong(0L)
 
+    /** Unit tests only: shows the engine's session state, as [start]'s collector does (a test that doesn't start). */
+    internal fun mirrorSessionStateForTest() = _uiStateFlow.update { it.copy(sessionState = localEngine.getSessionState()) }
+
     /** Unit tests only: how many weight changes the lifter made by hand ([noteLifterWeightChange]). */
     internal fun lifterWeightChangesForTest(): Long = lifterWeightChangeSeq.get()
 
@@ -7276,11 +7279,32 @@ class SwonalRepository(
      * Auto-Adjust setting and, for an AUTO step with it ON, their own records are read first, as a
      * workout start does for its lifter. Never suspends under [telemetryLock].
      */
-    private suspend fun routineStepWeightFor(userId: String, step: RoutineStep): Double {
+    private suspend fun routineStepWeightFor(userId: String, step: RoutineStep, onHeld: () -> Unit = {}): Double {
         if (!step.autoWeight) return step.targetWeightLb
         val prs = if (autoAdjustFor(userId)) runCatchingCancellable { localEngine.getPrs(userId) }.getOrNull() else null
-        return synchronized(telemetryLock) { routineStepWeightLocked(userId, step, prs) }
+        return synchronized(telemetryLock) {
+            routineStepWeightLocked(userId, step, prs).also {
+                // Held at the lowest ([autoWeightUnreadLocked]) for a step not shown yet: dropped before it shows
+                if (autoWeightHolds.any { held -> held.isFor(userId, step) }) onHeld()
+            }
+        }
     }
+
+    /**
+     * Under [telemetryLock], as a Work-In partner's next step shows: its AUTO weight for them was held at the lowest
+     * when the set was logged ([routineStepWeightFor]), before the step showed, so that hold was dropped. Held again
+     * as the solo path's is, for the step shown: it loads once known, through [loadAutoWeightHeldLocked] and its
+     * checks (the weight off, no reps, not set by hand since), or ends as unreadable with the step's mark.
+     */
+    private fun holdPartnerAutoStepLocked(userId: String, step: RoutineStep) {
+        if (autoWeightUnknownLocked(userId, step.exerciseId, step.targetReps)) {
+            autoWeightUnreadLocked(userId, step)
+            return
+        }
+        if (autoWeightHolds.none { it.isFor(userId, step) }) autoWeightHolds += AutoWeightHeld(userId, step, lifterWeightChangeSeq.get())
+        loadAutoWeightHeldLocked()
+    }
+
     /**
      * After a set is logged: tells the lifter how Auto-Adjust changed their weight for [lift] (an AUTO step),
      * as "Next set" when the next set loads it ([nextStep], the same lifter next), else naming the exercise.
@@ -9895,8 +9919,12 @@ class SwonalRepository(
             val loggedModifierPct = lifted?.modifierPct ?: loadShown.modifierPct
             // A routine's next step, for a Work-In partner's weight: the exercise, mode and % they lift
             // next, and its weight for them (a fixed step's typed weight, an AUTO step's for that lifter).
+            // Whose AUTO weight for it that lookup held at the lowest, not read yet: held again once the step shows.
+            var partnerNextStepHeldFor: String? = null
             val partnerNextStep = loggedSteps.getOrNull(loggedIdx + 1)?.let { next ->
-                PartnerNextStep(next.exerciseId, next.mode, next.modifierPct) { partnerId -> routineStepWeightFor(partnerId, next) }
+                PartnerNextStep(next.exerciseId, next.mode, next.modifierPct) { partnerId ->
+                    routineStepWeightFor(partnerId, next) { partnerNextStepHeldFor = partnerId }
+                }
             }
             beforeSetSaveForTest?.invoke()
             val resp = runCatching {
@@ -10294,6 +10322,9 @@ class SwonalRepository(
                                     noteChangeAttachment()
                                     // The next step shows: a tap from now on is for it.
                                     countCommitted()
+                                    // The partner's AUTO weight for it, held when the set was logged: held again now
+                                    partnerNextStepHeldFor?.takeIf { forPartner && partnerNextStepLoad != null && it == rotation?.rotatedToUserId }
+                                        ?.let { holdPartnerAutoStepLocked(it, nextStep) }
                                 } else if (needsOffAtSend) {
                                     // Sent, but a step change was asked for meanwhile: don't leave
                                     // the next step's attachment and load on under the step shown.
