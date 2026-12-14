@@ -21,4 +21,13 @@ class TelemetryFrameCounter {
     }
 
     fun snapshot(): Snapshot = synchronized(lock) { Snapshot(frames, offRun) }
+
+    companion object {
+        /**
+         * Whether any frame recorded between [since] and [now] read the weight on, however briefly:
+         * every frame counts, so an on-then-off pulse between two readings isn't missed. (If they
+         * all read off, the off run covers at least those frames.)
+         */
+        fun weightOnBetween(since: Snapshot, now: Snapshot): Boolean = now.offRun < now.frames - since.frames
+    }
 }

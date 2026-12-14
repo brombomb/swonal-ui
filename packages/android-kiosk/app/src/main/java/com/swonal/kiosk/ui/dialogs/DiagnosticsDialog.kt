@@ -124,8 +124,8 @@ class DiagnosticsDialog : BaseSwonalDialog() {
                     Toast.makeText(requireContext(), "Disengage weight before switching to Stock mode", Toast.LENGTH_SHORT).show()
                     return@launch
                 }
-                StockOverlayService.start(requireContext())
-                repo.switchToStockMode()
+                // Only once the hand-off went through (it can be refused, e.g. during a Restart).
+                if (repo.switchToStockMode() && isAdded) StockOverlayService.start(requireContext())
             }
         }.apply {
             layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f)
