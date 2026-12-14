@@ -114,6 +114,7 @@ class ProfileBoard:
         self.on_configure = None  # called before a profile write is applied
         self.on_send_raw = None  # called on each raw write (the arm-sensor queries)
         self.on_disable = None  # called after a disengage write is logged, before it applies
+        self.streaming = True  # False: the reader stays up but no new sample arrives
         self.read_only = False  # swolectl's SafetyPolicy refuses every motor command
         self.broken = False
         self.closed = False
@@ -149,7 +150,8 @@ class ProfileBoard:
 
     def _stream(self) -> None:
         while not self._stop.wait(0.02):
-            self._new_sample()
+            if self.streaming:
+                self._new_sample()
 
     def _write(self, what) -> None:
         self.log.append((self.name, what))
@@ -735,8 +737,7 @@ async def test_a_weight_off_returning_during_a_cancelled_re_init_keeps_it_possib
 
         def hold_the_weight_off():
             board.disable_takes_effect = True  # this one takes: its own sample reads off
-            board._stop.set()  # ... and no sample comes after it
-            board._thread.join(timeout=1.0)
+            board.streaming = False  # ... and no sample comes after it (the link stays up)
             held.set()
             go_on.wait(5.0)
 
