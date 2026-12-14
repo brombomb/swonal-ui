@@ -2,6 +2,23 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.32.0](https://github.com/brombomb/swonal-ui/compare/v2.31.1...v2.32.0) (2026-12-14)
+
+
+### New Features
+
+* **kiosk:** per-profile Workout Screen settings to show, compact or hide optional cards ([#196](https://github.com/brombomb/swonal-ui/issues/196)) ([91c3e95](https://github.com/brombomb/swonal-ui/commit/91c3e95244848260c50748b7b831ea2f65cc305b))
+* **kiosk:** read a lifter's Strength Score ([#263](https://github.com/brombomb/swonal-ui/issues/263)) ([1a757b4](https://github.com/brombomb/swonal-ui/commit/1a757b422162f594e4a672e80735c400bc2f91c3))
+* **kiosk:** Strength Score line in the post-workout summary ([#264](https://github.com/brombomb/swonal-ui/issues/264)) ([0232f0d](https://github.com/brombomb/swonal-ui/commit/0232f0dcab6cf90386e7cf5929db2bf8757e4f28))
+* **kiosk:** Strength Score on the profile pill ([#265](https://github.com/brombomb/swonal-ui/issues/265)) ([a39865e](https://github.com/brombomb/swonal-ui/commit/a39865e4beffde7f4a847663fd651686410d78cb))
+
+
+### Bug Fixes
+
+* **daemon:** fault and send WEIGHT OFF when telemetry frames keep failing ([#240](https://github.com/brombomb/swonal-ui/issues/240)) ([c923d97](https://github.com/brombomb/swonal-ui/commit/c923d97d254df739e0d2aea0b702c211770aa95a))
+* **daemon:** restart a daemon whose telemetry loop stops ticking ([#254](https://github.com/brombomb/swonal-ui/issues/254)) ([c0a9946](https://github.com/brombomb/swonal-ui/commit/c0a9946bd04d3787c0edce50f67972e66de5b5ed))
+* **kiosk:** allow Restart when the motor software isn't answering ([#243](https://github.com/brombomb/swonal-ui/issues/243)) ([c30c358](https://github.com/brombomb/swonal-ui/commit/c30c3581ec319cdb02a133848b50084281ced983))
+
 ## [2.31.1](https://github.com/brombomb/swonal-ui/compare/v2.31.0...v2.31.1) (2026-12-12)
 
 
