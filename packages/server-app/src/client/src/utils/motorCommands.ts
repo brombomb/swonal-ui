@@ -48,6 +48,27 @@ export function loadForExercise(
   return { weightLb: OFF_TONAL_WEIGHT_LB, mode: 'standard', modifierPct: 0 };
 }
 
+/** Weight On on a move done off the Tonal: refused, nothing sent (WEIGHT OFF is never refused). */
+export const OFF_TONAL_WEIGHT_ON_REFUSED =
+  'This move is done off the Tonal, so Weight On is off. Log your reps and the weight you used.';
+
+/** The lifter's own weight, mode or coach load on a move done off the Tonal: the motor gets its lowest weight only. */
+export const OFF_TONAL_MOTOR_LOWEST = 'This move is done off the Tonal, so the motor stays at its lowest weight.';
+
+/**
+ * The weight a set of [exercise] is logged at from this client: on a move done off the Tonal the step's own weight (the
+ * one to pick up; the motor only ever had its lowest), else [motorTargetLb] as before. In a Free Lift off the Tonal there
+ * is no step weight, so it is the motor's.
+ */
+export function loggedWeightLb(
+  exercise: Pick<Exercise, 'place'> | null | undefined,
+  step: Pick<RoutineStep, 'targetWeightLb'> | null | undefined,
+  motorTargetLb: number
+): number {
+  if (!isOffTonal(exercise) || !step || !(step.targetWeightLb >= OFF_TONAL_WEIGHT_LB)) return motorTargetLb;
+  return step.targetWeightLb;
+}
+
 /** The load a routine [step] asks for: its weight, mode and modifier, and for an AUTO step what picks the lifter's. */
 export function routineStepLoad(
   step: Pick<RoutineStep, 'targetWeightLb' | 'mode' | 'modifierPct' | 'autoWeight' | 'exerciseId' | 'targetReps'>,

@@ -311,8 +311,9 @@ class OffTonalStepTest {
     fun `an off-Tonal step loads only the lowest weight, and the next Tonal step its own`() = withRepo {
         startRoutine("Dumbbell Curl" to 40.0, "Bench Press" to 45.0)
         assertTrue(repo.offTonalShown())
-        assertEquals(listOf(5.0), weightsSent(), "never the curl's 40 lb")
-        assertEquals("standard", commands("set_weight").last()["profile"]!!.jsonPrimitive.content)
+        // The seed's first exercise, shown before the start, is the curl too: every load is the lowest weight.
+        assertTrue(weightsSent().all { it == 5.0 }, "never the curl's 40 lb: ${weightsSent()}")
+        assertTrue(commands("set_weight").all { it["profile"]!!.jsonPrimitive.content == "standard" })
         awaitTrue("the daemon holds button engages") { offTonalHolds().lastOrNull() == true }
 
         clearCommands()
@@ -327,6 +328,28 @@ class OffTonalStepTest {
         repo.stepRoutine(-1)
         awaitTrue("the curl step loads the lowest weight") { weightsSent() == listOf(5.0) }
         awaitTrue("held again") { offTonalHolds().lastOrNull() == true }
+    }
+
+    @Test
+    fun `a logged Tonal set advances to an off-Tonal step at the lowest weight`() = withRepo {
+        startRoutine("Bench Press" to 45.0, "Dumbbell Curl" to 40.0)
+        clearCommands()
+        repo.logCompletedSet(10)
+        awaitTrue("advanced to the curl") { repo.uiStateFlow.value.currentStepIdx == 1 && weightsSent().isNotEmpty() }
+        assertEquals(listOf(5.0), weightsSent(), "never the curl's 40 lb")
+        awaitTrue("held") { offTonalHolds().lastOrNull() == true }
+    }
+
+    @Test
+    fun `a load that reaches the motor while an off-Tonal step is shown is put back to the lowest weight`() = withRepo {
+        startRoutine("Dumbbell Curl" to 40.0)
+        clearCommands()
+        // Say a lifter's tap raced the step change, or an older phone loaded its step: the motor reads 60 lb.
+        motor.weightLb = 60.0
+        awaitTrue("the kiosk sends the lowest weight again") { weightsSent().contains(5.0) }
+        awaitTrue("the motor is back at 5 lb") { motor.weightLb == 5.0 }
+        delay(1_500)
+        assertEquals(listOf(5.0), weightsSent(), "once, not on every frame")
     }
 
     @Test
@@ -380,8 +403,11 @@ class OffTonalStepTest {
         clearCommands()
         val replies = Collections.synchronizedList(mutableListOf<StepLoadStatus>())
         repo.applyRemoteStepLoad("load-1", null, 80.0, "standard", 0, "u-alex") { replies += it }
-        awaitTrue("the step load went out") { weightsSent().isNotEmpty() }
-        assertEquals(listOf(5.0), weightsSent())
+        awaitTrue("the step load is answered") { replies.isNotEmpty() }
+        delay(1_500)
+        // The motor already has the lowest weight, so nothing (or only that) goes out; never 80 lb.
+        assertTrue(weightsSent().all { it == 5.0 }, "${weightsSent()}")
+        assertEquals(5.0, motor.weightLb)
     }
 
     @Test
@@ -436,12 +462,15 @@ class OffTonalStepTest {
 
     @Test
     fun `a set counted on the cables is still asked about off the Tonal, and a release logs nothing`() = withRepo {
-        startRoutine("Dumbbell Curl" to 40.0)
-        // The board engaged by itself on a handle press and counted a few pulls: nothing is auto-logged.
+        startRoutine("Dumbbell Curl" to 40.0, "Bench Press" to 45.0)
+        // The board engaged by itself on a handle press and counted the whole rep goal: a release would auto-log that
+        // on a Tonal step, but nothing is logged here.
         streaming.set(false)
         delay(100)
-        repo.handleLocalTelemetryFrame(com.swonal.kiosk.model.TelemetryFrame(weightEnabled = true, targetWeightLb = 5.0, repCount = 3))
-        repo.handleLocalTelemetryFrame(com.swonal.kiosk.model.TelemetryFrame(weightEnabled = false, targetWeightLb = 5.0, repCount = 3))
+        for (reps in 1..10) {
+            repo.handleLocalTelemetryFrame(com.swonal.kiosk.model.TelemetryFrame(weightEnabled = true, targetWeightLb = 5.0, repCount = reps))
+        }
+        repo.handleLocalTelemetryFrame(com.swonal.kiosk.model.TelemetryFrame(weightEnabled = false, targetWeightLb = 5.0, repCount = 10))
         streaming.set(true)
         delay(500)
         assertEquals(0, setsLogged().size, "a release never logs an off-Tonal set")
@@ -455,8 +484,22 @@ class OffTonalStepTest {
     }
 
     @Test
+    fun `the same release on a Tonal step auto-logs, as before`() = withRepo {
+        startRoutine("Bench Press" to 45.0, "Bench Press" to 45.0)
+        streaming.set(false)
+        delay(100)
+        for (reps in 1..10) {
+            repo.handleLocalTelemetryFrame(com.swonal.kiosk.model.TelemetryFrame(weightEnabled = true, targetWeightLb = 45.0, repCount = reps))
+        }
+        repo.handleLocalTelemetryFrame(com.swonal.kiosk.model.TelemetryFrame(weightEnabled = false, targetWeightLb = 45.0, repCount = 10))
+        streaming.set(true)
+        awaitTrue("the release auto-logs the bench set") { runBlocking { setsLogged().size } == 1 }
+    }
+
+    @Test
     fun `a Tonal step still logs without asking`() = withRepo {
-        startRoutine("Bench Press" to 45.0)
+        // Two steps, so the workout (and its session) is still on once the first set is logged.
+        startRoutine("Bench Press" to 45.0, "Bench Press" to 45.0)
         repo.logCompletedSet(10)
         awaitTrue("logged") { runBlocking { setsLogged().size } == 1 }
         assertEquals(45.0, setsLogged().single().weightLb)

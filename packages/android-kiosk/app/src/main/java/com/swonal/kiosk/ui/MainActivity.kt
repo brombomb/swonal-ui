@@ -1661,7 +1661,7 @@ class MainActivity : AppCompatActivity() {
         val pr1Rm = ui.activeExercisePr?.oneRepMaxEst
         // Off the Tonal the dial only ever shows the motor's lowest weight: say so, with the step's own weight as the
         // one to pick up (dumbbells, a kettlebell), when there is one.
-        val offTonalStep = if (OffTonal.isOffTonal(ui.activeExercise)) ui.currentStep else null
+        val offTonalStep = if (OffTonal.isOffTonal(ui.activeExercise)) ui.currentStep?.takeIf { it.targetWeightLb > 0.0 } else null
         val centerInfo = when {
             OffTonal.isOffTonal(ui.activeExercise) -> if (offTonalStep != null) {
                 "OFF THE TONAL · TARGET ${Units.formatCompactWeight(offTonalStep.targetWeightLb, unit)} ${if (Units.isKg(unit)) "KG" else "LB"}"

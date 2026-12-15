@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   isOffTonal,
   loadForExercise,
+  loggedWeightLb,
   OFF_TONAL_WEIGHT_LB,
   routineStepLoad,
   stepLoadMessage,
@@ -73,5 +74,45 @@ describe('the web client wiring', () => {
   it('asks for a load on a Free Lift pick or step even with nothing to suggest', () => {
     expect(hook).toContain("loadForExercise(exercise, suggested !== null ? { weightLb: suggested, mode: 'standard', modifierPct: 0 } : null)");
     expect(hook).toContain('sendStepIntent(nextEx.accessory, loadForExercise(nextEx, null), activeUser?.id);');
+  });
+});
+
+describe('the weight a set off the Tonal is logged at from the web client', () => {
+  it("is the step's own weight, not the motor's lowest", () => {
+    expect(loggedWeightLb({ place: 'off-tonal' }, { targetWeightLb: 35 }, 5)).toBe(35);
+  });
+
+  it("stays the motor's in a Free Lift (no step), on a Tonal move, or with no usable step weight", () => {
+    expect(loggedWeightLb({ place: 'off-tonal' }, null, 5)).toBe(5);
+    expect(loggedWeightLb({ place: 'tonal' }, { targetWeightLb: 35 }, 60)).toBe(60);
+    expect(loggedWeightLb({ place: 'off-tonal' }, { targetWeightLb: 0 }, 5)).toBe(5);
+  });
+});
+
+describe("the web client's own weight controls off the Tonal", () => {
+  const hook = fs
+    .readFileSync(path.resolve(__dirname, '../src/client/src/hooks/useSwonalState.ts'), 'utf8')
+    .replace(/\r\n/g, '\n');
+  const body = (name: string) => {
+    const start = hook.indexOf(`const ${name} = useCallback(`);
+    expect(start).toBeGreaterThanOrEqual(0);
+    return hook.slice(start, hook.indexOf('\n  );', start));
+  };
+
+  it('sends only the lowest weight for a dial or mode change, and refuses a coach load', () => {
+    expect(body('setWeight')).toMatch(
+      /if \(isOffTonal\(activeExercise\)\) \{\s*showMotorNotice\(OFF_TONAL_MOTOR_LOWEST\);\s*weightLb = OFF_TONAL_WEIGHT_LB;\s*profile = 'standard';\s*modifierPct = 0;\s*\}\s*return sendWs\(setWeightMessage\(weightLb, profile, modifierPct\)\);/
+    );
+    expect(body('setCoachWeight')).toMatch(/if \(isOffTonal\(activeExercise\)\) \{\s*showMotorNotice\(OFF_TONAL_MOTOR_LOWEST\);\s*return false;/);
+  });
+
+  it('refuses Weight On but never WEIGHT OFF', () => {
+    expect(body('toggleWeight')).toMatch(/if \(isOffTonal\(activeExercise\) && !telemetry\.weight_enabled\) \{\s*showMotorNotice\(OFF_TONAL_WEIGHT_ON_REFUSED\);\s*return false;/);
+    expect(body('setWeightEnabled')).toMatch(/if \(enabled && isOffTonal\(activeExercise\)\) \{\s*showMotorNotice\(OFF_TONAL_WEIGHT_ON_REFUSED\);\s*return false;/);
+  });
+
+  it("logs a set at the step's own weight, in standard", () => {
+    expect(hook).toContain('weightLb: loggedWeightLb(activeExercise, currentStep, telemetry.target_weight_lb),');
+    expect(hook).toContain("mode: isOffTonal(activeExercise) ? 'standard' : telemetry.profile_mode,");
   });
 });

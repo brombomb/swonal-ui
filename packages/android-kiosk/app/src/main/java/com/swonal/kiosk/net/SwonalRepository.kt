@@ -3059,6 +3059,7 @@ class SwonalRepository(
                 settleRemoteStepLoad(frame, live = true)
                 resendHeldStepWeightLocked(frame, sourceSwitched, arrivedAtMs)
                 applyHeldServerExercise()
+                keepOffTonalAtLowestLocked(frame)
             }
             _vbtFlow.value = vbtTracker.update(frame)
 
@@ -5697,8 +5698,8 @@ class SwonalRepository(
     /** [exerciseId]: the exercise a load is for (null: none known, so not off-Tonal). */
     private class LoadTarget(val exerciseId: String?)
 
-    /** Runs [block] with loads worked out for [exerciseId] ([loadTarget]); it must not suspend. */
-    private inline fun <T> loadingFor(exerciseId: String?, block: () -> T): T {
+    /** Runs [block] with loads worked out for [exerciseId] ([loadTarget]); not inline, so [block] can't suspend. */
+    private fun <T> loadingFor(exerciseId: String?, block: () -> T): T {
         val before = loadTarget.get()
         loadTarget.set(LoadTarget(exerciseId))
         try {
@@ -5730,6 +5731,28 @@ class SwonalRepository(
      */
     private fun syncOffTonalHoldLocked(early: Boolean = false) {
         localDaemon.setOffTonalStep(early || offTonalShown())
+    }
+
+    /** When the lowest weight last went out for an off-Tonal exercise (monotonic ms); see [keepOffTonalAtLowestLocked]. */
+    @Volatile
+    private var offTonalCorrectedAtMs = Long.MIN_VALUE / 2
+
+    /**
+     * Under [telemetryLock], for a live [frame]: while an off-Tonal exercise is shown, the motor is kept at its lowest
+     * weight. If the frame reads another load with the weight off (a load that went out but whose change wasn't shown,
+     * a lifter's tap that raced a step change, an older phone's step load, the exercise's place edited while shown),
+     * the lowest weight goes out again, at most once a second. Never while the weight may be on or the board link is
+     * down: WEIGHT OFF and the daemon's hold are what cover that.
+     */
+    private fun keepOffTonalAtLowestLocked(frame: TelemetryFrame) {
+        if (!offTonalShown()) return
+        val minLb = _uiStateFlow.value.weightLimits.minLb
+        if (frame.targetWeightLb == minLb && frame.profileMode.equals(STANDARD_PROFILE, ignoreCase = true) && frame.modifierPct == 0) return
+        if (frame.weightEnabled || frame.linkLost || isWeightCurrentlyEngaged() || motorBoardLinkLost() || loadBlockedNow()) return
+        val now = monotonicNowMs()
+        if (now - offTonalCorrectedAtMs < OFF_TONAL_CORRECTION_INTERVAL_MS) return
+        offTonalCorrectedAtMs = now
+        setWeight(minLb, STANDARD_PROFILE, 0, allowWhileEngaged = false, owedIfLinkLost = false, byLifter = false)
     }
 
     /**
@@ -5846,6 +5869,9 @@ class SwonalRepository(
                 ?: serverWs?.takeIf { canSendMotorViaServer() && sendWeightOn(it, viaLocal = false, command, requireDisengaged) }
             sentOn?.let { noteWeightSent(it, atMs, command, requireDisengaged) }
         }
+        // An off-Tonal load just went out: frames from before it still read the old load, so the lowest-weight
+        // correction waits its interval before it looks again ([keepOffTonalAtLowestLocked]).
+        if (seq != null && offTonalLoad()) offTonalCorrectedAtMs = monotonicNowMs()
         return WeightSendResult(carried(seq != null), seq)
     }
 
@@ -12337,6 +12363,8 @@ class SwonalRepository(
 
         /** The daemon's default resistance profile, never experimental. */
         private const val STANDARD_PROFILE = "standard"
+        /** At most this often (ms) [keepOffTonalAtLowestLocked] sends the lowest weight again. */
+        private const val OFF_TONAL_CORRECTION_INTERVAL_MS = 1_000L
 
         /**
          * After the daemon refused a load (require_disengaged), how long loads the kiosk sends by

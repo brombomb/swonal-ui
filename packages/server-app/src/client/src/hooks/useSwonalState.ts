@@ -70,7 +70,12 @@ import {
   NEXT_LOAD_NOT_SENT,
   NOT_CONNECTED,
   refusalNotice,
+  isOffTonal,
   loadForExercise,
+  loggedWeightLb,
+  OFF_TONAL_MOTOR_LOWEST,
+  OFF_TONAL_WEIGHT_LB,
+  OFF_TONAL_WEIGHT_ON_REFUSED,
   routineStepLoad,
   SentStepLoad,
   setAccessoryMessage,
@@ -1825,9 +1830,16 @@ export function useSwonalState() {
       lastLoadWasAppRef.current.set_weight = false;
       // The lifter's own weight cancels a step weight owed since the weight was on.
       owedLoadEmptied(owedStepLoad.lifterPicked('set_weight'));
+      // A move done off the Tonal: only the motor's lowest weight, in standard.
+      if (isOffTonal(activeExercise)) {
+        showMotorNotice(OFF_TONAL_MOTOR_LOWEST);
+        weightLb = OFF_TONAL_WEIGHT_LB;
+        profile = 'standard';
+        modifierPct = 0;
+      }
       return sendWs(setWeightMessage(weightLb, profile, modifierPct));
     },
-    [sendWs, owedStepLoad, owedLoadEmptied, telemetry.profile_mode, telemetry.modifier_pct]
+    [sendWs, owedStepLoad, owedLoadEmptied, telemetry.profile_mode, telemetry.modifier_pct, activeExercise, showMotorNotice]
   );
 
   // A coach suggestion the lifter tapped: flagged, so the motor refuses it under load even when this client's
@@ -1839,28 +1851,42 @@ export function useSwonalState() {
       modifierPct = telemetry.modifier_pct
     ): boolean => {
       lastLoadWasAppRef.current.set_weight = false;
+      // A move done off the Tonal: a coach load is refused, nothing sent (the motor stays at its lowest weight).
+      if (isOffTonal(activeExercise)) {
+        showMotorNotice(OFF_TONAL_MOTOR_LOWEST);
+        return false;
+      }
       return sendWs(setWeightMessage(weightLb, profile, modifierPct, true));
     },
-    [sendWs, telemetry.profile_mode, telemetry.modifier_pct]
+    [sendWs, telemetry.profile_mode, telemetry.modifier_pct, activeExercise, showMotorNotice]
   );
 
   // A safety notice is cleared only once the request went out: one that couldn't be sent leaves it showing, and
   // says the connection is down.
   const toggleWeight = useCallback((): boolean => {
+    // A move done off the Tonal: a toggle that would turn the weight on is refused; one that turns it off never is.
+    if (isOffTonal(activeExercise) && !telemetry.weight_enabled) {
+      showMotorNotice(OFF_TONAL_WEIGHT_ON_REFUSED);
+      return false;
+    }
     const sent = sendWs({ type: 'toggle_weight' });
     if (sent) setSafetyEvent(null);
     else showMotorNotice(NOT_CONNECTED);
     return sent;
-  }, [sendWs, showMotorNotice]);
+  }, [sendWs, showMotorNotice, activeExercise, telemetry.weight_enabled]);
 
   const setWeightEnabled = useCallback(
     (enabled: boolean): boolean => {
+      if (enabled && isOffTonal(activeExercise)) {
+        showMotorNotice(OFF_TONAL_WEIGHT_ON_REFUSED);
+        return false;
+      }
       const sent = sendWs({ type: enabled ? 'enable_weight' : 'disable_weight' });
       if (sent) setSafetyEvent(null);
       else showMotorNotice(NOT_CONNECTED);
       return sent;
     },
-    [sendWs, showMotorNotice]
+    [sendWs, showMotorNotice, activeExercise]
   );
 
   const setWeightMode = useCallback(
@@ -2361,9 +2387,10 @@ export function useSwonalState() {
           userId: activeUser.id,
           exerciseId: activeExercise.id,
           setNumber: currentStep?.setNumber ?? 1,
-          mode: telemetry.profile_mode,
-          modifierPct: telemetry.modifier_pct,
-          weightLb: telemetry.target_weight_lb,
+          // Off the Tonal: the step's own weight (the one picked up), in standard; the motor only had its lowest.
+          mode: isOffTonal(activeExercise) ? 'standard' : telemetry.profile_mode,
+          modifierPct: isOffTonal(activeExercise) ? 0 : telemetry.modifier_pct,
+          weightLb: loggedWeightLb(activeExercise, currentStep, telemetry.target_weight_lb),
           repsCompleted,
           rpe: rpe ?? null,
           // The step's rest; left out in a free lift (the kiosk then uses the lifter's Default Rest).
