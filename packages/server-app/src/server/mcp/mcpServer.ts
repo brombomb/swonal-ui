@@ -997,7 +997,12 @@ export function createSwonalMcpServer(options: SwonalMcpServerOptions = {}): Mcp
 
   // Theme tools (mcp/themeTools.ts): the household theme library, as the Companion's Themes page uses it.
   // Without the server's instance (the stdio server) they get their own, and kiosks see changes at their next poll.
-  registerThemeTools(server, registerZodTool, options.themeLibrary ?? new ThemeLibrary(prisma));
+  registerThemeTools(
+    server,
+    registerZodTool,
+    options.themeLibrary ?? new ThemeLibrary(prisma),
+    options.themeLibrary !== undefined
+  );
 
   return server;
 }

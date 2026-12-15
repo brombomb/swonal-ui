@@ -26,13 +26,14 @@ import {
   stripCodeFence,
 } from '../../client/src/utils/themeLibraryApi';
 import { asThemePack, previewPackFromText } from '../../client/src/utils/themePreview';
-import { canonicalOf, decidePut, notFoundMessage, ThemeLibrary, ThemeRecord } from '../themes/themeLibrary';
+import { canonicalOf, decidePut, LIBRARY_FULL, notFoundMessage, ThemeLibrary, ThemeRecord } from '../themes/themeLibrary';
 import {
   Color,
   colorsFor,
   composite,
   formatHexColor,
   javaFixed2,
+  javaUtf8Length,
   parseThemePack,
   relativeLuminance,
   textRatio,
@@ -79,6 +80,11 @@ const PICK_ON_TONAL =
   'On the Tonal, each lifter picks it in Settings → Profiles, under the built-in themes. Tonals synced to this server get the change within a few seconds. ' +
   'Colors change at once; a new font or corner style waits until the weight is off.';
 
+/** The same for the stdio server, which has no live connection to the Tonals: they find it at their next sync. */
+const PICK_ON_TONAL_AT_NEXT_SYNC =
+  'On the Tonal, each lifter picks it in Settings → Profiles, under the built-in themes. Tonals synced to this server find the change at their next sync (about a minute). ' +
+  'Colors change at once; a new font or corner style waits until the weight is off.';
+
 const FIXED_COLORS_NOTE =
   'A theme can\'t change the accent color (each lifter picks their own), the warning, error and success colors, the load dial\'s WEIGHT ON / WEIGHT OFF pill, ' +
   'or the fonts of the dial and the safety banners. There are no keys for them, unknown keys are ignored, and the Tonal draws them from fixed colors.';
@@ -105,7 +111,7 @@ export const VALIDATE_THEME_DESCRIPTION =
   FIXED_COLORS_NOTE;
 
 export const SAVE_THEME_DESCRIPTION =
-  'Save a theme pack to the household library (created, or replaced when "version" is higher than the stored one). Tonals synced to this server pick it up within a few seconds. ' +
+  'Save a theme pack to the household library (created, or replaced when "version" is higher than the stored one). Tonals synced to this server pick it up shortly. ' +
   'The pack is checked first (call validate_theme before), and refused if it fails. Built-in ids (classic, graphite, midnight, high-contrast) can\'t be used. ' +
   'Same id with the same or a lower version is refused (version_conflict) so an old copy never overwrites a newer one: to update, raise "version". ' +
   'Before replacing a theme you didn\'t make in this conversation, ask the user; to keep both, use a new id. ' +
@@ -128,7 +134,16 @@ const failure = (value: unknown): ThemeToolResult => ({ ...json(value), isError:
 
 /** The pack text from a tool's `theme` argument, and a note when a code fence was taken off. */
 export function themeTextOf(input: string | Record<string, unknown>): { text: string; notes: string[] } {
-  if (typeof input !== 'string') return { text: JSON.stringify(input, null, 2), notes: [] };
+  if (typeof input !== 'string') {
+    try {
+      // Pretty when it fits under the cap (it's exported as is), else compact, as REST would take it.
+      const pretty = JSON.stringify(input, null, 2);
+      return { text: javaUtf8Length(pretty) <= MAX_BYTES ? pretty : JSON.stringify(input), notes: [] };
+    } catch {
+      // Nested too deep to write out: answered as "not a JSON object".
+      return { text: '', notes: [] };
+    }
+  }
   const inner = stripCodeFence(input);
   if (inner !== null) return { text: inner, notes: ['Removed the Markdown code fence around the JSON.'] };
   return { text: input, notes: [] };
@@ -235,7 +250,7 @@ A theme pack is a small JSON file that recolors swonal, the software on a Tonal 
 3. Call validate_theme. Fix every problem it lists and validate again until ok is true. Warnings don't block saving. Generous contrast saves rounds: aim well above the minimums.
 4. Optionally call preview_theme for a text summary of the colors as drawn and the contrast margins (there is no picture).
 5. Call save_theme with the same JSON. To change a saved theme later, edit it, raise "version" by one and save again.
-6. Tell the user how to use it: on the Tonal, Settings → Profiles, pick the theme by name under the built-ins (each lifter picks their own). Tonals synced to this server get it within a few seconds; colors change at once, a new font or corner style once the weight is off. The Companion's Settings → Themes page shows it too, with a visual preview.
+6. Tell the user how to use it: on the Tonal, Settings → Profiles, pick the theme by name under the built-ins (each lifter picks their own). Tonals synced to this server get it within a few seconds; colors change at once, a new font or corner style once the weight is off. The Companion's Settings → Profiles → Themes page shows it too, with a visual preview.
 
 ## Rules for agents
 
@@ -347,10 +362,53 @@ export function themePreviewText(text: string): string | null {
   return lines.join('\n');
 }
 
+// --- What a save stores ---------------------------------------------------------------------
+
+interface SaveText {
+  text: string;
+  notes: string[];
+  /** The library entry for the pack's id, if any (read before the save; the save checks again). */
+  existing: ThemeRecord | null;
+  live: number;
+}
+
+/**
+ * The text save_theme stores for [text]: with the caller's name as author when the pack has none,
+ * except when the library already holds exactly [text] at this version (then the plain text, so a
+ * re-save of a Companion-made pack stays a no-op). validate_theme predicts from the same text.
+ */
+async function textToSave(library: ThemeLibrary, text: string, author: string): Promise<SaveText> {
+  const rows = await libraryThemes(library);
+  const parsed = parseThemePack(text);
+  const existing = parsed.ok ? rows.find((r) => r.id === parsed.pack.id) ?? null : null;
+  const live = rows.filter((r) => !r.deleted).length;
+  const notes: string[] = [];
+  if (parsed.ok && parsed.pack.author === '') {
+    const storedAsIs =
+      existing !== null &&
+      !existing.deleted &&
+      existing.version === parsed.pack.version &&
+      existing.json !== null &&
+      canonicalOf(existing.json) === canonicalOf(text);
+    const filled = storedAsIs ? null : withAuthor(text, author);
+    if (filled !== null) {
+      notes.push(`"author" is empty, so it is recorded as "${author}".`);
+      return { text: filled, notes, existing, live };
+    }
+    if (!storedAsIs) notes.push('"author" is empty and stays empty: adding one would take the pack over 64 KiB.');
+  }
+  return { text, notes, existing, live };
+}
+
 // --- Registration ----------------------------------------------------------------------------
 
-export function registerThemeTools(server: McpServer, register: RegisterTool, library: ThemeLibrary): void {
+/**
+ * Registers the theme tools on [server]. [live]: the library broadcasts its changes to browsers and
+ * Tonals (the HTTP server's instance); false for the stdio server's own instance.
+ */
+export function registerThemeTools(server: McpServer, register: RegisterTool, library: ThemeLibrary, live: boolean): void {
   const caller = () => authorForCaller(server.server.getClientVersion()?.name);
+  const howToPick = live ? PICK_ON_TONAL : PICK_ON_TONAL_AT_NEXT_SYNC;
 
   register(
     server,
@@ -383,7 +441,7 @@ export function registerThemeTools(server: McpServer, register: RegisterTool, li
         deleted: rows.filter((r) => r.deleted).map((r) => ({ id: r.id, version: r.version, deletedAt: r.updatedAt })),
         maxThemes: LIBRARY.maxThemes,
         free: Math.max(0, LIBRARY.maxThemes - live.length),
-        howToPick: PICK_ON_TONAL,
+        howToPick,
       });
     }
   );
@@ -447,18 +505,17 @@ export function registerThemeTools(server: McpServer, register: RegisterTool, li
         });
       }
       const t = body.theme!;
-      if (t.author === '') notes.push(`"author" is empty: save_theme will record it as "${caller()}".`);
-      // What a save would do now (the library can change before the save).
-      const rows = await libraryThemes(library);
-      const existing = rows.find((r) => r.id === t.id) ?? null;
-      const live = rows.filter((r) => !r.deleted).length;
-      const decision = decidePut(existing, t.version, canonicalOf(text)!, live);
+      // What a save would do now, with the text it would store (the library can change before the save).
+      const save = await textToSave(library, text, caller());
+      notes.push(...save.notes.map((n) => n.replace('is recorded as', 'save_theme will record it as')));
+      const { existing } = save;
+      const decision = decidePut(existing, t.version, canonicalOf(save.text)!, save.live);
       const saveWould =
         decision.kind === 'conflict'
           ? { result: 'version_conflict', message: decision.message }
           : decision.kind === 'full'
-            ? { result: 'library_full', message: `the theme library is full (${LIBRARY.maxThemes} themes): delete one first` }
-            : { result: decision.kind };
+            ? { result: 'library_full', message: LIBRARY_FULL }
+            : { result: decision.kind === 'replace' && existing?.deleted ? 'restore' : decision.kind };
       return json({
         ok: true,
         theme: t,
@@ -468,8 +525,12 @@ export function registerThemeTools(server: McpServer, register: RegisterTool, li
         ...(existing ? { existing: { ...summary(existing), deleted: existing.deleted } } : {}),
         next:
           decision.kind === 'conflict'
-            ? `Raise "version" above ${existing!.version} if you mean to replace "${existing!.name}", or use a new id.`
-            : 'Call save_theme with the same JSON.',
+            ? existing!.deleted
+              ? `It was deleted at version ${existing!.version}: raise "version" above that to add it back.`
+              : `Raise "version" above ${existing!.version} if you mean to replace "${existing!.name}", or use a new id.`
+            : decision.kind === 'full'
+              ? 'The library is full: ask the user which theme to delete (delete_theme), then save.'
+              : 'Call save_theme with the same JSON.',
       });
     }
   );
@@ -480,15 +541,9 @@ export function registerThemeTools(server: McpServer, register: RegisterTool, li
     { title: 'Save Theme', description: SAVE_THEME_DESCRIPTION, schema: z.object({ theme: ThemeInput }) },
     async ({ theme }) => {
       const source = themeTextOf(theme);
-      const notes = source.notes;
-      let text = source.text;
-      const author = caller();
-      const filled = withAuthor(text, author);
-      if (filled !== null) {
-        text = filled;
-        notes.push(`"author" was empty, so it was recorded as "${author}".`);
-      }
-      notes.push(...ignoredNote(ignoredKeys(text)));
+      const save = await textToSave(library, source.text, caller());
+      const text = save.text;
+      const notes = [...source.notes, ...save.notes, ...ignoredNote(ignoredKeys(text))];
       const parsed = parseThemePack(text);
       const id = parsed.ok ? parsed.pack.id : packIdOf(text) ?? '';
       const r = await library.put(id, { json: text });
@@ -501,14 +556,15 @@ export function registerThemeTools(server: McpServer, register: RegisterTool, li
         reasons?: string[];
       };
       if ((r.status === 200 || r.status === 201) && body.theme) {
-        const status = r.status === 201 ? 'created' : body.changed ? 'updated' : 'unchanged';
+        const status =
+          r.status === 201 ? 'created' : !body.changed ? 'unchanged' : save.existing?.deleted ? 'restored' : 'updated';
         return json({
           status,
           theme: summary(body.theme),
           warnings: body.warnings ?? [],
           notes,
           ...(status === 'unchanged' ? { note: 'The library already had exactly this theme at this version; nothing changed.' } : {}),
-          howToPick: PICK_ON_TONAL,
+          howToPick,
         });
       }
       const error = body.error ?? `saving failed (${r.status})`;
@@ -521,11 +577,13 @@ export function registerThemeTools(server: McpServer, register: RegisterTool, li
           code: body.code,
           ...(rec ? { stored: { ...summary(rec), deleted: rec.deleted } } : {}),
           hint:
-            next === null
+            rec === null
+              ? 'The stored theme changed while saving; call list_themes and try again.'
+              : next === null
               ? 'This id is at the highest version there is: save it under a new id.'
-              : rec && !rec.deleted
+              : !rec.deleted
                 ? `The library already has "${rec.name}" by ${rec.author || 'no author'} at version ${rec.version}. If you mean to replace it (and the user agreed when it isn't yours), set "version" to ${next} and save again; otherwise use a new id.`
-                : `It was deleted at version ${rec?.version}. To add it back, set "version" to ${next} and save again.`,
+                : `It was deleted at version ${rec.version}. To add it back, set "version" to ${next} and save again.`,
           notes,
         });
       }

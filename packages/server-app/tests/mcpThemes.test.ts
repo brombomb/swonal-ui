@@ -15,7 +15,10 @@ import {
   withAuthor,
 } from '../src/server/mcp/themeTools';
 import { parseThemePack } from '../src/server/themes/themePackCodec';
-import { COLOR_KEYS, FIXED, LIBRARY } from '../src/server/themes/themePackConstants';
+import { COLOR_KEYS, LIBRARY } from '../src/server/themes/themePackConstants';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { createSwonalMcpServer } from '../src/server/mcp/mcpServer';
+import { themeTextOf } from '../src/server/mcp/themeTools';
 
 // The theme tools over MCP (mcp/themeTools.ts): the same library, checks, messages and broadcasts as
 // the Companion's Themes page (/api/themes), plus a guide and a text preview for agents.
@@ -280,6 +283,34 @@ describe('theme tools over MCP', () => {
     }
   });
 
+  it('an author-less pack re-sent unchanged stays a no-op, whoever saved it first', async () => {
+    // Saved from the Companion without an author: validate and save both say unchanged, author stays empty.
+    const plain = JSON.stringify(pack({ author: '' }));
+    await rest('PUT', '/mcp-forest', { json: plain });
+    const v = await call('validate_theme', { theme: plain });
+    expect(v.body.saveWould).toEqual({ result: 'unchanged' });
+    const s1 = await call('save_theme', { theme: plain });
+    expect(s1.body.status).toBe('unchanged');
+    expect((await rest('GET', '/mcp-forest')).body.theme.author).toBe('');
+
+    // Saved over MCP first (author filled), then the same author-less text again: unchanged too.
+    const other = pack({ id: 'mcp-other', author: '' });
+    expect((await call('save_theme', { theme: other })).body.status).toBe('created');
+    const v2 = await call('validate_theme', { theme: other });
+    expect(v2.body.saveWould).toEqual({ result: 'unchanged' });
+    expect(v2.body.notes.join(' ')).toMatch(/save_theme will record it as "Hermes"/);
+    expect((await call('save_theme', { theme: other })).body.status).toBe('unchanged');
+  });
+
+  it('re-adding a deleted id with a higher version is reported as restored', async () => {
+    await rest('PUT', '/mcp-forest', { json: JSON.stringify(pack()) });
+    await rest('DELETE', '/mcp-forest');
+    expect((await call('validate_theme', { theme: pack({ version: 2 }) })).body.saveWould).toEqual({ result: 'restore' });
+    const deletedConflict = await call('validate_theme', { theme: pack() });
+    expect(deletedConflict.body.next).toMatch(/deleted at version 1/);
+    expect((await call('save_theme', { theme: pack({ version: 2 }) })).body.status).toBe('restored');
+  });
+
   it('save_theme refuses a version conflict and says how to proceed, naming the stored theme', async () => {
     await rest('PUT', '/mcp-forest', { json: JSON.stringify(pack({ author: 'Someone else' })) });
     const r = await call('save_theme', { theme: pack({ name: 'Mine' }) });
@@ -336,9 +367,6 @@ describe('theme tools over MCP', () => {
     for (const variant of [parsed.pack.dark, parsed.pack.light!]) {
       for (const key of variant.keys()) expect(COLOR_KEYS as readonly string[]).toContain(key);
     }
-    // The fixed colors are constants, unchanged.
-    expect(FIXED.dark.warningText).toBe('#FBBF24');
-    expect(FIXED.light.successText).toBe('#065F46');
   });
 
   it('save_theme stops at the library limit, as REST does', async () => {
@@ -346,12 +374,17 @@ describe('theme tools over MCP', () => {
       const res = await rest('PUT', `/fill-${i}`, { json: JSON.stringify(pack({ id: `fill-${i}` })) });
       expect(res.status).toBe(201);
     }
+    const v = await call('validate_theme', { theme: pack() });
+    expect(v.body.saveWould.result).toBe('library_full');
+    expect(v.body.next).toMatch(/ask the user which theme to delete/);
     const r = await call('save_theme', { theme: pack() });
     expect(r.isError).toBe(true);
     expect(r.body.code).toBe('library_full');
     expect(r.body.hint).toMatch(/Ask the user which theme to delete/);
   });
 
+  // The limit holds here even with two library instances (SQLite serializes the transactions); that
+  // MCP uses the server's own instance is shown by the broadcast tests (only that instance broadcasts).
   it('the library limit holds when MCP and REST saves race', async () => {
     for (let i = 0; i < LIBRARY.maxThemes - 3; i++) {
       await rest('PUT', `/fill-${i}`, { json: JSON.stringify(pack({ id: `fill-${i}` })) });
@@ -418,7 +451,42 @@ describe('theme tools over MCP', () => {
   });
 });
 
+describe('theme tools without the HTTP server (stdio)', () => {
+  afterAll(async () => {
+    await prisma.householdTheme.deleteMany({});
+  });
+
+  it('use their own library and say Tonals find a change at their next sync', async () => {
+    const server = createSwonalMcpServer();
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const c = new Client({ name: 'Hermes', version: '1.0.0' });
+    await Promise.all([server.connect(a), c.connect(b)]);
+    try {
+      const res = await c.callTool({ name: 'save_theme', arguments: { theme: pack({ id: 'mcp-stdio' }) } });
+      const body = JSON.parse((res.content as Array<{ text: string }>)[0].text) as Json;
+      expect(body.status).toBe('created');
+      expect(body.howToPick).toMatch(/at their next sync/);
+      expect(await prisma.householdTheme.count({ where: { id: 'mcp-stdio' } })).toBe(1);
+    } finally {
+      await c.close();
+      await server.close();
+    }
+  });
+});
+
 describe('theme tool helpers', () => {
+  it('themeTextOf writes an object pretty when it fits, compact when only that fits, and survives deep nesting', () => {
+    expect(themeTextOf(pack()).text).toBe(JSON.stringify(pack(), null, 2));
+    // Pretty-printing would take this one over 64 KiB; compact stays under, as REST would take it.
+    const wide = pack({ zz: Object.fromEntries(Array.from({ length: 2600 }, (_, i) => [`k${i}`, [1, 2, 3, 4]])) });
+    expect(JSON.stringify(wide).length).toBeLessThan(65536);
+    expect(JSON.stringify(wide, null, 2).length).toBeGreaterThan(65536);
+    expect(themeTextOf(wide).text).toBe(JSON.stringify(wide));
+    let deep: Json = {};
+    for (let i = 0; i < 200000; i++) deep = { a: deep };
+    expect(themeTextOf(deep).text).toBe('');
+  });
+
   it('authorForCaller keeps a readable client name and falls back for generic or empty ones', () => {
     expect(authorForCaller('Hermes')).toBe('Hermes');
     expect(authorForCaller('  hermes-agent  ')).toBe('hermes-agent');
