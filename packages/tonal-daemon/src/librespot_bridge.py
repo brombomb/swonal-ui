@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 from collections import deque
 import errno
 import functools
@@ -13,9 +12,7 @@ from pathlib import Path
 import subprocess
 import time
 import urllib.request
-from typing import IO, Any, Callable, Optional
-
-from src.log_rotation import interval as log_rotation_interval, max_bytes as log_max_bytes, rename_and_reopen
+from typing import Any, Callable, Optional
 
 logger = logging.getLogger("tonal-daemon.librespot")
 
@@ -67,21 +64,6 @@ class LibrespotBridge:
         self.binary_path = binary_path
         self.cache_dir = cache_dir
         self.log_path = log_path
-        # librespot's log is rotated once it reaches this size (see _write_log_line).
-        self.log_max_bytes = log_max_bytes()
-        # After a rotation that failed (a transient filesystem error), the next try waits this long, as daemon.log's
-        # checks do; a failure streak is warned about once.
-        self.log_rotation_retry_after = log_rotation_interval()
-        self._log_rotation_retry_at = 0.0
-        self._log_rotation_failing = False
-        # A rotation runs in a worker thread (the event loop also sends WEIGHT OFF), which can't be stopped: the
-        # pump that started it waits it out even when cancelled, and a new pump opens the log only once it's over.
-        self._log_rotation: asyncio.Future | None = None
-        # Once the log can't be opened (at the start of a pump, or again after that failed), it is opened
-        # again on the first line after this time, not on every line. 0: the first launch opens it at once.
-        self._log_reopen_at = 0.0
-        self._log_unwritable = False
-        self._clock = time.monotonic
         self.device_name = device_name
         self.zeroconf_port = zeroconf_port
         self.pcm_port = pcm_port
@@ -381,9 +363,11 @@ class LibrespotBridge:
         proc = self.process
         if not proc or not proc.stderr:
             return
-        # Opened by _write_log_line on the first line (and again later if it can't be). The reopen
-        # deadline is the bridge's, kept across librespot restarts: a restart doesn't cut a cooldown short.
         log_file = None
+        try:
+            log_file = open(self.log_path, "a", encoding="utf-8")
+        except Exception:
+            pass
 
         try:
             while not self._stopping:
@@ -392,7 +376,12 @@ class LibrespotBridge:
                     break
                 line = raw_line.decode("utf-8", errors="replace").rstrip()
                 self.recent_logs.append(line)
-                log_file = await self._write_log_line(log_file, line)
+                if log_file:
+                    try:
+                        log_file.write(line + "\n")
+                        log_file.flush()
+                    except Exception:
+                        pass
 
                 if "Authenticated as '" in line:
                     try:
@@ -428,98 +417,6 @@ class LibrespotBridge:
                     log_file.close()
                 except Exception:
                     pass
-
-    async def _write_log_line(self, log_file: IO[str] | None, line: str) -> IO[str] | None:
-        """Append `line` to librespot's log, and rotate the log once it has reached log_max_bytes.
-
-        This bridge is the log's only writer, so it rotates it itself, by rename (see log_rotation): no line is lost and
-        nothing outside this process takes part. Returns the file to write the next line to; None while none can be
-        opened. Never raises.
-
-        With no file (`log_file` None: at the start, or after the log couldn't be opened), the log is opened first; if
-        that fails, the line is in recent_logs only and the next open is tried on the first line
-        log_rotation_retry_after seconds later, not on every line. A rotation opens the new file before it closes the old
-        one, so if it fails at any step (EMFILE, a full disk) the log goes on in the same, still open file and the next
-        rotation is tried the same way. Each failure streak (a log that can't be renamed,
-        one that can't be opened) is warned about once, when it starts, and logged when it ends.
-
-        The rotation's file operations run in a worker thread (_rotate_log), not on the event loop, which also sends
-        every WEIGHT OFF: creating, linking, renaming and removing files must not hold that up. Writing the line
-        itself stays on the event loop, as on main.
-        """
-        if log_file is None:
-            if self._clock() < self._log_reopen_at:
-                return None
-            if self._log_rotation is not None and not self._log_rotation.done():
-                # A pump cancelled during its rotation (a librespot restart) is still waiting it out: open the log
-                # only once the files are where that rotation leaves them.
-                await asyncio.shield(self._log_rotation)
-            try:
-                log_file = open(self.log_path, "a", encoding="utf-8")  # noqa: SIM115, ASYNC230 - kept open; as on main
-            except Exception as exc:
-                self._log_reopen_at = self._clock() + self.log_rotation_retry_after
-                if not self._log_unwritable:
-                    self._log_unwritable = True
-                    logger.warning("Could not open %s; trying again after %g s: %s",
-                                   self.log_path, self.log_rotation_retry_after, exc)
-                return None
-        try:
-            log_file.write(line + "\n")
-            log_file.flush()
-        except Exception as exc:
-            # A file that opened but can't be written (a full disk): said once, until a line reaches it again.
-            if not self._log_unwritable:
-                self._log_unwritable = True
-                logger.warning("Could not write %s: %s", self.log_path, exc)
-        else:
-            # Only once a line has reached the file (an open can work and the write still fail).
-            if self._log_unwritable:
-                self._log_unwritable = False
-                logger.info("%s is written again", self.log_path)
-        # Checked whether or not this line reached the file, so a log at its cap is still rotated while
-        # writes to it fail.
-        try:
-            size = os.fstat(log_file.fileno()).st_size
-        except (OSError, ValueError):
-            return log_file  # nothing to measure: the next line checks again
-        if size >= self.log_max_bytes and self._clock() >= self._log_rotation_retry_at:
-            log_file, renamed, cancelled = await self._rotate_log(log_file, warn=not self._log_rotation_failing)
-            if cancelled:
-                # The pump is ending: close the file the rotation left open (the new one, or the old one if it failed;
-                # the pump's own close of the old one is then a no-op), then end as cancelled.
-                with contextlib.suppress(OSError, ValueError):
-                    log_file.close()
-                raise asyncio.CancelledError
-            if not renamed:
-                self._log_rotation_retry_at = self._clock() + self.log_rotation_retry_after
-                if not self._log_rotation_failing:
-                    self._log_rotation_failing = True
-                    logger.warning("%s could not be rotated; trying again after %g s",
-                                   self.log_path, self.log_rotation_retry_after)
-            elif self._log_rotation_failing:
-                self._log_rotation_failing = False
-                logger.info("%s rotated again", self.log_path)
-        return log_file
-
-    async def _rotate_log(self, log_file: IO[str], warn: bool) -> tuple[IO[str], bool, bool]:
-        """rename_and_reopen in a worker thread: (file to write to, rotated, whether the pump was cancelled meanwhile).
-
-        The thread can't be stopped, so a cancellation of the pump is held until it has returned: only then is it known
-        which file is open (the new one, or the old one if the rotation failed), and nothing else touches either file
-        while the thread does. The executor's future is awaited directly, not through a task (as _to_thread would):
-        the event loop's shutdown cancels every task, but a future only if someone cancels that future itself."""
-        loop = asyncio.get_running_loop()
-        rotation = loop.run_in_executor(None, functools.partial(rename_and_reopen, log_file, self.log_path, warn=warn))
-        self._log_rotation = rotation
-        cancelled = False
-        while True:
-            try:
-                new_file, renamed = await asyncio.shield(rotation)
-                return new_file, renamed, cancelled
-            except asyncio.CancelledError:
-                if rotation.cancelled():
-                    raise  # the rotation's own future was cancelled: there is no result to wait for
-                cancelled = True
 
     async def _watchdog_loop(self) -> None:
         """Ensure librespot stays running in Zeroconf/Connect mode and rebinds if wlan0 IP appears after boot."""

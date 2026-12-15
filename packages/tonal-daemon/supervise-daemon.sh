@@ -50,9 +50,9 @@
 # -1000, out of the kernel OOM killer's reach too.
 #
 # Logs: the daemon log is cut before each start, as before (rotate_log). While the daemon runs, the
-# daemon itself keeps its logs bounded: it is their only writer, and it rotates each one to LOG.1
-# once it reaches its cap (src/log_rotation.py: a link and a rename, so LOG is never missing). The supervisor never cuts a log while a
-# daemon is writing it.
+# daemon itself keeps it bounded: it is its only writer, and it rotates it to LOG.1 once it reaches
+# its cap (src/log_rotation.py: a link and a rename, so LOG is never missing). The supervisor never
+# cuts the log while a daemon is writing it.
 #
 # The SWONAL_* variables exist for the tests; on the Tonal the defaults are used.
 

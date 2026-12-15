@@ -1,19 +1,19 @@
-"""Keep the daemon's logs bounded while it runs: each log is rotated by its writer, by rename.
+"""Keep daemon.log bounded while the daemon runs: the daemon rotates it itself, by rename.
 
 supervise-daemon.sh (and start-daemon.sh without it) appends the daemon's stdout and stderr to
-daemon.log, and the daemon writes librespot's log itself (LibrespotBridge). Both are written only by
-this process while it runs, so this process rotates them: once a log reaches its cap it becomes
-LOG.1 (replacing the previous one) and a new LOG takes its place (_rename_into_place). The new file
-is created first; the log is hard-linked as LOG.1 and the new file renamed over it, so LOG is never
-missing (a line the supervisor appends at any moment lands in one of the two files), and links and
-renames move no data, so nothing written is lost and no logging record is split between the two
+daemon.log, and only this process writes it while it runs, so this process rotates it: once the log
+reaches its cap it becomes LOG.1 (replacing the previous one) and a new LOG takes its place
+(_rename_into_place). librespot's log is not rotated here: it is trimmed at boot, as before. The new
+file is created first; the log is hard-linked as LOG.1 and the new file renamed over it, so LOG is
+never missing (a line the supervisor appends at any moment lands in one of the two files), and links
+and renames move no data, so nothing written is lost and no logging record is split between the two
 files (text written in pieces outside logging, such as a traceback printed to stderr, can be).
-Nothing outside this process takes part: there is nothing to coordinate with the supervisor. Each
-log then normally takes about twice its cap on disk (more if it passed its cap between checks), and
-one more backup's worth while a previous LOG.1 is left aside as LOG.1.prev (a daemon killed in the
+Nothing outside this process takes part: there is nothing to coordinate with the supervisor. The log
+then normally takes about twice its cap on disk (more if it passed its cap between checks), and one
+more backup's worth while a previous LOG.1 is left aside as LOG.1.prev (a daemon killed in the
 middle of a rotation, a rollback that failed, or a switch to the new file that failed; the next
-rotation that completes removes it). A killed daemon can also leave an empty LOG.new or a
-LOG.1.tmp, which the next rotation empties or removes.
+rotation that completes removes it). A killed daemon can also leave an empty LOG.new or a LOG.1.tmp,
+which the next rotation empties or removes.
 
 daemon.log is the daemon's stdout and stderr (file descriptors 1 and 2), which the daemon did not
 open itself. A thread (LogRotator) checks it every interval: only while fd 2 is still that file
@@ -42,7 +42,7 @@ import math
 import os
 import sys
 import threading
-from typing import IO, Iterable, Sequence, TextIO
+from typing import Iterable, Sequence, TextIO
 
 logger = logging.getLogger("tonal-daemon.logs")
 
@@ -363,57 +363,6 @@ def reattach_stdio_log(
     except OSError:
         pass
     return _move_stdio_to_new_file(path, backup, fds, streams, rename=False)
-
-
-def rename_and_reopen(log_file: IO[str], path: str, warn: bool = True) -> tuple[IO[str], bool]:
-    """Rotate a log this process opened itself for append (librespot's): (file to write to, rotated).
-
-    For a log with one writer (librespot's, written only by LibrespotBridge). The new file is
-    created first (LOG.new) and put in place by _rename_into_place, and only then is `log_file`
-    closed. If any step fails (EMFILE, a full disk, a read-only filesystem), nothing has moved and
-    `log_file` is returned, still open, with False: the caller goes on writing it. A log deleted while
-    open (nothing to link) is replaced by the new file, so writing doesn't go on into a deleted file.
-    A failure is logged only if `warn` (a caller retrying after a failure has already said so). Never
-    raises.
-    """
-    new_path = replacement_path(path)
-    try:
-        new_fd = _create_new_log(new_path)
-        try:
-            new_file = os.fdopen(new_fd, "a", encoding="utf-8")
-        except BaseException:
-            os.close(new_fd)
-            raise
-    except OSError as exc:
-        if warn:
-            logger.warning("Could not rotate %s: %s", path, exc)
-        return log_file, False
-    try:
-        if os.path.lexists(path):
-            _rename_into_place(path, new_path)
-        else:
-            os.replace(new_path, path)
-    except OSError as exc:
-        _close_quietly(new_file)
-        _remove_quietly(new_path)
-        if warn:
-            logger.warning("Could not rotate %s: %s", path, exc)
-        return log_file, False
-    _remove_quietly(previous_path(path))
-    _close_quietly(log_file)
-    return new_file, True
-
-
-def _close_quietly(f: IO[str]) -> None:
-    try:
-        f.close()
-    except OSError:
-        pass
-
-
-def rotate_open_file(log_file: IO[str], path: str, warn: bool = True) -> IO[str]:
-    """rename_and_reopen without the flag: the file to write to from now on (`log_file` if it didn't rotate)."""
-    return rename_and_reopen(log_file, path, warn)[0]
 
 
 class LogRotator(threading.Thread):
