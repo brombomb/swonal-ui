@@ -14,12 +14,12 @@ import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.ui.dialogs.summary.SummaryMotion
 import com.swonal.kiosk.ui.dialogs.summary.SummaryViews
+import com.swonal.kiosk.ui.dialogs.summary.groupedWhole
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.util.Locale
 import java.util.TimeZone
 
 /**
@@ -233,4 +233,4 @@ private fun streakText(weeks: Int): String? = weeks.takeIf { it > 0 }?.let { "${
 /** "1 point", "1,250 points". */
 private fun pointsWord(n: Int): String = "${grouped(n)} ${if (n == 1) "point" else "points"}"
 
-private fun grouped(n: Int): String = String.format(Locale.US, "%,d", n)
+private fun grouped(n: Int): String = groupedWhole(n.toLong())

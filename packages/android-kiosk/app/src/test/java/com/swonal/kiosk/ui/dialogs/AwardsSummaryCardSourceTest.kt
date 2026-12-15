@@ -26,7 +26,7 @@ class AwardsSummaryCardSourceTest {
     fun `the card goes right after the Strength and heart-rate tiles, before the muscles`() {
         // Order: PRs, the Strength + heart-rate row, Awards, muscles.
         val placement = Regex(
-            """session\.heartRateSummary\?\.let \{ hr ->\n[^\n]*heartRateTile\([^\n]*\n[ \t]*\}\n[ \t]*AwardsSummaryCard\.attach\(this, content, session, repo, v, motion, onOwnerStreak = header\.showStreak\)\n\n[ \t]*if \(ownSets\.isEmpty\(\)\)"""
+            """session\.heartRateSummary\?\.let \{ hr ->\n[^\n]*heartRateTile\([^\n]*\n[ \t]*\}\n[ \t]*AwardsSummaryCard\.attach\(this, content, session, repo, v, motion, onOwnerStreak = header\.showStreak\)\n\n[ \t]*val scroll = ScrollView\(requireContext\(\)\)\.apply \{ addView\(content\) \}\n[ \t]*if \(ownSets\.isEmpty\(\)\)"""
         )
         assertTrue(placement.containsMatchIn(dialog), "AwardsSummaryCard.attach must follow the tiles row directly")
         assertEquals(1, Regex("""AwardsSummaryCard\.attach\(""").findAll(dialog).count(), "the dialog attaches the card once")

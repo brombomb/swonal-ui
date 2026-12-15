@@ -22,6 +22,7 @@ import com.swonal.kiosk.ui.dialogs.summary.headerSubline
 import com.swonal.kiosk.ui.dialogs.summary.heroValue
 import com.swonal.kiosk.ui.dialogs.summary.muscleSplit
 import com.swonal.kiosk.ui.dialogs.summary.prCardText
+import com.swonal.kiosk.ui.dialogs.summary.spokenDuration
 import com.swonal.kiosk.ui.dialogs.summary.stripDuration
 import com.swonal.kiosk.util.LocalBackupExporter
 import kotlinx.coroutines.CancellationException
@@ -104,7 +105,7 @@ class PostWorkoutSummaryDialog : BaseSwonalDialog() {
 
         content.addView(v.hero(heroValue(totalVolLb, unit), unit, motion))
         content.addView(v.statStrip(listOf(
-            StatCell("DURATION", stripDuration(durationSec), "Duration"),
+            StatCell("DURATION", stripDuration(durationSec), "Duration", spokenDuration(durationSec)),
             StatCell("SETS", "$totalSets", "Sets"),
             StatCell("REPS", "$totalReps", "Reps"),
             StatCell("AVG RPE", avgRpe, "Average RPE")
@@ -122,16 +123,20 @@ class PostWorkoutSummaryDialog : BaseSwonalDialog() {
         }
         AwardsSummaryCard.attach(this, content, session, repo, v, motion, onOwnerStreak = header.showStreak)
 
+        val scroll = ScrollView(requireContext()).apply { addView(content) }
         if (ownSets.isEmpty()) {
             content.addView(v.note("No sets were logged in this workout."))
         } else {
             muscleSplit(ownSets)?.let { content.addView(v.muscleSection(it, motion)) }
-            content.addView(v.breakdown(exerciseBreakdown(ownSets, prHits, unit), breakdownExpanded) { breakdownExpanded = it })
+            content.addView(v.breakdown(exerciseBreakdown(ownSets, prHits, unit), breakdownExpanded) { open ->
+                breakdownExpanded = open
+                // The breakdown is the last section: bring the rows that just opened into view.
+                if (open) scroll.post { scroll.smoothScrollTo(0, content.bottom) }
+            })
         }
 
         // The one weighted child: when the card would be taller than the screen allows, only this shrinks.
-        root.addView(ScrollView(requireContext()).apply { addView(content) },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         root.addView(View(requireContext()).apply { setBackgroundColor(v.p.borderSubtle) },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1).coerceAtLeast(1)))
 
@@ -142,11 +147,16 @@ class PostWorkoutSummaryDialog : BaseSwonalDialog() {
         }
         val exportOptions = ArrayList<TextView>()
         lateinit var exportToggle: TextView
+        val density = resources.displayMetrics.density
         exportToggle = makePillButton("Export") {
             val open = exportOptions.firstOrNull()?.visibility != View.VISIBLE
             exportOptions.forEach { it.visibility = if (open) View.VISIBLE else View.GONE }
-            exportToggle.contentDescription = if (open) "Export, CSV and JSON shown" else "Export"
+            // Drawn as active while its options show, like makePillButton(active = true).
+            exportToggle.background = if (open) v.p.accentPillDrawable(density, EXPORT_RADIUS_DP) else v.p.elevatedPillDrawable(density, EXPORT_RADIUS_DP)
+            exportToggle.setTextColor(if (open) v.p.accentTextColor else v.p.textPrimary)
+            exportToggle.contentDescription = if (open) "Export, options shown" else "Export, options hidden"
         }.apply {
+            contentDescription = "Export, options hidden"
             textSize = FOOTER_TEXT_SP
             setPadding(dp(FOOTER_PILL_PADDING_DP), 0, dp(FOOTER_PILL_PADDING_DP), 0)
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(FOOTER_HEIGHT_DP)).apply {
@@ -188,6 +198,7 @@ class PostWorkoutSummaryDialog : BaseSwonalDialog() {
                     }
                 }
             }.apply {
+                contentDescription = "Save workout history as $label"
                 textSize = FOOTER_TEXT_SP
                 visibility = View.GONE
                 setPadding(dp(FOOTER_PILL_PADDING_DP), 0, dp(FOOTER_PILL_PADDING_DP), 0)
@@ -251,6 +262,9 @@ class PostWorkoutSummaryDialog : BaseSwonalDialog() {
         private const val FOOTER_HEIGHT_DP = 56
         private const val FOOTER_PILL_PADDING_DP = 18
         private const val FOOTER_TEXT_SP = 14f
+
+        /** makePillButton's corner radius, kept when the Export pill switches to active. */
+        private const val EXPORT_RADIUS_DP = 10f
         private const val DONE_TEXT_SP = 17f
         fun newInstance(session: WorkoutSession, prHits: List<PrHit>): PostWorkoutSummaryDialog {
             return PostWorkoutSummaryDialog().apply {

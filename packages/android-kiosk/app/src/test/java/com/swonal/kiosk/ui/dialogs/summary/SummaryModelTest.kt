@@ -69,8 +69,12 @@ class SummaryModelTest {
     fun `the hero is the total in the lifter's unit, as a whole number`() {
         assertEquals(12_480L, heroValue(12_480.0, "LB"))
         assertEquals(12_481L, heroValue(12_480.6, "LB"))
-        // 1,000 lb = 453.59 kg, shown to 0.1 kg (453.6) and rounded for the hero.
+        // Rounded once: 12,480.45 is 12,480, not 12,480.5 then 12,481.
+        assertEquals(12_480L, heroValue(12_480.45, "LB"))
+        // 1,000 lb = 453.59 kg.
         assertEquals(454L, heroValue(1_000.0, "KG"))
+        // 999.7 lb = 453.455 kg: 453, not 453.5 then 454.
+        assertEquals(453L, heroValue(999.7, "KG"))
         assertEquals(0L, heroValue(0.0, "LB"))
         assertEquals(0L, heroValue(-10.0, "LB"))
         assertEquals(0L, heroValue(Double.NaN, "LB"))
@@ -84,6 +88,16 @@ class SummaryModelTest {
         assertEquals("1:05:09", stripDuration(3_600L + 5 * 60 + 9))
         assertEquals("0:00", stripDuration(-30L))
         assertEquals("42:18", withLocale(Locale.forLanguageTag("ar-EG")) { stripDuration(42L * 60 + 18) })
+    }
+
+    @Test
+    fun `TalkBack hears the duration in words`() {
+        assertEquals("42 minutes 18 seconds", spokenDuration(42L * 60 + 18))
+        assertEquals("1 hour 5 minutes 9 seconds", spokenDuration(3_600L + 5 * 60 + 9))
+        assertEquals("2 hours 1 second", spokenDuration(7_201L))
+        assertEquals("1 minute", spokenDuration(60L))
+        assertEquals("0 seconds", spokenDuration(0L))
+        assertEquals("0 seconds", spokenDuration(-5L))
     }
 
     @Test
@@ -136,6 +150,8 @@ class SummaryModelTest {
         ))!!
         assertEquals(listOf("Legs", OTHER_MUSCLE), split.shares.map { it.name })
         assertEquals(0, split.shares[1].percent)
+        assertEquals("<1%", split.shares[1].label)
+        assertEquals("100%", split.shares[0].label)
         assertEquals(MIN_SEGMENT_PERCENT, split.shares[1].weight)
         assertEquals(100f, split.shares[0].weight)
     }

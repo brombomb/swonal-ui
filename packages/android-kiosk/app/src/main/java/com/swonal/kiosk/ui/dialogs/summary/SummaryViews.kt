@@ -53,8 +53,11 @@ internal class SummaryCardLayout(context: Context) : LinearLayout(context) {
 /** The header, and how to add the owner's weekly streak to it once the awards read has it. */
 internal class SummaryHeader(val view: View, val showStreak: (String) -> Unit)
 
-/** One cell of the stat strip; [spokenLabel] is what TalkBack reads instead of the short [label]. */
-internal data class StatCell(val label: String, val value: String, val spokenLabel: String)
+/**
+ * One cell of the stat strip; TalkBack reads [spokenLabel] instead of the short [label], and [spokenValue]
+ * (when given) instead of [value].
+ */
+internal data class StatCell(val label: String, val value: String, val spokenLabel: String, val spokenValue: String? = null)
 
 /**
  * Builds the summary's views from the theme tokens ([SwonalPalette], [SwonalFonts]), so every part
@@ -115,6 +118,9 @@ internal class SummaryViews(private val ctx: Context, val p: SwonalPalette) {
         setColor(color)
     }
 
+    /** [text] with its " · " separators read as pauses, not as a dot. */
+    private fun spoken(text: String): String = text.replace(" · ", ", ")
+
     /** Hides [views] (and a group's children) from TalkBack: their parent reads one description for all of them. */
     private fun silence(vararg views: View) = views.forEach {
         it.importantForAccessibility = if (it is ViewGroup) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -165,6 +171,7 @@ internal class SummaryViews(private val ctx: Context, val p: SwonalPalette) {
         val sub = text(subline.orEmpty(), SUBLINE_SP, SwonalFonts.interSemiBold(ctx), p.textMuted, lines = 2).apply {
             gravity = Gravity.CENTER_HORIZONTAL
             visibility = if (subline == null) View.GONE else View.VISIBLE
+            contentDescription = subline?.let { spoken(it) }
         }
         column.addView(sub, matchWidth(6))
         frame.addView(column, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -187,6 +194,7 @@ internal class SummaryViews(private val ctx: Context, val p: SwonalPalette) {
             }
             line.setSpan(ForegroundColorSpan(p.warningText), start, line.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             sub.text = line
+            sub.contentDescription = spoken(listOfNotNull(subline, streak).joinToString(" · "))
             sub.visibility = View.VISIBLE
         }
     }
@@ -220,7 +228,7 @@ internal class SummaryViews(private val ctx: Context, val p: SwonalPalette) {
             addView(vertical().apply {
                 gravity = Gravity.CENTER_HORIZONTAL
                 setPadding(dp(8), dp(12), dp(8), dp(12))
-                contentDescription = "${cell.spokenLabel} ${if (cell.value == NO_VALUE) "none" else cell.value}"
+                contentDescription = "${cell.spokenLabel} ${cell.spokenValue ?: if (cell.value == NO_VALUE) "none" else cell.value}"
                 val value = number(cell.value, STAT_SP)
                 val label = text(cell.label, STAT_LABEL_SP, SwonalFonts.interExtraBold(ctx), p.textMuted).apply { letterSpacing = HEADING_TRACKING }
                 silence(value, label)
@@ -357,7 +365,7 @@ internal class SummaryViews(private val ctx: Context, val p: SwonalPalette) {
     fun muscleSection(split: MuscleSplit, motion: SummaryMotion): View = vertical().apply {
         layoutParams = matchWidth(SECTION_GAP_DP)
         val basis = if (split.bySets) "by sets" else "by volume"
-        contentDescription = "Muscles worked $basis: " + split.shares.joinToString(", ") { "${it.name} ${it.percent}%" }
+        contentDescription = "Muscles worked $basis: " + split.shares.joinToString(", ") { "${it.name} ${it.label.replace("<", "under ")}" }
         val head = horizontal()
         head.addView(heading("MUSCLES WORKED", p.textMuted), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         head.addView(text(basis, DETAIL_SP, SwonalFonts.monoBold(ctx), p.textMuted).apply { ellipsize = null }, wrap(8))
@@ -372,7 +380,7 @@ internal class SummaryViews(private val ctx: Context, val p: SwonalPalette) {
                     LinearLayout.LayoutParams(dp(LEGEND_SWATCH_DP), dp(LEGEND_SWATCH_DP)))
                 addView(text(share.name, LEGEND_SP, SwonalFonts.interBold(ctx), p.textPrimary),
                     LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(6) })
-                addView(number("${share.percent}%", LEGEND_SP, p.textMuted), wrap(6))
+                addView(number(share.label, LEGEND_SP, p.textMuted), wrap(6))
             }
         }
         addView(head, matchWidth())
@@ -518,7 +526,7 @@ internal class SummaryViews(private val ctx: Context, val p: SwonalPalette) {
         private const val CHEVRON_DOWN = 90f
         private const val CHEVRON_UP = -90f
 
-        /** Alpha of the accent for muscle segments 1..5, largest share first. */
-        private val MUSCLE_ALPHAS = floatArrayOf(1f, 0.72f, 0.5f, 0.34f, 0.22f)
+        /** Alpha of the accent for muscle segments 1..5, in bar order (largest first, a merged "Other" last). */
+        private val MUSCLE_ALPHAS = floatArrayOf(1f, 0.8f, 0.62f, 0.46f, 0.34f)
     }
 }

@@ -36,12 +36,12 @@ private const val UNNAMED_EXERCISE = "Exercise"
 private const val NO_BEST_SET = "—"
 private const val PERCENT = 100.0
 
-/** A set's volume as the summary totals count it: the stored volume, else weight × reps. */
+/** A set's volume as the summary totals count it (the dialog's own total uses the same rule): the stored volume, else weight × reps. */
 internal fun setVolumeLb(set: SetLog): Double = set.volumeLb ?: (set.weightLb * set.repsCompleted)
 
-/** The hero number: [volumeLb] shown in [unit] (kg exact to 0.1, as the totals were), as a whole number. */
+/** The hero number: [volumeLb] in [unit], rounded once to a whole number; 0 when not a positive number. */
 internal fun heroValue(volumeLb: Double, unit: String): Long {
-    val shown = Units.formatDisplayWeight(volumeLb, unit, exact = true)
+    val shown = if (Units.isKg(unit)) volumeLb * Units.LB_TO_KG else volumeLb
     return if (shown.isFinite() && shown > 0.0) shown.roundToLong() else 0L
 }
 
@@ -88,6 +88,15 @@ internal fun stripDuration(totalSec: Long): String {
     }
 }
 
+/** [stripDuration] as TalkBack reads it: "42 minutes 18 seconds", "1 hour 5 minutes 9 seconds". */
+internal fun spokenDuration(totalSec: Long): String {
+    val safe = totalSec.coerceAtLeast(0L)
+    val parts = listOf(safe / 3600L to "hour", (safe % 3600L) / 60L to "minute", safe % 60L to "second")
+        .filter { it.first > 0L }
+        .map { (n, word) -> "$n $word" + if (n == 1L) "" else "s" }
+    return if (parts.isEmpty()) "0 seconds" else parts.joinToString(" ")
+}
+
 /**
  * The header's line under the routine name: "Alex · Mon, Dec 14". The date is the workout's end (its
  * start when it has none) in [tz]; a part that is missing or unreadable is left out. Null when both are.
@@ -99,16 +108,20 @@ internal fun headerSubline(lifterName: String?, completedAt: String?, startedAt:
     return listOfNotNull(name, date).joinToString(" · ").takeIf { it.isNotEmpty() }
 }
 
-/** One muscle group's part of the bar: its rounded [percent] and the [weight] its segment is drawn with. */
-internal data class MuscleShare(val name: String, val percent: Int, val weight: Float)
+/**
+ * One muscle group's part of the bar: its rounded [percent], the [weight] its segment is drawn with, and
+ * the legend's [label] ("38%", or "<1%" for a share that rounds to 0, since its segment still shows).
+ */
+internal data class MuscleShare(val name: String, val percent: Int, val weight: Float, val label: String)
 
-/** The "Muscles worked" bar, largest first. [bySets] when no set had any volume, so the split counts sets. */
+/** The "Muscles worked" bar, largest first and a merged "Other" last. [bySets] when no set had any volume, so the split counts sets. */
 internal data class MuscleSplit(val shares: List<MuscleShare>, val bySets: Boolean)
 
 /**
  * How [sets] split across muscle groups by volume ([setVolumeLb]), or by set count when they have no
  * volume at all (bodyweight only). Largest first (ties keep first appearance); past [MAX_MUSCLE_SEGMENTS]
- * groups the smallest are merged into [OTHER_MUSCLE], listed last. Percentages sum to exactly 100.
+ * groups the smallest are merged into [OTHER_MUSCLE], listed last (whatever its size). Percentages sum to
+ * exactly 100.
  * Null when there are no sets.
  */
 internal fun muscleSplit(sets: List<SetLog>): MuscleSplit? {
@@ -130,7 +143,9 @@ internal fun muscleSplit(sets: List<SetLog>): MuscleSplit? {
     }
     val percents = roundedPercents(shown.map { it.second })
     return MuscleSplit(
-        shown.mapIndexed { i, (name, _) -> MuscleShare(name, percents[i], percents[i].toFloat().coerceAtLeast(MIN_SEGMENT_PERCENT)) },
+        shown.mapIndexed { i, (name, _) ->
+            MuscleShare(name, percents[i], percents[i].toFloat().coerceAtLeast(MIN_SEGMENT_PERCENT), if (percents[i] == 0) "<1%" else "${percents[i]}%")
+        },
         bySets
     )
 }
@@ -186,7 +201,7 @@ internal fun exerciseBreakdown(sets: List<SetLog>, prHits: List<PrHit>, unit: St
 internal data class PrCardText(val name: String, val headline: String, val unitLabel: String, val detail: String?, val spoken: String)
 
 /**
- * [hit] as a card: "155 × 6" lb with "est. 1RM 186", or "15" reps for a bodyweight exercise (one of
+ * [hit] as a card: "155 × 6" lb with "est. 1RM 185.8", or "15" reps for a bodyweight exercise (one of
  * [sets] of that exercise has the bodyweight accessory), which has no 1RM.
  */
 internal fun prCardText(hit: PrHit, sets: List<SetLog>, unit: String): PrCardText {
