@@ -473,7 +473,8 @@ class AutoAdjustRepositoryTest {
         assertTrue(heldAtAdvance.get(), "the log's hold is still there at the advance")
         assertEquals("u-sam", repo.uiStateFlow.value.activeUser?.id)
         awaitTrue("lowest weight") { telemetry().targetWeightLb == lowestLb() }
-        // Sam's setting is read (this read loads the held step, as a retry's would)
+        // Sam's setting is read, and the held step loads (by this read, as a retry's would, or the remembered reload)
+        // at Sam's 33 lb
         samReadFails.set(false)
         runBlocking { repo.readAutoAdjustForTest("u-sam") }
         awaitTrue("Sam's 33 lb AUTO weight", timeoutMs = 15_000L) { telemetry().targetWeightLb == 33.0 }
