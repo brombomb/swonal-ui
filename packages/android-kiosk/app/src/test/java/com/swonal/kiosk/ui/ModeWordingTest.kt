@@ -80,4 +80,28 @@ class ModeWordingTest {
         assertEquals("Spotter — Automatically reduces weight if you slow down or stall mid-rep", ModeWording.description("spotter", 0))
         assertEquals("Standard — Constant resistance through the full range of motion", ModeWording.description("perturbation+spotter", 25))
     }
+
+    @Test
+    fun `dialBadge produces compact single-line strings with proper signs for all modifier modes`() {
+        val modes = listOf(
+            "eccentric" to "+25% ECC",
+            "chains" to "+25% CHAINS",
+            "smart_flex" to "+25% FLEX",
+            "bell_eccentric" to "+25% BELL+ECC",
+            "reverse_chains_eccentric" to "+25% REV CH+",
+            "chains_eccentric" to "+25% CH+ECC",
+            "quadratic_eccentric" to "+25% QUAD+ECC",
+            "perturbation" to "+25% PERTURB",
+            "reverse_chains" to "+25% REV CH",
+            "eccentric_reduction" to "-25% ECC RED",
+            "chains+spotter" to "+25% CHAINS",
+            "eccentric+burnout" to "+25% ECC"
+        )
+        for ((mode, expected) in modes) {
+            val badge = ModeWording.dialBadge(mode, 25)
+            assertEquals(expected, badge, mode)
+            assertTrue(badge.length <= 14, "Badge too long for 112dp weight dial slot: $badge")
+            assertFalse('_' in badge, "Raw underscore in user-facing dial badge: $badge")
+        }
+    }
 }

@@ -1660,7 +1660,7 @@ class MainActivity : AppCompatActivity() {
         val pr1Rm = ui.activeExercisePr?.oneRepMaxEst
         val centerInfo = when {
             pr1Rm != null && pr1Rm > 0 -> "${((frame.targetWeightLb / pr1Rm) * 100.0).roundToInt()}% 1RM"
-            frame.modifierPct > 0 -> "+${frame.modifierPct}% ${frame.profileMode.uppercase(Locale.US)}"
+            frame.modifierPct > 0 -> ModeWording.dialBadge(frame.profileMode, frame.modifierPct)
             else -> ui.weightLimits.rangeLabel(unit)
         }
         if (centerInfo != lastWeightCenterInfo) {
