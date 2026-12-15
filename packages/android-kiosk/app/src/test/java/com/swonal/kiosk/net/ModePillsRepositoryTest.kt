@@ -487,6 +487,46 @@ class ModePillsRepositoryTest {
     }
 
     @Test
+    fun `Enable Spotter again after a pick no link carried sends it, and once carried sends nothing`() = withRepo {
+        readHealth(COMPOSITE_HEALTH) { it.compositeModesSupported }
+        // The daemon goes away: Enable Spotter shows chains+spotter, but no link carries it.
+        socketRefused.set(true)
+        daemonSocket.getAndSet(null)!!.close(1001, "daemon restarting")
+        withTimeout(AWAIT_MS) { while (repo.localDaemon.connected.value) delay(10) }
+        daemonShows("chains", 40)
+        repo.setAssist("spotter")
+        assertEquals("chains+spotter", repo.telemetryFlow.value.profileMode)
+
+        // Back before any frame replaced it: the repeat tap sends it, not "on already".
+        socketRefused.set(false)
+        withTimeout(CONNECT_MS) { while (!repo.localDaemon.connected.value || daemonSocket.get() == null) delay(20) }
+        assertTrue(weightSends().isEmpty(), "${weightSends()}")
+        repo.setAssist("spotter")
+        awaitWeightSends(1)
+        assertEquals(listOf("chains+spotter 40%"), weightSends())
+
+        // Carried (no frame yet): on already, so nothing.
+        assertSendsNothing { repo.setAssist("spotter") }
+    }
+
+    @Test
+    fun `a frame after a pick no link carried shows the daemon's mode, and Enable Spotter goes by it`() = withRepo {
+        readHealth(COMPOSITE_HEALTH) { it.compositeModesSupported }
+        socketRefused.set(true)
+        daemonSocket.getAndSet(null)!!.close(1001, "daemon restarting")
+        withTimeout(AWAIT_MS) { while (repo.localDaemon.connected.value) delay(10) }
+        daemonShows("chains", 40)
+        repo.setAssist("spotter")
+        assertEquals("chains+spotter", repo.telemetryFlow.value.profileMode)
+
+        // Back, and a frame says the daemon runs chains+spotter (another client set it): on already, so nothing.
+        socketRefused.set(false)
+        withTimeout(CONNECT_MS) { while (!repo.localDaemon.connected.value || daemonSocket.get() == null) delay(20) }
+        daemonShows("chains+spotter", 40)
+        assertSendsNothing { repo.setAssist("spotter") }
+    }
+
+    @Test
     fun `while the kiosk is locked no pill or Enable Spotter sends anything`() = withRepo {
         readHealth(COMPOSITE_HEALTH) { it.compositeModesSupported }
         daemonShows("chains", 40)

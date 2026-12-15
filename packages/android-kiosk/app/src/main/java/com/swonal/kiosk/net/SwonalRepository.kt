@@ -3051,6 +3051,8 @@ class SwonalRepository(
             publishSetRepsLocked()
             if (frame.weightEnabled) weightOnFramesSeen.incrementAndGet()
             _telemetryFlow.value = frame
+            // The daemon's own mode is shown now, not a pick no link carried.
+            if (modeShownUnsent != null) modeShownUnsent = null
             // Any frame reading the weight on, live or not: closing the prompt only uncovers WEIGHT OFF.
             if (frame.weightEnabled) dismissRepPromptLocked()
             noteFrameForLaunchRestoreLocked(frame, live)
@@ -5925,12 +5927,23 @@ class SwonalRepository(
     /**
      * Turns [assist] (Spotter or Burnout; anything else is ignored) on with the weight mode shown,
      * replacing the other assist, and never turns it off: VBT "Enable Spotter". Sends nothing when that
-     * assist is on already. Where it can't combine (see [setDynamicMode]) it is the assist alone, as
+     * assist is on already, unless no link carried the pick that shows it and no frame has replaced it since.
+     * Where it can't combine (see [setDynamicMode]) it is the assist alone, as
      * before combined modes.
      */
     fun setAssist(assist: String) {
         if (assist.lowercase(Locale.US) in ModeCombos.ASSISTS) changeMode(assist, toggle = false)
     }
+
+    /**
+     * The mode a pick (a pill or [setAssist]) last showed without any link carrying it ([MotorSend.NO_LINK]):
+     * shown, but never sent. A repeat [setAssist] of that mode sends it again instead of taking it as on already.
+     * A pick a link carried clears it, and so does any telemetry frame (the daemon's own mode is shown then); a
+     * refused pick, which shows nothing, leaves it. Other weight sends don't touch it: at worst one more send of
+     * the mode shown, as every tap was before combined modes.
+     */
+    @Volatile
+    private var modeShownUnsent: String? = null
 
     private fun changeMode(mode: String, toggle: Boolean) {
         if (_uiStateFlow.value.authRequired) return
@@ -5951,14 +5964,19 @@ class SwonalRepository(
         if (!canCombine && combined != null && ModeCombos.isComposite(combined)) scope.launch { refreshDaemonHealth() }
         // Can't combine (not confirmed, or an experimental mode shown): the picked mode alone, exactly as on main.
         val next = if (canCombine && combined != null) combined else norm
-        // setAssist with that assist on already: nothing to change.
-        if (!toggle && next == shown) return
+        // setAssist with that assist on already: nothing to change, unless no link carried the pick that shows it.
+        if (!toggle && next == shown && shown != modeShownUnsent) return
         val targetPct = if (canCombine && combined != null) {
             ModePills.modifierPct(shown, current.modifierPct, next, norm)
         } else {
             ModePills.alonePct(shown, current.modifierPct, next)
         }
-        setWeight(current.targetWeightLb, next, targetPct, allowWhileEngaged = true)
+        val sent = setWeight(current.targetWeightLb, next, targetPct, allowWhileEngaged = true)
+        when (sent) {
+            MotorSend.NO_LINK -> modeShownUnsent = next
+            MotorSend.SENT -> modeShownUnsent = null
+            else -> Unit
+        }
     }
 
     fun stepModifierPct(deltaPct: Int) {
