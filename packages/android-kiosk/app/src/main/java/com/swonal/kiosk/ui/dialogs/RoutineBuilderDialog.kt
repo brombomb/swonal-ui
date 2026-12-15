@@ -782,7 +782,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
         /** The unit the engine gets with the saved steps: each step's weight is converted to canonical lb first. */
         private const val CANONICAL_UNIT = "LB"
 
-        /** How faint a step button is while it can't be tapped (the assist in an experimental mode). */
+        /** How faint a step button is while it can't be tapped (the assist when the mode can't take one). */
         private const val DISABLED_STEPPER_ALPHA = 0.35f
 
         fun newInstance(templateId: String? = null, onSaved: (() -> Unit)? = null): RoutineBuilderDialog {

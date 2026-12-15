@@ -55,8 +55,14 @@ class RoutineBuilderSavedStepSourceTest {
 
     @Test
     fun `a step opens and saves with its own mode string, as before`() {
-        // A composite ("chains+burnout"), a legacy "spotter" or a mode the builder doesn't know is
-        // kept as it is until a mode button changes it; the buttons read its parts.
+        // Opening and saving copy the step's mode string as it is: a composite ("chains+burnout"),
+        // a legacy "spotter" or a mode the builder doesn't know.
         assertEquals(2, Regex("""\bmode = item\.mode,""").findAll(source).count())
+        // Only the two mode buttons' taps rewrite it.
+        assertEquals(
+            listOf("item.mode = nextMode", "item.mode = RoutineStepModes.nextAssistMode(item.mode)"),
+            Regex("""\bitem\.mode = [^\n]+""").findAll(source).map { it.value.trim() }.toList()
+        )
+        assertTrue(source.contains("val nextMode = RoutineStepModes.nextWeightMode(item.mode, ui.experimentalModesEnabled)"))
     }
 }

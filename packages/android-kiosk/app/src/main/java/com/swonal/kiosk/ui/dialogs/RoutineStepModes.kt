@@ -10,14 +10,14 @@ import java.util.Locale
  * buttons read its parts and write it back with [ModeCombos.compose] ("chains+burnout"). A legacy
  * "spotter" or "burnout" step reads as Standard with that assist.
  */
-object RoutineStepModes {
+internal object RoutineStepModes {
     /** The weight modes ([ModeCombos.WEIGHT_MODES]) in the builder's order, before any experimental ones. */
     private val BUILDER_ORDER: List<String> = listOf("standard", "chains", "eccentric", "smart_flex")
 
     /** The assist choices in the order a tap cycles them; null is Off. */
     private val ASSIST_CHOICES: List<String?> = listOf(null) + ModeCombos.ASSISTS
 
-    /** The weight modes the builder offers: the four standard ones, then the experimental ones when they're on. */
+    /** The builder's weight modes: the four that take an assist, then the experimental ones when they're on. */
     fun weightModes(experimentalModesEnabled: Boolean): List<String> =
         if (experimentalModesEnabled) BUILDER_ORDER + Units.EXPERIMENTAL_DYNAMIC_MODES else BUILDER_ORDER
 

@@ -16,7 +16,7 @@ class RoutineStepModesTest {
         generateSequence(start) { RoutineStepModes.nextAssistMode(it) }.take(taps + 1).toList()
 
     @Test
-    fun `weight modes are the four standard ones, then the experimental ones when on`() {
+    fun `weight modes are the four that take an assist, then the experimental ones when on`() {
         assertEquals(listOf("standard", "chains", "eccentric", "smart_flex"), RoutineStepModes.weightModes(false))
         assertEquals(
             listOf("standard", "chains", "eccentric", "smart_flex") + Units.EXPERIMENTAL_DYNAMIC_MODES,
