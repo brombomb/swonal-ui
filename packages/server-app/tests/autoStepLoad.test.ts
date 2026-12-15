@@ -168,7 +168,6 @@ describe('an AUTO routine step asks a kiosk for the lifter\'s AUTO weight', () =
     expect(clear).toContain('setMotorNotice(motorNoticeStickyRef.current);');
     expect(clear).not.toContain('motorNoticeStickyRef.current = null');
   });
-
   it("tells the lifter to set the step themselves in a one-step routine, where going to the step again can't be done", () => {
     const step = {
       targetWeightLb: 45,

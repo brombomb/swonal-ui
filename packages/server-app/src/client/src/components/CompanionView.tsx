@@ -1,6 +1,6 @@
 import { WorkInControl } from './WorkInControl';
 import { ProfileSwitcher } from './ProfileSwitcher';
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   AlertTriangle,
@@ -40,6 +40,7 @@ import {
   Trophy,
   Users,
   Volume2,
+  X,
 } from 'lucide-react';
 import { useSwonalState } from '../hooks/useSwonalState';
 import { MusicPickerDialog } from './MusicPickerDialog';
@@ -103,6 +104,10 @@ import {
   VOICE_OVER_OWN_SPEECH_REPLY,
   type VoiceHeardAt,
 } from '../utils/voiceCommands';
+
+const MuscleRecoveryMap = lazy(() =>
+  import('./MuscleRecoveryMap').then(({ MuscleRecoveryMap }) => ({ default: MuscleRecoveryMap }))
+);
 
 type SwonalHookReturn = ReturnType<typeof useSwonalState>;
 type CompanionTab = 'remote' | 'builder' | 'history' | 'friends';
@@ -233,7 +238,10 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     tonalSyncConnected,
   } = swonal;
 
-  const [tab, setTab] = useState<CompanionTab>(() => (isSyncHub ? 'history' : 'remote'));
+  const [tab, setTab] = useState<CompanionTab>(() => {
+    const requestedTab = new URLSearchParams(window.location.search).get('tab');
+    return isSyncHub || requestedTab === 'history' ? 'history' : 'remote';
+  });
   const [showSyncHubMenu, setShowSyncHubMenu] = useState(false);
   const syncHubMenuRef = useRef<HTMLDivElement>(null);
 
@@ -1682,31 +1690,49 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
       {/* Scrollable Main Region (keeps header & bottom nav pinned with zero scroll jank) */}
       <div ref={scrollContainerRef} className="companion-scroll-area relative z-10">
         {/* Toast Feedback: a motor change owed or refused (or a start or finish that failed), and the generic toast,
-            each on its own line with its own timer (neither hides the other). The live region stays mounted, so its
-            first message is announced too. */}
-        <div role="status" aria-live="polite" className="max-w-lg lg:max-w-6xl mx-auto w-full px-4 lg:px-6">
-          {swonal.motorNotice && (
-            <div className="pt-3">
-              <div
-                className="surface-card rounded-2xl px-4 py-2.5 text-sm font-bold flex items-center gap-2 border"
-                style={{ borderColor: 'var(--accent-primary)', color: 'var(--accent-ink)' }}
-              >
-                <AlertTriangle size={16} />
-                <span>{swonal.motorNotice}</span>
-              </div>
+            each on its own line with its own timer (neither hides the other). Each has its own live region, kept
+            mounted (the notice's visually hidden with no notice), so its first message is announced too. The notice's
+            dismissal (a load that couldn't be confirmed) sits beside its text, outside the live region, as on the
+            kiosk. */}
+        <div className="max-w-lg lg:max-w-6xl mx-auto w-full px-4 lg:px-6">
+          <div className={swonal.motorNotice ? 'pt-3' : undefined}>
+            <div
+              className={
+                swonal.motorNotice
+                  ? 'surface-card rounded-2xl px-4 py-2.5 text-sm font-bold flex items-center gap-2 border'
+                  : undefined
+              }
+              style={swonal.motorNotice ? { borderColor: 'var(--accent-primary)', color: 'var(--accent-ink)' } : undefined}
+            >
+              {swonal.motorNotice && <AlertTriangle size={16} />}
+              <span role="status" aria-live="polite" className={swonal.motorNotice ? undefined : 'sr-only'}>
+                {swonal.motorNotice}
+              </span>
+              {swonal.motorNoticeDismissable && (
+                <button
+                  type="button"
+                  onClick={swonal.dismissUnconfirmedLoad}
+                  className="ml-auto shrink-0 min-w-[48px] min-h-[48px] inline-flex items-center justify-center rounded-xl hover:opacity-80"
+                  aria-label="Dismiss load notice"
+                >
+                  <X size={16} />
+                </button>
+              )}
             </div>
-          )}
-          {toast && (
-            <div className="pt-3">
-              <div
-                className="surface-card rounded-2xl px-4 py-2.5 text-sm font-bold flex items-center gap-2 border"
-                style={{ borderColor: 'var(--accent-primary)', color: 'var(--accent-ink)' }}
-              >
-                <Sparkles size={16} />
-                <span>{toast}</span>
+          </div>
+          <div role="status" aria-live="polite">
+            {toast && (
+              <div className="pt-3">
+                <div
+                  className="surface-card rounded-2xl px-4 py-2.5 text-sm font-bold flex items-center gap-2 border"
+                  style={{ borderColor: 'var(--accent-primary)', color: 'var(--accent-ink)' }}
+                >
+                  <Sparkles size={16} />
+                  <span>{toast}</span>
+                </div>
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
 
         {/* Non-blocking sync error banner after initial load */}
@@ -3023,6 +3049,16 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
 
         {!showInitialBootstrapState && tab === 'history' && (
           <div className="space-y-4">
+            {activeUser && (
+              <Suspense fallback={<p role="status">Loading muscle recovery…</p>}>
+                <MuscleRecoveryMap
+                  key={activeUser.id}
+                  userId={activeUser.id}
+                  history={sessions}
+                  unit={activeUnit}
+                />
+              </Suspense>
+            )}
             <ProgressionAnalytics
               sessions={sessions}
               personalRecords={personalRecords}
