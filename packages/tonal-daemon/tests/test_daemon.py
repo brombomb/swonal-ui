@@ -8948,7 +8948,8 @@ def test_startup_error_that_is_no_link_failure_still_stops_the_daemon(monkeypatc
     answered: a reconnect would retry the same board forever) or a programming / configuration
     error still makes the startup bring-up raise. "board_info" fails in the handshake (before any
     disengage), "announcement" after the disengage went out, "programming_error" while creating
-    the controller."""
+    the controller. The failed startup then releases the motor port before the daemon exits,
+    with its disengage where there is a controller to send it to."""
     log: list = []
     ctrl = LinkFakeController("ctrl", log)
     if where == "board_info":
@@ -8975,10 +8976,15 @@ def test_startup_error_that_is_no_link_failure_still_stops_the_daemon(monkeypatc
         with TestClient(daemon_main.app):
             pass
     bridge = made[0]
-    assert bridge.state == "FAULT"
+    assert bridge.state == "STOCK_MODE"  # released before the daemon exits
     assert bridge._link_lost is False
     assert bridge._loop_task is None
-    expected_writes = ["disable_resistance"] if where == "announcement" else []
+    expected_writes = {
+        "board_info": ["disable_resistance"],  # the release's
+        # The bring-up's disengage, then the release's.
+        "announcement": ["disable_resistance", "disable_resistance"],
+        "programming_error": [],  # no controller was made
+    }[where]
     assert _motor_writes(log, "ctrl") == expected_writes
 
 
