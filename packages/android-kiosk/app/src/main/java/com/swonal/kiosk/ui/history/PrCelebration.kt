@@ -77,7 +77,7 @@ object PrCelebration {
         val countStepTenths: Int,
         /** "+10 lb" / "+2 reps", or null (no old best, or no gain at display precision). */
         val gain: String?,
-        /** "Best was 145 lb × 6", or null without an old best. */
+        /** "Best was 145 lb × 6", or null without an old best or when it would read the same as the lift. */
         val best: String?
     ) {
         /** Where the count ends: the number the card settles on (the weight, or the reps for a reps count or PR). */

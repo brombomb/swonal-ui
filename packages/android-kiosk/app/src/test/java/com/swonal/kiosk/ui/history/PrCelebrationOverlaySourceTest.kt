@@ -106,17 +106,21 @@ class PrCelebrationOverlaySourceTest {
     @Test
     fun `nothing in a frame allocates or clips with a path`() {
         val forbidden = listOf(
-            "Bitmap.createBitmap", "clipPath", "String.format", ".format(", "toString(", "intArrayOf",
+            "Bitmap.create", "clipPath", "String.format", ".format(", "toString(", "intArrayOf",
             "floatArrayOf", "listOf(", "arrayOf(", "buildString", "StringBuilder", "TextUtils.ellipsize",
             "getDrawable", "\${", "+ \"", "\" +", "measureText", "requestLayout", "colorFilter =", "typeface =",
             "textSize =", "textSize *=", "uppercase(", "setTextSize(", "setTypeface(", "setColorFilter(", "setShader(",
-            "letterSpacing", "fontFeatureSettings", ".eyebrowName", ".eyebrowLead", "for (v in keepClear)"
+            "letterSpacing", "fontFeatureSettings", "maskFilter", "pathEffect", "xfermode", ".eyebrowName",
+            ".eyebrowLead", ".awardLine", ".announcement", ".iconPrefix", ".suffix", "forEach", ".map {", "post {",
+            "postDelayed", "valueOf(", "getString(", "context.", "resources."
         )
-        // Constructors (not drawRect / clipRect and friends).
-        val constructors = Regex(
-            """(?<![\w.])(LinearGradient|RadialGradient|Shader|Path|Matrix|RectF|Rect|Paint|TextPaint|Canvas|String|Bitmap|""" +
-                """PorterDuffColorFilter|ColorMatrixColorFilter|CharArray|FloatArray|IntArray)\("""
-        )
+        // Any constructor call (a capitalized name called directly; drawRect / clipRect and friends are lowercase).
+        val constructors = Regex("""(?<![\w.])[A-Z]\w*\(""")
+        // Calls on a class: only the pure model helpers and the allocation-free Color / Math ones.
+        val classCalls = Regex("""(?<![\w.])([A-Z]\w*)\.\w+\(""")
+        val allowedClasses = setOf("PrCelebration", "Color", "Math")
+        // Loops over Int ranges only (until, downTo, .., .indices compile to plain counters): an iterator allocates.
+        val iteratorLoop = Regex("""for \(\w+ in (?![^)\n]*(?: until | downTo |\.\.|\.indices))""")
         // The model's helpers a frame calls are held to the same rule.
         val modelHelpers = Regex("""PrCelebration\.(\w+)\(""").findAll(frameFunctions().values.joinToString("\n"))
             .map { it.groupValues[1] }.toSet()
@@ -138,6 +142,10 @@ class PrCelebrationOverlaySourceTest {
         for ((name, b) in bodies) {
             for (f in forbidden) assertFalse(b.contains(f), "$name must not use $f in a frame")
             assertFalse(constructors.containsMatchIn(b), "$name constructs ${constructors.find(b)?.value} in a frame")
+            for (m in classCalls.findAll(b)) {
+                assertTrue(m.groupValues[1] in allowedClasses, "$name calls ${m.value} in a frame")
+            }
+            assertFalse(iteratorLoop.containsMatchIn(b), "$name loops with an iterator: ${iteratorLoop.find(b)?.value}")
             // No string templates: a quote followed by text with a $ before the closing quote.
             assertFalse(Regex(""""[^"\n]*\$\w""").containsMatchIn(b), "$name builds a String per frame")
         }

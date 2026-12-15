@@ -538,8 +538,9 @@ class PrCelebrationOverlay(
 
     /**
      * The hero line: the weight (accent), its unit, "×" and the reps; a reps PR is its reps and "reps".
-     * The counting number is drawn right-aligned (the weight) or left-aligned (the reps) at a place
-     * measured for the widest number it shows, so the line never moves while it counts.
+     * The counting number is drawn right-aligned (the weight) or left-aligned (the reps) at a fixed
+     * place, so the line never moves while it counts. The line is centred on its final numbers; the
+     * widest number the count shows is only used to fit the line (and to keep it inside the text area).
      */
     private fun layoutHero(c: PrCelebration.PrCard, cx: Float, baseline: Float, textWidth: Float) {
         heroPaint.typeface = SwonalFonts.interBlack(context)
@@ -558,32 +559,45 @@ class PrCelebrationOverlay(
             rightStart = PrCelebration.writeTenths(c.reps * PrCelebration.TENTHS, rightChars)
             rightWidth = heroPaint.measureText(rightChars, rightStart, rightChars.size - rightStart)
         }
-        // Make room for the widest number the count shows (written over on the first frame).
+        // The widest number the count shows (written over on the first frame), to fit the line.
         val widest = PrCelebration.widestCount(c.countFromTenths, c.countToTenths, c.countStepTenths)
-        if (countsLeft) {
+        var countWidth = if (countsLeft) {
             leftStart = PrCelebration.writeTenths(widest, leftChars)
-            leftWidth = max(leftWidth, heroPaint.measureText(leftChars, leftStart, leftChars.size - leftStart))
+            max(leftWidth, heroPaint.measureText(leftChars, leftStart, leftChars.size - leftStart))
         } else {
             rightStart = PrCelebration.writeTenths(widest, rightChars)
-            rightWidth = max(rightWidth, heroPaint.measureText(rightChars, rightStart, rightChars.size - rightStart))
+            max(rightWidth, heroPaint.measureText(rightChars, rightStart, rightChars.size - rightStart))
         }
         var unitWidth = unitPaint.measureText(unitText)
         var timesWidth = if (weightHero) timesPaint.measureText(TIMES) else 0f
         var gap = dp(HERO_GAP_DP)
-        var total = leftWidth + gap + unitWidth + if (weightHero) 2f * gap + timesWidth + rightWidth else 0f
-        if (total > textWidth) {
-            val fit = textWidth / total
+        val middle = gap + unitWidth + if (weightHero) 2f * gap + timesWidth else 0f
+        val widestTotal = middle + countWidth + if (countsLeft) rightWidth else leftWidth
+        if (widestTotal > textWidth) {
+            val fit = textWidth / widestTotal
             heroPaint.textSize *= fit
             unitPaint.textSize *= fit
             timesPaint.textSize *= fit
             leftWidth *= fit
+            rightWidth *= fit
+            countWidth *= fit
             unitWidth *= fit
             timesWidth *= fit
             gap *= fit
-            total = textWidth
+        }
+        val total = leftWidth + gap + unitWidth + if (weightHero) 2f * gap + timesWidth + rightWidth else 0f
+        val half = textWidth / 2f
+        var leftEnd = cx - total / 2f + leftWidth
+        if (countsLeft) {
+            // A wider in-between weight grows to the left: keep it inside the text area.
+            leftEnd = max(leftEnd, cx - half + countWidth)
+        } else {
+            // A wider in-between reps count grows to the right: keep it inside the text area.
+            val over = leftEnd + gap + unitWidth + gap + timesWidth + gap + countWidth - (cx + half)
+            if (over > 0f) leftEnd -= over
         }
         heroBaseline = baseline
-        heroLeftEnd = cx - total / 2f + leftWidth
+        heroLeftEnd = leftEnd
         heroUnitX = heroLeftEnd + gap
         heroTimesX = heroUnitX + unitWidth + gap
         heroRightX = heroTimesX + timesWidth + gap
@@ -830,7 +844,9 @@ class PrCelebrationOverlay(
             canvas.save()
             canvas.translate(x, y)
             if (pDot[i]) {
-                canvas.drawOval(-pW[i] * flip / 2f, -pH[i] / 2f, pW[i] * flip / 2f, pH[i] / 2f, confettiPaint)
+                // A fixed-size oval squeezed by the canvas, so its shape is the same every frame.
+                canvas.scale(max(flip, DOT_MIN_FLIP), 1f)
+                canvas.drawOval(-pW[i] / 2f, -pH[i] / 2f, pW[i] / 2f, pH[i] / 2f, confettiPaint)
             } else {
                 canvas.rotate(pSpin[i] * sec)
                 canvas.drawRect(-pW[i] / 2f, -pH[i] * flip / 2f, pW[i] / 2f, pH[i] * flip / 2f, confettiPaint)
@@ -1181,6 +1197,8 @@ class PrCelebrationOverlay(
         const val SWAY_RATE = 5f
         const val SWAY_SETTLE = 2f
         const val FLIP_RATE = 8f
+        /** The thinnest a flipping dot gets, so its canvas scale never reaches zero. */
+        const val DOT_MIN_FLIP = 0.05f
         const val SPIN_DEG_PER_S = 600f
         const val STREAMER_EVERY = 6
         const val DOT_EVERY = 3

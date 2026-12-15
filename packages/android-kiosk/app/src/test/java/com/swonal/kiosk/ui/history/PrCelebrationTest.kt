@@ -177,6 +177,11 @@ class PrCelebrationTest {
             PrCard("Bench Press", null, null, 1, "rep", Counts.NOTHING, 10, 10, null, null),
             card(set(weightLb = 0.0, reps = 1, prevW = null, prevR = null))
         )
+        // More reps on an unloaded (not bodyweight) set counts the reps, and the old best reads as reps too.
+        assertEquals(
+            PrCard("Bench Press", null, null, 12, "reps", Counts.REPS, 100, 10, "+2 reps", "Best was 10 reps"),
+            card(set(weightLb = 0.0, reps = 12, prevW = 0.0, prevR = 10))
+        )
     }
 
     @Test
