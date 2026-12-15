@@ -589,15 +589,21 @@ class AutoAdjustRepositoryTest {
         val overlayAtRead = java.util.concurrent.atomic.AtomicReference<Any?>()
         val revisionsAtRead = java.util.concurrent.atomic.AtomicReference<Pair<Any?, Long>>()
         val stepAndSessionAtRead = java.util.concurrent.atomic.AtomicReference<Pair<Int, String?>>()
+        val samHeldAtRead = java.util.concurrent.atomic.AtomicReference<Boolean>()
         repo.beforeLogSetAdvanceForTest = {
             repo.beforeLogSetAdvanceForTest = null
             liftersAtRead.set(repo.localEngine.getSessionState().activeUserId to repo.uiStateFlow.value.activeUser?.id)
             stepAndSessionAtRead.set(
                 repo.uiStateFlow.value.currentStepIdx to repo.localEngine.getSessionState().activeSessionId
             )
+            // Sam's step still held for his setting as it is read: the held load this test is about has something
+            // to load
+            samHeldAtRead.set(repo.autoWeightHeldForTest("u-sam"))
             samRead.complete(Unit)
             awaitTrue("Sam's setting read") { repo.autoAdjustKnownForTest("u-sam") == true }
-            Thread.sleep(300)
+            // The read's held load has run: it ends the hold either way, by dropping a step Sam no longer lifts or by
+            // loading it (his setting is published before that load, so its wait alone isn't enough)
+            awaitTrue("Sam's held step worked out") { !repo.autoWeightHeldForTest("u-sam") }
             // Once the read has landed (and anything it loads has gone out), still before the advance
             overlayAtRead.set(field("serverLifterOverlay").get(repo))
             revisionsAtRead.set(field("serverLifterOverlayRevision").get(repo) to repo.localEngine.sessionStateWithLifterRevision().second)
@@ -610,6 +616,7 @@ class AutoAdjustRepositoryTest {
         awaitTrue("advanced", 2 * SWITCH_STEP_TIMEOUT_MS) { repo.uiStateFlow.value.currentStepIdx == 2 }
         // The engine's lifter Alex, the screen's still Sam, as the read landed: on Sam's step 1, the workout running
         assertEquals("u-alex" to "u-sam", liftersAtRead.get())
+        assertEquals(true, samHeldAtRead.get())
         assertEquals(1, stepAndSessionAtRead.get().first)
         assertNotNull(stepAndSessionAtRead.get().second)
         // And still running after the advance: the step Alex lifts next
