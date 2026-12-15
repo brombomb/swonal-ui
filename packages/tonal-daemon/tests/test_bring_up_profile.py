@@ -2378,14 +2378,15 @@ async def test_the_bring_up_profile_never_falls_below_a_configured_minimum(monke
         await _stop_loop(bridge)
 
 
-@pytest.mark.parametrize("release_raises", [None, "error", "cancelled"])
+@pytest.mark.parametrize("release_raises", [None, "error", "cancelled", "drain_cancelled"])
 def test_a_startup_failing_after_the_motor_is_up_releases_the_motor(
-    monkeypatch, record_path, release_raises
+    monkeypatch, record_path, release_raises, caplog
 ):
     """librespot fails to start after the motor bring-up succeeded: before the daemon exits, the
     motor port is released (its disengage goes out) and the record writes are drained; the
     startup's own error propagates. If the release itself raises (an error, or a cancellation),
-    that is logged, the drain still runs and the startup's error still propagates."""
+    that is logged, the drain still runs and the startup's error still propagates; so does a
+    cancelled drain ("drain_cancelled")."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     monkeypatch.delenv("MOCK_TONAL", raising=False)
     board = ProfileBoard("board", [])
@@ -2406,7 +2407,10 @@ def test_a_startup_failing_after_the_motor_is_up_releases_the_motor(
 
         async def finish_record_writes(*args, **kwargs):
             calls.append(("finish_record_writes", len(board.log)))
-            return await real_finish(*args, **kwargs)
+            result = await real_finish(*args, **kwargs)
+            if release_raises == "drain_cancelled":
+                raise asyncio.CancelledError()
+            return result
 
         bridge.release_port = release
         bridge.finish_record_writes = finish_record_writes
@@ -2425,9 +2429,16 @@ def test_a_startup_failing_after_the_motor_is_up_releases_the_motor(
             start=AsyncMock(side_effect=RuntimeError("audio start failed")), stop=AsyncMock()
         ),
     )
-    with pytest.raises(RuntimeError, match="audio start failed"):
-        with TestClient(daemon_main.app):
-            pass
+    with caplog.at_level("CRITICAL", logger="tonal-daemon"):
+        with pytest.raises(RuntimeError, match="audio start failed"):
+            with TestClient(daemon_main.app):
+                pass
+    release_logged = "Releasing the motor port after the failed startup raised" in caplog.text
+    assert release_logged is (release_raises in ("error", "cancelled"))
+    drain_logged = (
+        "Draining the firmware-record writes after the failed startup raised" in caplog.text
+    )
+    assert drain_logged is (release_raises == "drain_cancelled")
     assert [name for name, _ in calls] == ["release_port", "finish_record_writes"]
     at_release = calls[0][1]
     # The motor had come up (its bring-up wrote the minimum) before the release.
