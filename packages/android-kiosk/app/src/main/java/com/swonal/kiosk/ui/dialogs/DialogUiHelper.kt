@@ -91,6 +91,8 @@ abstract class BaseSwonalDialog : DialogFragment() {
                 val volume = (context.applicationContext as? SwonalApp)?.deviceVolume
                 if (volumeKey && volume?.state?.value?.silentHold == true) {
                     // Silent Mode: the key never reaches the system, so the stream doesn't rise even for a moment.
+                    // A press that began before the hold mustn't keep its old level and later adopt the hold's 0.
+                    volumeKeys?.cancelPress()
                     SilentModeNotice.showForKey(context, event)
                     return true
                 }

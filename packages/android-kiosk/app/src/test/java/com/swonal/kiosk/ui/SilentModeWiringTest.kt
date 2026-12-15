@@ -141,6 +141,7 @@ class SilentModeWiringTest {
             val sup = keys.indexOf("super.dispatchKeyEvent(event)")
             assertTrue(held in 0 until consumed && consumed < sup, "$name consumes the key before super")
             assertTrue(keys.indexOf("beforeKey(") > consumed, "$name: a held key never reaches the level adoption")
+            assertTrue(keys.indexOf("cancelPress()", held) in held until consumed, "$name: a held key forgets the press's starting level")
         }
         // A consumed key still counts as activity on the kiosk screen (the dialog notes it before the check).
         val keys = member(main, "override fun dispatchKeyEvent(event: KeyEvent)")

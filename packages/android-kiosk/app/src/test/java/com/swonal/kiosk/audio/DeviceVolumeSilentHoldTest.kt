@@ -165,6 +165,37 @@ class DeviceVolumeSilentHoldTest {
     }
 
     @Test
+    fun `a press that spans the hold never saves the hold's 0, even when the restore write is refused`() {
+        val keys = VolumeKeyAdoption(controller)
+        keys.beforeKey(pressStart = true) // the press starts at the saved 9
+        controller.setSilentHold(true)
+        keys.cancelPress() // the hold consumes the press's next event
+        controller.setSilentHold(false)
+        streams.music = 0 // Android refused the restore write
+        keys.beforeKey(pressStart = false) // a repeat after the hold
+        keys.afterKey(pressEnded = true)
+
+        assertEquals(9, controller.state.value.savedIndex, "the hold's 0 not adopted")
+        assertEquals(9, prefs.deviceVolumeIndex)
+    }
+
+    @Test
+    fun `after the hold, a real key change from the refused 0 is still adopted`() {
+        val keys = VolumeKeyAdoption(controller)
+        keys.beforeKey(pressStart = true)
+        controller.setSilentHold(true)
+        keys.cancelPress()
+        controller.setSilentHold(false)
+        streams.music = 0 // Android refused the restore write
+        keys.beforeKey(pressStart = false) // the next event records 0
+        streams.music = 3 // the key raised the stream itself
+        keys.afterKey(pressEnded = false)
+
+        assertEquals(3, controller.state.value.savedIndex, "the lifter's own change is kept")
+        assertEquals(3, prefs.deviceVolumeIndex)
+    }
+
+    @Test
     fun `a key that left the held stream at 0 writes nothing`() {
         controller.setSilentHold(true)
         streams.musicWrites.clear()

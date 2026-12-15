@@ -407,6 +407,8 @@ class MainActivity : AppCompatActivity() {
             // Silent Mode: the key never reaches the system, so the stream doesn't rise even for a moment.
             // Still counts as activity, as super.dispatchKeyEvent would have (screen-sleep idle timer).
             onUserInteraction()
+            // A press that began before the hold mustn't keep its old level and later adopt the hold's 0.
+            volumeKeys.cancelPress()
             SilentModeNotice.showForKey(this, event)
             return true
         }

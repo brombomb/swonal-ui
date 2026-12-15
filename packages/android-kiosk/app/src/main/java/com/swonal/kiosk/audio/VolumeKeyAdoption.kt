@@ -37,4 +37,13 @@ class VolumeKeyAdoption(private val volume: DeviceVolumeController) {
         }
         if (pressEnded) levelBeforePress = null
     }
+
+    /**
+     * Forgets the press's starting level. Call when Silent Mode's hold consumes a volume key: the next
+     * event that reaches [beforeKey] (after the hold ends) records the stream's level then, so a 0 the
+     * hold left behind (a refused restore write) is never adopted as the lifter's level.
+     */
+    fun cancelPress() {
+        levelBeforePress = null
+    }
 }
