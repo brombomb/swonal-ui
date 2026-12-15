@@ -147,7 +147,7 @@ object Units {
 
     /**
      * Every modifier % the routine builder offers, lowest first: 5 to 60 in steps of 5, then
-     * 70 to 100 in steps of 10 (only chains goes past 60, see [maxModifierPctForMode]).
+     * 70 to 100 in steps of 10 (only chains, alone or with an assist, goes past 60, see [maxModifierPctForMode]).
      */
     private val ROUTINE_MODIFIER_PCT_STEPS: List<Int> =
         (MIN_MODIFIER_PCT..MAX_MODIFIER_PCT step 5).toList() +
@@ -185,8 +185,8 @@ object Units {
 
     /**
      * The highest modifier % the motor command applies for [mode]: [MAX_CHAINS_MODIFIER_PCT] for
-     * chains, [MAX_MODIFIER_PCT] for the other modes with a modifier (experimental modes
-     * included), else 0.
+     * chains (alone or with an assist), [MAX_MODIFIER_PCT] for the other modes with a modifier
+     * (experimental modes, and eccentric or smart flex with an assist, included), else 0.
      */
     fun maxModifierPctForMode(mode: String): Int = when (ModeCombos.weightPart(mode)) {
         "eccentric", "smart_flex", in EXPERIMENTAL_DYNAMIC_MODES -> MAX_MODIFIER_PCT
