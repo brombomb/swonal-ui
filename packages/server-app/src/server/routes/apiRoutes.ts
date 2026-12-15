@@ -225,8 +225,13 @@ function loggedLoadStep(set: z.infer<typeof LogSetSchema>): ReturnType<typeof pa
  * else the step's weight, sized for the mode and sent with the % that mode uses (a base whose added load would take
  * the total over 200 lb is refused by the daemon, and the previous lifter's weight would stay on). Flagged, so the
  * daemon refuses it while the weight is engaged (or its board link is down) instead of changing the weight mid-lift.
+ * [offTonal]: the exercise is done off the Tonal (dumbbells, bodyweight), so only the motor's lowest weight, in
+ * standard, goes out: the weight logged for it is a dumbbell's, never one for the cables.
  */
-function rotationLoad(step: ReturnType<typeof partnerLoadStep>, maxLb: number | null) {
+function rotationLoad(step: ReturnType<typeof partnerLoadStep>, maxLb: number | null, offTonal = false) {
+  if (offTonal) {
+    return { type: 'set_weight', weight_lb: MIN_WEIGHT_LB, profile: 'standard', modifier_pct: 0, require_disengaged: true };
+  }
   const rawTarget = maxLb != null ? Math.round((maxLb * 0.85) / 5) * 5 : step.fallbackLb;
   const modifierPct = effectiveModifierPct(step.mode, step.modifierPct);
   return {
@@ -1196,9 +1201,13 @@ const PUBLIC_USER_SELECT = {
         // would save the set twice.
         const partnerMaxLbs = new Map<string, number | null>();
         const failedLookups = new Set<string>();
+        // The looked-up exercises done off the Tonal: their rotation load is the motor's lowest weight (rotationLoad).
+        const offTonalExercises = new Set<string>();
         const lookUpPartnerMax = async (exerciseId: string): Promise<void> => {
           if (partnerMaxLbs.has(exerciseId) || failedLookups.has(exerciseId)) return;
           try {
+            const exercise = await prisma.exercise.findUnique({ where: { id: exerciseId }, select: { place: true } });
+            if (exercise?.place === 'off-tonal') offTonalExercises.add(exerciseId);
             partnerMaxLbs.set(exerciseId, await workingMaxWeightLb(prisma, nextUserId, exerciseId));
           } catch (err) {
             console.warn(`[Work-In] Partner best-weight lookup failed for exercise ${exerciseId}:`, err);
@@ -1235,7 +1244,7 @@ const PUBLIC_USER_SELECT = {
         const partnerMaxLb = partnerMaxLbs.get(partnerStep.exerciseId) ?? null;
         // A refused rotation weight is held and resent once the daemon's telemetry reads the weight off (see
         // RotationWeightHold).
-        const rotationWeight = rotationLoad(partnerStep, partnerMaxLb);
+        const rotationWeight = rotationLoad(partnerStep, partnerMaxLb, offTonalExercises.has(partnerStep.exerciseId));
         const partnerTargetLb = rotationWeight.weight_lb;
         // If the owner opts out of experimental modes while an experimental weight is held, the hold resends the
         // logged set's load instead (the daemon would refuse the held one, and the previous lifter's weight would stay
@@ -1244,7 +1253,7 @@ const PUBLIC_USER_SELECT = {
         const heldFallback =
           isExperimentalSetMode(partnerStep.mode) && !isExperimentalSetMode(loggedStep.mode) &&
           partnerMaxLbs.has(loggedStep.exerciseId)
-            ? rotationLoad(loggedStep, partnerMaxLbs.get(loggedStep.exerciseId) ?? null)
+            ? rotationLoad(loggedStep, partnerMaxLbs.get(loggedStep.exerciseId) ?? null, offTonalExercises.has(loggedStep.exerciseId))
             : undefined;
         // [exerciseId]: the exercise the weight is for, the step the partner lifts next when it was loaded for that.
         const announceRotation = (exerciseId: string) =>

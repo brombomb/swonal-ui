@@ -70,6 +70,7 @@ import {
   NEXT_LOAD_NOT_SENT,
   NOT_CONNECTED,
   refusalNotice,
+  loadForExercise,
   routineStepLoad,
   SentStepLoad,
   setAccessoryMessage,
@@ -1732,7 +1733,7 @@ export function useSwonalState() {
           } else if (msg.type === 'workout_queued') {
             setSessionState((prev) => ({ ...prev, queuedWorkout: msg.workout }));
           } else if (msg.type === 'safety_event') {
-            // A Smart Handle / Bar engage the daemon held (ACCESSORY_PENDING, STEP_LOAD_PENDING): no cutout (nothing
+            // A Smart Handle / Bar engage the daemon held (ACCESSORY_PENDING, STEP_LOAD_PENDING, OFF_TONAL_STEP): no cutout (nothing
             // engaged, nothing was cut), so no banner or cutout cue, as on the kiosk; the lifter is told why.
             const held = heldButtonEngageNotice(msg, accessoryDeclaration.current);
             if (held) {
@@ -1945,6 +1946,8 @@ export function useSwonalState() {
             load = { weightLb: suggested, mode: telemetry.profile_mode, modifierPct: telemetry.modifier_pct };
           }
         }
+        // A move done off the Tonal: only the motor's lowest weight, whatever the step or the records say.
+        load = loadForExercise(activeExercise, load);
         if (
           load &&
           seq === workoutStartSeqRef.current &&
@@ -2051,7 +2054,7 @@ export function useSwonalState() {
       // For the lifter shown (whose records these are): the kiosk drops it if another lifter is active by then.
       sendStepIntent(
         exercise.accessory,
-        suggested !== null ? { weightLb: suggested, mode: 'standard', modifierPct: 0 } : null,
+        loadForExercise(exercise, suggested !== null ? { weightLb: suggested, mode: 'standard', modifierPct: 0 } : null),
         activeUser?.id
       );
       return true;
@@ -2145,7 +2148,7 @@ export function useSwonalState() {
         // For the lifter the workout was started for: dropped if another lifter is active by the time it arrives.
         const asked = sendStepIntent(
           ex ? resolveAccessory(ex.accessory, firstStep.accessory) : null,
-          routineStepLoad(firstStep, steps.length),
+          loadForExercise(ex, routineStepLoad(firstStep, steps.length)),
           targetUserId,
           lifterSeq,
           // The workout this reply started: its session_state may not be here yet.
@@ -2439,7 +2442,7 @@ export function useSwonalState() {
             // chosen since this log began (lifterSeq), the weight is left out, never sent or owed for them.
             const asked = sendStepIntent(
               ex ? resolveAccessory(ex.accessory, nextStep.accessory) : null,
-              routineStepLoad(nextStep, routineSteps.length),
+              loadForExercise(ex, routineStepLoad(nextStep, routineSteps.length)),
               lifterId,
               lifterSeq,
               sessionId
@@ -2706,7 +2709,7 @@ export function useSwonalState() {
         const ex = exercises.find((e) => e.id === step.exerciseId);
         sendStepIntent(
           ex ? resolveAccessory(ex.accessory, step.accessory) : null,
-          routineStepLoad(step, routineSteps.length),
+          loadForExercise(ex, routineStepLoad(step, routineSteps.length)),
           activeUser?.id
         );
         return 'moved';
@@ -2720,7 +2723,7 @@ export function useSwonalState() {
       }
       workoutStartSeqRef.current += 1;
       setSelectedExerciseId(nextEx.id);
-      sendStepIntent(nextEx.accessory, null, activeUser?.id);
+      sendStepIntent(nextEx.accessory, loadForExercise(nextEx, null), activeUser?.id);
       return 'moved';
     },
     [routineSteps, currentStepIdx, exercises, activeExercise, activeUser?.id, sendStepIntent, showMotorNotice]

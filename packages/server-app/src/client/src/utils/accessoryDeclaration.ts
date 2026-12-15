@@ -13,6 +13,7 @@ import { accessoryLabel } from './accessoryLabels';
 export const ACCESSORY_PENDING = 'ACCESSORY_PENDING';
 /** The safety_event reason for a Smart Handle / Bar engage the daemon held while a kiosk's step load waits. */
 export const STEP_LOAD_PENDING = 'STEP_LOAD_PENDING';
+export const OFF_TONAL_STEP = 'OFF_TONAL_STEP';
 
 /**
  * Whether a `daemon_status` reading connected with daemon link id [next] shows that the server's daemon link dropped
@@ -458,6 +459,10 @@ export function accessoryPendingNotice(expected: unknown, ownStep: boolean): str
     : "The button didn't turn the weight on: the step's attachment isn't set yet. Set it first.";
 }
 
+/** Said for an OFF_TONAL_STEP hold: the kiosk shows a move done off the Tonal, so a handle button engages nothing. */
+export const OFF_TONAL_STEP_NOTICE =
+  "The button didn't turn the weight on: this move is done off the Tonal, so the motor stays off.";
+
 /** Said for a STEP_LOAD_PENDING hold that carries no message of its own. */
 export const STEP_LOAD_PENDING_FALLBACK =
   "The button didn't turn the weight on: the next step's weight loads once this set is logged.";
@@ -466,7 +471,7 @@ export const STEP_LOAD_PENDING_FALLBACK =
  * What to tell the lifter about a `safety_event` that is a Smart Handle / Bar engage the daemon held rather than a
  * cutout (the weight was off and stays off, nothing was cut), or null for any other reason (a real cutout).
  * ACCESSORY_PENDING: [accessoryPendingNotice], [ownDeclaration] being the attachment this client declares.
- * STEP_LOAD_PENDING: the daemon's own message.
+ * STEP_LOAD_PENDING: the daemon's own message. OFF_TONAL_STEP: [OFF_TONAL_STEP_NOTICE].
  */
 export function heldButtonEngageNotice(
   msg: { reason?: unknown; expected_accessory?: unknown; message?: unknown },
@@ -479,5 +484,6 @@ export function heldButtonEngageNotice(
   if (msg.reason === STEP_LOAD_PENDING) {
     return typeof msg.message === 'string' && msg.message.trim() ? msg.message : STEP_LOAD_PENDING_FALLBACK;
   }
+  if (msg.reason === OFF_TONAL_STEP) return OFF_TONAL_STEP_NOTICE;
   return null;
 }

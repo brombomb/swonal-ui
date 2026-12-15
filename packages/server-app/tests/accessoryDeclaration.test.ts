@@ -5,6 +5,7 @@ import {
   expectAccessoryMessage,
   heldButtonEngageNotice,
   missedDaemonLinkDrop,
+  OFF_TONAL_STEP_NOTICE,
   sessionEndClearsDeclaration,
   STEP_LOAD_PENDING_FALLBACK,
   UNSAVED_CLEAR,
@@ -1058,6 +1059,11 @@ describe('heldButtonEngageNotice', () => {
     );
     expect(heldButtonEngageNotice({ reason: 'STEP_LOAD_PENDING', message: '  ' }, null)).toBe(STEP_LOAD_PENDING_FALLBACK);
     expect(heldButtonEngageNotice({ reason: 'STEP_LOAD_PENDING' }, null)).toBe(STEP_LOAD_PENDING_FALLBACK);
+  });
+
+  it('shows a held OFF_TONAL_STEP press as a notice: the kiosk shows a move done off the Tonal', () => {
+    expect(heldButtonEngageNotice({ reason: 'OFF_TONAL_STEP', message: 'Refused' }, null)).toBe(OFF_TONAL_STEP_NOTICE);
+    expect(heldButtonEngageNotice({ reason: 'OFF_TONAL_STEP' }, 'HANDLES')).toBe(OFF_TONAL_STEP_NOTICE);
   });
 
   it('leaves real cutouts to the cutout banner', () => {

@@ -178,6 +178,34 @@ describe('Partner Work-In rotation weight for the routine step lifted next', () 
     expect(rotatedBroadcast()?.exerciseId).toBe(freshExerciseId);
   });
 
+  it("loads only the motor's lowest weight, in standard, for a next step done off the Tonal", async () => {
+    await prisma.exercise.update({ where: { id: nextExerciseId }, data: { place: 'off-tonal' } });
+    try {
+      const { body } = await logSet({
+        nextStep: { exerciseId: nextExerciseId, mode: 'eccentric', modifierPct: 30, targetWeightLb: 40, targetReps: 8 },
+      });
+      // Not 85% of the partner's 100 lb best (a dumbbell weight): nothing for the cables.
+      expect(rotationWeights()).toEqual([
+        { type: 'set_weight', weight_lb: 5, profile: 'standard', modifier_pct: 0, require_disengaged: true },
+      ]);
+      expect(body.partnerRotation).toEqual({ rotatedToUserId: DEFAULT_USERS.USER_TWO_ID, targetWeightLb: 5 });
+    } finally {
+      await prisma.exercise.update({ where: { id: nextExerciseId }, data: { place: null } });
+    }
+  });
+
+  it("loads only the motor's lowest weight after a set logged off the Tonal (its weight is a dumbbell's)", async () => {
+    await prisma.exercise.update({ where: { id: loggedExerciseId }, data: { place: 'off-tonal' } });
+    try {
+      await logSet({ weightLb: 60 });
+      expect(rotationWeights()).toEqual([
+        { type: 'set_weight', weight_lb: 5, profile: 'standard', modifier_pct: 0, require_disengaged: true },
+      ]);
+    } finally {
+      await prisma.exercise.update({ where: { id: loggedExerciseId }, data: { place: null } });
+    }
+  });
+
   it("sizes the next step's weight for its mode, so base plus added load stays within 200 lb", async () => {
     await logSet({
       nextStep: { exerciseId: freshExerciseId, mode: 'chains', modifierPct: 50, targetWeightLb: 180, targetReps: 5 },

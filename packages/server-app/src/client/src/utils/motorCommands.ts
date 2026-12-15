@@ -1,4 +1,4 @@
-import type { AccessoryType, DynamicMode, RoutineStep, StepLoadStatus } from '../types';
+import type { AccessoryType, DynamicMode, Exercise, RoutineStep, StepLoadStatus } from '../types';
 import { setWeightCommand } from './units';
 
 // The motor messages this client sends and what it tells the lifter about the answers. The client only asks: a
@@ -25,6 +25,27 @@ export interface WeightLoad {
    */
   forUserId?: string;
   forSessionId?: string | null;
+}
+
+/** The motor's lowest weight (the daemon's default minimum), the only load a move done off the Tonal ever asks for. */
+export const OFF_TONAL_WEIGHT_LB = 5;
+
+/** Whether [exercise] is done off the Tonal (place `off-tonal`: dumbbells, bodyweight). Unknown counts as on it. */
+export function isOffTonal(exercise: Pick<Exercise, 'place'> | null | undefined): boolean {
+  return exercise?.place === 'off-tonal';
+}
+
+/**
+ * The load to ask for on [exercise]: [load] as given, but on a move done off the Tonal always the motor's lowest weight
+ * in standard at 0% (never the step's own weight, which is the dumbbell's, nor an AUTO weight), also where [load] is
+ * null, so the weight on the dial before it never stays on.
+ */
+export function loadForExercise(
+  exercise: Pick<Exercise, 'place'> | null | undefined,
+  load: WeightLoad | null
+): WeightLoad | null {
+  if (!isOffTonal(exercise)) return load;
+  return { weightLb: OFF_TONAL_WEIGHT_LB, mode: 'standard', modifierPct: 0 };
 }
 
 /** The load a routine [step] asks for: its weight, mode and modifier, and for an AUTO step what picks the lifter's. */
