@@ -115,6 +115,35 @@ class ExerciseSettingsPolicyTest {
     }
 
     @Test
+    fun `free lift on a new exercise resets a combined mode's weight mode and keeps its assist`() {
+        val expected = mapOf(
+            "chains+burnout" to "burnout",
+            "eccentric+spotter" to "spotter",
+            "smart_flex+burnout" to "burnout",
+            "CHAINS+SPOTTER" to "spotter"
+        )
+        for ((current, reset) in expected) {
+            val fresh = ExerciseSettingsPolicy.forFreeLift(bench, null, fallbackWeightLb = 85.0, currentMode = current)
+            assertEquals(reset, fresh.mode, current)
+            assertEquals(0, fresh.modifierPct, current)
+            assertEquals(85.0, fresh.weightLb, current)
+            assertFalse(fresh.remembered, current)
+        }
+        // An experimental or unknown mode is left as it is, as before.
+        listOf("chains_eccentric", "perturbation+spotter").forEach { current ->
+            val kept = ExerciseSettingsPolicy.forFreeLift(bench, null, fallbackWeightLb = 85.0, currentMode = current)
+            assertNull(kept.mode, current)
+            assertNull(kept.modifierPct, current)
+        }
+        // A remembered combined mode restores whole.
+        val remembered = ExerciseSettingsPolicy.forFreeLift(
+            bench, pref(70.0).copy(mode = "chains+burnout", modifierPct = 40), fallbackWeightLb = 85.0, currentMode = "eccentric+spotter"
+        )
+        assertEquals("chains+burnout", remembered.mode)
+        assertEquals(40, remembered.modifierPct)
+    }
+
+    @Test
     fun `the PR-based start is 85 percent rounded to 5 lb`() {
         assertEquals(85.0, ExerciseSettingsPolicy.prBasedStartLb(100.0))
         assertEquals(45.0, ExerciseSettingsPolicy.prBasedStartLb(52.0))
