@@ -249,10 +249,19 @@ async def lifespan(_: FastAPI):
     try:
         await _start_services()
     except BaseException:
-        # The startup failed (e.g. a cold start announcing other firmware raises): the record
-        # deletion that refusal queued must reach storage before the process exits, or a
-        # supervised restart on the still-warm board could accept the old record.
-        await motor.finish_record_writes()
+        # The startup failed (e.g. a cold start announcing other firmware, or BLE or librespot
+        # failing after the motor came up): release the motor port first, with its disengage,
+        # as a shutdown does, so a press the firmware handled meanwhile isn't left on at exit.
+        # Its error is logged; the startup's own error is what propagates.
+        try:
+            await motor.release_port()
+        except Exception as exc:
+            logger.error("Releasing the motor port after the failed startup raised: %s", exc)
+        finally:
+            # The record deletion a firmware refusal queued must reach storage before the
+            # process exits, or a supervised restart on the still-warm board could accept the
+            # old record.
+            await motor.finish_record_writes()
         raise
 
     try:

@@ -1449,9 +1449,13 @@ async def test_a_bring_up_cancelled_after_a_mismatched_announcement_still_delete
         await _stop_loop(bridge)
 
 
-async def test_a_record_delete_cancelled_with_the_bring_up_still_leaves_the_record_untrusted(
-    monkeypatch, record_path, caplog
+async def test_a_bring_up_cancelled_while_its_record_delete_runs_still_distrusts_the_record(
+    monkeypatch, record_path
 ):
+    """A bring-up refused for other firmware is cancelled while the record's deletion is still
+    running in its worker thread. The cancellation doesn't stop that worker: the deletion fails
+    here (read-only), and the record is then overwritten in place as invalid. This process also
+    stops trusting the record: a warm link on the same board is refused."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     _write_record(record_path, firmware_version=FIRMWARE, verified_at=1.0)
     started = threading.Event()
@@ -1466,16 +1470,22 @@ async def test_a_record_delete_cancelled_with_the_bring_up_still_leaves_the_reco
     log: list = []
     board = ProfileBoard("board", log, announcement=SimpleNamespace(firmware_version="5.3.0.0"))
     bridge = MotorBridge(_config(), controller=board, controller_factory=lambda port: board)
-    with caplog.at_level("CRITICAL", logger="tonal-daemon.motor"):
-        task = asyncio.ensure_future(bridge.initialize())
-        assert await asyncio.get_running_loop().run_in_executor(None, started.wait, 3.0)
-        task.cancel()
-        release.set()
-        with pytest.raises(asyncio.CancelledError):
-            await task
+    task = asyncio.ensure_future(bridge.initialize())
+    assert await asyncio.get_running_loop().run_in_executor(None, started.wait, 3.0)
+    task.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    def invalidated() -> bool:
+        try:
+            return "invalid" in json.loads(record_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+
     try:
-        assert record_path.exists()
-        assert await _wait_for(lambda: "Could not delete the motor firmware record" in caplog.text)
+        # The outcome on disk: not deleted (the removal failed), but overwritten as invalid.
+        assert await _wait_for(invalidated)
         board.last_announcement = None  # the same board, now warm
         with pytest.raises(DisengageNotConfirmedError, match="isn't trusted"):
             await bridge.initialize()
@@ -2366,6 +2376,55 @@ async def test_the_bring_up_profile_never_falls_below_a_configured_minimum(monke
         assert bridge.state == "IDLE_WEIGHT_OFF"
     finally:
         await _stop_loop(bridge)
+
+
+def test_a_startup_failing_after_the_motor_is_up_releases_the_motor(monkeypatch, record_path):
+    """librespot fails to start after the motor bring-up succeeded: before the daemon exits, the
+    motor port is released (its disengage goes out) and the record writes are drained; the
+    startup's own error propagates."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    monkeypatch.delenv("MOCK_TONAL", raising=False)
+    board = ProfileBoard("board", [])
+    calls: list = []
+
+    def make_bridge(config):
+        bridge = MotorBridge(_config(), controller=board)
+        real_release = bridge.release_port
+        real_finish = bridge.finish_record_writes
+
+        async def release():
+            calls.append(("release_port", len(board.log)))
+            await real_release()
+
+        async def finish_record_writes(*args, **kwargs):
+            calls.append(("finish_record_writes", len(board.log)))
+            return await real_finish(*args, **kwargs)
+
+        bridge.release_port = release
+        bridge.finish_record_writes = finish_record_writes
+        return bridge
+
+    monkeypatch.setattr(daemon_main, "MotorBridge", make_bridge)
+    monkeypatch.setattr(
+        daemon_main,
+        "BLEHandleManager",
+        lambda cfg, cb, mock_mode=False: BLEHandleManager(cfg, cb, mock_mode=True),
+    )
+    monkeypatch.setattr(
+        daemon_main,
+        "LibrespotBridge",
+        lambda mock_mode=False: MagicMock(
+            start=AsyncMock(side_effect=RuntimeError("audio start failed")), stop=AsyncMock()
+        ),
+    )
+    with pytest.raises(RuntimeError, match="audio start failed"):
+        with TestClient(daemon_main.app):
+            pass
+    assert [name for name, _ in calls] == ["release_port", "finish_record_writes"]
+    at_release = calls[0][1]
+    # The motor had come up (its bring-up wrote the minimum) before the release's disengage.
+    assert ("configure_resistance", MIN_LB) in _writes(board.log[:at_release], "board")
+    assert "disable_resistance" in _writes(board.log[at_release:], "board")
 
 
 def test_shutdown_releases_the_motor_even_when_the_audio_teardown_fails(monkeypatch, record_path):
