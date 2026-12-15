@@ -35,13 +35,14 @@ import org.junit.jupiter.api.Test
 import java.io.File
 import java.nio.file.Files
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
  * The kiosk's mode pills on the repository ([SwonalRepository.setDynamicMode], [SwonalRepository.setAssist]): what
  * goes to the daemon for each tap, and that a combined mode goes out only to a daemon whose `/health` says it runs one
- * (`composite_modes: true`): otherwise every pick gives its own mode alone, exactly as before combined modes.
+ * (`composite_modes: true`) or one is shown: otherwise every pick gives its own mode alone, exactly as before combined modes.
  */
 class ModePillsRepositoryTest {
 
@@ -93,8 +94,15 @@ class ModePillsRepositoryTest {
         /** How many times the daemon has answered /health. */
         private val healthReads: AtomicInteger,
         private val wsCommands: MutableList<JsonObject>,
-        private val messages: MutableList<String>
+        private val messages: MutableList<String>,
+        /** The daemon's side of the kiosk's socket, once it opened. */
+        val daemonSocket: AtomicReference<WebSocket?>,
+        /** While true the daemon refuses the kiosk's socket (503), so it stays disconnected. */
+        val socketRefused: AtomicBoolean
     ) {
+        /** How many times the daemon has answered /health. */
+        fun healthReads(): Int = healthReads.get()
+
         /** The set_weight commands the daemon received: "mode pct%", with " !" when sent with require_disengaged. */
         fun weightSends(): List<String> = synchronized(wsCommands) {
             wsCommands.filter { it["type"]?.jsonPrimitive?.content == "set_weight" }.map {
@@ -141,7 +149,8 @@ class ModePillsRepositoryTest {
         }
     }
 
-    private fun withRepo(body: suspend Harness.() -> Unit) {
+    /** [startRepo]: the repository's own [SwonalRepository.start] (its connection watcher too), not just its daemon link. */
+    private fun withRepo(startRepo: Boolean = false, health: String = OLD_HEALTH, body: suspend Harness.() -> Unit) {
         val tempDir = Files.createTempDirectory("swonal-mode-pills-test-").toFile()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val prefsStore = MemoryPrefs()
@@ -152,10 +161,11 @@ class ModePillsRepositoryTest {
         }
         val daemon = MockWebServer()
         val wsCommands = Collections.synchronizedList(mutableListOf<JsonObject>())
-        val healthJson = AtomicReference(OLD_HEALTH)
+        val healthJson = AtomicReference(health)
         val healthReads = AtomicInteger(0)
         val daemonSocket = AtomicReference<WebSocket?>(null)
         val openSockets = AtomicInteger(0)
+        val socketRefused = AtomicBoolean(false)
         val socketListener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 openSockets.incrementAndGet()
@@ -187,7 +197,9 @@ class ModePillsRepositoryTest {
         daemon.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.path.orEmpty()
-                if (path == "/ws") return MockResponse().withWebSocketUpgrade(socketListener)
+                if (path == "/ws") {
+                    return if (socketRefused.get()) MockResponse().setResponseCode(503) else MockResponse().withWebSocketUpgrade(socketListener)
+                }
                 if (path == "/health") {
                     val body = healthJson.get()
                     healthReads.incrementAndGet()
@@ -217,9 +229,9 @@ class ModePillsRepositoryTest {
             runBlocking {
                 repo.localEngine.initialize(seedJson, includeDemoUsersAndRoutines = false)
                 repo.refreshAppState()
-                repo.localDaemon.start()
+                if (startRepo) repo.start() else repo.localDaemon.start()
                 withTimeout(CONNECT_MS) { while (!repo.localDaemon.connected.value || daemonSocket.get() == null) delay(20) }
-                Harness(repo, prefs, healthJson, healthReads, wsCommands, messages).body()
+                Harness(repo, prefs, healthJson, healthReads, wsCommands, messages, daemonSocket, socketRefused).body()
             }
         } finally {
             repo.localDaemon.stop()
@@ -273,10 +285,9 @@ class ModePillsRepositoryTest {
         fun mainPct(shown: String, shownPct: Int, picked: String): Int =
             if (shown == picked && shownPct > 0) Units.clampModifierPctForMode(picked, shownPct) else Units.dynamicModeDefaultPct(picked)
 
-        // Every lit state, and combined modes shown (a routine step's) the daemon runs though its /health didn't say so.
+        // Every single mode shown (a combined one shown combines: the next test).
         val shownStates = listOf(
-            "standard" to 0, "eccentric" to 30, "chains" to 60, "smart_flex" to 40, "spotter" to 0, "burnout" to 0,
-            "chains+burnout" to 40, "smart_flex+spotter" to 30
+            "standard" to 0, "eccentric" to 30, "chains" to 60, "smart_flex" to 40, "spotter" to 0, "burnout" to 0
         )
         val pills = listOf("standard", "eccentric", "chains", "smart_flex", "spotter", "burnout")
         var sends = 0
@@ -298,6 +309,42 @@ class ModePillsRepositoryTest {
             }
             sends++
         }
+        assertTrue(messages().isEmpty(), "${messages()}")
+    }
+
+    @Test
+    fun `a combined mode shown combines the picks though the daemon's health didn't say so`() = withRepo {
+        // A routine step's combined mode the daemon took, after a /health read that didn't say composite_modes.
+        readHealth(OLD_HEALTH) { !it.compositeModesSupported }
+        val pills = listOf("standard", "eccentric", "chains", "smart_flex", "spotter", "burnout")
+        val expected = mapOf(
+            ("chains+burnout" to 40) to listOf(
+                "burnout 0%", "eccentric+burnout 25%", "chains+burnout 40%", "smart_flex+burnout 25%",
+                "chains+spotter 40%", "chains 40%"
+            ),
+            ("smart_flex+spotter" to 30) to listOf(
+                "spotter 0%", "eccentric+spotter 25%", "chains+spotter 25%", "smart_flex+spotter 30%",
+                "smart_flex 30%", "smart_flex+burnout 30%"
+            )
+        )
+        var sends = 0
+        expected.forEach { (state, sent) ->
+            val (shown, pct) = state
+            pills.zip(sent).forEach { (pill, want) ->
+                daemonShows(shown, pct)
+                repo.setDynamicMode(pill)
+                awaitWeightSends(++sends)
+                assertEquals(want, weightSends().last(), "$shown $pct% + $pill")
+            }
+        }
+        // Enable Spotter: swaps Burnout for Spotter, keeping the weight mode; nothing when Spotter is on already.
+        daemonShows("chains+burnout", 40)
+        repo.setAssist("spotter")
+        awaitWeightSends(++sends)
+        assertEquals("chains+spotter 40%", weightSends().last())
+        daemonShows("smart_flex+spotter", 30)
+        assertSendsNothing { repo.setAssist("spotter") }
+        assertFalse(repo.uiStateFlow.value.compositeModesSupported)
         assertTrue(messages().isEmpty(), "${messages()}")
     }
 
@@ -332,6 +379,34 @@ class ModePillsRepositoryTest {
         awaitWeightSends(1)
         assertEquals(listOf("spotter 0%"), weightSends())
     }
+
+    @Test
+    fun `a local daemon disconnect clears combined modes, and a reconnect whose health can't be read leaves them off`() =
+        withRepo(startRepo = true, health = COMPOSITE_HEALTH) {
+            // The read at connect said true, and start()'s bootstrap has read and applied its own (it would set true
+            // again if it answered after the disconnect: a known limit, the flag isn't tied to its socket).
+            withTimeout(AWAIT_MS) {
+                while (!repo.uiStateFlow.value.compositeModesSupported || healthReads() < 2 || repo.uiStateFlow.value.authChecking) delay(10)
+            }
+
+            // The daemon goes away and stays away: off while it is gone.
+            socketRefused.set(true)
+            daemonSocket.getAndSet(null)!!.close(1001, "daemon restarting")
+            withTimeout(AWAIT_MS) { while (repo.localDaemon.connected.value) delay(10) }
+            withTimeout(AWAIT_MS) { while (repo.uiStateFlow.value.compositeModesSupported) delay(10) }
+
+            // It comes back, but its /health can't be read: still off once that read answered.
+            healthJson.set("not json")
+            val reads = healthReads()
+            socketRefused.set(false)
+            withTimeout(CONNECT_MS) { while (!repo.localDaemon.connected.value || daemonSocket.get() == null) delay(20) }
+            withTimeout(AWAIT_MS) { while (healthReads() == reads) delay(10) }
+            assertFalse(repo.uiStateFlow.value.compositeModesSupported)
+            daemonShows("chains", 40)
+            repo.setDynamicMode("burnout")
+            awaitWeightSends(1)
+            assertEquals(listOf("burnout 0%"), weightSends())
+        }
 
     @Test
     fun `Spotter or Burnout in an experimental mode goes alone, and an experimental pick drops the assist`() = withRepo {

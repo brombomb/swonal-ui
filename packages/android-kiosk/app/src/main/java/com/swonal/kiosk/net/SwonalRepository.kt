@@ -2232,7 +2232,7 @@ class SwonalRepository(
         if (health != null) applyDaemonHealth(health) else noteDaemonHealthUnread()
     }
 
-    /** No `/health` could be read: nothing it said holds any more, so no combined mode goes out. */
+    /** No `/health` could be read: mode picks don't combine until a read says `composite_modes: true` (or one is shown). */
     private fun noteDaemonHealthUnread() = _uiStateFlow.update { it.copy(compositeModesSupported = false) }
 
     /**
@@ -5788,11 +5788,11 @@ class SwonalRepository(
     /**
      * A mode pill tap ([mode] is the pill's own mode): sends the mode [ModePills.next] makes of the
      * one shown, at the weight shown, allowed while engaged like the lifter's other buttons. A weight
-     * pill keeps the assist, an assist pill turns it on or off. Where combining isn't available (the
-     * daemon hasn't said it runs combined modes, [KioskUiState.compositeModesSupported], or an
-     * experimental mode is shown), every pill gives its own mode alone, exactly as before combined
-     * modes (Standard turns Spotter off); an unconfirmed daemon's `/health` is read again then. Nothing
-     * is sent for an experimental mode while they're off.
+     * pill keeps the assist, an assist pill turns it on or off. Combining is available while the
+     * daemon says it runs combined modes ([KioskUiState.compositeModesSupported]) or one is shown (the
+     * daemon took it). Where it isn't (or an experimental mode is shown), every pill gives its own mode
+     * alone, exactly as before combined modes (Standard turns Spotter off), and a pick that would have
+     * combined reads `/health` again. Nothing is sent for an experimental mode while they're off.
      */
     fun setDynamicMode(mode: String) {
         changeMode(mode, toggle = true)
@@ -5819,14 +5819,15 @@ class SwonalRepository(
         }
         val shown = current.profileMode.lowercase(Locale.US)
         val combined = ModePills.next(shown, norm, toggle)
-        val supported = _uiStateFlow.value.compositeModesSupported
+        // A combined mode shown means the daemon took one, though its /health didn't say so (as the web kiosk's pills).
+        val canCombine = _uiStateFlow.value.compositeModesSupported || ModeCombos.isComposite(shown)
         // Not confirmed (perhaps a read failed just after a restart): read /health again so a later pick can combine.
-        if (!supported && combined != null && combined != norm) scope.launch { refreshDaemonHealth() }
+        if (!canCombine && combined != null && combined != norm) scope.launch { refreshDaemonHealth() }
         // Can't combine (not confirmed, or an experimental mode shown): the picked mode alone, exactly as on main.
-        val next = if (supported && combined != null) combined else norm
+        val next = if (canCombine && combined != null) combined else norm
         // setAssist with that assist on already: nothing to change.
         if (!toggle && next == shown) return
-        val targetPct = if (supported && combined != null) {
+        val targetPct = if (canCombine && combined != null) {
             ModePills.modifierPct(current.profileMode, current.modifierPct, next)
         } else {
             ModePills.alonePct(current.profileMode, current.modifierPct, next)
