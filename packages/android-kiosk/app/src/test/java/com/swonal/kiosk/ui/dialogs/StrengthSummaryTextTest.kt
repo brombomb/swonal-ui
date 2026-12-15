@@ -4,6 +4,7 @@ import com.swonal.kiosk.strength.StrengthPoint
 import com.swonal.kiosk.strength.StrengthRegion
 import com.swonal.kiosk.strength.StrengthReport
 import com.swonal.kiosk.strength.StrengthScore
+import com.swonal.kiosk.ui.dialogs.summary.STRENGTH_TREND_POINTS
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
@@ -16,7 +17,7 @@ import org.junit.jupiter.api.Test
 import java.util.Locale
 
 /**
- * The summary's Strength Score line: its text ([strengthSummaryText]) and its time-limited load
+ * The summary's Strength Score tile: its text ([strengthSummaryText]) and its time-limited load
  * ([loadStrengthSummary]).
  */
 class StrengthSummaryTextTest {
@@ -34,24 +35,45 @@ class StrengthSummaryTextTest {
     private fun report(points: List<StrengthPoint>) = StrengthReport(points.lastOrNull()?.score, points, emptyList())
 
     @Test
-    fun `a higher score than the workout before shows an up arrow and the change`() {
-        assertEquals(StrengthSummaryText("Strength Score 508 ▲8", "Strength Score 508, up 8"), strengthSummaryText(history, "s-2"))
+    fun `a higher score than the workout before shows an up arrow and the change, in the success colors`() {
+        assertEquals(
+            StrengthSummaryText("508", "▲ 8", up = true, "Strength Score 508, up 8", listOf(500, 508)),
+            strengthSummaryText(history, "s-2")
+        )
     }
 
     @Test
-    fun `a lower score shows a down arrow and the drop`() {
-        assertEquals(StrengthSummaryText("Strength Score 505 ▼3", "Strength Score 505, down 3"), strengthSummaryText(history, "s-3"))
+    fun `a lower score shows a down arrow and the drop, not in the success colors`() {
+        assertEquals(
+            StrengthSummaryText("505", "▼ 3", up = false, "Strength Score 505, down 3", listOf(500, 508, 505)),
+            strengthSummaryText(history, "s-3")
+        )
     }
 
     @Test
     fun `the same shown score is no change`() {
-        assertEquals(StrengthSummaryText("Strength Score 505 (no change)", "Strength Score 505, no change"), strengthSummaryText(history, "s-4"))
+        assertEquals(
+            StrengthSummaryText("505", "No change", up = false, "Strength Score 505, no change", listOf(500, 508, 505, 505)),
+            strengthSummaryText(history, "s-4")
+        )
     }
 
     @Test
-    fun `the lifter's first scored workout says first`() {
-        assertEquals(StrengthSummaryText("First Strength Score: 500", "First Strength Score: 500"), strengthSummaryText(history, "s-1"))
-        assertEquals("First Strength Score: 640", strengthSummaryText(listOf(point("only", 1L, 640)), "only")?.text)
+    fun `the lifter's first scored workout says first, with a one-point trend`() {
+        assertEquals(
+            StrengthSummaryText("500", "First score", up = false, "First Strength Score: 500", listOf(500)),
+            strengthSummaryText(history, "s-1")
+        )
+        assertEquals("640", strengthSummaryText(listOf(point("only", 1L, 640)), "only")?.score)
+    }
+
+    @Test
+    fun `the trend ends at this workout and keeps at most the last seven points`() {
+        val long = (1..10).map { point("w-$it", it * 1_000L, 500 + it) }
+        assertEquals(listOf(504, 505, 506, 507, 508, 509, 510), strengthSummaryText(long, "w-10")?.trend)
+        // An older workout's trend leaves out the workouts after it.
+        assertEquals(listOf(501, 502, 503), strengthSummaryText(long, "w-3")?.trend)
+        assertEquals(STRENGTH_TREND_POINTS, strengthSummaryText(long, "w-8")?.trend?.size)
     }
 
     @Test
@@ -63,9 +85,9 @@ class StrengthSummaryTextTest {
     @Test
     fun `the change is against the point just before this workout, not the latest score`() {
         // A summary shown again for an older workout still compares with the workout before it.
-        assertEquals("Strength Score 508 ▲8", strengthSummaryText(history, "s-2")?.text)
+        assertEquals("▲ 8", strengthSummaryText(history, "s-2")?.change)
         val later = history + point("s-5", 5_000L, 900)
-        assertEquals("Strength Score 505 ▼3", strengthSummaryText(later, "s-3")?.text)
+        assertEquals("▼ 3", strengthSummaryText(later, "s-3")?.change)
     }
 
     @Test
@@ -73,19 +95,22 @@ class StrengthSummaryTextTest {
         val saved = Locale.getDefault()
         try {
             Locale.setDefault(Locale.forLanguageTag("ar-EG"))
-            assertEquals("Strength Score 1024 ▲12", strengthSummaryText(listOf(point("a", 1L, 1_012), point("b", 2L, 1_024)), "b")?.text)
+            val tile = strengthSummaryText(listOf(point("a", 1L, 1_012), point("b", 2L, 1_024)), "b")
+            assertEquals("1024", tile?.score)
+            assertEquals("▲ 12", tile?.change)
+            assertEquals("Strength Score 1024, up 12", tile?.spoken)
         } finally {
             Locale.setDefault(saved)
         }
     }
 
     @Test
-    fun `the load returns the line for the workout within the limit`() = runTest {
+    fun `the load returns the tile for the workout within the limit`() = runTest {
         val got = loadStrengthSummary(StrengthSummaryLine.LOAD_TIMEOUT_MS, "s-2", stillWanted = { true }) {
             delay(StrengthSummaryLine.LOAD_TIMEOUT_MS - 1)
             report(history)
         }
-        assertEquals("Strength Score 508 ▲8", got?.text)
+        assertEquals("Strength Score 508, up 8", got?.spoken)
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -116,7 +141,7 @@ class StrengthSummaryTextTest {
     }
 
     @Test
-    fun `the line waits as long as the awards card`() {
+    fun `the tile waits as long as the awards card`() {
         assertEquals(AwardsSummaryCard.LOAD_TIMEOUT_MS, StrengthSummaryLine.LOAD_TIMEOUT_MS)
     }
 
