@@ -106,7 +106,7 @@ Run after every change before committing or restarting the server:
 ./scripts/ci-local.sh
 
 # Release APK check (verifies API 23 lintVitalRelease, R8 minification, resource shrinking & bundled web assets)
-cd packages/android-kiosk && ./gradlew :app:assembleRelease --no-daemon
+(cd packages/android-kiosk && ./gradlew :app:assembleRelease --no-daemon)
 
 # Installer / boot script syntax check
 bash -n scripts/*.sh && sh -n packages/tonal-daemon/start-daemon.sh && sh -n packages/tonal-daemon/supervise-daemon.sh && sh -n packages/tonal-daemon/check-daemon.sh
