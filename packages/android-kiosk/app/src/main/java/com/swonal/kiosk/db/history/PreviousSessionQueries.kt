@@ -10,12 +10,11 @@ private fun utcStart(column: String) = "COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', 
  * The lifter's (?1) own volume the last time they did the routine (?2). Sets are attributed as
  * in History and [LastTimeQueries]: a set's lifter is `COALESCE(sl.user_id, ws.user_id)`, so a
  * workout of the routine they joined as a Work-In partner counts, and only their own live sets
- * are summed
- * (`volume_lb`, `weight × reps` where it is missing; the column is NOT NULL, so this only mirrors
- * the summary's own `volumeLb ?: weight × reps` total). The workout is the most recent completed,
- * live (not deleted), admitted (not prepared) one of the routine that started before the current
- * workout (?3) did and in which that volume is above 0; one where they lifted nothing (or only
- * 0 lb) is skipped for the one before it. NULL when there is none. This deliberately differs from
+ * are summed (`volume_lb`, `weight × reps` where it is missing; the column is NOT NULL, so this
+ * only mirrors the summary's own `volumeLb ?: weight × reps` total). The workout is the most
+ * recent completed, live (not deleted), admitted (not prepared) one of the routine that started
+ * before the current workout (?3) did and in which that volume is above 0; one where they lifted
+ * nothing (or only 0 lb) is skipped for the one before it. NULL when there is none. This deliberately differs from
  * Workout Detail's `lastRoutineBestsUnlocked`, which also takes an unfinished workout and one with
  * only 0 lb sets: the chip compares one finished total with another, so an abandoned or empty
  * workout would read as a misleading ▲. Each workout of the routine is reached through

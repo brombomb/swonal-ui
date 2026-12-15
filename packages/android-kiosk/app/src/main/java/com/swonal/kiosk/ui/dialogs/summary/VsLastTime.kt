@@ -4,7 +4,7 @@ import com.swonal.kiosk.db.history.SummaryRules
 import kotlin.math.abs
 
 /** Which way a workout's volume moved since the last time its routine was done. */
-enum class VolumeTrend { UP, DOWN, SAME }
+internal enum class VolumeTrend { UP, DOWN, SAME }
 
 /**
  * The post-workout summary's "vs last time" chip: [text] as shown (`▲ 6% vs last time`), and
@@ -13,7 +13,7 @@ enum class VolumeTrend { UP, DOWN, SAME }
  * the text shows at most [MAX_SHOWN_PERCENT] (`▲ 999%+ vs last time`), so a tiny last time doesn't
  * fill the chip.
  */
-data class VsLastTime(val trend: VolumeTrend, val percent: Int, val text: String, val spokenText: String) {
+internal data class VsLastTime(val trend: VolumeTrend, val percent: Int, val text: String, val spokenText: String) {
     companion object {
         private const val UP_ARROW = "▲"
         private const val DOWN_ARROW = "▼"

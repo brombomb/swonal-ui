@@ -19,7 +19,7 @@ class SummaryDialogSourceTest {
     private val views = source("summary/SummaryViews.kt")
 
     @Test
-    fun `the dialog uses the repository only for its state, the exports and the two reads it hands on`() {
+    fun `the dialog uses the repository only for its state, the exports and the three reads it hands on`() {
         val repoUses = Regex("""\brepo\.(\w+)""").findAll(dialog).map { it.groupValues[1] }.toSet()
         assertEquals(setOf("uiStateFlow", "localEngine"), repoUses)
         assertEquals(setOf("exportSessionsCsv", "exportSessionsJson"),
