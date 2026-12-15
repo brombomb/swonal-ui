@@ -4,7 +4,9 @@ import com.swonal.kiosk.history.HistoryCalendar
 import com.swonal.kiosk.strength.StrengthGroup
 import com.swonal.kiosk.strength.StrengthPoint
 import com.swonal.kiosk.strength.StrengthRegion
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
@@ -42,8 +44,8 @@ internal object StrengthChartModel {
     /**
      * One day on the chart, at [dayMs] (its local midnight): the series' score after the day's last workout that
      * counts for it, and how many such [workouts] the day had. [newHigh]: the score beats every earlier day of
-     * the series. [firstCounted]: the series' groups that got their first score that day, in group order;
-     * empty on the series' first day, when every group is new.
+     * the series. [firstCounted]: the series' groups whose first score came from a workout that day, in group
+     * order; empty on the day of the series' first workout, when every group is new.
      */
     data class Point(
         val dayMs: Long,
@@ -71,24 +73,35 @@ internal object StrengthChartModel {
      * day that didn't train the region has no dot, though the region's score holds. A day is a new high when
      * its score beats every earlier day of the series (the first day is not: there is nothing to beat, as the
      * exercise chart rings PRs but not firsts); a tie is not a new high.
+     *
+     * [history] is in workout order (the engine's, by start time). Days come out in calendar order even when a
+     * daylight-saving fall-back at midnight puts a later workout on an earlier day; within a day the workouts
+     * keep their order. A group is first counted on the day of the first workout whose score has it, whatever
+     * that day's last workout holds.
      */
     fun points(history: List<StrengthPoint>, series: Series, tz: TimeZone): List<Point> {
+        val firstDay = HashMap<StrengthGroup, Long>()
+        for (h in history) {
+            for (group in h.score.groups.keys) {
+                if (series.has(group) && group !in firstDay) firstDay[group] = HistoryCalendar.startOfDay(h.startedMs, tz)
+            }
+        }
         val counted = history.mapNotNull { h ->
             val value = valueOf(h, series)
             if (value != null && h.trained.any(series::has)) h to value else null
         }
+        val days = counted.groupBy { HistoryCalendar.startOfDay(it.first.startedMs, tz) }.toSortedMap()
+        // Usually the series' first day; after a fall-back at midnight, possibly a later one.
+        val firstWorkoutDay = counted.firstOrNull()?.let { HistoryCalendar.startOfDay(it.first.startedMs, tz) }
         val out = ArrayList<Point>()
         var best: Int? = null
-        // The series' groups with a score before the day being built; null before its first day.
-        var groupsBefore: Set<StrengthGroup>? = null
-        for ((dayMs, day) in counted.groupBy { HistoryCalendar.startOfDay(it.first.startedMs, tz) }) {
-            val (last, value) = day.last()
-            val groups = last.score.groups.keys.filter(series::has)
-            val firstCounted = groupsBefore?.let { before -> groups.filter { it !in before } }.orEmpty()
+        for ((dayMs, day) in days) {
+            val value = day.last().second
+            val firstCounted =
+                if (dayMs == firstWorkoutDay) emptyList() else StrengthGroup.values().filter { firstDay[it] == dayMs }
             val high = best
             out += Point(dayMs, value, newHigh = high != null && value > high, workouts = day.size, firstCounted = firstCounted)
             if (high == null || value > high) best = value
-            groupsBefore = groups.toSet()
         }
         return out
     }
@@ -142,6 +155,14 @@ internal object StrengthChartModel {
         return DEFAULT_ORDER.firstOrNull { it in offered && chart(history, OVERALL, it, nowMs, tz) != null }
             ?: Timeframe.LIFETIME
     }
+
+    /**
+     * "Mar 3, 2026" for [ms] in [tz], the zone the chart's days were built in, so a zone change while the
+     * card is open can't label a day with the date before it. A new formatter each call: SimpleDateFormat
+     * isn't thread-safe.
+     */
+    fun date(ms: Long, tz: TimeZone): String =
+        SimpleDateFormat("MMM d, yyyy", Locale.US).apply { timeZone = tz }.format(Date(ms))
 
     /** The line shown in place of the chart when [chart] is null for the chosen timeframe. */
     fun emptyText(timeframe: Timeframe): String = when (val months = timeframe.months) {

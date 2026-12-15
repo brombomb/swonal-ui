@@ -41,11 +41,13 @@ internal object StrengthChartSection {
     /**
      * Adds the card to [parent] when the lifter has scores on at least two different days; otherwise adds nothing.
      * A failure while building it is logged (class name only) and adds nothing, so the rest of the tab still shows.
+     * One zone is read for the check and the card, so its days and dates all agree.
      */
     fun addTo(parent: LinearLayout, host: HistoryHost, report: StrengthReport) {
-        if (!StrengthChartModel.visible(report.history, TimeZone.getDefault())) return
+        val tz = TimeZone.getDefault()
+        if (!StrengthChartModel.visible(report.history, tz)) return
         val card = try {
-            build(host, report)
+            build(host, report, tz)
         } catch (e: Exception) {
             runCatching { Log.w(TAG, "strength chart failed: ${e.javaClass.simpleName}") }
             return
@@ -53,11 +55,10 @@ internal object StrengthChartSection {
         parent.addView(card)
     }
 
-    private fun build(host: HistoryHost, report: StrengthReport): View {
+    private fun build(host: HistoryHost, report: StrengthReport, tz: TimeZone): View {
         val history = report.history
         val ctx = host.context
         val p = host.palette
-        val tz = TimeZone.getDefault()
         val nowMs = System.currentTimeMillis()
         val allSeries = StrengthChartModel.series(history)
         val timeframes = StrengthChartModel.timeframes(history, nowMs, tz)
@@ -90,7 +91,7 @@ internal object StrengthChartSection {
         }
 
         fun showCaption(point: StrengthChartModel.Point) {
-            val text = StrengthChartModel.caption(point, ExerciseUi.date(point.dayMs))
+            val text = StrengthChartModel.caption(point, StrengthChartModel.date(point.dayMs, tz))
             caption.text = text
             chart.contentDescription = StrengthChartModel.description(series, timeframe, text)
         }
@@ -147,7 +148,7 @@ internal object StrengthChartSection {
                     BooleanArray(pts.size) { pts[it].newHigh },
                     data.startMs,
                     data.endMs,
-                    startLabel = ExerciseUi.date(data.startMs),
+                    startLabel = StrengthChartModel.date(data.startMs, tz),
                     endLabel = "Today",
                     wholeNumbers = true,
                     selectedIndex = pts.lastIndex

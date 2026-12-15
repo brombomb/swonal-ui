@@ -1,5 +1,6 @@
 package com.swonal.kiosk.ui.history
 
+import com.swonal.kiosk.history.HistoryCalendar
 import com.swonal.kiosk.strength.StrengthGroup
 import com.swonal.kiosk.strength.StrengthGroup.ARMS
 import com.swonal.kiosk.strength.StrengthGroup.BACK
@@ -20,6 +21,7 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.util.Calendar
+import java.util.Locale
 import java.util.TimeZone
 import kotlin.math.roundToInt
 
@@ -30,9 +32,19 @@ class StrengthChartModelTest {
     private val lower = StrengthChartModel.Series(LOWER)
     private val core = StrengthChartModel.Series(CORE)
 
-    private fun ms(y: Int, m: Int, d: Int, h: Int = 12): Long = Calendar.getInstance(tz).apply {
+    // Locale.US keeps the calendar Gregorian whatever the machine's locale, as the code under test does.
+    private fun ms(y: Int, m: Int, d: Int, h: Int = 12): Long = Calendar.getInstance(tz, Locale.US).apply {
         clear()
         set(y, m - 1, d, h, 0, 0)
+    }.timeInMillis
+
+    // St. John's fell back at 00:01 on Nov 1, 2009 to 23:01 on Oct 31: 02:30 UTC was Nov 1 there, and a minute
+    // later it was Oct 31 again.
+    private val stJohns = TimeZone.getTimeZone("America/St_Johns")
+
+    private fun utc(m: Int, d: Int, h: Int, min: Int): Long = Calendar.getInstance(TimeZone.getTimeZone("UTC"), Locale.US).apply {
+        clear()
+        set(2009, m - 1, d, h, min, 0)
     }.timeInMillis
 
     /** Local midnight of the date (New York has no DST change at midnight). */
@@ -94,6 +106,45 @@ class StrengthChartModelTest {
         val points = StrengthChartModel.points(history, OVERALL, tz)
         assertEquals(listOf(day(2026, 11, 1)), points.map { it.dayMs })
         assertEquals(listOf(310), points.map { it.value })
+    }
+
+    @Test
+    fun `a fall-back at midnight keeps days in calendar order and names a group on its first workout's day`() {
+        val first = utc(10, 30, 15, 0)
+        val lateOct31 = utc(11, 1, 2, 0) // 23:30 on Oct 31, before the fall-back
+        val back = utc(11, 1, 2, 30)
+        val chestAgain = utc(11, 1, 2, 31) // 23:01 on Oct 31, after it: later, though its clock time is earlier
+        assertTrue(HistoryCalendar.startOfDay(chestAgain, stJohns) < HistoryCalendar.startOfDay(back, stJohns))
+        val history = listOf(
+            pt("a", first, 300, mapOf(CHEST to 300)),
+            pt("a2", lateOct31, 295, mapOf(CHEST to 295)),
+            pt("b", back, 280, mapOf(CHEST to 295, BACK to 260), trained = setOf(BACK)),
+            pt("c", chestAgain, 290, mapOf(CHEST to 320, BACK to 260), trained = setOf(CHEST))
+        )
+        val points = StrengthChartModel.points(history, OVERALL, stJohns)
+        assertEquals(
+            listOf(first, chestAgain, back).map { HistoryCalendar.startOfDay(it, stJohns) },
+            points.map { it.dayMs }
+        )
+        // Oct 31 holds two workouts and shows the score after the later one, not the one later on the clock.
+        assertEquals(listOf(300, 290, 280), points.map { it.value })
+        assertEquals(listOf(1, 2, 1), points.map { it.workouts })
+        // Oct 31's last workout already had Back, but Back's first workout was on Nov 1.
+        assertEquals(listOf(emptyList(), emptyList(), listOf(BACK)), points.map { it.firstCounted })
+    }
+
+    @Test
+    fun `after a fall-back at midnight, the groups of the very first workout are never named`() {
+        // The first workout (Chest) is on Nov 1 and the next one (adding Back) a minute later on Oct 31.
+        val chestFirst = utc(11, 1, 2, 30)
+        val backNext = utc(11, 1, 2, 31)
+        val history = listOf(
+            pt("a", chestFirst, 300, mapOf(CHEST to 300)),
+            pt("b", backNext, 280, mapOf(CHEST to 300, BACK to 260), trained = setOf(BACK))
+        )
+        val points = StrengthChartModel.points(history, OVERALL, stJohns)
+        assertEquals(listOf(backNext, chestFirst).map { HistoryCalendar.startOfDay(it, stJohns) }, points.map { it.dayMs })
+        assertEquals(listOf(listOf(BACK), emptyList()), points.map { it.firstCounted })
     }
 
     @Test
@@ -343,6 +394,13 @@ class StrengthChartModelTest {
             "Strength Score over time, Lower body, 12 months. Selected: Mar 3, 2026 · 512",
             StrengthChartModel.description(lower, Timeframe.TWELVE_MONTHS, "Mar 3, 2026 · 512")
         )
+    }
+
+    @Test
+    fun `a day's date is written in the zone its days were built in, not the device's`() {
+        // New York's midnight on Jun 1 is still May 31 in Los Angeles.
+        assertEquals("Jun 1, 2026", StrengthChartModel.date(day(2026, 6, 1), tz))
+        assertEquals("May 31, 2026", StrengthChartModel.date(day(2026, 6, 1), TimeZone.getTimeZone("America/Los_Angeles")))
     }
 
     @Test
