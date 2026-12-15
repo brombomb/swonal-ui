@@ -1,19 +1,19 @@
 """Keep daemon.log bounded while the daemon runs: the daemon rotates it itself, by rename.
 
 supervise-daemon.sh (and start-daemon.sh without it) appends the daemon's stdout and stderr to
-daemon.log, and only this process writes it while it runs, so this process rotates it: once the log
-reaches its cap it becomes LOG.1 (replacing the previous one) and a new LOG takes its place
-(_rename_into_place). librespot's log is not rotated here: it is trimmed at boot, as before. The new
-file is created first; the log is hard-linked as LOG.1 and the new file renamed over it, so LOG is
-never missing (a line the supervisor appends at any moment lands in one of the two files), and links
-and renames move no data, so nothing written is lost and no logging record is split between the two
-files (text written in pieces outside logging, such as a traceback printed to stderr, can be).
-Nothing outside this process takes part: there is nothing to coordinate with the supervisor. The log
-then normally takes about twice its cap on disk (more if it passed its cap between checks), and one
-more backup's worth while a previous LOG.1 is left aside as LOG.1.prev (a daemon killed in the
-middle of a rotation, a rollback that failed, or a switch to the new file that failed; the next
-rotation that completes removes it). A killed daemon can also leave an empty LOG.new or a LOG.1.tmp,
-which the next rotation empties or removes.
+daemon.log, and this process writes it while it runs (the supervisor appends only its own lines, by
+path), so this process rotates it: once the log reaches its cap it becomes LOG.1 (replacing the
+previous one) and a new LOG takes its place (_rename_into_place). librespot's log is not rotated
+here: it is trimmed at boot, as before. The new file is created first; the log is hard-linked as
+LOG.1 and the new file renamed over it, so LOG is never missing (a line the supervisor appends at
+any moment lands in one of the two files), and links and renames move no data, so nothing written is
+lost and no logging record is split between the two files (text written in pieces outside logging,
+such as a traceback printed to stderr, can be). Nothing outside this process takes part: there is
+nothing to coordinate with the supervisor. The log then normally takes about twice its cap on disk
+(more if it passed its cap between checks), and one more backup's worth while a previous LOG.1 is
+left aside as LOG.1.prev (a daemon killed in the middle of a rotation, a rollback that failed, or a
+switch to the new file that failed; the next rotation that completes removes it). A killed daemon
+can also leave an empty LOG.new or a LOG.1.tmp, which the next rotation empties or removes.
 
 daemon.log is the daemon's stdout and stderr (file descriptors 1 and 2), which the daemon did not
 open itself. A thread (LogRotator) checks it every interval: only while fd 2 is still that file
@@ -46,7 +46,7 @@ from typing import Iterable, Sequence, TextIO
 
 logger = logging.getLogger("tonal-daemon.logs")
 
-# The default cap of each log, in bytes: the log and LOG.1 together normally stay near the 5 MB the
+# The default cap of daemon.log, in bytes: the log and LOG.1 together normally stay near the 5 MB the
 # supervisor always allowed daemon.log (a target, not a limit: see the module docstring).
 DEFAULT_MAX_BYTES = 2621440
 # How often the daemon log is checked, in seconds.
@@ -93,7 +93,7 @@ def _env_number(name: str, default: float, minimum: float, maximum: float = math
 
 
 def max_bytes() -> int:
-    """The cap of each log: SWONAL_LOG_ROTATE_BYTES, else DEFAULT_MAX_BYTES."""
+    """The cap of daemon.log: SWONAL_LOG_ROTATE_BYTES, else DEFAULT_MAX_BYTES."""
     return int(_env_number("SWONAL_LOG_ROTATE_BYTES", DEFAULT_MAX_BYTES, MIN_MAX_BYTES))
 
 

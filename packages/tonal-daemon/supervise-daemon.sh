@@ -50,9 +50,9 @@
 # -1000, out of the kernel OOM killer's reach too.
 #
 # Logs: the daemon log is cut before each start, as before (rotate_log). While the daemon runs, the
-# daemon itself keeps it bounded: it is its only writer, and it rotates it to LOG.1 once it reaches
-# its cap (src/log_rotation.py: a link and a rename, so LOG is never missing). The supervisor never
-# cuts the log while a daemon is writing it.
+# daemon itself keeps it bounded: it rotates it (the supervisor appends only its own lines) to LOG.1
+# once it reaches its cap (src/log_rotation.py: a link and a rename, so LOG is never missing). The
+# supervisor never cuts the log while a daemon is writing it.
 #
 # The SWONAL_* variables exist for the tests; on the Tonal the defaults are used.
 
@@ -320,7 +320,7 @@ file_inode() {
 # missing (the log was cut or replaced during the run, rotated more than once, or the supervisor
 # could not write it), the run counts as having come up: the base delay. Not covered: a log that
 # becomes unwritable after that line was written, before uvicorn's (for one, /data filling up
-# between the two), reads as a quick exit. If the inode can't be read (the log missing at the start,
+# between the two and freed again by the exit), reads as a quick exit. If the inode can't be read (the log missing at the start,
 # or no ls), the log is read as before, so a rotation during that run reads as unknown.
 #
 # The run's lines are copied to a file next to the log, not held in memory, and each step's own
