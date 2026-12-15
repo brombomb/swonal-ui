@@ -372,10 +372,10 @@ class AutoAdjustRepositoryTest {
     /**
      * Work-In: Alex logs a typed 40 lb Row set, and Sam (Auto-Adjust ON, 33 lb remembered for the next step, an AUTO
      * Bench step at 10 reps, with no Bench best) lifts next. Sam's setting can't be read while [samReadFails] is
-     * set, so Sam's weight for that step, worked out as the set is logged, is held at the lowest. Returns once the
-     * step shows for Sam at the lowest weight.
+     * set, so Sam's weight for that step, worked out as the set is logged, is held at the lowest. [beforeAdvance]
+     * runs once the set is saved, before its advance. Returns once the step shows (the next one's index).
      */
-    private fun partnerAutoStepHeldAtTheLog(samReadFails: AtomicBoolean) {
+    private fun partnerLogsIntoAutoStep(samReadFails: AtomicBoolean, beforeAdvance: () -> Unit) {
         runBlocking { repo.localEngine.setAutoAdjustWeights("u-sam", true) }
         remember(ExercisePref("u-sam", BENCH, 33.0, scope = ExercisePref.routineScope(10)))
         repo.beforeAutoAdjustReadForTest = { if (samReadFails.get()) throw java.io.IOException("read failed") }
@@ -385,14 +385,21 @@ class AutoAdjustRepositoryTest {
         repo.setPartnerMode(true, "u-sam")
         awaitTrue("Work In") { repo.uiStateFlow.value.sessionState.partnerModeEnabled }
         lift(reps = 10, lb = 40.0)
-        // The screen shows Sam by the advance, as the kiosk's session mirror does once the rotation is made (this
-        // repository isn't started, so the test mirrors it)
         repo.beforeLogSetAdvanceForTest = {
             repo.beforeLogSetAdvanceForTest = null
-            repo.mirrorSessionStateForTest()
+            beforeAdvance()
         }
         repo.logCompletedSet(10)
         awaitTrue("advanced") { repo.uiStateFlow.value.currentStepIdx == 1 }
+    }
+
+    /**
+     * [partnerLogsIntoAutoStep], with the screen showing Sam by the advance, as the kiosk's session mirror does once
+     * the rotation is made (this repository isn't started, so the test mirrors it). Returns once the step shows for
+     * Sam at the lowest weight.
+     */
+    private fun partnerAutoStepHeldAtTheLog(samReadFails: AtomicBoolean) {
+        partnerLogsIntoAutoStep(samReadFails) { repo.mirrorSessionStateForTest() }
         assertEquals("u-sam", repo.uiStateFlow.value.activeUser?.id)
         awaitTrue("told") { AUTO_WEIGHT_STILL_READING in messages }
         awaitTrue("lowest weight") { telemetry().targetWeightLb == lowestLb() }
@@ -421,6 +428,46 @@ class AutoAdjustRepositoryTest {
         assertEquals(lowestLb(), telemetry().targetWeightLb)
         // Sam lifts the step at the lowest weight, all 10 reps, and logs it: it adjusts nothing, so the saved
         // 33 lb stays (one adjusted from the lowest would replace it)
+        val logFinished = AtomicBoolean(false)
+        repo.beforeLogSetFinishForTest = { logFinished.set(true) }
+        lift(reps = 10, lb = lowestLb())
+        repo.logCompletedSet(10)
+        awaitTrue("logged") { logFinished.get() }
+        drainSaves()
+        assertEquals(33.0, savedPref("u-sam", BENCH, ExercisePref.routineScope(10))?.weightLb)
+    }
+
+    @Test
+    fun `a Work-In partner's AUTO step read by the advance loads for them while the screen still shows the lifter before`() {
+        val samReadFails = AtomicBoolean(true)
+        // Sam's setting is read after the log, before the advance; the screen's session mirror lags the rotation
+        partnerLogsIntoAutoStep(samReadFails) {
+            samReadFails.set(false)
+            runBlocking { repo.readAutoAdjustForTest("u-sam") }
+        }
+        assertEquals(true, repo.autoAdjustKnownForTest("u-sam"))
+        assertTrue(repo.uiStateFlow.value.activeUser?.id != "u-sam", "the screen still shows the lifter before")
+        awaitTrue("Sam's AUTO weight") { telemetry().targetWeightLb == 33.0 }
+        assertTrue(AUTO_WEIGHT_UNREADABLE !in messages, "$messages")
+    }
+
+    @Test
+    fun `a Work-In partner's AUTO step whose hold is dropped before the screen shows them saves nothing from the lowest`() {
+        val samReadFails = AtomicBoolean(true)
+        // The screen's session mirror lags the rotation: still not showing Sam as his setting is read
+        partnerLogsIntoAutoStep(samReadFails) {}
+        assertTrue(repo.uiStateFlow.value.activeUser?.id != "u-sam", "the screen still shows the lifter before")
+        awaitTrue("lowest weight") { telemetry().targetWeightLb == lowestLb() }
+        // The read (or a retry before it) drops the hold, its step not shown for Sam
+        samReadFails.set(false)
+        runBlocking { repo.readAutoAdjustForTest("u-sam") }
+        assertEquals(true, repo.autoAdjustKnownForTest("u-sam"))
+        repo.mirrorSessionStateForTest()
+        assertEquals("u-sam", repo.uiStateFlow.value.activeUser?.id)
+        Thread.sleep(300)
+        assertEquals(lowestLb(), telemetry().targetWeightLb)
+        // Sam lifts the step at the lowest weight, all 10 reps, and logs it: it adjusts nothing, so the saved 33 lb
+        // stays (one adjusted from the lowest would replace it)
         val logFinished = AtomicBoolean(false)
         repo.beforeLogSetFinishForTest = { logFinished.set(true) }
         lift(reps = 10, lb = lowestLb())
