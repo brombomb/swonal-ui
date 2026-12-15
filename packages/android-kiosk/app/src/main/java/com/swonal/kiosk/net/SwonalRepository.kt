@@ -7700,14 +7700,29 @@ class SwonalRepository(
     }
 
     /**
-     * Under [telemetryLock]: whether the routine step shown is [held]'s step occurrence, for its lifter: the one shown,
-     * or [lifterShown] in its place.
+     * Under [telemetryLock]: whether the routine step shown is [held]'s step occurrence, for its lifter: the one who
+     * lifts it now ([lifterLiftingLocked]), or [lifterShown] in its place. The step is the screen's own: the routine
+     * steps and the step index live only there, changed under this lock.
      */
     private fun heldStepShownLocked(held: AutoWeightHeld, lifterShown: String? = null): Boolean {
         val ui = _uiStateFlow.value
         val step = ui.routineSteps.getOrNull(ui.currentStepIdx) ?: return false
-        val lifter = lifterShown ?: ui.activeUser?.id ?: return false
+        val lifter = lifterShown ?: lifterLiftingLocked(ui) ?: return false
         return held.isFor(lifter, step) && ui.activeExerciseId == step.exerciseId
+    }
+
+    /**
+     * Under [telemetryLock]: the lifter who lifts the step shown now. The engine's ([activeLifterKey]): a Work-In
+     * rotation, made as a set is logged, makes the partner its lifter at once, while the screen's copy follows through
+     * the session mirror and can still show the lifter who logged, whose AUTO weight must not go out for the partner.
+     * The screen's while it shows a server's lifter over the engine's ([serverLifterOverlay]), or the engine has none.
+     */
+    private fun lifterLiftingLocked(ui: KioskUiState): String? {
+        val engine = localEngine.getSessionState()
+        val overlaid = serverLifterOverlay?.let { (shown, underlying) ->
+            shown === ui.sessionState && underlying === engine
+        } == true
+        return engine.activeUserId.takeIf { !overlaid && it.isNotBlank() } ?: ui.activeUser?.id
     }
 
     /** Tests only: whether a read of the saved remembered settings has landed ([RememberedSettingsCache.isRead]). */

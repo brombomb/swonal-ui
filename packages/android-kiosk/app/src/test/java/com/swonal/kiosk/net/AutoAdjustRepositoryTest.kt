@@ -452,29 +452,50 @@ class AutoAdjustRepositoryTest {
     }
 
     @Test
-    fun `a Work-In partner's AUTO step whose hold is dropped before the screen shows them saves nothing from the lowest`() {
+    fun `a Work-In partner's AUTO step read after the advance loads for them while the screen still shows the lifter before`() {
         val samReadFails = AtomicBoolean(true)
         // The screen's session mirror lags the rotation: still not showing Sam as his setting is read
         partnerLogsIntoAutoStep(samReadFails) {}
         assertTrue(repo.uiStateFlow.value.activeUser?.id != "u-sam", "the screen still shows the lifter before")
         awaitTrue("lowest weight") { telemetry().targetWeightLb == lowestLb() }
-        // The read (or a retry before it) drops the hold, its step not shown for Sam
+        // The hold is the engine's lifter's, Sam's: kept, and it loads his AUTO weight once read
         samReadFails.set(false)
         runBlocking { repo.readAutoAdjustForTest("u-sam") }
         assertEquals(true, repo.autoAdjustKnownForTest("u-sam"))
+        awaitTrue("Sam's AUTO weight") { telemetry().targetWeightLb == 33.0 }
+        assertTrue(repo.uiStateFlow.value.activeUser?.id != "u-sam", "the screen still shows the lifter before")
         repo.mirrorSessionStateForTest()
         assertEquals("u-sam", repo.uiStateFlow.value.activeUser?.id)
-        Thread.sleep(300)
-        assertEquals(lowestLb(), telemetry().targetWeightLb)
-        // Sam lifts the step at the lowest weight, all 10 reps, and logs it: it adjusts nothing, so the saved 33 lb
-        // stays (one adjusted from the lowest would replace it)
-        val logFinished = AtomicBoolean(false)
-        repo.beforeLogSetFinishForTest = { logFinished.set(true) }
+        assertEquals(33.0, telemetry().targetWeightLb)
+        assertTrue(AUTO_WEIGHT_UNREADABLE !in messages, "$messages")
+    }
+
+    @Test
+    fun `a lifter's AUTO weight read after their set rotates to a Work-In partner never loads for the partner`() {
+        val samRead = CompletableDeferred<Unit>()
+        // Sam's AUTO step is held at the lowest weight, his setting not read yet
+        val shown = switchToSamWhoseSettingIsReadLate(samOn = true, samRead = samRead)
+        repo.setPartnerMode(true, "u-alex")
+        awaitTrue("Work In") { repo.uiStateFlow.value.sessionState.partnerModeEnabled }
         lift(reps = 10, lb = lowestLb())
+        // Sam's setting is read once his set is logged and the rotation has made Alex the engine's lifter, before
+        // the advance, while the screen's session mirror still shows Sam (this repository isn't started, so it lags)
+        val liftersAtRead = java.util.concurrent.atomic.AtomicReference<Pair<String, String?>>()
+        repo.beforeLogSetAdvanceForTest = {
+            repo.beforeLogSetAdvanceForTest = null
+            liftersAtRead.set(repo.localEngine.getSessionState().activeUserId to repo.uiStateFlow.value.activeUser?.id)
+            samRead.complete(Unit)
+            awaitTrue("Sam's setting read") { repo.autoAdjustKnownForTest("u-sam") == true }
+            Thread.sleep(300)
+        }
         repo.logCompletedSet(10)
-        awaitTrue("logged") { logFinished.get() }
-        drainSaves()
-        assertEquals(33.0, savedPref("u-sam", BENCH, ExercisePref.routineScope(10))?.weightLb)
+        awaitTrue("rotated") { rotationWeights.isNotEmpty() }
+        awaitTrue("advanced") { repo.uiStateFlow.value.currentStepIdx == 2 }
+        // The engine's lifter Alex, the screen's still Sam, as the read landed
+        assertEquals("u-alex" to "u-sam", liftersAtRead.get())
+        Thread.sleep(300)
+        // Sam's 33 lb AUTO weight never went out while Alex lifts next
+        assertTrue(33.0 !in shown, "$shown")
     }
 
     /**
