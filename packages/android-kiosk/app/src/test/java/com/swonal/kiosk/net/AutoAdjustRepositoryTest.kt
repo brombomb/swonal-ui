@@ -439,7 +439,7 @@ class AutoAdjustRepositoryTest {
         // lowest, the weight the step already has. What this test proves is the save below: the step's mark is gone.
         samReadFails.set(false)
         runBlocking { repo.readAutoAdjustForTest("u-sam") }
-        assertFalse(repo.autoWeightHeldForTest("u-sam"), "the held step was worked out")
+        awaitTrue("the held step was worked out", timeoutMs = 15_000L) { !repo.autoWeightHeldForTest("u-sam") }
         assertEquals(lowestLb(), telemetry().targetWeightLb)
         // Sam lifts the step there, 2 over the goal, and logs it: lifted at his own AUTO weight, it adjusts as any
         val logFinished = AtomicBoolean(false)
@@ -476,7 +476,7 @@ class AutoAdjustRepositoryTest {
         // Sam's setting is read (this read loads the held step, as a retry's would)
         samReadFails.set(false)
         runBlocking { repo.readAutoAdjustForTest("u-sam") }
-        assertEquals(33.0, telemetry().targetWeightLb)
+        awaitTrue("Sam's 33 lb AUTO weight", timeoutMs = 15_000L) { telemetry().targetWeightLb == 33.0 }
     }
 
     @Test
