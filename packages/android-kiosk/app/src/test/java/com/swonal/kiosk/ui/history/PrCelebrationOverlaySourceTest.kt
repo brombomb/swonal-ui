@@ -183,6 +183,12 @@ class PrCelebrationOverlaySourceTest {
         val prepare = body("prepareTrophy")
         assertTrue(prepare.contains("if (trophyBitmap?.width != px) {"), "the body is rasterized only when the size changes")
         assertTrue(prepare.contains("if (trophyHighlight == null) {"), "a missing highlight is retried on its own")
+        // A new body drops the old highlight (never an old-size highlight over a new-size body), and a body
+        // with no memory keeps the old pair.
+        val sizeBlock = prepare.indexOf("if (trophyBitmap?.width != px) {")
+        val reset = prepare.indexOf("trophyHighlight = null")
+        assertTrue(reset > sizeBlock && reset < prepare.indexOf("if (trophyHighlight == null) {"))
+        assertTrue(prepare.contains("rasterize(it, px) } ?: return"))
         assertTrue(prepare.contains("PrCelebration.MEDAL_RASTER_SCALE"), "rasterized at the pop's peak, only scaled down")
         assertEquals(2, Regex("""rasterize\(""").findAll(prepare).count(), "the grey body and its white highlight")
         // Its own vectors: ic_trophy stays the outline icon the History button and the PR badge tint.

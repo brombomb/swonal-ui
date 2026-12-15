@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The PR pop-up's trophy body (the History button and the PR badge use the outline ic_trophy), drawn in greys only: the overlay rasterizes it
-     once and multiplies it by the lifter's accent, so white comes out as the accent and each grey a
-     darker shade of it. Its white highlights are ic_trophy_highlight (same box), drawn untinted on top. -->
+     once and multiplies it by the trophy tint (the lifter's accent ink, checked against the screen), so
+     white comes out as the tint and each grey a darker shade of it. Its white highlights are ic_trophy_highlight (same box), drawn untinted on top. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"

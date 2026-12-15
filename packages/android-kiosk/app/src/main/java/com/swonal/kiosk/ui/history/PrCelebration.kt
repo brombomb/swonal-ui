@@ -428,13 +428,19 @@ object PrCelebration {
     }
 
     /**
-     * [preferred] (an accent ink) when it reads at [minContrast] or better on [fill]; otherwise whichever
-     * of it and the theme's [fallback] ink reads better. A lifter can pick any accent (even #000000), so
-     * accent text is checked against the fill it is drawn on, once per show.
+     * [preferred] (an accent ink) when it reads at [minContrast] or better on [fill]; otherwise it is
+     * lifted toward the theme's [fallback] ink, a tenth at a time, until it does, so it keeps its hue
+     * (Dark Blue on the dark card becomes a lighter blue); [fallback] itself if nothing short of it reads.
+     * A lifter can pick any accent (even #000000), so accent colours are checked against what they are
+     * drawn on, once per show.
      */
     fun readableInk(preferred: Int, fill: Int, fallback: Int, minContrast: Double): Int {
-        val mine = contrast(preferred, fill)
-        return if (mine >= minContrast || mine >= contrast(fallback, fill)) preferred else fallback
+        if (contrast(preferred, fill) >= minContrast) return preferred
+        for (step in 1 until INK_LIFT_STEPS) {
+            val lifted = over(fallback, step.toFloat() / INK_LIFT_STEPS, preferred)
+            if (contrast(lifted, fill) >= minContrast) return lifted
+        }
+        return fallback
     }
 
     /** Of [dark] and [light], the ink that reads better on [fill] (text on an accent pill). */
@@ -445,8 +451,9 @@ object PrCelebration {
      * The PR card's colours for a lifter's accent, chosen once per show.
      * [accent] is opaque (an #AARRGGBB accent would draw everything translucent). [hero] (the number and
      * unit) and [chip] (the gain chip's text and arrow) are the accent ink when it reads on the card or
-     * chip fill, else the card's text ink. [onAccent] is the eyebrow's ink on the accent pill. [trophy]
-     * tints the trophy: the accent ink when it stands out from the screen behind it, else the card's text ink.
+     * chip fill, else lifted toward the card's text ink until it does ([readableInk]). [onAccent] is the
+     * eyebrow's ink on the accent pill. [trophy] tints the trophy the same way against the screen: a floor
+     * so the cup is not lost in the screen (it also sits on its own glow, which this does not measure).
      */
     data class PrInks(val accent: Int, val hero: Int, val chip: Int, val onAccent: Int, val trophy: Int)
 
@@ -642,11 +649,13 @@ object PrCelebration {
      * (the 64 dp hero, the 28 dp unit, and the 18 dp ExtraBold gain chip, about the large-bold size).
      */
     const val MIN_ACCENT_TEXT_CONTRAST = 3.0
-    /** A trophy that stands out from the screen behind it (WCAG non-text contrast). */
+    /** The trophy tint's floor against the screen behind it (WCAG's non-text contrast ratio). */
     const val MIN_GRAPHIC_CONTRAST = 3.0
     /** The PR card's gain chip: the accent at this alpha over the card. */
     const val PR_CHIP_FILL_ALPHA = 0.16f
     private const val OPAQUE = 0xFF shl 24
+    /** [readableInk] lifts an accent toward the theme ink in this many steps. */
+    private const val INK_LIFT_STEPS = 10
     /** The dark ink for text on a light accent fill (as [com.swonal.kiosk.model.ColorMath.getContrastTextColor]). */
     const val DARK_ON_ACCENT = 0xFF07090E.toInt()
     /** The light ink for text on a dark accent fill. */

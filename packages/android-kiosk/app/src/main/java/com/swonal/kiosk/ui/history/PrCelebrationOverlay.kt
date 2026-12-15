@@ -40,7 +40,7 @@ import kotlin.math.min
 import kotlin.math.sin
 
 /**
- * The PR celebration (docs/history-design.md §14). A PR: a filled trophy in the lifter's accent pops
+ * The PR celebration (docs/history-design.md §14). A PR: a filled trophy in the lifter's colour pops
  * in over a soft glow and bobs, 72 confetti fire from it and from the card's top corners, and the
  * card rises in: a "NEW PR" eyebrow, the exercise, the lift as a big number counting up from the old
  * best ("145 → 155 lb × 6"), a gain chip ("+10 lb") and "Best was 145 lb × 6"; one light sweep
@@ -68,7 +68,7 @@ import kotlin.math.sin
  * rewritten into one buffer only when they change, and all paints/rects are reused. No layers, blurs
  * or shadows: the card's halo is a second crisp stroke. The trophy and medal are rasterized once into
  * bitmaps at [PrCelebration.MEDAL_RASTER_SCALE] (at least the pop's peak) and only scaled down while
- * drawing; the trophy's accent is one colour filter chosen per show. The medal's shine and the card's
+ * drawing; the trophy's tint ([PrCelebration.PrInks.trophy]) is one colour filter chosen per show. The medal's shine and the card's
  * sweep are prebuilt, pre-slanted gradients moved by translating the canvas and drawn through the
  * disc's circle or the card's own rounded rectangle (no clip path, no per-frame shader change); the
  * glow is one radial gradient built per show.
@@ -768,7 +768,7 @@ class PrCelebrationOverlay(
 
     /**
      * Rasterizes the trophy like the medal: its body in greys (multiplied by the trophy tint, PrInks.trophy, per
-     * show through [trophyPaint]'s filter, so white is the accent and each grey a darker shade) and,
+     * show through [trophyPaint]'s filter, so white is the tint and each grey a darker shade) and,
      * untinted on top, its white highlight and star.
      */
     private fun prepareTrophy() {
@@ -779,7 +779,7 @@ class PrCelebrationOverlay(
             trophyBitmap = AppCompatResources.getDrawable(context, R.drawable.ic_trophy_pr)?.let { rasterize(it, px) } ?: return
             trophyHighlight = null
         }
-        // Only the highlight is missing (it once had no memory): retried on its own at the next attach.
+        // Only the highlight is missing (it once had no memory): retried on its own if the view is re-attached.
         if (trophyHighlight == null) {
             trophyHighlight = AppCompatResources.getDrawable(context, R.drawable.ic_trophy_highlight)?.let { rasterize(it, px) }
         }
