@@ -139,7 +139,7 @@ object DaemonBundleInstaller {
     /**
      * Exit status of the swap ([buildSwapCommand]) when it failed with the previous tree in place
      * (a failing `rm`, `mkdir` or `mv`, or its undo's `exit 1`). Any status other than this or 0
-     * (su killed, a result that couldn't be read) leaves the trees unknown, and is handled like
+     * (su killed or denied, or not started at all) leaves the trees unknown, and is handled like
      * [RESTORE_FAILED_EXIT_STATUS]: every tree kept, the motor locked until reboot.
      */
     internal const val SWAP_FAILED_CLEANLY_EXIT_STATUS = 1
@@ -169,6 +169,13 @@ object DaemonBundleInstaller {
         "the previous tonal-daemon couldn't be put back, so the update stopped before installing the app; " +
             "the motor stays locked until the Tonal restarts. Restore it first: its files are kept under " +
             "/data/swonal/packages and /data/adb (see \"Recovering tonal-daemon after a failed update\" in the README)"
+
+    /** What the update screen says when the swap ended without a result that shows where the daemon trees are. */
+    internal const val SWAP_UNKNOWN_MESSAGE =
+        "the daemon swap ended without a clear result, so the kiosk can't tell whether the previous tonal-daemon " +
+            "is in place; the update stopped before installing the app, and the motor stays locked until the " +
+            "Tonal restarts. Check before updating again: the files are kept under /data/swonal/packages and " +
+            "/data/adb (see \"Recovering tonal-daemon after a failed update\" in the README)"
 
     /** Longest failure detail passed on to the update screen. */
     private const val MAX_FAILURE_DETAIL_CHARS = 200
@@ -399,7 +406,9 @@ object DaemonBundleInstaller {
          * [retryable] is false when trying the same update again can't help: the bundle itself failed
          * its start check, or the device can't run the check in a session of its own. [needsRestore]:
          * the previous daemon tree couldn't be put back ([RESTORE_FAILED_EXIT_STATUS], or found missing
-         * with its backup present), so the APK must not be installed alone and the motor stays locked.
+         * with its backup present), or the swap's result doesn't show where it is
+         * ([SWAP_FAILED_CLEANLY_EXIT_STATUS]), so the APK must not be installed alone and the motor
+         * stays locked.
          */
         data class Failed(val message: String, val retryable: Boolean = true, val needsRestore: Boolean = false) : DeployResult()
     }
@@ -622,16 +631,17 @@ object DaemonBundleInstaller {
                 // (live, staging, backup) for manual recovery, and stop the update (no APK alone, the
                 // motor stays locked).
                 ownsStaging = false
-                val what = if (swapRes.exitCode == RESTORE_FAILED_EXIT_STATUS) {
-                    "the previous tree couldn't be put back"
+                val restoreFailed = swapRes.exitCode == RESTORE_FAILED_EXIT_STATUS
+                val what = if (restoreFailed) {
+                    "Root deploy of tonal-daemon failed and the previous tree couldn't be put back"
                 } else {
-                    "the swap ended with exit ${swapRes.exitCode}, so whether the previous tree is in place is unknown"
+                    "The tonal-daemon swap's outcome is unknown (exit ${swapRes.exitCode}): it may not have run, or have finished"
                 }
                 host.logError(
-                    "Root deploy of tonal-daemon failed and $what; left $DAEMON_DIR, " +
-                        "$DAEMON_STAGING_DIR and $DAEMON_BACKUP_DIR as they are: ${describeFailure(swapRes)}"
+                    "$what; left $DAEMON_DIR, $DAEMON_STAGING_DIR and $DAEMON_BACKUP_DIR as they are: ${describeFailure(swapRes)}"
                 )
-                return DeployResult.Failed(NEEDS_RESTORE_MESSAGE, retryable = false, needsRestore = true)
+                val message = if (restoreFailed) NEEDS_RESTORE_MESSAGE else SWAP_UNKNOWN_MESSAGE
+                return DeployResult.Failed(message, retryable = false, needsRestore = true)
             }
             if (!swapRes.isSuccess) {
                 return failDeploy(host, "Daemon deploy failed: ${describeFailure(swapRes)}")

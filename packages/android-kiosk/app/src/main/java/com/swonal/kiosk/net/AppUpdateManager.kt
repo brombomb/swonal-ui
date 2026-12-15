@@ -1282,7 +1282,8 @@ object AppUpdateManager {
         }
         // An earlier process's install must be settled first (its pm install may still be running).
         awaitPendingInstallRecovery()
-        // Under the gate a startup recovery's lock until reboot takes ([rebootLockClaim]).
+        // Admitted under the gate the startup recovery decides under ([rebootLockClaim]): never while
+        // the motor is locked until reboot by an install.
         when (rebootLockClaim.admitUpdate { isUpdateInProgress.compareAndSet(false, true) }) {
             PendingInstall.UpdateAdmission.ADMITTED -> Unit
             PendingInstall.UpdateAdmission.ALREADY_RUNNING ->
@@ -1561,7 +1562,7 @@ object AppUpdateManager {
                                 if (deployRes.needsRestore) {
                                     // The previous daemon tree needs restoring by hand: no APK alone, no
                                     // other update in this process, and the motor locked until reboot.
-                                    blockUpdatesUntilRestart("the previous tonal-daemon needs restoring first (see the README)")
+                                    blockUpdatesUntilRestart("the previous tonal-daemon needs checking or restoring first (see the README)")
                                     keepLockedForManualRestore()
                                 }
                                 val retry = if (deployRes.retryable) " Please retry." else ""
@@ -1749,7 +1750,7 @@ object AppUpdateManager {
             // Settled (failed, refused before pm install, or handed to the reboot lock): nothing pending.
             if (pendingRecorded && !keepPendingInstall) runCatching { pendingStore.clear() }
             if (!keepLockForRelaunch) {
-                // Never while a startup recovery holds the motor locked until reboot ([rebootLockClaim]).
+                // Never while the motor is locked until reboot by an install ([rebootLockClaim]).
                 withContext(NonCancellable) {
                     rebootLockClaim.finishUpdate(
                         unlock = {
@@ -1786,7 +1787,7 @@ object AppUpdateManager {
 
     /**
      * The fallback system installer's end, when the user came back without the install replacing
-     * this process: unlocks the motor (unless a startup recovery holds it locked until reboot) and
+     * this process: unlocks the motor (unless it is locked until reboot by an install) and
      * clears update ownership, under the same gate as [downloadAndInstall]'s own end.
      */
     suspend fun finishFallbackInstall(localDaemonUrl: String) {
@@ -1826,8 +1827,28 @@ object AppUpdateManager {
     }
 
     private suspend fun restorePendingInstall(context: Context, daemonUrl: String, freshStart: Boolean) {
-        if (isUpdateInProgress.get() || daemonHandoffInProgress.get()) return
-        val (store, raw, decision) = withContext(Dispatchers.IO) {
+        // After the Restart / Shut Down restore (one per process, shared with MainActivity): it reads
+        // and may clear the record an install's reboot lock writes too, and sets `actionInProgress`
+        // for a pending power action, which a handoff's release must see. If it fails, MainActivity
+        // keeps its startup gate (weight, updates and power actions refused) and releases nothing:
+        // this settles nothing either, and the next kiosk process tries again.
+        try {
+            com.swonal.kiosk.util.DevicePower.restoreAtStartup(context).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "The startup power-state restore failed; leaving the pending install for the next start", e)
+            return
+        }
+        // Decided under the gate an update's admission and final unlock take ([rebootLockClaim]): no
+        // update starts while the record is read, so it is never a running update's own, and none
+        // runs or unlocks under a lock until reboot decided here. One running already gets the record.
+        val (store, raw, decision) = rebootLockClaim.decide(
+            busy = { isUpdateInProgress.get() || daemonHandoffInProgress.get() },
+            locksUntilReboot = { decided: Triple<PendingInstall.Store, String?, PendingInstall.Startup> ->
+                decided.third == PendingInstall.Startup.LOCK_UNTIL_REBOOT
+            }
+        ) { withContext(Dispatchers.IO) {
             val store = PendingInstall.store(context)
             // A read that keeps failing reads as an unreadable record (locked), never as no record. A
             // malformed record is re-stamped with this boot, so it locks this boot only.
@@ -1841,7 +1862,7 @@ object AppUpdateManager {
             // This boot's reboot marker as it is on disk (not the in-memory flag, set also when writing it failed).
             val rebootLocked = com.swonal.kiosk.util.DevicePower.markedLockedUntilReboot(context)
             Triple(store, raw, PendingInstall.decideAtStartup(record, sameBoot, installed, rebootLocked))
-        }
+        } } ?: return
         val record = PendingInstall.decode(raw)
         if (freshStart &&
             PendingInstall.relaunchAlarmMayBeCancelled(decision, isUpdateInProgress.get(), unsettledInstallMayCommit.get())
@@ -1854,13 +1875,7 @@ object AppUpdateManager {
             // Only the record inspected above: never a newer install's.
             PendingInstall.Startup.CLEAR -> withContext(Dispatchers.IO) { PendingInstall.clearIfUnchanged(store, raw) }
             PendingInstall.Startup.LOCK_UNTIL_REBOOT -> {
-                // Re-checked under the gate an update's admission and final unlock take: an update that
-                // started after the check above may have written the record read here, and must not
-                // unlock under this lock.
-                if (!rebootLockClaim.claim { isUpdateInProgress.get() || daemonHandoffInProgress.get() }) {
-                    Log.w(TAG, "An update or daemon handoff started while the pending install was read; leaving that record to it")
-                    return
-                }
+                // installRebootLock is already set ([rebootLockClaim]'s decide): no update starts or unlocks now.
                 Log.e(TAG, "An earlier kiosk process didn't settle its update; keeping the motor locked until reboot")
                 val power = com.swonal.kiosk.util.DevicePower
                 power.actionInProgress.set(true)

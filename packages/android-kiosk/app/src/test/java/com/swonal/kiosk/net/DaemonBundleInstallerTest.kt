@@ -686,7 +686,7 @@ class DaemonBundleInstallerTest {
 
     @Test
     fun `a swap that ends any other way than exit 1 is not taken as clean, and keeps every tree`(@TempDir tmpDir: Path) = runBlocking {
-        // Only exit 1 proves the previous tree is in place: -1 (RootShell couldn't read the result),
+        // Only exit 1 proves the previous tree is in place: -1 (su not started, or its result not read),
         // 137 / 143 (su killed, maybe between the two moves), or any other code leaves it unknown.
         for (exit in listOf(-1, 2, 126, 127, 137, 143, 255)) {
             val host = RecordingDeployHost(swapResult = RootShell.CommandResult(exit, "", "killed"))
@@ -694,7 +694,7 @@ class DaemonBundleInstallerTest {
             val result = deploy(writeDaemonBundle(tmpDir), tmpDir.resolve("stage$exit").toFile(), host)
 
             assertEquals(
-                DaemonBundleInstaller.DeployResult.Failed(DaemonBundleInstaller.NEEDS_RESTORE_MESSAGE, retryable = false, needsRestore = true),
+                DaemonBundleInstaller.DeployResult.Failed(DaemonBundleInstaller.SWAP_UNKNOWN_MESSAGE, retryable = false, needsRestore = true),
                 result,
                 "exit $exit"
             )
