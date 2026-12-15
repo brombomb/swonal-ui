@@ -685,6 +685,25 @@ class DaemonBundleInstallerTest {
     }
 
     @Test
+    fun `a swap that ends any other way than exit 1 is not taken as clean, and keeps every tree`(@TempDir tmpDir: Path) = runBlocking {
+        // Only exit 1 proves the previous tree is in place: -1 (RootShell couldn't read the result),
+        // 137 / 143 (su killed, maybe between the two moves), or any other code leaves it unknown.
+        for (exit in listOf(-1, 2, 126, 127, 137, 143, 255)) {
+            val host = RecordingDeployHost(swapResult = RootShell.CommandResult(exit, "", "killed"))
+
+            val result = deploy(writeDaemonBundle(tmpDir), tmpDir.resolve("stage$exit").toFile(), host)
+
+            assertEquals(
+                DaemonBundleInstaller.DeployResult.Failed(DaemonBundleInstaller.NEEDS_RESTORE_MESSAGE, retryable = false, needsRestore = true),
+                result,
+                "exit $exit"
+            )
+            assertTrue(host.commands.last().contains("mv \"$DAEMON_DIR\" \"$BACKUP_DIR\""), "exit $exit: nothing runs after the swap: ${host.commands}")
+            assertTrue(host.commands.none { it == "rm -rf \"$STAGING_DIR\"" }, "exit $exit: the staged tree is kept: ${host.commands}")
+        }
+    }
+
+    @Test
     fun `swap command exits RESTORE_FAILED when it can't put the previous tree back, and deletes nothing`(@TempDir tmpDir: Path) {
         val chown = "chown 0:0 \"$BOOT_SCRIPT_STAGED\""
         val swap = DaemonBundleInstaller.buildSwapCommand()

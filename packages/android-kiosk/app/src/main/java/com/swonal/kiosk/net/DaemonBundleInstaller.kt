@@ -136,6 +136,14 @@ object DaemonBundleInstaller {
      */
     internal const val RESTORE_FAILED_EXIT_STATUS = 119
 
+    /**
+     * Exit status of the swap ([buildSwapCommand]) when it failed with the previous tree in place
+     * (a failing `rm`, `mkdir` or `mv`, or its undo's `exit 1`). Any status other than this or 0
+     * (su killed, a result that couldn't be read) leaves the trees unknown, and is handled like
+     * [RESTORE_FAILED_EXIT_STATUS]: every tree kept, the motor locked until reboot.
+     */
+    internal const val SWAP_FAILED_CLEANLY_EXIT_STATUS = 1
+
     /** Exit status of a check ended by SIGTERM: the deadline's, also if its marker couldn't be written. */
     private const val TERMINATED_EXIT_STATUS = 143
 
@@ -607,12 +615,20 @@ object DaemonBundleInstaller {
             // cancellable half-way: the root command runs to the end either way, and a swap that
             // completed is rolled back below if the update was cancelled meanwhile.
             val swapRes = withContext(NonCancellable) { host.run(buildSwapCommand()) }
-            if (swapRes.exitCode == RESTORE_FAILED_EXIT_STATUS) {
-                // The previous tree couldn't be put back: keep every tree (live, staging, backup) for
-                // manual recovery, and stop the update (no APK alone, the motor stays locked).
+            if (!swapRes.isSuccess && swapRes.exitCode != SWAP_FAILED_CLEANLY_EXIT_STATUS) {
+                // The previous tree couldn't be put back ([RESTORE_FAILED_EXIT_STATUS]), or the swap
+                // ended some other way (su killed, maybe between its two moves, or its result
+                // unreadable): only exit 1 proves the previous tree is in place. Keep every tree
+                // (live, staging, backup) for manual recovery, and stop the update (no APK alone, the
+                // motor stays locked).
                 ownsStaging = false
+                val what = if (swapRes.exitCode == RESTORE_FAILED_EXIT_STATUS) {
+                    "the previous tree couldn't be put back"
+                } else {
+                    "the swap ended with exit ${swapRes.exitCode}, so whether the previous tree is in place is unknown"
+                }
                 host.logError(
-                    "Root deploy of tonal-daemon failed and the previous tree couldn't be put back; left $DAEMON_DIR, " +
+                    "Root deploy of tonal-daemon failed and $what; left $DAEMON_DIR, " +
                         "$DAEMON_STAGING_DIR and $DAEMON_BACKUP_DIR as they are: ${describeFailure(swapRes)}"
                 )
                 return DeployResult.Failed(NEEDS_RESTORE_MESSAGE, retryable = false, needsRestore = true)
@@ -711,7 +727,9 @@ object DaemonBundleInstaller {
      * swap is undone too, so a failed swap leaves the old tree live. If a rename in that undo fails as
      * well (or putting the old tree back after the new one couldn't be moved in), it exits
      * [RESTORE_FAILED_EXIT_STATUS]: the live tree may be missing, and no daemon tree is deleted
-     * (only the boot-script files it staged; the live boot script was never replaced).
+     * (only the boot-script files it staged; the live boot script was never replaced). Every other
+     * failure leaves the previous tree live and exits with the failing `rm`, `mkdir` or `mv`'s status
+     * or the undo's `exit 1`: [SWAP_FAILED_CLEANLY_EXIT_STATUS]. Any other status is taken as unknown.
      */
     internal fun buildSwapCommand(): String = buildString {
         append("rm -rf \"$DAEMON_BACKUP_DIR\" \"$BOOT_SCRIPT_BACKUP\" \"$BOOT_SCRIPT_CREATED\" \"$LEGACY_BOOT_SCRIPT_BACKUP\" \"$BOOT_SCRIPT_STAGED\" && ")
