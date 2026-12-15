@@ -164,8 +164,8 @@ class DeviceVolumeController(
      *
      * Returns false when Android refused a read, so nothing was saved and the caller may try again;
      * true once the stream's level is the saved one. While held it returns false: nothing is adopted (the
-     * hold's 0 is put back), so a key press keeps its starting level and a change it makes after the hold
-     * ends is still adopted.
+     * hold's 0 is put back), and a press that spans the hold starts over from the level it finds once the
+     * hold ends ([holdEpoch]), so a change it makes after that is still adopted.
      */
     fun adoptCurrentLevel(): Boolean {
         if (_state.value.silentHold) {
@@ -226,6 +226,14 @@ class DeviceVolumeController(
     }
 
     /**
+     * Counts the times [setSilentHold] changed the hold. [VolumeKeyAdoption] keeps it with a press's starting
+     * level, so a press that spans a hold change (even with no key event while held) starts over from the
+     * level it finds instead of adopting the hold's 0. Main thread only, like the rest of the controller.
+     */
+    var holdEpoch: Int = 0
+        private set
+
+    /**
      * Silent Mode on ([hold] true) holds the stream at 0, even before a level is known; off puts back the
      * saved level (or 0 while muted). Never changes the saved level, the mute or the last audible level;
      * the only save is a drag the hold interrupted (see [levelUnsaved]), which keeps the level that drag
@@ -234,6 +242,7 @@ class DeviceVolumeController(
     fun setSilentHold(hold: Boolean) {
         val current = _state.value
         if (current.silentHold == hold) return
+        holdEpoch++
         if (hold && levelUnsaved) {
             // A drag was under way: keep the level it reached, as its release would have.
             lastAudibleIndex = DeviceVolumePolicy.nextLastAudible(lastAudibleIndex, current.savedIndex)

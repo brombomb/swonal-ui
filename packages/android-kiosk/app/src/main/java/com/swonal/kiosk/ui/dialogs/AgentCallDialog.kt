@@ -633,8 +633,10 @@ class AgentCallDialog : BaseSwonalDialog() {
         }
         // Sound Mute, the Tonal muted with the speaker icon, or Silent Mode: play nothing, by any route (the
         // cloud MP3 too), and finish the turn as if the sentence was spoken. Silent Mode's 0 is put back if
-        // something raised it.
-        if (repo.uiStateFlow.value.soundMuted || app.deviceVolume.speechSilenced) {
+        // something raised it. Silent Mode is read from the kiosk state too, not only from the controller's
+        // hold: a switch to a Silent Mode lifter mustn't start a synthesis the hold collector hasn't caught up to.
+        val ui = repo.uiStateFlow.value
+        if (ui.soundMuted || ui.silentModeActive || app.deviceVolume.speechSilenced) {
             app.deviceVolume.reapplySilentHold()
             onFinished()
             return

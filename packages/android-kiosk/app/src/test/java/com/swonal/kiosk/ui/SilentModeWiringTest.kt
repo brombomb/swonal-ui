@@ -110,9 +110,9 @@ class SilentModeWiringTest {
         // The agent's first check (before any synthesis) puts the hold's 0 back when it refuses, too.
         val entry = member(agent, "private fun speakSentence(").substringBefore("synthesizeSpeech(")
         assertTrue(
-            Regex("if \\(repo\\.uiStateFlow\\.value\\.soundMuted \\|\\| app\\.deviceVolume\\.speechSilenced\\)\\s*\\{\\s*app\\.deviceVolume\\.reapplySilentHold\\(\\)\\s*onFinished\\(\\)\\s*return")
+            Regex("val ui = repo\\.uiStateFlow\\.value\\s*if \\(ui\\.soundMuted \\|\\| ui\\.silentModeActive \\|\\| app\\.deviceVolume\\.speechSilenced\\)\\s*\\{\\s*app\\.deviceVolume\\.reapplySilentHold\\(\\)\\s*onFinished\\(\\)\\s*return")
                 .containsMatchIn(entry),
-            "the agent's first refusal doesn't put the hold's 0 back"
+            "the agent's first check (before any synthesis) doesn't read Silent Mode from the kiosk state, or doesn't put the hold's 0 back"
         )
     }
 

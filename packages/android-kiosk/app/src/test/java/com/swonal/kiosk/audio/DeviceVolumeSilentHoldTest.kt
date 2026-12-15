@@ -195,6 +195,67 @@ class DeviceVolumeSilentHoldTest {
         assertEquals(3, prefs.deviceVolumeIndex)
     }
 
+    /** A press that adopted 8, then Silent Mode on and off by touch with no key event in between. */
+    private fun pressAcrossAHoldFlipWithARefusedRestore(): VolumeKeyAdoption {
+        val keys = VolumeKeyAdoption(controller)
+        keys.beforeKey(pressStart = true) // the press starts at the saved 9
+        streams.music = 8 // the key lowered the stream itself
+        keys.afterKey(pressEnded = false) // adopted: the press's level is now 8
+        assertEquals(8, controller.state.value.savedIndex)
+        controller.setSilentHold(true)
+        controller.setSilentHold(false) // both by touch: no key event reaches the held branch
+        streams.music = 0 // Android refused the restore write
+        return keys
+    }
+
+    @Test
+    fun `a key-up after a hold flip with no key event between never saves the hold's 0`() {
+        val keys = pressAcrossAHoldFlipWithARefusedRestore()
+        keys.beforeKey(pressStart = false) // the key-up
+        keys.afterKey(pressEnded = true)
+
+        assertEquals(8, controller.state.value.savedIndex, "the hold's 0 not adopted")
+        assertEquals(8, prefs.deviceVolumeIndex)
+    }
+
+    @Test
+    fun `after a hold flip with no key event between, a real key change from the refused 0 is still adopted`() {
+        val keys = pressAcrossAHoldFlipWithARefusedRestore()
+        keys.beforeKey(pressStart = false) // a repeat: starts over from the 0 it finds
+        streams.music = 1 // the key raised the stream itself
+        keys.afterKey(pressEnded = false)
+
+        assertEquals(1, controller.state.value.savedIndex, "the lifter's own change is kept")
+        assertEquals(1, prefs.deviceVolumeIndex)
+    }
+
+    @Test
+    fun `a key event already posted when the hold flips adopts nothing, even with no key event before it runs`() {
+        val keys = VolumeKeyAdoption(controller)
+        keys.beforeKey(pressStart = true) // the press starts at the saved 9
+        streams.music = 7 // the key's change lands...
+        controller.setSilentHold(true) // ...then Silent Mode on and off by touch before the posted afterKey runs
+        controller.setSilentHold(false)
+        streams.music = 0 // Android refused the restore write
+        keys.afterKey(pressEnded = false) // the posted afterKey, with no beforeKey since the flip
+
+        assertEquals(9, controller.state.value.savedIndex, "neither the hold's 0 nor the key's 7 adopted across the flip")
+        assertEquals(9, prefs.deviceVolumeIndex)
+    }
+
+    @Test
+    fun `the hold epoch moves only when the hold changes`() {
+        val start = controller.holdEpoch
+        controller.setSilentHold(false) // already off
+        assertEquals(start, controller.holdEpoch)
+        controller.setSilentHold(true)
+        assertEquals(start + 1, controller.holdEpoch)
+        controller.setSilentHold(true) // already on
+        assertEquals(start + 1, controller.holdEpoch)
+        controller.setSilentHold(false)
+        assertEquals(start + 2, controller.holdEpoch)
+    }
+
     @Test
     fun `a key that left the held stream at 0 writes nothing`() {
         controller.setSilentHold(true)
