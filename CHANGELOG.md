@@ -2,6 +2,18 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.36.0](https://github.com/brombomb/swonal-ui/compare/v2.35.0...v2.36.0) (2026-12-15)
+
+
+### New Features
+
+* **server-app:** Spotter or Burnout with a weight mode on the web kiosk and Companion ([#311](https://github.com/brombomb/swonal-ui/issues/311)) ([61fb393](https://github.com/brombomb/swonal-ui/commit/61fb393b1894f0baf259c77deceb734c765f1680))
+
+
+### Bug Fixes
+
+* **daemon:** write a safe profile at bring-up and check firmware on a warm restart ([#272](https://github.com/brombomb/swonal-ui/issues/272)) ([952f72f](https://github.com/brombomb/swonal-ui/commit/952f72f0778402d088125dc8270e76afccb39d26))
+
 ## [2.35.0](https://github.com/brombomb/swonal-ui/compare/v2.34.2...v2.35.0) (2026-12-15)
 
 
