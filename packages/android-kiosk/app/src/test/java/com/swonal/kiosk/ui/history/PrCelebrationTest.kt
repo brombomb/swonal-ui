@@ -1,5 +1,7 @@
 package com.swonal.kiosk.ui.history
 
+import com.swonal.kiosk.ui.history.PrCelebration.Counts
+import com.swonal.kiosk.ui.history.PrCelebration.PrCard
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -139,5 +141,146 @@ class PrCelebrationTest {
         assertTrue(PrCelebration.isBodyweight(" BODYWEIGHT "))
         assertTrue(PrCelebration.isBodyweight("\tBodyweight\r\n"))
         assertTrue(!PrCelebration.isBodyweight("BODY WEIGHT"))
+    }
+    // The PR card in parts (the pop-up draws these; the announcement above is unchanged).
+
+    private fun card(set: PrCelebration.LoggedSet): PrCard? = (PrCelebration.eventFor(set) as PrCelebration.Celebrate).card
+
+    @Test
+    fun heavierPrCountsTheWeightUpFromTheOldBest() {
+        assertEquals(
+            PrCard("Bench Press", null, 1100, 8, "lb", Counts.WEIGHT, 1000, 10, "+10 lb", "Best was 100 lb × 8"),
+            card(set())
+        )
+        assertEquals(1100, card(set())!!.countToTenths)
+        // A fractional pound PR counts in halves.
+        assertEquals(
+            PrCard("Bench Press", null, 1025, 5, "lb", Counts.WEIGHT, 1000, 5, "+2.5 lb", "Best was 100 lb × 8"),
+            card(set(weightLb = 102.5, reps = 5))
+        )
+    }
+
+    @Test
+    fun sameWeightMoreRepsCountsTheReps() {
+        val c = card(set(weightLb = 100.0, reps = 10, prevW = 100.0, prevR = 8))
+        assertEquals(PrCard("Bench Press", null, 1000, 10, "lb", Counts.REPS, 80, 10, "+2 reps", "Best was 100 lb × 8"), c)
+        assertEquals(100, c!!.countToTenths)
+    }
+
+    @Test
+    fun bodyweightPrIsARepsHero() {
+        val c = card(set(weightLb = 20.0, reps = 15, prevW = 40.0, prevR = 12).copy(exerciseName = "Push-Up", bodyweight = true))
+        assertEquals(PrCard("Push-Up", null, null, 15, "reps", Counts.REPS, 120, 10, "+3 reps", "Best was 12 reps"), c)
+        // An unloaded set is a reps hero too; one rep reads "rep", and no old best means no count.
+        assertEquals(
+            PrCard("Bench Press", null, null, 1, "rep", Counts.NOTHING, 10, 10, null, null),
+            card(set(weightLb = 0.0, reps = 1, prevW = null, prevR = null))
+        )
+    }
+
+    @Test
+    fun kgCountsTheDisplayedWeightsInHalves() {
+        // 110 lb shows as 50 kg, 100 lb as 45.5 kg (to the nearest 0.5): the count lands on halves.
+        assertEquals(
+            PrCard("Bench Press", null, 500, 8, "kg", Counts.WEIGHT, 455, 5, "+4.5 kg", "Best was 45.5 kg × 8"),
+            card(set(unit = "KG"))
+        )
+        // Heavier in lb but the same in kg: no count and no chip, the old best still shows.
+        assertEquals(
+            PrCard("Bench Press", null, 455, 8, "kg", Counts.NOTHING, 455, 5, null, "Best was 45.5 kg × 8"),
+            card(set(weightLb = 100.5, unit = "KG"))
+        )
+    }
+
+    @Test
+    fun partnerEyebrowNamesTheLifterInCapitals() {
+        val c = card(set(lifter = " Sam "))!!
+        assertEquals("Sam", c.lifterName)
+        assertEquals("NEW PR · ", c.eyebrowLead)
+        assertEquals("SAM", c.eyebrowName)
+        val solo = card(set())!!
+        assertEquals("NEW PR", solo.eyebrowLead)
+        assertEquals("", solo.eyebrowName)
+        assertNull(card(set(lifter = "  "))!!.lifterName)
+    }
+
+    @Test
+    fun noPreviousBestMeansNoCountNoChipNoBestLine() {
+        assertEquals(
+            PrCard("Bench Press", null, 1100, 8, "lb", Counts.NOTHING, 1100, 10, null, null),
+            card(set(prevW = null, prevR = null))
+        )
+    }
+
+    @Test
+    fun awardsKeepTheCard() {
+        val pr = PrCelebration.eventFor(set()) as PrCelebration.Celebrate
+        assertTrue(pr.card != null)
+        val withAward = PrCelebration.withAwards(pr, listOf(PrCelebration.AwardLine("Big day", 5)), 0, 5, null, null, "k")
+        assertEquals(pr.card, (withAward as PrCelebration.Celebrate).card)
+    }
+
+    @Test
+    fun writeTenthsDropsAWholeNumbersDecimal() {
+        val buf = CharArray(PrCelebration.TENTHS_BUFFER_CHARS)
+        fun w(v: Int): String { val start = PrCelebration.writeTenths(v, buf); return String(buf, start, buf.size - start) }
+        assertEquals("145", w(1450))
+        assertEquals("145.5", w(1455))
+        assertEquals("0", w(0))
+        assertEquals("0.5", w(5))
+        assertEquals("2000", w(20000))
+        assertEquals("-2.5", w(-25))
+        assertEquals("-214748364.8", w(Int.MIN_VALUE))
+    }
+
+    @Test
+    fun countedTenthsEasesOnStepsAndEndsOnTheTarget() {
+        assertEquals(1450, PrCelebration.countedTenths(1450, 1550, 10, 0f))
+        assertEquals(1550, PrCelebration.countedTenths(1450, 1550, 10, 1f))
+        assertEquals(1550, PrCelebration.countedTenths(1450, 1550, 10, 2f))
+        // Halfway through, an ease-out is most of the way there.
+        assertEquals(1540, PrCelebration.countedTenths(1450, 1550, 10, 0.5f))
+        for ((from, to, step) in listOf(Triple(1450, 1550, 10), Triple(455, 500, 5), Triple(80, 100, 10), Triple(1001, 1003, 1))) {
+            var last = from
+            for (i in 0..100) {
+                val v = PrCelebration.countedTenths(from, to, step, i / 100f)
+                assertTrue(v in from..to, "$v outside $from..$to")
+                assertEquals(0, (v - from) % step, "$v is not on a $step step from $from")
+                assertTrue(v >= last, "$v went back from $last")
+                last = v
+            }
+            assertEquals(to, last)
+        }
+    }
+
+    @Test
+    fun countStepIsTheCoarsestStepBothEndsShare() {
+        assertEquals(10, PrCelebration.countStep(1450, 1550))
+        assertEquals(5, PrCelebration.countStep(455, 500))
+        assertEquals(5, PrCelebration.countStep(1000, 1025))
+        assertEquals(1, PrCelebration.countStep(1001, 1003))
+    }
+
+    @Test
+    fun backOutOvershootsALittleAndSettles() {
+        assertEquals(0f, PrCelebration.backOut(0f), 1e-6f)
+        assertEquals(1f, PrCelebration.backOut(1f), 1e-6f)
+        assertEquals(1f, PrCelebration.backOut(3f), 1e-6f)
+        val peak = (0..100).maxOf { PrCelebration.backOut(it / 100f) }
+        assertTrue(peak > 1.05f && peak < 1.2f, "peak $peak")
+    }
+
+    @Test
+    fun bandFadeHidesConfettiBeforeItLeavesTheBand() {
+        val none = Float.NEGATIVE_INFINITY
+        assertEquals(1f, PrCelebration.bandFade(100f, none, 600f, 140f), 1e-6f)
+        assertEquals(1f, PrCelebration.bandFade(-50f, none, 600f, 140f), 1e-6f) // Above the screen: no top edge.
+        assertEquals(0.5f, PrCelebration.bandFade(530f, none, 600f, 140f), 1e-6f)
+        assertEquals(0f, PrCelebration.bandFade(600f, none, 600f, 140f), 1e-6f)
+        assertEquals(0f, PrCelebration.bandFade(900f, none, 600f, 140f), 1e-6f)
+        // A band below a keep-clear view fades at its top too.
+        assertEquals(0f, PrCelebration.bandFade(700f, 700f, 1400f, 140f), 1e-6f)
+        assertEquals(0.5f, PrCelebration.bandFade(770f, 700f, 1400f, 140f), 1e-6f)
+        assertEquals(1f, PrCelebration.bandFade(1000f, 700f, 1400f, 140f), 1e-6f)
     }
 }
