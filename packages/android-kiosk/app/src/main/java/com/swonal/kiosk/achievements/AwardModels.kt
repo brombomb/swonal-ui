@@ -1,7 +1,7 @@
 package com.swonal.kiosk.achievements
 
 import com.swonal.kiosk.history.HistoryCalendar
-import java.util.Locale
+import com.swonal.kiosk.model.ModeCombos
 import java.util.TimeZone
 
 // Award engine types. Plain data, computed on demand from History data: never stored, synced or
@@ -29,7 +29,7 @@ data class AwardWorkout(
     val exerciseIds: Set<String>,
     /** Raw `ex.muscle_group` values; the engine maps them with [com.swonal.kiosk.db.history.HistoryRules.displayMuscleGroup]. */
     val catalogGroups: Set<String?>,
-    /** Allowlisted modes used ([AwardCatalog.EXPLORER_MODES]), normalized (trim + lowercase). */
+    /** Allowlisted modes used ([AwardCatalog.EXPLORER_MODES]), normalized (trim + lowercase); see [addExplorerModes]. */
     val modes: Set<String>,
     /**
      * First live set by any other lifter in the session (the workout's start when none of their set
@@ -67,8 +67,7 @@ data class AwardSetRow(
  * Builds a workout from its rows (null when [rows] is empty). Every row counts for every total, 0-rep
  * sets included; only the heaviest set and the top sets ([AwardTopSet]) need reps ≥ 1, and the
  * heaviest set a non-bodyweight exercise. A non-finite weight or volume (corrupt row) is ignored; the
- * row's other fields still count. Modes are normalized (`trim().lowercase(Locale.US)`) and only
- * [AwardCatalog.EXPLORER_MODES] are kept.
+ * row's other fields still count. Modes count as [addExplorerModes] counts them.
  */
 fun awardWorkoutOf(sessionId: String, startMs: Long, rows: List<AwardSetRow>, partnerJoinMs: Long?): AwardWorkout? {
     if (rows.isEmpty()) return null
@@ -89,8 +88,7 @@ fun awardWorkoutOf(sessionId: String, startMs: Long, rows: List<AwardSetRow>, pa
         }
         exercises += r.exerciseId
         groups += r.catalogGroup
-        val mode = r.mode?.trim()?.lowercase(Locale.US)
-        if (mode != null && mode in AwardCatalog.EXPLORER_MODES) modes += mode
+        addExplorerModes(r.mode, modes)
         if (r.reps >= 1) {
             val weight = if (r.weightLb.isFinite()) r.weightLb else null
             tops.getOrPut(r.exerciseId) { TopSetTally() }.add(weight, r.reps, r.reps, r.bodyweight)
@@ -140,6 +138,17 @@ internal class TopSetTally {
             else -> AwardTopSet(heaviest, repsAtHeaviest, bodyweight = false)
         }
     }
+}
+
+/**
+ * Adds each part of [mode] (trimmed, lowercase) that is one of [AwardCatalog.EXPLORER_MODES] to [into]:
+ * "chains" adds chains, "spotter" adds spotter, a combined "chains+burnout" adds chains and burnout
+ * ([ModeCombos]); Standard, experimental and unknown modes add nothing.
+ */
+internal fun addExplorerModes(mode: String?, into: MutableSet<String>) {
+    val trimmed = mode?.trim() ?: return
+    ModeCombos.weightPart(trimmed).takeIf { it in AwardCatalog.EXPLORER_MODES }?.let { into += it }
+    ModeCombos.assistPart(trimmed)?.takeIf { it in AwardCatalog.EXPLORER_MODES }?.let { into += it }
 }
 
 /**

@@ -3,6 +3,7 @@ package com.swonal.kiosk.db.history
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.model.Accessories
+import com.swonal.kiosk.model.ModeCombos
 import com.swonal.kiosk.util.IsoTime
 import java.util.Locale
 
@@ -122,11 +123,8 @@ object ExerciseHistoryRules {
                 if (byBest != 0) byBest else a.mode.lowercase(Locale.US).compareTo(b.mode.lowercase(Locale.US))
             }
 
-    /** "eccentric" → "Eccentric", "smart_flex" → "Smart Flex"; unknown modes keep their own words. */
-    fun modeLabel(mode: String): String =
-        mode.trim().split('_', ' ').filter { it.isNotEmpty() }.joinToString(" ") { word ->
-            word.lowercase(Locale.US).replaceFirstChar { it.titlecase(Locale.US) }
-        }.ifEmpty { mode }
+    /** "eccentric" → "Eccentric", "smart_flex" → "Smart Flex", "chains+burnout" → "Chains + Burnout"; unknown modes keep their own words. */
+    fun modeLabel(mode: String): String = ModeCombos.label(mode)
 
     /**
      * Bodyweight is the exercise's accessory (`BODYWEIGHT`), as the PR log decides it, whatever

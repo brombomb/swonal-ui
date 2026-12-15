@@ -375,6 +375,33 @@ class CompanionRefusalReasonTest {
         }
 
     @Test
+    fun `a Companion weight or step load in a combined mode is never refused as experimental and goes out whole`() =
+        withKiosk {
+            repo.prefs.experimentalModesEnabled = false
+            daemonReports("standard", modifierPct = 0)
+            val (ws, received) = companion()
+            // A step load is taken whole, not refused. This harness feeds no fresh weight-off frame, so it is
+            // owed until one confirms the weight off, as any step load is.
+            val status = stepLoad(
+                ws, received,
+                """{"type":"step_load","id":"s1","weight_lb":50,"profile":"Chains+Burnout","modifier_pct":80}"""
+            )
+            assertEquals(StepLoadStatus.OWED, status.str("state"), "$status")
+            assertEquals(50.0, repo.owedWeightForTest())
+
+            // A weight goes out at once: the daemon gets the combined mode in lower case, with chains' modifier.
+            ws.send("""{"type":"set_weight","weight_lb":60,"profile":"CHAINS+BURNOUT","modifier_pct":80}""")
+            val sent = withTimeout(5_000) {
+                while (motorChanges().none { it.str("type") == "set_weight" }) delay(20)
+                motorChanges().single { it.str("type") == "set_weight" }
+            }
+            assertEquals("chains+burnout", sent.str("profile"))
+            assertEquals("80", sent.str("modifier_pct"))
+            assertEquals(listOf(60.0), weightsSent())
+            assertTrue(received.ofType("error").isEmpty(), "${received.ofType("error")}")
+        }
+
+    @Test
     fun `a stale experimental step load for a lifter no longer shown is dropped, and the shown lifter's owed step load stays`() =
         withKiosk {
             repo.prefs.experimentalModesEnabled = false

@@ -53,6 +53,7 @@ import {
 import { sessionCoordinator } from './services/sessionState';
 import { ACCESSORIES, declarationOwnerOf, declarationRequestOf, expectedAccessoryOf } from './accessories';
 import { ROTATION_REFUSAL_MATCH_MS, rotationWeightHold } from './services/rotationWeight';
+import { COMPOSITE_MODES } from './modeCombos';
 import { homeAssistantBus } from './integrations/homeAssistantBus';
 import {
   CommandDaemonState,
@@ -912,7 +913,16 @@ export async function createSwonalServer(
             }
             if (msg.profile !== undefined) {
               const p = String(msg.profile).trim().toUpperCase();
-              const standardProfiles = ['STANDARD', 'ECCENTRIC', 'CHAINS', 'SPOTTER', 'BURNOUT', 'SMART_FLEX'];
+              // Combined modes: only the six listed strings (any case, e.g. "chains+burnout"), nothing looser.
+              const standardProfiles = [
+                'STANDARD',
+                'ECCENTRIC',
+                'CHAINS',
+                'SPOTTER',
+                'BURNOUT',
+                'SMART_FLEX',
+                ...COMPOSITE_MODES.map((m) => m.toUpperCase()),
+              ];
               const experimentalProfiles = [
                 'BELL_ECCENTRIC',
                 'REVERSE_CHAINS_ECCENTRIC',

@@ -226,6 +226,9 @@ data class StoredSetLogSyncRecord(
     val targetWeightLb: Double? = null,
     val blockIndex: Int? = null,
     val stepIndex: Int? = null,
+    /** Lighter reps an assist gave the set ([com.swonal.kiosk.model.SetVolume]); absent from older peers = null. */
+    val assistedReps: Int? = null,
+    val assistedVolumeLb: Double? = null,
     val timestamp: String = "",
     val updatedAtMs: Long = 0L,
     /** The set's own lifter (partner mode). Null/missing = older peer: use the session owner. */

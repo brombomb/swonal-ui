@@ -124,7 +124,14 @@ class MobileCompanionClient : SwonalNetworkClient() {
     companion object {
         const val MIN_WEIGHT_LB = 5.0
         const val MAX_WEIGHT_LB = 200.0
-        val VALID_PROFILES = setOf("standard", "spotter", "burnout", "eccentric", "chains", "smart_flex")
+        // Includes the combined modes (a weight mode with Spotter or Burnout) as the kiosk and server-app write
+        // them. A profile not listed is left out of set_weight: a kiosk then loads the mode it shows, while
+        // through server-app the motor daemon loads Standard.
+        val VALID_PROFILES = setOf(
+            "standard", "spotter", "burnout", "eccentric", "chains", "smart_flex",
+            "eccentric+spotter", "eccentric+burnout", "chains+spotter", "chains+burnout",
+            "smart_flex+spotter", "smart_flex+burnout",
+        )
         val VALID_ACCESSORIES = setOf("HANDLES", "BAR", "ROPE", "STRAPS")
     }
 }

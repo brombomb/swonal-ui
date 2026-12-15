@@ -39,6 +39,7 @@ import {
   HomeAssistantMediaPlayer,
   MusicProviderConfigs,
 } from '../types';
+import { liveModeLabel } from '../utils/modePicks';
 import { getContrastTextColor } from '../utils/units';
 
 interface SettingsViewProps {
@@ -1545,7 +1546,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                                           <span>@ {item.autoWeight ? 'AUTO' : `${item.targetWeightLb} lb`}</span>
                                           {item.mode && String(item.mode).toLowerCase() !== 'standard' && (
                                             <span className="px-1.5 py-0.5 rounded text-[9px] font-black uppercase bg-[var(--accent-primary)]/20 text-[var(--accent-primary)]">
-                                              {item.mode}
+                                              {liveModeLabel(String(item.mode))}
                                             </span>
                                           )}
                                         </div>

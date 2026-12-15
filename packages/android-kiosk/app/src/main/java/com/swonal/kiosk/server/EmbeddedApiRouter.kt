@@ -782,7 +782,12 @@ class EmbeddedApiRouter(
                 remote = true,
                 rememberedPartnerWeightLb = if (inRoutine) null else repo.remoteFreeLiftPartnerWeightLb(sessionId, exerciseId),
                 partnerNextStep = partnerNextStep,
-                plan = plan
+                plan = plan,
+                // Lighter reps an assist gave the set (same keys as server-app); absent, null, not a number
+                // or not a whole count = not measured. Out-of-range values are clamped like repsCompleted (SetVolume),
+                // where server-app answers 400.
+                assistedReps = (b["assistedReps"] as? JsonPrimitive)?.doubleOrNull?.takeIf { it % 1.0 == 0.0 }?.toInt(),
+                assistedVolumeLb = (b["assistedVolumeLb"] as? JsonPrimitive)?.doubleOrNull
             )
             kioskLocked = kioskLocked || repo.uiStateFlow.value.authRequired
             logged

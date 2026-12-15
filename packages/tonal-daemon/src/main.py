@@ -26,7 +26,7 @@ from src.ble_handles import BLEHandleManager
 from src.librespot_bridge import LibrespotBridge
 from src.mode_switcher import ModeSwitcher
 from src.motor_bridge import (
-    ButtonEngageRefused,
+    ButtonEngageHeld,
     DisengageNotConfirmedError,
     LinkLostDuringBringUpError,
     MAX_DECLARATION_OWNER_LEN,
@@ -166,28 +166,23 @@ async def handle_ble_event(event: dict) -> None:
                 await motor.toggle_resistance(from_button=True)
             elif action == "emergency_stop":
                 await motor.disable_resistance()
-        except ButtonEngageRefused as exc:
-            # An app declared (expect_accessory) the attachment of the step it shows and its
-            # set_accessory hasn't landed: engaging now would use the old one (on a HANDLES -> BAR
-            # step, with the bar-tilt cutout disarmed). Tell every client why nothing happened.
+        except ButtonEngageHeld as exc:
+            # ACCESSORY_PENDING: an app declared (expect_accessory) the attachment of the step it
+            # shows and its set_accessory hasn't landed: engaging now would use the old one (on a
+            # HANDLES -> BAR step, with the bar-tilt cutout disarmed). STEP_LOAD_PENDING: an app
+            # holds the next step's load (hold_button_engage): engaging now would lift the old
+            # step's weight. toggle_resistance has already tried to send a disengage (the board
+            # latches a button-2 press on by itself). Tell every client why nothing engaged.
             logger.warning("Button engage refused: %s", exc)
-            await _broadcast_payload(
-                json.dumps(
-                    {
-                        "type": "safety_event",
-                        "reason": exc.code,
-                        "source": "button",
-                        "expected_accessory": exc.expected_accessory,
-                        "active_accessory": exc.active_accessory,
-                        "message": str(exc),
-                        "timestamp": time.time(),
-                    }
-                )
-            )
+            refusal = {"type": "safety_event", "reason": exc.code, "source": "button"}
+            refusal.update(exc.safety_event_fields())
+            refusal["message"] = str(exc)
+            refusal["timestamp"] = time.time()
+            await _broadcast_payload(json.dumps(refusal))
         except Exception as exc:  # e.g. motor board link lost: refused, weight_enabled unchanged
             # Still broadcast below so the kiosk sees the button press. While the link is down the
-            # board drops resistance when it stops hearing the host, and the reconnect sends a
-            # disengage before anything else.
+            # board may keep its last resistance (it does not reliably drop it when it stops
+            # hearing the host), so the reconnect sends a disengage before anything else.
             logger.critical("BLE %s could not be applied to the motor: %s", action, exc)
     await _broadcast_payload(json.dumps(event))
 
@@ -200,8 +195,8 @@ async def _disengage_after_ws_loss(client_host: str) -> None:
     except Exception as exc:
         # Nothing to report to: the client is gone. A failed disengage leaves weight_enabled True
         # and the state FAULT, so nothing believes the weight is off. If the board link is down,
-        # the board drops resistance when it stops hearing the host, and the reconnect disengages
-        # before anything else.
+        # the board may keep its last resistance (it does not reliably drop it when it stops
+        # hearing the host), so the reconnect disengages before anything else.
         logger.critical(
             "Safety disengage after WebSocket client (%s) loss FAILED: %s", client_host, exc
         )
@@ -210,7 +205,7 @@ async def _disengage_after_ws_loss(client_host: str) -> None:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     """Initialize and cleanly tear down MotorBridge, BLEHandleManager, ModeSwitcher, and LibrespotBridge."""
-    global motor, ble, switcher, librespot
+    global motor, ble, switcher  # librespot is set in _start_services()
     config = load_config()
     motor = MotorBridge(config)
     exposure_warning = _lan_exposure_warning(config, motor.mock_mode)
@@ -247,11 +242,68 @@ async def lifespan(_: FastAPI):
     motor.register_telemetry_callback(broadcast_telemetry)
     motor.register_ble_button_callback(on_mcb_ble_button)
     try:
+        await _start_services()
+    except BaseException:
+        # The startup failed (e.g. a cold start announcing other firmware, or BLE or librespot
+        # failing after the motor came up): release the motor port first, with its disengage,
+        # so a press the firmware handled meanwhile isn't left on at exit. (BLE and librespot
+        # aren't stopped here; the process is ending, and the released motor refuses enables.)
+        # Whatever the release raises, a cancellation included, is logged, and the startup's
+        # own error is what propagates (the bare raise below): the startup always ends here.
+        try:
+            await motor.release_port()
+        except BaseException:
+            logger.critical(
+                "Releasing the motor port after the failed startup raised; the disengage may "
+                "not have gone out",
+                exc_info=True,
+            )
+        finally:
+            # The record deletion a firmware refusal queued must reach storage before the
+            # process exits, or a supervised restart on the still-warm board could accept the
+            # old record. A cancelled drain is logged too, so the startup's error propagates.
+            try:
+                await motor.finish_record_writes()
+            except BaseException:
+                logger.critical(
+                    "Draining the firmware-record writes after the failed startup raised",
+                    exc_info=True,
+                )
+        raise
+
+    try:
+        yield
+    finally:
+        # Each step runs even if the one before it raised or was cancelled: the BLE teardown, then
+        # the motor's release (its disengage), then the record drain.
+        try:
+            if librespot is not None:
+                await librespot.stop()
+        finally:
+            try:
+                if ble is not None:
+                    await ble.disconnect_all()
+            finally:
+                if motor is not None:
+                    try:
+                        await motor.release_port()
+                    finally:
+                        # A firmware-record write still queued would be dropped when the loop
+                        # ends, also when the release failed (its error still propagates).
+                        await motor.finish_record_writes()
+
+
+async def _start_services() -> None:
+    """Bring up the motor, then BLE handles and librespot (see lifespan())."""
+    global librespot
+    try:
         await motor.initialize(startup=True)
     except DisengageNotConfirmedError as exc:
-        # Link is up but the board didn't confirm resistance off: keep the daemon running in FAULT
-        # (enables refused; /health, telemetry, the watchdog and WEIGHT OFF work) so it can be
-        # cleared the safe way with Switch to Custom Mode, instead of exiting with the weight unknown.
+        # Link is up but the board didn't confirm resistance off, or (subclasses) the bring-up
+        # couldn't write its minimum-weight profile or verify the motor firmware: keep the daemon
+        # running in FAULT (enables refused; /health, telemetry, the watchdog and WEIGHT OFF work)
+        # so it can be cleared the safe way with Switch to Custom Mode (a firmware refusal needs a
+        # power cycle first), instead of exiting with the weight unknown.
         logger.critical("Daemon starting with the motor in FAULT: %s", exc)
     except LinkLostDuringBringUpError as exc:
         # The link dropped during the first bring-up, or never came up (port open error, swolectl
@@ -261,16 +313,6 @@ async def lifespan(_: FastAPI):
     await ble.start()
     librespot = LibrespotBridge(mock_mode=motor.mock_mode)
     await librespot.start()
-
-    try:
-        yield
-    finally:
-        if librespot is not None:
-            await librespot.stop()
-        if ble is not None:
-            await ble.disconnect_all()
-        if motor is not None:
-            await motor.release_port()
 
 
 app = FastAPI(title="Swonal Tonal Hardware Daemon", lifespan=lifespan)
@@ -341,6 +383,7 @@ async def get_health():
         "modifier_pct": motor.modifier_pct,
         "accessory": motor.active_accessory,
         "expected_accessory": motor.expected_accessory,
+        "step_load_hold": motor.step_load_hold,
         "rep_count": motor.rep_count,
         "mock_mode": motor.mock_mode,
         # Read-only copy of the configured safety range (safety.minimum/maximum_resistance_lb) so
@@ -348,6 +391,11 @@ async def get_health():
         "minimum_resistance_lb": motor.min_weight,
         "maximum_resistance_lb": motor.max_weight,
         "experimental_modes_enabled": motor.experimental_modes_enabled,
+        # How the motor firmware on the current link was verified (announcement, last_cold_start
+        # or none), its version, and why it couldn't be (the bridge is then in FAULT).
+        **motor.firmware_status(),
+        # set_weight takes Spotter or Burnout on Eccentric, Chains or Smart Flex ("chains+burnout").
+        "composite_modes": True,
         # Answers a flagged set_weight / set_accessory with load_applied once it went to the motor.
         "load_acks": True,
         # Latest motor board thermal sample per location (0x1018: temperatures, fan duty and rpm,
@@ -513,6 +561,16 @@ async def websocket_endpoint(websocket: WebSocket):
                             "Declared, but not saved: a daemon restart will not keep it"
                         )
                     await websocket.send_text(json.dumps(reply))
+            elif msg_type == "hold_button_engage":
+                # Opt-in: while held, handle / bar button presses can't engage (the app owes the
+                # next step's load). Weight-off presses and app engages are never held. In memory
+                # only; the kiosk sends its current value again after every (re)connect.
+                try:
+                    motor.set_button_engage_hold(data.get("held"))
+                except ValueError as exc:
+                    await websocket.send_text(
+                        json.dumps({"type": "error", "command": msg_type, "message": str(exc)})
+                    )
             elif msg_type == "set_arm_positions":
                 if not motor.mock_mode:
                     await websocket.send_text(

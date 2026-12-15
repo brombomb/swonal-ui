@@ -198,6 +198,22 @@ describe('Partner Work-In rotation weight for the routine step lifted next', () 
     expect(rotatedBroadcast()?.exerciseId).toBe(loggedExerciseId);
   });
 
+  it("sizes a combined mode's weight and % by its weight mode (chains+burnout as Chains)", async () => {
+    await logSet({
+      nextStep: { exerciseId: freshExerciseId, mode: 'chains+burnout', modifierPct: 50, targetWeightLb: 180, targetReps: 5 },
+    });
+    // As Chains: 180 x 1.5 = 270 lb, lowered to 133 lb (133 x 1.5 = 199.5), sent at 50%.
+    expect(rotationWeights()).toEqual([
+      { type: 'set_weight', weight_lb: 133, profile: 'chains+burnout', modifier_pct: 50, require_disengaged: true },
+    ]);
+
+    // A logged combined set with no next step: as Smart Flex, at most 60%.
+    await logSet({ mode: 'smart_flex+spotter', modifierPct: 80, weightLb: 190 });
+    expect(rotationWeights()).toEqual([
+      { type: 'set_weight', weight_lb: 125, profile: 'smart_flex+spotter', modifier_pct: 60, require_disengaged: true },
+    ]);
+  });
+
   it("keeps the logged step's weight when the next step is the same exercise in the same mode and effective %", async () => {
     // Standard uses no %: 20% logged and 0% next are the same load.
     await logSet({
