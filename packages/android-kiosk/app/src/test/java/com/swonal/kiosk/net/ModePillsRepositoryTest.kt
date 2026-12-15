@@ -265,6 +265,26 @@ class ModePillsRepositoryTest {
     }
 
     @Test
+    fun `an assist on or off keeps the weight mode's shown modifier, 0 included`() = withRepo {
+        readHealth(COMPOSITE_HEALTH) { it.compositeModesSupported }
+        // A Chains step saved at 0%: Spotter on, then off, never takes Chains' 25% default.
+        daemonShows("chains", 0)
+        repo.setDynamicMode("spotter")
+        awaitWeightSends(1)
+        daemonShows("chains+spotter", 0)
+        repo.setDynamicMode("spotter")
+        awaitWeightSends(2)
+        daemonShows("chains", 0)
+        repo.setAssist("spotter")
+        awaitWeightSends(3)
+        // The lit weight pill again: main's rule (0% shown takes the default).
+        daemonShows("chains+spotter", 0)
+        repo.setDynamicMode("chains")
+        awaitWeightSends(4)
+        assertEquals(listOf("chains+spotter 0%", "chains 0%", "chains+spotter 0%", "chains+spotter 25%"), weightSends())
+    }
+
+    @Test
     fun `an assist tapped with the weight on goes out like any mode tap, not held for weight off`() = withRepo {
         readHealth(COMPOSITE_HEALTH) { it.compositeModesSupported }
         daemonShows("smart_flex", 30, on = true)

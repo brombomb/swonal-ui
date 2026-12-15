@@ -84,19 +84,24 @@ class ModePillsTest {
     }
 
     @Test
-    fun `the modifier stays while the weight part does, and is the default otherwise`() {
-        // shown, shown %, next, %
-        assertEquals(40, ModePills.modifierPct("chains", 40, "chains+spotter"))
-        assertEquals(80, ModePills.modifierPct("chains+burnout", 80, "chains"))
-        assertEquals(80, ModePills.modifierPct("chains+spotter", 80, "chains+burnout"))
-        assertEquals(30, ModePills.modifierPct("eccentric+burnout", 30, "eccentric+burnout"))
+    fun `an assist tap keeps the shown modifier exactly, a new weight mode takes its default`() {
+        // shown, shown %, next, tapped pill, %
+        // An assist on, swapped or off: the shown %, 0 included (never the default, which can be heavier).
+        assertEquals(40, ModePills.modifierPct("chains", 40, "chains+spotter", "spotter"))
+        assertEquals(80, ModePills.modifierPct("chains+burnout", 80, "chains", "burnout"))
+        assertEquals(80, ModePills.modifierPct("chains+spotter", 80, "chains+burnout", "burnout"))
+        assertEquals(0, ModePills.modifierPct("chains", 0, "chains+spotter", "spotter"))
+        assertEquals(0, ModePills.modifierPct("chains+spotter", 0, "chains", "spotter"))
+        assertEquals(0, ModePills.modifierPct("smart_flex+burnout", 0, "smart_flex+spotter", "spotter"))
+        assertEquals(3, ModePills.modifierPct("eccentric", 3, "eccentric+burnout", "burnout"))
+        assertEquals(0, ModePills.modifierPct("standard", 0, "burnout", "burnout"))
+        // The lit weight pill again: main's rule, the shown % when above 0, else the default.
+        assertEquals(30, ModePills.modifierPct("eccentric+burnout", 30, "eccentric+burnout", "eccentric"))
+        assertEquals(25, ModePills.modifierPct("chains+burnout", 0, "chains+burnout", "chains"))
         // Another weight part: its default.
-        assertEquals(25, ModePills.modifierPct("chains+spotter", 80, "eccentric+spotter"))
-        assertEquals(0, ModePills.modifierPct("chains+spotter", 80, "spotter"))
-        assertEquals(25, ModePills.modifierPct("spotter", 0, "smart_flex+spotter"))
-        // 0% shown: the default, as before.
-        assertEquals(25, ModePills.modifierPct("chains", 0, "chains+burnout"))
-        assertEquals(0, ModePills.modifierPct("standard", 0, "burnout"))
+        assertEquals(25, ModePills.modifierPct("chains+spotter", 80, "eccentric+spotter", "eccentric"))
+        assertEquals(0, ModePills.modifierPct("chains+spotter", 80, "spotter", "standard"))
+        assertEquals(25, ModePills.modifierPct("spotter", 0, "smart_flex+spotter", "smart_flex"))
     }
 
     @Test
@@ -120,7 +125,7 @@ class ModePillsTest {
             noAssist.forEach { tapped ->
                 assertEquals(tapped, ModePills.next(shown, tapped), "$shown + $tapped")
                 listOf(0, 25, 60, 100).forEach { pct ->
-                    assertEquals(mainPct(shown, pct, tapped), ModePills.modifierPct(shown, pct, tapped), "$shown $pct% + $tapped")
+                    assertEquals(mainPct(shown, pct, tapped), ModePills.modifierPct(shown, pct, tapped, tapped), "$shown $pct% + $tapped")
                 }
             }
         }

@@ -5828,7 +5828,7 @@ class SwonalRepository(
         // setAssist with that assist on already: nothing to change.
         if (!toggle && next == shown) return
         val targetPct = if (canCombine && combined != null) {
-            ModePills.modifierPct(current.profileMode, current.modifierPct, next)
+            ModePills.modifierPct(current.profileMode, current.modifierPct, next, norm)
         } else {
             ModePills.alonePct(current.profileMode, current.modifierPct, next)
         }
