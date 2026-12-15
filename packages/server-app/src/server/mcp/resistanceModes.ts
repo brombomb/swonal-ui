@@ -12,6 +12,7 @@
  * Keep it in step with those when a mode changes.
  */
 
+import { COMPOSITE_MODES } from '../modeCombos';
 import type { WeightUnit } from '../utils/units';
 
 export const RESISTANCE_MODES = [
@@ -189,8 +190,12 @@ export const RESISTANCE_MODE_GUIDE: Record<ResistanceMode, ResistanceModeGuide> 
 /** Short rules for agents programming workouts. Only what the code supports. */
 export const MODE_PROGRAMMING_RULES: string[] = [
   'Default to standard. Use another mode on purpose, for a specific set or exercise.',
-  'One mode per workout item. Modes cannot be combined (for example eccentric plus chains); the mode applies to every set of that item.',
-  'For eccentric, chains and smart_flex always set modifierPct (for example 20-25): the default 0 adds no weight. For standard, spotter and burnout send 0; it is ignored.',
+  'One mode per workout item; it applies to every set of that item.',
+  'A mode is one weight mode (standard, eccentric, chains or smart_flex), optionally combined with one assistive mode (spotter or burnout): the two joined by "+", weight mode first, for example "chains+burnout" or "eccentric+spotter". ' +
+    'Standard with an assistive mode is written as the assistive mode alone ("spotter", "burnout"). Two weight modes (for example eccentric plus chains) or spotter plus burnout cannot be combined.',
+  'Combined modes have not been checked on a Tonal yet, and a Tonal whose motor daemon predates them refuses such a step when it loads.',
+  'For eccentric, chains and smart_flex always set modifierPct (for example 20-25): the default 0 adds no weight. For standard, spotter and burnout send 0; it is ignored. ' +
+    'A combined mode reads modifierPct like its weight mode (chains+burnout like chains); the assistive mode adds no weight.',
   'modifierPct is a percentage of targetWeightLb, not pounds. Effective range: eccentric and smart_flex 0-60 (higher is capped to 60), chains 0-100.',
   'targetWeightLb is the base weight, the one number on the Tonal weight dial (not per arm, not doubled). For eccentric, chains and smart_flex the heaviest point is targetWeightLb x (1 + modifierPct/100).',
   'Weights are limited by the Tonal: at least 5 lb, at most 200 lb, and the owner may set a lower maximum. The server only clamps to 5-200. When the set loads, the Tonal app lowers a weight above its maximum, and lowers targetWeightLb further if the mode\'s heaviest point would pass the maximum; the motor daemon refuses anything outside its range. So the lifter may get less than programmed.',
@@ -205,13 +210,16 @@ export const MODE_PROGRAMMING_RULES: string[] = [
 export const MODE_FIELD_DESCRIPTION =
   'Resistance mode for every set of this item. ' +
   RESISTANCE_MODES.map((m) => `${m}: ${RESISTANCE_MODE_GUIDE[m].summary}`).join('; ') +
-  '. Default standard. Full guide: resource swonal://modes.';
+  '. Combined modes, a weight mode with spotter or burnout: ' +
+  COMPOSITE_MODES.join(', ') +
+  '; each works as its weight mode with that assistive mode on. Default standard. Full guide: resource swonal://modes.';
 
 /** Description of WorkoutItem.modifierPct. */
 export const MODIFIER_PCT_DESCRIPTION =
   'Extra weight for the mode, as a percentage of targetWeightLb (not pounds). ' +
   'eccentric: added on the lowering half, effective 0-60; chains: added by full extension, 0-100; ' +
   'smart_flex: most the curve adds, effective 0-60. Ignored for standard, spotter and burnout (send 0). ' +
+  'A combined mode uses its weight mode\'s rule (chains+burnout: as chains). ' +
   'The default 0 adds nothing, so set it (for example 20-25) when using eccentric, chains or smart_flex.';
 
 /** Description of WorkoutItem.targetWeightLb. */

@@ -72,7 +72,7 @@ describe('the web client wiring', () => {
   });
 
   it('asks for a load on a Free Lift pick or step even with nothing to suggest', () => {
-    expect(hook).toContain("loadForExercise(exercise, suggested !== null ? { weightLb: suggested, mode: 'standard', modifierPct: 0 } : null)");
+    expect(hook).toContain("loadForExercise(exercise, suggested !== null ? { weightLb: suggested, mode, modifierPct: 0 } : null)");
     expect(hook).toContain('sendStepIntent(nextEx.accessory, loadForExercise(nextEx, null), activeUser?.id);');
   });
 });

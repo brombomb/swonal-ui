@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { DynamicMode } from '../src/client/src/types';
 import { dynamicModeDefaultPct, effectiveModifierPct, safeBaseWeightLb, setWeightCommand } from '../src/client/src/utils/units';
+import { coachModePick, type ModePick } from '../src/client/src/utils/modePicks';
 import { executeCoachSuggestedAction, type VoiceActionHandlers } from '../src/client/src/utils/voiceCommands';
 
 describe('safeBaseWeightLb (companion setWeight)', () => {
@@ -70,8 +70,8 @@ describe('dynamicModeDefaultPct', () => {
     expect(dynamicModeDefaultPct('spotter')).toBe(0);
   });
 
-  it('is what the voice coach uses when it switches to Smart Flex', () => {
-    const calls: Array<[DynamicMode, number | undefined]> = [];
+  it('is what the voice coach sends when it switches to Smart Flex', () => {
+    const sent: ModePick[] = [];
     const h: VoiceActionHandlers = {
       currentWeightLb: 45,
       activeUnit: 'LB',
@@ -79,8 +79,11 @@ describe('dynamicModeDefaultPct', () => {
       setTargetWeight: () => {},
       setWeightEnabled: () => {},
       toggleWeight: () => {},
-      setWeightMode: (mode, pct) => {
-        calls.push([mode, pct]);
+      // As the hook does: the pick is made from the mode shown (Standard here).
+      setWeightMode: (mode) => {
+        const pick = coachModePick('standard', 0, mode, true);
+        sent.push(pick);
+        return pick;
       },
       stepRoutine: () => {},
       selectExercise: () => {},
@@ -88,6 +91,6 @@ describe('dynamicModeDefaultPct', () => {
       completeSet: () => 'logged',
     };
     executeCoachSuggestedAction({ type: 'set_mode', mode: 'SMART_FLEX', label: 'Switch to Smart Flex Mode' }, h);
-    expect(calls).toEqual([['smart_flex', 25]]);
+    expect(sent).toEqual([{ mode: 'smart_flex', modifierPct: 25 }]);
   });
 });

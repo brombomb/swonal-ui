@@ -4,7 +4,8 @@ import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { prisma } from '../src/server/db';
 import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
 import { createCustomWorkoutTemplate, WorkoutItemSchema } from '../src/server/mcp/mcpServer';
-import { RESISTANCE_MODE_GUIDE, RESISTANCE_MODES } from '../src/server/mcp/resistanceModes';
+import { MODE_PROGRAMMING_RULES, RESISTANCE_MODE_GUIDE, RESISTANCE_MODES } from '../src/server/mcp/resistanceModes';
+import { COMPOSITE_MODES } from '../src/server/modeCombos';
 
 type JsonSchema = {
   description?: string;
@@ -29,8 +30,8 @@ describe('MCP resistance mode guidance', () => {
     await prisma.$disconnect();
   });
 
-  it('the guide covers exactly the modes the workout item accepts', () => {
-    expect([...WorkoutItemSchema.shape.mode.removeDefault().options]).toEqual([...RESISTANCE_MODES]);
+  it('the guide covers exactly the single modes the workout item accepts, besides the combined ones', () => {
+    expect([...WorkoutItemSchema.shape.mode.removeDefault().options]).toEqual([...RESISTANCE_MODES, ...COMPOSITE_MODES]);
     expect(Object.keys(RESISTANCE_MODE_GUIDE).sort()).toEqual([...RESISTANCE_MODES].sort());
     for (const m of RESISTANCE_MODES) {
       const g = RESISTANCE_MODE_GUIDE[m];
@@ -73,10 +74,14 @@ describe('MCP resistance mode guidance', () => {
 
       const blocks = (tool!.inputSchema as JsonSchema).properties!.blocks;
       const item = blocks.items!.properties!.items.items!.properties!;
-      expect(item.mode.enum).toEqual([...RESISTANCE_MODES]);
+      expect(item.mode.enum).toEqual([...RESISTANCE_MODES, ...COMPOSITE_MODES]);
       for (const m of RESISTANCE_MODES) {
         expect(item.mode.description, `${name} mode description names ${m}`).toContain(`${m}:`);
       }
+      for (const m of COMPOSITE_MODES) {
+        expect(item.mode.description, `${name} mode description names ${m}`).toContain(m);
+      }
+      expect(item.modifierPct.description).toContain('chains+burnout: as chains');
       expect(item.modifierPct.description).toMatch(/percentage of targetWeightLb/);
       expect(item.targetWeightLb.description).toMatch(/not per arm/);
       expect(item.accessory.description).toMatch(/ANKLE_STRAPS/);
@@ -106,5 +111,38 @@ describe('MCP resistance mode guidance', () => {
     const weightOf = (t: { blocksJson: string }) => JSON.parse(t.blocksJson)[0].items[0].targetWeightLb as number;
     expect(weightOf(implicit)).toBe(88); // 40 kg, on the half-pound grid
     expect(weightOf(explicit)).toBe(40);
+  });
+});
+
+describe('MCP workout items: combined modes', () => {
+  const item = (mode: string) => ({
+    exerciseId: '00000000-0000-4000-8000-000000000001',
+    sets: 3,
+    targetReps: 10,
+    mode,
+    modifierPct: 25,
+    targetWeightLb: 40,
+  });
+
+  it('accepts each of the six combined modes as it is', () => {
+    for (const mode of COMPOSITE_MODES) {
+      const parsed = WorkoutItemSchema.safeParse(item(mode));
+      expect(parsed.success, mode).toBe(true);
+      expect(parsed.data?.mode, mode).toBe(mode);
+    }
+  });
+
+  it('refuses other combinations and spellings', () => {
+    for (const mode of ['standard+spotter', 'spotter+burnout', 'chains+eccentric', 'bell_eccentric+spotter', 'CHAINS+BURNOUT', 'chains + burnout']) {
+      expect(WorkoutItemSchema.safeParse(item(mode)).success, mode).toBe(false);
+    }
+  });
+
+  it('tells agents how to combine modes instead of that they cannot be', () => {
+    const rules = MODE_PROGRAMMING_RULES.join('\n');
+    expect(rules).not.toMatch(/Modes cannot be combined/);
+    expect(rules).toContain('"chains+burnout"');
+    expect(rules).toMatch(/Standard with an assistive mode is written as the assistive mode alone/);
+    expect(rules).toMatch(/not been checked on a Tonal/);
   });
 });

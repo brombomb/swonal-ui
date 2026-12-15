@@ -1,6 +1,7 @@
 import type { PrismaClient } from '@prisma/client';
 import { EventEmitter } from 'events';
 import { DEFAULT_USERS } from '../../../prisma/seed';
+import type { CompositeMode } from '../modeCombos';
 
 export interface QueuedWorkoutPayload {
   userId: string;
@@ -27,7 +28,8 @@ export interface QueuedWorkoutPayload {
         | 'quadratic_eccentric'
         | 'perturbation'
         | 'reverse_chains'
-        | 'eccentric_reduction';
+        | 'eccentric_reduction'
+        | CompositeMode;
       modifierPct: number;
       targetWeightLb: number;
     }>;
