@@ -567,6 +567,8 @@ class AutoAdjustRepositoryTest {
         val (engineWithAlex, alexLifterRevision) = repo.localEngine.sessionStateWithLifterRevision()
         assertEquals("u-alex", engineWithAlex.activeUserId)
         val samRead = CompletableDeferred<Unit>()
+        // No retry of the reads in this test: one would work out (and end) Sam's hold on its own, before the read
+        repo.rememberedReadRetryMsForTest = 60_000L
         val shown = switchToSamWhoseSettingIsReadLate(samOn = true, samRead = samRead)
         // The scenario this is about: Alex's set logged and the switch made, Sam the engine's lifter on step 1, the
         // workout still running
@@ -590,6 +592,7 @@ class AutoAdjustRepositoryTest {
         val revisionsAtRead = java.util.concurrent.atomic.AtomicReference<Pair<Any?, Long>>()
         val stepAndSessionAtRead = java.util.concurrent.atomic.AtomicReference<Pair<Int, String?>>()
         val samHeldAtRead = java.util.concurrent.atomic.AtomicReference<Boolean>()
+        val weightAfterRead = java.util.concurrent.atomic.AtomicReference<Double>()
         repo.beforeLogSetAdvanceForTest = {
             repo.beforeLogSetAdvanceForTest = null
             liftersAtRead.set(repo.localEngine.getSessionState().activeUserId to repo.uiStateFlow.value.activeUser?.id)
@@ -604,6 +607,9 @@ class AutoAdjustRepositoryTest {
             // The read's held load has run: it ends the hold either way, by dropping a step Sam no longer lifts or by
             // loading it (his setting is published before that load, so its wait alone isn't enough)
             awaitTrue("Sam's held step worked out") { !repo.autoWeightHeldForTest("u-sam") }
+            // The weight that load set, in the same locked section that ended the hold: read here, before the
+            // advance replaces it (a weight shown only that briefly can be missed by the screen's list)
+            weightAfterRead.set(telemetry().targetWeightLb)
             // Once the read has landed (and anything it loads has gone out), still before the advance
             overlayAtRead.set(field("serverLifterOverlay").get(repo))
             revisionsAtRead.set(field("serverLifterOverlayRevision").get(repo) to repo.localEngine.sessionStateWithLifterRevision().second)
@@ -617,6 +623,7 @@ class AutoAdjustRepositoryTest {
         // The engine's lifter Alex, the screen's still Sam, as the read landed: on Sam's step 1, the workout running
         assertEquals("u-alex" to "u-sam", liftersAtRead.get())
         assertEquals(true, samHeldAtRead.get())
+        assertTrue(weightAfterRead.get() != 33.0, "weight after the read ${weightAfterRead.get()}")
         assertEquals(1, stepAndSessionAtRead.get().first)
         assertNotNull(stepAndSessionAtRead.get().second)
         // And still running after the advance: the step Alex lifts next
