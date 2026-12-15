@@ -1,3 +1,5 @@
+import { weightPart } from '../modeCombos';
+
 export type WeightUnit = 'LB' | 'KG';
 
 export const LB_TO_KG = 0.45359237;
@@ -94,12 +96,14 @@ export function isExperimentalSetMode(mode: unknown): boolean {
 
 /**
  * The modifier % a mode actually uses: 0-100 for Chains, 0-60 for the other load-adding modes, 0 for the rest.
- * Same as the web client's effectiveModifierPct and the kiosk's Units.effectiveModifierPct.
+ * A combined mode uses its weight mode's (chains+burnout: as Chains). Same as the web client's effectiveModifierPct
+ * and the kiosk's Units.effectiveModifierPct.
  */
 export function effectiveModifierPct(mode: string, modifierPct: number): number {
   const pct = Number.isFinite(modifierPct) ? Math.round(modifierPct) : 0;
-  if (mode === 'chains') return Math.min(100, Math.max(0, pct));
-  if (LOAD_ADDING_MODES.includes(mode)) return Math.min(60, Math.max(0, pct));
+  const weight = weightPart(mode);
+  if (weight === 'chains') return Math.min(100, Math.max(0, pct));
+  if (LOAD_ADDING_MODES.includes(weight)) return Math.min(60, Math.max(0, pct));
   return 0;
 }
 

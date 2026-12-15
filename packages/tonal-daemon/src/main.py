@@ -205,7 +205,7 @@ async def _disengage_after_ws_loss(client_host: str) -> None:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     """Initialize and cleanly tear down MotorBridge, BLEHandleManager, ModeSwitcher, and LibrespotBridge."""
-    global motor, ble, switcher, librespot
+    global motor, ble, switcher  # librespot is set in _start_services()
     config = load_config()
     motor = MotorBridge(config)
     exposure_warning = _lan_exposure_warning(config, motor.mock_mode)
@@ -242,11 +242,68 @@ async def lifespan(_: FastAPI):
     motor.register_telemetry_callback(broadcast_telemetry)
     motor.register_ble_button_callback(on_mcb_ble_button)
     try:
+        await _start_services()
+    except BaseException:
+        # The startup failed (e.g. a cold start announcing other firmware, or BLE or librespot
+        # failing after the motor came up): release the motor port first, with its disengage,
+        # so a press the firmware handled meanwhile isn't left on at exit. (BLE and librespot
+        # aren't stopped here; the process is ending, and the released motor refuses enables.)
+        # Whatever the release raises, a cancellation included, is logged, and the startup's
+        # own error is what propagates (the bare raise below): the startup always ends here.
+        try:
+            await motor.release_port()
+        except BaseException:
+            logger.critical(
+                "Releasing the motor port after the failed startup raised; the disengage may "
+                "not have gone out",
+                exc_info=True,
+            )
+        finally:
+            # The record deletion a firmware refusal queued must reach storage before the
+            # process exits, or a supervised restart on the still-warm board could accept the
+            # old record. A cancelled drain is logged too, so the startup's error propagates.
+            try:
+                await motor.finish_record_writes()
+            except BaseException:
+                logger.critical(
+                    "Draining the firmware-record writes after the failed startup raised",
+                    exc_info=True,
+                )
+        raise
+
+    try:
+        yield
+    finally:
+        # Each step runs even if the one before it raised or was cancelled: the BLE teardown, then
+        # the motor's release (its disengage), then the record drain.
+        try:
+            if librespot is not None:
+                await librespot.stop()
+        finally:
+            try:
+                if ble is not None:
+                    await ble.disconnect_all()
+            finally:
+                if motor is not None:
+                    try:
+                        await motor.release_port()
+                    finally:
+                        # A firmware-record write still queued would be dropped when the loop
+                        # ends, also when the release failed (its error still propagates).
+                        await motor.finish_record_writes()
+
+
+async def _start_services() -> None:
+    """Bring up the motor, then BLE handles and librespot (see lifespan())."""
+    global librespot
+    try:
         await motor.initialize(startup=True)
     except DisengageNotConfirmedError as exc:
-        # Link is up but the board didn't confirm resistance off: keep the daemon running in FAULT
-        # (enables refused; /health, telemetry, the watchdog and WEIGHT OFF work) so it can be
-        # cleared the safe way with Switch to Custom Mode, instead of exiting with the weight unknown.
+        # Link is up but the board didn't confirm resistance off, or (subclasses) the bring-up
+        # couldn't write its minimum-weight profile or verify the motor firmware: keep the daemon
+        # running in FAULT (enables refused; /health, telemetry, the watchdog and WEIGHT OFF work)
+        # so it can be cleared the safe way with Switch to Custom Mode (a firmware refusal needs a
+        # power cycle first), instead of exiting with the weight unknown.
         logger.critical("Daemon starting with the motor in FAULT: %s", exc)
     except LinkLostDuringBringUpError as exc:
         # The link dropped during the first bring-up, or never came up (port open error, swolectl
@@ -256,16 +313,6 @@ async def lifespan(_: FastAPI):
     await ble.start()
     librespot = LibrespotBridge(mock_mode=motor.mock_mode)
     await librespot.start()
-
-    try:
-        yield
-    finally:
-        if librespot is not None:
-            await librespot.stop()
-        if ble is not None:
-            await ble.disconnect_all()
-        if motor is not None:
-            await motor.release_port()
 
 
 app = FastAPI(title="Swonal Tonal Hardware Daemon", lifespan=lifespan)
@@ -344,6 +391,9 @@ async def get_health():
         "minimum_resistance_lb": motor.min_weight,
         "maximum_resistance_lb": motor.max_weight,
         "experimental_modes_enabled": motor.experimental_modes_enabled,
+        # How the motor firmware on the current link was verified (announcement, last_cold_start
+        # or none), its version, and why it couldn't be (the bridge is then in FAULT).
+        **motor.firmware_status(),
         # set_weight takes Spotter or Burnout on Eccentric, Chains or Smart Flex ("chains+burnout").
         "composite_modes": True,
         # Answers a flagged set_weight / set_accessory with load_applied once it went to the motor.

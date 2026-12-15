@@ -354,6 +354,9 @@ data class SetLog(
     val repsCompleted: Int = 0,
     val volumeLb: Double? = null,
     val rpe: Double? = null,
+    /** Lighter reps an assist gave the set, apart from [repsCompleted] ([SetVolume]); null = not measured. */
+    val assistedReps: Int? = null,
+    val assistedVolumeLb: Double? = null,
     /** The routine's plan for this set ([SetPlan]); null for a free lift or an older set. */
     val targetReps: Int? = null,
     val targetWeightLb: Double? = null,

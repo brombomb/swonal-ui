@@ -2,6 +2,23 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.35.0](https://github.com/brombomb/swonal-ui/compare/v2.34.2...v2.35.0) (2026-12-15)
+
+
+### New Features
+
+* **companion:** move muscle readiness into History ([#283](https://github.com/brombomb/swonal-ui/issues/283)) ([529bc85](https://github.com/brombomb/swonal-ui/commit/529bc8588aad449a986112f3f3500ccd814e44f5))
+* **daemon:** combine Spotter or Burnout with Eccentric, Chains or Smart Flex ([#306](https://github.com/brombomb/swonal-ui/issues/306)) ([c1cb7bd](https://github.com/brombomb/swonal-ui/commit/c1cb7bd638e8da2c11ceea716b28573e81d5ae8b))
+* **daemon:** hold handle-button engages while an app says a step load is pending ([#238](https://github.com/brombomb/swonal-ui/issues/238)) ([6138b76](https://github.com/brombomb/swonal-ui/commit/6138b760dad3145d9868e73a870db42e7b2dcfae))
+* **kiosk:** tap the speaker icon to mute, and keep the volume you set ([#291](https://github.com/brombomb/swonal-ui/issues/291)) ([00f5704](https://github.com/brombomb/swonal-ui/commit/00f5704f0918187bb014ba2ec2d83418ef919307))
+* **kiosk:** understand combined Spotter/Burnout modes ([#307](https://github.com/brombomb/swonal-ui/issues/307)) ([b2f6493](https://github.com/brombomb/swonal-ui/commit/b2f6493d37438ed51f91d9a904b4345e76502799))
+
+
+### Bug Fixes
+
+* **kiosk:** leave Stock Tonal's motor service to the mode switch when re-enabling Stock Tonal ([#245](https://github.com/brombomb/swonal-ui/issues/245)) ([eecffb2](https://github.com/brombomb/swonal-ui/commit/eecffb2dde73e39fac1674e43ae41dc21e5ff2e8))
+* **server-app:** send a refused step load once the weight is off in home-server mode ([#279](https://github.com/brombomb/swonal-ui/issues/279)) ([8810ee7](https://github.com/brombomb/swonal-ui/commit/8810ee7a1f923545881916319211380dd3333442))
+
 ## [2.34.2](https://github.com/brombomb/swonal-ui/compare/v2.34.1...v2.34.2) (2026-12-14)
 
 

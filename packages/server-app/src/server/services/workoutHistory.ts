@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { prisma } from '../db';
 import { effectiveSides } from '../utils/exerciseFields';
+import { clampAssistedReps } from '../setVolume';
 import { estimateOneRepMaxLb, formatWeight, WeightUnit } from '../utils/units';
 import {
   computeOverloadSuggestion,
@@ -84,11 +85,11 @@ export const WorkoutHistoryArgsSchema = z.object({
 
 export const WORKOUT_HISTORY_TOOL_DESCRIPTION =
   "A lifter's recent workouts, newest first (default 5, max 20), for planning the next one. Each has the " +
-  'routine name, start/finish, duration, volume, every set (weight, reps, mode, target reps/weight from ' +
-  'the routine), new personal records set in that workout (old vs new), the app\'s simple next-weight ' +
-  'rule per exercise, extra reps on the last set (the lifter does extra reps when a weight is too easy), ' +
-  'and a plain-English effortSummary. Effort is inferred from the data; the lifter does not rate it. ' +
-  'Only workouts with at least one logged set are listed. Weights are in `unit` (the lifter\'s by default).';
+  'routine name, start/finish, duration, volume, every set (weight, reps, lighter reps as assistedReps, mode, ' +
+  'target reps/weight from the routine), new personal records set in that workout (old vs new), the app\'s ' +
+  'simple next-weight rule per exercise, extra reps on the last set (the lifter does extra reps when a weight ' +
+  'is too easy), and a plain-English effortSummary. Effort is inferred from the data; the lifter does not rate ' +
+  'it. Only workouts with at least one logged set are listed. Weights are in `unit` (the lifter\'s by default).';
 
 const NOTES = {
   effort:
@@ -118,6 +119,10 @@ const NOTES = {
     'target (1.8x or more) likely covers both sides in one step: it carries likelyBothSides: true, its ' +
     'lastSetSignal.reading says so, and it is left out of the too-easy signals (extraReps, repsVsTarget.over and ' +
     'the effortSummary\'s extra-rep notes). Don\'t read it as too easy.',
+  lighterReps:
+    'reps are full-weight reps. assistedReps (only when above 0; counted within the set\'s 500-rep cap, as volume ' +
+    'counts them) are more reps in that set that Spotter or Burnout lightened; records, extra reps and reps vs ' +
+    'target count full-weight reps only, and zeroRepSets does not count a set with only lighter reps.',
 };
 
 type PlanSource = 'set' | 'routine' | 'routine-edited-later' | 'routine-deleted' | 'routine-unreadable' | 'none';
@@ -438,6 +443,7 @@ export async function getWorkoutHistory(params: {
       set: number;
       weight: number;
       reps: number;
+      assistedReps?: number;
       mode: string;
       modifierPct?: number;
       targetReps?: number;
@@ -454,6 +460,9 @@ export async function getWorkoutHistory(params: {
       else if (step) planSources.add(routinePlanSource);
       const rir = estimateRepsInReserve(s);
       const o: SetOut = { set: s.setNumber, weight: w(s.weightLb), reps: s.repsCompleted, mode: s.mode };
+      // The lighter reps the 500-rep cap leaves after the full reps, as volume and exports count them.
+      const assistedReps = clampAssistedReps(s.assistedReps, s.repsCompleted);
+      if (assistedReps) o.assistedReps = assistedReps;
       if (s.modifierPct) o.modifierPct = s.modifierPct;
       if (targetReps !== null) o.targetReps = targetReps;
       if (targetWeightLb !== null) o.targetWeight = w(targetWeightLb);
@@ -593,7 +602,7 @@ export async function getWorkoutHistory(params: {
     const lighter = weighed.filter((p) => p.row.weightLb < (p.targetWeightLb as number) - 0.25);
     const heavier = weighed.filter((p) => p.row.weightLb > (p.targetWeightLb as number) + 0.25);
     const unplanned = perSet.filter((p) => p.out.planned === false).length;
-    const zeroRep = sets.filter((s) => s.repsCompleted < 1).length;
+    const zeroRep = sets.filter((s) => s.repsCompleted + (clampAssistedReps(s.assistedReps, s.repsCompleted) ?? 0) < 1).length;
     const rpes = sets.map((s) => s.rpe).filter((r): r is number => r !== null);
 
     const lastSetTs = sets[sets.length - 1].timestamp.getTime();
