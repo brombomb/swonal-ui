@@ -82,13 +82,32 @@ class CelebrationCuesTest {
         // The award cues play on the music stream: muted (and silent with it) like every cue but the cutout.
         assertEquals(setOf(Cue.SAFETY_CUTOUT), SwonalSoundEngine.ALARM_CUES)
         val stop = engineSource.substringAfter("fun stopCelebrationCues()").substringBefore("\n    }\n")
-        assertTrue(stop.contains("for (cue in CELEBRATION_CUES)"), stop)
-        assertTrue(stop.contains("celebrationStreamIds.remove(cue)"), stop)
+        assertTrue(stop.contains("celebrationStreams.drain { stream -> runCatching { soundPool.stop(stream) } }"), stop)
         assertFalse(stop.contains("alarmPool"), "the alarm pool (safety cutout) is never stopped")
         assertFalse(Regex("autoPause|stop\\(id|soundPool\\.release").containsMatchIn(stop), stop)
         // Only celebration cues' streams are recorded.
         val play = engineSource.substringAfter("    fun play(cue: Cue) {").substringBefore("\n    }\n")
-        assertTrue(play.contains("if (stream != 0 && cue in CELEBRATION_CUES) celebrationStreamIds[cue] = stream"), play)
+        assertTrue(play.contains("if (stream != 0 && cue in CELEBRATION_CUES) celebrationStreams.add(stream)"), play)
+    }
+
+    @Test
+    fun `a tap, lift or lock stops every celebration stream, even the same cue started twice`() {
+        val streams = CelebrationStreams()
+        // Two PR sets logged close together: the first fanfare is still playing when the second starts.
+        streams.add(11)
+        streams.add(12)
+        val stopped = mutableListOf<Int>()
+        streams.drain { stopped += it }
+        assertEquals(listOf(11, 12), stopped)
+        // Drained: a second stop has nothing left to stop.
+        stopped.clear()
+        streams.drain { stopped += it }
+        assertEquals(emptyList<Int>(), stopped)
+        // Bounded: only the newest MAX are kept (older ones have long ended).
+        val max = CelebrationStreams.MAX
+        repeat(max + 3) { streams.add(100 + it) }
+        streams.drain { stopped += it }
+        assertEquals((103 until 100 + max + 3).toList(), stopped)
     }
 
     @Test

@@ -1535,7 +1535,7 @@ class MainActivity : AppCompatActivity() {
                                 // Same key but a new style (a first-time note turning into an award card) is a new pop-up.
                                 val update = visible && effect.event.key != null && effect.event.key == celebrationKey &&
                                     style == celebrationStyle
-                                if (!update && celebrationGuard.liftingNow(weightOn, l.velocity, r.velocity, replayed, now)) {
+                                if (!update && celebrationGuard.liftingNow(weightOn, now)) {
                                     // An older pop-up still up goes too. The set's own sound plays as it
                                     // would with no pop-up; its award sound needs the pop-up, so none plays.
                                     if (visible) prCelebration?.dismiss()

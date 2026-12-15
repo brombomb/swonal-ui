@@ -51,15 +51,15 @@ class CelebrationGuard {
     }
 
     /**
-     * Mid-rep: the weight is on and a cable is moving in the latest frame, or moved within the last
-     * [MOVING_LOOKBACK_MS] ([noteMotion]). No pop-up starts then. A replayed or snapshot frame is never
-     * moving, and nothing that happened with the weight off counts.
+     * Mid-rep: the weight is on and a cable moved under load within the last [MOVING_LOOKBACK_MS], as
+     * [noteMotion] timed it when the kiosk handled its frame. No pop-up starts then. Only those times
+     * count, not the latest frame's own velocity, so a last frame that stops being replaced (a link
+     * that drops without marking it stale) stops counting after the look-back; a local change that
+     * re-publishes it (a weight tap) counts it once more. A replayed or snapshot frame is never moving,
+     * and nothing that happened with the weight off counts.
      */
-    fun liftingNow(weightOn: Boolean, leftVelocity: Double, rightVelocity: Double, replayed: Boolean, nowMs: Long): Boolean =
-        weightOn && (
-            movingUnderLoad(weightOn, leftVelocity, rightVelocity, replayed) ||
-                (lastMovingAtMs >= 0L && nowMs - lastMovingAtMs in 0L..MOVING_LOOKBACK_MS)
-            )
+    fun liftingNow(weightOn: Boolean, nowMs: Long): Boolean =
+        weightOn && lastMovingAtMs >= 0L && nowMs - lastMovingAtMs in 0L..MOVING_LOOKBACK_MS
 
     /** A telemetry frame while the pop-up shows: true when a lift has started (the pop-up steps aside). */
     fun onFrame(weightOn: Boolean, leftPos: Double, rightPos: Double, replayed: Boolean): Boolean {

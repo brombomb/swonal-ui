@@ -78,7 +78,7 @@ class CelebrationStepAsideSourceTest {
             ),
             celebrate
         )
-        val gate = celebrate.indexOf("if (!update && celebrationGuard.liftingNow(weightOn, l.velocity, r.velocity, replayed, now)) {")
+        val gate = celebrate.indexOf("if (!update && celebrationGuard.liftingNow(weightOn, now)) {")
         // Mid-rep: an older pop-up goes, but the set's own sound is never cut.
         val aside = celebrate.indexOf("if (visible) prCelebration?.dismiss()\n                                } else {")
         val show = celebrate.indexOf("prCelebration?.show(effect.event, currentPalette, accent)")

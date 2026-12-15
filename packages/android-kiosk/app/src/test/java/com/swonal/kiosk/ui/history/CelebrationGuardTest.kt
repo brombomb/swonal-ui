@@ -68,12 +68,29 @@ class CelebrationGuardTest {
 
     @Test
     fun `T4 - no pop-up starts while the handles move under load`() {
-        assertTrue(guard.liftingNow(weightOn = true, leftVelocity = 30.0, rightVelocity = 0.0, replayed = false, nowMs = 0L))
-        assertTrue(guard.liftingNow(weightOn = true, leftVelocity = 0.0, rightVelocity = -2.5, replayed = false, nowMs = 0L))
+        /** Mid-rep right after one frame with these cables arrives (a fresh guard each time). */
+        fun midRepAfter(left: Double, right: Double, weightOn: Boolean = true, replayed: Boolean = false): Boolean {
+            val fresh = CelebrationGuard()
+            fresh.noteMotion(weightOn, left, right, replayed, nowMs = 1_000L)
+            return fresh.liftingNow(weightOn, nowMs = 1_000L)
+        }
+        assertTrue(midRepAfter(left = 30.0, right = 0.0))
+        assertTrue(midRepAfter(left = 0.0, right = -2.5))
         // Still (at or below 2 cm/s), or no load, or a replayed frame: it may start.
-        assertFalse(guard.liftingNow(weightOn = true, leftVelocity = 2.0, rightVelocity = -2.0, replayed = false, nowMs = 0L))
-        assertFalse(guard.liftingNow(weightOn = false, leftVelocity = 30.0, rightVelocity = 30.0, replayed = false, nowMs = 0L))
-        assertFalse(guard.liftingNow(weightOn = true, leftVelocity = 30.0, rightVelocity = 30.0, replayed = true, nowMs = 0L))
+        assertFalse(midRepAfter(left = 2.0, right = -2.0))
+        assertFalse(midRepAfter(left = 30.0, right = 30.0, weightOn = false))
+        assertFalse(midRepAfter(left = 30.0, right = 30.0, replayed = true))
+        // No frame yet: nothing says the cables are moving.
+        assertFalse(guard.liftingNow(weightOn = true, nowMs = 1_000L))
+    }
+
+    @Test
+    fun `T4 - a last frame that stops being replaced stops counting as mid-rep after 400 ms`() {
+        // The link drops mid-rep without marking its last frame stale: the kiosk keeps that moving frame.
+        guard.noteMotion(weightOn = true, leftVelocity = 30.0, rightVelocity = 0.0, replayed = false, nowMs = 1_000L)
+        val lookback = CelebrationGuard.MOVING_LOOKBACK_MS
+        assertTrue(guard.liftingNow(weightOn = true, nowMs = 1_000L + lookback))
+        assertFalse(guard.liftingNow(weightOn = true, nowMs = 1_000L + lookback + 1))
     }
 
     /** One rep at ~30 Hz: moving, then [stillFrames] frames below 2 cm/s (a turnaround), from [startMs]. */
@@ -87,17 +104,17 @@ class CelebrationGuardTest {
     @Test
     fun `T4 - a rep's turnaround (a still frame or two) still counts as mid-rep`() {
         val now = repThenStill(startMs = 1_000L, stillFrames = 2)
-        assertTrue(guard.liftingNow(weightOn = true, leftVelocity = 1.0, rightVelocity = 0.5, replayed = false, nowMs = now))
+        assertTrue(guard.liftingNow(weightOn = true, nowMs = now))
     }
 
     @Test
     fun `T4 - still for more than 400 ms after the last rep, a pop-up may start (a quick Complete Set tap)`() {
         val lastMoving = repThenStill(startMs = 1_000L, stillFrames = 0) - 33
         val lookback = CelebrationGuard.MOVING_LOOKBACK_MS
-        assertTrue(guard.liftingNow(weightOn = true, leftVelocity = 0.0, rightVelocity = 0.0, replayed = false, nowMs = lastMoving + lookback))
-        assertFalse(guard.liftingNow(weightOn = true, leftVelocity = 0.0, rightVelocity = 0.0, replayed = false, nowMs = lastMoving + lookback + 1))
+        assertTrue(guard.liftingNow(weightOn = true, nowMs = lastMoving + lookback))
+        assertFalse(guard.liftingNow(weightOn = true, nowMs = lastMoving + lookback + 1))
         // The weight turned off right after the last rep (the release auto-log): it may start at once.
-        assertFalse(guard.liftingNow(weightOn = false, leftVelocity = 0.0, rightVelocity = 0.0, replayed = false, nowMs = lastMoving + 33))
+        assertFalse(guard.liftingNow(weightOn = false, nowMs = lastMoving + 33))
     }
 
     @Test
@@ -105,7 +122,7 @@ class CelebrationGuardTest {
         var t = 1_000L
         repeat(10) { guard.noteMotion(weightOn = false, leftVelocity = 40.0, rightVelocity = 40.0, replayed = false, nowMs = t); t += 33 }
         repeat(10) { guard.noteMotion(weightOn = true, leftVelocity = 40.0, rightVelocity = 40.0, replayed = true, nowMs = t); t += 33 }
-        assertFalse(guard.liftingNow(weightOn = true, leftVelocity = 0.0, rightVelocity = 0.0, replayed = false, nowMs = t))
+        assertFalse(guard.liftingNow(weightOn = true, nowMs = t))
     }
 
     @Test

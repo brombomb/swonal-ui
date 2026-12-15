@@ -70,8 +70,8 @@ class SwonalSoundEngine(context: Context) {
     private val readySampleIds: MutableSet<Int> = Collections.newSetFromMap(ConcurrentHashMap<Int, Boolean>())
     private val alarmSoundIds = ConcurrentHashMap<Cue, Int>()
     private val readyAlarmSampleIds: MutableSet<Int> = Collections.newSetFromMap(ConcurrentHashMap<Int, Boolean>())
-    /** The stream each [CELEBRATION_CUES] cue played on last, for [stopCelebrationCues]. */
-    private val celebrationStreamIds = ConcurrentHashMap<Cue, Int>()
+    /** The streams [CELEBRATION_CUES] cues played on, for [stopCelebrationCues]. Under [poolLock]. */
+    private val celebrationStreams = CelebrationStreams()
 
     @Volatile
     var muted: Boolean = false
@@ -212,7 +212,7 @@ class SwonalSoundEngine(context: Context) {
         synchronized(poolLock) {
             if (released) return
             val stream = runCatching { soundPool.play(id, 1f, 1f, 1, 0, 1f) }.getOrNull() ?: 0
-            if (stream != 0 && cue in CELEBRATION_CUES) celebrationStreamIds[cue] = stream
+            if (stream != 0 && cue in CELEBRATION_CUES) celebrationStreams.add(stream)
         }
     }
 
@@ -224,10 +224,7 @@ class SwonalSoundEngine(context: Context) {
     fun stopCelebrationCues() {
         synchronized(poolLock) {
             if (released) return
-            for (cue in CELEBRATION_CUES) {
-                val stream = celebrationStreamIds.remove(cue) ?: continue
-                runCatching { soundPool.stop(stream) }
-            }
+            celebrationStreams.drain { stream -> runCatching { soundPool.stop(stream) } }
         }
     }
 
@@ -407,5 +404,33 @@ class SwonalSoundEngine(context: Context) {
 
         /** The only cues loaded into the alarm pool: the safety cutout must be heard through a mute. */
         val ALARM_CUES: Set<Cue> = setOf(Cue.SAFETY_CUTOUT)
+    }
+}
+
+/**
+ * The streams celebration cues are playing on, oldest first: every one, so a cue started twice (two PR
+ * sets logged close together) is stopped twice. Holds the newest [MAX]; a stream that old has long
+ * ended, and stopping an ended stream does nothing. Not thread-safe: the engine's pool lock guards it.
+ */
+internal class CelebrationStreams {
+    private val ids = IntArray(MAX)
+    private var size = 0
+
+    fun add(stream: Int) {
+        if (size == MAX) {
+            System.arraycopy(ids, 1, ids, 0, MAX - 1)
+            size--
+        }
+        ids[size++] = stream
+    }
+
+    /** Hands every stream to [stop], oldest first, and forgets them. */
+    fun drain(stop: (Int) -> Unit) {
+        for (i in 0 until size) stop(ids[i])
+        size = 0
+    }
+
+    companion object {
+        const val MAX = 8
     }
 }
