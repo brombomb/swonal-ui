@@ -630,7 +630,9 @@ class AgentCallDialog : BaseSwonalDialog() {
             onFinished()
             return
         }
-        if (repo.uiStateFlow.value.soundMuted) {
+        // Sound Mute, or the Tonal muted with the speaker icon: play nothing, by any route (the cloud MP3
+        // too), and finish the turn as if the sentence was spoken.
+        if (repo.uiStateFlow.value.soundMuted || app.deviceVolume.speechSilenced) {
             onFinished()
             return
         }
@@ -716,11 +718,13 @@ class AgentCallDialog : BaseSwonalDialog() {
             val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             if (am != null) {
                 am.mode = AudioManager.MODE_NORMAL
-                val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                if (am.getStreamVolume(AudioManager.STREAM_MUSIC) == 0) {
-                    am.setStreamVolume(AudioManager.STREAM_MUSIC, (maxVol * 0.6f).toInt().coerceAtLeast(1), 0)
-                }
             }
+        }
+        // Make the Tonal's speaker audible (an unmuted 0 rises to 60%), unless the lifter muted it with
+        // the speaker icon: then the reply isn't played.
+        if (!app.deviceVolume.ensureAudibleForSpeech()) {
+            onDone()
+            return
         }
         val uttId = "agent_call_${System.currentTimeMillis()}"
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {

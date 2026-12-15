@@ -70,7 +70,6 @@ internal object ModeWording {
         "burnout" -> " • Burnout: lighter as you fatigue"
         else -> ""
     }
-
     /** The mode whose load [mode] has: a combined mode's weight mode, else [mode] itself. */
     private fun loadMode(mode: String): String = if (ModeCombos.isComposite(mode)) ModeCombos.weightPart(mode) else mode
 }

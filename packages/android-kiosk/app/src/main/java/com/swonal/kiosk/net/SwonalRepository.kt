@@ -364,6 +364,25 @@ const val ATTACHMENT_CHANGE_NEEDS_MOTOR = "Can't reach the motor to change the a
 /** A routine set was logged, but the next step's attachment or weight couldn't reach the motor. */
 const val SET_LOGGED_MOTOR_UNREACHABLE = "Set logged. Can't reach the motor. Check the connection, then tap Next."
 /**
+ * An AUTO routine step before the kiosk has read what its weight depends on (the lifter's Auto-Adjust setting, or,
+ * with it ON, the lifters' saved AUTO weights): it starts at the lowest weight, not a guess, and its own loads once
+ * they are read.
+ */
+const val AUTO_WEIGHT_STILL_READING =
+    "Still reading AUTO settings, so this step starts at the lowest weight. " +
+        "Its own loads in a moment: don't lift until it does."
+/**
+ * The AUTO settings were read, but the weight the step waited for didn't load: the weight on, reps counted,
+ * the kiosk locked or no motor link.
+ */
+const val AUTO_WEIGHT_READ_NOT_LOADED =
+    "AUTO settings are read, but this step's weight didn't load. " +
+        "Turn the weight off and go to the step again, or set it yourself."
+/** The kiosk's retries to read the AUTO settings a step waited for all failed: it stays at the lowest weight. */
+const val AUTO_WEIGHT_UNREADABLE =
+    "Couldn't read AUTO settings, so this step stayed at the lowest weight. " +
+        "Set the weight yourself before lifting."
+/**
  * A logged step held for a reason that isn't the weight (a Work-In partner's next-step weight that couldn't be
  * worked out). Next turns the weight off first if it is on, then loads that step. It never points at WEIGHT OFF,
  * a toggle, while the weight may read off. Shown as [SET_LOGGED_MOTOR_UNREACHABLE] while the motor software
@@ -427,7 +446,11 @@ enum class MotorSend {
      * require_disengaged can still be refused when it runs; the daemon replies only then.
      */
     SENT,
-    /** Not sent: the kiosk is locked, or the weight reads on with `allowWhileEngaged = false`. */
+    /**
+     * Not sent: the kiosk is locked, the weight reads on with `allowWhileEngaged = false`, an
+     * experimental mode while those are off, or the caller had nothing to send
+     * ([SwonalRepository.applyOverloadSuggestion]: no hint that raises the dial).
+     */
     REFUSED,
     /** Not refused, but no link was up to carry it. */
     NO_LINK
@@ -691,10 +714,13 @@ class SwonalRepository(
         // its set is still shown ([stillValid]: exercise or routine step, session, load, and no
         // exercise or step change applied since) is checked in that same step: a pick or a Next can
         // apply during the lookup too, and send its own weight. Once sent, the weight is the
-        // partner's only, so a refusal's owed copy never goes out for another lifter.
+        // partner's only, so a refusal's owed copy never goes out for another lifter. In the set's
+        // mode and %, as an owed weight goes out ([deliverableCommand]): in standard if experimental
+        // modes were turned off since the set was lifted (the set stays logged in its own mode).
         daemonSetLifterWeight = { lifterId, w, p, m, stillValid ->
             sendLifterWeight(lifterId, workIn = true, stillValid = stillValid) {
-                setWeightTracked(w, p, m, allowWhileEngaged = false, owedIfLinkLost = false)
+                val c = deliverableCommand(weightCommandFor(w, p, m))
+                setWeightTracked(c.weightLb, c.mode, c.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false)
             }
         },
         daemonResetReps = {
@@ -897,9 +923,7 @@ class SwonalRepository(
         val uid = _uiStateFlow.value.activeUser?.id ?: return
         // Checked inside each update, against the state it replaces, and the records published with
         // their lifter (as refreshUserScopedData does): a lifter shown meanwhile never gets uid's.
-        runCatching { localEngine.getPrs(uid) }.onSuccess { prs ->
-            _uiStateFlow.update { if (it.activeUser?.id == uid) it.copy(prs = prs, prsUserId = uid) else it }
-        }
+        runCatching { localEngine.getPrs(uid) }.onSuccess { prs -> publishPrs(uid, prs) }
         runCatching { localEngine.listSessions(uid) }.onSuccess { sessions ->
             _uiStateFlow.update { if (it.activeUser?.id == uid) it.copy(recentSessions = sessions) else it }
         }
@@ -1397,6 +1421,9 @@ class SwonalRepository(
         return at == 0L || (nowMs - at) !in 0L..MotorAccessoryGate.TELEMETRY_FRESH_MS
     }
 
+    /** Tests only: whether no fresh frame speaks for the motor now ([motorFramesStale]). */
+    internal fun motorFramesStaleForTest(): Boolean = motorFramesStale(monotonicNowMs())
+
     /**
      * Monotonic time until which loads the kiosk sends by itself again wait after the daemon refused
      * one ([noteLoadRefusal]). With [loadRefusalStreak] and [lastLoadRefusalAtMs] (guarded by
@@ -1461,25 +1488,35 @@ class SwonalRepository(
      */
     private suspend fun autoAdjustFor(userId: String): Boolean {
         autoAdjustDesired[userId]?.let { return it.enabled }
-        beforeAutoAdjustReadForTest?.invoke()
+        val hookFailed = runCatchingCancellable { beforeAutoAdjustReadForTest?.invoke() }.isFailure
         // The lifter's last save as the read begins: a save that lands after this was not seen by the read
         val savedAtRead = synchronized(autoAdjustKnown) { autoAdjustSavedVersion[userId] }
-        val read = runCatchingCancellable { localEngine.getAutoAdjustWeights(userId) }
+        val read = if (hookFailed) {
+            Result.failure(IllegalStateException("Auto-Adjust read failed (test)"))
+        } else {
+            runCatchingCancellable { localEngine.getAutoAdjustWeights(userId) }
+        }
         afterAutoAdjustReadForTest?.invoke()
         val stored = read.getOrElse { return false }
-        synchronized(autoAdjustKnown) {
+        val known = synchronized(autoAdjustKnown) {
             if (autoAdjustSavedVersion[userId] == savedAtRead) autoAdjustKnown[userId] = stored
-            return autoAdjustKnownFor(userId)
+            autoAdjustKnownFor(userId)
         }
+        // Outside autoAdjustKnown's lock: an AUTO step held for this setting loads now
+        loadAutoWeightHeldFor(userId)
+        return known
     }
 
     /** Test hook: runs after [autoAdjustFor]'s database read, before it updates [autoAdjustKnown]. */
     @Volatile
     internal var afterAutoAdjustReadForTest: (suspend () -> Unit)? = null
 
-    /** Test hook: runs in [autoAdjustFor] just before its database read. */
+    /** Test hook: runs in [autoAdjustFor] just before its database read (a throw fails the read). */
     @Volatile
     internal var beforeAutoAdjustReadForTest: (suspend () -> Unit)? = null
+
+    /** Tests only: [userId]'s Auto-Adjust setting as the step loads see it, or null while not read or toggled yet. */
+    internal fun autoAdjustKnownForTest(userId: String): Boolean? = autoAdjustKnownOrNull(userId)
 
     /** Test hook: runs before an Auto-Adjust toggle's save ([setAutoAdjustWeights]) writes the database. */
     @Volatile
@@ -1593,6 +1630,12 @@ class SwonalRepository(
 
     /** The last lift released with reps counted, as captured at its release ([onReleaseLocked]). Guarded by [telemetryLock]. */
     private var lastReleasedLift: RememberedLift? = null
+
+    /**
+     * The count ([SetRepTracker.countId]) [lastReleasedLift] was released with: a kiosk log of that same
+     * count records the lift's load ([releasedLiftForLogLocked]). Guarded by [telemetryLock].
+     */
+    private var lastReleasedLiftCountId = NO_COUNT_ID
 
     /** Every lifter's remembered settings in memory ([RememberedSettingsCache]). Guarded by [telemetryLock]. */
     private val rememberedCache = RememberedSettingsCache()
@@ -1942,7 +1985,15 @@ class SwonalRepository(
 
     fun stop() {
         started.set(false)
-        synchronized(telemetryLock) { dropUnadmittedQueuedStartLocked() }
+        synchronized(telemetryLock) {
+            dropUnadmittedQueuedStartLocked()
+            // No more reads of a database closed below, nor an AUTO weight loaded or announced after it
+            rememberedReadRetry?.cancel()
+            autoWeightHolds.clear()
+            autoReadsWanted.clear()
+            autoSetLiftedUnread.clear()
+            autoWeightAnnounced = null
+        }
         synchronized(managedJobs) {
             managedJobs.forEach { it.cancel() }
             managedJobs.clear()
@@ -2372,9 +2423,7 @@ class SwonalRepository(
 
     private suspend fun refreshUserScopedData(userId: String) {
         publishAutoAdjustFor(userId)
-        runCatching { localEngine.getPrs(userId) }.onSuccess { prs ->
-            _uiStateFlow.update { if (it.activeUser?.id == userId) it.copy(prs = prs, prsUserId = userId) else it }
-        }
+        runCatchingCancellable { readPrs(userId) }.onSuccess { prs -> publishPrs(userId, prs) }
         runCatching { localEngine.getDemoPip(userId) }.onSuccess { enabled ->
             if (_uiStateFlow.value.activeUser?.id == userId) {
                 _uiStateFlow.update { it.copy(showDemoPip = enabled) }
@@ -2736,9 +2785,7 @@ class SwonalRepository(
                 val uid = _uiStateFlow.value.activeUser?.id
                 if (uid != null) {
                     scope.launch {
-                        runCatching { api.getPrs(uid) }.onSuccess { prs ->
-                            _uiStateFlow.update { if (it.activeUser?.id == uid) it.copy(prs = prs, prsUserId = uid) else it }
-                        }
+                        runCatching { api.getPrs(uid) }.onSuccess { prs -> publishPrs(uid, prs) }
                     }
                 }
             }
@@ -2974,6 +3021,7 @@ class SwonalRepository(
     ) {
         var shouldAutoLogReps: Int? = null
         var shouldAutoLogClaim: SetClaim? = null
+        var shouldAutoLogCount: CountedLift? = null
         var shouldAutoLogTap: SetTap? = null
         var autoCompleteFire: AutoCompleteFire? = null
         var frameSourceSwitched = false
@@ -3039,6 +3087,10 @@ class SwonalRepository(
                         lastAutoLoggedStepKey = stepKey
                         shouldAutoLogReps = autoReps
                         shouldAutoLogClaim = SetClaim(setRepTracker.generation, ui.sessionState.activeSessionId)
+                        // The lift released with the count those reps are (this release's, or an earlier
+                        // one's when this re-grip counted nothing), taken now: the log is at its load, also
+                        // if another lift has counted or been released by the time it runs (a busy wait)
+                        shouldAutoLogCount = countedLiftLocked()
                         // In this block, before the log is launched: no tap lands between the count it
                         // takes and the refusal (see adjustSetReps).
                         releaseLogClaim = shouldAutoLogClaim
@@ -3105,6 +3157,7 @@ class SwonalRepository(
 
         val repsToLog = shouldAutoLogReps
         val claimToLog = shouldAutoLogClaim
+        val countToLog = shouldAutoLogCount
         val tapToLog = shouldAutoLogTap
         val fired = autoCompleteFire
         if (repsToLog != null && claimToLog != null) {
@@ -3119,6 +3172,7 @@ class SwonalRepository(
                         claim = claimToLog,
                         setChangedMessage = setChanged,
                         quietIfLoggedSince = tapToLog,
+                        repsCount = countToLog,
                         // Another log is running (e.g. a phone's set for a partner, [logRemoteSet]): wait
                         // for it like a tap does, then log this release. Not twice if that log was this
                         // set: it used the set up (a new generation), so the claim no longer matches,
@@ -3132,7 +3186,8 @@ class SwonalRepository(
                                         waitIfBusy = true,
                                         claim = claimToLog,
                                         setChangedMessage = setChanged,
-                                        quietIfLoggedSince = tapToLog
+                                        quietIfLoggedSince = tapToLog,
+                                        repsCount = countToLog
                                     )
                                 } finally {
                                     endReleaseLog(claimToLog)
@@ -3682,8 +3737,11 @@ class SwonalRepository(
      */
     private data class SetClaim(val generation: Long, val sessionId: String?)
 
-    /** The current set's held count, and the claim a log queued for it now carries. */
-    private data class CurrentSet(val reps: Int, val claim: SetClaim)
+    /**
+     * The current set's held count, the claim a log queued for it now carries, and the count's id
+     * ([SetRepTracker.countId]), read together with it.
+     */
+    private data class CurrentSet(val reps: Int, val claim: SetClaim, val countId: Long)
 
     /**
      * Apply a change of user, routine step or exercise to the held count now instead of on the next
@@ -3693,7 +3751,7 @@ class SwonalRepository(
         synchronized(telemetryLock) {
             val reps = setRepTracker.onSetKey(setKeyOf(ui))
             publishSetRepsLocked()
-            CurrentSet(reps, SetClaim(setRepTracker.generation, ui.sessionState.activeSessionId))
+            CurrentSet(reps, SetClaim(setRepTracker.generation, ui.sessionState.activeSessionId), setRepTracker.countId)
         }
 
     /**
@@ -4517,8 +4575,9 @@ class SwonalRepository(
 
     /**
      * A weight sent for one lifter alone (a Work-In partner's weight, [applyWorkInWeight]; one
-     * through [sendLifterWeight], such as a switch's remembered weight; or a coach load, unless it
-     * was another lifter's suggestion a server showed, [executeCoachAction]) while it is the newest weight
+     * through [sendLifterWeight], such as a switch's remembered weight; a Companion's step load; a held AUTO
+     * step's load; or a coach load, unless it was another lifter's suggestion a server showed,
+     * [executeCoachAction]) while it is the newest weight
      * ([weightIntentSeq] = [lifterWeightSeq]), sent or owed, and the lifter it is for. Another
      * lifter picked meanwhile makes it stale ([endLifterWeightIntent]): it is never put on them,
      * neither when a refusal comes back nor when it would be delivered. Guarded by [weightSendLock].
@@ -4744,8 +4803,8 @@ class SwonalRepository(
             val carried = supersedeRemoteStepLoadLocked()?.takeIf { it.holdsButton && (it.owing || !it.weightShown) }
             remoteStepLoad = step
             // Checked once for both parts: under load, or with the board link down, both are owed. So are they
-            // while reps are counted on what is shown (that set was lifted at the motor's load and is logged at
-            // the target shown, which a send would change first) and during a refusal's backoff: the same
+            // while reps are counted on what is shown (that set was lifted at the motor's load: a send would move
+            // the set's next lift, a re-grip, to another load before it is logged) and during a refusal's backoff: the same
             // gates an owed load goes out under. And unless a fresh frame confirms the weight off: a stalled
             // stream's last "off" says nothing about the motor now, so the weight is owed, as its attachment is
             // ([sendCompanionPickLocked]), until a live frame reading it off delivers both. The board's count,
@@ -5434,8 +5493,31 @@ class SwonalRepository(
      */
     private var otherLoadSinceShown = false
 
-    /** A weight the daemon refused, owed while it is still the newest ([seq] = [weightIntentSeq]). */
-    private class OwedWeight(val seq: Long, val command: WeightCommand)
+    /**
+     * A weight the daemon refused, owed while it is still the newest ([seq] = [weightIntentSeq]). [heldAuto]: a held
+     * AUTO step's weight ([loadAutoWeightHeldLocked]), which, unlike the kiosk's other owed weights, never goes out
+     * once reps are on the set shown, counted by hand too ([heldAutoOwedOverHandRepsLocked]).
+     */
+    private class OwedWeight(val seq: Long, val command: WeightCommand, val heldAuto: Boolean = false)
+
+    /**
+     * The [weightIntentSeq] a held AUTO step's weight last went out under ([loadAutoWeightHeldLocked], or again as
+     * owed): a refusal of that send owes it as [OwedWeight.heldAuto]. Guarded by [weightSendLock].
+     */
+    private var heldAutoWeightSeq = -1L
+
+    /**
+     * Under [weightSendLock]: whether [owed] is a held AUTO step's weight and reps are on the set shown, counted by
+     * the board or added by hand. Then it is dropped, and the lifter told, as its first load would have been: that
+     * set was lifted at the lowest weight, and is logged at the weight shown, so it must not change under it. Only
+     * for that weight: the kiosk's other owed weights go by the board's count alone, so a tap never holds one back.
+     */
+    private fun heldAutoOwedOverHandRepsLocked(owed: OwedWeight): Boolean {
+        if (!owed.heldAuto || setRepTracker.setReps <= 0) return false
+        owedWeight = null
+        if (!_uiStateFlow.value.authRequired) _effectsFlow.tryEmit(KioskEffect.ShowMessage(AUTO_WEIGHT_READ_NOT_LOADED))
+        return true
+    }
 
     /**
      * The weight of what is shown that the daemon refused (require_disengaged: ENGAGED or
@@ -5459,7 +5541,8 @@ class SwonalRepository(
      * off, as the opt-out does for the motor's weight while it is off ([syncExperimentalModesToDaemon]). For a weight the
      * kiosk already took on (owed, or a held step weight sent again), which [setWeight] would otherwise refuse each
      * time, leaving it owed (and a held step load's button hold on) for good: also one owed because it was asked for in
-     * an experimental mode with them already off (any "disabled" message is shown only as it came in).
+     * an experimental mode with them already off (any "disabled" message is shown only as it came in). And for a Work-In
+     * partner's rotation weight, which goes out in the mode the set was lifted in: the set stays logged in its own mode.
      */
     private fun deliverableCommand(c: WeightCommand): WeightCommand =
         if (Units.isExperimentalMode(c.mode) && !prefs.experimentalModesEnabled) {
@@ -5528,8 +5611,11 @@ class SwonalRepository(
     internal fun weightOffConfirmedRightAfterLastFrameForTest(): Boolean = weightOffConfirmed(lastFrameAtMs() + 1L)
 
     /** Unit tests only: the weight still owed after a refusal ([owedWeight]), if any. */
-    internal fun owedWeightForTest(): Double? = synchronized(weightSendLock) {
-        owedWeight?.takeIf { it.seq == weightIntentSeq.get() }?.command?.weightLb
+    internal fun owedWeightForTest(): Double? = owedLoadForTest()?.first
+
+    /** Unit tests only: as [owedWeightForTest], with the owed load's profile and effective modifier. */
+    internal fun owedLoadForTest(): Triple<Double, String, Int>? = synchronized(weightSendLock) {
+        owedWeight?.takeIf { it.seq == weightIntentSeq.get() }?.command?.let { Triple(it.weightLb, it.mode, it.modifierPct) }
     }
 
     /** Unit tests only: runs once a socket took a `set_weight`, before it is recorded (see [noteWeightSent]). */
@@ -5699,6 +5785,42 @@ class SwonalRepository(
             sentOn?.let { noteWeightSent(it, atMs, command, requireDisengaged) }
         }
         return WeightSendResult(carried(seq != null), seq)
+    }
+
+    /**
+     * Whether the overload pill offers [ui]'s hint ([KioskUiState.overloadSuggestion]) against the
+     * target [frame] shows: a ready hint whose weight ([OverloadSuggestion.recommendedWeightLb]: the
+     * last set's logged weight plus the bump), as [setWeight] sends it in the frame's mode and modifier,
+     * is above the frame's target. A "+5" at or below the dial (turned up since that set, or a step's
+     * heavier load) is not offered: it would lower the weight, or change nothing. Never on an AUTO
+     * routine step for a lifter with Auto-Adjust Weights ON: that already handles progression, and the
+     * older +5 lb hint could contradict it (everywhere else, Free Lift and fixed-weight steps,
+     * Auto-Adjust doesn't apply). The pill's visibility and its tap ([applyOverloadSuggestion]) both
+     * use it. Allocation-free, for the 30 Hz render; lock-free.
+     */
+    fun overloadPillOffered(ui: KioskUiState = _uiStateFlow.value, frame: TelemetryFrame = _telemetryFlow.value): Boolean {
+        val suggestion = ui.overloadSuggestion ?: return false
+        if (!suggestion.ready || suggestion.recommendedWeightLb < Units.MIN_WEIGHT_LB) return false
+        if (ui.autoAdjustWeights && ui.currentStep?.autoWeight == true) return false
+        return Units.clampWeightForDynamicMode(
+            suggestion.recommendedWeightLb, frame.profileMode, frame.modifierPct, ui.weightLimits
+        ) > frame.targetWeightLb
+    }
+
+    /**
+     * The overload pill's tap: loads the hint shown ([KioskUiState.overloadSuggestion]) in the mode and
+     * modifier shown, as the lifter's own weight, but only while the pill offers it
+     * ([overloadPillOffered]: it raises the target) and never under load (refused while the weight reads
+     * on, and sent with require_disengaged). Checked and sent under [telemetryLock], where frames and
+     * step loads change the target, so neither lands between the check and the send.
+     * @return [MotorSend.REFUSED] with nothing sent when the pill offers nothing; otherwise what
+     *   [setWeight] returns.
+     */
+    fun applyOverloadSuggestion(): MotorSend = synchronized(telemetryLock) {
+        val ui = _uiStateFlow.value
+        val suggestion = ui.overloadSuggestion
+        if (suggestion == null || !overloadPillOffered(ui)) return@synchronized MotorSend.REFUSED
+        setWeight(suggestion.recommendedWeightLb, allowWhileEngaged = false, byLifter = true)
     }
 
     fun stepWeight(deltaDisplay: Double) {
@@ -6473,7 +6595,7 @@ class SwonalRepository(
         val c = sent.command
         val reportCurrent = !otherLoadSinceShown
         if (reportCurrent && reported != null && c.isShownBy(reported)) return false
-        owedWeight = OwedWeight(sent.seq, c)
+        owedWeight = OwedWeight(sent.seq, c, heldAuto = sent.seq == heldAutoWeightSeq)
         true
     }
 
@@ -6516,6 +6638,7 @@ class SwonalRepository(
                 return
             }
             if (dropOwedWeightForAnotherLifterLocked(owed)) return
+            if (heldAutoOwedOverHandRepsLocked(owed)) return
             // The board's count, by design: a +1 / −1 correction never changes what the motor is
             // sent. So a set counted only by hand (the board counted nothing) doesn't hold an owed
             // weight back: it goes out at the next weight-off frame, and that set, if logged after,
@@ -6538,6 +6661,8 @@ class SwonalRepository(
             if (setWeight(c.weightLb, c.mode, c.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false) == MotorSend.SENT) {
                 owedWeight = null
                 owedWeightDelivered = OwedWeightDelivery(owed.seq, weightIntentSeq.get(), c)
+                // Refused again, still a held AUTO step's weight
+                if (owed.heldAuto) heldAutoWeightSeq = weightIntentSeq.get()
                 // Still the same lifter's weight, if it was one ([lifterWeightSeq]).
                 if (owed.seq == lifterWeightSeq) lifterWeightSeq = weightIntentSeq.get()
             }
@@ -6558,6 +6683,7 @@ class SwonalRepository(
             // doesn't hold the owed weight back, and is logged at it if logged after).
             if (owed.seq != weightIntentSeq.get() || setRepTracker.countedReps > 0 || motorBoardLinkLost()) return
             if (dropOwedWeightForAnotherLifterLocked(owed)) return
+            if (heldAutoOwedOverHandRepsLocked(owed)) return
             // Not a Companion's step weight ahead of its attachment, which only a frame sends
             // ([deliverOwedRemoteAttachment]): the set would start at the new weight on the old attachment.
             if (remoteStepLoad?.let { it.accessory != null && it.hasWeight && it.seq == owed.seq } == true) return
@@ -6568,7 +6694,9 @@ class SwonalRepository(
             // Not taken: the enable can't go out on this socket either, and it is still owed.
             if (!sendWeightOn(ws, viaLocal, c, requireDisengaged = true)) return
             owedWeight = null
-            owedWeightDelivered = OwedWeightDelivery(owed.seq, noteWeightSent(ws, atMs, c, requireDisengaged = true), c)
+            val sentSeq = noteWeightSent(ws, atMs, c, requireDisengaged = true)
+            owedWeightDelivered = OwedWeightDelivery(owed.seq, sentSeq, c)
+            if (owed.heldAuto) heldAutoWeightSeq = sentSeq
             if (owed.seq == lifterWeightSeq) lifterWeightSeq = weightIntentSeq.get()
             c
         }
@@ -6667,7 +6795,9 @@ class SwonalRepository(
      * weight was still engaged (logged mid-lift), the last lift released with reps
      * ([lastReleasedLift]), the attachment the kiosk had on the motor for the exercise shown, and
      * the lifter and exercise shown then ([lifterId], [exerciseId]): the engaged lift is theirs, and
-     * a phone log for another lifter or exercise is not that lift.
+     * a phone log for another lifter or exercise is not that lift. [releasedCountId] is the count the
+     * released lift was released with ([lastReleasedLiftCountId]); [countId] the count held then
+     * ([SetRepTracker.countId]).
      */
     private class LiftAtLog(
         val liftId: Long,
@@ -6675,16 +6805,58 @@ class SwonalRepository(
         val released: RememberedLift?,
         val accessory: String?,
         val lifterId: String?,
-        val exerciseId: String?
+        val exerciseId: String?,
+        val releasedCountId: Long,
+        val countId: Long
     ) {
+        /** This snapshot with no released lift: a kiosk log passes the lift it logged itself ([rememberLoggedLocked]). */
+        fun withoutReleased(): LiftAtLog =
+            LiftAtLog(liftId, engaged, null, accessory, lifterId, exerciseId, NO_COUNT_ID, countId)
+
+        /** The released lift if it was released with the count [countId] (read with the reps logged). */
+        fun countedLift(countId: Long): CountedLift = CountedLift(released?.takeIf { releasedCountId == countId })
+
         companion object {
-            val NONE = LiftAtLog(0L, false, null, null, null, null)
+            val NONE = LiftAtLog(0L, false, null, null, null, null, NO_COUNT_ID, NO_COUNT_ID)
         }
     }
 
+    /**
+     * The lift released with a held count ([SetRepTracker.countId], [lastReleasedLift]), taken with that
+     * count; [lift] null when no lift was released with it (none yet, or nothing counted in its engagement).
+     */
+    private class CountedLift(val lift: RememberedLift?)
+
+    /** Under [telemetryLock]: the lift released with the count held now. */
+    private fun countedLiftLocked(): CountedLift =
+        CountedLift(lastReleasedLift?.takeIf { lastReleasedLiftCountId == setRepTracker.countId })
+
     /** Under [telemetryLock]: see [LiftAtLog]. [ui] is the snapshot's state. */
     private fun liftAtLogLocked(telemetry: TelemetryFrame, ui: KioskUiState, accessory: String?): LiftAtLog =
-        LiftAtLog(liftSeq.get(), telemetry.weightEnabled, lastReleasedLift, accessory, ui.activeUser?.id, ui.activeExercise?.id)
+        LiftAtLog(
+            liftSeq.get(), telemetry.weightEnabled, lastReleasedLift, accessory, ui.activeUser?.id, ui.activeExercise?.id,
+            lastReleasedLiftCountId, setRepTracker.countId
+        )
+
+    /**
+     * Under [telemetryLock], for a kiosk set log ([logCompletedSetInternal]): the lift whose reps the set
+     * holds, as captured at its release ([LiftAtLog.released]), so the set is logged (and remembered) at
+     * the weight, mode and modifier it was lifted at, not at the dial at the tap, which can have moved
+     * since (the lifter setting up their next set). The lift released with the count the logged reps
+     * were taken from ([counted]: read with them, or at the release for the release auto-log), by
+     * [lifterId] on [exerciseId], and not logged yet ([lastLoggedLiftId]). That count ends with a log,
+     * a reset, a lifter, step or exercise change, and a later engagement's counted rep, which replaces
+     * it (also when a correction then takes that rep back). A re-grip since that has counted nothing
+     * leaves it the count held ([SetRepTracker]: the latest engagement that counts wins), also while
+     * that re-grip is still engaged at the log. The release auto-log logs the reps taken at the release,
+     * so it is logged at the lift released with them, as captured then, even if a later lift has
+     * counted or been released by the time it runs (it waited for another log). Otherwise null: the log
+     * records the snapshot's load (the lift in hand when logged with the weight on, the load shown when
+     * there is no lift of its own), or, for a count a later engagement started after the snapshot, the
+     * load shown when that count was read.
+     */
+    private fun releasedLiftForLogLocked(counted: CountedLift, lifterId: String, exerciseId: String): RememberedLift? =
+        counted.lift?.takeIf { it.liftId > lastLoggedLiftId && it.lifterId == lifterId && it.exerciseId == exerciseId }
 
     /**
      * Under [telemetryLock], from the frame handler: a live frame showed the weight engage. A new lift
@@ -6738,6 +6910,13 @@ class SwonalRepository(
     private val lifterWeightChangeSeq = AtomicLong(0L)
 
     private fun noteLifterWeightChange() = synchronized(telemetryLock) { lifterWeightChangeSeq.incrementAndGet() }
+
+    /**
+     * Bumped when a held AUTO step's weight goes to the motor ([loadAutoWeightHeldLocked]): a lifter switch's
+     * suggested weight, worked out before it, never goes out over it. Not [lifterWeightChangeSeq]: that is the
+     * lifter's own weight, which a held load never replaces.
+     */
+    private val heldAutoLoadSeq = AtomicLong(0L)
 
     /** Unit tests only: how many weight changes the lifter made by hand ([noteLifterWeightChange]). */
     internal fun lifterWeightChangesForTest(): Long = lifterWeightChangeSeq.get()
@@ -6802,6 +6981,7 @@ class SwonalRepository(
             logged = false
         )
         lastReleasedLift = rememberLocked(withAutoFieldsLocked(lift, ui.currentStep, ui))
+        lastReleasedLiftCountId = setRepTracker.countId
     }
 
     /**
@@ -6809,15 +6989,21 @@ class SwonalRepository(
      * committed, [logRemoteSet] when it is the set shown): remembers it with the logged [reps], but
      * only for a lift that was seen and not logged before.
      * - Logged while the weight was still engaged ([LiftAtLog.engaged], mid-lift): what [frame] holds
-     *   then (the frame the log's snapshot read), and the reps after this log count as a newer lift
+     *   then (the frame the log's snapshot read; for a kiosk log whose count a later engagement started
+     *   after its snapshot, the frame and lift read with that count), and the reps after this log count as a newer lift
      *   ([liftSeq] moves on, and a release counts only the reps after this log: [consumedReps]). Only when the lift engaged
      *   at the snapshot was the logged lifter's on the logged exercise ([LiftAtLog.lifterId],
      *   [LiftAtLog.exerciseId]): a phone log for exercise X while Y was in hand on the kiosk, which
      *   the kiosk then switched to X during the save, remembers nothing (the frame is Y's), and
      *   leaves Y's lift number and count alone, since that lift was not the one logged.
      * - Logged after its release: the lift as captured at the release ([lastReleasedLift]), for the
-     *   same lifter and exercise only.
-     * - Through the "No reps counted" prompt: the lift recorded when it opened ([prompted]).
+     *   same lifter and exercise only. A kiosk log passes the lift it logged as [loggedLift] instead
+     *   (and [at] without its released lift), so history and memory always agree on the lift.
+     * - The lift a kiosk log recorded ([loggedLift]): the one a "No reps counted" prompt recorded when
+     *   it opened, or the released lift it logged ([releasedLiftForLogLocked]), also one logged with a
+     *   newer lift engaged: a re-grip that has counted nothing, or one that has counted since a release
+     *   auto-log took its reps (that log ends the set, so the engaged lift then counts as logged, as
+     *   above, and its reps from here on as a newer lift).
      * Anything else (no engage seen, the lift already logged, or a release with nothing counted
      * followed by a count entered with the weight off) remembers nothing. Never suspends: called with
      * [logSetMutex] held, so it only notes and queues.
@@ -6830,12 +7016,12 @@ class SwonalRepository(
         accessory: String?,
         reps: Int,
         at: LiftAtLog,
-        prompted: RememberedLift?,
+        loggedLift: RememberedLift?,
         setGenerationAtLog: Long
     ): RememberedLift? {
         val engagedLiftLogged = at.engaged && at.lifterId == lifterId && at.exerciseId == exercise.id
         val lift = when {
-            prompted != null -> prompted.copy(reps = reps, logged = true)
+            loggedLift != null -> loggedLift.copy(reps = reps, logged = true)
             at.liftId == 0L -> null
             at.engaged && !engagedLiftLogged -> null
             at.engaged -> RememberedLift(
@@ -6855,9 +7041,9 @@ class SwonalRepository(
                 ?.copy(reps = reps, logged = true)
         }?.takeIf { it.liftId != 0L && it.liftId != lastLoggedLiftId && it.lifterId == lifterId && it.exerciseId == exercise.id }
         // A lift built here (logged mid-lift) gets its Auto-Adjust fields now; a released or prompted one has them
-        val noted = lift?.let { rememberLocked(if (at.engaged && prompted == null) withAutoFieldsLocked(it, step, _uiStateFlow.value) else it) }
+        val noted = lift?.let { rememberLocked(if (at.engaged && loggedLift == null) withAutoFieldsLocked(it, step, _uiStateFlow.value) else it) }
         val liftLogged = if (at.engaged && !engagedLiftLogged) 0L else at.liftId
-        lastLoggedLiftId = maxOf(lastLoggedLiftId, liftLogged, prompted?.liftId ?: 0L)
+        lastLoggedLiftId = maxOf(lastLoggedLiftId, liftLogged, loggedLift?.liftId ?: 0L)
         // The lift in hand was logged, so whatever follows is a newer lift, also in that same
         // engagement, even when the log didn't use up the set shown (a phone log whose set ended
         // during its save: a lifter switch, Reset Reps, or a step left and come back to). A
@@ -6873,6 +7059,8 @@ class SwonalRepository(
                 consumedRepsGeneration = setRepTracker.generation
             }
         }
+        // The held set's mark ([autoSetLiftedUnread]) ends with its log, whichever lift it noted (or none)
+        if (step != null && autoSetLiftedUnread[lifterId]?.step === step) autoSetLiftedUnread.remove(lifterId)
         return noted
     }
 
@@ -6975,7 +7163,7 @@ class SwonalRepository(
         val s = step?.takeIf { it.exerciseId == lift.exerciseId && it.targetReps == lift.routineTargetReps }
             ?: return lift
         return lift.copy(
-            autoStep = s.autoWeight && autoAdjustKnownFor(lift.lifterId),
+            autoStep = s.autoWeight && autoAdjustKnownFor(lift.lifterId) && autoBaseKnownLocked(lift, s),
             stepMode = s.mode,
             stepModifierPct = s.modifierPct,
             unit = ui.activeUnit
@@ -6983,21 +7171,37 @@ class SwonalRepository(
     }
 
     /**
-     * Under [telemetryLock] (an in-memory lookup, so step loads can call it where they send): the weight a
+     * Under [telemetryLock] (in memory, so step loads can call it where they send): the weight a
      * routine [step] loads for [userId]. A fixed step loads its typed weight; an AUTO step for a lifter with
      * Auto-Adjust ON their remembered weight at its rep goal, else a first-time weight from their PRs ([prs],
-     * else the active lifter's shown). See [ExerciseSettingsPolicy.routineStepWeightLb].
+     * else the records shown if they are [userId]'s). See [ExerciseSettingsPolicy.routineStepWeightLb]. Before the
+     * lifter's Auto-Adjust setting is known, or (with it ON and nothing remembered in memory) the saved weights or
+     * their records are read, an AUTO step loads the lowest weight and is held until they are
+     * ([autoWeightUnreadLocked]).
      */
     private fun routineStepWeightLocked(userId: String?, step: RoutineStep, prs: List<PersonalRecord>? = null): Double {
         if (userId == null || !step.autoWeight) return step.targetWeightLb
-        val on = autoAdjustKnownFor(userId)
-        val ui = _uiStateFlow.value
-        // Only [userId]'s own records: right after a lifter switch the shown records can still be the previous lifter's
-        val pr = (prs ?: ui.prs.takeIf { ui.prsUserId == userId })?.firstOrNull { it.exerciseId == step.exerciseId }
+        // The setting and the records read once, for the check and the weight alike: a toggle doesn't take
+        // telemetryLock, so a second read could find ON where the check found OFF. Only [userId]'s own records: right
+        // after a lifter switch the shown records can still be the previous lifter's.
+        val setting = autoAdjustKnownOrNull(userId)
+        val records = prs ?: shownRecordsOf(userId)
+        // Their Auto-Adjust setting, or (ON, nothing remembered here) the saved weights or their records, not read yet:
+        // the step's own weight, a first-time one, or one from no records can each be heavier than their saved one
+        if (setting == null || autoWeightUnknownLocked(userId, step.exerciseId, step.targetReps, setting, records)) {
+            return autoWeightUnreadLocked(userId, step)
+        }
+        val remembered = rememberedCache.routineAuto(userId, step.exerciseId, step.targetReps)
+        val pr = records?.firstOrNull { it.exerciseId == step.exerciseId }
         return ExerciseSettingsPolicy.routineStepWeightLb(
-            step, rememberedCache.routineAuto(userId, step.exerciseId, step.targetReps), on,
-            pr?.maxWeightLb?.takeIf { it > 0.0 }, pr?.oneRepMaxEst?.takeIf { it > 0.0 }
+            step, remembered, setting, pr?.maxWeightLb?.takeIf { it > 0.0 }, pr?.oneRepMaxEst?.takeIf { it > 0.0 }
         )
+    }
+
+    /** [userId]'s records if the records shown are theirs, else null. */
+    private fun shownRecordsOf(userId: String): List<PersonalRecord>? {
+        val ui = _uiStateFlow.value
+        return ui.prs.takeIf { ui.prsUserId == userId }
     }
 
     /** A Companion's AUTO routine step ([applyRemoteAutoStepLoad]): its exercise and rep goal. */
@@ -7072,8 +7276,9 @@ class SwonalRepository(
      * Under [telemetryLock]: what the kiosk's own Next loads for [userId] on [auto] (as [routineStepWeightLocked]:
      * their remembered AUTO weight at its rep goal, else a first-time weight from their records, else
      * [AutoAdjust.AUTO_FIRST_TIME_WEIGHT_LB]; [stepWeightLb] with Auto-Adjust OFF), or null while that can't be
-     * known: their Auto-Adjust setting not read yet, or, with it ON and nothing remembered at that rep goal, their
-     * records not the ones shown. In memory, for the lifter shown (a remote start's [refreshAppState] reads both
+     * known: their Auto-Adjust setting not read yet, or, with it ON and nothing remembered at that rep goal in memory,
+     * the saved weights not read yet ([RememberedSettingsCache.isRead]: the read is retried) or their records not the
+     * ones shown. In memory, for the lifter shown (a remote start's [refreshAppState] reads both
      * before it answers). The setting, the remembered weight and the records are each read once, so the check and the
      * weight never disagree (a toggle doesn't take [telemetryLock]).
      */
@@ -7084,11 +7289,25 @@ class SwonalRepository(
         profileMode: String?,
         modifierPct: Int?
     ): Double? {
-        val on = autoAdjustKnownOrNull(userId) ?: return null
+        val on = autoAdjustKnownOrNull(userId) ?: run {
+            // Refused for now; read by the retries, so a later load can use it
+            if (autoReadsWanted.add(userId)) autoWaitSeq++
+            retryRememberedReadLocked()
+            return null
+        }
         val remembered = rememberedCache.routineAuto(userId, auto.exerciseId, auto.targetReps)
-        val ui = _uiStateFlow.value
-        val prs = ui.prs.takeIf { ui.prsUserId == userId }
-        if (on && remembered == null && prs == null) return null
+        // Saved weights not read yet: none here doesn't mean none is saved, and a first-time weight can be heavier
+        if (on && remembered == null && !rememberedCache.isRead()) {
+            retryRememberedReadLocked()
+            return null
+        }
+        val prs = shownRecordsOf(userId)
+        if (on && remembered == null && prs == null) {
+            // Refused for now; their records read by the retries, so a later load can use them
+            if (autoReadsWanted.add(userId)) autoWaitSeq++
+            retryRememberedReadLocked()
+            return null
+        }
         val pr = prs?.firstOrNull { it.exerciseId == auto.exerciseId }
         val step = RoutineStep(
             blockIndex = 0, blockType = "STRAIGHT_SET", itemIndex = 0, exerciseId = auto.exerciseId, setNumber = 1,
@@ -7111,7 +7330,6 @@ class SwonalRepository(
         val prs = if (autoAdjustFor(userId)) runCatchingCancellable { localEngine.getPrs(userId) }.getOrNull() else null
         return synchronized(telemetryLock) { routineStepWeightLocked(userId, step, prs) }
     }
-
     /**
      * After a set is logged: tells the lifter how Auto-Adjust changed their weight for [lift] (an AUTO step),
      * as "Next set" when the next set loads it ([nextStep], the same lifter next), else naming the exercise.
@@ -7168,18 +7386,349 @@ class SwonalRepository(
      * Reads every lifter's remembered settings into the in-memory cache ([rememberedCache]). The
      * version first, then the queued saves: a lift noted before that point has its save queued already,
      * so it is in the database read below; one noted after it is kept over what is read. If the saves
-     * don't finish in time, the cache is kept as it is rather than reloaded without them.
+     * don't finish in time, the cache is kept as it is rather than reloaded without them. A read that lands
+     * loads an AUTO weight held for it ([loadAutoWeightHeldLocked]).
      */
     private suspend fun loadRememberedSettings() {
         val versionAtRead = synchronized(telemetryLock) { rememberedCache.version() }
-        withTimeoutOrNull(REMEMBERED_RELOAD_WAIT_MS) { rememberSaves.awaitAll(); true } ?: return
-        runCatchingCancellable { localEngine.listExercisePrefs() }.onSuccess { prefs ->
+        withTimeoutOrNull(rememberedReloadWaitMsForTest ?: REMEMBERED_RELOAD_WAIT_MS) {
+            whileRememberedSavesAwaitedForTest?.invoke()
+            rememberSaves.awaitAll()
+            true
+        } ?: return
+        runCatchingCancellable {
+            beforeRememberedReadForTest?.invoke()
+            localEngine.listExercisePrefs()
+        }.onSuccess { prefs ->
             synchronized(telemetryLock) {
                 rememberedCache.reload(prefs, versionAtRead)
                 publishRememberedAccessoriesLocked()
+                loadAutoWeightHeldLocked()
             }
         }
     }
+
+    /**
+     * Under [telemetryLock]: whether [lift], on the AUTO [step], may adjust its lifter's AUTO weight. Not while their
+     * saved weight at its rep goal is unknown (not read yet, nothing noted this run), nor while that step is held for
+     * them ([autoWeightHolds]: also when it waits only for their records), nor for a lift of a held step's set made at
+     * the lowest weight it started at ([autoSetLiftedUnread]): adjusted from it, it would replace their saved weight
+     * with one they never had. The lift is still remembered, as a routine lift is.
+     */
+    private fun autoBaseKnownLocked(lift: RememberedLift, step: RoutineStep): Boolean {
+        if (autoWeightHolds.any { it.isFor(lift.lifterId, step) }) return false
+        val mark = autoSetLiftedUnread[lift.lifterId]
+        if (mark != null && mark.step === step && lift.weightLb <= mark.fallbackLb) return false
+        return rememberedCache.isRead() ||
+            rememberedCache.routineAuto(lift.lifterId, step.exerciseId, step.targetReps) != null
+    }
+
+    /**
+     * A held AUTO step's set ([step], the occurrence [AutoWeightHeld] names), once its load ran, whatever came of it
+     * (sent, refused, not sent) or nothing could read its weight: its lifts at [fallbackLb], the lowest weight it was
+     * held at, adjust nothing ([autoBaseKnownLocked]). So a load the daemon refused after a socket took it, or one
+     * that never reached the motor, can't let a set lifted at the lowest replace the saved weight; one lifted at the
+     * weight that did load adjusts as any.
+     */
+    private class AutoWeightMark(val step: RoutineStep, val fallbackLb: Double)
+
+    /**
+     * Each lifter's [AutoWeightMark], so another lifter's held step doesn't end it. Ended by that set's log
+     * ([rememberLoggedLocked], whatever lift it notes: its release, a prompt's, or none), that lifter's next mark, or
+     * [stop]; not when a step's weight is worked out, since a change refused under load (the set still to finish)
+     * does that too. Bound to the step occurrence, so it never reaches another set or a later run. Under
+     * [telemetryLock].
+     */
+    private val autoSetLiftedUnread = mutableMapOf<String, AutoWeightMark>()
+
+    /**
+     * One AUTO routine step occurrence ([step], one set of it in one routine run: the step object itself, as the
+     * run's [KioskUiState.routineSteps] holds it, so the next set at the same exercise and rep goal, or the same set
+     * in a later run, is another) whose weight [autoWeightUnreadLocked] held at the lowest for [userId], with
+     * [lifterWeightChangeSeq] when it was held for that occurrence, so a weight the lifter set by hand on it since is
+     * never replaced (one set on the step before doesn't count). Under [telemetryLock].
+     */
+    private class AutoWeightHeld(val userId: String, val step: RoutineStep, val lifterChangeSeq: Long) {
+        val exerciseId: String get() = step.exerciseId
+        val targetReps: Int get() = step.targetReps
+
+        /** Whether [other], for [userId], is this hold's step occurrence. */
+        fun isFor(userId: String, other: RoutineStep): Boolean = userId == this.userId && other === step
+
+        fun mark(fallbackLb: Double) = AutoWeightMark(step, fallbackLb)
+    }
+
+    /**
+     * The holds: at most the step shown's, and one for the step a change is working out (it becomes the shown one's
+     * if the change commits). A hold of a step no longer shown never loads, and is dropped. Under [telemetryLock].
+     */
+    private val autoWeightHolds = mutableListOf<AutoWeightHeld>()
+
+    /**
+     * Lifters whose Auto-Adjust setting, or records, a Companion's AUTO step load found unknown
+     * ([remoteAutoStepWeightLocked]): the retries read them, so a later load can use them. Under [telemetryLock].
+     */
+    private val autoReadsWanted = mutableSetOf<String>()
+
+    /**
+     * Bumped whenever something new waits on the retries (a hold, a Companion's wanted read), so a run that has made
+     * its last reads starts another instead of giving up on it. Under [telemetryLock].
+     */
+    private var autoWaitSeq = 0L
+
+    /** The step occurrence the lifter was last told is held ([AUTO_WEIGHT_STILL_READING]). Under [telemetryLock]. */
+    private var autoWeightAnnounced: RoutineStep? = null
+
+    /** The retries [retryRememberedReadLocked] runs, while they run. Under [telemetryLock]. */
+    private var rememberedReadRetry: Job? = null
+
+    /**
+     * Under [telemetryLock]: what [routineStepWeightLocked] loads on an AUTO [step] for [userId] while it can't be
+     * worked out yet ([autoWeightUnknownLocked]: their Auto-Adjust setting, or with it ON and nothing remembered at
+     * its rep goal in memory, the saved weights or their records): the lowest weight. Their saved weight may be
+     * lighter than a first-time weight, than the step's own, and than the weight now (the step before may be another
+     * exercise), so none of those is loaded. The lifter is told (once for each step occurrence held), the reads are
+     * retried, and the weight loads once it is known ([loadAutoWeightHeldLocked]).
+     */
+    private fun autoWeightUnreadLocked(userId: String, step: RoutineStep): Double {
+        // Holds of steps not shown never load: dropped. This step's, if it isn't shown yet (a change working it out),
+        // is made again: a weight set by hand on the step before doesn't count against it.
+        autoWeightHolds.removeAll { !heldStepShownLocked(it) }
+        if (autoWeightHolds.none { it.isFor(userId, step) }) {
+            autoWeightHolds += AutoWeightHeld(userId, step, lifterWeightChangeSeq.get())
+            autoWaitSeq++
+            // Told once for each step occurrence, also when its hold is made again
+            if (autoWeightAnnounced !== step && !_uiStateFlow.value.authRequired) {
+                autoWeightAnnounced = step
+                _effectsFlow.tryEmit(KioskEffect.ShowMessage(AUTO_WEIGHT_STILL_READING))
+            }
+        }
+        retryRememberedReadLocked()
+        return _uiStateFlow.value.weightLimits.minLb
+    }
+
+    /**
+     * Under [telemetryLock]: whether [routineStepWeightLocked] can't work out [userId]'s weight on the AUTO step for
+     * [exerciseId] at [targetReps] yet: their Auto-Adjust setting ([setting]) unknown; or ON with nothing remembered
+     * there in memory and the saved weights unread, or (read) their [records] not read for a first-time weight. The
+     * caller that goes on to work out the weight passes the [setting] and [records] it uses, read once.
+     */
+    private fun autoWeightUnknownLocked(
+        userId: String,
+        exerciseId: String,
+        targetReps: Int,
+        setting: Boolean? = autoAdjustKnownOrNull(userId),
+        records: List<PersonalRecord>? = shownRecordsOf(userId)
+    ): Boolean {
+        val on = setting ?: return true
+        if (!on || rememberedCache.routineAuto(userId, exerciseId, targetReps) != null) return false
+        if (!rememberedCache.isRead()) return true
+        // A first-time weight: from their records, never from none while theirs aren't read
+        return records == null
+    }
+
+    /**
+     * [userId]'s Auto-Adjust setting or records are known now: an AUTO step held for them loads
+     * ([loadAutoWeightHeldLocked]).
+     */
+    private fun loadAutoWeightHeldFor(userId: String) = synchronized(telemetryLock) {
+        if (autoWeightHolds.any { it.userId == userId }) loadAutoWeightHeldLocked()
+    }
+
+    /** [userId]'s records, as a lifter switch's refresh and the retries read them. */
+    private suspend fun readPrs(userId: String): List<PersonalRecord> {
+        beforePrsReadForTest?.invoke()
+        return localEngine.getPrs(userId)
+    }
+
+    /** Tests only: runs in [readPrs] before its database read (a throw fails the read). */
+    @Volatile
+    internal var beforePrsReadForTest: (suspend () -> Unit)? = null
+
+    /** Shows [prs] as [userId]'s records if they are still the lifter shown; an AUTO step held for them loads. */
+    private fun publishPrs(userId: String, prs: List<PersonalRecord>) {
+        _uiStateFlow.update { if (it.activeUser?.id == userId) it.copy(prs = prs, prsUserId = userId) else it }
+        loadAutoWeightHeldFor(userId)
+    }
+
+    /**
+     * Under [telemetryLock]: reads again, a few times further apart each, what a held AUTO step or a Companion's AUTO
+     * step load waits for: the saved remembered settings until one read lands ([RememberedSettingsCache.isRead]; a
+     * failed read, or one that gave up waiting for queued saves, isn't left for the next refresh alone), a lifter's
+     * Auto-Adjust setting until it is known (published as a refresh's is, [publishAutoAdjustFor]), and the records
+     * of the lifter whose held step waits for them. One run at a time; a run ends in the same locked section that
+     * finds nothing left, so a hold made after it starts another. Each read of the saved settings can also wait up
+     * to [REMEMBERED_RELOAD_WAIT_MS] for queued saves. If what the step shown waits for never lands, its hold is let
+     * go (the lifter told to set the weight): a refresh's read much later doesn't load it under them.
+     */
+    private fun retryRememberedReadLocked() {
+        if (rememberedReadRetry?.isActive == true) return
+        rememberedReadRetry = scope.launch {
+            val self = coroutineContext[Job]
+            // autoWaitSeq when this run last decided what to read
+            var planned = -1L
+            // The lifter whose records this run reads, and the attempt it began reading them on
+            var recordsReadFrom: Pair<String, Int>? = null
+            repeat(RememberedSettingsCache.READ_RETRIES) { attempt ->
+                delay(RememberedSettingsCache.READ_RETRY_MS shl attempt)
+                val reads = synchronized(telemetryLock) {
+                    planned = autoWaitSeq
+                    // A hold made just after what it waited for became known (nothing came to load it): loaded here
+                    loadAutoWeightHeldLocked()
+                    // A Companion's wanted read is done once the setting is known and, for the lifter shown, the
+                    // records shown are theirs (another lifter's are read by their own switch)
+                    val shownId = _uiStateFlow.value.activeUser?.id
+                    autoReadsWanted.removeAll {
+                        autoAdjustKnownOrNull(it) != null && (it != shownId || _uiStateFlow.value.prsUserId == it)
+                    }
+                    val waiting = autoWeightHolds.map { it.userId } + autoReadsWanted
+                    val settings = waiting.filter { autoAdjustKnownOrNull(it) == null }.toSet()
+                    val prsFor = recordsAwaitedLocked()
+                    if (prsFor != null && recordsReadFrom?.first != prsFor) recordsReadFrom = prsFor to attempt
+                    val cacheUnread = !rememberedCache.isRead()
+                    if (!cacheUnread && settings.isEmpty() && prsFor == null) {
+                        if (rememberedReadRetry === self) rememberedReadRetry = null
+                        return@launch
+                    }
+                    Triple(cacheUnread, settings, prsFor)
+                }
+                if (reads.first) loadRememberedSettings()
+                // A read that lands loads the held step itself
+                reads.second.forEach { publishAutoAdjustFor(it) }
+                reads.third?.let { uid -> runCatchingCancellable { readPrs(uid) }.onSuccess { publishPrs(uid, it) } }
+            }
+            synchronized(telemetryLock) {
+                if (rememberedReadRetry === self) rememberedReadRetry = null
+                // Something began waiting after this run's last reads: a new run reads for it, not a give-up. So do the
+                // shown lifter's records if a step now waits only on them and this run didn't read them on every
+                // attempt (the setting or the saved weights landed late in it, by its own read or another's): they get
+                // all of a run's reads, as anything else waited on does.
+                val records = recordsAwaitedLocked()
+                val readFrom = recordsReadFrom
+                val recordsShort = records != null && (readFrom?.first != records || readFrom.second != 0)
+                if (autoWaitSeq != planned || recordsShort) {
+                    retryRememberedReadLocked()
+                    return@launch
+                }
+                autoReadsWanted.clear()
+                // Loads the step shown's hold if it can be worked out by now; drops the rest
+                loadAutoWeightHeldLocked()
+                // One that can be worked out but is kept (the kiosk locked) loads once it is unlocked
+                val held = autoWeightHolds.firstOrNull {
+                    autoWeightUnknownLocked(it.userId, it.exerciseId, it.targetReps)
+                } ?: return@launch
+                autoWeightHolds.remove(held)
+                // Still unknown, with its step shown: its set may be lifted at the lowest weight, and adjusts nothing
+                // even if a refresh reads what it waited for before its log
+                autoSetLiftedUnread[held.userId] = held.mark(_uiStateFlow.value.weightLimits.minLb)
+                if (!_uiStateFlow.value.authRequired) {
+                    _effectsFlow.tryEmit(KioskEffect.ShowMessage(AUTO_WEIGHT_UNREADABLE))
+                }
+            }
+        }
+    }
+
+    /**
+     * Under [telemetryLock]: the lifter shown, if a held AUTO step or a Companion's wanted read of theirs now waits
+     * only on their records (their setting known, the saved weights read, the records shown not theirs), else null.
+     */
+    private fun recordsAwaitedLocked(): String? {
+        val shownId = _uiStateFlow.value.activeUser?.id ?: return null
+        val waits = autoWeightHolds.any { it.userId == shownId } || shownId in autoReadsWanted
+        if (!waits || autoAdjustKnownOrNull(shownId) == null || !rememberedCache.isRead()) return null
+        return shownId.takeIf { shownRecordsOf(it) == null }
+    }
+
+    /**
+     * Under [telemetryLock], once something a held AUTO step waits for is read (the saved remembered settings, the
+     * lifter's Auto-Adjust setting or records) and nothing else it waits for is unknown: loads the weight
+     * [autoWeightUnreadLocked] held at the lowest (their AUTO weight, or the step's own with Auto-Adjust OFF), if
+     * that step occurrence is still the one shown, for the same lifter, and they haven't set a weight by hand on it
+     * since. Holds of steps no longer shown are dropped; one is kept while the kiosk is locked. As a step's own load,
+     * never owed by the kiosk itself: refused while the weight reads on or an engage request is unresolved
+     * ([loadBlockedNow]), the lifter told. With engagement unknown (no fresh
+     * frame reading it on) it goes out flagged `require_disengaged`: a daemon that finds the weight engaged refuses
+     * it, and that refusal owes it as any step load's ([handleLoadRefusal]), to go out once fresh telemetry reads the
+     * weight off. Not once reps are on the set shown, counted by the board or by hand: it would be logged at a weight
+     * not lifted. Whatever comes of it, the set is marked ([autoSetLiftedUnread], unless its weight is the lowest):
+     * its lifts at the lowest weight adjust nothing. The lifter is told when it doesn't load.
+     */
+    private fun loadAutoWeightHeldLocked() {
+        autoWeightHolds.removeAll { !heldStepShownLocked(it) }
+        val held = autoWeightHolds.firstOrNull() ?: return
+        // Still waiting on another read (the setting, the saved weights, or the lifter's records): kept
+        if (autoWeightUnknownLocked(held.userId, held.exerciseId, held.targetReps)) return
+        val ui = _uiStateFlow.value
+        // The kiosk locked: kept, to load once it is unlocked (the unlock's refresh publishes the records again)
+        if (ui.authRequired) return
+        autoWeightHolds.remove(held)
+        val step = ui.routineSteps.getOrNull(ui.currentStepIdx) ?: return
+        val weightLb = routineStepWeightLocked(held.userId, step)
+        // Its weight is the lowest: lifted there, the set was lifted at its own weight. Marked also when the lifter
+        // set a weight by hand on it (kept, below): a tap that left it at the lowest (a -5 there) must not let a set
+        // lifted at the lowest replace the saved weight, and one lifted at a weight they chose above it adjusts as any.
+        if (weightLb > ui.weightLimits.minLb) autoSetLiftedUnread[held.userId] = held.mark(ui.weightLimits.minLb)
+        if (lifterWeightChangeSeq.get() != held.lifterChangeSeq) return
+        // A step change no frame has seen yet: the set shown's count, not the step before's
+        syncSetRepKey(ui)
+        // Reps on the set (counted or added by hand), the weight on, or an engage not yet resolved: not loaded
+        if (setRepTracker.countedReps > 0 || setRepTracker.setReps > 0 || loadBlockedNow()) {
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage(AUTO_WEIGHT_READ_NOT_LOADED))
+            return
+        }
+        val before = _telemetryFlow.value
+        heldAutoLoadSeq.incrementAndGet()
+        val tracked =
+            setWeightTracked(weightLb, step.mode, step.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false)
+        // A refusal of this send owes it as a held AUTO weight, and for its lifter only: a switch ends it
+        // ([endLifterWeightIntent]), so its owed copy never goes out for the next lifter
+        // ([dropOwedWeightForAnotherLifterLocked], which compares with [activeLifterKey]). For no lifter if the
+        // engine names none (the lifter shown is then the UI's fallback), so it isn't dropped as another's while
+        // still shown. Noted before any refusal is handled: that takes telemetryLock, held here.
+        tracked.seq?.let { seq ->
+            synchronized(weightSendLock) {
+                heldAutoWeightSeq = seq
+                if (tracked.result != MotorSend.REFUSED && weightIntentSeq.get() == seq) {
+                    val forLifter = if (activeLifterKey().isEmpty()) "" else held.userId
+                    recordLifterWeightLocked(seq, forLifter, pairRevision = null)
+                }
+            }
+        }
+        val sent = sentUnlessMotorExpected(tracked.result)
+        if (sent == MotorSend.SENT) return
+        if (sent == MotorSend.NO_LINK) {
+            _telemetryFlow.update {
+                it.copy(
+                    targetWeightLb = before.targetWeightLb,
+                    profileMode = before.profileMode,
+                    modifierPct = before.modifierPct
+                )
+            }
+        }
+        if (!_uiStateFlow.value.authRequired) _effectsFlow.tryEmit(KioskEffect.ShowMessage(AUTO_WEIGHT_READ_NOT_LOADED))
+    }
+
+    /** Under [telemetryLock]: whether the routine step shown is [held]'s step occurrence, for its lifter. */
+    private fun heldStepShownLocked(held: AutoWeightHeld): Boolean {
+        val ui = _uiStateFlow.value
+        val step = ui.routineSteps.getOrNull(ui.currentStepIdx) ?: return false
+        return held.isFor(ui.activeUser?.id ?: return false, step) && ui.activeExerciseId == step.exerciseId
+    }
+
+    /** Tests only: whether a read of the saved remembered settings has landed ([RememberedSettingsCache.isRead]). */
+    internal fun rememberedReadForTest(): Boolean = synchronized(telemetryLock) { rememberedCache.isRead() }
+
+    /** Tests only: how long [loadRememberedSettings] waits for queued saves, for [REMEMBERED_RELOAD_WAIT_MS]. */
+    @Volatile
+    internal var rememberedReloadWaitMsForTest: Long? = null
+
+    /** Tests only: runs in [loadRememberedSettings] as it waits for queued saves (inside that wait's time limit). */
+    @Volatile
+    internal var whileRememberedSavesAwaitedForTest: (suspend () -> Unit)? = null
+
+    /** Tests only: runs in [loadRememberedSettings] just before its database read (a throw fails the read). */
+    @Volatile
+    internal var beforeRememberedReadForTest: (suspend () -> Unit)? = null
 
     /** A Work-In partner's remembered Free Lift weight on an exercise (engine.logSet's partner target), or null. */
     private fun rememberedFreeLiftWeightLb(userId: String, exerciseId: String): Double? =
@@ -7222,6 +7771,33 @@ class SwonalRepository(
             modifierPct = modifierPct, restSeconds = 0, autoWeight = autoRepGoal != null
         )
         return PartnerNextStep(exerciseId, mode, modifierPct) { partnerId -> routineStepWeightFor(partnerId, step) }
+    }
+
+    /**
+     * For a phone's set log in a routine the Companion runs (its body's `autoStep`): the AUTO step the set was
+     * lifted on, its [targetReps] rep goal and its own [mode] and [modifierPct], for [logRemoteSet] to remember the
+     * lift at, as the kiosk's own AUTO sets are. Only the fields [withAutoFieldsLocked] reads matter.
+     */
+    fun companionAutoStep(exerciseId: String, targetReps: Int, mode: String, modifierPct: Int): RoutineStep =
+        RoutineStep(
+            blockIndex = 0, blockType = "STRAIGHT_SET", itemIndex = 0, exerciseId = exerciseId, setNumber = 1,
+            totalSetsInItem = 1, targetReps = targetReps, targetWeightLb = 0.0, mode = mode,
+            modifierPct = modifierPct, restSeconds = 0, autoWeight = true
+        )
+
+    /**
+     * Under [telemetryLock], for a phone's set log while the kiosk shows no routine (the Companion runs it):
+     * [noted], the lift [rememberLoggedLocked] remembered for the set shown, remembered again at [autoStep]'s
+     * rep goal with its Auto-Adjust fields, so the AUTO weight it loads next follows the lift, as after the
+     * kiosk's own AUTO sets. Nothing for another exercise's step, a lift already remembered for a routine step,
+     * or a lifter with Auto-Adjust OFF (their AUTO steps load the step's own weight). Returns the AUTO lift, else
+     * [noted].
+     */
+    private fun rememberCompanionAutoLocked(noted: RememberedLift, autoStep: RoutineStep?, ui: KioskUiState): RememberedLift {
+        if (autoStep == null || !autoStep.autoWeight || ui.routineSteps.isNotEmpty()) return noted
+        if (noted.routineTargetReps != null || autoStep.exerciseId != noted.exerciseId) return noted
+        val auto = withAutoFieldsLocked(noted.copy(routineTargetReps = autoStep.targetReps), autoStep, ui)
+        return if (auto.autoStep) rememberLocked(auto) else noted
     }
 
     /**
@@ -7549,6 +8125,7 @@ class SwonalRepository(
             // The lifter's latest hand weight change as they are published: one after it (a tap while
             // the refresh below waits on the network) is theirs, and no automatic load replaces it.
             var lifterChangeAtPublish = -1L
+            var heldAutoLoadAtPublish = -1L
             val current = try { switchUserMutex.withLock {
                 if (switchUserSeq.get() != seq) return@withLock false
                 // The new lifter's default can change the current exercise's attachment. Loaded
@@ -7607,6 +8184,7 @@ class SwonalRepository(
                     remoteStepLoad?.takeIf { it.userId != nextState.activeUserId.takeIf { id -> id.isNotBlank() }.orEmpty() }
                         ?.let { settleRemoteStepLoad(_telemetryFlow.value, live = false) }
                     lifterChangeAtPublish = lifterWeightChangeSeq.get()
+                    heldAutoLoadAtPublish = heldAutoLoadSeq.get()
                 }
                 afterSwitchPublishedForTest?.invoke()
                 // The held count belongs to the previous user: drop it now, not on the next telemetry frame.
@@ -7678,8 +8256,16 @@ class SwonalRepository(
                         .coerceIn(Units.MIN_WEIGHT_LB, Units.MAX_WEIGHT_LB)
                     // For this lifter only: owed while the board link is down, it doesn't go out
                     // once another lifter is picked ([sendLifterWeight]).
-                    // Not over a weight they set by hand since they were shown ([lifterWeightChangeSeq]).
-                    sendLifterWeight(userId, stillValid = { lifterWeightChangeSeq.get() == lifterChangeAtPublish }) {
+                    // Not over a weight they set by hand since they were shown ([lifterWeightChangeSeq]), nor over a
+                    // held AUTO step's weight that loaded since ([heldAutoLoadSeq]: their records, read by this
+                    // switch's refresh, let it load), nor while their AUTO step is still held at the lowest weight
+                    // ([autoWeightHolds]: no guessed weight before what it waits for is read).
+                    val stillValid = {
+                        lifterWeightChangeSeq.get() == lifterChangeAtPublish &&
+                            heldAutoLoadSeq.get() == heldAutoLoadAtPublish &&
+                            autoWeightHolds.none { it.userId == userId }
+                    }
+                    sendLifterWeight(userId, stillValid = stillValid) {
                         setWeightTracked(suggested, null, null, allowWhileEngaged = false)
                     }
                 }
@@ -8011,6 +8597,8 @@ class SwonalRepository(
         if (_uiStateFlow.value.authRequired) return
         val uid = _uiStateFlow.value.activeUser?.id ?: return
         autoAdjustDesired[uid] = PendingAutoAdjust(autoAdjustToggleVersion.incrementAndGet(), enabled)
+        // Known now: an AUTO step held until it was loads by it
+        loadAutoWeightHeldFor(uid)
         // Only on the screen of the lifter who tapped: a Work-In rotation meanwhile must not show their toggle as
         // the next lifter's (the save still goes to [uid])
         _uiStateFlow.update { if (it.activeUser?.id == uid) it.copy(autoAdjustWeights = enabled) else it }
@@ -9039,6 +9627,9 @@ class SwonalRepository(
      *   [PROMPT_SET_CHANGED].
      * @param prompted the confirmed "No reps counted" prompt's record of the lift that was in hand
      *   when it opened ([RepConfirmTarget.lift]): remembered with the entered count.
+     * @param repsCount the count [repsOverride] was taken from, and the lift released with it, when
+     *   that was read before this call (the release auto-log: at the release, so a lift released
+     *   since doesn't lend it its load); null: the count read here with the held reps.
      */
     private suspend fun logCompletedSetInternal(
         repsOverride: Int? = null,
@@ -9052,7 +9643,8 @@ class SwonalRepository(
         claim: SetClaim? = null,
         setChangedMessage: String? = PROMPT_SET_CHANGED,
         quietIfLoggedSince: SetTap? = null,
-        prompted: RememberedLift? = null
+        prompted: RememberedLift? = null,
+        repsCount: CountedLift? = null
     ) {
         // A claim that no longer matches: says so, unless the set was logged since (see the KDoc).
         fun tellSetChanged() {
@@ -9155,7 +9747,20 @@ class SwonalRepository(
             val step = ui.currentStep
             // The held set count, not telemetry.repCount: the V1 board zeroes that when the weight turns off.
             // Synced to this set first, so a user, step or exercise change since the last frame reads 0.
-            val current = syncSetRepKey(ui)
+            // Read together with the lift released with that count and the load shown: if a later
+            // engagement's rep has replaced the count since the snapshot, the set is logged at that
+            // lift's load, not the snapshot's ([liftAtLog] is from before that count), and remembered as
+            // that lift ([liftAtRead]).
+            var countedAtRead = CountedLift(null)
+            var frameAtRead = telemetry
+            var liftAtRead = liftAtLog
+            val current = synchronized(telemetryLock) {
+                syncSetRepKey(ui).also {
+                    countedAtRead = countedLiftLocked()
+                    frameAtRead = _telemetryFlow.value
+                    liftAtRead = liftAtLogLocked(frameAtRead, ui, liftAtLog.accessory)
+                }
+            }
             if (claim != null &&
                 (current.claim.generation != claim.generation ||
                     !SetRepTracker.isSameWorkout(claim.sessionId, ui.sessionState.activeSessionId))
@@ -9292,9 +9897,9 @@ class SwonalRepository(
             // telemetryLock with the send: an exercise or step change applies under that lock and
             // sends its own weight, so the partner's never goes out over it. Free Lift: still Free
             // Lift on the logged exercise, the logged session still the engine's active one (not the
-            // UI copy: a server session_state can write the server's own over it), the load it was
-            // logged at, and no change applied since (a pick of another exercise and back sent that
-            // one's weight). A routine: the logged step of the same run, with no change asked for or
+            // UI copy: a server session_state can write the server's own over it), the load shown at
+            // the log (the dial, not the lift logged), and no change applied since (a pick of another
+            // exercise and back sent that one's weight). A routine: the logged step of the same run, with no change asked for or
             // applied since. The lifter is checked by the send itself ([sendLifterWeight]).
             val loggedSessionId = sessionId
             val pairAtLog = localEngine.workInRevision()
@@ -9318,10 +9923,24 @@ class SwonalRepository(
                         nowUi.activeExerciseId == loggedExerciseId
                 }
             }
-            // A confirmed "No reps counted" count is for the lift its prompt recorded: logged at
-            // what was in hand then, as it is remembered, even if the target changed while it was open
-            val loggedMode = prompted?.mode ?: telemetry.profileMode
-            val loggedModifierPct = prompted?.modifierPct ?: telemetry.modifierPct
+            // Logged (and remembered) at the load the set was lifted at, even if the target changed since:
+            // a confirmed "No reps counted" count's, the lift its prompt recorded; one logged after the
+            // release (or during a re-grip that has counted nothing), the lift as released; the release
+            // auto-log, the lift released with its reps, also if a newer lift is in hand by the time it
+            // runs. Otherwise (logged mid-lift, or no lift of its own) the snapshot's load. A count that a
+            // later engagement started after the snapshot is logged at that lift: as released with it if
+            // it was released before the count was read, else the load shown then (in hand). A Work-In
+            // partner's load for this set goes out in the same mode and %.
+            val countSinceSnapshot = repsCount == null && current.countId != liftAtLog.countId
+            val lifted = prompted
+                ?: synchronized(telemetryLock) {
+                    val counted = repsCount ?: if (countSinceSnapshot) countedAtRead else liftAtLog.countedLift(current.countId)
+                    releasedLiftForLogLocked(counted, user.id, exercise.id)
+                }
+            val loadShown = if (countSinceSnapshot) frameAtRead else telemetry
+            val loggedWeightLb = lifted?.weightLb ?: loadShown.targetWeightLb
+            val loggedMode = lifted?.mode ?: loadShown.profileMode
+            val loggedModifierPct = lifted?.modifierPct ?: loadShown.modifierPct
             // A routine's next step, for a Work-In partner's weight: the exercise, mode and % they lift
             // next, and its weight for them (a fixed step's typed weight, an AUTO step's for that lifter).
             val partnerNextStep = loggedSteps.getOrNull(loggedIdx + 1)?.let { next ->
@@ -9336,7 +9955,7 @@ class SwonalRepository(
                     setNumber = setNumber,
                     mode = loggedMode,
                     modifierPct = loggedModifierPct,
-                    weightLb = prompted?.weightLb ?: telemetry.targetWeightLb,
+                    weightLb = loggedWeightLb,
                     repsCompleted = reps,
                     restSeconds = restSec,
                     resetReps = endLoggedSet,
@@ -9363,7 +9982,13 @@ class SwonalRepository(
             loggedSetKey = setKeyOf(ui)
             var notedLift: RememberedLift? = null
             synchronized(telemetryLock) {
-                notedLift = rememberLoggedLocked(user.id, exercise, step, telemetry, liftAtLog.accessory, reps, liftAtLog, prompted, genAtLog)
+                // The lift this log recorded, and no other: a released lift it didn't log (another
+                // set's) is not remembered with this set's reps
+                // A count started after the snapshot: that lift, as read with the count
+                val liftLogged = if (countSinceSnapshot) liftAtRead else liftAtLog
+                notedLift = rememberLoggedLocked(
+                    user.id, exercise, step, loadShown, liftAtLog.accessory, reps, liftLogged.withoutReleased(), lifted, genAtLog
+                )
                 // A Work-In rotation loads the partner: the launch restore never moves the screen after it.
                 if (resp.partnerRotation != null) markLaunchRestoreTakenOver()
                 noteFirstSetLoggedLocked(user.id, exercise.id, step)
@@ -9414,9 +10039,7 @@ class SwonalRepository(
             awardSet = AwardCelebrations.SetToCheck.of(ui, user, resp.setLog.sessionId, resp.setLog.id, prEvent)
 
             val effectiveUid = resp.partnerRotation?.rotatedToUserId ?: user.id
-            runCatching { localEngine.getPrs(effectiveUid) }.onSuccess { prs ->
-                _uiStateFlow.update { if (it.activeUser?.id == effectiveUid) it.copy(prs = prs, prsUserId = effectiveUid) else it }
-            }
+            runCatching { localEngine.getPrs(effectiveUid) }.onSuccess { prs -> publishPrs(effectiveUid, prs) }
             runCatching { localEngine.listSessions(effectiveUid) }.onSuccess { sessions ->
                 if (_uiStateFlow.value.activeUser?.id == effectiveUid) {
                     _uiStateFlow.update { it.copy(recentSessions = sessions) }
@@ -9427,11 +10050,13 @@ class SwonalRepository(
             // skipped while the weight is engaged (never change weight under load). Still owed?
             // Compared with what setWeight sends for it: within the daemon's weight range, which the
             // engine's rotation target (5-200 lb) can be outside. In the mode and % the set was logged
-            // at, as the engine's send: a "No reps counted" prompt's, even if the target changed since.
+            // at, as the engine's send (the lift's, even if the target changed since), and owed unless
+            // the load shown is all of it: weight, mode and % (a dial moved to another mode after the
+            // release can show the same weight). Sent as the engine's send is ([deliverableCommand]: in
+            // standard if experimental modes were turned off since).
             val rotation = resp.partnerRotation
-            val rotationLoad = rotation?.let { weightCommandFor(it.targetWeightLb, loggedMode, loggedModifierPct) }
-            val rotationWeightOwed = rotationLoad != null &&
-                _telemetryFlow.value.targetWeightLb != rotationLoad.weightLb
+            val rotationLoad = rotation?.let { deliverableCommand(weightCommandFor(it.targetWeightLb, loggedMode, loggedModifierPct)) }
+            val rotationWeightOwed = rotationLoad != null && !rotationLoad.isShownBy(_telemetryFlow.value)
             // The partner's load for the routine's next step, when it differs from the logged set (another
             // exercise, mode or %: the engine worked it out for that step). Sent only with the advance to
             // that step, in its mode and %, so a step held as logged keeps the partner's load for the
@@ -9511,12 +10136,12 @@ class SwonalRepository(
                 }
                 // The partner's weight can still be owed. Only while the kiosk is still on the set
                 // that was just logged: same exercise and session, still Free Lift, the lifter it
-                // was rotated to, and the load it was logged at. The user may have picked another
+                // was rotated to, and the load shown at the log. The user may have picked another
                 // exercise, a routine, a lifter, a weight or a mode at any point since (while the set
                 // was saving, or during the disengage wait); never put this exercise's partner
                 // weight on their new choice ([loggedSetShown], as for the engine's own send).
                 val stillOnLoggedSet = { onRotatedLifter() && loggedSetShown() }
-                if (rotation != null && rotationWeightOwed && stillOnLoggedSet()) {
+                if (rotation != null && rotationLoad != null && rotationWeightOwed && stillOnLoggedSet()) {
                     if (isWeightCurrentlyEngaged()) {
                         disableWeightAndAwait()
                         if (!stillOnLoggedSet()) return
@@ -9530,8 +10155,10 @@ class SwonalRepository(
                         // Sent, or owed while the board link is down: for the partner rotated to only,
                         // and only while the logged set is still shown, checked with the send under
                         // telemetryLock (an exercise change applies under it, and sends its own weight).
+                        // As it may go out now (deliverableCommand): experimental modes may have been turned off since.
                         sendLifterWeight(rotation.rotatedToUserId, workIn = true, stillValid = stillOnLoggedSet) {
-                            setWeightTracked(rotation.targetWeightLb, loggedMode, loggedModifierPct, allowWhileEngaged = false)
+                            val c = deliverableCommand(rotationLoad)
+                            setWeightTracked(c.weightLb, c.mode, c.modifierPct, allowWhileEngaged = false)
                         }
                     }
                 }
@@ -9575,7 +10202,12 @@ class SwonalRepository(
                     // lifts ([partnerTurn]): the rotation decides it.
                     // Resolved again at the final check below, for whoever lifts then (a lifter switched to
                     // while the set was saved has their own AUTO weight).
-                    var nextStepWeightLb = synchronized(telemetryLock) { routineStepWeightLocked(user.id, nextStep) }
+                    // After a rotation the rotation decides the load: nothing worked out (or held) for the logger
+                    var nextStepWeightLb = if (rotation != null) {
+                        nextStep.targetWeightLb
+                    } else {
+                        synchronized(telemetryLock) { routineStepWeightLocked(user.id, nextStep) }
+                    }
                     fun stepChangesLoad(weightLb: Double): Boolean {
                         val next = weightCommandFor(weightLb, nextStep.mode, nextStep.modifierPct)
                         val current = _telemetryFlow.value
@@ -9636,9 +10268,11 @@ class SwonalRepository(
                                     MotorSend.SENT
                                 }
                                 // For the partner rotated to only.
-                                rotationWeightOwed -> sendLifterWeight(rotation.rotatedToUserId, workIn = true, stillValid = onRotatedLifter) {
+                                rotationLoad != null && rotationWeightOwed -> sendLifterWeight(rotation.rotatedToUserId, workIn = true, stillValid = onRotatedLifter) {
+                                    // As it may go out now: experimental modes may have been turned off since
+                                    val c = deliverableCommand(rotationLoad)
                                     setWeightTracked(
-                                        rotation.targetWeightLb, loggedMode, loggedModifierPct,
+                                        c.weightLb, c.mode, c.modifierPct,
                                         allowWhileEngaged = false, owedIfLinkLost = false
                                     )
                                 }
@@ -9800,6 +10434,10 @@ class SwonalRepository(
      *   same one [save] passes the engine). While the kiosk runs no routine of its own, a rotation's partner gets
      *   their weight for it in its mode and % ([PartnerRotation.nextStepTargetLb]), as the Companion moves on to
      *   it; a step the kiosk holds as logged keeps the load for the logged exercise, as its own held log does.
+     * @param autoStep the AUTO routine step the set was lifted on, when a Companion running a routine names it
+     *   ([companionAutoStep]). If the set is the one shown and the kiosk shows no routine, the lift is also
+     *   remembered at its rep goal for a lifter with Auto-Adjust ON ([rememberCompanionAutoLocked]), so their
+     *   next AUTO set there loads the adjusted weight, as after the kiosk's own AUTO sets.
      * @return failure ([IllegalStateException], its message for the client) when nothing was
      *   logged: another log still running after [LOG_SET_WAIT_MS], or the routine step shown is
      *   already logged for that lifter and waiting to advance. A set numbered other than the
@@ -9818,6 +10456,7 @@ class SwonalRepository(
         userId: String?,
         setNumber: Int,
         partnerNextStep: PartnerNextStep? = null,
+        autoStep: RoutineStep? = null,
         save: suspend (lifterId: String?) -> SetLogResponse
     ): Result<SetLogResponse> {
         // A flag, not the result: the timeout can still fire once the block has returned.
@@ -9940,10 +10579,13 @@ class SwonalRepository(
                         remoteExerciseName = ex.name
                         remoteNoted = rememberLoggedLocked(
                             lifterId, ex, ui.currentStep, liftFrameAtLog, liftAtLog.accessory ?: attachmentOwedFor(ex, ui),
-                            saved.setLog.repsCompleted, liftAtLog, prompted = null, setGenerationAtLog = atLog.generation
+                            saved.setLog.repsCompleted, liftAtLog, loggedLift = null, setGenerationAtLog = atLog.generation
                         )
                         noteFirstSetLoggedLocked(lifterId, ex.id, ui.currentStep)
                     }
+
+                    // A Companion-run routine's AUTO set: also its AUTO weight's memory (the kiosk shows no step).
+                    remoteNoted = remoteNoted?.let { rememberCompanionAutoLocked(it, autoStep, ui) }
                 }
                 if (consumed) {
                     // The set's reps and countdown are used up, in the same locked check that
@@ -11474,6 +12116,9 @@ class SwonalRepository(
 
     companion object {
         const val MAX_COACH_DELTA_LB = LocalAiCoachEngine.MAX_VOICE_DELTA_LB
+
+        /** No count ([SetRepTracker.countId], which starts at 0): no released lift is recorded for one. */
+        private const val NO_COUNT_ID = -1L
 
         /** Stored layouts by user id; one that can't be read is today's layout (and so left out). */
         private fun loadWorkoutLayouts(prefs: SwonalPreferences): Map<String, com.swonal.kiosk.model.WorkoutLayout> =
