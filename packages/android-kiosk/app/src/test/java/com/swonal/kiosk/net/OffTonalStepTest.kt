@@ -2,6 +2,7 @@ package com.swonal.kiosk.net
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.swonal.kiosk.model.AutoAdjust
 import com.swonal.kiosk.model.OffTonal
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.WorkoutBlock
@@ -155,7 +156,8 @@ class OffTonalStepTest {
             vararg items: Pair<String, Double>,
             targetReps: Int = 10,
             mode: String = "standard",
-            modifierPct: Int = 0
+            modifierPct: Int = 0,
+            autoWeight: Boolean = false
         ) {
             awaitTrue("the kiosk confirms the weight off") { repo.weightOffConfirmedForTest() }
             repo.startWorkoutTemplate(
@@ -170,7 +172,7 @@ class OffTonalStepTest {
                             items = listOf(
                                 WorkoutBlockItem(
                                     exerciseId = exerciseId(name), sets = 1, targetReps = targetReps,
-                                    mode = mode, modifierPct = modifierPct, targetWeightLb = lb
+                                    mode = mode, modifierPct = modifierPct, targetWeightLb = lb, autoWeight = autoWeight
                                 )
                             )
                         )
@@ -507,6 +509,26 @@ class OffTonalStepTest {
         repo.logCompletedSet()
         awaitTrue("second prompt") { effects.any { it is KioskEffect.ConfirmReps } }
         assertEquals(30.0, effects.filterIsInstance<KioskEffect.ConfirmReps>().single().offTonal?.suggestedWeightLb)
+    }
+
+    @Test
+    fun `an AUTO off-Tonal step with Auto-Adjust on shows its rep goal and prefills no placeholder weight`() = withRepo {
+        repo.setAutoAdjustWeights(true)
+        awaitTrue("Auto-Adjust on") { repo.uiStateFlow.value.autoAdjustWeights && repo.autoAdjustKnownForTest("u-alex") == true }
+        // The routine builder stores 45 lb on an AUTO item: a placeholder, not a weight anybody chose.
+        startRoutine("Dumbbell Curl" to AutoAdjust.FIXED_DEFAULT_WEIGHT_LB, "Bench Press" to 45.0, targetReps = 12, autoWeight = true)
+        val ui = repo.uiStateFlow.value
+        assertEquals(
+            OffTonal.DialTarget("12", "TARGET REPS"),
+            OffTonal.dialTarget(ui.activeExercise, ui.currentStep, ui.activeAccessory, ui.activeUnit, ui.autoAdjustWeights)
+        )
+        repo.logCompletedSet()
+        awaitTrue("prompt") { effects.any { it is KioskEffect.ConfirmReps } }
+        // No records and nothing entered yet: the lowest weight, never the 45 lb placeholder.
+        assertEquals(
+            KioskEffect.OffTonalEntry(repo.uiStateFlow.value.weightLimits.minLb, "LB", askWeight = true),
+            effects.filterIsInstance<KioskEffect.ConfirmReps>().single().offTonal
+        )
     }
 
     @Test

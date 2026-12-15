@@ -7163,12 +7163,13 @@ class SwonalRepository(
 
     /**
      * Under [telemetryLock]: the "Done off the Tonal" prompt for [lifterId]'s set of [exercise] ([step] in a routine):
-     * prefilled with the weight they last entered for it, else the routine step's own weight, else their best on it,
-     * else the motor's lowest weight. A Bodyweight move doesn't ask for a weight.
+     * prefilled with the weight they last entered for it, else the routine step's own weight (not an AUTO step's
+     * placeholder while Auto-Adjust is on, [OffTonal.stepWeightToPickUp]), else their best on it, else the motor's
+     * lowest weight. A Bodyweight move doesn't ask for a weight.
      */
     private fun offTonalEntryLocked(lifterId: String, exercise: Exercise, step: RoutineStep?): KioskEffect.OffTonalEntry {
         val ui = _uiStateFlow.value
-        val stepWeight = step?.takeIf { it.exerciseId == exercise.id }?.targetWeightLb
+        val stepWeight = step?.takeIf { it.exerciseId == exercise.id }?.let { OffTonal.stepWeightToPickUp(it, autoAdjustKnownOrNull(lifterId)) }
         val best = ui.prs.takeIf { ui.prsUserId == lifterId }?.firstOrNull { it.exerciseId == exercise.id }?.maxWeightLb
         val weightLb = (offTonalLastWeightLb[offTonalKey(lifterId, exercise.id)] ?: stepWeight ?: best?.takeIf { it > 0.0 } ?: ui.weightLimits.minLb)
             .coerceIn(Units.MIN_WEIGHT_LB, Units.MAX_WEIGHT_LB)

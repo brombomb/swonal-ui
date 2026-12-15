@@ -1659,15 +1659,10 @@ class MainActivity : AppCompatActivity() {
         binding.rightCableBar.updateCable(frame.rightCable, unit)
 
         val pr1Rm = ui.activeExercisePr?.oneRepMaxEst
-        // Off the Tonal the dial only ever shows the motor's lowest weight: say so, with the step's own weight as the
-        // one to pick up (dumbbells, a kettlebell), when there is one.
-        val offTonalStep = if (OffTonal.isOffTonal(ui.activeExercise)) ui.currentStep?.takeIf { it.targetWeightLb > 0.0 } else null
         val centerInfo = when {
-            OffTonal.isOffTonal(ui.activeExercise) -> if (offTonalStep != null) {
-                "OFF THE TONAL · TARGET ${Units.formatCompactWeight(offTonalStep.targetWeightLb, unit)} ${if (Units.isKg(unit)) "KG" else "LB"}"
-            } else {
-                "OFF THE TONAL"
-            }
+            // Off the Tonal the dial itself says so ([LoadDialView.setOffTonalTarget]); a % of 1RM of the motor's
+            // lowest weight would mean nothing there, so the line under it is the dial's range.
+            OffTonal.isOffTonal(ui.activeExercise) -> ui.weightLimits.rangeLabel(unit)
             pr1Rm != null && pr1Rm > 0 -> "${((frame.targetWeightLb / pr1Rm) * 100.0).roundToInt()}% 1RM"
             frame.modifierPct > 0 -> "+${frame.modifierPct}% ${frame.profileMode.uppercase(Locale.US)}"
             else -> ui.weightLimits.rangeLabel(unit)
@@ -2089,7 +2084,11 @@ class MainActivity : AppCompatActivity() {
         // 13. Music Dock
         renderMusicDock(ui)
 
-        // 14. Re-sync telemetry & VBT-coupled highlights (cheap due to diff caches)
+        // 14. Off the Tonal: the dial shows the move's target and an OFF THE TONAL badge while the weight is off
+        // (diffed in the view). Then re-sync telemetry & VBT-coupled highlights (cheap due to diff caches)
+        binding.loadDialView.setOffTonalTarget(
+            OffTonal.dialTarget(ui.activeExercise, ui.currentStep, ui.activeAccessory, ui.activeUnit, ui.autoAdjustWeights)
+        )
         renderTelemetryHotPath(telemetry, ui)
         renderVbtHotPath(app.repository.vbtFlow.value, ui)
     }
