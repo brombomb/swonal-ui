@@ -171,8 +171,10 @@ async def handle_ble_event(event: dict) -> None:
             # shows and its set_accessory hasn't landed: engaging now would use the old one (on a
             # HANDLES -> BAR step, with the bar-tilt cutout disarmed). STEP_LOAD_PENDING: an app
             # holds the next step's load (hold_button_engage): engaging now would lift the old
-            # step's weight. toggle_resistance has already tried to send a disengage (the board
-            # latches a button-2 press on by itself). Tell every client why nothing engaged.
+            # step's weight. OFF_TONAL_STEP: an app shows a step done off the Tonal
+            # (off_tonal_step): nothing should engage. toggle_resistance has already tried to send
+            # a disengage (the board latches a button-2 press on by itself). Tell every client why
+            # nothing engaged.
             logger.warning("Button engage refused: %s", exc)
             refusal = {"type": "safety_event", "reason": exc.code, "source": "button"}
             refusal.update(exc.safety_event_fields())
@@ -384,6 +386,8 @@ async def get_health():
         "accessory": motor.active_accessory,
         "expected_accessory": motor.expected_accessory,
         "step_load_hold": motor.step_load_hold,
+        # An app shows an off-Tonal step: button engages are held (off_tonal_step).
+        "off_tonal_step": motor.off_tonal_step_held,
         "rep_count": motor.rep_count,
         "mock_mode": motor.mock_mode,
         # Read-only copy of the configured safety range (safety.minimum/maximum_resistance_lb) so
@@ -564,6 +568,16 @@ async def websocket_endpoint(websocket: WebSocket):
                 # only; the kiosk sends its current value again after every (re)connect.
                 try:
                     motor.set_button_engage_hold(data.get("held"))
+                except ValueError as exc:
+                    await websocket.send_text(
+                        json.dumps({"type": "error", "command": msg_type, "message": str(exc)})
+                    )
+            elif msg_type == "off_tonal_step":
+                # Opt-in: the step this app shows is done off the Tonal (dumbbells, bodyweight).
+                # While held, a handle / bar button press can't engage. A separate hold from
+                # hold_button_engage (each is set and cleared on its own). No reply unless invalid.
+                try:
+                    motor.set_off_tonal_step(data.get("held"))
                 except ValueError as exc:
                     await websocket.send_text(
                         json.dumps({"type": "error", "command": msg_type, "message": str(exc)})

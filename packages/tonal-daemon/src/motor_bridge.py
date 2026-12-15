@@ -598,6 +598,27 @@ class StepLoadPendingRefused(ButtonEngageHeld):
         )
 
 
+class OffTonalStepRefused(ButtonEngageHeld):
+    """A Smart Handle / Bar button press asked to engage while an app shows an off-Tonal step.
+
+    Raised while an app has said, with ``set_off_tonal_step(True)``, that the step it shows is
+    done away from the Tonal (dumbbells, bodyweight): nothing should engage then. A
+    ButtonEngageHeld (code OFF_TONAL_STEP), so a refused press is handled as any held press:
+    toggle_resistance sends a disengage first (the board latches a button-2 press on by itself)
+    and the daemon broadcasts the refusal. Its own hold, apart from step_load_hold: each is set
+    and cleared by its own command. The app's own engage is not held (the kiosk refuses its own
+    Weight On on such a step).
+    """
+
+    code = "OFF_TONAL_STEP"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Refused: the step shown is done off the Tonal, so a handle button doesn't turn the "
+            "weight on"
+        )
+
+
 class DisengageOnRetiredLinkError(RuntimeError):
     """A disengage write returned after its link was retired (link loss, or a release to Stock
     mode): it says nothing about the current link, so it never counts as off."""
@@ -1691,6 +1712,10 @@ class MotorBridge:
         # load, so a handle / bar button press can't engage. In memory only: a daemon restart
         # clears it, and the kiosk sends its current value again after every (re)connect.
         self.step_load_hold = False
+        # Opt-in (set_off_tonal_step, WS off_tonal_step): an app shows a step done off the Tonal,
+        # so a handle / bar button press can't engage. Its own flag, set and cleared apart from
+        # step_load_hold. In memory only, like it: the kiosk sends it again on every connection.
+        self.off_tonal_step_held = False
         lock_path = daemon_cfg.get("maintenance_lock_path")
         if isinstance(lock_path, str):
             lock_path = lock_path.strip()
@@ -4545,9 +4570,10 @@ class MotorBridge:
         """Toggle weight ON/OFF and return resulting enabled state.
 
         ``from_button`` marks a Smart Handle / Bar button press. Such a press is refused
-        (ButtonEngageHeld) if it would engage while an app holds button engages for a pending
-        step load (StepLoadPendingRefused) or an app's declared expected attachment differs from
-        the active one (ButtonEngageRefused); checked again under the command lock, so a
+        (ButtonEngageHeld) if it would engage while an app shows an off-Tonal step
+        (OffTonalStepRefused), holds button engages for a pending step load
+        (StepLoadPendingRefused) or an app's declared expected attachment differs from the active
+        one (ButtonEngageRefused); checked again under the command lock, so a
         declaration or hold that lands while the press waits for the lock still holds it. A
         refused press also sends a disengage, under the lock, so a latch the board set on by
         itself for that press doesn't stay on. Turning the weight off is never refused. Without
@@ -4877,13 +4903,17 @@ class MotorBridge:
                 self._bar_tilt_start_time = None
 
     def _check_button_engage_allowed(self) -> None:
-        """Raise StepLoadPendingRefused while an app holds button engages for a pending step
-        load, else ButtonEngageRefused while a declared expected attachment isn't the active one.
+        """Raise OffTonalStepRefused while an app shows an off-Tonal step, else
+        StepLoadPendingRefused while an app holds button engages for a pending step load, else
+        ButtonEngageRefused while a declared expected attachment isn't the active one.
 
-        The hold is checked first: the kiosk also declares the attachment of the step load it
-        owes, and that attachment only lands with the load, so the hold, not the attachment, is
-        what the lifter needs to hear about.
+        The off-Tonal hold is checked first: no step load or attachment landing would make an
+        engage right on a step done off the Tonal, so that is what the lifter needs to hear about.
+        The step-load hold comes before the attachment: the kiosk also declares the attachment of
+        the step load it owes, and that attachment only lands with the load.
         """
+        if self.off_tonal_step_held:
+            raise OffTonalStepRefused()
         if self.step_load_hold:
             raise StepLoadPendingRefused()
         expected = self.expected_accessory
@@ -4985,6 +5015,29 @@ class MotorBridge:
             state["superseded"] = seq != self._expected_seq
         return state
 
+    def set_off_tonal_step(self, held: object) -> None:
+        """An app shows a step done off the Tonal (``held`` True), or no longer does (False).
+
+        Opt-in: until an app sets it, button presses engage as before. While set, a Smart Handle /
+        Bar press that would engage is refused (OffTonalStepRefused), with the disengage every
+        held press sends; one that turns the weight off, ``emergency_stop`` and an app's own
+        enable / toggle are not (the app refuses its own Weight On on such a step). Applied at
+        once, so a press already waiting for the command lock is held too (it checks again under
+        the lock). Changes no weight, mode or attachment, and leaves set_button_engage_hold's
+        step-load hold alone. Kept in memory only: a daemon restart clears it, and the kiosk sends
+        it again on every new connection. It survives a client disconnect, like the step-load
+        hold. Anything but a bool raises ValueError and leaves it unchanged.
+        """
+        if not isinstance(held, bool):
+            raise ValueError("held must be true or false")
+        if held != self.off_tonal_step_held:
+            logger.info(
+                "Off-Tonal step %s: button engages %s",
+                "shown" if held else "cleared",
+                "held" if held else "no longer held for it",
+            )
+        self.off_tonal_step_held = held
+
     def _load_expected_accessory(self) -> Optional[str]:
         """The declaration kept from before a daemon restart, if any.
 
@@ -5053,8 +5106,10 @@ class MotorBridge:
             "active_accessory": self.active_accessory,
             # Whether a button press would be held now, for either reason.
             "button_engage_held": (expected is not None and expected != self.active_accessory)
-            or self.step_load_hold,
+            or self.step_load_hold
+            or self.off_tonal_step_held,
             "step_load_hold": self.step_load_hold,
+            "off_tonal_step": self.off_tonal_step_held,
             "weight_enabled": self.weight_enabled,
             "persisted": self._expected_persisted,
         }
