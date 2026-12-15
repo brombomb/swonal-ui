@@ -20,10 +20,13 @@ object Units {
     /** The lowest modifier % [clampModifierPctForMode] sets for a mode with a modifier. */
     const val MIN_MODIFIER_PCT = 5
 
-    /** The highest modifier % the motor command applies for eccentric, smart_flex and the experimental modes. */
+    /**
+     * The highest modifier % the motor command applies for eccentric and smart_flex (alone or with an assist)
+     * and the experimental modes.
+     */
     const val MAX_MODIFIER_PCT = 60
 
-    /** The highest modifier % the motor command applies for chains. */
+    /** The highest modifier % the motor command applies for chains (alone or with an assist). */
     const val MAX_CHAINS_MODIFIER_PCT = 100
 
     fun isKg(unit: String): Boolean = unit.equals("KG", ignoreCase = true)

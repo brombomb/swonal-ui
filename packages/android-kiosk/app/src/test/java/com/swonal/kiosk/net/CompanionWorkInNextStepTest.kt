@@ -202,7 +202,7 @@ class CompanionWorkInNextStepTest {
         strings = [
             // A mode the kiosk doesn't know, a % out of range, an experimental mode not opted into, and
             // combinations that aren't one of the six combined modes (Standard + assist is written as the
-            // assist alone; an experimental mode never combines)
+            // assist alone; an experimental mode never combines; the weight mode comes first)
             """"mode":"warp","modifierPct":0""",
             """"mode":"chains","modifierPct":150""",
             """"mode":"perturbation","modifierPct":20""",
