@@ -13697,8 +13697,9 @@ def _fake_ble():
 
 
 def _hw_bridge(ctrl, tmp_path=None) -> MotorBridge:
-    """A live-mode bridge on a fake controller. Pass tmp_path for a test that declares an attachment,
-    so the declaration is written there and not to the device path (/data/local/...)."""
+    """A live-mode bridge on a fake controller. Its device files (arm cache, declaration, firmware
+    record, maintenance lock) default into the test's tmp_path (conftest.py); passing tmp_path
+    names the declaration's file explicitly."""
     config = make_test_config(mock_mode=False, watchdog_timeout_sec=60.0)
     if tmp_path is not None:
         config["daemon"]["expected_accessory_path"] = str(tmp_path / "expected-accessory.json")
@@ -14636,3 +14637,124 @@ async def test_disengage_after_refused_press_never_raises(monkeypatch, tmp_path,
     finally:
         bridge.end_engage_block("mode switch to Custom")
         await _stop_loop(bridge)
+
+
+async def test_refused_press_during_a_port_release_is_not_queued_behind_it(monkeypatch, tmp_path):
+    """CodeRabbit on #315: release_port() (a switch to Stock, or shutdown) holds the command lock
+    through its own disengage and the port close, and the close can wait behind a running write.
+    A press refused by the switch's hold meanwhile used to queue its disengage behind the release,
+    where it found the port closed and wrote nothing, and the clients heard of the press only
+    once the release ended. Now nothing is queued: the refusal and the press are broadcast at once,
+    and the release's own disengage stays the only write."""
+    bridge, ctrl, log, broadcasts = await _refused_press_bridge(monkeypatch, "mode_switch", tmp_path)
+    closing, finish_close = threading.Event(), threading.Event()
+    real_close = ctrl.close
+
+    def close():
+        closing.set()
+        if not finish_close.wait(10.0):
+            raise RuntimeError("test never let the close finish")
+        real_close()
+
+    ctrl.close = close
+    mark = len(log)
+    release = asyncio.ensure_future(bridge.release_port())
+    try:
+        assert await _wait_for(closing.is_set)
+        assert bridge._cmd_lock.locked()
+        assert _motor_writes(log, "ctrl", mark) == ["disable_resistance"]  # the release's own
+        await asyncio.wait_for(daemon_main.handle_ble_event(dict(HANDLE_TOGGLE)), 1.0)
+        assert not release.done()  # told while the release still held the lock
+        assert [b.get("reason") for b in broadcasts if b.get("type") == "safety_event"] == [
+            "MODE_SWITCH_IN_PROGRESS"
+        ]
+        assert broadcasts[-1] == HANDLE_TOGGLE
+        finish_close.set()
+        await asyncio.wait_for(release, 5.0)
+        await asyncio.sleep(0.1)  # a disengage queued behind the release would run now
+        assert _motor_writes(log, "ctrl", mark) == ["disable_resistance", "close"]
+        assert bridge.state == "STOCK_MODE" and bridge.weight_enabled is False
+        assert bridge._port_releases == 0
+    finally:
+        finish_close.set()
+        bridge.end_engage_block("mode switch to Custom")
+        await _settle(release)
+        await _stop_loop_if_running(bridge)
+
+
+async def test_refused_press_is_not_queued_behind_a_release_waiting_for_the_lock(
+    monkeypatch, tmp_path
+):
+    """The same once the release has been asked for but still waits for the command lock: a
+    disengage asked for after it would run after it (the lock is first come, first served), on a
+    closed port. The release, once it has the lock, sends the one disengage."""
+    bridge, _ctrl, log, broadcasts = await _refused_press_bridge(monkeypatch, "mode_switch", tmp_path)
+    await bridge._cmd_lock.acquire()  # an earlier command still running
+    mark = len(log)
+    release = asyncio.ensure_future(bridge.release_port())
+    try:
+        await asyncio.sleep(0)
+        assert bridge._port_releases == 1 and not release.done()
+        await asyncio.wait_for(daemon_main.handle_ble_event(dict(HANDLE_TOGGLE)), 1.0)
+        assert _motor_writes(log, "ctrl", mark) == []
+        assert [b.get("reason") for b in broadcasts if b.get("type") == "safety_event"] == [
+            "MODE_SWITCH_IN_PROGRESS"
+        ]
+        assert broadcasts[-1] == HANDLE_TOGGLE
+        bridge._cmd_lock.release()
+        await asyncio.wait_for(release, 5.0)
+        await asyncio.sleep(0.1)
+        assert _motor_writes(log, "ctrl", mark) == ["disable_resistance", "close"]
+        assert bridge.state == "STOCK_MODE" and bridge.weight_enabled is False
+        assert bridge._port_releases == 0
+    finally:
+        if not release.done() and bridge._cmd_lock.locked():
+            bridge._cmd_lock.release()
+        bridge.end_engage_block("mode switch to Custom")
+        await _settle(release)
+        await _stop_loop_if_running(bridge)
+
+
+async def test_refused_press_after_a_cancelled_release_is_answered_again(monkeypatch, tmp_path):
+    """A release cancelled while it waits for the lock is no longer counted: the port stays open,
+    so the next refused press gets its disengage as before."""
+    bridge, ctrl, log, _broadcasts = await _refused_press_bridge(monkeypatch, "mode_switch", tmp_path)
+    await bridge._cmd_lock.acquire()
+    release = asyncio.ensure_future(bridge.release_port())
+    try:
+        await asyncio.sleep(0)
+        assert bridge._port_releases == 1
+        release.cancel()
+        await _settle(release)
+        assert release.cancelled() and bridge._port_releases == 0
+        bridge._cmd_lock.release()
+        mark = len(log)
+        await asyncio.wait_for(daemon_main.handle_ble_event(dict(HANDLE_TOGGLE)), 3.0)
+        assert _motor_writes(log, "ctrl", mark) == ["disable_resistance"]
+        assert bridge.state == "IDLE_WEIGHT_OFF" and bridge._controller is ctrl
+    finally:
+        if bridge._cmd_lock.locked():
+            bridge._cmd_lock.release()
+        bridge.end_engage_block("mode switch to Custom")
+        await _stop_loop(bridge)
+
+
+def test_live_bridges_in_tests_keep_their_device_files_in_tmp(tmp_path):
+    """CodeRabbit on #315: a hardware-mode bridge on a fake controller uses the device paths
+    unless told otherwise; conftest.py points every default into the test's tmp_path."""
+    ctrl = LinkFakeController("c", [])
+    try:
+        bridge = MotorBridge(make_test_config(mock_mode=False), controller=ctrl)
+        for path in (
+            bridge._arm_cache_path,
+            bridge._expected_accessory_path,
+            bridge._firmware_record_path,
+            bridge._maintenance_lock_path,
+        ):
+            assert tmp_path in path.parents, path
+        bridge._save_cached_arm_positions(
+            motor_bridge_mod.ArmPositions(height={"left": 5, "right": 5})
+        )
+        assert bridge._arm_cache_path.exists()
+    finally:
+        ctrl.close()

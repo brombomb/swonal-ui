@@ -170,7 +170,9 @@ async def handle_ble_event(event: dict) -> None:
         except ModeSwitchEngageRefused as exc:
             # A mode switch is under way (the motor is being handed over): engages are held until
             # it finishes. The board may have engaged by itself on the press: turn it off first,
-            # then tell every client why the press did nothing.
+            # then tell every client why the press did nothing. (Never queued behind a release of
+            # the port to Stock mode, which sends its own disengage: see
+            # disengage_after_refused_press().)
             logger.warning("Button engage refused: %s", exc)
             await motor.disengage_after_refused_press()
             await _broadcast_payload(
@@ -205,7 +207,8 @@ async def handle_ble_event(event: dict) -> None:
             if action == "toggle_weight":
                 # Any other refused press (FAULT, the maintenance lock, a WEIGHT OFF that came
                 # first) or a failed toggle: the board may have engaged by itself on it, so answer
-                # it with a disengage too. Sends nothing while the link is lost or read-only.
+                # it with a disengage too. Sends nothing while the link is lost or read-only, or
+                # while the port is being released to Stock mode (the release sends its own).
                 await motor.disengage_after_refused_press()
     await _broadcast_payload(json.dumps(event))
 

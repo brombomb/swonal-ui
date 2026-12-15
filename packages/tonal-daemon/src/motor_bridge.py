@@ -588,6 +588,10 @@ def _boot_id() -> Optional[str]:
 # kept, so a warm link (the board already streaming, which never announces) can be checked against
 # it. Next to the arm-position and expected-accessory files. See _verify_link_firmware().
 DEFAULT_FIRMWARE_RECORD_PATH = "/data/local/swonal-motor-firmware.json"
+# The arm-position cache and the expected-accessory declaration on hardware, when the config
+# names no daemon.arm_cache_path / daemon.expected_accessory_path (--mock keeps neither).
+DEFAULT_ARM_CACHE_PATH = "/data/local/swonal-arm-positions.json"
+DEFAULT_EXPECTED_ACCESSORY_PATH = "/data/local/swonal-expected-accessory.json"
 # How the firmware on the current motor link was verified (/health "firmware_verified_by").
 FIRMWARE_VERIFIED_BY_ANNOUNCEMENT = "announcement"
 FIRMWARE_VERIFIED_BY_LAST_COLD_START = "last_cold_start"
@@ -1861,6 +1865,10 @@ class MotorBridge:
         self.maintenance_locked = False
         # Reasons engages are held for (begin_engage_block): a mode switch. Disengages still run.
         self._engage_blocks: list[str] = []
+        # release_port() calls in progress, counted from the call (before the release queues for
+        # _cmd_lock) until it returns. A refused button press's disengage is not queued behind
+        # one (see disengage_after_refused_press()).
+        self._port_releases = 0
         # Start at the configured minimum, not a fixed 45 lb: a handle/bar press right after the
         # daemon starts (or the board engaging on its own) must not apply a weight nobody chose.
         # This is only the daemon's record: the board keeps the last profile it was sent, so every
@@ -1877,7 +1885,7 @@ class MotorBridge:
         daemon_cfg = config.get("daemon", {})
         expected_path = daemon_cfg.get("expected_accessory_path")
         if expected_path is None and not self.mock_mode:
-            expected_path = "/data/local/swonal-expected-accessory.json"
+            expected_path = DEFAULT_EXPECTED_ACCESSORY_PATH
         self._expected_accessory_path: Optional[Path] = (
             Path(expected_path) if expected_path else None
         )
@@ -2047,9 +2055,7 @@ class MotorBridge:
         # are registered on.
         self._frame_callback_ctrl: Any = None
         self._arm_cache_path = Path(
-            config.get("daemon", {}).get(
-                "arm_cache_path", "/data/local/swonal-arm-positions.json"
-            )
+            config.get("daemon", {}).get("arm_cache_path", DEFAULT_ARM_CACHE_PATH)
         )
         self._hardware_arm_positions = self._load_cached_arm_positions()
         self._last_saved_arm_key = ""
@@ -5107,6 +5113,70 @@ class MotorBridge:
                 await self._enable_resistance_unlocked()
             return self.weight_enabled
 
+    async def disengage_after_refused_press(self) -> bool:
+        """Answer a Smart Handle / Bar press whose engage was refused with a disengage.
+
+        The motor board toggles its latch by itself on a handle button-2 press (see
+        _is_accessory_button_press), whatever the daemon decides. An accepted press is answered
+        with the daemon's own toggle, so the two agree; a refused one (a mode switch's hold,
+        FAULT, the maintenance lock) used to send nothing, and the firmware's
+        own engage then stood until the uncommanded-engage guard's grace period ended (~0.5 s,
+        felt on a Tonal V1 at the end of a switch to Custom). A refused press leaves the weight
+        off (or, after a failed write, in FAULT as possibly on) as far as the daemon is
+        concerned, so a disengage only makes the board agree. It changes nothing the daemon has
+        recorded (hold_on, as a held cutoff's stop): in FAULT the weight stays counted as possibly
+        on (the telemetry fail-safe's, or an unconfirmed switch disengage's), until a disengage
+        that is confirmed, or a client's own WEIGHT OFF, clears it. A press held by an app
+        (ButtonEngageHeld: an owed attachment or step load) is not answered here:
+        toggle_resistance() has already tried to send and confirm its disengage
+        (_disengage_after_held_press_unlocked()). Known race (errs safe): an
+        explicit enable that takes the command lock between the refusal and this disengage is
+        turned off at the board while the record still reads it on; the next toggle is a WEIGHT
+        OFF.
+
+        Best effort and never raises: the caller is the button handler, which still has to tell
+        the clients. Sends nothing where a write can't help: a lost link (the reconnect
+        disengages first; waiting for the lock behind that reconnect would only delay the
+        broadcast) and a read-only link
+        (swolectl refuses disable too, which would put an idle bridge in FAULT). During a
+        bring-up on a usable link the disengage goes past the lock (disable_resistance()), and
+        a mode switch never holds disengages, so this can't wait on the switch. Nor is one
+        queued behind a release of the port (release_port(), Stock handoff or shutdown, from
+        the call on): the release sends its own disengage under the lock and then closes the
+        port, so a disengage queued behind it (the lock is first come, first served) would
+        normally find no port to write to, and would only hold back the broadcast until the
+        release ends (the close can wait behind a running write). While the release holds the
+        lock no loop stop starts (_loop_stops_blocked), so the uncommanded-engage guard doesn't
+        act either: a latch the board sets on a press after the release's write is left to the
+        Stock app, as it was when the queued disengage found the port closed. Where the release
+        keeps the port: if it is cancelled while it waits for the lock, the uncommanded-engage
+        guard turns off a latch the press set (if the telemetry loop is running); if it stops for
+        a telemetry-loop stall exit, the process exits within LOOP_STALL_EXIT_GRACE_SEC and the
+        restart disengages first. The bring-up bypass, if usable when the press comes, still goes
+        first; it is not checked again later (a bring-up holding the lock sends and confirms its
+        own disengage, and the release follows it).
+
+        Returns True if a disengage was sent.
+        """
+        if self._link_lost and not self.mock_mode:
+            logger.warning("Refused press: motor board link lost, no disengage sent")
+            return False
+        if self._read_only_link():
+            logger.info("Refused press: read-only motor link, no disengage sent")
+            return False
+        if self._port_releases and not self._can_preempt_bring_up():
+            logger.info(
+                "Refused press: the motor port is being released (it sends its own disengage), "
+                "no disengage queued behind it"
+            )
+            return False
+        try:
+            await self.disable_resistance(hold_on=True)
+        except Exception as exc:
+            logger.critical("Disengage after a refused button press FAILED: %s", exc)
+            return False
+        return True
+
     async def _disengage_after_held_press_unlocked(self) -> None:
         """Disengage after a refused button engage (caller holds _cmd_lock).
 
@@ -5386,41 +5456,6 @@ class MotorBridge:
             if tap is not None:
                 tap.stop()
 
-    async def disengage_after_refused_press(self) -> bool:
-        """Answer a Smart Handle / Bar press whose engage was refused with a disengage.
-
-        The motor board toggles its latch by itself on a handle button-2 press (see
-        _is_accessory_button_press), whatever the daemon decides. An accepted press is answered
-        with the daemon's own toggle, so the two agree; a refused one (a mode switch's hold, an
-        owed attachment, FAULT, the maintenance lock) used to send nothing, and the firmware's
-        own engage then stood until the uncommanded-engage guard's grace period ended (~0.5 s,
-        felt on a Tonal V1 at the end of a switch to Custom). A refused press leaves the weight
-        off (or, after a failed write, in FAULT as possibly on) as far as the daemon is
-        concerned, so a disengage only makes the board agree.
-
-        Best effort and never raises: the caller is the button handler, which still has to tell
-        the clients. Sends nothing where a write can't help: a lost link (the board drops
-        resistance when it stops hearing the host, and the reconnect disengages first; waiting
-        for the lock behind that reconnect would only delay the broadcast) and a read-only link
-        (swolectl refuses disable too, which would put an idle bridge in FAULT). During a
-        bring-up on a usable link the disengage goes past the lock (disable_resistance()), and
-        a mode switch never holds disengages, so this can't wait on the switch.
-
-        Returns True if a disengage was sent.
-        """
-        if self._link_lost and not self.mock_mode:
-            logger.warning("Refused press: motor board link lost, no disengage sent")
-            return False
-        if self._read_only_link():
-            logger.info("Refused press: read-only motor link, no disengage sent")
-            return False
-        try:
-            await self.disable_resistance()
-        except Exception as exc:
-            logger.critical("Disengage after a refused button press FAILED: %s", exc)
-            return False
-        return True
-
     async def set_accessory(self, accessory: str, require_disengaged: bool = False) -> None:
         """Set the selected accessory (HANDLES, BAR, ROPE, ANKLE_STRAPS, BODYWEIGHT).
 
@@ -5571,7 +5606,6 @@ class MotorBridge:
         finally:
             if tap is not None:
                 tap.stop()
->>>>>>> 143bb824 (fix(daemon): disengage and hold engages for the whole mode switch)
 
     async def set_expected_accessory(
         self, accessory: Optional[str], owner: Optional[str] = None
@@ -7156,6 +7190,17 @@ class MotorBridge:
 
     async def release_port(self) -> None:
         """Disengage motor power, stop telemetry loop, and release serial port for Stock mode / shutdown."""
+        # Counted from here, with no await before the release takes its place in the _cmd_lock
+        # queue: a refused button press's disengage asked for after this point would only queue
+        # behind the release (see disengage_after_refused_press()).
+        self._port_releases += 1
+        try:
+            await self._release_port()
+        finally:
+            self._port_releases -= 1
+
+    async def _release_port(self) -> None:
+        """release_port(), counted in _port_releases by its caller."""
         async with self._cmd_lock:
             # No loop stop is started while the release runs, and one waiting for the lock (none
             # is writing: this holds it) is cancelled, also one queued during the release's own
