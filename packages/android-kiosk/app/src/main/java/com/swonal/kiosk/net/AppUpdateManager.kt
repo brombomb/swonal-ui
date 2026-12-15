@@ -286,7 +286,7 @@ object AppUpdateManager {
     /** The startup recovery of a pending install, one per process at a time ([recoverPendingInstall]). */
     internal val pendingInstallRecovery = PendingInstall.SingleFlight()
 
-    /** Orders the startup recovery's lock until reboot against an update's final unlock. */
+    /** Orders the startup recovery's lock until reboot against an update's admission and final unlock. */
     private val rebootLockClaim = PendingInstall.RebootLockClaim()
 
     /** True until [recoverPendingInstall] has settled an earlier process's install. Main thread. */
@@ -1282,8 +1282,14 @@ object AppUpdateManager {
         }
         // An earlier process's install must be settled first (its pm install may still be running).
         awaitPendingInstallRecovery()
-        if (!isUpdateInProgress.compareAndSet(false, true)) {
-            return@withContext UpdateInstallResult.Failed("An update is already in progress")
+        // Under the gate a startup recovery's lock until reboot takes ([rebootLockClaim]).
+        when (rebootLockClaim.admitUpdate { isUpdateInProgress.compareAndSet(false, true) }) {
+            PendingInstall.UpdateAdmission.ADMITTED -> Unit
+            PendingInstall.UpdateAdmission.ALREADY_RUNNING ->
+                return@withContext UpdateInstallResult.Failed("An update is already in progress")
+            PendingInstall.UpdateAdmission.LOCKED_UNTIL_REBOOT -> return@withContext UpdateInstallResult.Failed(
+                com.swonal.kiosk.util.DevicePower.LOCKED_UNTIL_REBOOT_MESSAGE, retryable = false
+            )
         }
         // A Restart / Shut Down owns the motor maintenance lock while it runs, or may be pending until
         // the startup restore is applied. Each side sets its own flag before checking the other's, so
@@ -1745,7 +1751,7 @@ object AppUpdateManager {
             if (!keepLockForRelaunch) {
                 // Never while a startup recovery holds the motor locked until reboot ([rebootLockClaim]).
                 withContext(NonCancellable) {
-                    rebootLockClaim.release(
+                    rebootLockClaim.finishUpdate(
                         unlock = {
                             if (maintenanceLockAttempted && !keepLockUntilRestart) {
                                 setDaemonMaintenanceLock(localDaemonUrl, locked = false)
@@ -1779,6 +1785,20 @@ object AppUpdateManager {
     }
 
     /**
+     * The fallback system installer's end, when the user came back without the install replacing
+     * this process: unlocks the motor (unless a startup recovery holds it locked until reboot) and
+     * clears update ownership, under the same gate as [downloadAndInstall]'s own end.
+     */
+    suspend fun finishFallbackInstall(localDaemonUrl: String) {
+        withContext(NonCancellable) {
+            rebootLockClaim.finishUpdate(
+                unlock = { setDaemonMaintenanceLock(localDaemonUrl, locked = false) },
+                finished = { isUpdateInProgress.set(false) }
+            )
+        }
+    }
+
+    /**
      * Call at startup on the main thread, before anything may release the motor maintenance lock.
      * Settles an install a previous process left pending ([PendingInstall]), reading and writing
      * its records on [Dispatchers.IO], then acting on the main thread:
@@ -1787,7 +1807,8 @@ object AppUpdateManager {
      *   new tree; or, if the record was already handed over to the reboot lock, the record is
      *   cleared (the install committed, and the persisted marker keeps the motor locked);
      * - the old APK (or an unreadable one) runs, in the same boot: `pm install` may still be
-     *   running, so the motor is locked until reboot here, and the persisted marker that
+     *   running, so the motor is locked until reboot here (unless an update or handoff started
+     *   after the first check: then the record read is left to it), and the persisted marker that
      *   `restoreLockedUntilReboot` reads is saved; the record stays, marked handed over, as the
      *   evidence that the install may still commit. So the relaunch fallback alarm is kept armed,
      *   as for an unsettled install in this process, here and in any later process of this boot.
@@ -1833,10 +1854,11 @@ object AppUpdateManager {
             // Only the record inspected above: never a newer install's.
             PendingInstall.Startup.CLEAR -> withContext(Dispatchers.IO) { PendingInstall.clearIfUnchanged(store, raw) }
             PendingInstall.Startup.LOCK_UNTIL_REBOOT -> {
-                // Re-checked under the gate an update's final unlock takes: an update that started after
-                // the check above may have written the record read here, and must not unlock under this lock.
+                // Re-checked under the gate an update's admission and final unlock take: an update that
+                // started after the check above may have written the record read here, and must not
+                // unlock under this lock.
                 if (!rebootLockClaim.claim { isUpdateInProgress.get() || daemonHandoffInProgress.get() }) {
-                    Log.w(TAG, "An update started while the pending install was read; leaving that record to it")
+                    Log.w(TAG, "An update or daemon handoff started while the pending install was read; leaving that record to it")
                     return
                 }
                 Log.e(TAG, "An earlier kiosk process didn't settle its update; keeping the motor locked until reboot")

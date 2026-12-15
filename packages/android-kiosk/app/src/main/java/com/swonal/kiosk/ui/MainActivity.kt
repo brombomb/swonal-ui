@@ -381,13 +381,7 @@ class MainActivity : AppCompatActivity() {
         // release the maintenance lock and clear update ownership.
         if (com.swonal.kiosk.net.AppUpdateManager.pendingFallbackInstall.compareAndSet(true, false)) {
             lifecycleScope.launch {
-                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                    com.swonal.kiosk.net.AppUpdateManager.setDaemonMaintenanceLock(
-                        app.prefs.localDaemonUrl,
-                        locked = false
-                    )
-                    com.swonal.kiosk.net.AppUpdateManager.isUpdateInProgress.set(false)
-                }
+                com.swonal.kiosk.net.AppUpdateManager.finishFallbackInstall(app.prefs.localDaemonUrl)
             }
         }
         scheduleAutoUpdateCheck()

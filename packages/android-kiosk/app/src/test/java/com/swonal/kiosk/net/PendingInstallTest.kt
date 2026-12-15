@@ -501,14 +501,14 @@ class PendingInstallTest {
 
     @Test
     fun `a recovery doesn't lock until reboot while an update runs, and that update still unlocks`() = runVirtual {
-        val rebootLock = java.util.concurrent.atomic.AtomicBoolean(false)
+        val rebootLock = AtomicBoolean(false)
         val claim = PendingInstall.RebootLockClaim(rebootLock)
         val events = mutableListOf<String>()
 
         // The update was admitted after the recovery's first check: the record it read may be the update's own.
         assertFalse(claim.claim(busy = { true }))
         assertFalse(rebootLock.get())
-        claim.release(unlock = { events += "unlock" }, finished = { events += "update done" })
+        claim.finishUpdate(unlock = { events += "unlock" }, finished = { events += "update done" })
         assertEquals(listOf("unlock", "update done"), events)
 
         // With nothing running, the recovery claims the lock until reboot.
@@ -518,25 +518,25 @@ class PendingInstallTest {
 
     @Test
     fun `an update that ends after a recovery locked the motor until reboot doesn't unlock it`() = runVirtual {
-        val rebootLock = java.util.concurrent.atomic.AtomicBoolean(false)
+        val rebootLock = AtomicBoolean(false)
         val claim = PendingInstall.RebootLockClaim(rebootLock)
         val events = mutableListOf<String>()
 
         // The recovery's re-check passed before the update was admitted; the update fails cleanly later.
         assertTrue(claim.claim(busy = { false }))
-        claim.release(unlock = { events += "unlock" }, finished = { events += "update done" })
+        claim.finishUpdate(unlock = { events += "unlock" }, finished = { events += "update done" })
         assertEquals(listOf("update done"), events)
         assertTrue(rebootLock.get())
     }
 
     @Test
     fun `a recovery claim waits for an update's unlock in flight, then sees the update gone`() = runVirtual {
-        val claim = PendingInstall.RebootLockClaim(java.util.concurrent.atomic.AtomicBoolean(false))
+        val claim = PendingInstall.RebootLockClaim(AtomicBoolean(false))
         val events = mutableListOf<String>()
         var updateRunning = true
         coroutineScope {
             launch {
-                claim.release(
+                claim.finishUpdate(
                     unlock = { delay(500); events += "unlock acknowledged" },
                     finished = { updateRunning = false; events += "update done" }
                 )
@@ -549,6 +549,52 @@ class PendingInstallTest {
         }
         // The lock until reboot is asked for after the update's unlock, so it is the newest state.
         assertEquals(listOf("unlock acknowledged", "update done", "recovery claimed=true at 500"), events)
+    }
+
+    @Test
+    fun `no update is admitted while a recovery holds the motor locked until reboot`() = runVirtual {
+        val rebootLock = AtomicBoolean(false)
+        val claim = PendingInstall.RebootLockClaim(rebootLock)
+        val updateRunning = AtomicBoolean(false)
+        val admit = { updateRunning.compareAndSet(false, true) }
+
+        assertEquals(PendingInstall.UpdateAdmission.ADMITTED, claim.admitUpdate(admit))
+        assertEquals(PendingInstall.UpdateAdmission.ALREADY_RUNNING, claim.admitUpdate(admit))
+        claim.finishUpdate(unlock = {}, finished = { updateRunning.set(false) })
+
+        assertTrue(claim.claim(busy = { updateRunning.get() }))
+        assertEquals(PendingInstall.UpdateAdmission.LOCKED_UNTIL_REBOOT, claim.admitUpdate(admit))
+        assertFalse(updateRunning.get(), "a refused update never set its in-progress flag")
+    }
+
+    @Test
+    fun `the update's admission and end, and the startup lock until reboot, go through the gate`() {
+        fun source(path: String) = File("src/main/java/com/swonal/kiosk/$path").readText().replace("\r\n", "\n")
+        val manager = source("net/AppUpdateManager.kt")
+
+        // The only admission of an update is under the gate.
+        assertEquals(1, Regex(Regex.escape("isUpdateInProgress.compareAndSet(false, true)")).findAll(manager).count())
+        assertTrue(manager.contains("rebootLockClaim.admitUpdate { isUpdateInProgress.compareAndSet(false, true) }"))
+
+        // downloadAndInstall's final unlock is sent only from inside finishUpdate.
+        val finallyStart = manager.indexOf("            // Settled (failed, refused before pm install, or handed to the reboot lock)")
+        val finallyBlock = manager.substring(finallyStart, manager.indexOf("\n    }\n", finallyStart))
+        assertEquals(1, Regex("locked = false").findAll(finallyBlock).count(), finallyBlock)
+        assertTrue(finallyBlock.indexOf("rebootLockClaim.finishUpdate(") in 0 until finallyBlock.indexOf("locked = false"), finallyBlock)
+        assertFalse(finallyBlock.contains("isUpdateInProgress.set(false)\n            }"), "cleared outside the gate")
+
+        // The startup recovery claims the lock until reboot before it acts on it, and sets the flag only there.
+        val lockBranch = manager.substringAfter("PendingInstall.Startup.LOCK_UNTIL_REBOOT -> {")
+            .substringBefore("PendingInstall.Startup.HANDOFF ->")
+        val claimAt = lockBranch.indexOf("rebootLockClaim.claim {")
+        assertTrue(claimAt in 0 until lockBranch.indexOf("power.actionInProgress.set(true)"), lockBranch)
+        assertFalse(lockBranch.contains("installRebootLock.set(true)"), lockBranch)
+
+        // The fallback installer's end unlocks through the same gate.
+        val fallback = source("ui/MainActivity.kt").substringAfter("pendingFallbackInstall.compareAndSet(true, false)")
+            .substringBefore("scheduleAutoUpdateCheck()")
+        assertTrue(fallback.contains("AppUpdateManager.finishFallbackInstall("), fallback)
+        assertFalse(fallback.contains("locked = false"), fallback)
     }
 
     @Test

@@ -429,26 +429,39 @@ internal object PendingInstall {
 
     /**
      * Orders the startup recovery's lock until reboot ([Startup.LOCK_UNTIL_REBOOT]) against an
-     * update's final unlock, so the update can't undo that lock. A recovery that checked for a
-     * running update just before one started may read that update's own record and decide to lock
-     * the motor until reboot; the update, ending after that, would still unlock the daemon under
-     * the reboot lock until the keeper took it again. Both sides run under one [Mutex]:
+     * update's admission and its final unlock, so an update can't undo that lock. A recovery that
+     * checked for a running update just before one started may read that update's own record and
+     * decide to lock the motor until reboot; the update, ending after that, would still unlock the
+     * daemon under the reboot lock until the keeper took it again. All three steps run under one
+     * [Mutex]:
      * - [claim] sets [installRebootLock] only if no update or handoff is running ([busy]);
-     * - [release] sends the update's unlock only while [installRebootLock] is clear, and marks the
-     *   update finished before the gate opens, so a later [claim] sees it gone.
-     * An update admitted after a claim (its admission checks run before the recovery sets
-     * `actionInProgress`) therefore never unlocks: [installRebootLock] stays set until reboot.
+     * - [admitUpdate] admits an update only while [installRebootLock] is clear;
+     * - [finishUpdate] sends the update's unlock only while [installRebootLock] is clear, and marks
+     *   the update finished before the gate opens, so a later [claim] sees it gone.
+     * So no update runs, or unlocks, under a claimed lock. [installRebootLock] stays set for the rest
+     * of this process; the persisted marker carries the lock across processes.
      */
     class RebootLockClaim(private val installRebootLock: AtomicBoolean = PendingInstall.installRebootLock) {
         private val gate = Mutex()
 
         /** Takes the install reboot lock unless [busy]; returns whether it was taken. */
         suspend fun claim(busy: () -> Boolean): Boolean = gate.withLock {
-            if (busy()) false else true.also { installRebootLock.set(true) }
+            if (busy()) return@withLock false
+            installRebootLock.set(true)
+            true
+        }
+
+        /** An update's admission: [tryAdmit] (its in-progress flag) runs only if the motor isn't locked until reboot. */
+        suspend fun admitUpdate(tryAdmit: () -> Boolean): UpdateAdmission = gate.withLock {
+            when {
+                installRebootLock.get() -> UpdateAdmission.LOCKED_UNTIL_REBOOT
+                tryAdmit() -> UpdateAdmission.ADMITTED
+                else -> UpdateAdmission.ALREADY_RUNNING
+            }
         }
 
         /** An update's end: [unlock] unless the motor is locked until reboot, then always [finished]. */
-        suspend fun release(unlock: suspend () -> Unit, finished: () -> Unit) {
+        suspend fun finishUpdate(unlock: suspend () -> Unit, finished: () -> Unit) {
             gate.withLock {
                 try {
                     if (!installRebootLock.get()) unlock()
@@ -458,6 +471,9 @@ internal object PendingInstall {
             }
         }
     }
+
+    /** What [RebootLockClaim.admitUpdate] decided. */
+    enum class UpdateAdmission { ADMITTED, ALREADY_RUNNING, LOCKED_UNTIL_REBOOT }
 
     /** What a Restart / Shut Down that didn't take the device down does with the lock and the engage block. */
     enum class PowerCleanup {
