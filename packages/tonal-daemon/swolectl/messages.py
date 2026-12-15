@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import struct
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum, IntEnum
 try:
     from enum import StrEnum
@@ -71,6 +71,22 @@ _EXPERIMENTAL_ROM_FLAGS: dict[ResistanceMode, int] = {
 
 EXPERIMENTAL_RESISTANCE_MODES: frozenset[ResistanceMode] = frozenset(_EXPERIMENTAL_ROM_FLAGS)
 
+# Spotter and drop set (the daemon's `burnout`) as flags on top of a weight mode. The flags
+# and drop-set fields are the ones for_mode writes for SPOTTER and DROP_SET alone.
+_SPOTTER_FLAGS = 0x0040
+_DROP_SET_FLAGS = 0x0080
+_DROP_SET_UNKNOWN_06 = 8000
+_DROP_SET_UNKNOWN_08 = 800
+_ASSIST_MODES = frozenset({ResistanceMode.SPOTTER, ResistanceMode.DROP_SET})
+_ASSIST_BASE_MODES = frozenset(
+    {
+        ResistanceMode.BASIC,
+        ResistanceMode.CHAINS,
+        ResistanceMode.ECCENTRIC,
+        ResistanceMode.SMART_FLEX,
+    }
+)
+
 
 @dataclass(frozen=True)
 class ResistanceProfile:
@@ -109,24 +125,45 @@ class ResistanceProfile:
         *,
         intensity_percent: float = 25.0,
         allow_experimental: bool = False,
+        assist: ResistanceMode | None = None,
     ) -> ResistanceProfile:
         """Build one of the known advanced-mode profiles.
 
         ``intensity_percent`` is converted to an added load relative to the
         base resistance. Chains supports 0-100%; Eccentric, Smart Flex, and
         experimental ROM curve modes support 0-60%.
+
+        ``assist`` (SPOTTER or DROP_SET) adds that mode's flags (and, for
+        DROP_SET, its unknown_06/unknown_08 values) to the profile of ``mode``,
+        which must then be BASIC, CHAINS, ECCENTRIC or SMART_FLEX. Base and
+        modifiers, so the peak, stay the weight mode's. Any other combination
+        raises ValueError.
         """
+        if assist is not None:
+            if not isinstance(assist, ResistanceMode) or assist not in _ASSIST_MODES:
+                raise ValueError(f"unsupported assist mode: {assist!r}")
+            if not isinstance(mode, ResistanceMode) or mode not in _ASSIST_BASE_MODES:
+                raise ValueError(f"{assist.value} cannot be combined with {mode!r}")
+            profile = cls.for_mode(pounds, mode, intensity_percent=intensity_percent)
+            if assist is ResistanceMode.SPOTTER:
+                return replace(profile, flags=profile.flags | _SPOTTER_FLAGS)
+            return replace(
+                profile,
+                unknown_06=_DROP_SET_UNKNOWN_06,
+                unknown_08=_DROP_SET_UNKNOWN_08,
+                flags=profile.flags | _DROP_SET_FLAGS,
+            )
         base = cls.basic(pounds).base_tenths_lb
         if mode is ResistanceMode.BASIC:
             return cls(base_tenths_lb=base)
         if mode is ResistanceMode.SPOTTER:
-            return cls(base_tenths_lb=base, flags=0x0040)
+            return cls(base_tenths_lb=base, flags=_SPOTTER_FLAGS)
         if mode is ResistanceMode.DROP_SET:
             return cls(
                 base_tenths_lb=base,
-                unknown_06=8000,
-                unknown_08=800,
-                flags=0x0080,
+                unknown_06=_DROP_SET_UNKNOWN_06,
+                unknown_08=_DROP_SET_UNKNOWN_08,
+                flags=_DROP_SET_FLAGS,
             )
         if mode in EXPERIMENTAL_RESISTANCE_MODES and not allow_experimental:
             raise ValueError(
