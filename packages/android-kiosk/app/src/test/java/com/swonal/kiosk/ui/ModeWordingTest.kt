@@ -68,4 +68,16 @@ class ModeWordingTest {
         assertEquals("Standard — Constant resistance through the full range of motion", ModeWording.description("standard", 0))
         assertEquals("Standard — Constant resistance through the full range of motion", ModeWording.description("unknown", 0))
     }
+
+    @Test
+    fun `a combined mode says what its weight mode adds, never the Standard text`() {
+        assertEquals("Chains — Progressively adds up to +80% as you extend the cables", ModeWording.description("chains+burnout", 80))
+        assertEquals("Eccentric — Adds +25% extra load during the lowering phase", ModeWording.description("eccentric+spotter", 25))
+        assertEquals("Smart Flex — Adds up to +40% extra load through the rep", ModeWording.description("smart_flex+burnout", 40))
+        assertEquals("CHAINS EXTRA LOAD", ModeWording.modifierLabel("chains+spotter"))
+        assertEquals("SMART FLEX EXTRA LOAD", ModeWording.modifierLabel("smart_flex+burnout"))
+        // Single Spotter / Burnout and strings that are not a combined mode keep their own text.
+        assertEquals("Spotter — Automatically reduces weight if you slow down or stall mid-rep", ModeWording.description("spotter", 0))
+        assertEquals("Standard — Constant resistance through the full range of motion", ModeWording.description("perturbation+spotter", 25))
+    }
 }
