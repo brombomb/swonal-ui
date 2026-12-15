@@ -36,6 +36,15 @@ import {
  */
 export const SYNC_PROTOCOL_VERSION = 1;
 
+const LEGACY_DEMO_SEED_USER_IDS = new Set([
+  '11111111-1111-4111-8111-111111111111',
+  '22222222-2222-4222-8222-222222222222',
+]);
+
+function isUntouchedDemoSeedUser(id: string, updatedAtMs: number): boolean {
+  return LEGACY_DEMO_SEED_USER_IDS.has(id) && updatedAtMs <= 1;
+}
+
 type BroadcastFn = (payload: Record<string, unknown>) => void;
 
 const SyncUserSchema = z.object({
@@ -394,6 +403,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
           acceptedCounts.users += 1;
         };
         for (const u of bundle.users) {
+          if (isUntouchedDemoSeedUser(u.id, u.updatedAtMs)) continue;
           const existing = await tx.user.findUnique({ where: { id: u.id } });
           const deletedAt = u.deletedAtMs ? new Date(u.deletedAtMs) : null;
           if (!existing) {
@@ -917,7 +927,9 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
     return {
       syncProtocolVersion: SYNC_PROTOCOL_VERSION,
       serverTimeMs,
-      users: [...users, ...lifterUsers].map((u) => ({
+      users: [...users, ...lifterUsers]
+        .filter((u) => !isUntouchedDemoSeedUser(u.id, u.updatedAt.getTime()))
+        .map((u) => ({
         id: u.id,
         name: u.name,
         avatarColor: u.avatarColor,

@@ -28,7 +28,6 @@ import { ZodError } from 'zod';
 import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { prisma } from './db';
-import { seedDatabase } from '../../prisma/seed';
 import { reconcileExerciseCatalog } from './services/exerciseCatalog';
 import { runStartupSchemaUpgrades } from './services/schemaUpgrade';
 import { LiveHeartRateStore } from './services/heartRate';
@@ -131,16 +130,8 @@ export async function createSwonalServer(
     console.error('[catalog] exercise catalog reconcile failed:', err);
   }
 
-  // Auto-seed demo profiles only in standalone/kiosk server mode.
-  // In sync-hub mode (Docker Home/Cloud Sync Hub), keep the database clean with only the built-in
-  // exercise catalog (already reconciled above) so default demo users (Alex & Taylor) never
-  // pollute or overwrite real Tonal lifter profiles on first sync.
-  if (serverConfig.SWONAL_SERVER_MODE !== 'sync-hub') {
-    const existingUsers = await prisma.user.count();
-    if (existingUsers === 0) {
-      await seedDatabase(prisma);
-    }
-  }
+  // Never auto-seed dummy profiles (Alex & Taylor) on startup. Built-in exercises are already
+  // reconciled above via reconcileExerciseCatalog(); tests/dev can invoke prisma/seed.ts explicitly.
 
   await sessionCoordinator.selectFallbackIfMissing(prisma);
 

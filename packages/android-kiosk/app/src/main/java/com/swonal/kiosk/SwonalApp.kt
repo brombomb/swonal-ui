@@ -85,8 +85,8 @@ class SwonalApp : Application(), ImageLoaderFactory {
             prefs = prefs,
             tlsConfig = tlsConfig,
             localDbPath = localDbFile.absolutePath,
-            // Demo profiles, routines and PRs; the built-in exercises come from the catalog.
-            seedCatalogJson = readAsset("seed/seed_catalog.json"),
+            // Built-in exercises come from ExerciseCatalog; do not auto-seed demo profiles or routines.
+            seedCatalogJson = null,
             exerciseCatalogJson = readAsset(com.swonal.kiosk.db.ExerciseCatalog.ASSET_PATH),
             exerciseLegacySeedJson = readAsset(com.swonal.kiosk.db.ExerciseCatalog.LEGACY_ASSET_PATH)
         )
