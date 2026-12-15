@@ -67,8 +67,21 @@ class BootSequence(private val host: Host) {
             host.launchKiosk()
         }
 
-        val probe = host.su(BootPlanner.daemonProbeCommand())
-        val daemon = BootPlanner.parseDaemonProbe(probe.exitCode, probe.stdout, probe.timedOut)
+        var probe = host.su(BootPlanner.daemonProbeCommand())
+        var daemon = BootPlanner.parseDaemonProbe(probe.exitCode, probe.stdout, probe.timedOut)
+        // On Tonal V1, Magisk can still be initializing shortly after BOOT_COMPLETED and block the
+        // first su call past ROOT_COMMAND_TIMEOUT_MS. Retry on timeout before concluding root is unavailable.
+        var probeAttempt = 1
+        while (daemon == DaemonPresence.UNKNOWN && probe.timedOut && probeAttempt < MAX_DAEMON_PROBE_ATTEMPTS) {
+            host.warn(
+                "Root daemon probe timed out (attempt $probeAttempt/$MAX_DAEMON_PROBE_ATTEMPTS); " +
+                    "waiting ${DAEMON_PROBE_RETRY_PAUSE_MS} ms for Magisk and retrying"
+            )
+            host.pause(DAEMON_PROBE_RETRY_PAUSE_MS)
+            probeAttempt++
+            probe = host.su(BootPlanner.daemonProbeCommand())
+            daemon = BootPlanner.parseDaemonProbe(probe.exitCode, probe.stdout, probe.timedOut)
+        }
         if (daemon == DaemonPresence.UNKNOWN) {
             host.error(
                 "Root shell probe for the Swonal daemon failed (timedOut=${probe.timedOut} after " +
@@ -134,5 +147,10 @@ class BootSequence(private val host: Host) {
             !result.isSuccess -> host.warn("Boot command exited ${result.exitCode}: $command (${result.stderr})")
         }
         return result
+    }
+
+    companion object {
+        internal const val MAX_DAEMON_PROBE_ATTEMPTS = 3
+        internal const val DAEMON_PROBE_RETRY_PAUSE_MS = 5_000L
     }
 }

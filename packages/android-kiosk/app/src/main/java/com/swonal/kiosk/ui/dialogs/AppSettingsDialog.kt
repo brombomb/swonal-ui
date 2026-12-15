@@ -73,7 +73,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
     private var liveDiagStatusTv: TextView? = null
     private var liveSyncStatusTv: TextView? = null
     private var latestVersionTv: TextView? = null
-    private var liveOutdatedDaemonBanner: TextView? = null
+    private var liveOutdatedDaemonBanner: View? = null
     // Live value of the active profile's Auto-Complete Set timer row (Tab 0)
     private var liveAutoCompleteTimerTv: TextView? = null
     private var liveAutoAdjustTv: TextView? = null
@@ -1736,6 +1736,48 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         bodyContainer.addView(card)
     }
 
+    private fun triggerBundledDaemonSync(button: TextView) {
+        if (repo.isWeightCurrentlyEngaged()) {
+            Toast.makeText(
+                requireContext(),
+                "Disengage weight before syncing the motor daemon",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+        val originalText = button.text
+        button.isEnabled = false
+        button.text = "Syncing daemon…"
+        val appContext = requireContext().applicationContext
+        viewLifecycleOwner.lifecycleScope.launch {
+            val outcome = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.swonal.kiosk.receiver.BootReceiver.deployBundledDaemon(appContext, force = true)
+            }
+            if (!isAdded) return@launch
+            button.isEnabled = true
+            button.text = originalText
+            val msg = when (outcome) {
+                com.swonal.kiosk.receiver.DaemonDeployer.Outcome.DEPLOYED ->
+                    "Motor daemon updated and restarting — wait a few seconds for reconnect"
+                com.swonal.kiosk.receiver.DaemonDeployer.Outcome.BOOT_SCRIPT_INSTALLED ->
+                    "Motor daemon boot script updated and restarting"
+                com.swonal.kiosk.receiver.DaemonDeployer.Outcome.UP_TO_DATE ->
+                    "Motor daemon is already up to date with this APK"
+                com.swonal.kiosk.receiver.DaemonDeployer.Outcome.NO_PYTHON ->
+                    "Termux Python 3 not found — run install-device.sh first"
+                com.swonal.kiosk.receiver.DaemonDeployer.Outcome.MISSING_DEPENDENCIES ->
+                    "Termux Python dependencies missing — run install-device.sh --sync"
+                else -> "Daemon sync failed (check Root / Magisk permissions)"
+            }
+            Toast.makeText(requireContext(), msg, Toast.LENGTH_LONG).show()
+            if (outcome == com.swonal.kiosk.receiver.DaemonDeployer.Outcome.DEPLOYED ||
+                outcome == com.swonal.kiosk.receiver.DaemonDeployer.Outcome.UP_TO_DATE
+            ) {
+                repo.setExperimentalModesEnabled(app.prefs.experimentalModesEnabled)
+            }
+        }
+    }
+
     private fun renderExperimentalModesCard() {
         val p = palette
         val d = resources.displayMetrics.density
@@ -1781,21 +1823,33 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         })
         card.addView(warningBox)
 
-        val outdatedBanner = TextView(requireContext()).apply {
-            text = "Motor daemon (tonal-daemon) update required: the running daemon on this Tonal does not yet support experimental resistance profiles. Install the latest App Update above (which now syncs tonal-daemon) or run ./scripts/install-device.sh --sync."
-            textSize = 13f
-            setTextColor(p.criticalText)
-            setLineSpacing(dpf(2f), 1f)
+        val outdatedBox = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.VERTICAL
             background = p.criticalBannerDrawable(d, 12f, interactive = false)
-            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setPadding(dp(14), dp(12), dp(14), dp(12))
             visibility = if (repo.uiStateFlow.value.daemonExperimentalModesUnsupported) View.VISIBLE else View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(12) }
         }
-        liveOutdatedDaemonBanner = outdatedBanner
-        card.addView(outdatedBanner)
+        outdatedBox.addView(TextView(requireContext()).apply {
+            text = "Motor daemon (tonal-daemon) update required: the running daemon on this Tonal does not yet support experimental resistance profiles."
+            textSize = 13f
+            setTextColor(p.criticalText)
+            setLineSpacing(dpf(2f), 1f)
+        })
+        lateinit var syncDaemonBtn: TextView
+        syncDaemonBtn = makePillButton("Sync Local Daemon Now", active = true) {
+            triggerBundledDaemonSync(syncDaemonBtn)
+        }
+        syncDaemonBtn.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            dp(48)
+        ).apply { topMargin = dp(10) }
+        outdatedBox.addView(syncDaemonBtn)
+        liveOutdatedDaemonBanner = outdatedBox
+        card.addView(outdatedBox)
 
         fun statusText(enabled: Boolean) = if (enabled) "Enabled (Opted In)" else "Disabled"
         var enabled = app.prefs.experimentalModesEnabled
@@ -2010,6 +2064,15 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             motorValueTv.text = onOff(takeOver)
         }
         card.addView(motorRow)
+        lateinit var manualSyncBtn: TextView
+        manualSyncBtn = makePillButton("Sync Local Motor Daemon", active = false) {
+            triggerBundledDaemonSync(manualSyncBtn)
+        }
+        manualSyncBtn.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            dp(48)
+        ).apply { topMargin = dp(10) }
+        card.addView(manualSyncBtn)
         addDescription(
             "On: if the Swonal daemon is installed, disable the stock motor service (com.riptlabs.mcb.service) " +
                 "and stock Tonal app, and make /dev/ttyACM0 root-only so the daemon drives the motor without background " +
