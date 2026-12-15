@@ -383,6 +383,20 @@ would never reach the server or other devices.
     `workingMaxWeightLb` only when there is none. The stored record is used only where the lifter
     has no counted set (one with a rep) of the exercise, deleted or not, on the server and the
     kiosk, so a 0-rep set logged as such doesn't hide a seeded record.
+  - A stored record whose counted sets are all deleted is removed, so it stops showing and
+    travelling: on the kiosk after a History change or a pull (for the pairs whose sets it changed
+    and every pulled record), on the server after a push (for the pairs in its workouts and every
+    pushed record), each after its record merge, so a device that still holds the old record can't
+    bring it back. A record with live sets is raised to them, created if missing, and never lowered
+    (the MAX merge would raise it again from any peer); readers use live sets instead. So a workout
+    that comes back (a History Undo, a workout in progress that refused a pulled deletion, one made
+    active again) gets its record back: the kiosk raises its own and marks it for sync, and the
+    server rebuilds its own from the pushed workout. A seeded record the lifter has since logged and
+    then deleted every counted set of goes too (readers already ignored it once a counted set
+    existed).
+  - Known limit: an older kiosk or server keeps such a record (readers on an updated device ignore
+    it). An older kiosk sends it again only if it logs a new record on that exercise, and an updated
+    receiver then keeps it only while that exercise has a live set.
   - Known limit: a set edited down to 0 reps stops counting, so if it was the lifter's only counted
     set of the exercise, the stored (only-up) record serves as the working weight again. Nothing
     makes such an edit: the kiosk's History refuses reps outside 1–500 and the server has no editor,
@@ -413,7 +427,9 @@ would never reach the server or other devices.
     preset, the MCP profile resource and strength history, the AI coach) come from live sets like the
     kiosk's (`liveRecords`): the stored record only where the lifter has no counted set of the
     exercise, deleted or not. `get_workout_history` still counts a stored record older than a workout
-    as "before" (seeded records), unless the lifter deleted a counted set of that exercise.
+    as "before" (seeded records), unless the lifter deleted or edited a counted set of that exercise.
+    A set logged over REST is a "new PR" against the live record before it, not the stored one. An
+    open web page shows these once it reloads its data (sync doesn't push a refresh to it).
   - Deleting an exercise (REST and kiosk) counts only live sets: one whose sets were all deleted can
     be deleted. It is only marked, like every exercise delete, so its deleted sets keep pointing at a
     stored row and sync still carries their marks. An Undo or a newer edit from another device can

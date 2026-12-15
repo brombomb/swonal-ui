@@ -131,8 +131,13 @@ export async function liveRecords(
   db: Prisma.TransactionClient,
   userId: string,
   exerciseIds?: readonly string[],
+  /** A set to leave out, e.g. one just logged, for the record as it stood before it. */
+  excludeSetId?: string,
 ): Promise<LiveRecord[]> {
-  const counted = countedSetsOf(userId, exerciseIds);
+  const counted = {
+    ...countedSetsOf(userId, exerciseIds),
+    ...(excludeSetId ? { id: { not: excludeSetId } } : {}),
+  } satisfies Prisma.SetLogWhereInput;
   const live = await db.setLog.findMany({
     where: { ...counted, ...LIVE_SET },
     select: { exerciseId: true, weightLb: true, repsCompleted: true, timestamp: true },
@@ -194,24 +199,123 @@ export async function liveRecords(
     .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime());
 }
 
+/** Ids per query: keeps each IN list well under SQLite's bound-parameter limit. */
+const ID_CHUNK = 500;
+
+function chunks<T>(items: readonly T[]): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += ID_CHUNK) out.push(items.slice(i, i + ID_CHUNK));
+  return out;
+}
+
+/** Each lifter's exercises among [pairs], deduplicated. */
+function exercisesByLifter(pairs: Iterable<readonly [userId: string, exerciseId: string]>): Map<string, string[]> {
+  const byUser = new Map<string, Set<string>>();
+  for (const [userId, exerciseId] of pairs) {
+    const set = byUser.get(userId) ?? new Set<string>();
+    set.add(exerciseId);
+    byUser.set(userId, set);
+  }
+  return new Map(Array.from(byUser, ([userId, ids]) => [userId, Array.from(ids)]));
+}
+
 /**
- * The exercises (of [exerciseIds]) the lifter has a deleted counted set of: a deleted set, or one in
- * a deleted workout. Their stored records may have been raised by those sets.
+ * Brings the stored PersonalRecord of each (lifter, exercise) in [pairs] in line with the lifter's
+ * counted sets here, like the kiosk does after History changes and pulls:
+ *  - all of them deleted (deleted sets, or sets in deleted workouts): the record is removed, so it
+ *    stops showing and travelling;
+ *  - a live one: the record is raised to the live best (created if missing, e.g. after another
+ *    device removed it and the workout came back), never lowered: sync keeps the higher of two, so a
+ *    lower value would come back from any peer, and readers use [liveRecords] anyway;
+ *  - none at all: left as it is (seeded, or its sets haven't arrived).
+ * Run after a push's records are merged, so a device still holding the old record can't bring it back.
  */
-export async function exercisesWithDeletedSets(
+export async function reconcileStoredRecords(
+  tx: Prisma.TransactionClient,
+  pairs: Iterable<readonly [userId: string, exerciseId: string]>,
+): Promise<void> {
+  for (const [userId, exerciseIds] of exercisesByLifter(pairs)) {
+    for (const ids of chunks(exerciseIds)) {
+      const sets = await tx.setLog.findMany({
+        where: countedSetsOf(userId, ids),
+        select: {
+          exerciseId: true,
+          weightLb: true,
+          repsCompleted: true,
+          deletedAtMs: true,
+          session: { select: { deletedAtMs: true } },
+        },
+      });
+      const counted = new Set<string>();
+      const live = new Map<string, { maxWeightLb: number; oneRepMaxEst: number }>();
+      for (const s of sets) {
+        counted.add(s.exerciseId);
+        if (s.deletedAtMs != null || s.session.deletedAtMs != null) continue;
+        const e1rm = estimateOneRepMaxLb(s.weightLb, s.repsCompleted);
+        const best = live.get(s.exerciseId);
+        live.set(s.exerciseId, {
+          maxWeightLb: Math.max(best?.maxWeightLb ?? 0, s.weightLb),
+          oneRepMaxEst: Math.max(best?.oneRepMaxEst ?? 0, e1rm),
+        });
+      }
+      const stored = new Map(
+        (await tx.personalRecord.findMany({ where: { userId, exerciseId: { in: ids } } })).map((pr) => [pr.exerciseId, pr]),
+      );
+      for (const exerciseId of ids) {
+        const best = live.get(exerciseId);
+        const row = stored.get(exerciseId);
+        if (best) {
+          if (!row) {
+            await tx.personalRecord.create({ data: { userId, exerciseId, ...best } });
+          } else if (best.maxWeightLb > row.maxWeightLb || best.oneRepMaxEst > row.oneRepMaxEst) {
+            await tx.personalRecord.update({
+              where: { id: row.id },
+              data: {
+                maxWeightLb: Math.max(row.maxWeightLb, best.maxWeightLb),
+                oneRepMaxEst: Math.max(row.oneRepMaxEst, best.oneRepMaxEst),
+              },
+            });
+          }
+        } else if (row && counted.has(exerciseId)) {
+          await tx.personalRecord.delete({ where: { id: row.id } });
+        }
+      }
+    }
+  }
+}
+
+/**
+ * The exercises (of [exerciseIds]) whose stored record a History change may have raised past the
+ * lifter's live sets: one with a counted set that was deleted (or is in a deleted workout) or edited
+ * (its revision is later than its own time: logging stamps both the same, an edit stamps after).
+ * The stored record only goes up, so it can't follow such a change.
+ */
+export async function exercisesWithChangedSets(
   db: Prisma.TransactionClient,
   userId: string,
   exerciseIds: readonly string[],
 ): Promise<Set<string>> {
-  if (exerciseIds.length === 0) return new Set();
-  const rows = await db.setLog.groupBy({
-    by: ['exerciseId'],
-    where: {
-      AND: [
-        countedSetsOf(userId, exerciseIds),
-        { OR: [{ deletedAtMs: { not: null } }, { session: { deletedAtMs: { not: null } } }] },
-      ],
-    },
-  });
-  return new Set(rows.map((r) => r.exerciseId));
+  const out = new Set<string>();
+  for (const ids of chunks(exerciseIds)) {
+    const rows = await db.setLog.findMany({
+      where: {
+        AND: [
+          countedSetsOf(userId, ids),
+          {
+            OR: [
+              { deletedAtMs: { not: null } },
+              { session: { deletedAtMs: { not: null } } },
+              { revisionMs: { not: null } },
+            ],
+          },
+        ],
+      },
+      select: { exerciseId: true, deletedAtMs: true, revisionMs: true, timestamp: true, session: { select: { deletedAtMs: true } } },
+    });
+    for (const r of rows) {
+      const edited = r.revisionMs != null && r.revisionMs > r.timestamp.getTime();
+      if (r.deletedAtMs != null || r.session.deletedAtMs != null || edited) out.add(r.exerciseId);
+    }
+  }
+  return out;
 }

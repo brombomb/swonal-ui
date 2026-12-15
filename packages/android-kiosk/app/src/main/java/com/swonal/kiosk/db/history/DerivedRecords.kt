@@ -5,6 +5,8 @@ import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.model.Exercise
 import com.swonal.kiosk.model.PersonalRecord
+import com.swonal.kiosk.util.IsoTime
+import java.util.UUID
 
 // Derived values for the kiosk's older readers (overload hint, partner start weight, main-screen PR
 // badge, AI coach, post-workout summary), so an edited or deleted set stops counting locally.
@@ -109,6 +111,63 @@ internal fun SwonalDatabase.derivedPrsUnlocked(c: SQLiteConnection, userId: Stri
 
     val exercises = exercisesByIdUnlocked(c, out.map { it.exerciseId })
     return out.map { it.copy(exercise = exercises[it.exerciseId]) }.sortedByDescending { it.updatedAt }
+}
+
+/**
+ * Brings the stored personal_records of each (lifter, exercise) in [pairs] in line with its live sets
+ * after History or a pull changed them. The stored row is merged with MAX in sync, so it is never
+ * lowered here (every reader uses [derivedPrsUnlocked]); but a row whose counted sets are all deleted
+ * now is removed, so it stops travelling and the other side, which removes its own when the
+ * deletion reaches it, isn't handed it back. With [raise] (a change made here: History edit, delete
+ * or undo) a row below the live record is raised and marked for sync, so an undo puts back the row
+ * its delete removed, here and, through the push, on the server. A pull only removes: the server
+ * keeps its own rows in line. A row with no counted sets behind it (seeded, or synced without its
+ * sets) is left as it is.
+ */
+internal fun SwonalDatabase.reconcileStoredRecordsUnlocked(
+    c: SQLiteConnection,
+    pairs: Collection<Pair<String, String>>,
+    raise: Boolean
+) {
+    for ((userId, exerciseId) in pairs) {
+        // Null: no live counted set, and either no stored row or counted sets that are all deleted
+        // (with no counted set at all, the stored row comes back as is).
+        val live = derivedPrsUnlocked(c, userId, exerciseId).firstOrNull()
+        if (live == null) {
+            c.prepare("DELETE FROM personal_records WHERE user_id = ? AND exercise_id = ?").useStmt { s ->
+                s.bindText(1, userId)
+                s.bindText(2, exerciseId)
+                s.step()
+            }
+            continue
+        }
+        if (!raise) continue
+        val nowMs = System.currentTimeMillis()
+        c.prepare(
+            """
+            INSERT INTO personal_records(id, user_id, exercise_id, one_rep_max_est, max_weight_lb, updated_at, updated_at_ms, dirty_sync)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)
+            ON CONFLICT(user_id, exercise_id) DO UPDATE SET
+                one_rep_max_est = MAX(personal_records.one_rep_max_est, excluded.one_rep_max_est),
+                max_weight_lb = MAX(personal_records.max_weight_lb, excluded.max_weight_lb),
+                updated_at = excluded.updated_at,
+                updated_at_ms = MAX(personal_records.updated_at_ms, excluded.updated_at_ms),
+                dirty_sync = 1
+            WHERE excluded.one_rep_max_est > personal_records.one_rep_max_est
+               OR excluded.max_weight_lb > personal_records.max_weight_lb
+            """.trimIndent()
+        ).useStmt { s ->
+            // A derived record without a stored row has a made-up id (lifter:exercise); store a real one.
+            s.bindText(1, if (live.id == "$userId:$exerciseId") UUID.randomUUID().toString() else live.id)
+            s.bindText(2, userId)
+            s.bindText(3, exerciseId)
+            s.bindDouble(4, live.oneRepMaxEst)
+            s.bindDouble(5, live.maxWeightLb)
+            s.bindText(6, IsoTime.formatUtc(nowMs))
+            s.bindLong(7, nowMs)
+            s.step()
+        }
+    }
 }
 
 private fun SwonalDatabase.exercisesByIdUnlocked(c: SQLiteConnection, ids: List<String>): Map<String, Exercise> {

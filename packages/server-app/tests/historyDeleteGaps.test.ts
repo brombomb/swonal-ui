@@ -34,6 +34,15 @@ describe('Deleted history stays out of agent and web reads', () => {
     userIds.push(u.id);
     return u.id;
   };
+  /** Sets the stored record as a kiosk's would be (a push may already have stored one from live sets). */
+  const storeRecord = (userId: string, exerciseId: string, maxWeightLb: number, oneRepMaxEst: number, updatedAt?: Date) => {
+    const data = { maxWeightLb, oneRepMaxEst, ...(updatedAt ? { updatedAt } : {}) };
+    return prisma.personalRecord.upsert({
+      where: { userId_exerciseId: { userId, exerciseId } },
+      create: { userId, exerciseId, ...data },
+      update: data,
+    });
+  };
   const makeExercise = async (name: string) => {
     const id = randomUUID();
     await prisma.exercise.create({ data: { id, name: `${name} ${stamp}`, muscleGroup: 'Arms' } });
@@ -136,12 +145,8 @@ describe('Deleted history stays out of agent and web reads', () => {
       ],
     });
     // The deleted set's record, and a seeded one (no sets behind it), both older than the live workout.
-    await prisma.personalRecord.create({
-      data: { userId: u, exerciseId: press, maxWeightLb: 150, oneRepMaxEst: 175, updatedAt: new Date(t0) },
-    });
-    await prisma.personalRecord.create({
-      data: { userId: u, exerciseId: fly, maxWeightLb: 60, oneRepMaxEst: 70, updatedAt: new Date(t0) },
-    });
+    await storeRecord(u, press, 150, 175, new Date(t0));
+    await storeRecord(u, fly, 60, 70, new Date(t0));
 
     const [s] = (await getWorkoutHistory({ userId: u })).sessions;
     expect(s.exercises.find((e) => e.exerciseId === press)?.record).toMatchObject({ newPr: false, firstTime: true });
@@ -230,6 +235,113 @@ describe('Deleted history stays out of agent and web reads', () => {
     });
     const [listed] = await listWorkoutTemplates({ userId: u });
     expect(listed.lastCompletedAt?.toISOString()).toBe(new Date(t0 + DAY + 30 * 60_000).toISOString());
+  });
+
+  it('a synced deletion removes the stored record of an exercise left with no live set, and a pushed one for it is not stored again', async () => {
+    const u = await makeUser('Gaps Stored Rows');
+    const gone = await makeExercise('Gaps Rows Gone');
+    const kept = await makeExercise('Gaps Rows Kept');
+    const seeded = await makeExercise('Gaps Rows Seeded');
+    const inWorkout = await makeExercise('Gaps Rows Workout');
+    const [s1, s2] = ['rows-1', 'rows-2'].map((k) => `gaps-${k}-${stamp}`);
+    const pr = (exerciseId: string, maxWeightLb: number, oneRepMaxEst: number) => ({
+      id: randomUUID(),
+      userId: u,
+      exerciseId,
+      maxWeightLb,
+      oneRepMaxEst,
+    });
+    const stored = async (exerciseId: string) =>
+      prisma.personalRecord.findUnique({ where: { userId_exerciseId: { userId: u, exerciseId } } });
+    await push({
+      sessions: [session(s1, u, 1), session(s2, u, 2)],
+      setLogs: [
+        set(`${s1}-1`, s1, u, gone, 1, 3, 15, 2),
+        set(`${s1}-2`, s1, u, kept, 1, 5, 100, 5),
+        set(`${s1}-3`, s1, u, kept, 1, 7, 150, 5),
+        set(`${s2}-1`, s2, u, inWorkout, 2, 3, 50, 5),
+      ],
+      personalRecords: [pr(gone, 15, 16), pr(kept, 150, 175), pr(inWorkout, 50, 58.3)],
+    });
+    await prisma.personalRecord.create({ data: { userId: u, exerciseId: seeded, maxWeightLb: 60, oneRepMaxEst: 70 } });
+
+    // A kiosk deletes the only set of one exercise and the heaviest of another, and still has the
+    // first one's record dirty: the same push carries it.
+    const del = t0 + 9 * DAY;
+    await push({
+      setLogs: [set(`${s1}-1`, s1, u, gone, 1, 3, 15, 2, del), set(`${s1}-3`, s1, u, kept, 1, 7, 150, 5, del)],
+      personalRecords: [pr(gone, 15, 16)],
+    });
+    expect(await stored(gone)).toBeNull();
+    // Sync keeps the higher of two records, so one with live sets left isn't lowered (readers use live sets).
+    expect(await stored(kept)).toMatchObject({ maxWeightLb: 150, oneRepMaxEst: 175 });
+    expect(await stored(seeded)).toMatchObject({ maxWeightLb: 60 });
+
+    // Another device that still holds the old record can't bring it back.
+    await push({ personalRecords: [pr(gone, 15, 16)] });
+    expect(await stored(gone)).toBeNull();
+
+    // A deleted workout: its exercises' records go too; its undo (with the kiosk's record) restores it.
+    await push({ sessions: [session(s2, u, 2, del)] });
+    expect(await stored(inWorkout)).toBeNull();
+    await push({
+      sessions: [session(s2, u, 2, undefined, { revisionMs: del + 1 })],
+      personalRecords: [pr(inWorkout, 50, 58.3)],
+    });
+    expect(await stored(inWorkout)).toMatchObject({ maxWeightLb: 50 });
+
+    // A workout brought back without its record (the kiosk that had it in progress refused the
+    // deletion and pushes it back live): the record is rebuilt from its live sets.
+    await push({ sessions: [session(s2, u, 2, del + 2, { revisionMs: del + 2 })] });
+    expect(await stored(inWorkout)).toBeNull();
+    await push({ sessions: [session(s2, u, 2, undefined, { revisionMs: del + 3 })] });
+    expect(await stored(inWorkout)).toMatchObject({ maxWeightLb: 50, oneRepMaxEst: 58.3 });
+  });
+
+  it('a set logged over REST is a new PR against the live record, not one a deleted set raised', async () => {
+    const u = await makeUser('Gaps REST PR');
+    const ex = await makeExercise('Gaps REST Press');
+    const sid = `gaps-rest-pr-${stamp}`;
+    await push({
+      sessions: [session(sid, u, 1)],
+      setLogs: [set(`${sid}-1`, sid, u, ex, 1, 3, 100, 5), set(`${sid}-2`, sid, u, ex, 1, 5, 150, 5, t0 + 9 * DAY)],
+      personalRecords: [{ id: randomUUID(), userId: u, exerciseId: ex, maxWeightLb: 150, oneRepMaxEst: 175 }],
+    });
+    const created = (await (
+      await fetch(`${baseUrl}/api/sessions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: u }),
+      })
+    ).json()) as { id: string };
+    const logSet = async (weightLb: number) =>
+      (await (
+        await fetch(`${baseUrl}/api/sessions/${created.id}/sets`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId: u, exerciseId: ex, setNumber: 1, weightLb, repsCompleted: 5, restSeconds: 0 }),
+        })
+      ).json()) as { newPr: boolean };
+    expect((await logSet(120)).newPr).toBe(true);
+    expect((await logSet(110)).newPr).toBe(false);
+    // The stored (synced, only-up) record keeps 150.
+    expect(
+      (await prisma.personalRecord.findUniqueOrThrow({ where: { userId_exerciseId: { userId: u, exerciseId: ex } } })).maxWeightLb,
+    ).toBe(150);
+  });
+
+  it("get_workout_history doesn't count a stored record an edited set raised", async () => {
+    const u = await makeUser('Gaps Edited');
+    const ex = await makeExercise('Gaps Edited Row');
+    const [first, later] = ['edited-first', 'edited-later'].map((k) => `gaps-${k}-${stamp}`);
+    await push({ sessions: [session(first, u, 0), session(later, u, 1)], setLogs: [set(`${first}-1`, first, u, ex, 0, 3, 180, 5)] });
+    await storeRecord(u, ex, 180, 210, new Date(t0));
+    // A typo fixed in History: 180 lb was really 50 lb.
+    await push({ setLogs: [{ ...set(`${first}-1`, first, u, ex, 0, 3, 50, 5), revisionMs: t0 + 9 * DAY }] });
+    await push({ setLogs: [set(`${later}-1`, later, u, ex, 1, 3, 60, 5)] });
+
+    const [latest] = (await getWorkoutHistory({ userId: u })).sessions;
+    expect(latest.exercises[0].record).toMatchObject({ newPr: true, maxWeight: { before: 50, now: 60 } });
   });
 
   it('deleting an exercise counts only live sets: deleted sets and deleted workouts no longer block it', async () => {

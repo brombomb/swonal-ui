@@ -2011,7 +2011,7 @@ class SwonalDatabase(
         // Only while it is unfinished: once another finish (a phone's) completed it, it is no longer
         // in progress for a pull (LocalWorkoutEngine.completeSession), so a newer deletion a pull took
         // since stands. Brought back here, it would sync back over that deletion.
-        if (keepLive && isUnfinishedUnlocked(c, sessionId)) HistoryEditSync.keepWorkoutLiveUnlocked(c, sessionId)
+        if (keepLive && isUnfinishedUnlocked(c, sessionId)) HistoryEditSync.keepWorkoutLiveUnlocked(c, sessionId, this)
         val nowMs = System.currentTimeMillis()
         val nowIso = IsoTime.formatUtc(nowMs)
         // A deleted workout isn't finished: it isn't stamped, and it's returned as missing (null), so

@@ -1128,9 +1128,14 @@ const PUBLIC_USER_SELECT = {
       }
       const { setLog, updatedSession } = written;
 
-      // Evaluate PR (a set with no completed reps can't set a record)
-      let newPr = false;
+      // Evaluate PR (a set with no completed reps can't set a record) against the lifter's live record
+      // before this set: the stored one only goes up, so a deleted or lowered set would hide a real best.
       const oneRepMaxEst = estimateOneRepMaxLb(parsed.weightLb, parsed.repsCompleted);
+      const [before] = await liveRecords(prisma, effectiveUserId, [parsed.exerciseId], setLog.id);
+      const newPr =
+        parsed.repsCompleted >= 1 &&
+        (!before || parsed.weightLb > before.maxWeightLb || oneRepMaxEst > before.oneRepMaxEst);
+      // The stored record (synced, merged with MAX) is raised when this set beats it.
       const existingPr = await prisma.personalRecord.findUnique({
         where: {
           userId_exerciseId: {
@@ -1146,7 +1151,6 @@ const PUBLIC_USER_SELECT = {
           parsed.weightLb > existingPr.maxWeightLb ||
           oneRepMaxEst > existingPr.oneRepMaxEst)
       ) {
-        newPr = true;
         await prisma.personalRecord.upsert({
           where: {
             userId_exerciseId: {
