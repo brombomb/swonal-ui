@@ -246,6 +246,27 @@ class HistoryEditsDbTest {
     }
 
     @Test
+    fun `an exercise whose sets were all deleted can be deleted, while a live set still blocks it`() = runBlocking {
+        val f = fixture()
+        val gone = f.log(f.alex, 100.0, 5)
+        val other = f.db.createSession(f.alex, null).id
+        val kept = f.log(f.alex, 90.0, 5, other)
+        f.log(f.alex, 80.0, 5, other)
+        assertEquals("Cannot delete exercise with 3 logged sets.", f.db.deleteExerciseIfUnused(f.ex).exceptionOrNull()?.message)
+
+        f.db.deleteHistorySet(gone, null)
+        f.db.deleteHistorySet(kept, null)
+        // The one live set left blocks it, counted alone.
+        assertEquals("Cannot delete exercise with 1 logged sets.", f.db.deleteExerciseIfUnused(f.ex).exceptionOrNull()?.message)
+
+        f.db.deleteHistoryWorkout(other, null)
+        assertTrue(f.db.deleteExerciseIfUnused(f.ex).isSuccess)
+        // Only marked: the deleted sets still point at a stored row, and sync carries the mark.
+        assertNotNull(f.db.long("SELECT deleted_at_ms FROM exercises WHERE id = ?", f.ex))
+        assertEquals(3L, f.db.long("SELECT COUNT(*) FROM set_logs WHERE exercise_id = ?", f.ex))
+    }
+
+    @Test
     fun `the workout in progress is refused`() = runBlocking {
         val f = fixture()
         val oldSet = f.log(f.alex, 100.0, 5)

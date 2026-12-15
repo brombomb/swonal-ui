@@ -1,4 +1,5 @@
-import { Prisma } from '@prisma/client';
+import { Exercise, Prisma } from '@prisma/client';
+import { estimateOneRepMaxLb } from '../utils/units';
 
 // History edits and deletion marks (docs/history-design.md §13, PR 14b). Kiosks edit a set's
 // weight/reps and mark sets and workouts deleted; sync carries those with each row's revision (the
@@ -83,11 +84,7 @@ export async function workingMaxWeightLb(
   exerciseId: string,
 ): Promise<number | null> {
   // The set's own lifter (partner mode); an older set without one belongs to its session's owner.
-  const counted = {
-    exerciseId,
-    repsCompleted: { gte: 1 },
-    OR: [{ userId }, { userId: null, session: { userId } }],
-  } satisfies Prisma.SetLogWhereInput;
+  const counted = { ...countedSetsOf(userId), exerciseId } satisfies Prisma.SetLogWhereInput;
   const live = await db.setLog.aggregate({
     where: { ...counted, ...LIVE_SET },
     _max: { weightLb: true },
@@ -99,4 +96,122 @@ export async function workingMaxWeightLb(
     select: { maxWeightLb: true },
   });
   return stored?.maxWeightLb ?? null;
+}
+
+/** A lifter's sets with at least one rep: their own, or an older set without one in their session. */
+function countedSetsOf(userId: string, exerciseIds?: readonly string[]) {
+  return {
+    repsCompleted: { gte: 1 },
+    OR: [{ userId }, { userId: null, session: { userId } }],
+    ...(exerciseIds ? { exerciseId: { in: [...exerciseIds] } } : {}),
+  } satisfies Prisma.SetLogWhereInput;
+}
+
+/** A record as the readers for agents and the web show it ([liveRecords]). */
+export interface LiveRecord {
+  /** The stored record's id when there is one, else `userId:exerciseId` (as the kiosk does). */
+  id: string;
+  userId: string;
+  exerciseId: string;
+  maxWeightLb: number;
+  oneRepMaxEst: number;
+  /** When the record last rose: the later of first reaching its weight and its estimated 1RM. */
+  updatedAt: Date;
+  exercise: Exercise;
+}
+
+/**
+ * The lifter's single-best records (heaviest weight, best estimated 1RM) from their live sets with
+ * at least one rep, like the kiosk's derived records (DerivedRecords.kt). The stored PersonalRecord
+ * only goes up (sync keeps the higher of two), so a deleted or lowered set would still raise it: it
+ * is used as is only for an exercise the lifter has no counted set of here, deleted or not (seeded
+ * records, records synced without their sets). Newest first. [exerciseIds] limits it to those.
+ */
+export async function liveRecords(
+  db: Prisma.TransactionClient,
+  userId: string,
+  exerciseIds?: readonly string[],
+): Promise<LiveRecord[]> {
+  const counted = countedSetsOf(userId, exerciseIds);
+  const live = await db.setLog.findMany({
+    where: { ...counted, ...LIVE_SET },
+    select: { exerciseId: true, weightLb: true, repsCompleted: true, timestamp: true },
+    orderBy: [{ timestamp: 'asc' }, { id: 'asc' }],
+  });
+  const derived = new Map<string, { maxWeightLb: number; oneRepMaxEst: number; weightAt: Date; e1rmAt: Date }>();
+  for (const s of live) {
+    const e1rm = estimateOneRepMaxLb(s.weightLb, s.repsCompleted);
+    const d = derived.get(s.exerciseId);
+    if (!d) {
+      derived.set(s.exerciseId, { maxWeightLb: s.weightLb, oneRepMaxEst: e1rm, weightAt: s.timestamp, e1rmAt: s.timestamp });
+      continue;
+    }
+    // Strictly higher only, so each date is when the value was first reached.
+    if (s.weightLb > d.maxWeightLb) {
+      d.maxWeightLb = s.weightLb;
+      d.weightAt = s.timestamp;
+    }
+    if (e1rm > d.oneRepMaxEst) {
+      d.oneRepMaxEst = e1rm;
+      d.e1rmAt = s.timestamp;
+    }
+  }
+  const withSets = new Set(
+    (await db.setLog.groupBy({ by: ['exerciseId'], where: counted })).map((r) => r.exerciseId),
+  );
+  const stored = await db.personalRecord.findMany({
+    where: { userId, ...(exerciseIds ? { exerciseId: { in: [...exerciseIds] } } : {}) },
+  });
+  const storedIds = new Map(stored.map((pr) => [pr.exerciseId, pr.id]));
+  const rows: Omit<LiveRecord, 'exercise'>[] = stored
+    .filter((pr) => !withSets.has(pr.exerciseId))
+    .map((pr) => ({
+      id: pr.id,
+      userId,
+      exerciseId: pr.exerciseId,
+      maxWeightLb: pr.maxWeightLb,
+      oneRepMaxEst: pr.oneRepMaxEst,
+      updatedAt: pr.updatedAt,
+    }));
+  for (const [exerciseId, d] of derived) {
+    rows.push({
+      id: storedIds.get(exerciseId) ?? `${userId}:${exerciseId}`,
+      userId,
+      exerciseId,
+      maxWeightLb: d.maxWeightLb,
+      oneRepMaxEst: d.oneRepMaxEst,
+      updatedAt: d.weightAt > d.e1rmAt ? d.weightAt : d.e1rmAt,
+    });
+  }
+  const exercises = new Map(
+    (await db.exercise.findMany({ where: { id: { in: rows.map((r) => r.exerciseId) } } })).map((e) => [e.id, e]),
+  );
+  return rows
+    .flatMap((r) => {
+      const exercise = exercises.get(r.exerciseId);
+      return exercise ? [{ ...r, exercise }] : [];
+    })
+    .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime());
+}
+
+/**
+ * The exercises (of [exerciseIds]) the lifter has a deleted counted set of: a deleted set, or one in
+ * a deleted workout. Their stored records may have been raised by those sets.
+ */
+export async function exercisesWithDeletedSets(
+  db: Prisma.TransactionClient,
+  userId: string,
+  exerciseIds: readonly string[],
+): Promise<Set<string>> {
+  if (exerciseIds.length === 0) return new Set();
+  const rows = await db.setLog.groupBy({
+    by: ['exerciseId'],
+    where: {
+      AND: [
+        countedSetsOf(userId, exerciseIds),
+        { OR: [{ deletedAtMs: { not: null } }, { session: { deletedAtMs: { not: null } } }] },
+      ],
+    },
+  });
+  return new Set(rows.map((r) => r.exerciseId));
 }

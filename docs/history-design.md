@@ -355,8 +355,7 @@ would never reach the server or other devices.
   set stops counting locally. 14b makes sync carry edits and deletion marks for sets and workouts
   (update-if-newer instead of insert-or-ignore), recomputes workout volume from non-deleted sets
   on both sides, and filters deleted rows from server reads (REST, exports, MCP, AI coach).
-  Known limits: the web's existing PR cards may stay high after a delete until the web history
-  is rebuilt; a workout already shared to friends (Nostr) isn't un-shared.
+  Known limit: a workout already shared to friends (Nostr) isn't un-shared.
   How 14b does it:
   - Sets and workouts sync two new optional fields, `deletedAtMs` and `revisionMs` (the row's
     `updated_at_ms` on the kiosk; stored as `SetLog`/`WorkoutSession.revisionMs` on the server).
@@ -408,8 +407,19 @@ would never reach the server or other devices.
     With an app passcode set, `/api/sync` requires it like every other `/api` route; with none set,
     the Home Server trusts its LAN, as it already does for every other write (profiles, routines,
     workouts).
-  - Server reads (REST sessions and overload, CSV/JSON exports, MCP, AI coach) skip deleted sets and
-    workouts; REST refuses to add a set to or complete a deleted workout. Sync pull and the restore
+  - Server reads (REST sessions and overload, CSV/JSON exports, MCP including `get_workout_history`,
+    AI coach, a routine's last finish) skip deleted sets and workouts; REST refuses to add a set to or
+    complete a deleted workout. The records they show (`/api/prs` for the web's PR cards and weight
+    preset, the MCP profile resource and strength history, the AI coach) come from live sets like the
+    kiosk's (`liveRecords`): the stored record only where the lifter has no counted set of the
+    exercise, deleted or not. `get_workout_history` still counts a stored record older than a workout
+    as "before" (seeded records), unless the lifter deleted a counted set of that exercise.
+  - Deleting an exercise (REST and kiosk) counts only live sets: one whose sets were all deleted can
+    be deleted. It is only marked, like every exercise delete, so its deleted sets keep pointing at a
+    stored row and sync still carries their marks. An Undo or a newer edit from another device can
+    bring such a set back; it then points at a deleted exercise, the same state as a set logged
+    offline on an exercise another device deleted, which History already shows (deleted exercises'
+    sets stay history). Sync pull and the restore
     bundle still return deleted rows, with their marks, so every device learns of a deletion.
 - **Edits vs the workout in progress (15).** An edit reads the workouts in progress inside its
   transaction and holds them still until the write is done: the engine changes its active workout
