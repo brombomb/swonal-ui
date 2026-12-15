@@ -157,6 +157,18 @@ class SummaryModelTest {
     }
 
     @Test
+    fun `a split by volume leaves out a group with no volume instead of showing it under 1%`() {
+        val split = muscleSplit(listOf(
+            set("bench", "Bench Press", "Chest", 135.0, 8),
+            set("row", "Seated Row", "Back", 100.0, 0),
+            set("crunch", "Crunch", "Core", 0.0, 20, accessory = "NONE")
+        ))!!
+        assertEquals(false, split.bySets)
+        assertEquals(listOf("Chest"), split.shares.map { it.name })
+        assertEquals(listOf("100%"), split.shares.map { it.label })
+    }
+
+    @Test
     fun `past five groups the smallest are merged into Other, listed last`() {
         val sets = listOf("Chest" to 600, "Back" to 500, "Legs" to 400, "Shoulders" to 300, "Arms" to 200, "Core" to 100)
             .map { (muscle, vol) -> set(muscle, muscle, muscle, 1.0, 1, volumeLb = vol.toDouble()) } +

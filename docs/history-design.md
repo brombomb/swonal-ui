@@ -236,8 +236,9 @@ lifter has no score or the read fails.
 - A "STRENGTH SCORE" tile beside the heart-rate tile (or alone across the row when there is none),
   after the new PRs (`ui/dialogs/StrengthSummaryLine.kt`): the workout owner's score right after this
   workout ("512"), a chip with its change since their previous scored workout ("▲ 8", "▼ 3", "No change",
-  or "First score" for their first), and a trend line of their last 7 scored workouts up to this one. The
-  change is the difference of the two shown (rounded) overall scores.
+  or "First score" for their first), and, from their second scored workout, a trend line of their last
+  7 scored workouts up to this one. The change is the difference of the two shown (rounded) overall
+  scores.
 - Owner only: a work-in partner's score is not shown here.
 - The summary never waits for it. The score is read when the summary opens, with the awards card's time
   limit; it shares the database with the awards read, so the limit includes any wait for it. The tile

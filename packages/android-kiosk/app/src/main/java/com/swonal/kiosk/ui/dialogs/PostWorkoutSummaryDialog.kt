@@ -40,8 +40,8 @@ import kotlin.math.max
  * with the routine, lifter, date and weekly streak; the total weight; duration, sets, reps and RPE; new
  * PRs; the Strength Score and heart-rate tiles; awards; the muscle split; a collapsible exercise
  * breakdown; then Export (CSV or JSON) and Done.
- * - Survives recreation cleanly via `newInstance()` JSON Bundle arguments (the breakdown's open state
- *   via the saved state; the entrance and count-up don't replay)
+ * - Survives recreation via `newInstance()` JSON Bundle arguments (the breakdown's open state via the
+ *   saved state; the entrance and count-up don't replay; the scroll position and Export's open options reset)
  * - Never taller than the screen: only its middle scrolls, so the header and footer always show
  * - Read-only: Done and the close button only dismiss; Export writes files, as before
  */
@@ -128,11 +128,14 @@ class PostWorkoutSummaryDialog : BaseSwonalDialog() {
             content.addView(v.note("No sets were logged in this workout."))
         } else {
             muscleSplit(ownSets)?.let { content.addView(v.muscleSection(it, motion)) }
-            content.addView(v.breakdown(exerciseBreakdown(ownSets, prHits, unit), breakdownExpanded) { open ->
+            lateinit var breakdown: View
+            breakdown = v.breakdown(exerciseBreakdown(ownSets, prHits, unit), breakdownExpanded) { open ->
                 breakdownExpanded = open
-                // The breakdown is the last section: bring the rows that just opened into view.
-                if (open) scroll.post { scroll.smoothScrollTo(0, content.bottom) }
-            })
+                // The breakdown is the last section: bring the rows that just opened into view, but never
+                // past its top, so the toggle just tapped stays on screen when the rows are taller than the view.
+                if (open) scroll.post { scroll.smoothScrollTo(0, minOf(breakdown.top, content.bottom - scroll.height)) }
+            }
+            content.addView(breakdown)
         }
 
         // The one weighted child: when the card would be taller than the screen allows, only this shrinks.

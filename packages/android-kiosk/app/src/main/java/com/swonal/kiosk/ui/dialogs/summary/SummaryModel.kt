@@ -119,7 +119,7 @@ internal data class MuscleSplit(val shares: List<MuscleShare>, val bySets: Boole
 
 /**
  * How [sets] split across muscle groups by volume ([setVolumeLb]), or by set count when they have no
- * volume at all (bodyweight only). Largest first (ties keep first appearance); past [MAX_MUSCLE_SEGMENTS]
+ * volume at all (bodyweight only); a split by volume leaves out groups with none. Largest first (ties keep first appearance); past [MAX_MUSCLE_SEGMENTS]
  * groups the smallest are merged into [OTHER_MUSCLE], listed last (whatever its size). Percentages sum to
  * exactly 100.
  * Null when there are no sets.
@@ -134,7 +134,10 @@ internal fun muscleSplit(sets: List<SetLog>): MuscleSplit? {
         count[group] = (count[group] ?: 0.0) + 1.0
     }
     val bySets = volume.values.sum() <= 0.0
-    val ranked = (if (bySets) count else volume).entries.map { it.key to it.value }.sortedByDescending { it.second }
+    // In a split by volume, a group with none (bodyweight or 0-rep sets only) has no share to show.
+    val ranked = (if (bySets) count else volume).entries.map { it.key to it.value }
+        .filter { bySets || it.second > 0.0 }
+        .sortedByDescending { it.second }
     val shown = if (ranked.size <= MAX_MUSCLE_SEGMENTS) {
         ranked
     } else {
