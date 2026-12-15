@@ -213,6 +213,12 @@ export interface TelemetryFrame {
   };
   /** Set by the server on a frame replayed from its cache rather than just sent by the daemon. */
   snapshot?: boolean;
+  /**
+   * Where server-app relayed it from: the daemon its commands go to (with that link's [daemonLinkId]) or a paired
+   * kiosk (merged over the daemon's last frame). Missing from a kiosk's own server and from cached snapshots.
+   */
+  source?: 'daemon' | 'kiosk';
+  daemonLinkId?: string | null;
 }
 
 /**
@@ -224,7 +230,8 @@ export interface StepLoadStatus {
   id: string | null;
   state: 'sent' | 'owed' | 'superseded' | 'dropped' | 'refused';
   // LOCKED: a locked kiosk sends no load. SET_UNLOGGED: the kiosk holds a step load while the set it shows has
-  // reps not logged.
+  // reps not logged. AUTO_UNKNOWN: an AUTO step's weight for its lifter isn't known on the kiosk yet, so nothing
+  // was sent.
   reason?:
     | 'ENGAGED'
     | 'LINK_LOST'
@@ -232,7 +239,8 @@ export interface StepLoadStatus {
     | 'USER_CHANGED'
     | 'INVALID'
     | 'LOCKED'
-    | 'SET_UNLOGGED';
+    | 'SET_UNLOGGED'
+    | 'AUTO_UNKNOWN';
   message: string;
 }
 
