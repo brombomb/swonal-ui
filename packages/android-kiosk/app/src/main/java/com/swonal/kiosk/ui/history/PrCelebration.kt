@@ -609,7 +609,7 @@ object PrCelebration {
     private const val BACK_OUT = 1.6f
     /**
      * The least contrast the PR card's accent text needs: WCAG AA for large text, which all of it is
-     * (the 64 dp hero, the 28 dp unit, the 18 dp ExtraBold gain chip, at the large-bold threshold).
+     * (the 64 dp hero, the 28 dp unit, and the 18 dp ExtraBold gain chip, about the large-bold size).
      */
     const val MIN_ACCENT_TEXT_CONTRAST = 3.0
     /** The dark ink for text on a light accent fill (as [com.swonal.kiosk.model.ColorMath.getContrastTextColor]). */
