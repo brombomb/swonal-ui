@@ -33,6 +33,8 @@ class RememberedSettingsCache {
     private val newestFreeLiftNote = HashMap<String, Pair<Long, String>>()
     /** Keys (scope and lifter/exercise) whose last save failed ([markUnsaved]): the database row is older than the note. */
     private val unsaved = HashSet<String>()
+    /** Whether a [reload] has landed this run ([isRead]). */
+    private var read = false
 
     private fun unsavedKey(userId: String, exerciseId: String, scope: String) = scope + "|" + key(userId, exerciseId)
 
@@ -44,6 +46,12 @@ class RememberedSettingsCache {
 
     /** The version now: read before a reload's database read, and handed to [reload]. */
     fun version(): Long = version
+
+    /**
+     * Whether the saved rows have been read in ([reload]) this run. Until then a row missing here may still be
+     * saved: only a note made this run ([note]) is known.
+     */
+    fun isRead(): Boolean = read
 
     /**
      * Notes [lift] (its Free Lift row, if it was a Free Lift lift, and its attachment), unless a newer lift was
@@ -154,5 +162,14 @@ class RememberedSettingsCache {
         freeLift.putAll(loadedFree)
         attachments.clear()
         attachments.putAll(mergedAttachments)
+        read = true
+    }
+
+    companion object {
+        /** How many times an AUTO step's weight waiting for a read ([isRead]) has the repository read again. */
+        const val READ_RETRIES = 4
+
+        /** The wait before the first of those reads; it doubles before each next one. */
+        const val READ_RETRY_MS = 500L
     }
 }

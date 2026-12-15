@@ -200,10 +200,15 @@ class CompanionWorkInNextStepTest {
     @ParameterizedTest
     @ValueSource(
         strings = [
-            // A mode the kiosk doesn't know, a % out of range, an experimental mode not opted into
+            // A mode the kiosk doesn't know, a % out of range, an experimental mode not opted into, and
+            // combinations that aren't one of the six combined modes (Standard + assist is written as the
+            // assist alone; an experimental mode never combines; the weight mode comes first)
             """"mode":"warp","modifierPct":0""",
             """"mode":"chains","modifierPct":150""",
-            """"mode":"perturbation","modifierPct":20"""
+            """"mode":"perturbation","modifierPct":20""",
+            """"mode":"standard+spotter","modifierPct":0""",
+            """"mode":"perturbation+spotter","modifierPct":20""",
+            """"mode":"burnout+chains","modifierPct":25"""
         ]
     )
     fun `a Companion's next step the kiosk can't load is ignored, so the partner gets their weight for the set`(modeFields: String) {
@@ -213,6 +218,15 @@ class CompanionWorkInNextStepTest {
         // 85% of Sam's 100 lb row PR in the row's chains 25%, as with no next step: never sent in that mode
         assertEquals(85.0, rotationWeightIn(response))
         awaitSamLoaded(85.0, "chains", 25)
+    }
+
+    @Test
+    fun `a Companion's next step in a combined mode loads in it, in lower case`() {
+        val sessionId = companionRoutineOnRow()
+        val response = postSet(sessionId, ROW, """{"exerciseId":"$BENCH","mode":"Chains+Burnout","modifierPct":25,"targetWeightLb":60,"targetReps":8}""")
+        // 85% of Sam's 140 lb bench PR, in the step's combined mode and %
+        assertEquals(120.0, rotationWeightIn(response))
+        awaitSamLoaded(120.0, "chains+burnout", 25)
     }
 
     @Test

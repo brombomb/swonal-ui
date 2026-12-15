@@ -1,7 +1,6 @@
 import React from 'react';
 import { Activity, ArrowLeft, Calendar, Dumbbell, Settings, Smartphone, TrendingUp, Trophy } from 'lucide-react';
 import { useSwonalState } from '../hooks/useSwonalState';
-import { MuscleRecoveryMap } from './MuscleRecoveryMap';
 import { ProgressionAnalytics } from './ProgressionAnalytics';
 import { formatDisplayWeight, getContrastTextColor } from '../utils/units';
 
@@ -92,14 +91,27 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ swonal }) => {
         </div>
       </header>
 
-      <nav aria-label="History sections" className="recovery-nav">
-        <a href="#overview"><Activity size={17} /> Overview</a>
-        <a href="#workouts"><Calendar size={17} /> Workouts</a>
-        <a href="#records"><Trophy size={17} /> PRs</a>
-        <a href="#analytics"><TrendingUp size={17} /> Analytics</a>
+      <nav
+        aria-label="History sections"
+        className="flex flex-wrap justify-center gap-x-2 border-b border-[var(--border-subtle)]"
+      >
+        {[
+          { href: '/companion?tab=history', label: 'Muscle Readiness', icon: Activity },
+          { href: '#workouts', label: 'Workouts', icon: Calendar },
+          { href: '#records', label: 'PRs', icon: Trophy },
+          { href: '#analytics', label: 'Analytics', icon: TrendingUp },
+        ].map(({ href, label, icon: Icon }) => (
+          <a
+            key={href}
+            href={href}
+            className="inline-flex items-center gap-2 border-b-2 border-transparent px-4 py-3.5 text-sm font-bold hover:border-[var(--accent-primary)] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent-primary)]"
+          >
+            <Icon size={17} />
+            {label}
+          </a>
+        ))}
       </nav>
       <main className="max-w-[1440px] mx-auto px-4 pt-6 space-y-6">
-        {activeUser && <MuscleRecoveryMap key={activeUser.id} userId={activeUser.id} history={sessions} unit={activeUnit} />}
         <div id="analytics" className="scroll-mt-24">
           <ProgressionAnalytics
             sessions={sessions}
