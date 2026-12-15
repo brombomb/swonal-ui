@@ -2,8 +2,8 @@ import type { AccessoryType, DynamicMode, RoutineStep, StepLoadStatus } from '..
 import { setWeightCommand } from './units';
 
 // The motor messages this client sends and what it tells the lifter about the answers. The client only asks: a
-// kiosk owes a step's load until the weight is off, server-app refuses one while the weight is on, and nothing here
-// turns the weight off to make a change.
+// kiosk owes a step's load until the weight is off, server-app refuses one while the weight is on (the client then
+// owes it itself, OwedStepLoad), and nothing here turns the weight off to make a change.
 
 /** A weight with its mode and modifier, as a routine step or a suggestion gives it. */
 export interface WeightLoad {
@@ -19,6 +19,12 @@ export interface WeightLoad {
    * answered by going to the step again ([AUTO_UNKNOWN_ONE_STEP]).
    */
   auto?: { exerciseId: string; targetReps: number; oneStepRoutine?: true };
+  /**
+   * What this weight is for, as server-app commits it: the lifter, and the workout (null: none, Free Lift). server-app
+   * refuses it on receipt (NOT_CURRENT) if either isn't the current one there; one it already forwarded isn't undone.
+   */
+  forUserId?: string;
+  forSessionId?: string | null;
 }
 
 /** The load a routine [step] asks for: its weight, mode and modifier, and for an AUTO step what picks the lifter's. */
@@ -105,6 +111,51 @@ export interface SentStepLoad {
 }
 
 /**
+ * The step loads sent for the step shown once a lifter switch's own ([switchLoads], the list its step load started)
+ * joins the ones sent for that step before it ([sameStepLoads]). The switch's load is for the step shown, so it is
+ * counted as that step's loads are: at [seqAtStepChange], the count the step was handled at, not its own. An
+ * AUTO_UNKNOWN refusal of it then clears with the next step change (stepChangeClearsStepLoadRefusal), and a step change
+ * that sends no load (a partner rotation's) drops it with the rest.
+ */
+export function stepLoadsWithSwitchLoad(
+  switchLoads: readonly SentStepLoad[],
+  sameStepLoads: readonly SentStepLoad[],
+  seqAtStepChange: number
+): SentStepLoad[] {
+  return [...switchLoads.map((load) => ({ ...load, seq: seqAtStepChange })), ...sameStepLoads];
+}
+
+/**
+ * The active lifter the server last reported (a `session_state` or `/api/state`), as it reported it: an id no lifter
+ * this client knows yet stays that id, not the lifter shown in its place. With how many changes of it this client
+ * has seen (it only grows).
+ */
+export interface ActiveLifterReport {
+  userId: string | null;
+  changes: number;
+}
+
+/** [prev] after the server reports [userId] active: the same report if that lifter was already reported, else a change. */
+export function nextActiveLifterReport(prev: ActiveLifterReport, userId: string | null | undefined): ActiveLifterReport {
+  const reported = userId ?? null;
+  return reported === prev.userId ? prev : { userId: reported, changes: prev.changes + 1 };
+}
+
+/**
+ * Whether a lifter switch's weight for [userId] is still theirs to send, from the active lifter the server reported
+ * when the switch was sent ([atSwitch]) and has reported since ([now]). Yes while nothing changed since (the switch
+ * not reported yet, or its lifter already active), or the one change since is to the lifter picked (the switch's
+ * own). No once any other change was reported: another lifter, also one this client doesn't know yet, one changed
+ * back to the lifter before, or the lifter picked again after another (B, C, then B): another client picked since,
+ * and that pick owns the weight. On server-app the weight is a `set_weight` with no lifter, so nothing else turns it
+ * away (a kiosk's step load names the lifter, and the kiosk drops it for another).
+ */
+export function switchWeightStillDue(userId: string, atSwitch: ActiveLifterReport, now: ActiveLifterReport): boolean {
+  if (now.changes === atSwitch.changes) return now.userId === atSwitch.userId;
+  return now.changes === atSwitch.changes + 1 && now.userId === userId;
+}
+
+/**
  * What a step_load_status does to the notice shown: `{ show }` its message, `'clear'` a step load's notice that no
  * longer holds, or null. Only the answer to this client's newest step load ([newestId]) counts, except an
  * AUTO_UNKNOWN refusal (below). Once that one is sent, any step load's notice shown ([noticeStepLoadId] not null) is
@@ -115,7 +166,8 @@ export interface SentStepLoad {
  * loaded and nothing loads its AUTO weight later (a lifter switch can still load a weight, DECISIONS.md limit 6),
  * while the motor is ready to engage on the previous step's load, so the lifter
  * is told until the step changes, as for a refused step load on server-app (isStepLoadRefusal). A `'clear'` leaves
- * that kept notice: a newer load for the same step (a lifter switch's weight) doesn't load what the refused one didn't.
+ * that kept notice: a newer load for the same step (a lifter switch's, a weight alone) doesn't load all the refused
+ * one didn't.
  * For the same reason an AUTO_UNKNOWN refusal of an older load for the step shown ([stepLoads]: the step loads sent for
  * it) is shown too, even when that newer load was sent before the refusal came back; one for a step the lifter has
  * left is not, even the newest load when the step change that left it sent none. `sentAtSeq`: the refused load's
@@ -152,13 +204,49 @@ export const ACCESSORY_REFUSED_WEIGHT_ON = 'Turn the weight off first to change 
 export const WEIGHT_REFUSED_WEIGHT_ON = 'Turn the weight off first to change the weight.';
 export const LOAD_REFUSED_LINK_LOST = "The motor is reconnecting, so that change didn't load. Try again once it is back.";
 /**
- * An app-made load (a step's attachment or weight) refused because the weight is on: it was not loaded, and nothing
- * loads it later or offers to ask again, so the lifter sets them. The attachment and weight go out as two commands,
+ * An app-made load (a step's attachment or weight) refused because the weight is on that is not owed (OwedStepLoad
+ * dropped it, or it couldn't be owed): it was not loaded, and nothing loads it later or offers to ask again, so the
+ * lifter sets them. The attachment and weight go out as two commands,
  * each checked on its own, so the other one may have loaded: the notice doesn't say neither did. Shown until the
  * step changes.
  */
 export const STEP_LOAD_REFUSED_WEIGHT_ON =
   "The weight was on, so this step's attachment, weight or both were not loaded. Turn the weight off and set them yourself before lifting.";
+/**
+ * An app-made load refused because the weight is on, now owed on server-app (see OwedStepLoad): it goes out once
+ * live frames have read the weight off for a moment. Shown until it goes out, the lifter sets it, the step changes,
+ * or it is dropped (then STEP_LOAD_REFUSED_WEIGHT_ON, or STEP_LOAD_REFUSED_LINK_LOST after a link loss, takes its
+ * place).
+ */
+export const STEP_LOAD_OWED_WEIGHT_ON =
+  "The weight is on, so this step's attachment, weight or both load once you turn the weight off.";
+/**
+ * An owed load's delivery (see OwedStepLoad) that the motor didn't take for another reason than the weight being on:
+ * an error naming no command (a weight outside the daemon's bounds, or one server-app can't read), or another code
+ * than ENGAGED or LINK_LOST. It isn't sent again, so the lifter sets it. Shown until the step changes.
+ */
+export const STEP_LOAD_NOT_LOADED =
+  "The motor didn't take this step's attachment, weight or both. Set them yourself before lifting.";
+/**
+ * An owed load's delivery (see OwedStepLoad) that only a frame showed on the motor, from a daemon that doesn't answer
+ * a load once its write returned (no `load_acks`): its frames show a weight's target while the write is still in
+ * flight, and the write can still fail, so whether it loaded isn't known. Kept until the lifter dismisses it or a
+ * later delivery is confirmed (a daemon that answers loads), the step change included.
+ */
+export const STEP_LOAD_UNCONFIRMED =
+  "Couldn't confirm the load was applied (motor software too old to confirm). Check the weight before lifting.";
+/**
+ * As STEP_LOAD_UNCONFIRMED: the motor refused this client's load (a step load, from any daemon, or its delivery, from
+ * a daemon that answers loads) under load, and only a frame shows its value on the motor (someone else's, perhaps a
+ * write still in flight, which can fail, or one the motor already held), so it isn't known to be on the motor. Kept
+ * and cleared the same way.
+ */
+export const STEP_LOAD_UNCONFIRMED_REFUSED =
+  "Couldn't confirm the load was applied (the motor refused it while the weight was on, though the same value shows). Check the weight before lifting.";
+/** Whether [notice] says an owed load's delivery couldn't be confirmed (kept until dismissed or a confirmed one). */
+export function isUnconfirmedLoadNotice(notice: string | null): boolean {
+  return notice === STEP_LOAD_UNCONFIRMED || notice === STEP_LOAD_UNCONFIRMED_REFUSED;
+}
 /** As STEP_LOAD_REFUSED_WEIGHT_ON, for an app-made load refused because the motor was reconnecting. */
 export const STEP_LOAD_REFUSED_LINK_LOST =
   "The motor was reconnecting, so this step's attachment, weight or both were not loaded. Once it is back, with the weight off, set them yourself before lifting.";
@@ -172,11 +260,23 @@ export function stepChangeClearsStepLoadRefusal(noticeLoadSeq: number, loadSeqAt
   return noticeLoadSeq <= loadSeqAtLastStepChange;
 }
 
-/** Whether [notice] says a step's load was refused: nothing loads it later, so it stays until the step changes. */
+/**
+ * Whether [notice] says a step's load was refused: nothing loads it later, or (owed) it loads once the weight is
+ * off, so it stays until the step changes (or the owed load goes out).
+ */
 export function isStepLoadRefusal(notice: string): boolean {
-  return notice === STEP_LOAD_REFUSED_WEIGHT_ON || notice === STEP_LOAD_REFUSED_LINK_LOST;
+  return (
+    notice === STEP_LOAD_REFUSED_WEIGHT_ON ||
+    notice === STEP_LOAD_REFUSED_LINK_LOST ||
+    notice === STEP_LOAD_OWED_WEIGHT_ON ||
+    notice === STEP_LOAD_NOT_LOADED ||
+    notice === STEP_LOAD_REFUSED_NOT_CURRENT
+  );
 }
 export const LOAD_REFUSED_LOCKED = "The kiosk is locked, so that change didn't load.";
+/** server-app refused a step's weight meant for a lifter or workout that is no longer the current one (NOT_CURRENT). */
+export const STEP_LOAD_REFUSED_NOT_CURRENT =
+  "Another lifter or workout was picked before this step's weight reached the motor, so it was not loaded. Set the weight for what is on screen now.";
 
 /**
  * Whether this client's last set_weight and last set_accessory were each app-made (a step's), kept apart so a
@@ -210,6 +310,7 @@ export function refusalNotice(
   }
   if (msg.code === 'LINK_LOST') return appLoad ? STEP_LOAD_REFUSED_LINK_LOST : LOAD_REFUSED_LINK_LOST;
   if (msg.code === 'LOCKED') return LOAD_REFUSED_LOCKED;
+  if (msg.code === 'NOT_CURRENT') return STEP_LOAD_REFUSED_NOT_CURRENT;
   if (msg.code === undefined && msg.command === 'set_weight' && typeof msg.message === 'string' && msg.message) {
     return msg.message;
   }
