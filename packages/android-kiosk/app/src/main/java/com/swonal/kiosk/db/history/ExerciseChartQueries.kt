@@ -28,12 +28,12 @@ data class ExerciseChartPoint(
     /** The best set by [ExerciseHistoryRules.bestSet] (heaviest, more reps break a tie; bodyweight: most reps). */
     val best: PrRule.Best,
     val bestMode: String,
-    /** The highest Epley estimate of any set in the workout (not only the best set's). */
+    /** The highest Epley estimate of any set in the workout with a full-weight rep (not only the best set's). */
     val estimated1RmLb: Double,
     /** The set that gave [estimated1RmLb], and its mode. */
     val estimated1RmSet: PrRule.Best,
     val estimated1RmMode: String,
-    /** Most reps in one set: what a bodyweight exercise charts. */
+    /** Most full-weight reps in one set: what a bodyweight exercise charts. */
     val maxReps: Int,
     /** Sum of the stored `volume_lb` of the workout's live sets of the exercise with at least one rep, full-weight or lighter. */
     val volumeLb: Double,

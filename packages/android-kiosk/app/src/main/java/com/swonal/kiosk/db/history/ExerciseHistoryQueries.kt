@@ -71,7 +71,7 @@ data class ExerciseWorkoutEntry(
     /** Full-weight and lighter reps ([HistoryRules.totalReps]). */
     val reps: Int,
     val volumeLb: Double,
-    /** The best set by [ExerciseHistoryRules.bestSet]; null if no set had a rep. */
+    /** The best set by [ExerciseHistoryRules.bestSet]; null if no set had a full-weight rep. */
     val best: PrRule.Best?,
     val bestMode: String?,
     /** True when the PR log has a PR (not a "first") from this workout. */

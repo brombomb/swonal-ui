@@ -147,7 +147,7 @@ No achievements are built in this project.
 ## 13. Editing and deleting
 
 - From workout detail: edit a set's weight or reps, delete a set, delete a whole workout. Editing reps
-  changes the full-weight reps; a set's lighter reps stay as logged, and full plus lighter reps can't go past 500.
+  changes the full-weight reps; a set's lighter reps stay as logged, and raising reps can't take full plus lighter reps past 500.
 - Confirm first, then a few-second **Undo**.
 - After any change, totals update and that exercise's PR log is recalculated (deleting a PR set
   restores the earlier record).
