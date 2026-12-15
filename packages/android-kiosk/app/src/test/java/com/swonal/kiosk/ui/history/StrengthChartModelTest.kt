@@ -347,6 +347,20 @@ class StrengthChartModelTest {
     }
 
     @Test
+    fun `a timeframe chip counts the earliest calendar day, not the first workout's, after a fall-back at midnight`() {
+        // The first workout is on Nov 1 and the next, a minute later, on Oct 31; on Dec 1 the 1-month chip starts
+        // on Nov 1, and the history reaches back past it.
+        val decFirst = utc(12, 1, 15, 30) // noon in St. John's
+        val history = listOf(
+            pt("a", utc(11, 1, 2, 30), 300, mapOf(CHEST to 300)),
+            pt("b", utc(11, 1, 2, 31), 280, mapOf(CHEST to 300, BACK to 260), trained = setOf(BACK)),
+            pt("c", utc(11, 5, 15, 30), 290, mapOf(CHEST to 320, BACK to 260), trained = setOf(CHEST))
+        )
+        assertEquals(listOf(Timeframe.ONE_MONTH, Timeframe.LIFETIME), StrengthChartModel.timeframes(history, decFirst, stJohns))
+        assertEquals(2, StrengthChartModel.chart(history, OVERALL, Timeframe.ONE_MONTH, decFirst, stJohns)?.points?.size)
+    }
+
+    @Test
     fun `the chart opens on 3 months, else the shortest longer timeframe that can draw, else Lifetime`() {
         // A new lifter (10 days) and one of 6 weeks: 3 months isn't offered, so Lifetime.
         val newLifter = listOf(chest("a", ms(2026, 5, 22), 300), chest("b", ms(2026, 5, 30), 310))

@@ -133,12 +133,13 @@ internal object StrengthChartModel {
     }
 
     /**
-     * The timeframe chips, shortest first: each one that starts after the day of the lifter's first scored
-     * workout (a longer one would draw the same line as Lifetime), then Lifetime. They come from the whole
-     * history, so they stay put when the lifter switches between Overall and a region.
+     * The timeframe chips, shortest first: each one that starts after the earliest day with a scored workout
+     * (a longer one would draw the same line as Lifetime), then Lifetime. They come from the whole history, so
+     * they stay put when the lifter switches between Overall and a region. The earliest day is the earliest
+     * calendar day, which after a daylight-saving fall-back at midnight may not be the first workout's day.
      */
     fun timeframes(history: List<StrengthPoint>, nowMs: Long, tz: TimeZone): List<Timeframe> {
-        val firstDay = history.minOfOrNull { it.startedMs }?.let { HistoryCalendar.startOfDay(it, tz) }
+        val firstDay = history.minOfOrNull { HistoryCalendar.startOfDay(it.startedMs, tz) }
         return Timeframe.values().filter { timeframe ->
             val start = startMs(timeframe, nowMs, tz)
             start == null || (firstDay != null && firstDay < start)
