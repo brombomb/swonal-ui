@@ -319,21 +319,28 @@ class AutoAdjustRepositoryTest {
         startBench(auto = true)
         awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
         lift(reps = 10, lb = 20.0)
-        // Sam's setting can't be read: the switch's refresh shows it OFF, and the next step is held
-        val readsFail = AtomicBoolean(true)
-        repo.beforeAutoAdjustReadForTest = { if (readsFail.get()) throw java.io.IOException("read failed") }
+        // Sam's setting can't be read by the switch's refresh: it shows it OFF, and the next step is held. A retry's
+        // read waits until the test lets it through, so however slowly the waits below run, the retries aren't used up.
+        val retryField =
+            SwonalRepository::class.java.getDeclaredField("rememberedReadRetry").apply { isAccessible = true }
+        val retryMayRead = CompletableDeferred<Unit>()
+        repo.beforeAutoAdjustReadForTest = {
+            val inRetry = kotlin.coroutines.coroutineContext[Job] === retryField.get(repo)
+            if (!inRetry) throw java.io.IOException("read failed")
+            retryMayRead.await()
+        }
         repo.beforeLogSetAdvanceForTest = {
             repo.beforeLogSetAdvanceForTest = null
             repo.switchUser("u-sam")
-            awaitTrue("Sam active") { repo.uiStateFlow.value.activeUser?.id == "u-sam" }
+            awaitTrue("Sam active", SWITCH_STEP_TIMEOUT_MS) { repo.uiStateFlow.value.activeUser?.id == "u-sam" }
         }
         repo.logCompletedSet(10)
-        awaitTrue("advanced") { repo.uiStateFlow.value.currentStepIdx == 1 }
-        awaitTrue("lowest weight") { telemetry().targetWeightLb == lowestLb() }
-        awaitTrue("Sam's records") { repo.uiStateFlow.value.prsUserId == "u-sam" }
+        awaitTrue("advanced", 2 * SWITCH_STEP_TIMEOUT_MS) { repo.uiStateFlow.value.currentStepIdx == 1 }
+        awaitTrue("lowest weight", SWITCH_STEP_TIMEOUT_MS) { telemetry().targetWeightLb == lowestLb() }
+        awaitTrue("Sam's records", SWITCH_STEP_TIMEOUT_MS) { repo.uiStateFlow.value.prsUserId == "u-sam" }
         assertFalse(repo.uiStateFlow.value.autoAdjustWeights)
         // Only the kiosk's own retry reads it now: the setting row shows it, and the step loads Sam's AUTO weight
-        readsFail.set(false)
+        retryMayRead.complete(Unit)
         awaitTrue("Sam's AUTO weight", timeoutMs = 10_000) { telemetry().targetWeightLb == 33.0 }
         awaitTrue("setting shown") { repo.uiStateFlow.value.autoAdjustWeights }
     }
@@ -373,14 +380,18 @@ class AutoAdjustRepositoryTest {
     }
 
     /**
-     * Work-In: Alex logs a typed 40 lb Row set, and Sam (Auto-Adjust ON, 33 lb remembered for the next step, an AUTO
-     * Bench step at 10 reps, with no Bench best) lifts next. Sam's setting can't be read while [samReadFails] is
+     * Work-In: Alex logs a typed 40 lb Row set, and Sam (Auto-Adjust ON, [samAutoLb] remembered for the next step, an
+     * AUTO Bench step at 10 reps, with no Bench best) lifts next. Sam's setting can't be read while [samReadFails] is
      * set, so Sam's weight for that step, worked out as the set is logged, is held at the lowest. [beforeAdvance]
      * runs once the set is saved, before its advance. Returns once the step shows (the next one's index).
      */
-    private fun partnerLogsIntoAutoStep(samReadFails: AtomicBoolean, beforeAdvance: () -> Unit) {
+    private fun partnerLogsIntoAutoStep(
+        samReadFails: AtomicBoolean,
+        samAutoLb: Double = 33.0,
+        beforeAdvance: () -> Unit
+    ) {
         runBlocking { repo.localEngine.setAutoAdjustWeights("u-sam", true) }
-        remember(ExercisePref("u-sam", BENCH, 33.0, scope = ExercisePref.routineScope(10)))
+        remember(ExercisePref("u-sam", BENCH, samAutoLb, scope = ExercisePref.routineScope(10)))
         repo.beforeAutoAdjustReadForTest = { if (samReadFails.get()) throw java.io.IOException("read failed") }
         assertNull(repo.autoAdjustKnownForTest("u-sam"))
         frame(on = false, lb = 50.0)
@@ -401,8 +412,8 @@ class AutoAdjustRepositoryTest {
      * the rotation is made (this repository isn't started, so the test mirrors it). Returns once the step shows for
      * Sam at the lowest weight.
      */
-    private fun partnerAutoStepHeldAtTheLog(samReadFails: AtomicBoolean) {
-        partnerLogsIntoAutoStep(samReadFails) { repo.mirrorSessionStateForTest() }
+    private fun partnerAutoStepHeldAtTheLog(samReadFails: AtomicBoolean, samAutoLb: Double = 33.0) {
+        partnerLogsIntoAutoStep(samReadFails, samAutoLb) { repo.mirrorSessionStateForTest() }
         assertEquals("u-sam", repo.uiStateFlow.value.activeUser?.id)
         awaitTrue("told") { AUTO_WEIGHT_STILL_READING in messages }
         awaitTrue("lowest weight") { telemetry().targetWeightLb == lowestLb() }
@@ -416,6 +427,56 @@ class AutoAdjustRepositoryTest {
         // The retries wait 0.5, 1, 2 and 4 s
         awaitTrue("Sam's AUTO weight", timeoutMs = 10_000) { telemetry().targetWeightLb == 33.0 }
         assertTrue(AUTO_WEIGHT_UNREADABLE !in messages, "$messages")
+    }
+
+    @Test
+    fun `a Work-In partner's held AUTO step worked out at the lowest weight lets a set lifted there adjust`() {
+        // No retry reads in this test: the reads below decide it, and no retry gives up first however slowly it runs
+        repo.rememberedReadRetryMsForTest = 60_000L
+        val samReadFails = AtomicBoolean(true)
+        partnerAutoStepHeldAtTheLog(samReadFails, samAutoLb = lowestLb())
+        // Sam's setting is read, and the held step is worked out (as a retry's read would): his AUTO weight is the
+        // lowest, the weight the step already has. What this test proves is the save below: the step's mark is gone.
+        samReadFails.set(false)
+        runBlocking { repo.readAutoAdjustForTest("u-sam") }
+        assertFalse(repo.autoWeightHeldForTest("u-sam"), "the held step was worked out")
+        assertEquals(lowestLb(), telemetry().targetWeightLb)
+        // Sam lifts the step there, 2 over the goal, and logs it: lifted at his own AUTO weight, it adjusts as any
+        val logFinished = AtomicBoolean(false)
+        repo.beforeLogSetFinishForTest = { logFinished.set(true) }
+        lift(reps = 12, lb = lowestLb())
+        repo.logCompletedSet(12)
+        awaitTrue("logged") { logFinished.get() }
+        drainSaves()
+        val adjusted = AutoAdjust.nextWeightLb(lowestLb(), lastReps = 12, targetReps = 10).weightLb
+        assertTrue(adjusted > lowestLb())
+        assertEquals(adjusted, savedPref("u-sam", BENCH, ExercisePref.routineScope(10))?.weightLb)
+    }
+
+    @Test
+    fun `a Work-In partner's held AUTO step loads once read, though a weight was set by hand before the advance`() {
+        val samReadFails = AtomicBoolean(true)
+        // The log's hold must last until the advance. It does only if the log's read of Sam's records after the save
+        // fails (a read or a read retry before the step shows drops a hold whose step isn't shown): here that read
+        // fails, as a database error would, and no retry runs (one would drop the hold, or give up before the read
+        // below)
+        repo.rememberedReadRetryMsForTest = 60_000L
+        repo.beforeLoggedSetPrsReadForTest = { throw java.io.IOException("read failed") }
+        // Alex sets a weight by hand after the set is logged, before its advance: Sam's step, held at the log, is held
+        // afresh by the advance, so that weight doesn't count against it
+        val heldAtAdvance = AtomicBoolean(false)
+        partnerLogsIntoAutoStep(samReadFails) {
+            repo.stepWeight(5.0)
+            repo.mirrorSessionStateForTest()
+            heldAtAdvance.set(repo.autoWeightHeldForTest("u-sam"))
+        }
+        assertTrue(heldAtAdvance.get(), "the log's hold is still there at the advance")
+        assertEquals("u-sam", repo.uiStateFlow.value.activeUser?.id)
+        awaitTrue("lowest weight") { telemetry().targetWeightLb == lowestLb() }
+        // Sam's setting is read (this read loads the held step, as a retry's would)
+        samReadFails.set(false)
+        runBlocking { repo.readAutoAdjustForTest("u-sam") }
+        assertEquals(33.0, telemetry().targetWeightLb)
     }
 
     @Test
@@ -1142,10 +1203,14 @@ class AutoAdjustRepositoryTest {
         val retryField =
             SwonalRepository::class.java.getDeclaredField("rememberedReadRetry").apply { isAccessible = true }
         val retryReads = java.util.concurrent.atomic.AtomicInteger(0)
+        val thirdReadMayFail = CompletableDeferred<Unit>()
         val toggled = AtomicBoolean(false)
         val recordsFail = AtomicBoolean(true)
         repo.beforeAutoAdjustReadForTest = {
-            if (kotlin.coroutines.coroutineContext[Job] === retryField.get(repo)) retryReads.incrementAndGet()
+            if (kotlin.coroutines.coroutineContext[Job] === retryField.get(repo)) {
+                // The third (of four) stays out until Sam has toggled: the last attempt can't come first
+                if (retryReads.incrementAndGet() == RememberedSettingsCache.READ_RETRIES - 1) thirdReadMayFail.await()
+            }
             throw java.io.IOException("read failed")
         }
         repo.beforePrsReadForTest = {
@@ -1158,19 +1223,19 @@ class AutoAdjustRepositoryTest {
         repo.beforeLogSetAdvanceForTest = {
             repo.beforeLogSetAdvanceForTest = null
             repo.switchUser("u-sam")
-            awaitTrue("Sam active") { repo.uiStateFlow.value.activeUser?.id == "u-sam" }
+            awaitTrue("Sam active", SWITCH_STEP_TIMEOUT_MS) { repo.uiStateFlow.value.activeUser?.id == "u-sam" }
         }
         repo.logCompletedSet(10)
-        awaitTrue("advanced") { repo.uiStateFlow.value.currentStepIdx == 1 }
-        awaitTrue("lowest weight") { telemetry().targetWeightLb == lowestLb() }
-        // The retry's third setting read (of four) has failed: Sam turns Auto-Adjust on during the wait before the
-        // last attempt, which then reads only Sam's records, once, and that read fails
+        awaitTrue("advanced", 2 * SWITCH_STEP_TIMEOUT_MS) { repo.uiStateFlow.value.currentStepIdx == 1 }
+        awaitTrue("lowest weight", SWITCH_STEP_TIMEOUT_MS) { telemetry().targetWeightLb == lowestLb() }
+        // Sam turns Auto-Adjust on while the retry's third setting read (of four) is out; it fails, and the last
+        // attempt then reads only Sam's records, once, and that read fails
         awaitTrue("third retry read", timeoutMs = 10_000) {
             retryReads.get() == RememberedSettingsCache.READ_RETRIES - 1
         }
-        Thread.sleep(300)
         toggled.set(true)
         repo.setAutoAdjustWeights(true)
+        thirdReadMayFail.complete(Unit)
         // The records get a run of their own reads: the next succeeds, and Sam's first-time weight loads
         awaitTrue("Sam's first-time weight", timeoutMs = 15_000) {
             telemetry().targetWeightLb == AutoAdjust.AUTO_FIRST_TIME_WEIGHT_LB
@@ -1314,13 +1379,21 @@ class AutoAdjustRepositoryTest {
         assertEquals(lowestLb(), telemetry().targetWeightLb)
     }
 
+    /**
+     * Waits up to [timeoutMs] for [condition]. A timeout's error starts at the caller's line, not this one's (nor
+     * that of a bridge or accessor the call goes through, such as one without [timeoutMs]): the CI log shows a
+     * failure as its exception and the line it was thrown at, without the message, so it then names the wait that
+     * timed out.
+     */
     private fun awaitTrue(what: String, timeoutMs: Long = 5_000L, condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             if (condition()) return
             Thread.sleep(20)
         }
-        throw AssertionError("Timed out waiting for $what")
+        throw AssertionError("Timed out waiting for $what").apply {
+            stackTrace = stackTrace.dropWhile { "awaitTrue" in it.methodName }.toTypedArray()
+        }
     }
 
     private class InMemorySharedPreferences : SharedPreferences {
@@ -1367,6 +1440,14 @@ class AutoAdjustRepositoryTest {
         const val BENCH = "ex-bench"
         const val ROW = "ex-row"
         const val PRESS = "ex-press"
+
+        /**
+         * The waits of a switch to another lifter made as a set is logged, and of the advance after it: on a loaded
+         * CI runner the switch's coroutine and the log's can each wait seconds to run, which 5 s didn't always cover.
+         * The switch's own wait runs in the log's advance hook, off the test's thread: if it times out, the test fails
+         * at its "advanced" wait, which waits twice as long (it starts first).
+         */
+        const val SWITCH_STEP_TIMEOUT_MS = 15_000L
 
         val SEED = """
             {

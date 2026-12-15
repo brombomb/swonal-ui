@@ -1511,6 +1511,10 @@ class SwonalRepository(
     /** Tests only: reads [userId]'s Auto-Adjust setting, as a refresh does ([autoAdjustFor]). */
     internal suspend fun readAutoAdjustForTest(userId: String): Boolean = autoAdjustFor(userId)
 
+    /** Tests only: whether an AUTO step is held for [userId] ([autoWeightHolds]). */
+    internal fun autoWeightHeldForTest(userId: String): Boolean =
+        synchronized(telemetryLock) { autoWeightHolds.any { it.userId == userId } }
+
     /** Tests only: [userId]'s Auto-Adjust setting as the step loads see it, or null while not read or toggled yet. */
     internal fun autoAdjustKnownForTest(userId: String): Boolean? = autoAdjustKnownOrNull(userId)
 
@@ -7291,7 +7295,8 @@ class SwonalRepository(
         val prs = if (autoAdjustFor(userId)) runCatchingCancellable { localEngine.getPrs(userId) }.getOrNull() else null
         return synchronized(telemetryLock) {
             routineStepWeightLocked(userId, step, prs).also {
-                // Held at the lowest ([autoWeightUnreadLocked]) for a step not shown yet: dropped before it shows
+                // Held at the lowest ([autoWeightUnreadLocked]) for a step not shown yet: dropped by a read or a read
+                // retry before it shows (a logged set's own read of their records lands first), else kept till then
                 if (autoWeightHolds.any { held -> held.isFor(userId, step) }) onHeld()
             }
         }
@@ -7299,17 +7304,20 @@ class SwonalRepository(
 
     /**
      * Under [telemetryLock], as a Work-In partner's next step shows: its AUTO weight for them was held at the lowest
-     * when the set was logged ([routineStepWeightFor]), before the step showed, so that hold was dropped. Held again
-     * as the solo path's is, for the step shown: it loads once known, through [loadAutoWeightHeldLocked] and its
-     * checks (the weight off, no reps, not set by hand since), or ends as unreadable with the step's mark. Known
-     * already, it loads now for the lifter the engine has active, [userId], though the screen may still show the one
-     * before (its session mirror lags the rotation): the advance's own load went out for them the same way. Until it
-     * loads, the step is marked ([autoSetLiftedUnread]), so a hold dropped first (one still being read, its read
-     * landing before the screen shows them) leaves a set lifted at the lowest weight adjusting nothing.
+     * when the set was logged ([routineStepWeightFor]), before the step showed, and a read or a read retry since has
+     * normally dropped that hold (the log's own read of their records after the save lands first, unless it fails);
+     * one still kept is replaced here. Held again as the solo path's is, for the step shown: it loads once known,
+     * through [loadAutoWeightHeldLocked] and its checks (the weight off, no reps, not set by hand since), or ends as
+     * unreadable with the step's mark. Known already, it loads now for the lifter the engine has active, [userId],
+     * though the screen may still show the one before (its session mirror lags the rotation): the advance's own load
+     * went out for them the same way. Until it loads, the step is marked ([autoSetLiftedUnread]), so a set lifted at
+     * the lowest weight meanwhile adjusts nothing, nor does one lifted there once a switch to another lifter and back
+     * has dropped the hold.
      */
     private fun holdPartnerAutoStepLocked(userId: String, step: RoutineStep) {
         autoSetLiftedUnread[userId] = AutoWeightMark(step, _uiStateFlow.value.weightLimits.minLb)
-        // Made afresh: a weight set by hand on the step before (a hold kept since the log) doesn't count against it
+        // Made afresh: a hold kept since the log (its read of their records failed) would count a weight set by hand
+        // on the step before, between the log and the advance, against it
         autoWeightHolds.removeAll { it.isFor(userId, step) }
         if (autoWeightUnknownLocked(userId, step.exerciseId, step.targetReps)) {
             autoWeightUnreadLocked(userId, step)
@@ -7560,7 +7568,7 @@ class SwonalRepository(
             // The lifter whose records this run reads, and the attempt it began reading them on
             var recordsReadFrom: Pair<String, Int>? = null
             repeat(RememberedSettingsCache.READ_RETRIES) { attempt ->
-                delay(RememberedSettingsCache.READ_RETRY_MS shl attempt)
+                delay((rememberedReadRetryMsForTest ?: RememberedSettingsCache.READ_RETRY_MS) shl attempt)
                 val reads = synchronized(telemetryLock) {
                     planned = autoWaitSeq
                     // A hold made just after what it waited for became known (nothing came to load it): loaded here
@@ -7740,6 +7748,13 @@ class SwonalRepository(
     /** Tests only: how long [loadRememberedSettings] waits for queued saves, for [REMEMBERED_RELOAD_WAIT_MS]. */
     @Volatile
     internal var rememberedReloadWaitMsForTest: Long? = null
+
+    /**
+     * Tests only: the first wait of [retryRememberedReadLocked]'s runs, in place of
+     * [RememberedSettingsCache.READ_RETRY_MS] (each later wait doubles it).
+     */
+    @Volatile
+    internal var rememberedReadRetryMsForTest: Long? = null
 
     /** Tests only: runs in [loadRememberedSettings] as it waits for queued saves (inside that wait's time limit). */
     @Volatile
@@ -9409,6 +9424,14 @@ class SwonalRepository(
     @Volatile
     internal var beforeLogSetAdvanceForTest: (() -> Unit)? = null
 
+    /**
+     * Unit tests only: run on the logging thread once a set is saved, as the records of the lifter who lifts next
+     * (the Work-In partner after a rotation) are read, before the routine advances (a throw fails the read, as a
+     * database error does).
+     */
+    @Volatile
+    internal var beforeLoggedSetPrsReadForTest: (() -> Unit)? = null
+
     /** Unit tests only: runs in a Free Lift log's Work-In follow-up just before the partner's weight is sent. */
     @Volatile
     internal var beforeFreeLiftPartnerSendForTest: (() -> Unit)? = null
@@ -10063,7 +10086,10 @@ class SwonalRepository(
             awardSet = AwardCelebrations.SetToCheck.of(ui, user, resp.setLog.sessionId, resp.setLog.id, prEvent)
 
             val effectiveUid = resp.partnerRotation?.rotatedToUserId ?: user.id
-            runCatching { localEngine.getPrs(effectiveUid) }.onSuccess { prs -> publishPrs(effectiveUid, prs) }
+            runCatching {
+                beforeLoggedSetPrsReadForTest?.invoke()
+                localEngine.getPrs(effectiveUid)
+            }.onSuccess { prs -> publishPrs(effectiveUid, prs) }
             runCatching { localEngine.listSessions(effectiveUid) }.onSuccess { sessions ->
                 if (_uiStateFlow.value.activeUser?.id == effectiveUid) {
                     _uiStateFlow.update { it.copy(recentSessions = sessions) }
