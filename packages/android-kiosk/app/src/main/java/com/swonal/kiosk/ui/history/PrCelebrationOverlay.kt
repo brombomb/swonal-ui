@@ -283,7 +283,8 @@ class PrCelebrationOverlay(
 
     /** This show's colours: the text inks, the trophy's tint filter and the glow (never per frame). */
     private fun applyColors(palette: SwonalPalette, lifterAccent: Int) {
-        accent = lifterAccent
+        // Opaque: an #AARRGGBB accent would draw every ink, fill and tint below translucent.
+        accent = lifterAccent or Color.BLACK
         // The accent for text on the card: plain on dark, darkened for contrast on light.
         val accentInk = if (palette.isDark) accent else ColorMath.mixAccentInkLight(accent)
         cardFill = palette.bgDialog
@@ -777,7 +778,8 @@ class PrCelebrationOverlay(
      */
     private fun prepareTrophy() {
         val px = ceil(dp(TROPHY_DP) * PrCelebration.MEDAL_RASTER_SCALE).toInt()
-        if (px <= 0 || trophyBitmap?.width == px) return
+        // Both parts at this size, else try again (a highlight that once had no memory is retried too).
+        if (px <= 0 || (trophyBitmap?.width == px && trophyHighlight?.width == px)) return
         val body = AppCompatResources.getDrawable(context, R.drawable.ic_trophy_pr)?.let { rasterize(it, px) } ?: return
         trophyHighlight = AppCompatResources.getDrawable(context, R.drawable.ic_trophy_highlight)?.let { rasterize(it, px) }
         trophyBitmap = body

@@ -181,7 +181,8 @@ class PrCelebrationOverlaySourceTest {
     @Test
     fun `the trophy is rasterized once and tinted per show by a prebuilt filter`() {
         val prepare = body("prepareTrophy")
-        assertTrue(prepare.contains("trophyBitmap?.width == px"), "re-rasterize only when the size changes")
+        assertTrue(prepare.contains("trophyBitmap?.width == px && trophyHighlight?.width == px"),
+            "re-rasterize only when the size changes or a part is missing")
         assertTrue(prepare.contains("PrCelebration.MEDAL_RASTER_SCALE"), "rasterized at the pop's peak, only scaled down")
         assertEquals(2, Regex("""rasterize\(""").findAll(prepare).count(), "the grey body and its white highlight")
         // Its own vectors: ic_trophy stays the outline icon the History button and the PR badge tint.
@@ -240,7 +241,9 @@ class PrCelebrationOverlaySourceTest {
     fun `accent text uses the theme's ink, numbers are counted from one buffer`() {
         val colors = body("applyColors")
         assertTrue(colors.contains("accentInk = if (palette.isDark) accent else ColorMath.mixAccentInkLight(accent)"))
-        // Any hex can be an accent: its text is checked against the fill it sits on, once per show.
+        // Any hex can be an accent: made opaque (an #AARRGGBB accent would draw everything translucent),
+        // then its text is checked against the fill it sits on, once per show.
+        assertTrue(colors.contains("accent = lifterAccent or Color.BLACK"))
         assertTrue(colors.contains("val card = cardFill or Color.BLACK"))
         assertTrue(colors.contains("val chip = PrCelebration.over(accent, CHIP_FILL_ALPHA, card)"))
         assertTrue(colors.contains("heroInk = PrCelebration.readableInk(accentInk, card, cardText, PrCelebration.MIN_ACCENT_TEXT_CONTRAST)"))
