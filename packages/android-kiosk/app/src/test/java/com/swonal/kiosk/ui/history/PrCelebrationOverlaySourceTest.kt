@@ -109,7 +109,8 @@ class PrCelebrationOverlaySourceTest {
             "Bitmap.createBitmap", "clipPath", "String.format", ".format(", "toString(", "intArrayOf",
             "floatArrayOf", "listOf(", "arrayOf(", "buildString", "StringBuilder", "TextUtils.ellipsize",
             "getDrawable", "\${", "+ \"", "\" +", "measureText", "requestLayout", "colorFilter =", "typeface =",
-            "textSize =", "uppercase("
+            "textSize =", "textSize *=", "uppercase(", "setTextSize(", "setTypeface(", "setColorFilter(", "setShader(",
+            "letterSpacing", "fontFeatureSettings", ".eyebrowName", ".eyebrowLead", "for (v in keepClear)"
         )
         // Constructors (not drawRect / clipRect and friends).
         val constructors = Regex(
@@ -120,7 +121,20 @@ class PrCelebrationOverlaySourceTest {
         val modelHelpers = Regex("""PrCelebration\.(\w+)\(""").findAll(frameFunctions().values.joinToString("\n"))
             .map { it.groupValues[1] }.toSet()
         assertEquals(setOf("countedScore", "writeScore", "countedTenths", "writeTenths", "backOut", "bandFade"), modelHelpers)
-        val bodies = frameFunctions() + modelHelpers.associate { "PrCelebration.$it" to body(it, modelSrc) }
+        // ...and every model function those reach, transitively (easeOut and the like).
+        val modelDeclared = Regex("""fun (\w+)\(""").findAll(modelSrc).map { it.groupValues[1] }.toSet()
+        val modelBodies = LinkedHashMap<String, String>()
+        val todo = ArrayDeque(modelHelpers)
+        while (todo.isNotEmpty()) {
+            val name = todo.removeFirst()
+            if (name in modelBodies) continue
+            val b = body(name, modelSrc)
+            modelBodies[name] = b
+            Regex("""(?<![.\w])(\w+)\(""").findAll(b).map { it.groupValues[1] }
+                .filter { it in modelDeclared && it !in modelBodies }.forEach { todo.addLast(it) }
+        }
+        assertTrue("easeOut" in modelBodies, "the walk reaches second-level helpers: ${modelBodies.keys}")
+        val bodies = frameFunctions() + modelBodies.mapKeys { "PrCelebration.${it.key}" }
         for ((name, b) in bodies) {
             for (f in forbidden) assertFalse(b.contains(f), "$name must not use $f in a frame")
             assertFalse(constructors.containsMatchIn(b), "$name constructs ${constructors.find(b)?.value} in a frame")
@@ -264,8 +278,11 @@ class PrCelebrationOverlaySourceTest {
         assertFalse(Regex("""return true""").containsMatchIn(touch))
         assertTrue(src.contains("isClickable = false"))
         assertTrue(src.contains("isFocusable = false"))
-        // Keep-clear bands are cut out of every frame.
-        assertTrue(body("onDraw").contains("canvas.clipRect(clearRect, Region.Op.DIFFERENCE)"))
+        // Keep-clear bands are cut out of every frame, before anything is drawn.
+        val draw = body("onDraw")
+        val clipAt = draw.indexOf("canvas.clipRect(clearRect, Region.Op.DIFFERENCE)")
+        val firstDraw = Regex("""\bdraw\w*\(""").find(draw)?.range?.first ?: Int.MAX_VALUE
+        assertTrue(clipAt in 0 until firstDraw, "the clip must come before the first draw call")
         // First show waits for a size.
         assertTrue(body("show").contains("if (width == 0 || height == 0)"))
         assertTrue(body("show").contains("post {"))

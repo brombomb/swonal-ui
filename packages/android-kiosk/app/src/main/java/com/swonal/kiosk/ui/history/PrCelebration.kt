@@ -456,7 +456,8 @@ object PrCelebration {
         val counts = when {
             set.bodyweight -> if (moreReps) Counts.REPS else Counts.NOTHING
             previousWeight == null || previousReps == null -> Counts.NOTHING
-            !repsHero && displayTenths(previousWeight, set.unit) < now -> Counts.WEIGHT
+            // Counting up from an unloaded old best ("0 lb") would read oddly: the chip says the gain.
+            !repsHero && !isUnloaded(previousWeight) && displayTenths(previousWeight, set.unit) < now -> Counts.WEIGHT
             abs(set.weightLb - previousWeight) <= WEIGHT_EPSILON && moreReps -> Counts.REPS
             else -> Counts.NOTHING
         }

@@ -61,8 +61,8 @@ import kotlin.math.sin
  *    nothing is ever painted over WEIGHT OFF. The trophy and card are placed in the free band above
  *    (or below) the dial, and the confetti fades out before it leaves that band.
  *  - **Never modal.** No dialog, no window, no focus: it can't hold up the rest timer or the next set.
- *    The overlay itself never reads weight state; the activity may hide it early ([dismiss], e.g. on
- *    lock or when a lift starts).
+ *    The overlay itself never reads weight state; the activity may hide it early with [dismiss]
+ *    (for example on lock).
  *
  * Built-in animation only (one [ValueAnimator], API 23 safe). Drawing is allocation-free per frame:
  * particle state is in preallocated arrays, text is measured once per layout, counted numbers are
@@ -128,7 +128,10 @@ class PrCelebrationOverlay(
         textAlign = Paint.Align.CENTER
         letterSpacing = EYEBROW_TRACKING
     }
-    private val heroPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { fontFeatureSettings = TABULAR_FIGURES }
+    private val heroPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        fontFeatureSettings = TABULAR_FIGURES
+        letterSpacing = HERO_TRACKING
+    }
     private val unitPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val timesPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val chipTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
@@ -291,9 +294,11 @@ class PrCelebrationOverlay(
 
     /** The trophy's glow in the accent: a radial gradient around the origin, moved by the canvas. */
     private fun prepareGlow() {
+        // The mockup's CSS circle gradient reaches the box's corner (√2 × its half-width); the circle drawn
+        // stays GLOW_DP across and the gradient has faded out before its edge.
         glowPaint.shader = RadialGradient(
-            0f, 0f, dp(GLOW_DP) / 2f,
-            intArrayOf(withAlpha(accent, GLOW_CORE_ALPHA), withAlpha(accent, GLOW_MID_ALPHA), Color.TRANSPARENT),
+            0f, 0f, dp(GLOW_DP) / 2f * GLOW_CORNER_RATIO,
+            intArrayOf(withAlpha(accent, GLOW_CORE_ALPHA), withAlpha(accent, GLOW_MID_ALPHA), withAlpha(accent, 0f)),
             floatArrayOf(0f, GLOW_MID_AT, GLOW_END_AT),
             Shader.TileMode.CLAMP
         )
@@ -491,11 +496,9 @@ class PrCelebrationOverlay(
         val lead = c?.eyebrowLead ?: PrCelebration.PR_EYEBROW
         val name = c?.eyebrowName.orEmpty()
         val room = textWidth - 2f * pad - eyebrowPaint.measureText(lead)
-        eyebrowText = if (name.isEmpty() || room <= 0f) {
-            PrCelebration.PR_EYEBROW
-        } else {
-            lead + TextUtils.ellipsize(name, eyebrowPaint, room, TextUtils.TruncateAt.END)
-        }
+        val shortName = if (name.isEmpty() || room <= 0f) "" else TextUtils.ellipsize(name, eyebrowPaint, room, TextUtils.TruncateAt.END)
+        // No room for even an ellipsis: just "NEW PR", never a dangling separator.
+        eyebrowText = if (shortName.isEmpty()) PrCelebration.PR_EYEBROW else lead + shortName
         val pillWidth = eyebrowPaint.measureText(eyebrowText, 0, eyebrowText.length) + 2f * pad
         pillRect.set(cx - pillWidth / 2f, top + dp(PILL_TOP_DP), cx + pillWidth / 2f, top + dp(PILL_TOP_DP + PILL_DP))
         pillBaseline = pillRect.centerY() - (eyebrowPaint.ascent() + eyebrowPaint.descent()) / 2f
@@ -549,9 +552,12 @@ class PrCelebrationOverlay(
         countsLeft = !weightHero || c.counts != PrCelebration.Counts.REPS
         unitText = c.unitLabel
         leftStart = PrCelebration.writeTenths(c.weightTenths ?: (c.reps * PrCelebration.TENTHS), leftChars)
-        rightStart = PrCelebration.writeTenths(c.reps * PrCelebration.TENTHS, rightChars)
         var leftWidth = heroPaint.measureText(leftChars, leftStart, leftChars.size - leftStart)
-        var rightWidth = heroPaint.measureText(rightChars, rightStart, rightChars.size - rightStart)
+        var rightWidth = 0f
+        if (weightHero) {
+            rightStart = PrCelebration.writeTenths(c.reps * PrCelebration.TENTHS, rightChars)
+            rightWidth = heroPaint.measureText(rightChars, rightStart, rightChars.size - rightStart)
+        }
         // Make room for the widest number the count shows (written over on the first frame).
         val widest = PrCelebration.widestCount(c.countFromTenths, c.countToTenths, c.countStepTenths)
         if (countsLeft) {
@@ -563,7 +569,6 @@ class PrCelebrationOverlay(
         }
         var unitWidth = unitPaint.measureText(unitText)
         var timesWidth = if (weightHero) timesPaint.measureText(TIMES) else 0f
-        if (!weightHero) rightWidth = 0f
         var gap = dp(HERO_GAP_DP)
         var total = leftWidth + gap + unitWidth + if (weightHero) 2f * gap + timesWidth + rightWidth else 0f
         if (total > textWidth) {
@@ -756,7 +761,8 @@ class PrCelebrationOverlay(
         val band = dp(SWEEP_DP)
         val sweep = LinearGradient(
             -band / 2f, 0f, band / 2f, 0f,
-            intArrayOf(Color.TRANSPARENT, withAlpha(Color.WHITE, SWEEP_ALPHA), Color.TRANSPARENT),
+            // Clear white, not clear black, at the ends: the fade never passes through grey.
+            intArrayOf(withAlpha(Color.WHITE, 0f), withAlpha(Color.WHITE, SWEEP_ALPHA), withAlpha(Color.WHITE, 0f)),
             null,
             Shader.TileMode.CLAMP
         )
@@ -767,7 +773,7 @@ class PrCelebrationOverlay(
 
     @Suppress("DEPRECATION") // Region.Op.DIFFERENCE is allowed on every API level (only expanding ops are not).
     override fun onDraw(canvas: Canvas) {
-        val ev = event ?: return
+        if (event == null) return
         val t = elapsedMs
         val fadeStart = durationMs - FADE_MS
         val alpha = if (t <= fadeStart) 1f else max(0f, 1f - (t - fadeStart) / FADE_MS)
@@ -775,7 +781,8 @@ class PrCelebrationOverlay(
         canvas.save()
         // Never paint over the dial / WEIGHT OFF or the rest timer, wherever they sit now.
         getLocationInWindow(overlayLoc)
-        for (v in keepClear) {
+        for (i in keepClear.indices) { // Indexed: no iterator allocated per frame.
+            val v = keepClear[i]
             if (!v.isShown || v.width == 0) continue
             v.getLocationInWindow(viewLoc)
             val left = (viewLoc[0] - overlayLoc[0]).toFloat()
@@ -937,8 +944,7 @@ class PrCelebrationOverlay(
     private fun drawSweep(canvas: Canvas, t: Float, a: Float, radius: Float) {
         val p = (t - SWEEP_AT_MS) / SWEEP_MS
         if (p <= 0f || p >= 1f) return
-        val overrun = dp(SWEEP_OVERRUN_DP)
-        val x = cardRect.left - overrun + (cardRect.width() + 2f * overrun) * p
+        val x = cardRect.left - dp(SWEEP_FROM_DP) + (cardRect.width() + dp(SWEEP_EXTRA_TRAVEL_DP)) * p
         val y = cardRect.centerY()
         sweepPaint.alpha = (OPAQUE * a).toInt()
         canvas.save()
@@ -1060,7 +1066,7 @@ class PrCelebrationOverlay(
         canvas.drawRoundRect(cardRect, radius, radius, cardStroke)
         val cx = cardRect.centerX()
         when (st) {
-            Style.PR -> Unit // Never reached: onDraw sends a PR to drawPrCard.
+            Style.PR -> Unit // Never reached: onDraw sends a PR to drawPrCard (kept for exhaustiveness).
             Style.FIRST_TIME -> {
                 headlinePaint.color = withAlpha(cardText, a)
                 val baseline = cardRect.centerY() - (headlinePaint.descent() + headlinePaint.ascent()) / 2f
@@ -1146,6 +1152,7 @@ class PrCelebrationOverlay(
         const val GLOW_MID_ALPHA = 0.18f
         const val GLOW_MID_AT = 0.38f
         const val GLOW_END_AT = 0.68f
+        const val GLOW_CORNER_RATIO = 1.4142f
 
         // Confetti: 36 from the trophy and 18 from each of the card's top corners (awards: one burst).
         const val TROPHY_BURST = 36
@@ -1212,7 +1219,9 @@ class PrCelebrationOverlay(
         const val SWEEP_AT_MS = 700f
         const val SWEEP_MS = 650f
         const val SWEEP_DP = 140f
-        const val SWEEP_OVERRUN_DP = 160f
+        /** The band's center starts this far left of the card and travels the card's width plus this. */
+        const val SWEEP_FROM_DP = 90f
+        const val SWEEP_EXTRA_TRAVEL_DP = 320f
         const val SWEEP_ALPHA = 0.14f
         /** tan(-20°): the sweep leans like the mockup's skewX(-20deg). */
         const val SWEEP_SKEW = -0.364f
@@ -1231,6 +1240,7 @@ class PrCelebrationOverlay(
         const val UNIT_DP = 28f
         const val TIMES_DP = 44f
         const val HERO_GAP_DP = 10f
+        const val HERO_TRACKING = -0.02f
         const val HERO_BASELINE_DP = 150f
         const val TIMES = "×"
         const val TABULAR_FIGURES = "tnum"

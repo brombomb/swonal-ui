@@ -142,6 +142,7 @@ class PrCelebrationTest {
         assertTrue(PrCelebration.isBodyweight("\tBodyweight\r\n"))
         assertTrue(!PrCelebration.isBodyweight("BODY WEIGHT"))
     }
+
     // The PR card in parts (the pop-up draws these; the announcement above is unchanged).
 
     private fun card(set: PrCelebration.LoggedSet): PrCard? = (PrCelebration.eventFor(set) as PrCelebration.Celebrate).card
@@ -204,6 +205,27 @@ class PrCelebrationTest {
         assertEquals("NEW PR", solo.eyebrowLead)
         assertEquals("", solo.eyebrowName)
         assertNull(card(set(lifter = "  "))!!.lifterName)
+    }
+
+    @Test
+    fun otherGainsCountOnlyWhatGrew() {
+        // Heavier with fewer reps: the weight counts.
+        assertEquals(Counts.WEIGHT, card(set(weightLb = 120.0, reps = 5))!!.counts)
+        // Lighter with more reps (a PR by the log's rule): nothing counts and no chip, the old best shows.
+        val lighter = card(set(weightLb = 90.0, reps = 12))!!
+        assertEquals(Counts.NOTHING, lighter.counts)
+        assertNull(lighter.gain)
+        assertEquals("Best was 100 lb × 8", lighter.best)
+        // A bodyweight PR with no old best.
+        assertEquals(
+            PrCard("Push-Up", null, null, 15, "reps", Counts.NOTHING, 150, 10, null, null),
+            card(set(weightLb = 0.0, reps = 15, prevW = null, prevR = null).copy(exerciseName = "Push-Up", bodyweight = true))
+        )
+        // A loaded set over an unloaded old best: no count up from "0 lb", the chip shows the gain.
+        val fromUnloaded = card(set(weightLb = 20.0, reps = 8, prevW = 0.0, prevR = 12))!!
+        assertEquals(Counts.NOTHING, fromUnloaded.counts)
+        assertEquals("+20 lb", fromUnloaded.gain)
+        assertEquals("Best was 12 reps", fromUnloaded.best)
     }
 
     @Test
