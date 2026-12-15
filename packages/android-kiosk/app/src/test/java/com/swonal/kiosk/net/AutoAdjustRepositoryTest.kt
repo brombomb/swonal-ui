@@ -38,6 +38,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -494,8 +495,9 @@ class AutoAdjustRepositoryTest {
         val samRead = CompletableDeferred<Unit>()
         val shown = switchToSamWhoseSettingIsReadLate(samOn = true, samRead = samRead)
         fun field(name: String) = SwonalRepository::class.java.getDeclaredField(name).apply { isAccessible = true }
+        val plantedOverlay = engineWithAlex.copy(activeUserId = "u-sam") to engineWithAlex
         if (leftoverOverlay) {
-            field("serverLifterOverlay").set(repo, engineWithAlex.copy(activeUserId = "u-sam") to engineWithAlex)
+            field("serverLifterOverlay").set(repo, plantedOverlay)
             field("serverLifterOverlayRevision").set(repo, alexLifterRevision)
         }
         repo.setPartnerMode(true, "u-alex")
@@ -509,11 +511,12 @@ class AutoAdjustRepositoryTest {
         repo.beforeLogSetAdvanceForTest = {
             repo.beforeLogSetAdvanceForTest = null
             liftersAtRead.set(repo.localEngine.getSessionState().activeUserId to repo.uiStateFlow.value.activeUser?.id)
-            overlayAtRead.set(field("serverLifterOverlay").get(repo))
-            revisionsAtRead.set(field("serverLifterOverlayRevision").get(repo) to repo.localEngine.sessionStateWithLifterRevision().second)
             samRead.complete(Unit)
             awaitTrue("Sam's setting read") { repo.autoAdjustKnownForTest("u-sam") == true }
             Thread.sleep(300)
+            // Once the read has landed (and anything it loads has gone out), still before the advance
+            overlayAtRead.set(field("serverLifterOverlay").get(repo))
+            revisionsAtRead.set(field("serverLifterOverlayRevision").get(repo) to repo.localEngine.sessionStateWithLifterRevision().second)
         }
         repo.logCompletedSet(10)
         awaitTrue("rotated") { rotationWeights.isNotEmpty() }
@@ -521,12 +524,13 @@ class AutoAdjustRepositoryTest {
         // The engine's lifter Alex, the screen's still Sam, as the read landed
         assertEquals("u-alex" to "u-sam", liftersAtRead.get())
         if (leftoverOverlay) {
-            // The planted overlay was still there as the read landed: ignored, not gone
-            assertNotNull(overlayAtRead.get())
-            // Over the revision it was planted at, which the engine's lifter changes have moved on from
+            // The planted overlay was still there once the read landed: ignored, not gone
+            assertSame(plantedOverlay, overlayAtRead.get())
+            // Over the revision it was planted at, which the engine's two lifter changes (to Sam, and the rotation
+            // back to Alex) have moved on from
             val (planted, engineNow) = revisionsAtRead.get()
             assertEquals(alexLifterRevision, planted)
-            assertTrue(planted != engineNow, "engine lifter revision $engineNow")
+            assertTrue(engineNow >= alexLifterRevision + 2, "engine lifter revision $engineNow")
         }
         Thread.sleep(300)
         // Sam's 33 lb AUTO weight never went out while Alex lifts next
