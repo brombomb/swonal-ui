@@ -1808,8 +1808,9 @@ object AppUpdateManager {
      *   new tree; or, if the record was already handed over to the reboot lock, the record is
      *   cleared (the install committed, and the persisted marker keeps the motor locked);
      * - the old APK (or an unreadable one) runs, in the same boot: `pm install` may still be
-     *   running, so the motor is locked until reboot here (unless an update or handoff is already
-     *   running when the recovery decides, under [rebootLockClaim]: then the record is left to it, unread), and the persisted marker that
+     *   running, so the motor is locked until reboot here (unless an update or handoff is
+     *   already running when the recovery decides, under [rebootLockClaim]: then the record is
+     *   left to it, unread), and the persisted marker that
      *   `restoreLockedUntilReboot` reads is saved; the record stays, marked handed over, as the
      *   evidence that the install may still commit. So the relaunch fallback alarm is kept armed,
      *   as for an unsettled install in this process, here and in any later process of this boot.

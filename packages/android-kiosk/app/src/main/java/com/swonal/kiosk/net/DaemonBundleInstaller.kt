@@ -138,9 +138,10 @@ object DaemonBundleInstaller {
 
     /**
      * Exit status of the swap ([buildSwapCommand]) when it failed with the previous tree in place
-     * (a failing `rm`, `mkdir` or `mv`, or its undo's `exit 1`). Any status other than this or 0
-     * (su killed or not started, or its result not read) leaves the trees unknown, and is handled like
-     * [RESTORE_FAILED_EXIT_STATUS]: every tree kept, the motor locked until reboot.
+     * (a failing `rm`, `mkdir` or `mv`, or its undo's `exit 1`). Any status other than 0, this or
+     * [RESTORE_FAILED_EXIT_STATUS] (su killed or not started, or its result not read) leaves the
+     * trees unknown, and is handled like [RESTORE_FAILED_EXIT_STATUS]: every tree kept, the motor
+     * locked until reboot.
      */
     internal const val SWAP_FAILED_CLEANLY_EXIT_STATUS = 1
 
@@ -635,7 +636,8 @@ object DaemonBundleInstaller {
                 val what = if (restoreFailed) {
                     "Root deploy of tonal-daemon failed and the previous tree couldn't be put back"
                 } else {
-                    "The tonal-daemon swap's outcome is unknown (exit ${swapRes.exitCode}): it may not have run at all, or may have finished"
+                    "The tonal-daemon swap's outcome is unknown (exit ${swapRes.exitCode}): " +
+                        "it may not have run, stopped part-way, or finished"
                 }
                 host.logError(
                     "$what; left $DAEMON_DIR, $DAEMON_STAGING_DIR and $DAEMON_BACKUP_DIR as they are: ${describeFailure(swapRes)}"
