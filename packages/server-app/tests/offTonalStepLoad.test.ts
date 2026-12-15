@@ -107,7 +107,11 @@ describe("the web client's own weight controls off the Tonal", () => {
   });
 
   it('refuses Weight On but never WEIGHT OFF', () => {
-    expect(body('toggleWeight')).toMatch(/if \(isOffTonal\(activeExercise\) && !telemetry\.weight_enabled\) \{\s*showMotorNotice\(OFF_TONAL_WEIGHT_ON_REFUSED\);\s*return false;/);
+    // Its toggle never goes out as a toggle (stale telemetry reading off could make it an engage): a WEIGHT OFF does.
+    const toggle = body('toggleWeight');
+    expect(toggle).toMatch(
+      /if \(isOffTonal\(activeExercise\)\) \{\s*const off = sendWs\(\{ type: 'disable_weight' \}\);[\s\S]*?else if \(!telemetry\.weight_enabled\) showMotorNotice\(OFF_TONAL_WEIGHT_ON_REFUSED\);[\s\S]*?return off;\s*\}\s*const sent = sendWs\(\{ type: 'toggle_weight' \}\);/
+    );
     expect(body('setWeightEnabled')).toMatch(/if \(enabled && isOffTonal\(activeExercise\)\) \{\s*showMotorNotice\(OFF_TONAL_WEIGHT_ON_REFUSED\);\s*return false;/);
   });
 

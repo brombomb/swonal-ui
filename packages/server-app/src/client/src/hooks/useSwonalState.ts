@@ -1864,10 +1864,15 @@ export function useSwonalState() {
   // A safety notice is cleared only once the request went out: one that couldn't be sent leaves it showing, and
   // says the connection is down.
   const toggleWeight = useCallback((): boolean => {
-    // A move done off the Tonal: a toggle that would turn the weight on is refused; one that turns it off never is.
-    if (isOffTonal(activeExercise) && !telemetry.weight_enabled) {
-      showMotorNotice(OFF_TONAL_WEIGHT_ON_REFUSED);
-      return false;
+    // A move done off the Tonal: never a toggle, which turns the weight on when it reads off. A WEIGHT OFF goes out
+    // instead (never refused, and it still turns the weight off if this client's telemetry is stale while the
+    // motor is on), and with the weight reading off the lifter is told why nothing engaged.
+    if (isOffTonal(activeExercise)) {
+      const off = sendWs({ type: 'disable_weight' });
+      if (!off) showMotorNotice(NOT_CONNECTED);
+      else if (!telemetry.weight_enabled) showMotorNotice(OFF_TONAL_WEIGHT_ON_REFUSED);
+      else setSafetyEvent(null);
+      return off;
     }
     const sent = sendWs({ type: 'toggle_weight' });
     if (sent) setSafetyEvent(null);

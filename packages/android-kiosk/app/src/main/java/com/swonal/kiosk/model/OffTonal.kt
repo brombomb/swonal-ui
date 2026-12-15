@@ -20,6 +20,10 @@ object OffTonal {
     const val MOTOR_STAYS_AT_LOWEST =
         "This move is done off the Tonal, so the motor stays at its lowest weight. Log the weight you used with Complete Set."
 
+    /** Another app turned the weight on with a load on an off-Tonal exercise: the kiosk turned it off again. */
+    const val WEIGHT_TURNED_OFF =
+        "This move is done off the Tonal, so the weight was turned off. Log your reps and the weight you used with Complete Set."
+
     /** The daemon held a handle / bar button engage (`safety_event` OFF_TONAL_STEP). */
     const val BUTTON_HELD_MESSAGE = "This move is done off the Tonal, so the handle buttons don't turn the weight on."
 }

@@ -5737,17 +5737,34 @@ class SwonalRepository(
     @Volatile
     private var offTonalCorrectedAtMs = Long.MIN_VALUE / 2
 
+    /** When an off-Tonal exercise's WEIGHT OFF last went out (monotonic ms); see [keepOffTonalAtLowestLocked]. */
+    @Volatile
+    private var offTonalWeightOffAtMs = Long.MIN_VALUE / 2
+
     /**
      * Under [telemetryLock], for a live [frame]: while an off-Tonal exercise is shown, the motor is kept at its lowest
      * weight. If the frame reads another load with the weight off (a load that went out but whose change wasn't shown,
      * a lifter's tap that raced a step change, an older phone's step load, the exercise's place edited while shown),
-     * the lowest weight goes out again, at most once a second. Never while the weight may be on or the board link is
-     * down: WEIGHT OFF and the daemon's hold are what cover that.
+     * the lowest weight goes out again, at most once a second. Not while the board link is down.
+     *
+     * If the frame reads the weight on with another load (another client engaged it: a web Companion on a home server
+     * showing a Tonal exercise, an older phone), the kiosk turns the weight off, at most once a second, and says why:
+     * nothing should pull on the cables on a move done off the Tonal, and a WEIGHT OFF is always safe. Not for the
+     * lowest weight in standard at 0%: that is the board's own engage on a handle press the daemon refuses (it sends
+     * and confirms its own disengage, and a WEIGHT OFF on top would only make it confirm again).
      */
     private fun keepOffTonalAtLowestLocked(frame: TelemetryFrame) {
         if (!offTonalShown()) return
         val minLb = _uiStateFlow.value.weightLimits.minLb
         if (frame.targetWeightLb == minLb && frame.profileMode.equals(STANDARD_PROFILE, ignoreCase = true) && frame.modifierPct == 0) return
+        if (frame.weightEnabled && !frame.linkLost) {
+            val now = monotonicNowMs()
+            if (now - offTonalWeightOffAtMs < OFF_TONAL_CORRECTION_INTERVAL_MS) return
+            offTonalWeightOffAtMs = now
+            disableWeight()
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage(OffTonal.WEIGHT_TURNED_OFF))
+            return
+        }
         if (frame.weightEnabled || frame.linkLost || isWeightCurrentlyEngaged() || motorBoardLinkLost() || loadBlockedNow()) return
         val now = monotonicNowMs()
         if (now - offTonalCorrectedAtMs < OFF_TONAL_CORRECTION_INTERVAL_MS) return
@@ -7137,12 +7154,6 @@ class SwonalRepository(
     }
 
     /**
-     * The lift a "No reps counted" prompt asks about, recorded as it opens: with the weight still
-     * engaged at the tap (the prompt releases it), what was in hand then, with the attachment the kiosk
-     * had on the motor. Asked again after a Cancel for that same lift (the weight off by now, nothing
-     * newer engaged): the first prompt's record. Otherwise null: nothing is remembered for the count.
-     */
-    /**
      * The weight each lifter last entered on a "Done off the Tonal" prompt, per exercise ([offTonalKey]), to prefill
      * the next one. In memory (a restart falls back to the step's own weight). Guarded by [telemetryLock].
      */
@@ -7165,6 +7176,12 @@ class SwonalRepository(
         return KioskEffect.OffTonalEntry(weightLb, ui.activeUnit, askWeight = !bodyweight)
     }
 
+    /**
+     * The lift a "No reps counted" prompt asks about, recorded as it opens: with the weight still
+     * engaged at the tap (the prompt releases it), what was in hand then, with the attachment the kiosk
+     * had on the motor. Asked again after a Cancel for that same lift (the weight off by now, nothing
+     * newer engaged): the first prompt's record. Otherwise null: nothing is remembered for the count.
+     */
     private fun promptLift(
         lifterId: String,
         exercise: Exercise,

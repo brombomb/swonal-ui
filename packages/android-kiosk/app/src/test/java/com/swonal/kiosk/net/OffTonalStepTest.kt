@@ -363,6 +363,28 @@ class OffTonalStepTest {
     }
 
     @Test
+    fun `a load another app engages on an off-Tonal step is turned off, the board's own 5 lb engage is left to the daemon`() = withRepo {
+        startRoutine("Dumbbell Curl" to 40.0)
+        awaitTrue("the motor is at the lowest weight") { motor.weightLb == 5.0 }
+        clearCommands()
+        // The board's own engage on a handle press the daemon refuses: the lowest weight, standard. The daemon turns
+        // it off itself; the kiosk sends nothing on top.
+        motor.enabled = true
+        delay(600)
+        assertEquals(emptyList<JsonObject>(), commands("disable_weight"))
+        motor.enabled = false
+        delay(200)
+
+        // Another app (a home server's web page showing a Tonal move) loads 60 lb and engages it.
+        messages.clear()
+        motor.weightLb = 60.0
+        motor.enabled = true
+        awaitTrue("the kiosk turns the weight off") { commands("disable_weight").isNotEmpty() && !motor.enabled }
+        awaitTrue("and says why") { messages.contains(OffTonal.WEIGHT_TURNED_OFF) }
+        awaitTrue("then puts the lowest weight back") { motor.weightLb == 5.0 }
+    }
+
+    @Test
     fun `Weight On is refused on an off-Tonal step and still works on a Tonal one`() = withRepo {
         startRoutine("Dumbbell Curl" to 40.0, "Bench Press" to 45.0)
         clearCommands()
