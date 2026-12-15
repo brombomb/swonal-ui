@@ -62,6 +62,20 @@ class WorkoutDetailRulesTest {
     }
 
     @Test
+    fun `mode tag names both parts of a combined mode and keeps every existing mode's tag`() {
+        assertEquals("Chains + Burnout", WorkoutDetailRules.modeTag("chains+burnout"))
+        assertEquals("Smart Flex + Spotter", WorkoutDetailRules.modeTag(" SMART_FLEX+SPOTTER "))
+        assertEquals("Eccentric + Burnout", WorkoutDetailRules.modeTag("eccentric+burnout"))
+        // Not one of the combined modes: raw, as any unknown mode.
+        assertEquals("perturbation+spotter", WorkoutDetailRules.modeTag("perturbation+spotter"))
+        val existing = mapOf(
+            "standard" to null, "eccentric" to "Eccentric", "chains" to "Chains", "spotter" to "Spotter",
+            "burnout" to "Burnout", "smart_flex" to "Smart Flex", "chains_eccentric" to "chains_eccentric"
+        )
+        for ((mode, tag) in existing) assertEquals(tag, WorkoutDetailRules.modeTag(mode), mode)
+    }
+
+    @Test
     fun `exercises keep the order first done`() {
         val sets = listOf(set("1", 1.0, 1, "a"), set("2", 1.0, 1, "b"), set("3", 1.0, 1, "a"))
         assertEquals(listOf(listOf("1", "3"), listOf("2")), WorkoutDetailRules.groupByExercise(sets).map { g -> g.map { it.id } })

@@ -26,6 +26,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.swonal.kiosk.engine.LocalAiCoachEngine
+import com.swonal.kiosk.model.CoachSuggestedAction
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -44,6 +45,8 @@ class CoachPromptDialog : BaseSwonalDialog() {
     private var ttsReady = false
     private var pendingSpeech: String? = null
     private var lastSpokenReply: String? = null
+    /** The suggestion the Apply button shows, which a tap applies. */
+    private var shownAction: CoachSuggestedAction? = null
     private var listening = false
     private var promptInputRef: EditText? = null
 
@@ -99,15 +102,17 @@ class CoachPromptDialog : BaseSwonalDialog() {
                 })
                 val queued = pendingSpeech
                 pendingSpeech = null
-                if (!queued.isNullOrBlank() && isAdded) {
+                // Only the answer still shown, and not once Sound Mute is on: one withdrawn meanwhile (another
+                // lifter now) is never spoken.
+                val shown = if (isAdded) repo.uiStateFlow.value else null
+                if (!queued.isNullOrBlank() && shown != null && shown.coachReply == queued && !shown.soundMuted) {
                     speakOnTonalSpeaker(queued)
                 }
             }
         }
 
         val replyBox = TextView(requireContext()).apply {
-            text = initialState.coachReply
-                ?: "Ask about your PRs, form cues, fatigue drop, or say 'Add 5 lbs'."
+            text = initialState.coachReply ?: EMPTY_PROMPT
             textSize = 14f
             setTextColor(p.textPrimary)
             background = p.elevatedPillDrawable(d, 14f, interactive = false)
@@ -120,7 +125,7 @@ class CoachPromptDialog : BaseSwonalDialog() {
         root.addView(replyBox)
 
         val actionBtn = makeAccentButton("") {
-            val act = repo.uiStateFlow.value.coachAction ?: return@makeAccentButton
+            val act = shownAction ?: return@makeAccentButton
             repo.executeCoachAction(act)
             dismiss()
         }.apply {
@@ -184,26 +189,44 @@ class CoachPromptDialog : BaseSwonalDialog() {
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 repo.uiStateFlow.collect { st ->
+                    val reply = st.coachReply
+                    if (reply.isNullOrBlank()) {
+                        // The answer was withdrawn (another lifter now), also while a newer question still
+                        // loads: an answer waiting for text-to-speech is dropped, and one being read is stopped
+                        // (stop() reports no onDone, so the music comes back up here). The next lifter never
+                        // hears the previous one's answer, such as a dial instruction to engage.
+                        pendingSpeech = null
+                        if (lastSpokenReply != null) {
+                            tts?.stop()
+                            runCatching { app.librespotAudioBridge.setCoachTtsDucked(false) }
+                        }
+                        lastSpokenReply = null
+                    }
                     if (st.coachLoading) {
                         replyBox.text = "Thinking..."
-                    } else if (!st.coachReply.isNullOrBlank()) {
-                        replyBox.text = st.coachReply
-                        if (st.coachReply != lastSpokenReply && !st.soundMuted) {
-                            lastSpokenReply = st.coachReply
+                    } else if (!reply.isNullOrBlank()) {
+                        replyBox.text = reply
+                        if (reply != lastSpokenReply && !st.soundMuted) {
+                            lastSpokenReply = reply
                             if (ttsReady) {
-                                speakOnTonalSpeaker(st.coachReply)
+                                speakOnTonalSpeaker(reply)
                             } else {
-                                pendingSpeech = st.coachReply
+                                pendingSpeech = reply
                             }
                         }
+                    } else {
+                        // Withdrawn (another lifter now): the prompt again.
+                        replyBox.text = EMPTY_PROMPT
                     }
                     // Display ONLY repository-sanitized action label (never raw untrusted LLM label)
                     val act = st.coachAction
                     if (act != null && act.label.isNotBlank()) {
                         actionBtn.text = "Apply: ${act.label}"
                         actionBtn.visibility = View.VISIBLE
+                        shownAction = act
                     } else {
                         actionBtn.visibility = View.GONE
+                        shownAction = null
                     }
                 }
             }
@@ -295,13 +318,11 @@ class CoachPromptDialog : BaseSwonalDialog() {
                     am.isBluetoothScoOn = false
                 }
                 am.mode = AudioManager.MODE_NORMAL
-                // Ensure Tonal's internal speaker stream is audible (not muted at 0)
-                val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                if (am.getStreamVolume(AudioManager.STREAM_MUSIC) == 0) {
-                    am.setStreamVolume(AudioManager.STREAM_MUSIC, (maxVol * 0.6f).toInt().coerceAtLeast(1), 0)
-                }
             }
         }
+        // Make the Tonal's speaker audible (an unmuted 0 rises to 60%), unless the lifter muted it with
+        // the speaker icon: then the reply isn't played (it still shows on screen).
+        if (!app.deviceVolume.ensureAudibleForSpeech()) return
         val params = Bundle().apply {
             putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
@@ -320,5 +341,10 @@ class CoachPromptDialog : BaseSwonalDialog() {
         tts = null
         ttsReady = false
         runCatching { app.librespotAudioBridge.setCoachTtsDucked(false) }
+    }
+
+    private companion object {
+        /** What the reply box shows with no answer: on opening, and once an answer is withdrawn. */
+        const val EMPTY_PROMPT = "Ask about your PRs, form cues, fatigue drop, or say 'Add 5 lbs'."
     }
 }

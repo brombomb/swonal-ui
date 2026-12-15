@@ -23,6 +23,7 @@ import android.widget.Toast
 import androidx.fragment.app.DialogFragment
 import com.swonal.kiosk.R
 import com.swonal.kiosk.SwonalApp
+import com.swonal.kiosk.audio.VolumeKeyAdoption
 import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalPalette
@@ -76,6 +77,8 @@ abstract class BaseSwonalDialog : DialogFragment() {
         }
         // Dialog windows bypass Activity.onUserInteraction, so feed the screen sleep idle clock here.
         val dialog = object : Dialog(requireContext(), themeRes) {
+            private val volumeKeys = (context.applicationContext as? SwonalApp)?.deviceVolume?.let { VolumeKeyAdoption(it) }
+
             override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
                 IdleActivityTracker.noteActivity()
                 return super.dispatchTouchEvent(ev)
@@ -83,7 +86,27 @@ abstract class BaseSwonalDialog : DialogFragment() {
 
             override fun dispatchKeyEvent(event: KeyEvent): Boolean {
                 IdleActivityTracker.noteActivity()
-                return super.dispatchKeyEvent(event)
+                // Volume keys reach the dialog's window, not MainActivity: keep a level they set as the
+                // lifter's DEVICE volume here too, so the next restore doesn't undo it.
+                val keys = volumeKeys.takeIf {
+                    event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+                }
+                keys?.beforeKey(pressStart = event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0)
+                val handled = super.dispatchKeyEvent(event)
+                if (keys != null) {
+                    val pressEnded = event.action == KeyEvent.ACTION_UP
+                    window?.decorView?.post { keys.afterKey(pressEnded) }
+                }
+                return handled
+            }
+
+            // A dialog shown over this one (History's award panel, say) takes focus without immersive
+            // flags, so the nav bar shows and the system clears this window's hide flags too. Its layout
+            // flags stay, so this screen would sit under the nav bar after the other dialog closed.
+            // Hiding the bars again when focus comes back is what MainActivity does for its own window.
+            override fun onWindowFocusChanged(hasFocus: Boolean) {
+                super.onWindowFocusChanged(hasFocus)
+                if (hasFocus && isFullScreen) window?.let { applyImmersiveFlags(it) }
             }
         }
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
@@ -92,7 +115,6 @@ abstract class BaseSwonalDialog : DialogFragment() {
         return dialog
     }
 
-    @Suppress("DEPRECATION")
     override fun onStart() {
         super.onStart()
         val window = dialog?.window ?: return
@@ -100,20 +122,26 @@ abstract class BaseSwonalDialog : DialogFragment() {
             window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             window.setBackgroundDrawable(ColorDrawable(palette.bgCanvas))
             window.setDimAmount(0f)
-            window.decorView.systemUiVisibility = (
-                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                    or View.SYSTEM_UI_FLAG_FULLSCREEN
-                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                    or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                    or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                    or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                )
+            applyImmersiveFlags(window)
         } else {
             val dm = resources.displayMetrics
             val maxW = (maxDialogWidthDp * dm.density).toInt().coerceAtMost((dm.widthPixels * 0.92f).toInt())
             window.setLayout(maxW, ViewGroup.LayoutParams.WRAP_CONTENT)
             window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         }
+    }
+
+    /** Hides the status and nav bars on a full-screen dialog's window (sticky: a swipe shows them for a moment). */
+    @Suppress("DEPRECATION")
+    private fun applyImmersiveFlags(window: Window) {
+        window.decorView.systemUiVisibility = (
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                or View.SYSTEM_UI_FLAG_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+            )
     }
 
     override fun onDismiss(dialog: android.content.DialogInterface) {
