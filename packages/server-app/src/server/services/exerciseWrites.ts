@@ -153,6 +153,9 @@ export async function createExercise(
         name: rest.name,
         muscleGroups: existing.muscleGroups,
         sides: existing.sides,
+        // A restore only goes through while the row is still deleted: if a concurrent create restored it first,
+        // this matches nothing and the loop reads the live row again (refused in 'refuse' mode).
+        deletedAt: existing.deletedAt,
       },
       data: {
         ...rest,
