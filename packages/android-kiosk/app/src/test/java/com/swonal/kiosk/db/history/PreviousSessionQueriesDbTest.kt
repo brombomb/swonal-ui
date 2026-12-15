@@ -150,13 +150,48 @@ class PreviousSessionQueriesDbTest {
     }
 
     @Test
-    fun `an earlier workout with no volume of the lifter's own is no comparison, and older ones aren't used instead`() {
+    fun `an earlier workout with no volume of the lifter's own is skipped for the one before it`() {
         routine("push")
         session("older", t0 - 3 * day); set("o1", "older")
-        session("empty", t0 - day); set("e1", "empty", lifter = taylor); set("e2", "empty", deleted = true)
-        session("now", t0)
-        assertNull(previous())
+        // Only a partner's set and a deleted one; finished with no sets; only 0 lb sets.
+        session("partnerOnly", t0 - 2 * day); set("e1", "partnerOnly", lifter = taylor); set("e2", "partnerOnly", deleted = true)
+        session("noSets", t0 - day)
         session("zero", t0 - 12 * 60 * min); set("z1", "zero", weight = 0.0, reps = 10)
-        assertNull(previous())
+        session("now", t0)
+        assertEquals(1000.0, previous())
+    }
+
+    @Test
+    fun `a workout of the routine the lifter joined as a partner counts, with only their own sets`() {
+        routine("push")
+        session("own", t0 - 3 * day); set("o1", "own", weight = 40.0)
+        // Taylor started it; Alex worked in. Taylor's sets, and a set with no lifter (Taylor's, as
+        // the owner's), are not Alex's.
+        session("joined", t0 - day, owner = taylor)
+        set("j1", "joined", weight = 60.0)
+        set("j2", "joined", weight = 200.0, lifter = taylor)
+        set("j3", "joined", weight = 30.0, lifter = "")
+        set("j4", "joined", weight = 500.0, deleted = true)
+        session("now", t0)
+        assertEquals(600.0, previous())
+    }
+
+    @Test
+    fun `two earlier workouts that started at the same time are ordered by id`() {
+        routine("push")
+        session("tie-a", t0 - day); set("a1", "tie-a", weight = 40.0)
+        session("tie-b", t0 - day); set("b1", "tie-b", weight = 70.0)
+        session("now", t0)
+        assertEquals(700.0, previous())
+    }
+
+    @Test
+    fun `the current workout's own start compares as a time, whatever offset it was stored with`() {
+        routine("push")
+        // 14:30Z: before the current 15:00Z start, which is stored as 10:00 at -05:00 and so sorts
+        // before 14:30Z as text.
+        session("base", t0 - 30 * min); set("b1", "base", weight = 40.0)
+        session("now", t0, startedAt = "2026-12-04T10:00:00.000-05:00")
+        assertEquals(400.0, previous())
     }
 }

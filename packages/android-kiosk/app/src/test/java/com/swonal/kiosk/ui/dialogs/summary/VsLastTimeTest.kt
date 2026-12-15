@@ -22,8 +22,7 @@ class VsLastTimeTest {
             VsLastTime(VolumeTrend.DOWN, 12, "▼ 12% vs last time", "Down 12 percent compared with last time"),
             VsLastTime.of(8_800.0, 10_000.0)
         )
-        // No volume at all this time is a 100% drop.
-        assertEquals(VolumeTrend.DOWN to 100, VsLastTime.of(0.0, 1_000.0)!!.let { it.trend to it.percent })
+        assertEquals(VolumeTrend.DOWN to 99, VsLastTime.of(10.0, 1_000.0)!!.let { it.trend to it.percent })
     }
 
     @Test
@@ -44,7 +43,22 @@ class VsLastTimeTest {
     }
 
     @Test
+    fun `a rise past 999 percent reads 999 percent plus`() {
+        assertEquals(
+            VsLastTime(VolumeTrend.UP, 999, "▲ 999% vs last time", "Up 999 percent compared with last time"),
+            VsLastTime.of(10_990.0, 1_000.0)
+        )
+        assertEquals(
+            VsLastTime(VolumeTrend.UP, 1_000, "▲ 999%+ vs last time", "Up more than 999 percent compared with last time"),
+            VsLastTime.of(11_000.0, 1_000.0)
+        )
+        assertEquals("▲ 999%+ vs last time", VsLastTime.of(20_000.0, 5.0)!!.text)
+    }
+
+    @Test
     fun `nothing to compare with`() {
+        // No volume of the lifter's own this time: no chip, not a 100% drop.
+        assertNull(VsLastTime.of(0.0, 1_000.0))
         assertNull(VsLastTime.of(1_000.0, 0.0))
         assertNull(VsLastTime.of(1_000.0, -5.0))
         assertNull(VsLastTime.of(-1.0, 1_000.0))
