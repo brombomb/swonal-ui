@@ -514,6 +514,7 @@ class TelemetryFrame(BaseModel):
     right_cable: CableState = Field(default_factory=CableState)
     arm_positions: ArmPositions = Field(default_factory=ArmPositions)
     link_lost: bool = False  # True while the motor board link is down (values are not live)
+    motor_state: Optional[str] = None  # Bridge state ("IDLE_WEIGHT_OFF", "ENGAGED", "FAULT", "STOCK_MODE")
     # The motor's own base weight (telemetry word 3) and spotted weight (word 7), lb: on swolectl
     # hardware frames while the board reads engaged; on mock frames while the weight is on with
     # Spotter or Burnout (alone or combined). Else None.
@@ -2296,6 +2297,41 @@ class MotorBridge:
             return
         raise RuntimeError("Motor board link lost: reconnect failed (see log)")
 
+    async def clear_fault(self) -> Dict[str, Any]:
+        """Safely recover from a motor FAULT state.
+
+        On live hardware this delegates to initialize(startup=False), which reopens a lost
+        link if needed, sends a disengage, and only transitions FAULT -> IDLE_WEIGHT_OFF
+        after fresh board telemetry confirms device_enabled == False.
+        """
+        was_fault = self.state == "FAULT" or self._link_lost
+        if self.mock_mode:
+            if was_fault:
+                self.state = "IDLE_WEIGHT_OFF"
+                self.weight_enabled = False
+                self._link_lost = False
+                logger.warning("Cleared mock motor FAULT state -> IDLE_WEIGHT_OFF")
+            return {
+                "status": "ok",
+                "state": self.state,
+                "weight_enabled": self.weight_enabled,
+                "recovered": was_fault,
+            }
+        if not was_fault:
+            return {
+                "status": "ok",
+                "state": self.state,
+                "weight_enabled": self.weight_enabled,
+                "recovered": False,
+            }
+        await self.initialize(startup=False)
+        return {
+            "status": "ok",
+            "state": self.state,
+            "weight_enabled": self.weight_enabled,
+            "recovered": True,
+        }
+
     async def _bring_up_link_unlocked(self, *, startup: bool = False) -> None:
         """Open the controller if needed and bring it up (caller holds _cmd_lock, link not lost).
 
@@ -2394,7 +2430,9 @@ class MotorBridge:
                 link_up = True
                 if sends_off:
                     try:
-                        checked = await self._send_disengage_after_reconnect()
+                        checked = await self._send_disengage_after_reconnect(
+                            retry_on_timeout=startup
+                        )
                         confirmed_off = checked
                     except Exception as exc:
                         # Logged here too: if the rest of the bring-up then fails, only that is
@@ -5549,6 +5587,7 @@ class MotorBridge:
             accessory=self.active_accessory,
             arm_positions=self._hardware_arm_positions,
             link_lost=True,
+            motor_state=self.state,
         )
 
     def _latch_tap_for(self, ctrl: Any) -> Optional[_LatchSampleTap]:
@@ -5566,7 +5605,10 @@ class MotorBridge:
         return tap
 
     async def _send_disengage_after_reconnect(
-        self, superseded: Optional[Callable[[], bool]] = None
+        self,
+        superseded: Optional[Callable[[], bool]] = None,
+        *,
+        retry_on_timeout: bool = False,
     ) -> bool:
         """Send a disengage and wait for the board to confirm it (raises if it doesn't).
 
@@ -5577,31 +5619,40 @@ class MotorBridge:
         """
         ctrl = self._controller
         tap = self._latch_tap_for(ctrl)
-        own = self._off_write_gen + 1  # _write_disengage() counts it before its first await
-        try:
-            # The write runs in a worker thread: if the caller is cancelled, keep its lock until
-            # the write has returned. The confirmation wait below stays cancellable.
-            after_write = await self._write_disengage(ctrl, keep_lock_if_cancelled=True)
-        except Exception as exc:
-            if self._motor_commands_allowed():
-                raise
-            # Read-only daemon: swolectl's SafetyPolicy refuses disable too; nothing to send.
-            logger.warning("Read-only: no disengage sent (%s)", exc)
-            return False
-        # A completed write is not proof the board applied it. Wait for its own feedback, from
-        # samples the board provably sent after the write returned (after_write, the mark taken
-        # then): one sent while it was pending, or before it, says nothing about it.
-        if tap is not None:
-            tap.start()
-        try:
-            await self._wait_for_board_resistance_off(ctrl, after_write, tap, superseded)
-        finally:
+        attempts = 2 if retry_on_timeout else 1
+        for attempt in range(attempts):
+            own = self._off_write_gen + 1  # _write_disengage() counts it before its first await
+            try:
+                # The write runs in a worker thread: if the caller is cancelled, keep its lock until
+                # the write has returned. The confirmation wait below stays cancellable.
+                after_write = await self._write_disengage(ctrl, keep_lock_if_cancelled=True)
+            except Exception as exc:
+                if self._motor_commands_allowed():
+                    raise
+                # Read-only daemon: swolectl's SafetyPolicy refuses disable too; nothing to send.
+                logger.warning("Read-only: no disengage sent (%s)", exc)
+                return False
+            # A completed write is not proof the board applied it. Wait for its own feedback, from
+            # samples the board provably sent after the write returned (after_write, the mark taken
+            # then): one sent while it was pending, or before it, says nothing about it.
             if tap is not None:
-                tap.stop()
-        # The settle window completed for this write (counted as this write's, whatever started
-        # meanwhile: the shared record still has to confirm the latest one).
-        self._off_write_settled_gen = own
-        return True
+                tap.start()
+            try:
+                await self._wait_for_board_resistance_off(ctrl, after_write, tap, superseded)
+                self._off_write_settled_gen = own
+                return True
+            except RuntimeError as exc:
+                if attempt + 1 < attempts:
+                    logger.warning(
+                        "Startup disengage not confirmed on first attempt (%s); retrying once",
+                        exc,
+                    )
+                    continue
+                raise
+            finally:
+                if tap is not None:
+                    tap.stop()
+        return False
 
     def _motor_commands_allowed(self) -> bool:
         return bool(self.config.get("safety", {}).get("allow_motor_commands", True))
@@ -6514,6 +6565,7 @@ class MotorBridge:
                     load_lb=round(applied / 2.0, 1) if hw_enabled else 0.0,
                 ),
                 arm_positions=arm_positions,
+                motor_state=self.state,
                 motor_base_weight_lb=_engaged_reading_lb(motor_t, "base_weight_lb", hw_enabled),
                 spotted_weight_lb=_engaged_reading_lb(motor_t, "spotted_weight_lb", hw_enabled),
             )
@@ -6527,6 +6579,7 @@ class MotorBridge:
             rep_count=self.rep_count,
             accessory=self.active_accessory,
             arm_positions=arm_positions,
+            motor_state=self.state,
         )
 
     async def _mock_telemetry_loop(self) -> None:
@@ -6580,6 +6633,7 @@ class MotorBridge:
                     arm_positions=ArmPositions(**self._mock_sim.arm_positions),
                     # Gated on weight_enabled at frame time, like applied, in case a check above
                     # ever yields (today a cutoff only schedules its WEIGHT OFF as a task).
+                    motor_state=self.state,
                     motor_base_weight_lb=(
                         self._mock_sim.last_base_weight_lb if self.weight_enabled else None
                     ),
@@ -6621,6 +6675,7 @@ class MotorBridge:
                     load_lb=round(applied / 2.0, 1),
                 ),
                 arm_positions=self._read_swolectl_arm_positions(),
+                motor_state=self.state,
             )
         return TelemetryFrame(
             mode="STOCK" if self.state == "STOCK_MODE" else "CUSTOM",
@@ -6631,6 +6686,7 @@ class MotorBridge:
             rep_count=self.rep_count,
             accessory=self.active_accessory,
             arm_positions=self._read_swolectl_arm_positions(),
+            motor_state=self.state,
         )
 
     async def release_port(self) -> None:

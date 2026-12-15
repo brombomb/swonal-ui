@@ -106,7 +106,12 @@ data class TelemetryFrame(
      * aren't live, and it refuses any load sent with `require_disengaged` (code LINK_LOST). Older
      * daemons never send it.
      */
-    @SerialName("link_lost") val linkLost: Boolean = false
+    @SerialName("link_lost") val linkLost: Boolean = false,
+    /**
+     * Bridge state reported by tonal-daemon (e.g. "IDLE_WEIGHT_OFF", "ENGAGED", "FAULT",
+     * "STOCK_MODE"). Older daemons omit this field.
+     */
+    @SerialName("motor_state") val motorState: String? = null
 )
 
 @Serializable

@@ -203,6 +203,7 @@ class MainActivity : AppCompatActivity() {
     private var pendingAutoUpdateInfo: com.swonal.kiosk.net.AppUpdateInfo? = null
     private var stockHandoffInProgress: Boolean = false
     private var lastObservedWeightEngaged: Boolean = false
+    private var lastMotorFaultBannerMode: Int = 0 // 0=none, 1=fault, 2=link_lost
     private var lastObservedAuthRequired: Boolean = false
 
     /**
@@ -1003,7 +1004,15 @@ class MainActivity : AppCompatActivity() {
         // Banners
         binding.btnDismissQueued.setOnClickListener { repo.clearQueuedWorkout() }
         binding.btnStartQueued.setOnClickListener { repo.startQueuedWorkout() }
-        binding.btnAckSafety.setOnClickListener { repo.acknowledgeSafetyEvent() }
+        binding.btnAckSafety.setOnClickListener {
+            val frame = repo.telemetryFlow.value
+            val inFault = frame.motorState == "FAULT" || frame.linkLost
+            if (inFault) {
+                repo.clearMotorFault()
+            } else {
+                repo.acknowledgeSafetyEvent()
+            }
+        }
         binding.btnDismissBootMotorNotice.setOnClickListener {
             app.prefs.bootMotorNoticeDismissed = true
             renderBootMotorNotice()
@@ -1796,6 +1805,40 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** The hardware status pill and its pulsing dot; redraws only when what it shows changed. */
+    private fun renderSafetyAndFaultBanner(ui: KioskUiState, frame: TelemetryFrame) {
+        val safety = ui.safetyEvent
+        val inFault = frame.motorState == "FAULT"
+        val linkLost = frame.linkLost
+        when {
+            linkLost -> {
+                binding.safetyCutoutBanner.visibility = View.VISIBLE
+                binding.tvSafetyTitle.text = "MOTOR LINK LOST"
+                binding.tvSafetyBody.text =
+                    "Reconnecting to motor board automatically. Ensure cables are clear, or tap Recover Motor to retry."
+                binding.btnAckSafety.text = "Recover Motor"
+            }
+            inFault -> {
+                binding.safetyCutoutBanner.visibility = View.VISIBLE
+                binding.tvSafetyTitle.text =
+                    if (safety != null) "MOTOR FAULT: ${safety.reason}" else "MOTOR FAULT"
+                binding.tvSafetyBody.text =
+                    "Motor controller is locked in a safety fault. Ensure cables are clear, then tap Recover Motor."
+                binding.btnAckSafety.text = "Recover Motor"
+            }
+            safety != null -> {
+                binding.safetyCutoutBanner.visibility = View.VISIBLE
+                binding.tvSafetyTitle.text = "SAFETY CUTOUT: ${safety.reason}"
+                val deltaStr = safety.delta?.let { String.format(Locale.US, " (Bar Δ %.1f)", it) } ?: ""
+                binding.tvSafetyBody.text =
+                    "Resistance safely disabled$deltaStr. Level cables before re-engaging."
+                binding.btnAckSafety.text = "Acknowledge"
+            }
+            else -> {
+                binding.safetyCutoutBanner.visibility = View.GONE
+            }
+        }
+    }
+
     private fun renderHardwareStatusPill(ui: KioskUiState) {
         val p = currentPalette
         val d = resources.displayMetrics.density
@@ -1896,6 +1939,15 @@ class MainActivity : AppCompatActivity() {
     /** 30Hz hot path: updates custom Canvas views directly; skips all unchanged Drawables & text! */
     private fun renderTelemetryHotPath(frame: TelemetryFrame, ui: KioskUiState) {
         renderRepAdjust(frame.weightEnabled)
+        val faultBannerMode = when {
+            frame.linkLost -> 2
+            frame.motorState == "FAULT" -> 1
+            else -> 0
+        }
+        if (faultBannerMode != lastMotorFaultBannerMode) {
+            lastMotorFaultBannerMode = faultBannerMode
+            renderSafetyAndFaultBanner(ui, frame)
+        }
         val unit = ui.activeUnit
         binding.loadDialView.updateTelemetry(
             enabled = frame.weightEnabled,
@@ -2165,15 +2217,7 @@ class MainActivity : AppCompatActivity() {
             binding.queuedWorkoutBanner.visibility = View.GONE
         }
 
-        val safety = ui.safetyEvent
-        if (safety != null) {
-            binding.safetyCutoutBanner.visibility = View.VISIBLE
-            binding.tvSafetyTitle.text = "SAFETY CUTOUT: ${safety.reason}"
-            val deltaStr = safety.delta?.let { String.format(Locale.US, " (Bar Δ %.1f)", it) } ?: ""
-            binding.tvSafetyBody.text = "Resistance safely disabled$deltaStr. Level cables before re-engaging."
-        } else {
-            binding.safetyCutoutBanner.visibility = View.GONE
-        }
+        renderSafetyAndFaultBanner(ui, app.repository.telemetryFlow.value)
 
         // 7. Exercise Header Card
         val ex = ui.activeExercise
