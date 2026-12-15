@@ -17,14 +17,23 @@ import { useSwonalState } from '../hooks/useSwonalState';
 import { AccessoryType, EXPERIMENTAL_DYNAMIC_MODES } from '../types';
 import { accessoryLabel } from '../utils/accessoryLabels';
 import { getContrastTextColor } from '../utils/units';
-import { formatArmTarget, parsePositionSetInput, withRecommended } from '../utils/armPositions';
+import { formatArmTarget, parsePositionSetInput } from '../utils/armPositions';
+import {
+  accessoryForPlace,
+  CUSTOM_EXERCISE_ACCESSORIES,
+  customExerciseBody,
+  exerciseTags,
+  ExercisePlace,
+  ExerciseTracking,
+  PLACE_LABELS,
+  TRACKING_LABELS,
+} from '../utils/customExercise';
 
 interface AdminViewProps {
   swonal: ReturnType<typeof useSwonalState>;
 }
 
 const MUSCLE_GROUPS = ['Chest', 'Back', 'Shoulders', 'Legs', 'Arms', 'Core', 'Full Body'];
-const ACCESSORIES: AccessoryType[] = ['HANDLES', 'BAR', 'ROPE', 'ANKLE_STRAPS'];
 
 export const AdminView: React.FC<AdminViewProps> = ({ swonal }) => {
   const {
@@ -70,6 +79,8 @@ export const AdminView: React.FC<AdminViewProps> = ({ swonal }) => {
   const [newExMuscle, setNewExMuscle] = useState('Chest');
   const [newExAccessory, setNewExAccessory] = useState<AccessoryType>('HANDLES');
   const [newExUnilateral, setNewExUnilateral] = useState(false);
+  const [newExPlace, setNewExPlace] = useState<ExercisePlace>('tonal');
+  const [newExTracking, setNewExTracking] = useState<ExerciseTracking>('reps');
   const [newExHeight, setNewExHeight] = useState(4);
   const [newExRotation, setNewExRotation] = useState(2);
   const [newExAngle, setNewExAngle] = useState(1);
@@ -158,9 +169,11 @@ export const AdminView: React.FC<AdminViewProps> = ({ swonal }) => {
   const handleCreateExercise = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newExName.trim()) return;
-    const allowedHeights = parsePositionSetInput(newExAllowedHeights);
-    const allowedRotations = parsePositionSetInput(newExAllowedRotations);
-    const allowedAngles = parsePositionSetInput(newExAllowedAngles);
+    // Off the Tonal the arm position fields are hidden and not sent, so what they still hold doesn't count.
+    const onTonal = newExPlace === 'tonal';
+    const allowedHeights = onTonal ? parsePositionSetInput(newExAllowedHeights) : [];
+    const allowedRotations = onTonal ? parsePositionSetInput(newExAllowedRotations) : [];
+    const allowedAngles = onTonal ? parsePositionSetInput(newExAllowedAngles) : [];
     if (!allowedHeights || !allowedRotations || !allowedAngles) {
       setExMsg('Allowed positions must be whole numbers separated by commas, e.g. 4,5');
       setTimeout(() => setExMsg(null), 3500);
@@ -169,20 +182,23 @@ export const AdminView: React.FC<AdminViewProps> = ({ swonal }) => {
     const resp = await fetch('/api/exercises', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: newExName.trim(),
-        muscleGroup: newExMuscle,
-        accessory: newExAccessory,
-        isUnilateral: newExUnilateral,
-        recommendedHeight: newExHeight,
-        recommendedRotation: newExRotation,
-        recommendedAngle: newExAngle,
-        // The recommended value always belongs to its set, so the form adds it for you.
-        allowedHeights: withRecommended(allowedHeights, newExHeight),
-        allowedRotations: withRecommended(allowedRotations, newExRotation),
-        allowedAngles: withRecommended(allowedAngles, newExAngle),
-        mediaUrl: newExMediaUrl.trim() || null,
-      }),
+      body: JSON.stringify(
+        customExerciseBody({
+          name: newExName,
+          muscleGroup: newExMuscle,
+          accessory: newExAccessory,
+          unilateral: newExUnilateral,
+          place: newExPlace,
+          tracking: newExTracking,
+          height: newExHeight,
+          rotation: newExRotation,
+          angle: newExAngle,
+          allowedHeights,
+          allowedRotations,
+          allowedAngles,
+          mediaUrl: newExMediaUrl,
+        })
+      ),
     });
     if (resp.ok) {
       setNewExName('');
@@ -587,6 +603,51 @@ export const AdminView: React.FC<AdminViewProps> = ({ swonal }) => {
               </select>
             </div>
 
+            <div className="grid grid-cols-2 gap-2.5 text-xs">
+              <label className="space-y-1">
+                <span className="opacity-65 font-bold">Where</span>
+                <select
+                  value={newExPlace}
+                  onChange={(e) => {
+                    const place = e.target.value as ExercisePlace;
+                    setNewExPlace(place);
+                    setNewExAccessory((acc) => accessoryForPlace(place, acc));
+                  }}
+                  className="w-full surface-card px-2.5 py-2 rounded-xl font-bold outline-none"
+                >
+                  {(Object.keys(PLACE_LABELS) as ExercisePlace[]).map((place) => (
+                    <option key={place} value={place}>
+                      {PLACE_LABELS[place]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="space-y-1">
+                <span className="opacity-65 font-bold">Tracked by</span>
+                <select
+                  value={newExTracking}
+                  onChange={(e) => setNewExTracking(e.target.value as ExerciseTracking)}
+                  className="w-full surface-card px-2.5 py-2 rounded-xl font-bold outline-none"
+                >
+                  {(Object.keys(TRACKING_LABELS) as ExerciseTracking[]).map((tracking) => (
+                    <option key={tracking} value={tracking}>
+                      {TRACKING_LABELS[tracking]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            {(newExPlace === 'off-tonal' || newExTracking === 'time') && (
+              <p className="text-[11px] opacity-70">
+                {newExPlace === 'off-tonal' &&
+                  'Off-Tonal moves skip the arm positions and the Strength Score. The Tonal still shows its weight dial on these steps (weight stays off unless you turn it on), and you type the reps in when you finish the set. '}
+                {newExTracking === 'time' &&
+                  'Timed moves are saved as timed and left out of the Strength Score; there is no set timer yet, so sets are still logged with a rep count.'}
+              </p>
+            )}
+
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
               <label className="space-y-1">
                 <span className="opacity-65 font-bold">Accessory</span>
@@ -595,7 +656,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ swonal }) => {
                   onChange={(e) => setNewExAccessory(e.target.value as AccessoryType)}
                   className="w-full surface-card px-2.5 py-2 rounded-xl font-bold outline-none"
                 >
-                  {ACCESSORIES.map((acc) => (
+                  {CUSTOM_EXERCISE_ACCESSORIES.map((acc) => (
                     <option key={acc} value={acc}>
                       {accessoryLabel(acc)}
                     </option>
@@ -603,41 +664,45 @@ export const AdminView: React.FC<AdminViewProps> = ({ swonal }) => {
                 </select>
               </label>
 
-              <label className="space-y-1">
-                <span className="opacity-65 font-bold">Height (1 bottom–9 top)</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={12}
-                  value={newExHeight}
-                  onChange={(e) => setNewExHeight(Number(e.target.value))}
-                  className="w-full surface-card px-2.5 py-2 rounded-xl font-mono font-bold outline-none"
-                />
-              </label>
+              {newExPlace === 'tonal' && (
+                <>
+                  <label className="space-y-1">
+                    <span className="opacity-65 font-bold">Height (1 bottom–9 top)</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={12}
+                      value={newExHeight}
+                      onChange={(e) => setNewExHeight(Number(e.target.value))}
+                      className="w-full surface-card px-2.5 py-2 rounded-xl font-mono font-bold outline-none"
+                    />
+                  </label>
 
-              <label className="space-y-1">
-                <span className="opacity-65 font-bold">Rotation (2–6, 1 stowed)</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={6}
-                  value={newExRotation}
-                  onChange={(e) => setNewExRotation(Number(e.target.value))}
-                  className="w-full surface-card px-2.5 py-2 rounded-xl font-mono font-bold outline-none"
-                />
-              </label>
+                  <label className="space-y-1">
+                    <span className="opacity-65 font-bold">Rotation (2–6, 1 stowed)</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={6}
+                      value={newExRotation}
+                      onChange={(e) => setNewExRotation(Number(e.target.value))}
+                      className="w-full surface-card px-2.5 py-2 rounded-xl font-mono font-bold outline-none"
+                    />
+                  </label>
 
-              <label className="space-y-1">
-                <span className="opacity-65 font-bold">Angle (1 down–5 up)</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={5}
-                  value={newExAngle}
-                  onChange={(e) => setNewExAngle(Number(e.target.value))}
-                  className="w-full surface-card px-2.5 py-2 rounded-xl font-mono font-bold outline-none"
-                />
-              </label>
+                  <label className="space-y-1">
+                    <span className="opacity-65 font-bold">Angle (1 down–5 up)</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={5}
+                      value={newExAngle}
+                      onChange={(e) => setNewExAngle(Number(e.target.value))}
+                      className="w-full surface-card px-2.5 py-2 rounded-xl font-mono font-bold outline-none"
+                    />
+                  </label>
+                </>
+              )}
 
               <label className="flex items-end gap-2 pb-2 cursor-pointer font-bold">
                 <input
@@ -651,27 +716,29 @@ export const AdminView: React.FC<AdminViewProps> = ({ swonal }) => {
               </label>
             </div>
 
-            <div className="grid grid-cols-3 gap-2.5 text-xs">
-              {(
-                [
-                  ['Allowed heights', newExAllowedHeights, setNewExAllowedHeights],
-                  ['Allowed rotations', newExAllowedRotations, setNewExAllowedRotations],
-                  ['Allowed angles', newExAllowedAngles, setNewExAllowedAngles],
-                ] as const
-              ).map(([label, value, setValue]) => (
-                <label key={label} className="space-y-1">
-                  <span className="opacity-65 font-bold">{label}</span>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={value}
-                    onChange={(e) => setValue(e.target.value)}
-                    placeholder="e.g. 4,5 (blank = exact)"
-                    className="w-full surface-card px-2.5 py-2 rounded-xl font-mono font-bold outline-none"
-                  />
-                </label>
-              ))}
-            </div>
+            {newExPlace === 'tonal' && (
+              <div className="grid grid-cols-3 gap-2.5 text-xs">
+                {(
+                  [
+                    ['Allowed heights', newExAllowedHeights, setNewExAllowedHeights],
+                    ['Allowed rotations', newExAllowedRotations, setNewExAllowedRotations],
+                    ['Allowed angles', newExAllowedAngles, setNewExAllowedAngles],
+                  ] as const
+                ).map(([label, value, setValue]) => (
+                  <label key={label} className="space-y-1">
+                    <span className="opacity-65 font-bold">{label}</span>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={value}
+                      onChange={(e) => setValue(e.target.value)}
+                      placeholder="e.g. 4,5 (blank = exact)"
+                      className="w-full surface-card px-2.5 py-2 rounded-xl font-mono font-bold outline-none"
+                    />
+                  </label>
+                ))}
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center gap-2">
               <input
@@ -720,7 +787,12 @@ export const AdminView: React.FC<AdminViewProps> = ({ swonal }) => {
                     <div className="min-w-0">
                       <p className="font-extrabold text-sm truncate">{ex.name}</p>
                       <p className="text-[11px] opacity-65 font-mono">
-                        {ex.muscleGroup} • {ex.accessory} • {formatArmTarget(ex)}
+                        {[
+                          ex.muscleGroup,
+                          ex.accessory,
+                          ...(ex.place === 'off-tonal' ? [] : [formatArmTarget(ex)]),
+                          ...exerciseTags(ex),
+                        ].join(' • ')}
                       </p>
                     </div>
 
