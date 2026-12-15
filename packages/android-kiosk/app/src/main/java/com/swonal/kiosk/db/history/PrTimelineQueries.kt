@@ -3,6 +3,7 @@ package com.swonal.kiosk.db.history
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.history.HistoryCalendar
+import com.swonal.kiosk.model.ModeCombos
 import com.swonal.kiosk.model.Units
 import java.util.Locale
 import java.util.TimeZone
@@ -153,7 +154,7 @@ object PrTimelineRules {
         return base + suffix
     }
 
-    /** A small tag for non-Standard modes; unknown modes show their raw name (design §2). */
+    /** A small tag for non-Standard modes ("Chains + Burnout" for a combined one); unknown modes show their raw name (design §2). */
     fun modeTag(mode: String?): String? {
         val raw = mode?.trim().orEmpty()
         return when (raw.lowercase(Locale.US)) {
@@ -163,7 +164,7 @@ object PrTimelineRules {
             "spotter" -> "Spotter"
             "burnout" -> "Burnout"
             "smart_flex" -> "Smart Flex"
-            else -> raw
+            else -> if (ModeCombos.isComposite(raw)) ModeCombos.label(raw) else raw
         }
     }
 

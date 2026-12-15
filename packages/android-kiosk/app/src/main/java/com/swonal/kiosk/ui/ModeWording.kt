@@ -1,5 +1,6 @@
 package com.swonal.kiosk.ui
 
+import com.swonal.kiosk.model.ModeCombos
 import java.util.Locale
 
 /**
@@ -13,9 +14,12 @@ internal object ModeWording {
     /** The one modifier mode that takes load away: its % is how much lighter the lowering phase is. */
     private const val ECCENTRIC_REDUCTION = "eccentric_reduction"
 
-    /** The modifier row's label, e.g. "CHAINS EXTRA LOAD" ("ECCENTRIC REDUCTION LESS LOAD" for the mode that reduces). */
+    /**
+     * The modifier row's label, e.g. "CHAINS EXTRA LOAD" ("ECCENTRIC REDUCTION LESS LOAD" for the mode that reduces);
+     * a combined mode's is its weight mode's.
+     */
     fun modifierLabel(mode: String): String {
-        val name = mode.replace('_', ' ').uppercase(Locale.US)
+        val name = loadMode(mode).replace('_', ' ').uppercase(Locale.US)
         return if (mode == ECCENTRIC_REDUCTION) "$name LESS LOAD" else "$name EXTRA LOAD"
     }
 
@@ -49,6 +53,14 @@ internal object ModeWording {
         "perturbation" -> "Experimental: Perturbation — Oscillating stability load up to +$effPct%"
         "reverse_chains" -> "Experimental: Reverse Chains — Heavier at the bottom (+$effPct%), lighter at full extension"
         ECCENTRIC_REDUCTION -> "Experimental: Eccentric Reduction — Reduces resistance during the lowering phase (${sign(mode, effPct)}$effPct%)"
-        else -> "Standard — Constant resistance through the full range of motion"
+        // A combined mode: what its weight mode adds, never the Standard text.
+        else -> if (ModeCombos.isComposite(mode)) {
+            description(loadMode(mode), effPct)
+        } else {
+            "Standard — Constant resistance through the full range of motion"
+        }
     }
+
+    /** The mode whose load [mode] has: a combined mode's weight mode, else [mode] itself. */
+    private fun loadMode(mode: String): String = if (ModeCombos.isComposite(mode)) ModeCombos.weightPart(mode) else mode
 }

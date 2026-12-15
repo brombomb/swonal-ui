@@ -499,6 +499,19 @@ class AwardQueriesDbTest {
     }
 
     @Test
+    fun `a combined mode set counts both its parts in the workouts read, as awardWorkoutOf does`() = runBlocking {
+        session("w1", at("2026-11-02 09:00"))
+        rawSet("m1", "w1", IsoTime.formatUtc(at("2026-11-02 09:01")), mode = "Chains+Burnout")
+        rawSet("m2", "w1", IsoTime.formatUtc(at("2026-11-02 09:02")), mode = "eccentric+spotter")
+        rawSet("m3", "w1", IsoTime.formatUtc(at("2026-11-02 09:03")), mode = "perturbation+spotter")
+        db.withDb { c ->
+            val w = awardWorkoutsUnlocked(c, alex, exercisesUnlocked(c)).single()
+            assertEquals(setOf("chains", "burnout", "eccentric", "spotter"), w.modes)
+            assertEquals(awardWorkoutOf(w.sessionId, w.startMs, workoutSetRowsUnlocked(c, alex, w.sessionId), w.partnerJoinMs), w)
+        }
+    }
+
+    @Test
     fun `top sets merge an exercise's modes as awardWorkoutOf does, and the set beating the third exercise levels up`() = runBlocking {
         val now = at("2026-11-20 12:00")
         fun set(id: String, sessionId: String, local: String, exercise: String, weight: String, reps: Int, mode: String = "standard") =
