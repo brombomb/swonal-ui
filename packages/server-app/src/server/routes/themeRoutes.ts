@@ -1,5 +1,4 @@
 import { NextFunction, Request, Response, Router } from 'express';
-import { PrismaClient } from '@prisma/client';
 import { isRequestAuthenticated } from '../services/authService';
 import { BODY_ERROR, errorResponse, ThemeApiResponse, ThemeLibrary } from '../themes/themeLibrary';
 
@@ -16,12 +15,12 @@ import { BODY_ERROR, errorResponse, ThemeApiResponse, ThemeLibrary } from '../th
  * - `POST /validate` with `{"json": ...}` -> 200 `{ok, error?, reasons, warnings, theme?}`; stores nothing.
  *
  * A record is `{id, version, name, author, updatedAt, deleted, revision, json}` (`json` null when
- * deleted). Every change calls [onChanged] with the new revision; the server broadcasts
- * `{"type": "themes_updated", "revision": n}` to browsers and kiosks.
+ * deleted). Every change calls the library's onChanged with the new revision; the server broadcasts
+ * `{"type": "themes_updated", "revision": n}` to browsers and kiosks. The MCP theme tools use the
+ * same [library] instance.
  */
-export function createThemeRouter(prisma: PrismaClient, onChanged: (revision: number) => void): Router {
+export function createThemeRouter(library: ThemeLibrary): Router {
   const router = Router();
-  const library = new ThemeLibrary(prisma, onChanged);
   const send = (res: import('express').Response, r: ThemeApiResponse) => res.status(r.status).json(r.body);
 
   router.get('/', async (req, res, next) => {
