@@ -628,9 +628,11 @@ class PendingInstallTest {
         // sets the lock until reboot; its LOCK_UNTIL_REBOOT branch doesn't set it again on its own.
         val recovery = manager.substringAfter("private suspend fun restorePendingInstall(").substringBefore("\n    }\n")
         assertFalse(recovery.contains("if (isUpdateInProgress.get() || daemonHandoffInProgress.get()) return"), recovery)
-        val decideAt = recovery.indexOf("rebootLockClaim.decide(")
-        assertTrue(decideAt in 0 until recovery.indexOf("PendingInstall.readForStartup(store)"), recovery)
-        assertTrue(recovery.indexOf("busy = { isUpdateInProgress.get() || daemonHandoffInProgress.get() }") > decideAt, recovery)
+        val decideCall = recovery.substringAfter("rebootLockClaim.decide(", "").substringBefore("} } ?: return")
+        assertTrue(decideCall.contains("PendingInstall.readForStartup(store)"), "the record is read inside decide: $recovery")
+        assertTrue(decideCall.contains("busy = { isUpdateInProgress.get() || daemonHandoffInProgress.get() }"), decideCall)
+        // The lock until reboot is set exactly for a LOCK_UNTIL_REBOOT decision.
+        assertTrue(decideCall.contains("decided.third == PendingInstall.Startup.LOCK_UNTIL_REBOOT"), decideCall)
         val lockBranch = recovery.substringAfter("PendingInstall.Startup.LOCK_UNTIL_REBOOT -> {")
             .substringBefore("PendingInstall.Startup.HANDOFF ->")
         assertFalse(lockBranch.contains("installRebootLock.set(true)"), lockBranch)

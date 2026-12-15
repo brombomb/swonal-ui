@@ -139,7 +139,7 @@ object DaemonBundleInstaller {
     /**
      * Exit status of the swap ([buildSwapCommand]) when it failed with the previous tree in place
      * (a failing `rm`, `mkdir` or `mv`, or its undo's `exit 1`). Any status other than this or 0
-     * (su killed or denied, or not started at all) leaves the trees unknown, and is handled like
+     * (su killed or not started, or its result not read) leaves the trees unknown, and is handled like
      * [RESTORE_FAILED_EXIT_STATUS]: every tree kept, the motor locked until reboot.
      */
     internal const val SWAP_FAILED_CLEANLY_EXIT_STATUS = 1
@@ -406,9 +406,9 @@ object DaemonBundleInstaller {
          * [retryable] is false when trying the same update again can't help: the bundle itself failed
          * its start check, or the device can't run the check in a session of its own. [needsRestore]:
          * the previous daemon tree couldn't be put back ([RESTORE_FAILED_EXIT_STATUS], or found missing
-         * with its backup present), or the swap's result doesn't show where it is
-         * ([SWAP_FAILED_CLEANLY_EXIT_STATUS]), so the APK must not be installed alone and the motor
-         * stays locked.
+         * with its backup present), or the swap ended with a status other than 0,
+         * [SWAP_FAILED_CLEANLY_EXIT_STATUS] or [RESTORE_FAILED_EXIT_STATUS], so it doesn't show where
+         * the previous tree is. Either way the APK must not be installed alone, and the motor stays locked.
          */
         data class Failed(val message: String, val retryable: Boolean = true, val needsRestore: Boolean = false) : DeployResult()
     }
@@ -635,7 +635,7 @@ object DaemonBundleInstaller {
                 val what = if (restoreFailed) {
                     "Root deploy of tonal-daemon failed and the previous tree couldn't be put back"
                 } else {
-                    "The tonal-daemon swap's outcome is unknown (exit ${swapRes.exitCode}): it may not have run, or have finished"
+                    "The tonal-daemon swap's outcome is unknown (exit ${swapRes.exitCode}): it may not have run at all, or may have finished"
                 }
                 host.logError(
                     "$what; left $DAEMON_DIR, $DAEMON_STAGING_DIR and $DAEMON_BACKUP_DIR as they are: ${describeFailure(swapRes)}"
