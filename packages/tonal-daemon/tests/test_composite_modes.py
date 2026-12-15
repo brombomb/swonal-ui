@@ -251,6 +251,80 @@ async def test_lone_spotter_and_burnout_send_what_they_sent_before():
     assert bridge.modifier_pct == 30  # no modifier for a lone assist, as before
 
 
+SINGLE_MODES = {
+    "standard": ResistanceMode.BASIC,
+    "eccentric": ResistanceMode.ECCENTRIC,
+    "chains": ResistanceMode.CHAINS,
+    "spotter": ResistanceMode.SPOTTER,
+    "burnout": ResistanceMode.DROP_SET,
+    "smart_flex": ResistanceMode.SMART_FLEX,
+    "bell_eccentric": ResistanceMode.BELL_ECCENTRIC,
+    "reverse_chains_eccentric": ResistanceMode.REVERSE_CHAINS_ECCENTRIC,
+    "chains_eccentric": ResistanceMode.CHAINS_ECCENTRIC,
+    "quadratic_eccentric": ResistanceMode.QUADRATIC_ECCENTRIC,
+    "perturbation": ResistanceMode.PERTURBATION,
+    "reverse_chains": ResistanceMode.REVERSE_CHAINS,
+    "eccentric_reduction": ResistanceMode.ECCENTRIC_REDUCTION,
+}
+
+
+def test_single_modes_cover_every_single_profile():
+    assert set(SINGLE_MODES) == {p for p in motor_bridge_mod.VALID_PROFILES if "+" not in p}
+
+
+@pytest.mark.parametrize(
+    "profile, experimental_on",
+    [
+        (profile, experimental_on)
+        for profile in sorted(SINGLE_MODES)
+        for experimental_on in (
+            (True,) if profile in motor_bridge_mod.EXPERIMENTAL_PROFILES else (False, True)
+        )
+    ],
+)
+async def test_a_single_mode_calls_for_mode_exactly_as_before(
+    profile, experimental_on, monkeypatch
+):
+    # No assist keyword for a single mode: the same for_mode call as before combined modes.
+    calls: List[tuple] = []
+    original = ResistanceProfile.for_mode.__func__
+
+    def recording_for_mode(cls, *args, **kwargs):
+        calls.append((args, kwargs))
+        return original(cls, *args, **kwargs)
+
+    monkeypatch.setattr(ResistanceProfile, "for_mode", classmethod(recording_for_mode))
+    ctrl = _ProfileRecorder()
+    bridge = MotorBridge(_config(mock_mode=False), controller=ctrl)
+    bridge.experimental_modes_enabled = experimental_on
+    await bridge.set_target_weight(50.0, profile, 40)
+    expected_kwargs = {"intensity_percent": 40.0, "allow_experimental": experimental_on}
+    assert calls == [((50.0, SINGLE_MODES[profile]), expected_kwargs)]
+    monkeypatch.undo()
+    assert ctrl.sent == [ResistanceProfile.for_mode(50.0, SINGLE_MODES[profile], **expected_kwargs)]
+
+
+@pytest.mark.parametrize("profile", COMPOSITES)
+async def test_a_composite_passes_its_assist_to_for_mode(profile, monkeypatch):
+    calls: List[tuple] = []
+    original = ResistanceProfile.for_mode.__func__
+
+    def recording_for_mode(cls, *args, **kwargs):
+        calls.append((args, kwargs))
+        return original(cls, *args, **kwargs)
+
+    monkeypatch.setattr(ResistanceProfile, "for_mode", classmethod(recording_for_mode))
+    bridge = MotorBridge(_config(mock_mode=False), controller=_ProfileRecorder())
+    await bridge.set_target_weight(50.0, profile, 40)
+    weight_mode, assist = profile.split("+")
+    # The bridge's own call is the first (for_mode builds the weight mode's profile with a call
+    # of its own).
+    assert calls[0] == (
+        (50.0, WEIGHT_MODES[weight_mode]),
+        {"intensity_percent": 40.0, "allow_experimental": False, "assist": ASSISTS[assist]},
+    )
+
+
 async def test_a_mode_name_controller_is_never_sent_a_composite():
     calls: List[dict] = []
 
@@ -331,6 +405,21 @@ def test_hardware_frames_carry_the_motors_base_and_spotted_weight_while_engaged(
     assert (frame.motor_base_weight_lb, frame.spotted_weight_lb) == (41.3, 3.0)
 
     telemetry.device_enabled = False
+    frame = bridge._build_frame_from_swolectl()
+    assert (frame.motor_base_weight_lb, frame.spotted_weight_lb) == (None, None)
+
+
+def test_hardware_frames_without_device_enabled_follow_weight_enabled():
+    # A sample with no device_enabled is read as the bridge's own weight_enabled.
+    telemetry = SimpleNamespace(
+        total_weight_lb=37.5, base_weight_lb=41.26, spotted_weight_lb=3.04, rep_count=2
+    )
+    bridge = MotorBridge(_config(mock_mode=False), controller=SimpleNamespace(telemetry=telemetry))
+    bridge.weight_enabled = True
+    frame = bridge._build_frame_from_swolectl()
+    assert (frame.motor_base_weight_lb, frame.spotted_weight_lb) == (41.3, 3.0)
+
+    bridge.weight_enabled = False
     frame = bridge._build_frame_from_swolectl()
     assert (frame.motor_base_weight_lb, frame.spotted_weight_lb) == (None, None)
 
@@ -516,6 +605,11 @@ def test_mock_composites_apply_the_assist_to_the_weight_modes_curve():
 def test_mock_lone_assists_simulate_the_motor_fields():
     assert _mock_step("spotter", STALL)[1:] == (85.0, 0.0)
     assert _mock_step("burnout", LIFTING, reps=6)[1:] == (80.0, 0.0)
+
+
+def test_mock_motor_base_weight_never_goes_below_the_minimum():
+    assert _mock_step("burnout", LIFTING, target=8.0, reps=40)[1:] == (5.0, 0.0)
+    assert _mock_step("chains+burnout", LIFTING, target=8.0, reps=40)[1:] == (5.0, 0.0)
 
 
 def test_mock_motor_fields_are_none_without_an_assist_or_weight():

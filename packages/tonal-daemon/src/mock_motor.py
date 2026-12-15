@@ -81,6 +81,10 @@ class MockMotorSimulator:
     ) -> Tuple[float, float, float, float, float, bool]:
         """Advance simulation by dt seconds and return cable & load state.
 
+        Also sets last_base_weight_lb / last_spotted_weight_lb for this step: while the weight is
+        on with Spotter or Burnout (alone or combined), the target times the assist factor (at
+        least the minimum weight, to 0.1 lb) and 0.0; otherwise None.
+
         Returns:
             (left_pos, right_pos, left_vel, right_vel, applied_weight_lb, rep_completed)
         """

@@ -71,8 +71,8 @@ _EXPERIMENTAL_ROM_FLAGS: dict[ResistanceMode, int] = {
 
 EXPERIMENTAL_RESISTANCE_MODES: frozenset[ResistanceMode] = frozenset(_EXPERIMENTAL_ROM_FLAGS)
 
-# Spotter and drop set (Burnout) as flags on top of a weight mode. The flags and drop-set
-# fields are the ones for_mode writes for SPOTTER and DROP_SET alone.
+# Spotter and drop set (the daemon's `burnout`) as flags on top of a weight mode. The flags
+# and drop-set fields are the ones for_mode writes for SPOTTER and DROP_SET alone.
 _SPOTTER_FLAGS = 0x0040
 _DROP_SET_FLAGS = 0x0080
 _DROP_SET_UNKNOWN_06 = 8000

@@ -2237,8 +2237,8 @@ class MotorBridge:
             and not self.mock_mode
             and not callable(getattr(self._controller, "configure_resistance", None))
         ):
-            # Only a swolectl profile carries the assist; a mode-name controller (set_profile)
-            # may not know a combined mode.
+            # Only swolectl's configure_resistance profile carries the assist; any other controller
+            # (a mode-name set_profile one, or one with neither) would not get the assist.
             raise ValueError(f"Unsupported resistance profile: {profile}")
         effective_mod = (
             min(60, modifier_pct)
@@ -2297,12 +2297,14 @@ class MotorBridge:
                         intensity = float(self.modifier_pct)
                         if sw_mode is not ResistanceMode.CHAINS:
                             intensity = min(60.0, intensity)
+                        # assist only for a combined mode, so a single mode's call is as before.
+                        assist_kwargs = {} if assist is None else {"assist": mode_map[assist]}
                         profile_obj = ResistanceProfile.for_mode(
                             self.target_weight_lb,
                             sw_mode,
                             intensity_percent=intensity,
                             allow_experimental=self.experimental_modes_enabled,
-                            assist=mode_map[assist] if assist is not None else None,
+                            **assist_kwargs,
                         )
                         await _finish_even_if_cancelled(
                             _invoke_controller(self._controller.configure_resistance, profile_obj)
