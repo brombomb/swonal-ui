@@ -5789,8 +5789,8 @@ class SwonalRepository(
      * A mode pill tap ([mode] is the pill's own mode): sends the mode [ModePills.next] makes of the
      * one shown, at the weight shown, allowed while engaged like the lifter's other buttons. A weight
      * pill keeps the assist, an assist pill turns it on or off. Combining is available while the
-     * daemon says it runs combined modes ([KioskUiState.compositeModesSupported]) or one is shown (the
-     * daemon took it). Where it isn't (or an experimental mode is shown), every pill gives its own mode
+     * daemon says it runs combined modes ([KioskUiState.compositeModesSupported]) or one is shown
+     * (normally one the daemon took). Where it isn't (or an experimental mode is shown), every pill gives its own mode
      * alone, exactly as before combined modes (Standard turns Spotter off), and a pick that would have
      * combined reads `/health` again. Nothing is sent for an experimental mode while they're off.
      */
@@ -5819,10 +5819,11 @@ class SwonalRepository(
         }
         val shown = current.profileMode.lowercase(Locale.US)
         val combined = ModePills.next(shown, norm, toggle)
-        // A combined mode shown means the daemon took one, though its /health didn't say so (as the web kiosk's pills).
+        // A combined mode shown (normally one the daemon took, though its /health didn't say so; for a frame, one
+        // just sent and not yet answered) lets the picks combine too, as the web client's pills do.
         val canCombine = _uiStateFlow.value.compositeModesSupported || ModeCombos.isComposite(shown)
         // Not confirmed (perhaps a read failed just after a restart): read /health again so a later pick can combine.
-        if (!canCombine && combined != null && combined != norm) scope.launch { refreshDaemonHealth() }
+        if (!canCombine && combined != null && ModeCombos.isComposite(combined)) scope.launch { refreshDaemonHealth() }
         // Can't combine (not confirmed, or an experimental mode shown): the picked mode alone, exactly as on main.
         val next = if (canCombine && combined != null) combined else norm
         // setAssist with that assist on already: nothing to change.
