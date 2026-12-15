@@ -500,6 +500,58 @@ class PendingInstallTest {
     }
 
     @Test
+    fun `a recovery doesn't lock until reboot while an update runs, and that update still unlocks`() = runVirtual {
+        val rebootLock = java.util.concurrent.atomic.AtomicBoolean(false)
+        val claim = PendingInstall.RebootLockClaim(rebootLock)
+        val events = mutableListOf<String>()
+
+        // The update was admitted after the recovery's first check: the record it read may be the update's own.
+        assertFalse(claim.claim(busy = { true }))
+        assertFalse(rebootLock.get())
+        claim.release(unlock = { events += "unlock" }, finished = { events += "update done" })
+        assertEquals(listOf("unlock", "update done"), events)
+
+        // With nothing running, the recovery claims the lock until reboot.
+        assertTrue(claim.claim(busy = { false }))
+        assertTrue(rebootLock.get())
+    }
+
+    @Test
+    fun `an update that ends after a recovery locked the motor until reboot doesn't unlock it`() = runVirtual {
+        val rebootLock = java.util.concurrent.atomic.AtomicBoolean(false)
+        val claim = PendingInstall.RebootLockClaim(rebootLock)
+        val events = mutableListOf<String>()
+
+        // The recovery's re-check passed before the update was admitted; the update fails cleanly later.
+        assertTrue(claim.claim(busy = { false }))
+        claim.release(unlock = { events += "unlock" }, finished = { events += "update done" })
+        assertEquals(listOf("update done"), events)
+        assertTrue(rebootLock.get())
+    }
+
+    @Test
+    fun `a recovery claim waits for an update's unlock in flight, then sees the update gone`() = runVirtual {
+        val claim = PendingInstall.RebootLockClaim(java.util.concurrent.atomic.AtomicBoolean(false))
+        val events = mutableListOf<String>()
+        var updateRunning = true
+        coroutineScope {
+            launch {
+                claim.release(
+                    unlock = { delay(500); events += "unlock acknowledged" },
+                    finished = { updateRunning = false; events += "update done" }
+                )
+            }
+            launch {
+                delay(100)
+                val claimed = claim.claim(busy = { updateRunning })
+                events += "recovery claimed=$claimed at ${testScheduler.currentTime}"
+            }
+        }
+        // The lock until reboot is asked for after the update's unlock, so it is the newest state.
+        assertEquals(listOf("unlock acknowledged", "update done", "recovery claimed=true at 500"), events)
+    }
+
+    @Test
     fun `a daemon that connects is locked at once, not at the next recheck`() = runVirtual {
         val connected = MutableStateFlow(true)
         val lockedAt = mutableListOf<Long>()

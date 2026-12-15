@@ -286,6 +286,9 @@ object AppUpdateManager {
     /** The startup recovery of a pending install, one per process at a time ([recoverPendingInstall]). */
     internal val pendingInstallRecovery = PendingInstall.SingleFlight()
 
+    /** Orders the startup recovery's lock until reboot against an update's final unlock. */
+    private val rebootLockClaim = PendingInstall.RebootLockClaim()
+
     /** True until [recoverPendingInstall] has settled an earlier process's install. Main thread. */
     fun pendingInstallRecoveryRunning(): Boolean = pendingInstallRecovery.current?.isActive == true
 
@@ -1740,12 +1743,17 @@ object AppUpdateManager {
             // Settled (failed, refused before pm install, or handed to the reboot lock): nothing pending.
             if (pendingRecorded && !keepPendingInstall) runCatching { pendingStore.clear() }
             if (!keepLockForRelaunch) {
-                if (maintenanceLockAttempted && !keepLockUntilRestart) {
-                    withContext(NonCancellable) {
-                        setDaemonMaintenanceLock(localDaemonUrl, locked = false)
-                    }
+                // Never while a startup recovery holds the motor locked until reboot ([rebootLockClaim]).
+                withContext(NonCancellable) {
+                    rebootLockClaim.release(
+                        unlock = {
+                            if (maintenanceLockAttempted && !keepLockUntilRestart) {
+                                setDaemonMaintenanceLock(localDaemonUrl, locked = false)
+                            }
+                        },
+                        finished = { isUpdateInProgress.set(false) }
+                    )
                 }
-                isUpdateInProgress.set(false)
             }
         }
     }
@@ -1825,9 +1833,14 @@ object AppUpdateManager {
             // Only the record inspected above: never a newer install's.
             PendingInstall.Startup.CLEAR -> withContext(Dispatchers.IO) { PendingInstall.clearIfUnchanged(store, raw) }
             PendingInstall.Startup.LOCK_UNTIL_REBOOT -> {
+                // Re-checked under the gate an update's final unlock takes: an update that started after
+                // the check above may have written the record read here, and must not unlock under this lock.
+                if (!rebootLockClaim.claim { isUpdateInProgress.get() || daemonHandoffInProgress.get() }) {
+                    Log.w(TAG, "An update started while the pending install was read; leaving that record to it")
+                    return
+                }
                 Log.e(TAG, "An earlier kiosk process didn't settle its update; keeping the motor locked until reboot")
                 val power = com.swonal.kiosk.util.DevicePower
-                PendingInstall.installRebootLock.set(true)
                 power.actionInProgress.set(true)
                 // That install may still commit and replace this process: keep the relaunch armed
                 // (once per process, also if a recreated activity finds the record again). Armed at

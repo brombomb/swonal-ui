@@ -6,6 +6,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
@@ -422,6 +424,38 @@ internal object PendingInstall {
                 if (attempt < attempts - 1) delay(retryMs)
             }
             return false
+        }
+    }
+
+    /**
+     * Orders the startup recovery's lock until reboot ([Startup.LOCK_UNTIL_REBOOT]) against an
+     * update's final unlock, so the update can't undo that lock. A recovery that checked for a
+     * running update just before one started may read that update's own record and decide to lock
+     * the motor until reboot; the update, ending after that, would still unlock the daemon under
+     * the reboot lock until the keeper took it again. Both sides run under one [Mutex]:
+     * - [claim] sets [installRebootLock] only if no update or handoff is running ([busy]);
+     * - [release] sends the update's unlock only while [installRebootLock] is clear, and marks the
+     *   update finished before the gate opens, so a later [claim] sees it gone.
+     * An update admitted after a claim (its admission checks run before the recovery sets
+     * `actionInProgress`) therefore never unlocks: [installRebootLock] stays set until reboot.
+     */
+    class RebootLockClaim(private val installRebootLock: AtomicBoolean = PendingInstall.installRebootLock) {
+        private val gate = Mutex()
+
+        /** Takes the install reboot lock unless [busy]; returns whether it was taken. */
+        suspend fun claim(busy: () -> Boolean): Boolean = gate.withLock {
+            if (busy()) false else true.also { installRebootLock.set(true) }
+        }
+
+        /** An update's end: [unlock] unless the motor is locked until reboot, then always [finished]. */
+        suspend fun release(unlock: suspend () -> Unit, finished: () -> Unit) {
+            gate.withLock {
+                try {
+                    if (!installRebootLock.get()) unlock()
+                } finally {
+                    finished()
+                }
+            }
         }
     }
 
