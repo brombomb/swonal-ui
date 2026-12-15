@@ -57,6 +57,27 @@ it('loads partner and legacy sets and reflects edits and tombstones', async () =
   }
 });
 
+it('counts a set with only lighter reps (Spotter or Burnout) and still leaves empty sets out', async () => {
+  const prisma = new PrismaClient();
+  try {
+    const owner = await prisma.user.create({ data: { name: 'Lighter-reps readiness' } });
+    const exercise = await prisma.exercise.create({ data: { name: 'Lighter-reps press', muscleGroup: 'Chest' } });
+    const now = Date.UTC(2026, 11, 7);
+    const session = await prisma.workoutSession.create({ data: { userId: owner.id, startedAt: new Date(now) } });
+    const set = { sessionId: session.id, exerciseId: exercise.id, userId: owner.id, weightLb: 50, repsCompleted: 0, timestamp: new Date(now) };
+    const lighter = await prisma.setLog.create({ data: { ...set, setNumber: 1, assistedReps: 4, assistedVolumeLb: 160, volumeLb: 160 } });
+    await prisma.setLog.create({ data: { ...set, setNumber: 2, volumeLb: 0 } });
+    await prisma.setLog.create({ data: { ...set, setNumber: 3, assistedReps: 0, volumeLb: 0 } });
+    const snapshot = await loadMuscleReadiness(prisma, owner.id, now);
+    expect(snapshot.volumeLb).toBe(160);
+    expect(snapshot.muscles).toEqual([expect.objectContaining({ group: 'Chest', weightedSets: 1 })]);
+    await prisma.setLog.update({ where: { id: lighter.id }, data: { assistedReps: null } });
+    expect((await loadMuscleReadiness(prisma, owner.id, now)).muscles).toEqual([]);
+  } finally {
+    await prisma.$disconnect();
+  }
+});
+
 it('defines nonoverlapping primary and secondary muscles for every catalog exercise', () => {
   expect(catalog.exercises.length).toBeGreaterThan(0);
   for (const { muscleProfile: profile } of catalog.exercises) {

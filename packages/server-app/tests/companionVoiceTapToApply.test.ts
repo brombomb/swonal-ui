@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { CoachSuggestedAction, Exercise } from '../src/client/src/types';
+import { coachModePick } from '../src/client/src/utils/modePicks';
 import {
   executeCoachSuggestedAction,
   companionSpeechMayBeHeard,
@@ -48,7 +49,7 @@ const handlers = (): VoiceActionHandlers => ({
   setTargetWeight: () => {},
   setWeightEnabled: () => {},
   toggleWeight: () => {},
-  setWeightMode: () => {},
+  setWeightMode: (mode) => ({ mode, modifierPct: 0 }),
   stepRoutine: () => {},
   selectExercise: () => {},
   skipRest: () => {},
@@ -171,10 +172,18 @@ describe('Companion Voice: tap to apply', () => {
     }
     // An offeredLb a coach answer might carry never survives on a button that names no weight.
     expect(offeredVoiceAction({ ...eccentric, offeredLb: 120 }, 'LB', 'standard', 0, 100).offeredLb).toBeUndefined();
-    // A tap still sends the mode with its default modifier.
+    // A tap still sends the mode with its default modifier: it asks for the mode, and the mode pick (where modes
+    // can't combine, the mode alone) gives it its default modifier.
     const sent: unknown[] = [];
-    executeCoachSuggestedAction(lowered, { ...handlers(), setWeightMode: (mode, pct) => sent.push([mode, pct]) });
-    expect(sent).toEqual([['eccentric', 25]]);
+    executeCoachSuggestedAction(lowered, {
+      ...handlers(),
+      setWeightMode: (mode) => {
+        const pick = coachModePick('standard', 0, mode, false);
+        sent.push(pick);
+        return pick;
+      },
+    });
+    expect(sent).toEqual([{ mode: 'eccentric', modifierPct: 25 }]);
   });
 
   it('checks a mode change against the dial when tapped and says the new mode\'s range', () => {
@@ -333,7 +342,7 @@ describe('Companion Voice: tap to apply', () => {
     expect(applied).toBeGreaterThan(apply.indexOf('return;', fits));
     // The motor also refuses it under load, whatever this phone's telemetry says.
     expect(view).toContain('setTargetWeight: setCoachWeight,');
-    expect(view).toContain('setCoachWeight(telemetry.target_weight_lb, mode,');
+    expect(view).toContain('setWeightMode: (mode) => setWeightMode(mode, setCoachWeight),');
     const hook = fs
       .readFileSync(path.resolve(__dirname, '../src/client/src/hooks/useSwonalState.ts'), 'utf8')
       .replace(/\r\n/g, '\n');
@@ -719,9 +728,7 @@ describe('Companion Voice: tap to apply', () => {
     expect(sendWs).toContain('return false;');
     expect(hook).toContain('return sendWs(setWeightMessage(weightLb, profile, modifierPct, true));');
     expect(hook).toContain('return sendWs(setWeightMessage(weightLb, profile, modifierPct));');
-    expect(hook.replace(/\s+/g, ' ')).toContain(
-      '(mode: DynamicMode, modifierPct?: number): boolean => setWeight(telemetry.target_weight_lb, mode,'
-    );
+    expect(hook).toContain('return send(telemetry.target_weight_lb, pick.mode, pick.modifierPct) === false ? false : pick;');
     expect(hook).toContain("const sent = sendWs({ type: enabled ? 'enable_weight' : 'disable_weight' });");
     expect(hook).toContain("const sent = sendWs({ type: 'toggle_weight' });");
     // A safety notice is cleared only once its request went out; one that couldn't go says the connection is down.
@@ -764,7 +771,7 @@ describe('Companion Voice: tap to apply', () => {
     // The Companion's and the web kiosk's handlers hand each sender's result straight back (no wrapper that
     // drops it).
     expect(view.replace(/\s+/g, ' ')).toContain(
-      'setTargetWeight: setCoachWeight, setWeightEnabled, toggleWeight, setWeightMode: (mode, modifierPct) => setCoachWeight(telemetry.target_weight_lb, mode, modifierPct), stepRoutine, selectExercise, skipRest, completeSet, });'
+      'setTargetWeight: setCoachWeight, setWeightEnabled, toggleWeight, setWeightMode: (mode) => setWeightMode(mode, setCoachWeight), stepRoutine, selectExercise, skipRest, completeSet, });'
     );
     const kiosk = fs
       .readFileSync(path.resolve(__dirname, '../src/client/src/components/KioskView.tsx'), 'utf8')

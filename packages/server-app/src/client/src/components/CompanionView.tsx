@@ -49,7 +49,16 @@ import { RepCountDialog } from './RepCountDialog';
 import { RoutineListControls, useRoutineSort } from './RoutineListControls';
 import { shouldShowBootstrapScreen } from '../utils/bootstrapState';
 import { isArchived, setRoutineArchived, visibleRoutines } from '../utils/routineList';
-import { experimentalRoutineModeOptions } from '../utils/routineModes';
+import { ASSISTS, assistPart, isComposite, label as modeLabel, WEIGHT_MODES } from '../utils/modeCombos';
+import { isPillLit, liveModeLabel, MODE_PILLS } from '../utils/modePicks';
+import {
+  experimentalRoutineModeOptions,
+  savesCombinedModes,
+  stepModeForAssistPick,
+  stepModeForModePick,
+  stepTakesAssist,
+  stepWeightModeShown,
+} from '../utils/routineModes';
 import {
   BlockType,
   CoachSuggestedAction,
@@ -67,6 +76,7 @@ import {
   formatDisplayWeight,
   getContrastTextColor,
   KG_TO_LB,
+  liveModifierPctStep,
   lowerRoutineModifierPct,
   raiseRoutineModifierPct,
   routineModifierPctForModeChange,
@@ -115,14 +125,6 @@ type CompanionTab = 'remote' | 'builder' | 'history' | 'friends';
 const BLOCK_TYPES: BlockType[] = ['WARMUP', 'STRAIGHT_SET', 'SUPERSET', 'CIRCUIT'];
 /** The Voice reply line before anything is heard, and again once another lifter is active. */
 const VOICE_IDLE_REPLY = 'Tap the mic icon to toggle hands-free voice control.';
-const DYNAMIC_MODES: Array<{ id: DynamicMode; label: string; defaultPct: number }> = [
-  { id: 'standard', label: 'Standard', defaultPct: 0 },
-  { id: 'spotter', label: 'Spotter', defaultPct: 0 },
-  { id: 'burnout', label: 'Burnout', defaultPct: 0 },
-  { id: 'eccentric', label: 'Eccentric', defaultPct: 25 },
-  { id: 'chains', label: 'Chains', defaultPct: 25 },
-  { id: 'smart_flex', label: 'Smart Flex', defaultPct: 25 },
-];
 
 /**
  * A routine step's modifier % in the builder: the step's saved % (0 included, as the kiosk builder shows it), and
@@ -207,6 +209,9 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     setCoachWeight,
     toggleWeight,
     setWeightEnabled,
+    setWeightMode,
+    tapModePill,
+    setDaemonCompositeModes,
     switchUser,
     updateUserPreferences,
     togglePartnerMode,
@@ -505,17 +510,18 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     const checkHealth = () => {
       void fetch('/api/daemon/health')
         .then((r) => (r.ok ? r.json() : null))
-        .then((d: { mock_mode?: boolean; mock?: boolean } | null) => {
+        .then((d: { mock_mode?: boolean; mock?: boolean; composite_modes?: unknown } | null) => {
           if (d && (d.mock_mode !== undefined || d.mock !== undefined)) {
             setIsMockMode(Boolean(d.mock_mode ?? d.mock));
           }
+          setDaemonCompositeModes(d?.composite_modes === true);
         })
         .catch(() => {});
     };
     checkHealth();
     const interval = setInterval(checkHealth, 5000);
     return () => clearInterval(interval);
-  }, []);
+  }, [setDaemonCompositeModes]);
 
   const beginHoldEngage = () => {
     if (telemetry.weight_enabled) return;
@@ -648,8 +654,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
         setTargetWeight: setCoachWeight,
         setWeightEnabled,
         toggleWeight,
-        setWeightMode: (mode, modifierPct) =>
-          setCoachWeight(telemetry.target_weight_lb, mode, modifierPct),
+        setWeightMode: (mode) => setWeightMode(mode, setCoachWeight),
         stepRoutine,
         selectExercise,
         skipRest,
@@ -665,6 +670,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
       exercises,
       setCoachWeight,
       setWeightEnabled,
+      setWeightMode,
       toggleWeight,
       stepRoutine,
       selectExercise,
@@ -1112,6 +1118,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
   };
 
   const allGroupedExercises = useMemo(() => groupByBodyArea(exercises), [exercises]);
+  // A server that saves combined modes: the builder's Mode select holds the weight part, beside an Assist select.
+  const combinedModes = savesCombinedModes(routineModes);
 
   const searchedGroupedExercises = useMemo(() => {
     const q = exerciseSearch.trim().toLowerCase();
@@ -2128,25 +2136,26 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                 </div>
               </div>
 
-              {/* Dynamic Mode Pills */}
+              {/* Dynamic Mode Pills: a weight mode, then Spotter or Burnout beside it where combining is available. */}
               <div className="flex flex-wrap gap-2">
-                {DYNAMIC_MODES.map((m) => {
-                  const active = telemetry.profile_mode === m.id;
+                {MODE_PILLS.map((id) => {
+                  const active = isPillLit(telemetry.profile_mode, id);
                   return (
                     <button
-                      key={m.id}
+                      key={id}
                       type="button"
-                      onClick={() => setWeight(telemetry.target_weight_lb, m.id, m.defaultPct)}
+                      aria-pressed={active}
+                      onClick={() => tapModePill(id)}
                       className={`px-3.5 py-2 rounded-xl text-xs font-bold ${
                         active ? '' : 'elevated-pill opacity-80'
-                      }`}
+                      }${id === 'spotter' ? ' ml-2' : ''}`}
                       style={
                         active
                           ? { backgroundColor: 'var(--accent-primary)', color: accentTextColor }
                           : undefined
                       }
                     >
-                      {m.label}
+                      {modeLabel(id)}
                     </button>
                   );
                 })}
@@ -2190,16 +2199,14 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
               {modeSupportsModifier(telemetry.profile_mode) && (
                 <div className="elevated-pill rounded-xl px-3 py-2 flex items-center justify-between text-xs">
                   <span className="font-bold uppercase tracking-wider opacity-75">
-                    {telemetry.profile_mode.replace('_', ' ')} Extra Load
+                    {liveModeLabel(telemetry.profile_mode)} Extra Load
                   </span>
                   <div className="flex items-center gap-2 font-mono font-bold">
                     <button
                       type="button"
                       onClick={() => {
-                        const maxPct = telemetry.profile_mode === 'chains' ? 100 : 60;
-                        const cur = telemetry.modifier_pct;
-                        const nextPct = Math.max(5, Math.min(maxPct, cur - 5));
-                        if (nextPct >= cur) return;
+                        const nextPct = liveModifierPctStep(telemetry.profile_mode, telemetry.modifier_pct, -5);
+                        if (nextPct === null) return;
                         setWeight(telemetry.target_weight_lb, telemetry.profile_mode, nextPct);
                       }}
                       className="surface-card px-2.5 py-1 rounded-lg"
@@ -2210,10 +2217,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                     <button
                       type="button"
                       onClick={() => {
-                        const maxPct = telemetry.profile_mode === 'chains' ? 100 : 60;
-                        const cur = telemetry.modifier_pct;
-                        const nextPct = Math.max(5, Math.min(maxPct, cur + 5));
-                        if (nextPct <= cur) return;
+                        const nextPct = liveModifierPctStep(telemetry.profile_mode, telemetry.modifier_pct, 5);
+                        if (nextPct === null) return;
                         setWeight(telemetry.target_weight_lb, telemetry.profile_mode, nextPct);
                       }}
                       className="surface-card px-2.5 py-1 rounded-lg"
@@ -2921,9 +2926,9 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                               <label className="flex flex-col gap-1">
                                 <span className="opacity-65">Mode</span>
                                 <select
-                                  value={item.mode}
+                                  value={stepWeightModeShown(item.mode, combinedModes)}
                                   onChange={(e) => {
-                                    const m = e.target.value as DynamicMode;
+                                    const m = stepModeForModePick(item.mode, e.target.value, combinedModes) as DynamicMode;
                                     updateBlockItem(bIdx, iIdx, {
                                       mode: m,
                                       modifierPct: routineModifierPctForModeChange(m, item.modifierPct),
@@ -2931,11 +2936,15 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                                   }}
                                   className="elevated-pill px-1.5 py-1.5 rounded-lg"
                                 >
-                                  {DYNAMIC_MODES.map((m) => (
-                                    <option key={m.id} value={m.id}>
-                                      {m.label}
+                                  {(combinedModes ? WEIGHT_MODES : MODE_PILLS).map((id) => (
+                                    <option key={id} value={id}>
+                                      {modeLabel(id)}
                                     </option>
                                   ))}
+                                  {/* A combined step made elsewhere shows its own mode (no Assist select on this server). */}
+                                  {!combinedModes && isComposite(item.mode) && (
+                                    <option value={item.mode}>{modeLabel(item.mode)}</option>
+                                  )}
                                   {experimentalOptions.length > 0 && (
                                     <optgroup label="Experimental (Firmware ROM)">
                                       {experimentalOptions.map((m) => (
@@ -2949,6 +2958,28 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                                 </select>
                               </label>
                             </div>
+                            {combinedModes && (
+                              <label className="flex items-center justify-between gap-2 text-xs">
+                                <span className="opacity-65">Assist</span>
+                                <select
+                                  value={assistPart(item.mode) ?? ''}
+                                  disabled={!stepTakesAssist(item.mode)}
+                                  onChange={(e) =>
+                                    updateBlockItem(bIdx, iIdx, {
+                                      mode: stepModeForAssistPick(item.mode, e.target.value) as DynamicMode,
+                                    })
+                                  }
+                                  className="elevated-pill px-1.5 py-1.5 rounded-lg disabled:opacity-50"
+                                >
+                                  <option value="">Off</option>
+                                  {ASSISTS.map((id) => (
+                                    <option key={id} value={id}>
+                                      {modeLabel(id)}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                            )}
                             {modeSupportsModifier(item.mode) && (
                               <RoutineModifierPctRow
                                 mode={item.mode}

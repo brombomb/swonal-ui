@@ -43,7 +43,7 @@ import {
   takeOverIfLeftBehind,
 } from '../utils/declarationOwner';
 import { soundEngine } from '../utils/soundEngine';
-import { dynamicModeDefaultPct, hexToRgba, WeightUnit } from '../utils/units';
+import { hexToRgba, WeightUnit } from '../utils/units';
 import {
   BOOTSTRAP_SLOW_THRESHOLD_MS,
   BOOTSTRAP_TIMEOUT_MS,
@@ -60,6 +60,7 @@ import { nextFreeLiftExercise } from '../utils/freeLiftNavigation';
 import { findMissingExerciseId } from '../utils/missingExercise';
 import { endOfSetCueDelayMs, type LoggedSetMark, repCueFor, repCueTarget } from '../utils/repCues';
 import { applyCompletedSession } from '../utils/routineList';
+import { canCombineModes, coachModePick, freeLiftMode, type ModePick, pillModePick } from '../utils/modePicks';
 import { parseRoutineModes } from '../utils/routineModes';
 import { autoStepFieldForLog, nextStepFieldForLog, restFieldForStep, setPlanForStep } from '../utils/setPlan';
 import {
@@ -129,6 +130,7 @@ import {
   setLogKey,
   singleFlight,
   takeSessionPrs,
+  totalRepsOf,
   trackSetReps,
 } from '../utils/setReps';
 
@@ -237,7 +239,7 @@ function buildWorkoutSummary(
   const completedMs = new Date(completedIso).getTime();
   const durationSeconds = Math.max(0, Math.round((completedMs - startedMs) / 1000));
 
-  const totalReps = logs.reduce((sum, s) => sum + (s.repsCompleted ?? 0), 0);
+  const totalReps = totalRepsOf(logs);
   const rpeLogs = logs.filter((s) => typeof s.rpe === 'number' && s.rpe !== null);
   const avgRpe =
     rpeLogs.length > 0
@@ -394,6 +396,10 @@ export function useSwonalState() {
   // The modes the server that served this page saves in a routine (its /api/state routineModes); empty until
   // loaded or from a server that doesn't say, so the routine builder then offers only the standard modes.
   const [routineModes, setRoutineModes] = useState<string[]>([]);
+  // Whether /api/daemon/health, as the page's server passes it on, says `composite_modes: true` (the daemon takes
+  // Spotter or Burnout with a weight mode). The views poll it every 5 s and set this from each reply: true only when
+  // that reply says so (an error status or an offline reply sets false); a poll that throws keeps the last value.
+  const [daemonCompositeModes, setDaemonCompositeModes] = useState(false);
   const [wsConnected, setWsConnected] = useState(false);
   const [safetyEvent, setSafetyEvent] = useState<SafetyEvent | null>(null);
   const [lastPrBanner, setLastPrBanner] = useState<string | null>(null);
@@ -1862,10 +1868,27 @@ export function useSwonalState() {
     [sendWs, showMotorNotice]
   );
 
+  // Sends ([send], else setWeight) the change [pickFor] makes to the shown mode; returns the pick, or false if unsent.
+  const changeMode = useCallback(
+    (pickFor: (current: string, currentPct: number, canCombine: boolean) => ModePick, send = setWeight): ModePick | false => {
+      const canCombine = canCombineModes(daemonCompositeModes, telemetry.profile_mode);
+      const pick = pickFor(telemetry.profile_mode, telemetry.modifier_pct, canCombine);
+      return send(telemetry.target_weight_lb, pick.mode, pick.modifierPct) === false ? false : pick;
+    },
+    [daemonCompositeModes, setWeight, telemetry.modifier_pct, telemetry.profile_mode, telemetry.target_weight_lb]
+  );
+
+  /** The coach's, voice's and "Enable Spotter"'s mode change (coachModePick): an assist turns on, never off. */
   const setWeightMode = useCallback(
-    (mode: DynamicMode, modifierPct?: number): boolean =>
-      setWeight(telemetry.target_weight_lb, mode, modifierPct ?? dynamicModeDefaultPct(mode)),
-    [setWeight, telemetry.target_weight_lb]
+    (mode: DynamicMode, send?: typeof setWeight) =>
+      changeMode((current, pct, canCombine) => coachModePick(current, pct, mode, canCombine), send),
+    [changeMode]
+  );
+
+  /** A mode pill tapped (pillModePick): with combining, a weight mode keeps the assist and a lit one turns off. */
+  const tapModePill = useCallback(
+    (pill: string) => changeMode((current, pct, canCombine) => pillModePick(current, pct, pill, canCombine)),
+    [changeMode]
   );
 
   const setAccessory = useCallback(
@@ -2048,15 +2071,18 @@ export function useSwonalState() {
       setSelectedExerciseId(exercise.id);
       const pr = personalRecords.find((p) => p.exerciseId === exercise.id);
       const suggested = pr ? Math.max(5, Math.min(200, Math.round((pr.maxWeightLb * 0.85) / 5) * 5)) : null;
+      // A suggested load keeps Spotter or Burnout on (freeLiftMode); with none, no load or mode is sent (the
+      // attachment still is).
+      const mode = freeLiftMode(telemetry.profile_mode);
       // For the lifter shown (whose records these are): the kiosk drops it if another lifter is active by then.
       sendStepIntent(
         exercise.accessory,
-        suggested !== null ? { weightLb: suggested, mode: 'standard', modifierPct: 0 } : null,
+        suggested !== null ? { weightLb: suggested, mode, modifierPct: 0 } : null,
         activeUser?.id
       );
       return true;
     },
-    [activeUser?.id, personalRecords, sendStepIntent, showMotorNotice]
+    [activeUser?.id, personalRecords, sendStepIntent, showMotorNotice, telemetry.profile_mode]
   );
 
   const startWorkoutTemplate = useCallback(
@@ -2987,6 +3013,8 @@ export function useSwonalState() {
     toggleWeight,
     setWeightEnabled,
     setWeightMode,
+    tapModePill,
+    setDaemonCompositeModes,
     setAccessory,
     activeAccessory,
     alignMockArmsToExercise,
