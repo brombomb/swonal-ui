@@ -56,8 +56,11 @@ MSG_BLE_BATT_V2 = 0x2007
 # Motor board thermal sample (swolectl's SLOW_STATUS): read only, see decode_thermal_sample().
 MSG_THERMAL_SAMPLE = 0x1018
 THERMAL_SAMPLE_LEN = 14
-# At most one "MCB thermal" log line this often (the first sample is logged right away).
+# At most one "MCB thermal" log line per location this often (the first sample is logged right away).
 THERMAL_LOG_INTERVAL_SEC = 600.0
+# Locations kept (Tonal's own tools name 0 left, 1 right, 2 virtual differential, 3 all motors);
+# samples for further locations are ignored, so bad data can't grow the table.
+THERMAL_MAX_LOCATIONS = 4
 
 # Physical Tonal V1 rotation degree thresholds (0x1025 rotation_position: ~37° -> R1, ~88° -> R2, ~138° -> R3)
 ROTATION_NOTCH_BOUNDARIES = (62, 112)
@@ -1428,11 +1431,14 @@ class MotorBridge:
         self._last_uncommanded_alert_ts: float = 0.0
         self._connected_ble_accessories: dict[int, dict[str, Any]] = {}
         self._recent_aux_frames: list[dict[str, Any]] = []
-        # Latest 0x1018 thermal sample and when it arrived (monotonic), swapped as one tuple: the
-        # reader thread writes it, /health reads it. None until the first sample.
-        self._thermal_sample: Optional[tuple[dict[str, Any], float]] = None
-        self._thermal_last_log_ts: Optional[float] = None
+        # Latest 0x1018 thermal sample per location, with when it arrived (monotonic). The reader
+        # thread replaces the whole dict on each sample (never changes it in place), /health reads it.
+        self._thermal_samples: dict[int, tuple[dict[str, Any], float]] = {}
+        # Reader-thread only: last "MCB thermal" log line per location, and the log-once flags.
+        self._thermal_last_log_ts: dict[int, float] = {}
         self._thermal_bad_sample_logged = False
+        self._thermal_extra_location_logged = False
+        self._thermal_error_logged = False
         self._raw_column_rotation_bytes: Optional[bytes] = None
         self._prev_cable_pos: Optional[tuple[float, float]] = None
         self._prev_cable_ts: float = 0.0
@@ -1528,7 +1534,7 @@ class MotorBridge:
                     logger.error("BLE button callback error: %s", exc)
 
     def _record_thermal_sample(self, payload: bytes) -> None:
-        """Keep the latest 0x1018 thermal sample for /health (see get_thermal_status()).
+        """Keep the latest 0x1018 thermal sample per location for /health (see get_thermal_status()).
 
         Read only: nothing is sent to the board. Runs on swolectl's reader thread, so it never
         raises (an exception there would end the reader): a sample that doesn't decode is logged
@@ -1546,11 +1552,25 @@ class MotorBridge:
                         bytes(payload).hex(),
                     )
                 return
+            location = sample["location"]
+            samples = self._thermal_samples
+            if location not in samples and len(samples) >= THERMAL_MAX_LOCATIONS:
+                if not self._thermal_extra_location_logged:
+                    self._thermal_extra_location_logged = True
+                    logger.warning(
+                        "MCB THERMAL_SAMPLE (0x1018) for location %d ignored: already %d locations"
+                        " (not logged again)",
+                        location,
+                        len(samples),
+                    )
+                return
             now = time.monotonic()
-            self._thermal_sample = (sample, now)
-            last = self._thermal_last_log_ts
+            updated = dict(samples)
+            updated[location] = (sample, now)
+            self._thermal_samples = updated
+            last = self._thermal_last_log_ts.get(location)
             if last is None or now - last >= THERMAL_LOG_INTERVAL_SEC:
-                self._thermal_last_log_ts = now
+                self._thermal_last_log_ts[location] = now
                 logger.info(
                     "MCB thermal: motor=%.1fC driver=%.1fC shunt=%.1fC mcu=%.1fC fan=%d%% %drpm loc=%d",
                     sample["motor_c"],
@@ -1562,20 +1582,29 @@ class MotorBridge:
                     sample["location"],
                 )
         except Exception:  # never let a diagnostic end swolectl's reader thread
-            logger.debug("MCB THERMAL_SAMPLE handling failed", exc_info=True)
+            if not self._thermal_error_logged:
+                self._thermal_error_logged = True
+                logger.warning("MCB THERMAL_SAMPLE handling failed (not logged again)", exc_info=True)
+            else:
+                logger.debug("MCB THERMAL_SAMPLE handling failed", exc_info=True)
 
-    def get_thermal_status(self) -> Optional[dict[str, Any]]:
-        """The latest 0x1018 thermal sample with its age in seconds, or None before the first.
+    def get_thermal_status(self) -> Optional[list[dict[str, Any]]]:
+        """The latest 0x1018 thermal sample of each location (sorted by location), each with its age
+        in seconds, or None before the first sample.
 
         The values stay after the link drops (Stock mode, a reconnect); age_s keeps growing, so a
         reader can tell an old sample from a live one.
         """
-        latest = self._thermal_sample
-        if latest is None:
+        samples = self._thermal_samples  # replaced whole by the reader thread, never changed in place
+        if not samples:
             return None
-        sample, received_at = latest
-        status = dict(sample)
-        status["age_s"] = round(max(0.0, time.monotonic() - received_at), 1)
+        now = time.monotonic()
+        status = []
+        for location in sorted(samples):
+            sample, received_at = samples[location]
+            entry = dict(sample)
+            entry["age_s"] = round(max(0.0, now - received_at), 1)
+            status.append(entry)
         return status
 
     def _load_cached_arm_positions(self) -> ArmPositions:
