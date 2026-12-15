@@ -165,6 +165,11 @@ class PrCelebrationOverlaySourceTest {
         assertTrue(raster.contains("Bitmap.createBitmap"))
         assertTrue(raster.contains("prepareToDraw()"))
         assertTrue(raster.contains("OutOfMemoryError"), "no bitmap memory: the card still shows")
+        // Drawing the vector can allocate too: it runs inside its own guard, and a failed bitmap is dropped.
+        val drawTry = raster.indexOf("try {", raster.indexOf("Bitmap.createBitmap"))
+        assertTrue(drawTry in 0 until raster.indexOf("d.draw(Canvas(bmp))"), "the draw is inside a try")
+        assertEquals(2, Regex("""catch \(e: OutOfMemoryError\)""").findAll(raster).count())
+        assertTrue(raster.indexOf("bmp.recycle()") > raster.lastIndexOf("catch (e: OutOfMemoryError)"), "a half-drawn bitmap is freed")
         for (fn in listOf("show", "applyColors", "updateInPlace", "layoutFor", "startAnimation")) {
             assertFalse(Regex("""prepareMedal|prepareTrophy|rasterize\(|createBitmap""").containsMatchIn(body(fn)), "$fn rasterizes")
         }
@@ -235,12 +240,23 @@ class PrCelebrationOverlaySourceTest {
     fun `accent text uses the theme's ink, numbers are counted from one buffer`() {
         val colors = body("applyColors")
         assertTrue(colors.contains("accentInk = if (palette.isDark) accent else ColorMath.mixAccentInkLight(accent)"))
-        assertTrue(colors.contains("onAccent = ColorMath.getContrastTextColor(accent)"))
+        // Any hex can be an accent: its text is checked against the fill it sits on, once per show.
+        assertTrue(colors.contains("val card = cardFill or Color.BLACK"))
+        assertTrue(colors.contains("val chip = PrCelebration.over(accent, CHIP_FILL_ALPHA, card)"))
+        assertTrue(colors.contains("heroInk = PrCelebration.readableInk(accentInk, card, cardText, PrCelebration.MIN_ACCENT_TEXT_CONTRAST)"))
+        assertTrue(colors.contains("chipInk = PrCelebration.readableInk(accentInk, chip, cardText, PrCelebration.MIN_ACCENT_TEXT_CONTRAST)"))
+        assertTrue(colors.contains("onAccent = PrCelebration.betterInk(accent, PrCelebration.DARK_ON_ACCENT, PrCelebration.LIGHT_ON_ACCENT)"))
         val card = body("drawPrCard")
-        for (b in listOf(card, body("drawChip"))) {
-            assertFalse(Regex("""(heroPaint|unitPaint|chipTextPaint|arrowPaint|headlinePaint|detailPaint)\.color = withAlpha\(accent\b""").containsMatchIn(b),
-                "accent text must use accentInk")
+        val chip = body("drawChip")
+        for (b in listOf(card, chip)) {
+            assertFalse(Regex("""(heroPaint|unitPaint|chipTextPaint|arrowPaint|headlinePaint|detailPaint)\.color = withAlpha\(accent(Ink)?\b""").containsMatchIn(b),
+                "PR accent text must use its checked ink (heroInk / chipInk)")
         }
+        assertTrue(card.contains("heroPaint.color = withAlpha(heroInk, a)"))
+        assertTrue(card.contains("unitPaint.color = withAlpha(heroInk, a)"))
+        assertTrue(chip.contains("arrowPaint.color = withAlpha(chipInk, ca)"))
+        assertTrue(chip.contains("chipTextPaint.color = withAlpha(chipInk, ca)"))
+        assertTrue(card.contains("eyebrowPaint.color = withAlpha(onAccent, a)"))
         assertTrue(card.contains("if (counted != shownCount)"), "the count rewrites its buffer only when the number changes")
         assertTrue(card.contains("leftStart = PrCelebration.writeTenths(counted, leftChars)"))
         assertTrue(card.contains("rightStart = PrCelebration.writeTenths(counted, rightChars)"))

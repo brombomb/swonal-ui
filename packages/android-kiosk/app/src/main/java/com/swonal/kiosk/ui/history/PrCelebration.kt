@@ -399,6 +399,47 @@ object PrCelebration {
     fun bandFade(y: Float, fadeTop: Float, bandBottom: Float, fade: Float): Float =
         (min(bandBottom - y, y - fadeTop) / fade).coerceIn(0f, 1f)
 
+    /** WCAG relative luminance (0 black .. 1 white) of [color]'s RGB; its alpha is ignored. */
+    fun luminance(color: Int): Double {
+        fun lin(channel: Int): Double {
+            val c = channel / 255.0
+            return if (c <= 0.03928) c / 12.92 else Math.pow((c + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * lin((color shr 16) and 0xFF) + 0.7152 * lin((color shr 8) and 0xFF) + 0.0722 * lin(color and 0xFF)
+    }
+
+    /** WCAG contrast ratio (1..21) between two colours' RGB. */
+    fun contrast(a: Int, b: Int): Double {
+        val la = luminance(a)
+        val lb = luminance(b)
+        return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+    }
+
+    /** [top] at [alpha] (0..1) over the opaque [base]: the colour a fill shows on screen. */
+    fun over(top: Int, alpha: Float, base: Int): Int {
+        val k = alpha.coerceIn(0f, 1f)
+        fun ch(shift: Int): Int {
+            val t = (top shr shift) and 0xFF
+            val b = (base shr shift) and 0xFF
+            return Math.round(b + (t - b) * k).coerceIn(0, 255)
+        }
+        return (0xFF shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
+    }
+
+    /**
+     * [preferred] (an accent ink) when it reads at [minContrast] or better on [fill]; otherwise whichever
+     * of it and the theme's [fallback] ink reads better. A lifter can pick any accent (even #000000), so
+     * accent text is checked against the fill it is drawn on, once per show.
+     */
+    fun readableInk(preferred: Int, fill: Int, fallback: Int, minContrast: Double): Int {
+        val mine = contrast(preferred, fill)
+        return if (mine >= minContrast || mine >= contrast(fallback, fill)) preferred else fallback
+    }
+
+    /** Of [dark] and [light], the ink that reads better on [fill] (text on an accent pill). */
+    fun betterInk(fill: Int, dark: Int, light: Int): Int =
+        if (contrast(dark, fill) >= contrast(light, fill)) dark else light
+
     /**
      * One logged set, as the PR log judged it. [previousBestWeightLb] / [previousBestReps] are the best
      * set it beat (null when there was none). [lifterName] is set only in partner mode.
@@ -566,6 +607,15 @@ object PrCelebration {
     const val PR_EYEBROW = "NEW PR"
     /** [backOut]'s overshoot. */
     private const val BACK_OUT = 1.6f
+    /**
+     * The least contrast the PR card's accent text needs: WCAG AA for large text, which all of it is
+     * (the 64 dp hero, the 28 dp unit, the 18 dp ExtraBold gain chip, at the large-bold threshold).
+     */
+    const val MIN_ACCENT_TEXT_CONTRAST = 3.0
+    /** The dark ink for text on a light accent fill (as [com.swonal.kiosk.model.ColorMath.getContrastTextColor]). */
+    const val DARK_ON_ACCENT = 0xFF07090E.toInt()
+    /** The light ink for text on a dark accent fill. */
+    const val LIGHT_ON_ACCENT = 0xFFFFFFFF.toInt()
 
     /**
      * The trophy / medal pop's overshoot tension, and the scale the trophy and medal bitmaps are

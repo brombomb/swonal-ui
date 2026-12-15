@@ -101,9 +101,11 @@ class PrCelebrationOverlay(
     private var elapsedMs: Float = 0f
 
     private var accent: Int = Color.CYAN
-    /** The accent for text on the card: plain on dark, darkened for contrast on light. */
-    private var accentInk: Int = Color.CYAN
-    /** Text on an accent fill (the eyebrow pill). */
+    /** The PR hero number and unit: the accent ink when it reads on the card, else the card's text ink. */
+    private var heroInk: Int = Color.CYAN
+    /** The gain chip's text and arrow: the accent ink when it reads on the chip, else the card's text ink. */
+    private var chipInk: Int = Color.CYAN
+    /** Text on an accent fill (the eyebrow pill): the dark or light ink that reads better on it. */
     private var onAccent: Int = Color.BLACK
     private var cardFill: Int = Color.BLACK
     private var cardText: Int = Color.WHITE
@@ -282,10 +284,16 @@ class PrCelebrationOverlay(
     /** This show's colours: the text inks, the trophy's tint filter and the glow (never per frame). */
     private fun applyColors(palette: SwonalPalette, lifterAccent: Int) {
         accent = lifterAccent
-        accentInk = if (palette.isDark) accent else ColorMath.mixAccentInkLight(accent)
-        onAccent = ColorMath.getContrastTextColor(accent)
+        // The accent for text on the card: plain on dark, darkened for contrast on light.
+        val accentInk = if (palette.isDark) accent else ColorMath.mixAccentInkLight(accent)
         cardFill = palette.bgDialog
         cardText = palette.textPrimary
+        // Any hex can be a lifter's accent: check the PR card's accent text against the fill it sits on.
+        val card = cardFill or Color.BLACK
+        val chip = PrCelebration.over(accent, CHIP_FILL_ALPHA, card)
+        heroInk = PrCelebration.readableInk(accentInk, card, cardText, PrCelebration.MIN_ACCENT_TEXT_CONTRAST)
+        chipInk = PrCelebration.readableInk(accentInk, chip, cardText, PrCelebration.MIN_ACCENT_TEXT_CONTRAST)
+        onAccent = PrCelebration.betterInk(accent, PrCelebration.DARK_ON_ACCENT, PrCelebration.LIGHT_ON_ACCENT)
         cardMuted = palette.textMuted
         goldInk = AwardColors.goldInk(palette.isDark)
         trophyPaint.colorFilter = PorterDuffColorFilter(accent, PorterDuff.Mode.MULTIPLY)
@@ -721,10 +729,16 @@ class PrCelebrationOverlay(
         } catch (e: OutOfMemoryError) {
             return null
         }
-        d.setBounds(0, 0, px, px)
-        d.draw(Canvas(bmp))
-        bmp.prepareToDraw()
-        return bmp
+        return try {
+            // Drawing a vector can allocate too: no bitmap unless it is drawn whole.
+            d.setBounds(0, 0, px, px)
+            d.draw(Canvas(bmp))
+            bmp.prepareToDraw()
+            bmp
+        } catch (e: OutOfMemoryError) {
+            bmp.recycle()
+            null
+        }
     }
 
     /**
@@ -1011,9 +1025,9 @@ class PrCelebrationOverlay(
                 }
             }
             heroPaint.textAlign = Paint.Align.RIGHT
-            heroPaint.color = withAlpha(accentInk, a)
+            heroPaint.color = withAlpha(heroInk, a)
             canvas.drawText(leftChars, leftStart, leftChars.size - leftStart, heroLeftEnd, heroBaseline, heroPaint)
-            unitPaint.color = withAlpha(accentInk, a)
+            unitPaint.color = withAlpha(heroInk, a)
             canvas.drawText(unitText, heroUnitX, heroBaseline, unitPaint)
             if (c.weightTenths != null) {
                 timesPaint.color = withAlpha(cardMuted, a)
@@ -1054,11 +1068,11 @@ class PrCelebrationOverlay(
         val ay = chipRect.centerY() - dp(ARROW_DP) / 2f
         val tipX = ax + ARROW_MID * u
         val tipY = ay + ARROW_TIP * u
-        arrowPaint.color = withAlpha(accentInk, ca)
+        arrowPaint.color = withAlpha(chipInk, ca)
         canvas.drawLine(tipX, ay + ARROW_TAIL * u, tipX, tipY, arrowPaint)
         canvas.drawLine(tipX - ARROW_WING * u, ay + ARROW_MID * u, tipX, tipY, arrowPaint)
         canvas.drawLine(tipX + ARROW_WING * u, ay + ARROW_MID * u, tipX, tipY, arrowPaint)
-        chipTextPaint.color = withAlpha(accentInk, ca)
+        chipTextPaint.color = withAlpha(chipInk, ca)
         canvas.drawText(chipText, 0, chipText.length, chipTextX, chipBaseline, chipTextPaint)
         canvas.restore()
     }
