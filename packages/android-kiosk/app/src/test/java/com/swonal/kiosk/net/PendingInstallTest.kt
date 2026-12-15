@@ -154,6 +154,120 @@ class PendingInstallTest {
     }
 
     @Test
+    fun `a Restart never writes an install's reboot lock down to preparing`() {
+        val power = com.swonal.kiosk.util.DevicePower
+        val preparing = com.swonal.kiosk.util.PendingPowerRecord.Phase.PREPARING
+        val installLock = AtomicBoolean(false)
+        try {
+            // No install lock: the attempt's own phase.
+            val store = RecordStore(writeSucceeds = true)
+            assertTrue(power.recordWrite(store, preparing) { installLock.get() })
+            assertEquals("PREPARING", store.stored?.phase)
+
+            // An install holds the motor locked until reboot: dispatch-possible, which no later process discards.
+            installLock.set(true)
+            assertTrue(power.recordWrite(store, preparing) { installLock.get() })
+            assertEquals("DISPATCH_POSSIBLE", store.stored?.phase)
+        } finally {
+            power.recordWrite(RecordStore(writeSucceeds = true), lockedPhase)
+        }
+    }
+
+    /**
+     * A store whose next write or clear (the Restart's) lets an install run on another thread right
+     * then: the install sets its flag and writes its record, as the install paths do. With the check
+     * and the write under one lock, the install's write waits for the Restart's and lands after it.
+     */
+    private fun installDuring(store: RecordStore, installLock: AtomicBoolean): Pair<Thread, java.util.concurrent.CountDownLatch> {
+        val done = java.util.concurrent.CountDownLatch(1)
+        val flagged = java.util.concurrent.CountDownLatch(1)
+        val install = Thread {
+            installLock.set(true)
+            flagged.countDown()
+            com.swonal.kiosk.util.DevicePower.recordWrite(store, lockedPhase) { installLock.get() }
+            done.countDown()
+        }
+        install.start()
+        assertTrue(flagged.await(5, TimeUnit.SECONDS), "the install set its flag")
+        return install to done
+    }
+
+    @Test
+    fun `an install that locks while a Restart writes its record still ends on disk`() {
+        val power = com.swonal.kiosk.util.DevicePower
+        val installLock = AtomicBoolean(false)
+        var install: Pair<Thread, java.util.concurrent.CountDownLatch>? = null
+        val store = object : com.swonal.kiosk.util.PendingPowerRecord.Store {
+            val inner = RecordStore(writeSucceeds = true)
+            override fun read() = inner.read()
+            override fun clear() = inner.clear()
+            override fun write(phase: com.swonal.kiosk.util.PendingPowerRecord.Phase): Boolean {
+                if (install == null) {
+                    install = installDuring(inner, installLock)
+                    // The install can't write while the Restart's write holds the lock.
+                    assertFalse(install!!.second.await(300, TimeUnit.MILLISECONDS), "the install's write waited")
+                }
+                return inner.write(phase)
+            }
+        }
+        try {
+            assertTrue(power.recordWrite(store, com.swonal.kiosk.util.PendingPowerRecord.Phase.PREPARING) { installLock.get() })
+            assertTrue(install!!.second.await(5, TimeUnit.SECONDS))
+            install!!.first.join(5_000L)
+            assertEquals("DISPATCH_POSSIBLE", store.inner.stored?.phase, "the install's record is the last write")
+        } finally {
+            power.recordWrite(RecordStore(writeSucceeds = true), lockedPhase)
+        }
+    }
+
+    @Test
+    fun `a Restart's rollback never clears an install's reboot lock`() {
+        val power = com.swonal.kiosk.util.DevicePower
+        val installLock = AtomicBoolean(false)
+        try {
+            // No install lock: cleared, and the motor isn't held any more.
+            val store = RecordStore(writeSucceeds = true)
+            power.lockedUntilReboot.set(true)
+            assertTrue(store.write(com.swonal.kiosk.util.PendingPowerRecord.Phase.PREPARING))
+            assertTrue(power.clearRecord(store) { installLock.get() })
+            assertNull(store.stored)
+            assertFalse(power.lockedUntilReboot.get())
+
+            // An install holds it: not cleared, and the attempt keeps holding (false).
+            installLock.set(true)
+            power.lockedUntilReboot.set(true)
+            assertTrue(store.write(lockedPhase))
+            assertFalse(power.clearRecord(store) { installLock.get() })
+            assertEquals("DISPATCH_POSSIBLE", store.stored?.phase)
+            assertTrue(power.lockedUntilReboot.get())
+
+            // The install locks while the clear runs: its write lands after the clear, and the motor stays held.
+            installLock.set(false)
+            var install: Pair<Thread, java.util.concurrent.CountDownLatch>? = null
+            val racing = object : com.swonal.kiosk.util.PendingPowerRecord.Store {
+                val inner = RecordStore(writeSucceeds = true).apply { write(com.swonal.kiosk.util.PendingPowerRecord.Phase.PREPARING) }
+                override fun read() = inner.read()
+                override fun write(phase: com.swonal.kiosk.util.PendingPowerRecord.Phase) = inner.write(phase)
+                override fun clear(): Boolean {
+                    if (install == null) {
+                        install = installDuring(inner, installLock)
+                        assertFalse(install!!.second.await(300, TimeUnit.MILLISECONDS), "the install's write waited")
+                    }
+                    return inner.clear()
+                }
+            }
+            assertFalse(power.clearRecord(racing) { installLock.get() }, "the install locked meanwhile: keep holding")
+            assertTrue(power.lockedUntilReboot.get())
+            assertTrue(install!!.second.await(5, TimeUnit.SECONDS))
+            install!!.first.join(5_000L)
+            assertEquals("DISPATCH_POSSIBLE", racing.inner.stored?.phase, "the install's record is back on disk")
+        } finally {
+            power.lockedUntilReboot.set(false)
+            power.recordWrite(RecordStore(writeSucceeds = true), lockedPhase)
+        }
+    }
+
+    @Test
     fun `the pending record is handed over only once the reboot marker is on disk`() {
         val store = MapStore()
         assertTrue(PendingInstall.write(store, "10/1000", restartDaemon = true, bootId = "boot-a", elapsedMs = 5_000L))

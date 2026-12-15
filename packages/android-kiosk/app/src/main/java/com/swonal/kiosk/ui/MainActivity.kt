@@ -3407,11 +3407,19 @@ class MainActivity : AppCompatActivity() {
             // rollback couldn't clear the record, nothing is released (record.lockedUntilReboot).
             val record = com.swonal.kiosk.util.PowerActionLockPolicy.AttemptRecord(
                 retryWhileLocked = retryWhileLocked,
+                // An install's reboot lock shares the record: never written down to PREPARING or
+                // cleared by this attempt (checked with the write under DevicePower's record lock).
                 // Awaited, off the main thread.
                 write = { phase ->
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { power.markLockedUntilReboot(ctx, phase) }
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        power.markLockedUntilReboot(ctx, phase) { com.swonal.kiosk.net.PendingInstall.installRebootLock.get() }
+                    }
                 },
-                clear = { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { power.clearLockedUntilReboot(ctx) } }
+                clear = {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        power.clearLockedUntilReboot(ctx) { com.swonal.kiosk.net.PendingInstall.installRebootLock.get() }
+                    }
+                }
             )
             // Acquisitions this attempt abandons (timed out, may still land at the daemon later).
             val lockChannelMark = com.swonal.kiosk.net.AppUpdateManager.maintenanceLockChannel.mark()
