@@ -1201,6 +1201,9 @@ export async function createSwonalServer(
   app.use('/api/daemon', createDaemonRouter(daemonHttpUrl));
   app.use('/api/friends', createFriendsRouter());
 
+  // A tool that adds or changes an exercise refreshes web clients and pokes the Tonal to sync, as REST does.
+  const mcpOptions = { onExercisesChanged: () => broadcastToClients({ type: 'exercises_updated' }) };
+
   // Built-in MCP SSE Transport
   const sseTransports = new Map<
     string,
@@ -1219,7 +1222,7 @@ export async function createSwonalServer(
     req.socket.setNoDelay(true);
 
     const transport = new SSEServerTransport('/mcp/messages', res);
-    const mcp = createSwonalMcpServer();
+    const mcp = createSwonalMcpServer(mcpOptions);
     sseTransports.set(transport.sessionId, { transport, server: mcp });
 
     res.on('close', () => {
@@ -1285,7 +1288,7 @@ export async function createSwonalServer(
       return;
     }
 
-    const mcp = createSwonalMcpServer();
+    const mcp = createSwonalMcpServer(mcpOptions);
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => crypto.randomUUID(),
       onsessioninitialized: (sid) => {

@@ -15,7 +15,20 @@ import {
   WorkoutHistoryArgsSchema,
 } from '../services/workoutHistory';
 import { formatWeight, toCanonicalLb, WeightUnit } from '../utils/units';
-import { Sides, SIDES, toApiExerciseRow } from '../utils/exerciseFields';
+import { Place, PLACES, Sides, SIDES, toApiExerciseRow, Tracking, TRACKING } from '../utils/exerciseFields';
+import {
+  createExercise,
+  CreateExerciseSchema,
+  updateExercise,
+  UpdateExerciseSchema,
+} from '../services/exerciseWrites';
+import {
+  CREATE_EXERCISE_DESCRIPTION,
+  CreateExerciseToolSchema,
+  defaultAccessoryFor,
+  UPDATE_EXERCISE_DESCRIPTION,
+  UpdateExerciseToolSchema,
+} from './exerciseTools';
 import {
   LIST_EXERCISES_DESCRIPTION,
   SIDES_FILTER_DESCRIPTION,
@@ -134,6 +147,9 @@ export async function getExercisesCatalog(filters?: {
   unilateral?: boolean;
   /** Effective sides (a row with none stored follows unilateral), so filtered after mapping. */
   sides?: Sides;
+  /** Effective place and tracking (none stored = tonal / reps), filtered after mapping too. */
+  place?: Place;
+  tracking?: Tracking;
 }) {
   const rows = await prisma.exercise.findMany({
     where: {
@@ -144,8 +160,23 @@ export async function getExercisesCatalog(filters?: {
     },
     orderBy: [{ muscleGroup: 'asc' }, { name: 'asc' }],
   });
-  const exercises = rows.map(toApiExerciseRow);
-  return filters?.sides ? exercises.filter((e) => e.sides === filters.sides) : exercises;
+  return rows
+    .map(toApiExerciseRow)
+    .filter(
+      (e) =>
+        (!filters?.sides || e.sides === filters.sides) &&
+        (!filters?.place || e.place === filters.place) &&
+        (!filters?.tracking || e.tracking === filters.tracking)
+    );
+}
+
+/** A tool's arguments refused by the REST schema, as one readable line (the MCP error text). */
+function parseToolArgs<T>(schema: z.ZodType<T>, args: unknown): T {
+  const parsed = schema.safeParse(args);
+  if (parsed.success) return parsed.data;
+  throw new Error(
+    parsed.error.issues.map((i) => (i.path.length > 0 ? `${i.path.join('.')}: ${i.message}` : i.message)).join('; ')
+  );
 }
 
 export async function getUserProfileAndPrs(userId: string) {
@@ -476,7 +507,12 @@ export async function clearPendingQueuedWorkout(expectedQueuedAt?: string): Prom
   });
 }
 
-export function createSwonalMcpServer(): McpServer {
+export interface SwonalMcpServerOptions {
+  /** Called after a tool adds or changes an exercise (the HTTP server tells web clients and the Tonal to refresh). */
+  onExercisesChanged?: () => void;
+}
+
+export function createSwonalMcpServer(options: SwonalMcpServerOptions = {}): McpServer {
   const server = new McpServer({
     name: 'swonal-ui-mcp',
     version: '1.0.0',
@@ -617,12 +653,49 @@ export function createSwonalMcpServer(): McpServer {
         accessory: AccessorySchema.optional(),
         unilateral: z.boolean().optional(),
         sides: z.enum(SIDES).optional().describe(SIDES_FILTER_DESCRIPTION),
+        place: z.enum(PLACES).optional().describe('Only exercises done on the Tonal (tonal) or away from it (off-tonal).'),
+        tracking: z.enum(TRACKING).optional().describe('Only exercises measured in reps or time.'),
       }),
     },
-    async ({ muscleGroup, accessory, unilateral, sides }) => {
-      const exercises = await getExercisesCatalog({ muscleGroup, accessory, unilateral, sides });
+    async ({ muscleGroup, accessory, unilateral, sides, place, tracking }) => {
+      const exercises = await getExercisesCatalog({ muscleGroup, accessory, unilateral, sides, place, tracking });
       return {
         content: [{ type: 'text', text: JSON.stringify(exercises, null, 2) }],
+      };
+    }
+  );
+
+  // Tools 1b-1c: create_exercise / update_exercise (services/exerciseWrites.ts, shared with REST)
+  registerZodTool(
+    server,
+    'create_exercise',
+    { title: 'Create Exercise', description: CREATE_EXERCISE_DESCRIPTION, schema: CreateExerciseToolSchema },
+    async (args) => {
+      const input = parseToolArgs(CreateExerciseSchema, {
+        ...args,
+        accessory: args.accessory ?? defaultAccessoryFor(args.place),
+      });
+      const created = await createExercise(input, { onNameTaken: 'refuse' });
+      options.onExercisesChanged?.();
+      return {
+        content: [
+          { type: 'text', text: JSON.stringify({ status: 'created', exercise: toApiExerciseRow(created) }, null, 2) },
+        ],
+      };
+    }
+  );
+
+  registerZodTool(
+    server,
+    'update_exercise',
+    { title: 'Update Exercise', description: UPDATE_EXERCISE_DESCRIPTION, schema: UpdateExerciseToolSchema },
+    async ({ exerciseId, ...fields }) => {
+      const updated = await updateExercise(exerciseId, parseToolArgs(UpdateExerciseSchema, fields));
+      options.onExercisesChanged?.();
+      return {
+        content: [
+          { type: 'text', text: JSON.stringify({ status: 'updated', exercise: toApiExerciseRow(updated) }, null, 2) },
+        ],
       };
     }
   );
