@@ -10,9 +10,10 @@ renames move no data, so nothing written is lost and no logging record is split 
 files (text written in pieces outside logging, such as a traceback printed to stderr, can be).
 Nothing outside this process takes part: there is nothing to coordinate with the supervisor. Each
 log then normally takes about twice its cap on disk (more if it passed its cap between checks), and
-one more backup's worth while a previous LOG.1 is left aside as LOG.1.prev (a daemon killed in the middle of a rotation, a rollback that failed,
-or a dup2 that failed; the next successful rotation removes it). A killed daemon can also leave an empty LOG.new
-or a LOG.1.tmp, which the next rotation empties or removes.
+one more backup's worth while a previous LOG.1 is left aside as LOG.1.prev (a daemon killed in the
+middle of a rotation, a rollback that failed, or a switch to the new file that failed; the next
+rotation that completes removes it). A killed daemon can also leave an empty LOG.new or a
+LOG.1.tmp, which the next rotation empties or removes.
 
 daemon.log is the daemon's stdout and stderr (file descriptors 1 and 2), which the daemon did not
 open itself. A thread (LogRotator) checks it every interval: only while fd 2 is still that file
@@ -45,8 +46,8 @@ from typing import IO, Iterable, Sequence, TextIO
 
 logger = logging.getLogger("tonal-daemon.logs")
 
-# The default cap of each log, in bytes: the log and LOG.1 together stay near the 5 MB the
-# supervisor always allowed daemon.log.
+# The default cap of each log, in bytes: the log and LOG.1 together normally stay near the 5 MB the
+# supervisor always allowed daemon.log (a target, not a limit: see the module docstring).
 DEFAULT_MAX_BYTES = 2621440
 # How often the daemon log is checked, in seconds.
 DEFAULT_INTERVAL = 30.0
@@ -194,8 +195,9 @@ def _switch_fds(
     streams: Iterable[TextIO],
 ) -> bool:
     """Under every logging handler's lock: if `stderr_fd` is still on `old`, flush those of `streams`
-    on `targets` and dup2 `new_fd` onto `targets`. Returns whether it did. Only these, no file
-    operation, hold the locks. Raises OSError if a dup2 fails."""
+    on `targets` and dup2 `new_fd` onto `targets`. Returns whether it did. Only these hold the
+    locks: no file is created, linked, renamed or removed under them (the flush only writes what the
+    streams buffered). Raises OSError if a dup2 fails."""
     handlers = _all_handlers()
     for handler in handlers:
         handler.acquire()
@@ -364,7 +366,7 @@ def reattach_stdio_log(
 
 
 def rename_and_reopen(log_file: IO[str], path: str, warn: bool = True) -> tuple[IO[str], bool]:
-    """Rotate a log this process opened itself for append, as daemon.log is: (file to write to, rotated).
+    """Rotate a log this process opened itself for append (librespot's): (file to write to, rotated).
 
     For a log with one writer (librespot's, written only by LibrespotBridge). The new file is
     created first (LOG.new) and put in place by _rename_into_place, and only then is `log_file`
