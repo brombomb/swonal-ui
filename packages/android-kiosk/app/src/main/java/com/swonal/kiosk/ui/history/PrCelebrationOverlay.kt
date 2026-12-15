@@ -879,6 +879,7 @@ class PrCelebrationOverlay(
 
     /** The accent glow behind the trophy: grows with the pop, then pulses gently. */
     private fun drawGlow(canvas: Canvas, t: Float, alpha: Float) {
+        if (trophyBitmap == null) return // No memory for the trophy: no halo around an empty spot.
         val popT = popProgress(t, TROPHY_POP_MS)
         if (popT <= 0f) return
         val scale = GLOW_START_SCALE + (1f - GLOW_START_SCALE) * min(1f, pop.getInterpolation(popT))
