@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.swonal.kiosk.model.AutoAdjust
 import com.swonal.kiosk.model.ExercisePref
+import com.swonal.kiosk.model.QueuedWorkoutPayload
 import com.swonal.kiosk.model.SafetyEvent
 import com.swonal.kiosk.model.RoutineStep
 import com.swonal.kiosk.model.SwonalJson
@@ -35,6 +36,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
@@ -471,15 +473,40 @@ class AutoAdjustRepositoryTest {
     }
 
     @Test
-    fun `a lifter's AUTO weight read after their set rotates to a Work-In partner never loads for the partner`() {
+    fun `a lifter's AUTO weight read after their set rotates to a Work-In partner never loads for the partner`() =
+        readAfterRotationNeverLoadsForPartner(leftoverOverlay = false)
+
+    @Test
+    fun `a server's lifter shown before the engine's lifter changed never makes the partner's lift another's AUTO weight`() =
+        readAfterRotationNeverLoadsForPartner(leftoverOverlay = true)
+
+    /**
+     * Sam's AUTO step is held at the lowest weight, his setting not read yet, and Work-In with Alex is turned on. Sam
+     * lifts and logs, the rotation makes Alex the engine's lifter, and Sam's setting is read before the advance while
+     * the screen's session mirror still shows Sam: his 33 lb AUTO weight must never go out for Alex. With
+     * [leftoverOverlay], a server state showed Sam over the engine's Alex earlier (its overlay left behind, as by a
+     * link that went down since): an engine whose lifter is Alex again doesn't bring it back.
+     */
+    private fun readAfterRotationNeverLoadsForPartner(leftoverOverlay: Boolean) {
+        val engineWithAlex = repo.localEngine.getSessionState()
+        assertEquals("u-alex", engineWithAlex.activeUserId)
+        // The engine's lifter revision then (read reflectively: a build from before it has none, and then has the
+        // overlay alone)
+        val alexLifterRevision = runCatching {
+            repo.localEngine.javaClass.getDeclaredField("lifterRevision").apply { isAccessible = true }.get(repo.localEngine)
+        }.getOrNull()
         val samRead = CompletableDeferred<Unit>()
-        // Sam's AUTO step is held at the lowest weight, his setting not read yet
         val shown = switchToSamWhoseSettingIsReadLate(samOn = true, samRead = samRead)
+        if (leftoverOverlay) {
+            fun field(name: String) = SwonalRepository::class.java.getDeclaredField(name).apply { isAccessible = true }
+            field("serverLifterOverlay").set(repo, engineWithAlex.copy(activeUserId = "u-sam") to engineWithAlex)
+            alexLifterRevision?.let { field("serverLifterOverlayRevision").set(repo, it) }
+        }
         repo.setPartnerMode(true, "u-alex")
         awaitTrue("Work In") { repo.uiStateFlow.value.sessionState.partnerModeEnabled }
         lift(reps = 10, lb = lowestLb())
-        // Sam's setting is read once his set is logged and the rotation has made Alex the engine's lifter, before
-        // the advance, while the screen's session mirror still shows Sam (this repository isn't started, so it lags)
+        // Read once the set is logged and the rotation made Alex the engine's lifter, before the advance, while the
+        // screen's session mirror still shows Sam (this repository isn't started, so it lags)
         val liftersAtRead = java.util.concurrent.atomic.AtomicReference<Pair<String, String?>>()
         repo.beforeLogSetAdvanceForTest = {
             repo.beforeLogSetAdvanceForTest = null
@@ -496,6 +523,40 @@ class AutoAdjustRepositoryTest {
         Thread.sleep(300)
         // Sam's 33 lb AUTO weight never went out while Alex lifts next
         assertTrue(33.0 !in shown, "$shown")
+    }
+
+    @Test
+    fun `the lifter a server shows over the engine's keeps their held AUTO step through a queued workout and an engine change`() {
+        autoAdjust(true)
+        runBlocking { repo.localEngine.setAutoAdjustWeights("u-sam", true) }
+        remember(ExercisePref("u-sam", BENCH, 33.0, scope = ExercisePref.routineScope(10)))
+        frame(on = false, lb = 50.0)
+        startBench(auto = true)
+        awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
+        // Another client picked Sam: the kiosk shows him, its engine still has Alex. His setting is read late.
+        val samRead = CompletableDeferred<Unit>()
+        repo.beforeAutoAdjustReadForTest = { samRead.await() }
+        repo.handleServerMessageForTest(
+            WsInboundMessage.SessionStateUpdate(repo.uiStateFlow.value.sessionState.copy(activeUserId = "u-sam"))
+        )
+        assertEquals("u-sam", repo.uiStateFlow.value.activeUser?.id)
+        assertEquals("u-alex", repo.localEngine.getSessionState().activeUserId)
+        repo.stepRoutine(1)
+        awaitTrue("next step") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        awaitTrue("told") { AUTO_WEIGHT_STILL_READING in messages }
+        awaitTrue("lowest weight") { telemetry().targetWeightLb == lowestLb() }
+        // Another client queues a workout: the state shown is a copy, still showing Sam
+        repo.handleServerMessageForTest(
+            WsInboundMessage.WorkoutQueued(QueuedWorkoutPayload(userId = "u-sam", templateId = "t1", templateName = "Push"))
+        )
+        assertEquals("u-sam", repo.uiStateFlow.value.activeUser?.id)
+        assertNotNull(repo.uiStateFlow.value.sessionState.queuedWorkout)
+        // The engine's state changes with its lifter still Alex (a rest timer), not yet mirrored to the screen
+        repo.localEngine.startRestTimerSeconds(30)
+        assertEquals("u-alex", repo.localEngine.getSessionState().activeUserId)
+        // His setting is read: the step held for him loads his AUTO weight
+        samRead.complete(Unit)
+        awaitTrue("Sam's AUTO weight", timeoutMs = 10_000) { telemetry().targetWeightLb == 33.0 }
     }
 
     /**

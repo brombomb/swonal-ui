@@ -1569,6 +1569,9 @@ class SwonalRepository(
     // A server state may legitimately show another lifter than the local engine. That overlay
     // can select a partner only while both the screen and the underlying engine snapshot still match.
     private var serverLifterOverlay: Pair<SharedSessionState, SharedSessionState>? = null
+    // The engine's lifter revision ([LocalWorkoutEngine.sessionStateWithLifterRevision]) the overlay was taken over:
+    // any change of the engine's lifter since ends it for a held AUTO step ([lifterLiftingLocked]).
+    private var serverLifterOverlayRevision = 0L
 
     /** The exercise the server's last session_state named (null: none, or not since connecting). Guarded by [telemetryLock]. */
     private var lastServerExerciseId: String? = null
@@ -2857,8 +2860,9 @@ class SwonalRepository(
                     scope.launch { localEngine.persistCurrentActiveUser() }
                 }
             }
-            val engine = localEngine.getSessionState()
+            val (engine, engineLifterRevision) = localEngine.sessionStateWithLifterRevision()
             serverLifterOverlay = if (state.activeUserId != engine.activeUserId) state to engine else null
+            serverLifterOverlayRevision = engineLifterRevision
             val serverEx = state.activeExerciseId?.takeIf { it.isNotBlank() }
             val realChange = serverEx != lastServerExerciseId ||
                 (state.activeUserId.isNotBlank() && state.activeUserId != kioskUserId)
@@ -7716,11 +7720,16 @@ class SwonalRepository(
      * rotation, made as a set is logged, makes the partner its lifter at once, while the screen's copy follows through
      * the session mirror and can still show the lifter who logged, whose AUTO weight must not go out for the partner.
      * The screen's while it shows a server's lifter over the engine's ([serverLifterOverlay]), or the engine has none.
+     * That overlay matched by lifters, not by instances: by the lifter the state shown names (a queued workout, or any
+     * other change of the screen's copy alone, replaces that instance), and only while the engine's lifter hasn't
+     * changed since it was taken ([serverLifterOverlayRevision]; a session or rest timer started replaces the engine's
+     * instance with the same lifter), so an overlay left from a server state before a rotation, a switch or Work-In
+     * turned on offline never comes back when the engine's lifter returns to the one it was over.
      */
     private fun lifterLiftingLocked(ui: KioskUiState): String? {
-        val engine = localEngine.getSessionState()
-        val overlaid = serverLifterOverlay?.let { (shown, underlying) ->
-            shown === ui.sessionState && underlying === engine
+        val (engine, engineLifterRevision) = localEngine.sessionStateWithLifterRevision()
+        val overlaid = serverLifterOverlay?.let { (overlay, _) ->
+            overlay.activeUserId == ui.sessionState.activeUserId && serverLifterOverlayRevision == engineLifterRevision
         } == true
         return engine.activeUserId.takeIf { !overlaid && it.isNotBlank() } ?: ui.activeUser?.id
     }
