@@ -361,6 +361,17 @@ object PrCelebration {
         return (from.toLong() + steps.toLong() * step).coerceIn(min(from, to).toLong(), max(from, to).toLong()).toInt()
     }
 
+    /**
+     * A number as wide as the widest one a count from [from] to [to] in steps of [step] shows (the
+     * figures are tabular): the larger end's whole part, with a decimal when the count passes halves
+     * or tenths. The overlay measures it to keep the line still while it counts.
+     */
+    fun widestCount(from: Int, to: Int, step: Int): Int {
+        val whole = max(abs(from.toLong()), abs(to.toLong())) / TENTHS * TENTHS
+        val sign = if (min(from, to) < 0) -1 else 1
+        return (sign * (whole + if (step % TENTHS == 0) 0 else HALF_TENTHS)).toInt()
+    }
+
     /** The count's step in tenths: whole numbers when both ends are whole, halves when both are halves. */
     fun countStep(from: Int, to: Int): Int = when {
         from % TENTHS == 0 && to % TENTHS == 0 -> TENTHS
@@ -471,8 +482,10 @@ object PrCelebration {
             else gainText(previousWeight, previousReps, set.weightLb, set.reps, set.unit),
             best = when {
                 set.bodyweight -> previousReps?.let { BEST_WAS + repsText(it) }
-                previousWeight != null && previousReps != null -> BEST_WAS + liftText(previousWeight, previousReps, set.unit)
-                else -> null
+                previousWeight == null || previousReps == null -> null
+                // Heavier only below display precision: an old best that reads the same or better would confuse.
+                !repsHero && displayTenths(previousWeight, set.unit) == now && !moreReps -> null
+                else -> BEST_WAS + liftText(previousWeight, previousReps, set.unit)
             }
         )
     }

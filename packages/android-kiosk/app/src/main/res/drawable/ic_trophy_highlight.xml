@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The PR trophy's white highlights, drawn untinted over ic_trophy (same 24-unit box): a lighter left
+<!-- The PR trophy's white highlights, drawn untinted over ic_trophy_pr (same 24-unit box): a lighter left
      side of the cup, a shine line, a star on the cup and a light bar on the base. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"

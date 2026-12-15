@@ -185,11 +185,13 @@ class PrCelebrationTest {
             PrCard("Bench Press", null, 500, 8, "kg", Counts.WEIGHT, 455, 5, "+4.5 kg", "Best was 45.5 kg × 8"),
             card(set(unit = "KG"))
         )
-        // Heavier in lb but the same in kg: no count and no chip, the old best still shows.
+        // Heavier in lb but the same in kg: no count, no chip, and no old best that reads the same.
         assertEquals(
-            PrCard("Bench Press", null, 455, 8, "kg", Counts.NOTHING, 455, 5, null, "Best was 45.5 kg × 8"),
+            PrCard("Bench Press", null, 455, 8, "kg", Counts.NOTHING, 455, 5, null, null),
             card(set(weightLb = 100.5, unit = "KG"))
         )
+        // The same in kg with more reps (but not the same lb): the old best still tells the story.
+        assertEquals("Best was 45.5 kg × 8", card(set(weightLb = 100.5, reps = 10, unit = "KG"))!!.best)
     }
 
     @Test
@@ -250,6 +252,24 @@ class PrCelebrationTest {
                 last = v
             }
             assertEquals(to, last)
+        }
+    }
+
+    @Test
+    fun widestCountCoversEveryNumberTheCountShows() {
+        // 99.5 → 101 in halves passes "100.5", wider than either end.
+        assertEquals(1015, PrCelebration.widestCount(995, 1010, 5))
+        assertEquals(1550, PrCelebration.widestCount(1450, 1550, 10))
+        assertEquals(100, PrCelebration.widestCount(80, 100, 10))
+        assertEquals(505, PrCelebration.widestCount(455, 500, 5))
+        val buf = CharArray(PrCelebration.TENTHS_BUFFER_CHARS)
+        for ((from, to, step) in listOf(Triple(995, 1010, 5), Triple(455, 500, 5), Triple(1001, 1003, 1), Triple(80, 100, 10))) {
+            val w = PrCelebration.widestCount(from, to, step)
+            val widest = buf.size - PrCelebration.writeTenths(w, buf)
+            for (i in 0..100) {
+                val v = PrCelebration.countedTenths(from, to, step, i / 100f)
+                assertTrue(buf.size - PrCelebration.writeTenths(v, buf) <= widest, "$v is wider than $w")
+            }
         }
     }
 

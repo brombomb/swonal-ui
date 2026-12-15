@@ -157,6 +157,9 @@ class PrCelebrationOverlaySourceTest {
         assertTrue(prepare.contains("trophyBitmap?.width == px"), "re-rasterize only when the size changes")
         assertTrue(prepare.contains("PrCelebration.MEDAL_RASTER_SCALE"), "rasterized at the pop's peak, only scaled down")
         assertEquals(2, Regex("""rasterize\(""").findAll(prepare).count(), "the grey body and its white highlight")
+        // Its own vectors: ic_trophy stays the outline icon the History button and the PR badge tint.
+        assertTrue(prepare.contains("R.drawable.ic_trophy_pr)") && prepare.contains("R.drawable.ic_trophy_highlight)"))
+        assertFalse(src.contains("R.drawable.ic_trophy)"), "the overlay must not draw (or restyle) the shared outline icon")
         assertTrue(body("onAttachedToWindow").contains("prepareTrophy()"))
         // The lifter's accent: one filter and one glow shader per show, never per frame.
         val colors = body("applyColors")
@@ -219,6 +222,8 @@ class PrCelebrationOverlaySourceTest {
         assertTrue(card.contains("if (counted != shownCount)"), "the count rewrites its buffer only when the number changes")
         assertTrue(card.contains("leftStart = PrCelebration.writeTenths(counted, leftChars)"))
         assertTrue(card.contains("rightStart = PrCelebration.writeTenths(counted, rightChars)"))
+        // The line is measured for the widest number the count passes, so it never moves while counting.
+        assertTrue(body("layoutHero").contains("PrCelebration.widestCount(c.countFromTenths, c.countToTenths, c.countStepTenths)"))
     }
 
     @Test

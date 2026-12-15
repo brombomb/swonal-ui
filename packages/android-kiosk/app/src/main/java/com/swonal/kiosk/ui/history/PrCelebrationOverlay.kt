@@ -552,12 +552,13 @@ class PrCelebrationOverlay(
         rightStart = PrCelebration.writeTenths(c.reps * PrCelebration.TENTHS, rightChars)
         var leftWidth = heroPaint.measureText(leftChars, leftStart, leftChars.size - leftStart)
         var rightWidth = heroPaint.measureText(rightChars, rightStart, rightChars.size - rightStart)
-        // Make room for the count's first number too (written over on the first frame).
+        // Make room for the widest number the count shows (written over on the first frame).
+        val widest = PrCelebration.widestCount(c.countFromTenths, c.countToTenths, c.countStepTenths)
         if (countsLeft) {
-            leftStart = PrCelebration.writeTenths(c.countFromTenths, leftChars)
+            leftStart = PrCelebration.writeTenths(widest, leftChars)
             leftWidth = max(leftWidth, heroPaint.measureText(leftChars, leftStart, leftChars.size - leftStart))
         } else {
-            rightStart = PrCelebration.writeTenths(c.countFromTenths, rightChars)
+            rightStart = PrCelebration.writeTenths(widest, rightChars)
             rightWidth = max(rightWidth, heroPaint.measureText(rightChars, rightStart, rightChars.size - rightStart))
         }
         var unitWidth = unitPaint.measureText(unitText)
@@ -744,7 +745,7 @@ class PrCelebrationOverlay(
     private fun prepareTrophy() {
         val px = ceil(dp(TROPHY_DP) * PrCelebration.MEDAL_RASTER_SCALE).toInt()
         if (px <= 0 || trophyBitmap?.width == px) return
-        val body = AppCompatResources.getDrawable(context, R.drawable.ic_trophy)?.let { rasterize(it, px) } ?: return
+        val body = AppCompatResources.getDrawable(context, R.drawable.ic_trophy_pr)?.let { rasterize(it, px) } ?: return
         trophyHighlight = AppCompatResources.getDrawable(context, R.drawable.ic_trophy_highlight)?.let { rasterize(it, px) }
         trophyBitmap = body
     }
@@ -1059,7 +1060,7 @@ class PrCelebrationOverlay(
         canvas.drawRoundRect(cardRect, radius, radius, cardStroke)
         val cx = cardRect.centerX()
         when (st) {
-            Style.PR -> Unit // drawPrCard draws the PR card.
+            Style.PR -> Unit // Never reached: onDraw sends a PR to drawPrCard.
             Style.FIRST_TIME -> {
                 headlinePaint.color = withAlpha(cardText, a)
                 val baseline = cardRect.centerY() - (headlinePaint.descent() + headlinePaint.ascent()) / 2f
