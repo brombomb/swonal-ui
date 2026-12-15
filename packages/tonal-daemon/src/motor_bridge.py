@@ -624,6 +624,12 @@ class DisengageNotConfirmedError(RuntimeError):
     """
 
 
+class _OffConfirmationSuperseded(Exception):
+    """A held press's confirmation pass stopped early because a newer WEIGHT OFF went past the
+    lock while it waited (see _send_and_confirm_held_press_off()): that write is now the latest,
+    so the press confirms from samples after it instead. Never raised outside that confirmation."""
+
+
 class LinkLostDuringBringUpError(RuntimeError):
     """The motor link was lost (or its reader stopped) during a bring-up on that link, or, at
     daemon startup, never came up (port open error, swolectl BringUpError, handshake timeout).
@@ -4616,8 +4622,8 @@ class MotorBridge:
         cutoffs hold their disengage, with their timers running, and fire on the next tick if this
         ends in FAULT (see HELD_PRESS_CONFIRM_CAP_SEC). Their writes returning leave weight_enabled
         set (_held_press_confirming): only this confirmation clears it, and after any of them it
-        waits for their writes and confirms again from samples received after them. Those arriving
-        while one of their writes is in flight share the one write that follows it
+        waits for their writes and confirms again from samples received after them (a newer one
+        cuts a pass short: see _send_and_confirm_held_press_off()). Those arriving while one of their writes is in flight share the one write that follows it
         (_held_press_off_to_join). All of it, each pass included, must finish within
         HELD_PRESS_CONFIRM_CAP_SEC of the write, and a sample reading the latch on while it drains
         their writes afterwards fails it. As after a bring-up, an enable or toggle that waited for
@@ -4768,15 +4774,39 @@ class MotorBridge:
         it marks the watch with the tap's drained_seq(): every frame recorded after the
         confirmation's last look counts. The caller still drains the writes sent past the lock,
         which can yield to the event loop, and a frame reading the latch on from that look on,
-        even one that reads off again before the watch ends, must fail the press."""
+        even one that reads off again before the watch ends, must fail the press.
+
+        A pass stops early (_OffConfirmationSuperseded) as soon as a WEIGHT OFF goes past the
+        lock while it waits, and the loop confirms again from that write: on a held step, the next
+        press on the handles comes as such a WEIGHT OFF (the weight reads possibly on meanwhile),
+        and the board latches that press on by itself, so the latch can read on again before the
+        WEIGHT OFF's write lands. Without this, the pass would count that latch against its own,
+        older write and run out its window (LINK_DISENGAGE_CONFIRM_SEC from that write), failing
+        the press into FAULT although the newer write then turns the board off. The newer write is
+        confirmed the same way, from samples received after it; the cap still bounds the whole
+        confirmation, and a latch that stays on still fails it."""
         watch = self._start_latch_watch()
         watches.append(watch)
-        if not await self._send_disengage_after_reconnect():
-            raise RuntimeError("no disengage could be sent, so none was confirmed")
+
+        def superseded() -> bool:
+            return self._off_epoch != epoch  # the epoch of the pass now running
+
+        try:
+            if not await self._send_disengage_after_reconnect(superseded):
+                raise RuntimeError("no disengage could be sent, so none was confirmed")
+        except _OffConfirmationSuperseded:
+            pass  # confirmed below, from the newer write
         while self._off_epoch != epoch:
             epoch = self._off_epoch
             await self._wait_for_offs_past_the_lock()
-            await self._confirm_board_off_from_now()
+            try:
+                await self._confirm_board_off_from_now(superseded)
+            except _OffConfirmationSuperseded:
+                pass  # another one went past the lock meanwhile: confirm from it
+        # Close the bypass in the same step as the last check (the caller's finally closes it
+        # too): a WEIGHT OFF handled before the caller resumes waits for the lock and runs right
+        # after this press, rather than going past it and failing it as arriving late.
+        self._bring_up_active = False
         tap = watch[1]
         watch[2] = tap.drained_seq() if tap is not None else 0
         return epoch
@@ -4819,9 +4849,12 @@ class MotorBridge:
         if offs:
             await asyncio.shield(asyncio.gather(*offs, return_exceptions=True))
 
-    async def _confirm_board_off_from_now(self) -> None:
+    async def _confirm_board_off_from_now(
+        self, superseded: Optional[Callable[[], bool]] = None
+    ) -> None:
         """Wait for the board to report its latch off in samples received from now on (no write
-        is sent); raises as _wait_for_board_resistance_off() does if it doesn't."""
+        is sent); raises as _wait_for_board_resistance_off() does if it doesn't (``superseded``
+        as there)."""
         ctrl = self._controller
         tap = self._latch_tap_for(ctrl)
         # Taken after the writes it follows have returned (_wait_for_offs_past_the_lock()): only
@@ -4830,7 +4863,7 @@ class MotorBridge:
         if tap is not None:
             tap.start()
         try:
-            await self._wait_for_board_resistance_off(ctrl, mark, tap)
+            await self._wait_for_board_resistance_off(ctrl, mark, tap, superseded)
         finally:
             if tap is not None:
                 tap.stop()
@@ -5403,12 +5436,15 @@ class MotorBridge:
         self._latch_tap = tap
         return tap
 
-    async def _send_disengage_after_reconnect(self) -> bool:
+    async def _send_disengage_after_reconnect(
+        self, superseded: Optional[Callable[[], bool]] = None
+    ) -> bool:
         """Send a disengage and wait for the board to confirm it (raises if it doesn't).
 
         Returns False, without raising, only for a read-only daemon whose disengage swolectl
         refused: nothing was sent and nothing was checked, which is not "confirmed off" (see
-        _read_only_latch_off()). True when the board confirmed resistance off.
+        _read_only_latch_off()). True when the board confirmed resistance off. ``superseded``
+        is passed to _wait_for_board_resistance_off() (a held press's confirmation only).
         """
         ctrl = self._controller
         tap = self._latch_tap_for(ctrl)
@@ -5429,7 +5465,7 @@ class MotorBridge:
         if tap is not None:
             tap.start()
         try:
-            await self._wait_for_board_resistance_off(ctrl, after_write, tap)
+            await self._wait_for_board_resistance_off(ctrl, after_write, tap, superseded)
         finally:
             if tap is not None:
                 tap.stop()
@@ -5474,7 +5510,11 @@ class MotorBridge:
         self._last_activity_cable_pos = None
         self._prev_cable_pos = None
     async def _wait_for_board_resistance_off(
-        self, ctrl: Any, mark: Optional[_RxMark], tap: Optional[_LatchSampleTap] = None
+        self,
+        ctrl: Any,
+        mark: Optional[_RxMark],
+        tap: Optional[_LatchSampleTap] = None,
+        superseded: Optional[Callable[[], bool]] = None,
     ) -> None:
         """Wait until the board's enable latch (device_enabled, read from its 0x1024 status word)
         reads off in every telemetry sample sent after the disengage write returned for
@@ -5495,7 +5535,12 @@ class MotorBridge:
         The window is only accepted on a fresh off sample, and it is measured between the receipt
         times of the samples themselves (the tap stamps each frame as it arrives), so off samples
         drained late after an event-loop stall cannot stretch it. If telemetry stops, the deadline
-        is reached and the reconnect retries: silence is no proof the latch stayed off."""
+        is reached and the reconnect retries: silence is no proof the latch stayed off.
+
+        ``superseded`` (a held press's confirmation only): checked on every poll that hasn't
+        confirmed; once it returns True this raises _OffConfirmationSuperseded instead of waiting
+        on (a newer WEIGHT OFF's write is the one to confirm, see
+        _send_and_confirm_held_press_off()). It never makes this return as confirmed."""
         deadline = time.monotonic() + LINK_DISENGAGE_CONFIRM_SEC
         rx = _rx_order_of(ctrl)
 
@@ -5548,6 +5593,8 @@ class MotorBridge:
                 and latches[-1][0] - off_since >= LINK_DISENGAGE_SETTLE_SEC
             ):
                 return
+            if superseded is not None and superseded():
+                raise _OffConfirmationSuperseded()
             if now >= deadline:
                 raise RuntimeError(
                     "motor board did not report resistance off within %.1f s of the disengage"
