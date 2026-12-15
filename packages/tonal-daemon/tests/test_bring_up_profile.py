@@ -2378,10 +2378,14 @@ async def test_the_bring_up_profile_never_falls_below_a_configured_minimum(monke
         await _stop_loop(bridge)
 
 
-def test_a_startup_failing_after_the_motor_is_up_releases_the_motor(monkeypatch, record_path):
+@pytest.mark.parametrize("release_raises", [None, "error", "cancelled"])
+def test_a_startup_failing_after_the_motor_is_up_releases_the_motor(
+    monkeypatch, record_path, release_raises
+):
     """librespot fails to start after the motor bring-up succeeded: before the daemon exits, the
     motor port is released (its disengage goes out) and the record writes are drained; the
-    startup's own error propagates."""
+    startup's own error propagates. If the release itself raises (an error, or a cancellation),
+    that is logged, the drain still runs and the startup's error still propagates."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     monkeypatch.delenv("MOCK_TONAL", raising=False)
     board = ProfileBoard("board", [])
@@ -2394,6 +2398,10 @@ def test_a_startup_failing_after_the_motor_is_up_releases_the_motor(monkeypatch,
 
         async def release():
             calls.append(("release_port", len(board.log)))
+            if release_raises == "error":
+                raise RuntimeError("release failed")
+            if release_raises == "cancelled":
+                raise asyncio.CancelledError()
             await real_release()
 
         async def finish_record_writes(*args, **kwargs):
@@ -2422,9 +2430,10 @@ def test_a_startup_failing_after_the_motor_is_up_releases_the_motor(monkeypatch,
             pass
     assert [name for name, _ in calls] == ["release_port", "finish_record_writes"]
     at_release = calls[0][1]
-    # The motor had come up (its bring-up wrote the minimum) before the release's disengage.
+    # The motor had come up (its bring-up wrote the minimum) before the release.
     assert ("configure_resistance", MIN_LB) in _writes(board.log[:at_release], "board")
-    assert "disable_resistance" in _writes(board.log[at_release:], "board")
+    if release_raises is None:
+        assert "disable_resistance" in _writes(board.log[at_release:], "board")
 
 
 def test_shutdown_releases_the_motor_even_when_the_audio_teardown_fails(monkeypatch, record_path):

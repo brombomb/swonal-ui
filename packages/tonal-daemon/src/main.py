@@ -251,12 +251,18 @@ async def lifespan(_: FastAPI):
     except BaseException:
         # The startup failed (e.g. a cold start announcing other firmware, or BLE or librespot
         # failing after the motor came up): release the motor port first, with its disengage,
-        # as a shutdown does, so a press the firmware handled meanwhile isn't left on at exit.
-        # Its error is logged; the startup's own error is what propagates.
+        # so a press the firmware handled meanwhile isn't left on at exit. (BLE and librespot
+        # aren't stopped here; the process is ending, and the released motor refuses enables.)
+        # Whatever the release raises, a cancellation included, is logged, and the startup's
+        # own error is what propagates (the bare raise below): the startup always ends here.
         try:
             await motor.release_port()
-        except Exception as exc:
-            logger.error("Releasing the motor port after the failed startup raised: %s", exc)
+        except BaseException:
+            logger.critical(
+                "Releasing the motor port after the failed startup raised; the disengage may "
+                "not have gone out",
+                exc_info=True,
+            )
         finally:
             # The record deletion a firmware refusal queued must reach storage before the
             # process exits, or a supervised restart on the still-warm board could accept the
