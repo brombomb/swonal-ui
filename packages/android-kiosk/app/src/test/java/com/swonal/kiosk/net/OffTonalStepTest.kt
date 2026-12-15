@@ -1,0 +1,491 @@
+package com.swonal.kiosk.net
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.swonal.kiosk.model.OffTonal
+import com.swonal.kiosk.model.SwonalJson
+import com.swonal.kiosk.model.WorkoutBlock
+import com.swonal.kiosk.model.WorkoutBlockItem
+import com.swonal.kiosk.model.WorkoutTemplate
+import com.swonal.kiosk.util.PlaintextTestCipher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.double
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.io.File
+import java.nio.file.Files
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * An exercise done off the Tonal (place `off-tonal`: dumbbells, bodyweight) never puts resistance on the cables:
+ * every load for it is the motor's lowest weight, Weight On is refused, the daemon is told to hold handle-button
+ * engages, and Complete Set asks for the reps and the weight used, which the set is logged at. Leaving it loads the
+ * next step's own weight as before.
+ */
+class OffTonalStepTest {
+
+    private class MemoryPrefs : SharedPreferences {
+        private val data = mutableMapOf<String, Any?>()
+        override fun getAll(): MutableMap<String, *> = HashMap(data)
+        override fun getString(key: String?, defValue: String?): String? = data[key] as? String ?: defValue
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? = defValues
+        override fun getInt(key: String?, defValue: Int): Int = data[key] as? Int ?: defValue
+        override fun getLong(key: String?, defValue: Long): Long = data[key] as? Long ?: defValue
+        override fun getFloat(key: String?, defValue: Float): Float = data[key] as? Float ?: defValue
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean = data[key] as? Boolean ?: defValue
+        override fun contains(key: String?): Boolean = data.containsKey(key)
+        override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+        override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+        override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
+            private val pending = mutableMapOf<String, Any?>()
+            override fun putString(key: String?, value: String?) = apply { if (key != null) pending[key] = value }
+            override fun putStringSet(key: String?, values: MutableSet<String>?) = apply { }
+            override fun putInt(key: String?, value: Int) = apply { if (key != null) pending[key] = value }
+            override fun putLong(key: String?, value: Long) = apply { if (key != null) pending[key] = value }
+            override fun putFloat(key: String?, value: Float) = apply { if (key != null) pending[key] = value }
+            override fun putBoolean(key: String?, value: Boolean) = apply { if (key != null) pending[key] = value }
+            override fun remove(key: String?) = apply { if (key != null) pending[key] = null }
+            override fun clear() = apply { data.clear() }
+            override fun commit(): Boolean { apply(); return true }
+            override fun apply() {
+                pending.forEach { (k, v) -> if (v == null) data.remove(k) else data[k] = v }
+            }
+        }
+    }
+
+    private val seedJson = """
+        {
+          "users": [ { "id": "u-alex", "name": "Alex", "avatarColor": "#3B82F6", "weightUnit": "LB" } ],
+          "exercises": [
+            { "id": "ex-bench", "name": "Bench Press", "muscleGroup": "Chest", "accessory": "HANDLES", "defaultWeight": 45, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" },
+            { "id": "ex-curl", "name": "Dumbbell Curl", "muscleGroup": "Arms", "accessory": "HANDLES", "defaultWeight": 25, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" },
+            { "id": "ex-pushup", "name": "Push-Up", "muscleGroup": "Chest", "accessory": "BODYWEIGHT", "defaultWeight": 5, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" }
+          ]
+        }
+    """.trimIndent()
+
+    /**
+     * The mock daemon's motor: what it was last told, which every telemetry frame it streams reports, as
+     * tonal-daemon's do.
+     */
+    private class MockMotor {
+        @Volatile var weightLb = 25.0
+        @Volatile var profile = "standard"
+        @Volatile var modifierPct = 0
+        @Volatile var accessory = "HANDLES"
+        @Volatile var enabled = false
+
+        fun frame(): String =
+            """{"type":"telemetry","weight_enabled":$enabled,"target_weight_lb":$weightLb,"profile_mode":"$profile",""" +
+                """"modifier_pct":$modifierPct,"accessory":"$accessory","rep_count":0}"""
+    }
+
+    private class Harness(
+        val repo: SwonalRepository,
+        val messages: MutableList<String>,
+        val effects: MutableList<KioskEffect>,
+        private val wsCommands: MutableList<JsonObject>,
+        val motor: MockMotor,
+        /** While set, the daemon streams a telemetry frame every 40 ms (the real one streams ~30 a second). */
+        val streaming: AtomicBoolean,
+        private val daemonSocket: AtomicReference<WebSocket?>
+    ) {
+        fun commands(type: String): List<JsonObject> = synchronized(wsCommands) {
+            wsCommands.filter { it["type"]?.jsonPrimitive?.content == type }
+        }
+
+        fun clearCommands() = synchronized(wsCommands) { wsCommands.clear() }
+
+        /** The weights the daemon was sent, in order. */
+        fun weightsSent(): List<Double> = commands("set_weight").map { it["weight_lb"]!!.jsonPrimitive.double }
+
+        /** The off-Tonal step holds the daemon was sent, in order. */
+        fun offTonalHolds(): List<Boolean> = commands("off_tonal_step").map { it["held"]!!.jsonPrimitive.booleanOrNull!! }
+
+        fun daemonSends(json: String) {
+            assertTrue(daemonSocket.get()?.send(json) == true, "no daemon socket to send on")
+        }
+
+        fun closeDaemonSocket() {
+            daemonSocket.get()?.close(1001, "daemon restart")
+        }
+
+        suspend fun awaitTrue(what: String, condition: () -> Boolean) {
+            withTimeoutOrNull(AWAIT_MS) { while (!condition()) delay(10) }
+            assertTrue(condition(), what)
+        }
+
+        fun exerciseId(name: String): String = repo.uiStateFlow.value.exercises.first { it.name == name }.id
+
+        suspend fun setsLogged(): List<com.swonal.kiosk.model.SetLog> {
+            val ui = repo.uiStateFlow.value
+            val sessionId = ui.sessionState.activeSessionId ?: return emptyList()
+            return repo.localEngine.listSessions("u-alex").firstOrNull { it.id == sessionId }?.setLogs.orEmpty()
+        }
+
+        /** Starts a routine of one set per item ([items]: exercise name to its weight), the weight off and confirmed. */
+        suspend fun startRoutine(vararg items: Pair<String, Double>, targetReps: Int = 10) {
+            awaitTrue("the kiosk confirms the weight off") { repo.weightOffConfirmedForTest() }
+            repo.startWorkoutTemplate(
+                WorkoutTemplate(
+                    id = "",
+                    userId = "u-alex",
+                    name = "Mixed",
+                    blocks = items.map { (name, lb) ->
+                        WorkoutBlock(
+                            blockType = "STRAIGHT_SET",
+                            restSeconds = 60,
+                            items = listOf(WorkoutBlockItem(exerciseId = exerciseId(name), sets = 1, targetReps = targetReps, targetWeightLb = lb))
+                        )
+                    }
+                )
+            )
+            awaitTrue("the routine started and its first step loaded") {
+                repo.uiStateFlow.value.routineSteps.size == items.size &&
+                    repo.uiStateFlow.value.sessionState.activeSessionId != null && weightsSent().isNotEmpty()
+            }
+        }
+
+        /** Runs [action] and returns the messages the kiosk shows within a short while. */
+        suspend fun messagesFrom(action: () -> Unit): List<String> {
+            messages.clear()
+            action()
+            delay(300)
+            return messages.toList()
+        }
+    }
+
+    private fun withRepo(body: suspend Harness.() -> Unit) {
+        val tempDir = Files.createTempDirectory("swonal-off-tonal-test-").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val prefsStore = MemoryPrefs()
+        val context = object : android.content.ContextWrapper(null) {
+            override fun getFilesDir(): File = tempDir
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefsStore
+            override fun getApplicationContext(): Context = this
+        }
+        val daemon = MockWebServer()
+        val wsCommands = mutableListOf<JsonObject>()
+        val motor = MockMotor()
+        val streaming = AtomicBoolean(true)
+        val daemonSocket = AtomicReference<WebSocket?>(null)
+        val openSockets = AtomicInteger(0)
+        val socketListener = object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                openSockets.incrementAndGet()
+                daemonSocket.set(webSocket)
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, null)
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                openSockets.decrementAndGet()
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                openSockets.decrementAndGet()
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val obj = SwonalJson.parseToJsonElement(text).jsonObject
+                when (obj["type"]?.jsonPrimitive?.content) {
+                    "ping" -> {
+                        webSocket.send("""{"type":"pong"}""")
+                        return
+                    }
+                    "set_weight" -> {
+                        motor.weightLb = obj["weight_lb"]!!.jsonPrimitive.double
+                        motor.profile = obj["profile"]?.jsonPrimitive?.content ?: motor.profile
+                        motor.modifierPct = obj["modifier_pct"]?.jsonPrimitive?.content?.toIntOrNull() ?: motor.modifierPct
+                    }
+                    "set_accessory" -> motor.accessory = obj["accessory"]!!.jsonPrimitive.content
+                    "enable_weight" -> motor.enabled = true
+                    "disable_weight" -> motor.enabled = false
+                }
+                synchronized(wsCommands) { wsCommands += obj }
+            }
+        }
+        daemon.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                if (path == "/ws") return MockResponse().withWebSocketUpgrade(socketListener)
+                if (path == "/api/motor/disable") motor.enabled = false
+                return MockResponse().setResponseCode(200).setBody("{}")
+            }
+        }
+        daemon.start()
+        val repo = SwonalRepository(
+            prefs = SwonalPreferences(context),
+            scope = scope,
+            localDaemonOverride = LocalDaemonFailSafeClient(
+                daemonBaseUrlProvider = { "http://127.0.0.1:${daemon.port}" },
+                scope = scope,
+                uiAliveCheck = { true }
+            ),
+            localDbPath = ":memory:",
+            seedCatalogJson = seedJson,
+            secretCipherOverride = PlaintextTestCipher
+        )
+        val messages = Collections.synchronizedList(mutableListOf<String>())
+        val effects = Collections.synchronizedList(mutableListOf<KioskEffect>())
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            repo.effectsFlow.collect {
+                effects += it
+                if (it is KioskEffect.ShowMessage) messages += it.message
+            }
+        }
+        val streamer = Thread {
+            try {
+                while (true) {
+                    if (streaming.get()) daemonSocket.get()?.send(motor.frame())
+                    Thread.sleep(40)
+                }
+            } catch (ignored: InterruptedException) {
+                // The test is over.
+            }
+        }.apply {
+            name = "mock-daemon-telemetry"
+            isDaemon = true
+            start()
+        }
+        try {
+            runBlocking {
+                repo.localEngine.initialize(seedJson, includeDemoUsersAndRoutines = false)
+                // The seed's place isn't read: set it as the Admin form or a sync would.
+                for (id in listOf("ex-curl", "ex-pushup")) {
+                    val stored = repo.localEngine.listExercises().first { it.name == if (id == "ex-curl") "Dumbbell Curl" else "Push-Up" }
+                    repo.localEngine.updateExercise(stored.id, place = "off-tonal")
+                }
+                repo.refreshAppState()
+                repo.start()
+                withTimeout(15_000) { while (!repo.localDaemon.connected.value) delay(20) }
+                val harness = Harness(repo, messages, effects, wsCommands, motor, streaming, daemonSocket)
+                assertEquals(
+                    listOf(true, true),
+                    listOf("Dumbbell Curl", "Push-Up").map { name -> OffTonal.isOffTonal(repo.uiStateFlow.value.exercises.first { it.name == name }) },
+                    "the seed's off-Tonal moves"
+                )
+                harness.body()
+            }
+        } finally {
+            streamer.interrupt()
+            streamer.join(2_000)
+            repo.localDaemon.stop()
+            runBlocking { withTimeout(5_000) { while (openSockets.get() > 0) delay(20) } }
+            scope.cancel()
+            daemon.shutdown()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `an off-Tonal step loads only the lowest weight, and the next Tonal step its own`() = withRepo {
+        startRoutine("Dumbbell Curl" to 40.0, "Bench Press" to 45.0)
+        assertTrue(repo.offTonalShown())
+        assertEquals(listOf(5.0), weightsSent(), "never the curl's 40 lb")
+        assertEquals("standard", commands("set_weight").last()["profile"]!!.jsonPrimitive.content)
+        awaitTrue("the daemon holds button engages") { offTonalHolds().lastOrNull() == true }
+
+        clearCommands()
+        repo.stepRoutine(1)
+        awaitTrue("the bench step loads its own weight") { weightsSent() == listOf(45.0) }
+        assertEquals("Bench Press", repo.uiStateFlow.value.activeExercise?.name)
+        assertFalse(repo.offTonalShown())
+        awaitTrue("the hold is released once the bench step shows") { offTonalHolds().lastOrNull() == false }
+
+        // Back to the curl: the lowest weight again, and the hold again.
+        clearCommands()
+        repo.stepRoutine(-1)
+        awaitTrue("the curl step loads the lowest weight") { weightsSent() == listOf(5.0) }
+        awaitTrue("held again") { offTonalHolds().lastOrNull() == true }
+    }
+
+    @Test
+    fun `Weight On is refused on an off-Tonal step and still works on a Tonal one`() = withRepo {
+        startRoutine("Dumbbell Curl" to 40.0, "Bench Press" to 45.0)
+        clearCommands()
+        assertEquals(listOf(OffTonal.WEIGHT_ON_REFUSED), messagesFrom { repo.toggleWeight() })
+        // A phone's or a voice command's engage goes the same way.
+        assertEquals(listOf(OffTonal.WEIGHT_ON_REFUSED), messagesFrom { repo.setWeightEnabled(true) })
+        assertEquals(emptyList<JsonObject>(), commands("enable_weight"))
+        assertFalse(motor.enabled)
+
+        repo.stepRoutine(1)
+        awaitTrue("the bench step shows") { repo.uiStateFlow.value.activeExercise?.name == "Bench Press" && weightsSent().contains(45.0) }
+        awaitTrue("the kiosk confirms the weight off") { repo.weightOffConfirmedForTest() }
+        delay(400) // past the engage debounce
+        repo.toggleWeight()
+        awaitTrue("the bench step engages") { commands("enable_weight").isNotEmpty() }
+    }
+
+    @Test
+    fun `a weight change on an off-Tonal step loads only the lowest weight and says why`() = withRepo {
+        startRoutine("Dumbbell Curl" to 40.0)
+        clearCommands()
+        assertEquals(listOf(OffTonal.MOTOR_STAYS_AT_LOWEST), messagesFrom { repo.stepWeight(5.0) })
+        // A phone's set_weight (the embedded server's) and a mode change too.
+        assertEquals(listOf(OffTonal.MOTOR_STAYS_AT_LOWEST), messagesFrom { repo.setWeight(60.0, allowWhileEngaged = false, byLifter = true) })
+        assertEquals(listOf(OffTonal.MOTOR_STAYS_AT_LOWEST), messagesFrom { repo.setWeight(5.0, "eccentric", 20) })
+        assertEquals(listOf(5.0, 5.0, 5.0), weightsSent())
+        assertTrue(commands("set_weight").all { it["profile"]!!.jsonPrimitive.content == "standard" && it["modifier_pct"]!!.jsonPrimitive.content == "0" })
+        assertFalse(repo.overloadPillOffered())
+    }
+
+    @Test
+    fun `a Free Lift pick of an off-Tonal exercise loads only the lowest weight`() = withRepo {
+        awaitTrue("the kiosk confirms the weight off") { repo.weightOffConfirmedForTest() }
+        repo.selectFreeExercise(repo.uiStateFlow.value.exercises.first { it.name == "Bench Press" })
+        awaitTrue("the bench shows") { repo.uiStateFlow.value.activeExercise?.name == "Bench Press" }
+        clearCommands()
+        motor.weightLb = 50.0 // say the lifter had 50 lb on the dial
+        awaitTrue("the dial reads 50 lb") { repo.telemetryFlow.value.targetWeightLb == 50.0 }
+        repo.selectFreeExercise(repo.uiStateFlow.value.exercises.first { it.name == "Dumbbell Curl" })
+        awaitTrue("the curl loads the lowest weight") { weightsSent() == listOf(5.0) }
+        assertTrue(repo.offTonalShown())
+        awaitTrue("held") { offTonalHolds().lastOrNull() == true }
+    }
+
+    @Test
+    fun `a Companion step load while an off-Tonal move is shown loads only the lowest weight`() = withRepo {
+        startRoutine("Dumbbell Curl" to 40.0)
+        clearCommands()
+        val replies = Collections.synchronizedList(mutableListOf<StepLoadStatus>())
+        repo.applyRemoteStepLoad("load-1", null, 80.0, "standard", 0, "u-alex") { replies += it }
+        awaitTrue("the step load went out") { weightsSent().isNotEmpty() }
+        assertEquals(listOf(5.0), weightsSent())
+    }
+
+    @Test
+    fun `Complete Set on an off-Tonal step asks for reps and weight and logs the weight entered`() = withRepo {
+        startRoutine("Dumbbell Curl" to 40.0, "Bench Press" to 45.0, targetReps = 12)
+        clearCommands()
+        effects.clear()
+        repo.logCompletedSet()
+        awaitTrue("the Done off the Tonal prompt opens") { effects.any { it is KioskEffect.ConfirmReps } }
+        val prompt = effects.filterIsInstance<KioskEffect.ConfirmReps>().single()
+        assertEquals(12, prompt.suggestedReps)
+        assertEquals(KioskEffect.OffTonalEntry(40.0, "LB", askWeight = true), prompt.offTonal)
+
+        repo.confirmRepCount(11, prompt.promptId, weightLb = 35.0)
+        awaitTrue("the set is logged and the routine advances") {
+            repo.uiStateFlow.value.currentStepIdx == 1 && runBlocking { setsLogged().size } == 1
+        }
+        val set = setsLogged().single()
+        assertEquals(35.0, set.weightLb, "the weight entered, not the motor's 5 lb")
+        assertEquals(11, set.repsCompleted)
+        assertEquals("standard", set.mode)
+        assertEquals(0, set.modifierPct)
+        awaitTrue("the bench step loads its own weight") { weightsSent() == listOf(45.0) }
+        awaitTrue("the hold is released") { offTonalHolds().lastOrNull() == false }
+    }
+
+    @Test
+    fun `the next off-Tonal set is prefilled with the weight entered last`() = withRepo {
+        startRoutine("Dumbbell Curl" to 40.0, "Dumbbell Curl" to 40.0)
+        repo.logCompletedSet()
+        awaitTrue("prompt") { effects.any { it is KioskEffect.ConfirmReps } }
+        repo.confirmRepCount(10, effects.filterIsInstance<KioskEffect.ConfirmReps>().last().promptId, weightLb = 30.0)
+        awaitTrue("advanced") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        effects.clear()
+        repo.logCompletedSet()
+        awaitTrue("second prompt") { effects.any { it is KioskEffect.ConfirmReps } }
+        assertEquals(30.0, effects.filterIsInstance<KioskEffect.ConfirmReps>().single().offTonal?.suggestedWeightLb)
+    }
+
+    @Test
+    fun `a Bodyweight off-Tonal move asks for reps only and logs its own weight`() = withRepo {
+        startRoutine("Push-Up" to 20.0, "Bench Press" to 45.0)
+        repo.logCompletedSet()
+        awaitTrue("prompt") { effects.any { it is KioskEffect.ConfirmReps } }
+        val prompt = effects.filterIsInstance<KioskEffect.ConfirmReps>().single()
+        assertEquals(KioskEffect.OffTonalEntry(20.0, "LB", askWeight = false), prompt.offTonal)
+        repo.confirmRepCount(15, prompt.promptId)
+        awaitTrue("logged") { runBlocking { setsLogged().size } == 1 }
+        assertEquals(20.0, setsLogged().single().weightLb)
+        assertEquals(15, setsLogged().single().repsCompleted)
+    }
+
+    @Test
+    fun `a set counted on the cables is still asked about off the Tonal, and a release logs nothing`() = withRepo {
+        startRoutine("Dumbbell Curl" to 40.0)
+        // The board engaged by itself on a handle press and counted a few pulls: nothing is auto-logged.
+        streaming.set(false)
+        delay(100)
+        repo.handleLocalTelemetryFrame(com.swonal.kiosk.model.TelemetryFrame(weightEnabled = true, targetWeightLb = 5.0, repCount = 3))
+        repo.handleLocalTelemetryFrame(com.swonal.kiosk.model.TelemetryFrame(weightEnabled = false, targetWeightLb = 5.0, repCount = 3))
+        streaming.set(true)
+        delay(500)
+        assertEquals(0, setsLogged().size, "a release never logs an off-Tonal set")
+
+        // Complete Set asks, whatever the cables counted.
+        effects.clear()
+        repo.logCompletedSet()
+        awaitTrue("prompt") { effects.any { it is KioskEffect.ConfirmReps } }
+        assertNotNull(effects.filterIsInstance<KioskEffect.ConfirmReps>().single().offTonal)
+        assertEquals(0, setsLogged().size)
+    }
+
+    @Test
+    fun `a Tonal step still logs without asking`() = withRepo {
+        startRoutine("Bench Press" to 45.0)
+        repo.logCompletedSet(10)
+        awaitTrue("logged") { runBlocking { setsLogged().size } == 1 }
+        assertEquals(45.0, setsLogged().single().weightLb)
+        assertTrue(effects.none { it is KioskEffect.ConfirmReps })
+    }
+
+    @Test
+    fun `a handle press the daemon held on an off-Tonal step is a notice, not a cutout`() = withRepo {
+        startRoutine("Dumbbell Curl" to 40.0)
+        val shown = messagesFrom {
+            daemonSends(
+                """{"type":"safety_event","reason":"OFF_TONAL_STEP","source":"button","message":"Refused","timestamp":1}"""
+            )
+            daemonSends("""{"type":"handle_event","action":"toggle_weight","source":"ble"}""")
+        }
+        assertEquals(listOf(OffTonal.BUTTON_HELD_MESSAGE), shown)
+        assertNull(repo.uiStateFlow.value.safetyEvent, "no cutout banner")
+    }
+
+    @Test
+    fun `the off-Tonal hold goes out again on a new daemon socket`() = withRepo {
+        startRoutine("Dumbbell Curl" to 40.0)
+        awaitTrue("held") { offTonalHolds().lastOrNull() == true }
+        clearCommands()
+        closeDaemonSocket()
+        awaitTrue("the kiosk reconnects and sends the hold again") { offTonalHolds().firstOrNull() == true }
+    }
+
+    companion object {
+        private const val AWAIT_MS = 10_000L
+    }
+}

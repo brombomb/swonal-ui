@@ -11,6 +11,8 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.lifecycle.lifecycleScope
 import com.swonal.kiosk.model.SetRepsPolicy
+import com.swonal.kiosk.model.Units
+import com.swonal.kiosk.net.KioskEffect
 import com.swonal.kiosk.theme.SwonalFonts
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -26,6 +28,10 @@ import kotlinx.coroutines.launch
  * it tells the lifter nothing was logged ([closeRepPromptForSafety]). It is bound to
  * its own prompt ([promptId]): if a newer prompt opened before this one's close reached the screen,
  * it closes itself without closing that prompt, and its Log Set logs nothing into the newer set.
+ *
+ * On an exercise done off the Tonal it is the "Done off the Tonal" card: always shown for Complete Set, it asks
+ * for the reps and the weight used (in the lifter's unit, whole numbers; prefilled), and the set is logged at
+ * that weight. The keypad edits the box last tapped. A Bodyweight move asks for reps only.
  */
 class RepCountDialog : BaseSwonalDialog() {
 
@@ -35,6 +41,13 @@ class RepCountDialog : BaseSwonalDialog() {
     private var replaceOnNextDigit: Boolean = true
     private lateinit var draftDisplay: TextView
     private lateinit var logButton: TextView
+    /** "Done off the Tonal": the weight entered (display unit, whole numbers), and whether the keypad edits it. */
+    private var weightText: String = ""
+    private var replaceWeightOnNextDigit: Boolean = true
+    private var editingWeight: Boolean = false
+    private var weightDisplay: TextView? = null
+    private var repsBox: LinearLayout? = null
+    private var weightBox: LinearLayout? = null
     private var guardJob: Job? = null
 
     /** The prompt this dialog asks about (KioskEffect.ConfirmReps.promptId); kept in its arguments. */
@@ -49,14 +62,23 @@ class RepCountDialog : BaseSwonalDialog() {
             ?: SetRepsPolicy.FREE_LIFT_DEFAULT_REPS
         draftText = savedInstanceState?.getString(STATE_DRAFT) ?: suggested.toString()
         replaceOnNextDigit = savedInstanceState?.getBoolean(STATE_REPLACE, true) ?: true
+        val offTonal = isOffTonal
+        val askWeight = offTonal && arguments?.getBoolean(ARG_ASK_WEIGHT, false) == true
+        weightText = savedInstanceState?.getString(STATE_WEIGHT_DRAFT) ?: suggestedWeightText()
+        replaceWeightOnNextDigit = savedInstanceState?.getBoolean(STATE_WEIGHT_REPLACE, true) ?: true
+        editingWeight = askWeight && savedInstanceState?.getBoolean(STATE_EDITING_WEIGHT, false) == true
 
         val p = palette
         val d = resources.displayMetrics.density
         val root = createCardRoot(20)
-        root.addView(createDialogHeader("No reps counted"))
+        root.addView(createDialogHeader(if (offTonal) "Done off the Tonal" else "No reps counted"))
 
         root.addView(TextView(requireContext()).apply {
-            text = "The rep counter didn't pick up this set. How many reps did you do?"
+            text = when {
+                askWeight -> "Log what you did: your reps, and the weight you used. Tap a box to change it."
+                offTonal -> "This move is done off the Tonal. How many reps did you do?"
+                else -> "The rep counter didn't pick up this set. How many reps did you do?"
+            }
             textSize = 13f
             setTextColor(p.textMuted)
             layoutParams = LinearLayout.LayoutParams(
@@ -88,7 +110,45 @@ class RepCountDialog : BaseSwonalDialog() {
             typeface = SwonalFonts.interBold(requireContext())
             setTextColor(p.textMuted)
         })
-        root.addView(displayBox)
+        if (askWeight) {
+            // Reps and weight side by side; the keypad edits the one last tapped (outlined).
+            val boxes = LinearLayout(requireContext()).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(12) }
+            }
+            displayBox.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) }
+            displayBox.setOnClickListener { selectBox(weight = false) }
+            val weightRow = LinearLayout(requireContext()).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                setPadding(dp(16), dp(12), dp(16), dp(12))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                setOnClickListener { selectBox(weight = true) }
+            }
+            weightDisplay = TextView(requireContext()).apply {
+                textSize = 36f
+                typeface = SwonalFonts.monoExtraBold(requireContext())
+                fontFeatureSettings = "tnum"
+                setTextColor(p.textPrimary)
+            }
+            weightRow.addView(weightDisplay)
+            weightRow.addView(TextView(requireContext()).apply {
+                text = " " + unitLabel()
+                textSize = 15f
+                typeface = SwonalFonts.interBold(requireContext())
+                setTextColor(p.textMuted)
+            })
+            boxes.addView(displayBox)
+            boxes.addView(weightRow)
+            repsBox = displayBox
+            weightBox = weightRow
+            root.addView(boxes)
+        } else {
+            root.addView(displayBox)
+        }
 
         val keys = listOf(
             listOf("1", "2", "3"),
@@ -131,7 +191,13 @@ class RepCountDialog : BaseSwonalDialog() {
         })
         logButton = makeAccentButton("Log Set") {
             val reps = SetRepsPolicy.parseEnteredReps(draftText) ?: return@makeAccentButton
-            repo.confirmRepCount(reps, promptId)
+            if (askWeight) {
+                val weightLb = enteredWeightLb() ?: return@makeAccentButton
+                repo.confirmRepCount(reps, promptId, weightLb)
+            } else {
+                // Off the Tonal with no weight asked (Bodyweight): logged at the weight it was prefilled with.
+                repo.confirmRepCount(reps, promptId)
+            }
             dismiss()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
@@ -183,9 +249,41 @@ class RepCountDialog : BaseSwonalDialog() {
         super.onSaveInstanceState(outState)
         outState.putString(STATE_DRAFT, draftText)
         outState.putBoolean(STATE_REPLACE, replaceOnNextDigit)
+        outState.putString(STATE_WEIGHT_DRAFT, weightText)
+        outState.putBoolean(STATE_WEIGHT_REPLACE, replaceWeightOnNextDigit)
+        outState.putBoolean(STATE_EDITING_WEIGHT, editingWeight)
+    }
+
+    private val isOffTonal: Boolean get() = arguments?.getBoolean(ARG_OFF_TONAL, false) == true
+
+    private fun unitLabel(): String = if (Units.isKg(arguments?.getString(ARG_UNIT).orEmpty())) "KG" else "LB"
+
+    /** The prefilled weight, as a whole number in the lifter's unit. */
+    private fun suggestedWeightText(): String {
+        val lb = arguments?.getDouble(ARG_SUGGESTED_WEIGHT_LB, Units.MIN_WEIGHT_LB) ?: Units.MIN_WEIGHT_LB
+        val shown = Units.formatDisplayWeight(lb, arguments?.getString(ARG_UNIT).orEmpty())
+        return Math.round(shown).toString()
+    }
+
+    /** The weight entered, in lb (on the dial's 0.5 lb grid, 5-200 lb), or null if none is. */
+    private fun enteredWeightLb(): Double? {
+        val shown = parseEnteredWeight(weightText) ?: return null
+        return Units.parseDisplayWeightToLb(shown.toDouble(), arguments?.getString(ARG_UNIT).orEmpty())
+    }
+
+    private fun selectBox(weight: Boolean) {
+        editingWeight = weight
+        if (weight) replaceWeightOnNextDigit = true else replaceOnNextDigit = true
+        refreshDraft()
     }
 
     private fun handleKey(key: String) {
+        if (editingWeight) {
+            weightText = editedText(weightText, key, replaceWeightOnNextDigit)
+            replaceWeightOnNextDigit = false
+            refreshDraft()
+            return
+        }
         draftText = when (key) {
             "Clear" -> ""
             "⌫" -> draftText.dropLast(1)
@@ -201,9 +299,20 @@ class RepCountDialog : BaseSwonalDialog() {
 
     private fun refreshDraft() {
         draftDisplay.text = if (draftText.isEmpty()) "0" else draftText
-        val valid = SetRepsPolicy.parseEnteredReps(draftText) != null
+        weightDisplay?.text = if (weightText.isEmpty()) "0" else weightText
+        val weightOk = weightDisplay == null || parseEnteredWeight(weightText) != null
+        val valid = SetRepsPolicy.parseEnteredReps(draftText) != null && weightOk
         logButton.isEnabled = valid
         logButton.alpha = if (valid) 1f else 0.4f
+        val d = resources.displayMetrics.density
+        val p = palette
+        // The box the keypad edits is outlined; the other one is plain.
+        if (weightDisplay != null) {
+            repsBox?.background = if (editingWeight) p.elevatedPillDrawable(d, 14f, p.borderTopHighlight, interactive = true)
+            else p.accentPillDrawable(d, 14f, interactive = false)
+            weightBox?.background = if (editingWeight) p.accentPillDrawable(d, 14f, interactive = false)
+            else p.elevatedPillDrawable(d, 14f, p.borderTopHighlight, interactive = true)
+        }
     }
 
     companion object {
@@ -211,11 +320,42 @@ class RepCountDialog : BaseSwonalDialog() {
         private const val ARG_PROMPT_ID = "prompt_id"
         private const val STATE_DRAFT = "draft"
         private const val STATE_REPLACE = "replace_on_next_digit"
+        private const val ARG_OFF_TONAL = "off_tonal"
+        private const val ARG_ASK_WEIGHT = "ask_weight"
+        private const val ARG_SUGGESTED_WEIGHT_LB = "suggested_weight_lb"
+        private const val ARG_UNIT = "unit"
+        private const val STATE_WEIGHT_DRAFT = "weight_draft"
+        private const val STATE_WEIGHT_REPLACE = "replace_weight_on_next_digit"
+        private const val STATE_EDITING_WEIGHT = "editing_weight"
 
-        fun newInstance(suggestedReps: Int, promptId: String): RepCountDialog = RepCountDialog().apply {
-            arguments = Bundle().apply {
-                putInt(ARG_SUGGESTED_REPS, suggestedReps)
-                putString(ARG_PROMPT_ID, promptId)
+        /** The most a weight entry takes, in the lifter's unit (more than any dumbbell; logged sets stop at 200 lb). */
+        private const val MAX_WEIGHT_DIGITS = 3
+
+        fun newInstance(suggestedReps: Int, promptId: String, offTonal: KioskEffect.OffTonalEntry? = null): RepCountDialog =
+            RepCountDialog().apply {
+                arguments = Bundle().apply {
+                    putInt(ARG_SUGGESTED_REPS, suggestedReps)
+                    putString(ARG_PROMPT_ID, promptId)
+                    if (offTonal != null) {
+                        putBoolean(ARG_OFF_TONAL, true)
+                        putBoolean(ARG_ASK_WEIGHT, offTonal.askWeight)
+                        putDouble(ARG_SUGGESTED_WEIGHT_LB, offTonal.suggestedWeightLb)
+                        putString(ARG_UNIT, offTonal.unit)
+                    }
+                }
+            }
+
+        /** A weight as entered (whole numbers in the lifter's unit), or null for blank or 0. */
+        internal fun parseEnteredWeight(text: String): Int? = text.trim().toIntOrNull()?.takeIf { it >= 1 }
+
+        /** [text] after keypad [key] ("Clear", "⌫" or a digit); a digit replaces a prefill not yet edited. */
+        internal fun editedText(text: String, key: String, replaceOnNextDigit: Boolean): String = when (key) {
+            "Clear" -> ""
+            "⌫" -> text.dropLast(1)
+            else -> when {
+                replaceOnNextDigit || text == "0" -> key
+                text.length < MAX_WEIGHT_DIGITS -> text + key
+                else -> text
             }
         }
     }

@@ -54,6 +54,7 @@ import com.swonal.kiosk.model.ArmAlignmentStatus
 import com.swonal.kiosk.model.ArmPositions
 import com.swonal.kiosk.model.ArmSetupDiagram
 import com.swonal.kiosk.model.ArmSetupDiagramState
+import com.swonal.kiosk.model.OffTonal
 import com.swonal.kiosk.model.CoachSuggestedAction
 import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.model.SymmetryStatus
@@ -1463,7 +1464,7 @@ class MainActivity : AppCompatActivity() {
                                     repo.closeRepPrompt(effect.promptId)
                                 } else {
                                     showDialogOnce("rep_count") {
-                                        RepCountDialog.newInstance(effect.suggestedReps, effect.promptId)
+                                        RepCountDialog.newInstance(effect.suggestedReps, effect.promptId, effect.offTonal)
                                     }
                                 }
                             }
@@ -1658,7 +1659,15 @@ class MainActivity : AppCompatActivity() {
         binding.rightCableBar.updateCable(frame.rightCable, unit)
 
         val pr1Rm = ui.activeExercisePr?.oneRepMaxEst
+        // Off the Tonal the dial only ever shows the motor's lowest weight: say so, with the step's own weight as the
+        // one to pick up (dumbbells, a kettlebell), when there is one.
+        val offTonalStep = if (OffTonal.isOffTonal(ui.activeExercise)) ui.currentStep else null
         val centerInfo = when {
+            OffTonal.isOffTonal(ui.activeExercise) -> if (offTonalStep != null) {
+                "OFF THE TONAL · TARGET ${Units.formatCompactWeight(offTonalStep.targetWeightLb, unit)} ${if (Units.isKg(unit)) "KG" else "LB"}"
+            } else {
+                "OFF THE TONAL"
+            }
             pr1Rm != null && pr1Rm > 0 -> "${((frame.targetWeightLb / pr1Rm) * 100.0).roundToInt()}% 1RM"
             frame.modifierPct > 0 -> "+${frame.modifierPct}% ${frame.profileMode.uppercase(Locale.US)}"
             else -> ui.weightLimits.rangeLabel(unit)
@@ -2239,7 +2248,8 @@ class MainActivity : AppCompatActivity() {
         // No exercise (e.g. a routine step whose exercise is missing): the diagram drops the previous
         // movement's target and shows the live arms in neutral colours.
         // Judge the attachment against the routine item's / lifter's pick, not just the catalog default.
-        val ex = ui.activeExercise?.let { it.copy(accessory = ui.accessoryFor(it, ui.currentStep)) }
+        // A move done off the Tonal has no arm target: treated as none (no badge colour, no chime).
+        val ex = ui.activeExercise?.takeUnless { OffTonal.isOffTonal(it) }?.let { it.copy(accessory = ui.accessoryFor(it, ui.currentStep)) }
         val alignment = ex?.let { ArmAlignmentHelper.evaluate(frame, it) }
         val arms = frame.armPositions
 
