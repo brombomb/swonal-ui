@@ -493,8 +493,8 @@ class AutoAdjustRepositoryTest {
         assertEquals("u-alex", engineWithAlex.activeUserId)
         val samRead = CompletableDeferred<Unit>()
         val shown = switchToSamWhoseSettingIsReadLate(samOn = true, samRead = samRead)
+        fun field(name: String) = SwonalRepository::class.java.getDeclaredField(name).apply { isAccessible = true }
         if (leftoverOverlay) {
-            fun field(name: String) = SwonalRepository::class.java.getDeclaredField(name).apply { isAccessible = true }
             field("serverLifterOverlay").set(repo, engineWithAlex.copy(activeUserId = "u-sam") to engineWithAlex)
             field("serverLifterOverlayRevision").set(repo, alexLifterRevision)
         }
@@ -504,9 +504,13 @@ class AutoAdjustRepositoryTest {
         // Read once the set is logged and the rotation made Alex the engine's lifter, before the advance, while the
         // screen's session mirror still shows Sam (this repository isn't started, so it lags)
         val liftersAtRead = java.util.concurrent.atomic.AtomicReference<Pair<String, String?>>()
+        val overlayAtRead = java.util.concurrent.atomic.AtomicReference<Any?>()
+        val revisionsAtRead = java.util.concurrent.atomic.AtomicReference<Pair<Any?, Long>>()
         repo.beforeLogSetAdvanceForTest = {
             repo.beforeLogSetAdvanceForTest = null
             liftersAtRead.set(repo.localEngine.getSessionState().activeUserId to repo.uiStateFlow.value.activeUser?.id)
+            overlayAtRead.set(field("serverLifterOverlay").get(repo))
+            revisionsAtRead.set(field("serverLifterOverlayRevision").get(repo) to repo.localEngine.sessionStateWithLifterRevision().second)
             samRead.complete(Unit)
             awaitTrue("Sam's setting read") { repo.autoAdjustKnownForTest("u-sam") == true }
             Thread.sleep(300)
@@ -516,6 +520,14 @@ class AutoAdjustRepositoryTest {
         awaitTrue("advanced") { repo.uiStateFlow.value.currentStepIdx == 2 }
         // The engine's lifter Alex, the screen's still Sam, as the read landed
         assertEquals("u-alex" to "u-sam", liftersAtRead.get())
+        if (leftoverOverlay) {
+            // The planted overlay was still there as the read landed: ignored, not gone
+            assertNotNull(overlayAtRead.get())
+            // Over the revision it was planted at, which the engine's lifter changes have moved on from
+            val (planted, engineNow) = revisionsAtRead.get()
+            assertEquals(alexLifterRevision, planted)
+            assertTrue(planted != engineNow, "engine lifter revision $engineNow")
+        }
         Thread.sleep(300)
         // Sam's 33 lb AUTO weight never went out while Alex lifts next
         assertTrue(33.0 !in shown, "$shown")
