@@ -380,10 +380,11 @@ class AutoAdjustRepositoryTest {
     }
 
     /**
-     * Work-In: Alex logs a typed 40 lb Row set, and Sam (Auto-Adjust ON, [samAutoLb] remembered for the next step, an
-     * AUTO Bench step at 10 reps, with no Bench best) lifts next. Sam's setting can't be read while [samReadFails] is
-     * set, so Sam's weight for that step, worked out as the set is logged, is held at the lowest. [beforeAdvance]
-     * runs once the set is saved, before its advance. Returns once the step shows (the next one's index).
+     * Work-In: Alex lifts a 40 lb Row set, logged by its release, and Sam (Auto-Adjust ON, [samAutoLb] remembered for
+     * the next step, an AUTO Bench step at 10 reps, with no Bench best) lifts next. Sam's setting can't be read while
+     * [samReadFails] is set, so Sam's weight for that step, worked out as the set is logged, is held at the lowest.
+     * [beforeAdvance] runs once the set is saved, before its advance. Returns once the step shows (the next one's
+     * index).
      */
     private fun partnerLogsIntoAutoStep(
         samReadFails: AtomicBoolean,
@@ -398,12 +399,13 @@ class AutoAdjustRepositoryTest {
         startRowThenAutoBench()
         repo.setPartnerMode(true, "u-sam")
         awaitTrue("Work In") { repo.uiStateFlow.value.sessionState.partnerModeEnabled }
-        lift(reps = 10, lb = 40.0)
+        // Its 10 reps meet the goal with the Auto-Complete timer off, so the release logs the set: the hook is in
+        // place before it (a tap as well would race that log)
         repo.beforeLogSetAdvanceForTest = {
             repo.beforeLogSetAdvanceForTest = null
             beforeAdvance()
         }
-        repo.logCompletedSet(10)
+        lift(reps = 10, lb = 40.0)
         awaitTrue("advanced") { repo.uiStateFlow.value.currentStepIdx == 1 }
     }
 
@@ -564,9 +566,10 @@ class AutoAdjustRepositoryTest {
         }
         repo.setPartnerMode(true, "u-alex")
         awaitTrue("Work In") { repo.uiStateFlow.value.sessionState.partnerModeEnabled }
-        lift(reps = 10, lb = lowestLb())
         // Read once the set is logged and the rotation made Alex the engine's lifter, before the advance, while the
-        // screen's session mirror still shows Sam (this repository isn't started, so it lags)
+        // screen's session mirror still shows Sam (this repository isn't started, so it lags). Its 10 reps meet the
+        // goal with the Auto-Complete timer off, so the release logs the set: the hook is in place before it (a tap
+        // as well would race that log)
         val liftersAtRead = java.util.concurrent.atomic.AtomicReference<Pair<String, String?>>()
         val overlayAtRead = java.util.concurrent.atomic.AtomicReference<Any?>()
         val revisionsAtRead = java.util.concurrent.atomic.AtomicReference<Pair<Any?, Long>>()
@@ -580,7 +583,7 @@ class AutoAdjustRepositoryTest {
             overlayAtRead.set(field("serverLifterOverlay").get(repo))
             revisionsAtRead.set(field("serverLifterOverlayRevision").get(repo) to repo.localEngine.sessionStateWithLifterRevision().second)
         }
-        repo.logCompletedSet(10)
+        lift(reps = 10, lb = lowestLb())
         awaitTrue("rotated") { rotationWeights.isNotEmpty() }
         awaitTrue("advanced") { repo.uiStateFlow.value.currentStepIdx == 2 }
         // The engine's lifter Alex, the screen's still Sam, as the read landed
