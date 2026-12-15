@@ -19,8 +19,8 @@ export function isAssistMode(mode: string): boolean {
   return (ASSISTS as readonly string[]).includes(mode.toLowerCase());
 }
 
-/** Whether [mode], already lower case, is one of the weight modes (Standard, Eccentric, Chains, Smart Flex). */
-export const isWeightMode = (mode: string) => (WEIGHT_MODES as readonly string[]).includes(mode);
+/** Whether [mode], in any case, is one of the weight modes (Standard, Eccentric, Chains, Smart Flex). */
+export const isWeightMode = (mode: string) => (WEIGHT_MODES as readonly string[]).includes(mode.toLowerCase());
 
 /** The name shown for a live mode: an experimental mode's label ("Bell + Ecc"), else modeCombos' label. */
 export function liveModeLabel(mode: string): string {
@@ -72,8 +72,8 @@ function pickAssist(
 }
 
 /**
- * The mode a Free Lift exercise change loads: Spotter or Burnout carries over, as the kiosk's never-done rule does
- * (design D4); any other mode, experimental included, resets to Standard as before.
+ * The mode a Free Lift exercise change loads: Spotter or Burnout carries over, as the kiosk's never-done rule (D4) does
+ * (the web keeps no remembered mode, so for every exercise it loads); other modes, experimental included, go Standard.
  */
 export const freeLiftMode = (profileMode: string): DynamicMode => assistPart(profileMode) ?? 'standard';
 

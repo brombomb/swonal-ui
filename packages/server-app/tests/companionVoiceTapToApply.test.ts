@@ -175,9 +175,15 @@ describe('Companion Voice: tap to apply', () => {
     // A tap still sends the mode with its default modifier: it asks for the mode, and the mode pick (where modes
     // can't combine, the mode alone) gives it its default modifier.
     const sent: unknown[] = [];
-    executeCoachSuggestedAction(lowered, { ...handlers(), setWeightMode: (mode) => (sent.push(mode), coachModePick('standard', 0, mode, false)) });
-    expect(sent).toEqual(['eccentric']);
-    expect(coachModePick('standard', 0, 'eccentric', false)).toEqual({ mode: 'eccentric', modifierPct: 25 });
+    executeCoachSuggestedAction(lowered, {
+      ...handlers(),
+      setWeightMode: (mode) => {
+        const pick = coachModePick('standard', 0, mode, false);
+        sent.push(pick);
+        return pick;
+      },
+    });
+    expect(sent).toEqual([{ mode: 'eccentric', modifierPct: 25 }]);
   });
 
   it('checks a mode change against the dial when tapped and says the new mode\'s range', () => {

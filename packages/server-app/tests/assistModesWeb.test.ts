@@ -339,6 +339,8 @@ describe('Companion routine builder Mode and Assist selects', () => {
     expect(stepModeForModePick('chains+burnout', 'standard', true)).toBe('burnout');
     expect(stepModeForModePick('chains+burnout', 'bell_eccentric', true)).toBe('bell_eccentric');
     expect(stepModeForModePick('spotter', 'chains', false)).toBe('chains');
+    // A weight mode in any case keeps the assist.
+    expect(stepModeForModePick('burnout', 'CHAINS', true)).toBe('chains+burnout');
     expect(stepModeForAssistPick('chains', 'burnout')).toBe('chains+burnout');
     expect(stepModeForAssistPick('chains+burnout', 'spotter')).toBe('chains+spotter');
     expect(stepModeForAssistPick('chains+burnout', '')).toBe('chains');
