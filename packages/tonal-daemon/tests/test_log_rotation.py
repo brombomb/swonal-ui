@@ -155,26 +155,122 @@ def _lock_free_in_another_thread(handler):
     return result[0]
 
 
-def test_every_logging_handler_is_locked_during_the_swap_and_released_after(log_fds, monkeypatch):
+def _record_lock_state(monkeypatch, handler, names):
+    """Patch each of `names` in log_rotation.os to record (name, whether another thread could take `handler`'s lock)."""
+    seen = []
+
+    def wrap(name, real):
+        def checking(*args, **kwargs):
+            seen.append((name, _lock_free_in_another_thread(handler)))
+            return real(*args, **kwargs)
+        return checking
+
+    for name in names:
+        monkeypatch.setattr(log_rotation.os, name, wrap(name, getattr(os, name)))
+    return seen
+
+
+def test_only_the_switch_holds_the_logging_handlers_locks_not_the_file_operations(log_fds, monkeypatch):
+    # The heartbeat watchdog logs its warning before it sends WEIGHT OFF: a rotation must not hold that up while the
+    # filesystem creates, links, renames or removes files. Only the dup2s hold every handler's lock, so no record is
+    # split across the two files.
     log, out, err = log_fds
+    Path(log_rotation.previous_path(str(log))).write_bytes(b"left by a killed rotation\n")
+    Path(rotated_path(str(log))).write_bytes(b"the previous backup\n")
     handler = logging.StreamHandler(io.StringIO())
     victim = logging.getLogger("test-log-rotation-locks")
     victim.addHandler(handler)
-    seen = []
-    real_replace = os.replace
+    seen = _record_lock_state(monkeypatch, handler, ["open", "link", "replace", "unlink", "dup2"])
 
-    def checking_replace(src, dst):
-        # Another thread can't take the lock while the descriptors move: no record is split across the two files.
-        seen.append(_lock_free_in_another_thread(handler))
-        return real_replace(src, dst)
+    class FlushProbe:  # a buffered stream on stderr, as sys.stderr is
+        def fileno(self):
+            return err
 
-    monkeypatch.setattr(log_rotation.os, "replace", checking_replace)
+        def flush(self):
+            seen.append(("flush", _lock_free_in_another_thread(handler)))
+
     try:
-        assert rotate_stdio_log(str(log), CAP, fds=(out, err), streams=[]) is True
-        assert seen == [False, False]
-        assert _lock_free_in_another_thread(handler), "released after the swap"
+        assert rotate_stdio_log(str(log), CAP, fds=(out, err), streams=[FlushProbe()]) is True
+        assert _lock_free_in_another_thread(handler), "released after the switch"
     finally:
         victim.removeHandler(handler)
+
+    names = [name for name, _ in seen]
+    start = names.index("flush")
+    assert names[start:start + 3] == ["flush", "dup2", "dup2"], names
+    assert {"open", "link", "replace"} <= set(names[:start]) and names[start + 3:] == ["unlink"], names
+    assert not any(free for _, free in seen[start:start + 3]), seen
+    assert all(free for _, free in seen[:start] + seen[start + 3:]), seen
+    assert not Path(log_rotation.previous_path(str(log))).exists()
+
+
+def test_a_record_logged_while_the_files_move_goes_to_the_old_file_whole(log_fds, monkeypatch):
+    # Another thread logs while the rotation renames: it isn't held up, and its record lands in the old file (LOG.1).
+    log, out, err = log_fds
+    handler = logging.StreamHandler(os.fdopen(os.dup(err), "w", buffering=1))
+    victim = logging.getLogger("test-log-rotation-meanwhile")
+    victim.addHandler(handler)
+    victim.propagate = False
+    real_replace = os.replace
+
+    def logging_replace(src, dst):
+        if src.endswith(".new"):
+            t = threading.Thread(target=victim.warning, args=("Heartbeat missed meanwhile",))
+            t.start()
+            t.join(timeout=5)
+            assert not t.is_alive(), "the record waited on the rotation"
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(log_rotation.os, "replace", logging_replace)
+    try:
+        assert rotate_stdio_log(str(log), CAP, fds=(out, err), streams=[]) is True
+    finally:
+        victim.removeHandler(handler)
+        victim.propagate = True
+        handler.close()
+    assert Path(rotated_path(str(log))).read_text().endswith("x\nHeartbeat missed meanwhile\n")
+    assert log.read_bytes() == b""
+
+
+def test_no_file_is_touched_if_stderr_is_not_on_the_log_by_the_time_the_files_would_move(log_fds, tmp_path):
+    # rotate_stdio_log checked stderr first; if it was moved before the helper's own check, nothing is created.
+    log, out, err = log_fds
+    other = tmp_path / "elsewhere.log"
+    fd = os.open(str(other), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    os.dup2(fd, err)
+    os.close(fd)
+
+    assert log_rotation._move_stdio_to_new_file(str(log), str(log), (out, err), [], rename=True) is False
+
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["daemon.log", "elsewhere.log"]
+    assert _ino(out) == _ino(log)
+
+
+def test_a_rotation_moves_nothing_if_stderr_moved_before_the_locks_were_taken(log_fds, monkeypatch, tmp_path):
+    # The check under the locks: between the first check and the locks, stderr was put on another file. The new log is
+    # already in place by then (the renames run before the locks); the fds are left where they are and LOG.1.prev kept.
+    log, out, err = log_fds
+    old = _ino(log)
+    previous = Path(log_rotation.previous_path(str(log)))
+    Path(rotated_path(str(log))).write_bytes(b"the previous backup\n")
+    other = tmp_path / "elsewhere.log"
+
+    class MovingHandler:
+        def acquire(self):
+            fd = os.open(str(other), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+            os.dup2(fd, err)
+            os.close(fd)
+
+        def release(self):
+            pass
+
+    monkeypatch.setattr(log_rotation, "_all_handlers", lambda: [MovingHandler()])
+    assert rotate_stdio_log(str(log), CAP, fds=(out, err), streams=[]) is False
+
+    assert _ino(out) == old == _ino(rotated_path(str(log))), "nothing moved: stdout still on the old file, now LOG.1"
+    assert _ino(err) == _ino(other)
+    assert log.read_bytes() == b""
+    assert previous.read_bytes() == b"the previous backup\n", "kept: no rotation completed"
 
 
 def test_the_new_file_is_opened_close_on_exec_with_the_shells_mode_and_closed_after(log_fds, monkeypatch):
@@ -663,26 +759,19 @@ def test_what_a_stream_buffered_before_reattaching_goes_to_the_backup(log_fds, m
     assert log.read_text() == "after\n"
 
 
-def test_every_logging_handler_is_locked_while_reattaching(log_fds, monkeypatch):
+def test_reattaching_opens_the_log_without_the_locks_and_switches_under_them(log_fds, monkeypatch):
     log, out, err = log_fds
     _strand_on_the_backup(log, out, err, monkeypatch)
     handler = logging.StreamHandler(io.StringIO())
     victim = logging.getLogger("test-log-rotation-reattach-locks")
     victim.addHandler(handler)
-    seen = []
-    real_open = os.open
-
-    def checking_open(path, flags, mode=0o777):
-        seen.append(_lock_free_in_another_thread(handler))
-        return real_open(path, flags, mode)
-
-    monkeypatch.setattr(log_rotation.os, "open", checking_open)
+    seen = _record_lock_state(monkeypatch, handler, ["open", "dup2"])
     try:
         assert reattach_stdio_log(str(log), fds=(out, err), streams=[]) is True
-        assert seen == [False]
         assert _lock_free_in_another_thread(handler), "released after"
     finally:
         victim.removeHandler(handler)
+    assert seen == [("open", True), ("dup2", False), ("dup2", False)], seen
 
 
 def test_the_rotator_reattaches_once_the_filesystem_recovers_and_warns_once_meanwhile(log_fds, monkeypatch, caplog):
@@ -728,7 +817,8 @@ def test_the_rotator_reattaches_once_the_filesystem_recovers_and_warns_once_mean
 
 
 def test_reattaching_does_nothing_if_stderr_moved_before_the_locks_were_taken(log_fds, monkeypatch, tmp_path):
-    # The check under the locks: between the first check and the locks, stderr was put on another file.
+    # The check under the locks: between the first check and the locks, stderr was put on another file. The log was
+    # opened (created, empty) before the locks; nothing is put on it.
     log, out, err = log_fds
     backup = _strand_on_the_backup(log, out, err, monkeypatch)
     other = tmp_path / "elsewhere.log"
@@ -745,7 +835,8 @@ def test_reattaching_does_nothing_if_stderr_moved_before_the_locks_were_taken(lo
     monkeypatch.setattr(log_rotation, "_all_handlers", lambda: [MovingHandler()])
     assert reattach_stdio_log(str(log), fds=(out, err), streams=[]) is False
     assert _ino(out) == _ino(backup), "nothing moved"
-    assert not log.exists()
+    assert _ino(err) == _ino(other)
+    assert log.read_bytes() == b""
 
 
 def test_a_new_stranded_streak_is_warned_about_again(monkeypatch, caplog):
@@ -1028,7 +1119,7 @@ def test_librespots_log_is_rotated_where_it_is_written(tmp_path):
     f = open(path, "a")  # noqa: SIM115 - the bridge replaces it as it rotates
     lines = [f"librespot line {i:03d}" for i in range(30)]
     for line in lines:
-        f = bridge._write_log_line(f, line)
+        f = _write_line(bridge, f, line)
         assert f is not None and not f.closed
     f.close()
 
@@ -1038,6 +1129,150 @@ def test_librespots_log_is_rotated_where_it_is_written(tmp_path):
     kept = (Path(rotated_path(str(path))).read_text() + path.read_text()).splitlines()
     assert kept == lines[-len(kept):]
     assert len(kept) > 5
+
+
+def _bridge_whose_rotation_waits(tmp_path, monkeypatch):
+    """A bridge with a 100-byte cap whose rotations (rename_and_reopen) wait for `release` once they have started.
+    Returns (path, bridge, started, release, threads, results): the thread each rotation ran on, and what it returned."""
+    path = tmp_path / "swonal-librespot.log"
+    bridge = LibrespotBridge(log_path=str(path), mock_mode=True)
+    bridge.log_max_bytes = 100
+    started, release, threads, results = threading.Event(), threading.Event(), [], []
+    real = librespot_bridge_module.rename_and_reopen
+
+    def waiting_rename_and_reopen(*args, **kwargs):
+        threads.append(threading.current_thread())
+        started.set()
+        assert release.wait(10), "never released"
+        results.append(real(*args, **kwargs))
+        return results[-1]
+
+    monkeypatch.setattr(librespot_bridge_module, "rename_and_reopen", waiting_rename_and_reopen)
+    return path, bridge, started, release, threads, results
+
+
+def test_librespots_rotation_runs_off_the_event_loop_and_keeps_every_line_in_order(tmp_path, monkeypatch):
+    # The event loop also sends every WEIGHT OFF: while a rotation creates, links, renames and removes files, the loop
+    # must keep running. The rotation runs in a worker thread, and the pump waits for it before the next line.
+    path, bridge, started, release, threads, _results = _bridge_whose_rotation_waits(tmp_path, monkeypatch)
+    lines = [f"librespot line {i:03d}" for i in range(30)]
+
+    async def scenario():
+        loop_thread = threading.current_thread()
+        ticks = []
+
+        async def other_work():  # stands in for the telemetry loop and a WEIGHT OFF request
+            while not release.is_set():
+                ticks.append(1)
+                await asyncio.sleep(0.005)
+
+        f = open(path, "a")  # noqa: SIM115, ASYNC230 - the bridge replaces it as it rotates
+        other = asyncio.ensure_future(other_work())
+        for line in lines:
+            writing = asyncio.ensure_future(bridge._write_log_line(f, line))
+            if not release.is_set() and await asyncio.get_running_loop().run_in_executor(None, started.wait, 0.05):
+                before = len(ticks)
+                await asyncio.sleep(0.05)
+                assert len(ticks) > before, "the event loop ran while the rotation was in its thread"
+                assert not writing.done(), "the pump waits for the rotation"
+                release.set()
+            f = await writing
+        f.close()
+        await other
+        return loop_thread
+
+    try:
+        loop_thread = asyncio.run(scenario())
+    finally:
+        release.set()  # a failed assertion must not leave the rotation's thread waiting
+
+    assert threads and all(t is not loop_thread for t in threads), threads
+    kept = (Path(rotated_path(str(path))).read_text() + path.read_text()).splitlines()
+    assert kept == lines[-len(kept):] and len(kept) > 5, kept
+
+
+def test_a_pump_cancelled_during_its_rotation_waits_it_out_and_the_next_one_opens_the_new_log(tmp_path, monkeypatch):
+    # A librespot restart cancels the pump (it isn't awaited). The rotation's thread can't be stopped: the cancelled
+    # pump closes the file the rotation leaves only once it has returned, and the next pump opens the log only then.
+    path, bridge, started, release, _threads, results = _bridge_whose_rotation_waits(tmp_path, monkeypatch)
+    path.write_text("x" * 99 + "\n")
+    opened = []
+    real_open = open
+
+    def recording_open(*args, **kwargs):
+        f = real_open(*args, **kwargs)
+        opened.append(f)
+        return f
+
+    async def scenario():
+        old = real_open(path, "a")  # closed by the rotation
+        pump = asyncio.ensure_future(bridge._write_log_line(old, "the line that fills it"))
+        try:
+            return await checks(old, pump)
+        finally:
+            release.set()
+
+    async def checks(old, pump):
+        assert await asyncio.get_running_loop().run_in_executor(None, started.wait, 5)
+        pump.cancel()
+        await asyncio.sleep(0.02)
+        assert not pump.done(), "held until the rotation's thread returns"
+        monkeypatch.setattr(librespot_bridge_module, "open", recording_open, raising=False)
+        next_pump = asyncio.ensure_future(bridge._write_log_line(None, "the next pump's first line"))
+        await asyncio.sleep(0.02)
+        assert opened == [], "the next pump waits for the rotation before it opens the log"
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await pump
+        f = await next_pump
+        f.close()
+        return old
+
+    try:
+        old = asyncio.run(scenario())
+    finally:
+        release.set()
+
+    assert old.closed
+    [(new, rotated)] = results
+    assert rotated and new.closed, "the cancelled pump closed the file its rotation opened"
+    [f] = opened
+    assert f.closed
+    assert Path(rotated_path(str(path))).read_text() == "x" * 99 + "\nthe line that fills it\n"
+    assert path.read_text() == "the next pump's first line\n"
+    assert not Path(log_rotation.replacement_path(str(path))).exists()
+
+
+def test_the_event_loop_can_shut_down_while_a_pump_waits_out_its_rotation(tmp_path, monkeypatch):
+    # The daemon's shutdown (asyncio.run ending) cancels every task, the pump among them, while its rotation's thread
+    # runs. The pump must end once that thread returns, not spin or hang, and close the file the rotation left open.
+    path, bridge, started, release, _threads, results = _bridge_whose_rotation_waits(tmp_path, monkeypatch)
+    path.write_text("x" * 99 + "\n")
+    outcome = []
+
+    async def scenario():
+        old = open(path, "a")  # noqa: SIM115, ASYNC230 - closed by the rotation
+        asyncio.ensure_future(bridge._write_log_line(old, "the line that fills it"))
+        assert await asyncio.get_running_loop().run_in_executor(None, started.wait, 5)
+        threading.Timer(0.1, release.set).start()  # the rotation returns while the loop shuts down
+
+    def run():
+        asyncio.run(scenario())
+        outcome.append("ended")
+
+    runner = threading.Thread(target=run, daemon=True)  # a spinning loop must fail the test, not hang it
+    runner.start()
+    runner.join(10)
+    release.set()
+    assert outcome == ["ended"], "the event loop's shutdown waited out the rotation and ended"
+    [(new, rotated)] = results
+    assert rotated and new.closed
+    assert Path(rotated_path(str(path))).read_text() == "x" * 99 + "\nthe line that fills it\n"
+
+
+def _write_line(bridge, f, line):
+    """bridge._write_log_line, run to its end on an event loop of its own (it awaits a rotation's worker thread)."""
+    return asyncio.run(bridge._write_log_line(f, line))
 
 
 class _Clock:
@@ -1074,7 +1309,7 @@ def _bridge_with_failing_renames(tmp_path, monkeypatch, fail_times):
 
 def _write(bridge, f, lines):
     for line in lines:
-        f = bridge._write_log_line(f, line)
+        f = _write_line(bridge, f, line)
     return f
 
 
@@ -1381,9 +1616,9 @@ def test_librespots_log_that_opened_but_cannot_be_written_is_warned_about_once(t
     f = FullDisk(open(path, "a"))  # noqa: SIM115 - closed below
     with caplog.at_level(logging.INFO):
         for i in range(3):
-            assert bridge._write_log_line(f, f"lost {i}") is f
+            assert _write_line(bridge, f, f"lost {i}") is f
         f.full = False
-        bridge._write_log_line(f, "written")
+        _write_line(bridge, f, "written")
     f.close()
 
     messages = [r.getMessage() for r in caplog.records]
@@ -1410,7 +1645,7 @@ def test_librespots_log_at_its_cap_is_rotated_even_while_its_writes_fail(tmp_pat
             return getattr(self._real, name)
 
     f = FlushFails(open(path, "a"))  # noqa: SIM115 - the rotation closes it
-    new = bridge._write_log_line(f, "line")
+    new = _write_line(bridge, f, "line")
     try:
         assert new is not f and not new.closed, "rotated to a new file"
         assert Path(rotated_path(str(path))).read_text().startswith("x" * 99 + "\n")
@@ -1433,11 +1668,11 @@ def test_librespots_log_is_written_again_only_once_a_line_reached_it(tmp_path, m
 
     monkeypatch.setattr(librespot_bridge_module, "open", opening_a_file_that_fails_first, raising=False)
     with caplog.at_level(logging.INFO):
-        f = bridge._write_log_line(None, "lost")
+        f = _write_line(bridge, None, "lost")
         assert f is not None, "opened"
         assert bridge._log_unwritable, "not written yet"
         assert f"{path} is written again" not in [r.getMessage() for r in caplog.records]
-        f = bridge._write_log_line(f, "written")
+        f = _write_line(bridge, f, "written")
     f.close()
     assert not bridge._log_unwritable
     assert [r.getMessage() for r in caplog.records].count(f"{path} is written again") == 1

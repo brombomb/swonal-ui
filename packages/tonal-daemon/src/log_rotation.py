@@ -132,20 +132,25 @@ def _move_stdio_to_new_file(
 ) -> bool:
     """Put a newly opened `path` on those of `fds` that write to the file at `on_path`.
 
-    Every logging handler's lock is held from before the flush to after the dup2, so no record is
-    written while the descriptors move and none is split across the two files. Under the locks the
-    last of `fds` (stderr) is checked again to be the file at `on_path`; if it no longer is, nothing
-    happens and False is returned. Of `streams` (default: sys.stdout and sys.stderr), those on a
-    moved descriptor are flushed first, so what they buffered goes to the old file; others are not
-    touched (a stdout on a stalled pipe must not hold every handler's lock).
+    The file operations (creating or opening the new file, the renames, removing LOG.1.prev) run
+    without any logging handler's lock, so a thread that logs meanwhile is not held up by the
+    filesystem: the heartbeat watchdog logs its warning before it sends WEIGHT OFF. Records written
+    meanwhile go on into the old file. Only the switch holds every handler's lock (_switch_fds): the
+    last of `fds` (stderr) is checked again to be the old file, then `streams` (default: sys.stdout and
+    sys.stderr) on a moved descriptor are flushed, so what they buffered goes to the old file (others
+    are not touched: a stdout on a stalled pipe must not hold every handler's lock), and the new file
+    is dup2'd onto the moved descriptors. So no record is written while the descriptors move and none
+    is split across the two files. If stderr is no longer on the old file under the locks, nothing is
+    moved and False is returned (after a rename, the new `path` is then in place with no fd on it).
 
     With `rename` (`on_path` is then `path`), the log is rotated: the new file is created first, as
     LOG.new, then put in place by _rename_into_place (`path` stays present throughout), and LOG.1.prev
     is removed only once the new file is on the fds. A failure in those file operations leaves `path`
     where it was and the previous LOG.1 kept (as LOG.1, or as LOG.1.prev if putting it back failed
-    too; see _rename_into_place). A dup2 that fails after the new file is in place (EBADF,
-    say) can't be undone: the fds not yet moved go on writing to LOG.1 until a later check reattaches
-    them (reattach_stdio_log), and LOG.1.prev is kept. Raises OSError if any of that fails.
+    too; see _rename_into_place). Once the new file is in place, the fds are still on the old one,
+    now LOG.1: if they aren't moved (a dup2 that fails, EBADF say, or stderr moved meanwhile), the fds
+    not yet moved go on writing to LOG.1 until a later check reattaches them (reattach_stdio_log), and
+    LOG.1.prev is kept. Raises OSError if any of that fails.
     """
     try:
         on_disk = os.stat(on_path)
@@ -158,15 +163,46 @@ def _move_stdio_to_new_file(
                 targets.append(fd)
         except OSError:
             pass
+    if fds[-1] not in targets:
+        return False
     if streams is None:
         streams = [s for s in (sys.stdout, sys.stderr) if s is not None]
+    new_path = replacement_path(path) if rename else path
+    # Not inherited by child processes (PEP 446), and closed below once it is on the fds.
+    if rename:
+        new_fd = _create_new_log(new_path)
+    else:
+        new_fd = os.open(new_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, LOG_FILE_MODE)
+    try:
+        if rename:
+            _rename_into_place(path, new_path)
+        moved = _switch_fds(new_fd, on_disk, fds[-1], targets, streams)
+    finally:
+        os.close(new_fd)
+    if rename and moved:
+        # Only once the fds are on the new log: after a failed dup2 output still goes to LOG.1,
+        # so the backup before it is kept too.
+        _remove_quietly(previous_path(path))
+    return moved
+
+
+def _switch_fds(
+    new_fd: int,
+    old: os.stat_result,
+    stderr_fd: int,
+    targets: Sequence[int],
+    streams: Iterable[TextIO],
+) -> bool:
+    """Under every logging handler's lock: if `stderr_fd` is still on `old`, flush those of `streams`
+    on `targets` and dup2 `new_fd` onto `targets`. Returns whether it did. Only these, no file
+    operation, hold the locks. Raises OSError if a dup2 fails."""
     handlers = _all_handlers()
     for handler in handlers:
         handler.acquire()
     try:
-        # Again under the locks: the file may have been rotated or replaced since the caller's check.
+        # Again under the locks: stderr may have been moved since the first check.
         try:
-            if not _same_file(os.fstat(fds[-1]), os.stat(on_path)):
+            if not _same_file(os.fstat(stderr_fd), old):
                 return False
         except OSError:
             return False
@@ -176,23 +212,8 @@ def _move_stdio_to_new_file(
                     stream.flush()
             except (OSError, ValueError, AttributeError):
                 pass
-        new_path = replacement_path(path) if rename else path
-        # Not inherited by child processes (PEP 446), and closed below once it is on the fds.
-        if rename:
-            new_fd = _create_new_log(new_path)
-        else:
-            new_fd = os.open(new_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, LOG_FILE_MODE)
-        try:
-            if rename:
-                _rename_into_place(path, new_path)
-            for fd in targets:
-                os.dup2(new_fd, fd)
-        finally:
-            os.close(new_fd)
-        if rename:
-            # Only once the fds are on the new log: after a failed dup2 output still goes to LOG.1,
-            # so the backup before it is kept too.
-            _remove_quietly(previous_path(path))
+        for fd in targets:
+            os.dup2(new_fd, fd)
     finally:
         for handler in reversed(handlers):
             handler.release()
@@ -287,7 +308,8 @@ def rotate_stdio_log(
     """Rotate `path` if the last of `fds` (stderr) writes to it and it has reached `cap` bytes.
 
     Returns True if it rotated: `path` made LOG.1 and a new `path` put on those of `fds` that wrote to
-    it, under every logging handler's lock (see _move_stdio_to_new_file). Raises OSError if a step
+    it; only that switch holds every logging handler's lock, the file operations don't (see
+    _move_stdio_to_new_file). Raises OSError if a step
     fails. If a file operation failed (creating, linking or renaming), `path` and the fds are where
     they were and the previous LOG.1 is kept (at LOG.1.prev if putting it back failed too). If only a
     dup2 failed, after the new `path` was in place, the fds it didn't move still write to LOG.1 (the
