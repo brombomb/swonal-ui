@@ -7,7 +7,7 @@ import java.io.File
 
 /**
  * Unit tests can't run History's views, so this guards the chart's wiring in the source: it sits right under
- * the score card, and it reuses the exercise chart's view rather than a copy.
+ * the score card, and it reuses the exercise chart's view (with its quiet selection) rather than a copy.
  */
 class StrengthChartSourceTest {
     private fun source(name: String): String =
@@ -25,7 +25,8 @@ class StrengthChartSourceTest {
     @Test
     fun `the section draws with ExerciseChartView and declares no chart view of its own`() {
         val section = source("StrengthChartSection.kt")
-        assertEquals(1, Regex("""ExerciseChartView\(ctx, p\)""").findAll(section).count())
+        assertEquals(1, Regex("""ExerciseChartView\(""").findAll(section).count())
+        assertEquals(1, Regex("""ExerciseChartView\(ctx, p, quietSelection = true\)""").findAll(section).count())
         // A class declaration line ("class X", "private class X", "inner class X", ...), not the word in a comment.
         val classDecl = Regex("""^\s*(\w+\s+)*class\s+\w""", RegexOption.MULTILINE)
         assertFalse(classDecl.containsMatchIn(section), "no class of its own, so no View subclass")

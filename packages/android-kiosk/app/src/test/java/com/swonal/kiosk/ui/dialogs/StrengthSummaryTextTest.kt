@@ -1,5 +1,6 @@
 package com.swonal.kiosk.ui.dialogs
 
+import com.swonal.kiosk.strength.StrengthGroup
 import com.swonal.kiosk.strength.StrengthPoint
 import com.swonal.kiosk.strength.StrengthRegion
 import com.swonal.kiosk.strength.StrengthReport
@@ -22,7 +23,10 @@ import java.util.Locale
 class StrengthSummaryTextTest {
 
     private fun point(sessionId: String, startedMs: Long, overall: Int) =
-        StrengthPoint(sessionId, startedMs, StrengthScore(overall, mapOf(StrengthRegion.UPPER to overall), emptyMap()))
+        StrengthPoint(
+            sessionId, startedMs, StrengthScore(overall, mapOf(StrengthRegion.UPPER to overall), mapOf(StrengthGroup.CHEST to overall)),
+            setOf(StrengthGroup.CHEST)
+        )
 
     private val history = listOf(
         point("s-1", 1_000L, 500),
