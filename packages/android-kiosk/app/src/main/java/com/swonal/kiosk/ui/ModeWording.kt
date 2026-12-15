@@ -66,10 +66,11 @@ internal object ModeWording {
 
     /** What a combined mode's [assist] adds to its weight mode's description. */
     private fun assistSentence(assist: String?): String = when (assist) {
-        "spotter" -> " • Spotter: lighter if you stall"
-        "burnout" -> " • Burnout: lighter as you fatigue"
+        "spotter" -> " • Spotter: may lighten if you stall"
+        "burnout" -> " • Burnout: may lighten as you fatigue"
         else -> ""
     }
+
     /** The mode whose load [mode] has: a combined mode's weight mode, else [mode] itself. */
     private fun loadMode(mode: String): String = if (ModeCombos.isComposite(mode)) ModeCombos.weightPart(mode) else mode
 }
