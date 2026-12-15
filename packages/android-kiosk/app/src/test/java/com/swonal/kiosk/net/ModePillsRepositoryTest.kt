@@ -387,6 +387,26 @@ class ModePillsRepositoryTest {
     }
 
     @Test
+    fun `only a pick that would have combined reads the daemon's health again`() = withRepo {
+        val before = healthReads()
+        // Without combined modes none of these would have combined: Standard from Spotter, the lit Spotter, Burnout
+        // from Standard. Each one's send has reached the daemon before the next tap.
+        listOf(Triple("spotter", 0, "standard"), Triple("spotter", 0, "spotter"), Triple("standard", 0, "burnout"))
+            .forEachIndexed { i, (shown, pct, pill) ->
+                daemonShows(shown, pct)
+                repo.setDynamicMode(pill)
+                awaitWeightSends(i + 1)
+            }
+        // Burnout from Chains would have been chains+burnout: that one reads /health, once.
+        daemonShows("chains", 60)
+        repo.setDynamicMode("burnout")
+        awaitWeightSends(4)
+        withTimeout(AWAIT_MS) { while (healthReads() == before) delay(10) }
+        assertEquals(before + 1, healthReads())
+        assertEquals(listOf("standard 0%", "spotter 0%", "burnout 0%", "burnout 0%"), weightSends())
+    }
+
+    @Test
     fun `a daemon that says false, or whose health can't be read, is taken as one without combined modes`() = withRepo {
         readHealth(COMPOSITE_HEALTH) { it.compositeModesSupported }
         readHealth("""{"composite_modes":false}""") { !it.compositeModesSupported }

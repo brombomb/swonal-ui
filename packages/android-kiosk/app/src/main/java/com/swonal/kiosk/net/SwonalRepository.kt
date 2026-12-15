@@ -128,7 +128,8 @@ data class KioskUiState(
     /**
      * True only while the daemon's last `/health` read said it can run a combined mode
      * (`composite_modes: true`); false before any read, after one that failed, from an older daemon,
-     * and from when the local daemon disconnects until a read says true again.
+     * and from when the local daemon disconnects until a read says true again (a read started before
+     * the disconnect can still land after it: the flag isn't tied to a socket).
      */
     val compositeModesSupported: Boolean = false,
     val musicProviders: List<MusicProviderInfo> = emptyList(),
@@ -5790,9 +5791,10 @@ class SwonalRepository(
      * one shown, at the weight shown, allowed while engaged like the lifter's other buttons. A weight
      * pill keeps the assist, an assist pill turns it on or off. Combining is available while the
      * daemon says it runs combined modes ([KioskUiState.compositeModesSupported]) or one is shown
-     * (normally one the daemon took). Where it isn't (or an experimental mode is shown), every pill gives its own mode
-     * alone, exactly as before combined modes (Standard turns Spotter off), and a pick that would have
-     * combined reads `/health` again. Nothing is sent for an experimental mode while they're off.
+     * (normally one the daemon took). Where it isn't (or an experimental mode is shown), every pill
+     * gives its own mode alone, exactly as before combined modes (Standard turns Spotter off), and a
+     * pick that would have combined reads `/health` again. Nothing is sent for an experimental mode
+     * while they're off.
      */
     fun setDynamicMode(mode: String) {
         changeMode(mode, toggle = true)
@@ -5800,8 +5802,9 @@ class SwonalRepository(
 
     /**
      * Turns [assist] (Spotter or Burnout; anything else is ignored) on with the weight mode shown,
-     * replacing the other assist, and never turns it off: VBT "Enable Spotter". Where it can't combine
-     * (see [setDynamicMode]) it is the assist alone, as before combined modes.
+     * replacing the other assist, and never turns it off: VBT "Enable Spotter". Sends nothing when that
+     * assist is on already. Where it can't combine (see [setDynamicMode]) it is the assist alone, as
+     * before combined modes.
      */
     fun setAssist(assist: String) {
         if (assist.lowercase(Locale.US) in ModeCombos.ASSISTS) changeMode(assist, toggle = false)
@@ -5829,9 +5832,9 @@ class SwonalRepository(
         // setAssist with that assist on already: nothing to change.
         if (!toggle && next == shown) return
         val targetPct = if (canCombine && combined != null) {
-            ModePills.modifierPct(current.profileMode, current.modifierPct, next, norm)
+            ModePills.modifierPct(shown, current.modifierPct, next, norm)
         } else {
-            ModePills.alonePct(current.profileMode, current.modifierPct, next)
+            ModePills.alonePct(shown, current.modifierPct, next)
         }
         setWeight(current.targetWeightLb, next, targetPct, allowWhileEngaged = true)
     }

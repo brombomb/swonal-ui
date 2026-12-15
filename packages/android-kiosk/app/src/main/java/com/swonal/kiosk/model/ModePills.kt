@@ -34,8 +34,8 @@ internal object ModePills {
     /**
      * The modifier % to send with [next], tapped on [tapped], from [shown] at [shownPct]. A new
      * weight part takes [next]'s default. An assist tap (on, swapped or off) keeps [shownPct]
-     * exactly (within [next]'s cap), 0 included, never raised. The lit weight pill again keeps [shownPct] (clamped for
-     * [next]) when it is above 0, else the default, as main's mode buttons do.
+     * exactly (within [next]'s cap), 0 included, never raised. The lit weight pill again keeps
+     * [shownPct] (clamped for [next]) when it is above 0, else the default, as main's mode buttons do.
      */
     fun modifierPct(shown: String, shownPct: Int, next: String, tapped: String): Int = when {
         ModeCombos.weightPart(shown) != ModeCombos.weightPart(next) -> Units.dynamicModeDefaultPct(next)
@@ -44,7 +44,10 @@ internal object ModePills {
         else -> Units.dynamicModeDefaultPct(next)
     }
 
-    /** The modifier % for [mode] picked alone, as before combined modes: [shownPct] (clamped) only when above 0 and [mode] is [shown] again, else its default. */
+    /**
+     * The modifier % for [mode] picked alone, as before combined modes: [shownPct] (clamped) only
+     * when it is above 0 and [mode] is [shown] again, else [mode]'s default.
+     */
     fun alonePct(shown: String, shownPct: Int, mode: String): Int =
         if (shownPct > 0 && shown.equals(mode, ignoreCase = true)) Units.clampModifierPctForMode(mode, shownPct)
         else Units.dynamicModeDefaultPct(mode)
