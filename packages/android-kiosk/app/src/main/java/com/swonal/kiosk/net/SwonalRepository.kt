@@ -1183,6 +1183,12 @@ class SwonalRepository(
      */
     private var awardCueJob: Job? = null
     /**
+     * Held for a newer card's cancel and emit, and for an award cue's own emit, so a cue whose delay
+     * is already over is emitted before the newer card or not at all, never after it. (One already
+     * playing plays to its end.)
+     */
+    private val awardCueLock = Any()
+    /**
      * A routine step whose set was logged but that could not advance: the weight didn't read off,
      * or a step, exercise or workout change asked for meanwhile is still waiting for it. While that
      * step is shown with the lifter who logged it active, no log path (the button, the Auto-Complete
@@ -1543,8 +1549,10 @@ class SwonalRepository(
     /** The awards a logged set earned, checked and celebrated after [logSetMutex] is released. */
     internal val awardCelebrations = AwardCelebrations.of(localDb, scope, uiStateFlow) {
         // An older card's award sound still waiting must not follow this card on screen.
-        awardCueJob?.cancel()
-        _effectsFlow.tryEmit(KioskEffect.CelebratePr(it))
+        synchronized(awardCueLock) {
+            awardCueJob?.cancel()
+            _effectsFlow.tryEmit(KioskEffect.CelebratePr(it))
+        }
         scheduleAwardCue(it)
     }
     private val experimentalSyncMutex = Mutex()
@@ -3746,7 +3754,10 @@ class SwonalRepository(
         val wait = RepCuePolicy.awardCueDelayMs(monotonicNowMs(), last?.dueAtMs ?: -1L, last?.pr == true)
         awardCueJob = scope.launch {
             delay(wait)
-            _effectsFlow.tryEmit(KioskEffect.PlayCue(cue))
+            // A newer card's cancel may land after the delay: checked under the lock it takes.
+            synchronized(awardCueLock) {
+                if (isActive) _effectsFlow.tryEmit(KioskEffect.PlayCue(cue))
+            }
         }
     }
 

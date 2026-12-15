@@ -1353,7 +1353,6 @@ class MainActivity : AppCompatActivity() {
                     repo.telemetryFlow.collect { frame ->
                         renderTelemetryHotPath(frame, repo.uiStateFlow.value)
                         val engagedNow = frame.weightEnabled || repo.isWeightCurrentlyEngaged()
-                        stepCelebrationAsideIfLifting(frame, engagedNow)
                         onWeightObserved(engagedNow)
                         if (engagedNow) {
                             profileMenu?.dismiss()
@@ -1366,6 +1365,8 @@ class MainActivity : AppCompatActivity() {
                             maybeShowPendingWorkoutSummary()
                         }
                         lastObservedWeightEngaged = engagedNow
+                        // After the weight's own dismissals above, so nothing here can hold them up.
+                        stepCelebrationAsideIfLifting(frame, engagedNow)
                     }
                 }
 

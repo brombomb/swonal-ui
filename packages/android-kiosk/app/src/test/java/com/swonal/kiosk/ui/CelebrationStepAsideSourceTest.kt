@@ -37,14 +37,18 @@ class CelebrationStepAsideSourceTest {
     @Test
     fun `every telemetry frame checks for a lift, which hides the pop-up and stops its sound (T1, T3)`() {
         val collector = main.substringAfter("repo.telemetryFlow.collect { frame ->").substringBefore("\n                    }\n")
-        // With the weight as any telemetry has it (both streams), on every frame.
+        // With the weight as any telemetry has it (both streams), on every frame, and last: the
+        // weight's own dismissals (menus, the summary) run first, so nothing here can hold them up.
+        assertTrue(collector.contains("val engagedNow = frame.weightEnabled || repo.isWeightCurrentlyEngaged()"), collector)
         assertTrue(
-            collector.contains(
-                "val engagedNow = frame.weightEnabled || repo.isWeightCurrentlyEngaged()\n" +
+            collector.trimEnd().endsWith(
+                "lastObservedWeightEngaged = engagedNow\n" +
+                    "                        // After the weight's own dismissals above, so nothing here can hold them up.\n" +
                     "                        stepCelebrationAsideIfLifting(frame, engagedNow)"
             ),
             collector
         )
+        assertTrue(collector.indexOf("dismissWorkoutSummaryForWeight()") in 0 until collector.indexOf("stepCelebrationAsideIfLifting"), collector)
         val aside = body("private fun stepCelebrationAsideIfLifting(frame: TelemetryFrame, weightOn: Boolean) {")
         assertTrue(aside.contains("val replayed = frame.snapshot || frame.linkLost"), aside)
         // Motion is noted on every frame (for "mid-rep"), the lift checked only while a pop-up shows.

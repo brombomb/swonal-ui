@@ -809,4 +809,33 @@ class AwardCelebrationTest {
         assertEquals(listOf(SwonalSoundEngine.Cue.PERSONAL_RECORD, SwonalSoundEngine.Cue.AWARD_SMALL), played.map { it.first })
         assertTrue(played[1].second - played[0].second >= RepCuePolicy.AWARD_AFTER_PR_MS - 20, "played: $played")
     }
+
+    @Test
+    fun `a newer card's cancel and an award sound's emit take one lock, so a cancelled sound never follows it`() {
+        // A race can't be timed in a unit test, so this pins the wiring: the cancel and the newer card's
+        // emit, and the award sound's own emit (checking it wasn't cancelled), all under awardCueLock.
+        val repo = File("src/main/java/com/swonal/kiosk/net/SwonalRepository.kt").readText().replace("\r\n", "\n")
+        assertTrue(
+            repo.contains(
+                "        synchronized(awardCueLock) {\n" +
+                    "            awardCueJob?.cancel()\n" +
+                    "            _effectsFlow.tryEmit(KioskEffect.CelebratePr(it))\n" +
+                    "        }\n" +
+                    "        scheduleAwardCue(it)"
+            ),
+            "emit lambda"
+        )
+        val schedule = repo.substringAfter("private fun scheduleAwardCue(event: PrCelebration.Event) {").substringBefore("\n    }\n")
+        assertTrue(
+            schedule.contains(
+                "            delay(wait)\n" +
+                    "            // A newer card's cancel may land after the delay: checked under the lock it takes.\n" +
+                    "            synchronized(awardCueLock) {\n" +
+                    "                if (isActive) _effectsFlow.tryEmit(KioskEffect.PlayCue(cue))\n" +
+                    "            }"
+            ),
+            schedule
+        )
+        assertEquals(1, Regex("KioskEffect\\.CelebratePr\\(").findAll(repo).count(), "one CelebratePr emit")
+    }
 }
