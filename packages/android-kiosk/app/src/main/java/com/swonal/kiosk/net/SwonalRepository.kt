@@ -19,6 +19,7 @@ import com.swonal.kiosk.heartrate.HeartRateRecorder
 import com.swonal.kiosk.heartrate.HeartRateZones
 import com.swonal.kiosk.integrations.LocalHomeAssistantClient
 import com.swonal.kiosk.model.*
+import com.swonal.kiosk.ui.history.CelebrationGuard
 import com.swonal.kiosk.ui.history.PrCelebration
 import com.swonal.kiosk.music.LocalLanMusicProviders
 import com.swonal.kiosk.music.LocalSpotifyController
@@ -1168,11 +1169,19 @@ class SwonalRepository(
      */
     private var releaseLogClaim: SetClaim? = null
     /**
-     * When ([monotonicNowMs]) the weight-off cue last played, or -1: a set-complete or PR chime
-     * right after it waits for it to end (see [RepCuePolicy.endOfSetCueDelayMs]).
+     * When ([monotonicNowMs]) the weight-off cue last played, or -1: a set-complete chime or PR
+     * fanfare right after it waits for it to end (see [RepCuePolicy.endOfSetCueDelayMs]).
      */
     @Volatile
     private var weightOffCueAtMs = -1L
+    /** The last end-of-set cue ([playEndOfSetCue]): an award cue follows it ([scheduleAwardCue]). */
+    @Volatile
+    private var lastEndOfSetCue: EndOfSetCue? = null
+    /**
+     * An award cue waiting for the set's own cue to end; every newer celebration cancels it. Touched
+     * only by [awardCelebrations]' emit and [scheduleAwardCue], always under [AwardCelebrations]' lock.
+     */
+    private var awardCueJob: Job? = null
     /**
      * A routine step whose set was logged but that could not advance: the weight didn't read off,
      * or a step, exercise or workout change asked for meanwhile is still waiting for it. While that
@@ -1533,7 +1542,10 @@ class SwonalRepository(
     private val logSetMutex = Mutex()
     /** The awards a logged set earned, checked and celebrated after [logSetMutex] is released. */
     internal val awardCelebrations = AwardCelebrations.of(localDb, scope, uiStateFlow) {
+        // An older card's award sound still waiting must not follow this card on screen.
+        awardCueJob?.cancel()
         _effectsFlow.tryEmit(KioskEffect.CelebratePr(it))
+        scheduleAwardCue(it)
     }
     private val experimentalSyncMutex = Mutex()
     private val experimentalSyncPending = AtomicBoolean(prefs.experimentalModesSyncPending)
@@ -3702,7 +3714,9 @@ class SwonalRepository(
      * play it on top of the weight-off cue, where the two blur into one; it waits for that cue to end.
      */
     private fun playEndOfSetCue(cue: SwonalSoundEngine.Cue, duckMs: Int) {
-        val wait = RepCuePolicy.endOfSetCueDelayMs(monotonicNowMs(), weightOffCueAtMs)
+        val now = monotonicNowMs()
+        val wait = RepCuePolicy.endOfSetCueDelayMs(now, weightOffCueAtMs)
+        lastEndOfSetCue = EndOfSetCue(now + wait, cue == SwonalSoundEngine.Cue.PERSONAL_RECORD)
         if (wait <= 0L) {
             _effectsFlow.tryEmit(KioskEffect.PlayCue(cue))
             duckMusicForCue(duckMs)
@@ -3712,6 +3726,27 @@ class SwonalRepository(
             delay(wait)
             _effectsFlow.tryEmit(KioskEffect.PlayCue(cue))
             duckMusicForCue(duckMs)
+        }
+    }
+
+    /** When ([monotonicNowMs]) an end-of-set cue starts, and whether it is the PR fanfare. */
+    private class EndOfSetCue(val dueAtMs: Long, val pr: Boolean)
+
+    /**
+     * Schedules [event]'s award sound ([CelebrationGuard.awardCueOf]) to follow the set's own cue
+     * ([RepCuePolicy.awardCueDelayMs]). MainActivity plays it only while the pop-up still shows. It has
+     * no music dip of its own: a second dip while one runs would leave the music low. The emit lambda
+     * cancels an older card's award sound still waiting before it calls this. Runs under
+     * [AwardCelebrations]' lock, so it only launches.
+     */
+    private fun scheduleAwardCue(event: PrCelebration.Event) {
+        awardCueJob = null
+        val cue = CelebrationGuard.awardCueOf(event) ?: return
+        val last = lastEndOfSetCue
+        val wait = RepCuePolicy.awardCueDelayMs(monotonicNowMs(), last?.dueAtMs ?: -1L, last?.pr == true)
+        awardCueJob = scope.launch {
+            delay(wait)
+            _effectsFlow.tryEmit(KioskEffect.PlayCue(cue))
         }
     }
 

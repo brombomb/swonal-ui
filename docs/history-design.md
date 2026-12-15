@@ -152,8 +152,9 @@ No achievements are built in this project.
 
 - ~3-second overlay: trophy pops in, confetti in the profile's accent color, message like
   "New PR! Bench Press · 110 lb × 8 · +10 lb". Partner mode names the lifter.
-- Plays after the set is logged, dismisses itself (tap to dismiss early), never blocks the rest
-  timer or the next set. Keeps the existing PR sound and music dip.
+- Plays after the set is logged and never blocks the rest timer or the next set; a tap or a lift hides it
+  and stops its sound, and none starts mid-rep. Kiosk sound: a PR fanfare (the web keeps its chime) with
+  the music dip; an award adds a twinkle or ding after the set's own sound.
 - Uses the new PR rule; a "first" gets a small "First time!" note instead. Each PR in a workout
   celebrates; the post-workout summary lists them all.
 - Built with built-in Android animation (API 23 safe, light on Tonal V1 hardware).
