@@ -11072,3 +11072,226 @@ async def test_a_failed_reconnect_judges_the_weight_by_the_latest_disengage_reco
     finally:
         await bridge._settle_loop_stop()
         await _stop_loop(bridge)
+
+
+# --- Motor board thermal sample (0x1018): read-only decode into /health -------------------------
+
+import logging
+
+from src.motor_bridge import (
+    MSG_THERMAL_SAMPLE,
+    THERMAL_LOG_INTERVAL_SEC,
+    decode_thermal_sample,
+)
+from swolectl import Controller
+from swolectl.frame import Frame
+
+# motor 31.2 C, driver 40.5 C, shunt 28.7 C, MCU -5.3 C, fan 35 %, 1820 rpm, location 0, written
+# out byte by byte (little-endian) so the test doesn't share the decoder's struct format.
+_THERMAL_HEX = "3801" "9501" "1f01" "cbff" "2300" "1c07" "0000"
+_THERMAL_KEYS = {"motor_c", "driver_c", "shunt_c", "mcu_c", "fan_pct", "fan_rpm", "location"}
+
+
+def _thermal_frame(payload: bytes) -> SimpleNamespace:
+    return SimpleNamespace(message_type=MSG_THERMAL_SAMPLE, payload=payload, source=1)
+
+
+def _thermal_bridge() -> MotorBridge:
+    return MotorBridge(make_test_config(mock_mode=False), controller=SimpleNamespace())
+
+
+def test_decode_thermal_sample_known_vector_with_negative_temperature():
+    sample = decode_thermal_sample(bytes.fromhex(_THERMAL_HEX))
+    assert sample == {
+        "motor_c": pytest.approx(31.2),
+        "driver_c": pytest.approx(40.5),
+        "shunt_c": pytest.approx(28.7),
+        "mcu_c": pytest.approx(-5.3),
+        "fan_pct": 35,
+        "fan_rpm": 1820,
+        "location": 0,
+    }
+    # Temperatures are signed, fan and location unsigned: 0xffff is -0.1 C but 65535 rpm.
+    edge = decode_thermal_sample(bytes.fromhex("ffff" "0080" "ff7f" "0000" "6400" "ffff" "0100"))
+    assert edge["motor_c"] == pytest.approx(-0.1)
+    assert edge["driver_c"] == pytest.approx(-3276.8)
+    assert edge["shunt_c"] == pytest.approx(3276.7)
+    assert edge["mcu_c"] == 0.0
+    assert (edge["fan_pct"], edge["fan_rpm"], edge["location"]) == (100, 65535, 1)
+
+
+@pytest.mark.parametrize("size", [0, 1, 12, 13, 15, 16, 28])
+def test_decode_thermal_sample_rejects_other_lengths(size):
+    with pytest.raises(ValueError, match="0x1018"):
+        decode_thermal_sample(bytes(size))
+
+
+def test_thermal_sample_kept_with_age_and_bad_lengths_ignored_and_logged_once(caplog):
+    bridge = _thermal_bridge()
+    assert bridge.get_thermal_status() is None  # nothing until the board sends a sample
+
+    caplog.set_level(logging.INFO, logger="src.motor_bridge")
+    for bad in (b"", bytes(13), bytes(15), bytes(28)):
+        bridge._on_swolectl_frame(_thermal_frame(bad))  # must not raise
+    assert bridge.get_thermal_status() is None
+    warnings = [r for r in caplog.records if "THERMAL_SAMPLE (0x1018) ignored" in r.getMessage()]
+    assert len(warnings) == 1  # once, not once per frame
+
+    bridge._on_swolectl_frame(_thermal_frame(bytes.fromhex(_THERMAL_HEX)))
+    status = bridge.get_thermal_status()
+    assert set(status) == _THERMAL_KEYS | {"age_s"}
+    assert status["mcu_c"] == pytest.approx(-5.3)
+    assert status["fan_pct"] == 35 and status["fan_rpm"] == 1820
+    assert 0.0 <= status["age_s"] < 1.0
+
+    # A bad sample after a good one keeps the good one (and logs nothing more).
+    bridge._on_swolectl_frame(_thermal_frame(bytes(13)))
+    assert bridge.get_thermal_status()["fan_rpm"] == 1820
+    assert len([r for r in caplog.records if "ignored" in r.getMessage()]) == 1
+    # The thermal sample is no auxiliary frame for the diagnostics list.
+    assert bridge._recent_aux_frames == []
+
+
+def test_thermal_sample_age_grows_while_no_new_sample_arrives():
+    bridge = _thermal_bridge()
+    bridge._on_swolectl_frame(_thermal_frame(bytes.fromhex(_THERMAL_HEX)))
+    sample, received_at = bridge._thermal_sample
+    bridge._thermal_sample = (sample, received_at - 90.0)  # as if it came 90 s ago
+    stale = bridge.get_thermal_status()
+    assert 90.0 <= stale["age_s"] < 91.0
+    assert stale["fan_rpm"] == 1820  # the values stay; the age tells it's old
+
+    newer = bytearray(bytes.fromhex(_THERMAL_HEX))
+    newer[10:12] = (900).to_bytes(2, "little")
+    bridge._on_swolectl_frame(_thermal_frame(bytes(newer)))
+    fresh = bridge.get_thermal_status()
+    assert fresh["fan_rpm"] == 900 and fresh["age_s"] < 1.0
+
+
+def test_thermal_log_line_is_rate_limited(caplog):
+    bridge = _thermal_bridge()
+    caplog.set_level(logging.INFO, logger="src.motor_bridge")
+
+    def thermal_lines() -> int:
+        return len([r for r in caplog.records if r.getMessage().startswith("MCB thermal:")])
+
+    for _ in range(5):
+        bridge._on_swolectl_frame(_thermal_frame(bytes.fromhex(_THERMAL_HEX)))
+    assert thermal_lines() == 1  # the first sample, then quiet
+    bridge._thermal_last_log_ts -= THERMAL_LOG_INTERVAL_SEC
+    bridge._on_swolectl_frame(_thermal_frame(bytes.fromhex(_THERMAL_HEX)))
+    assert thermal_lines() == 2
+    assert "fan=35% 1820rpm" in [r for r in caplog.records if "MCB thermal:" in r.getMessage()][-1].getMessage()
+
+
+def test_thermal_sample_handling_never_raises_into_the_reader_thread(monkeypatch):
+    bridge = _thermal_bridge()
+
+    def broken_decode(payload):
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(motor_bridge_mod, "decode_thermal_sample", broken_decode)
+    bridge._on_swolectl_frame(_thermal_frame(bytes.fromhex(_THERMAL_HEX)))  # must not raise
+    assert bridge.get_thermal_status() is None
+
+
+class _RecordingTransport:
+    """swolectl transport fake: hands the reader the queued byte chunks, records every write."""
+
+    def __init__(self, chunks: list):
+        self._chunks = queue.Queue()
+        for chunk in chunks:
+            self._chunks.put(chunk)
+        self.writes: list = []
+
+    def read(self, size: int = 512) -> bytes:
+        try:
+            return self._chunks.get(timeout=0.02)
+        except queue.Empty:
+            return b""
+
+    def write(self, data: bytes) -> int:
+        self.writes.append(bytes(data))
+        return len(data)
+
+    def close(self) -> None:
+        pass
+
+
+def test_thermal_samples_through_swolectl_send_nothing_to_the_board():
+    """Read only: thermal samples (good and malformed) arriving through swolectl's real reader and
+    frame callback write no byte to the board, call nothing on the controller, and leave the
+    reader running."""
+    good = bytes.fromhex(_THERMAL_HEX)
+    other = bytearray(good)
+    other[8:10] = (60).to_bytes(2, "little")
+    chunks = [
+        Frame(MSG_THERMAL_SAMPLE, good, source=1, destination=7).encode(),
+        Frame(MSG_THERMAL_SAMPLE, bytes(13), source=1, destination=7).encode(),
+        Frame(MSG_THERMAL_SAMPLE, bytes(15), source=1, destination=7).encode(),
+        Frame(MSG_THERMAL_SAMPLE, bytes(other), source=1, destination=7).encode(),
+    ]
+    transport = _RecordingTransport(chunks)
+    # Motor commands allowed, as on a live Tonal, so a stray write would not be refused first.
+    ctrl = Controller(
+        "/dev/null",
+        safety=SafetyPolicy(allow_motor_commands=True, disable_on_close=False),
+        transport_factory=lambda port: transport,
+    )
+    bridge = MotorBridge(make_test_config(mock_mode=False), controller=ctrl)
+    ctrl.add_frame_callback(bridge._on_swolectl_frame)
+    calls: list = []
+    for name in ("send_raw", "enable_resistance", "disable_resistance", "configure_resistance"):
+        if hasattr(ctrl, name):
+            monkey = getattr(ctrl, name)
+
+            def record(*args, _name=name, _real=monkey, **kwargs):
+                calls.append(_name)
+                return _real(*args, **kwargs)
+
+            setattr(ctrl, name, record)
+    ctrl.open()
+    try:
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            status = bridge.get_thermal_status()
+            if status is not None and status["fan_pct"] == 60:
+                break
+            time.sleep(0.01)
+        status = bridge.get_thermal_status()
+        assert status is not None and status["fan_pct"] == 60  # the last good sample
+        assert ctrl._thread is not None and ctrl._thread.is_alive()  # reader survived bad lengths
+    finally:
+        ctrl.close()
+    assert transport.writes == []  # zero bytes sent to the board
+    assert calls == []
+
+
+def test_health_reports_thermal_null_then_the_latest_sample(monkeypatch):
+    monkeypatch.setenv("MOCK_TONAL", "true")
+    daemon_main._cli_mock_override = True
+    monkeypatch.setattr(daemon_main, "load_config", lambda path=None: make_test_config(mock_mode=True))
+
+    with TestClient(daemon_main.app) as client:
+        body = client.get("/health").json()
+        assert "thermal" in body and body["thermal"] is None
+        before = dict(body)
+
+        daemon_main.motor._on_swolectl_frame(_thermal_frame(bytes.fromhex(_THERMAL_HEX)))
+        body = client.get("/health").json()
+        thermal = body["thermal"]
+        assert set(thermal) == _THERMAL_KEYS | {"age_s"}
+        assert thermal["motor_c"] == pytest.approx(31.2)
+        assert thermal["driver_c"] == pytest.approx(40.5)
+        assert thermal["shunt_c"] == pytest.approx(28.7)
+        assert thermal["mcu_c"] == pytest.approx(-5.3)
+        assert (thermal["fan_pct"], thermal["fan_rpm"], thermal["location"]) == (35, 1820, 0)
+        assert 0.0 <= thermal["age_s"] < 5.0
+        # Every other /health field is unchanged by a thermal sample.
+        assert {k: v for k, v in body.items() if k != "thermal"} == {
+            k: v for k, v in before.items() if k != "thermal"
+        }
+
+        sample, received_at = daemon_main.motor._thermal_sample
+        daemon_main.motor._thermal_sample = (sample, received_at - 300.0)
+        assert client.get("/health").json()["thermal"]["age_s"] >= 300.0

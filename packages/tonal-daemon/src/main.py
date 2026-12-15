@@ -350,6 +350,9 @@ async def get_health():
         "experimental_modes_enabled": motor.experimental_modes_enabled,
         # Answers a flagged set_weight / set_accessory with load_applied once it went to the motor.
         "load_acks": True,
+        # Latest motor board thermal sample (0x1018: temperatures, fan duty and rpm, read only),
+        # with its age in seconds; null until the board sends one.
+        "thermal": motor.get_thermal_status(),
     }
 
 
