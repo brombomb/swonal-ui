@@ -8979,10 +8979,11 @@ def test_startup_error_that_is_no_link_failure_still_stops_the_daemon(monkeypatc
     assert bridge.state == "STOCK_MODE"  # released before the daemon exits
     assert bridge._link_lost is False
     assert bridge._loop_task is None
+    # The release disengages and closes the port wherever a controller exists.
     expected_writes = {
-        "board_info": ["disable_resistance"],  # the release's
+        "board_info": ["disable_resistance", "close"],
         # The bring-up's disengage, then the release's.
-        "announcement": ["disable_resistance", "disable_resistance"],
+        "announcement": ["disable_resistance", "disable_resistance", "close"],
         "programming_error": [],  # no controller was made
     }[where]
     assert _motor_writes(log, "ctrl") == expected_writes
