@@ -332,30 +332,26 @@ class PrCelebrationTest {
         assertEquals(1f, PrCelebration.bandFade(1000f, 700f, 1400f, 140f), 1e-6f)
     }
 
-    // The themes' card fills and text inks (SwonalThemeTokens), and the PR card's chip fill alpha.
+    // The themes' card fills, text inks and screens (SwonalThemeTokens).
     private val darkCard = 0xF50A0F19.toInt()
     private val darkText = 0xFFF8FAFC.toInt()
+    private val darkCanvas = 0xFF06090E.toInt()
     private val lightCard = 0xF7FFFFFF.toInt()
     private val lightText = 0xFF0F172A.toInt()
-    private val chipAlpha = 0.16f
+    private val lightCanvas = 0xFFE9EEF5.toInt()
     private val swatches = listOf("#00F0FF", "#FF007A", "#CCFF00", "#FF5500", "#8B5CF6", "#10B981", "#EF4444", "#1D4ED8")
         .map { ColorMath.parseHexColor(it) }
+    private val darkBlue = ColorMath.parseHexColor("#1D4ED8")
 
-    /** The hero and chip inks the overlay picks per show, as (hero, chip). */
-    private fun inks(accent: Int, dark: Boolean): Pair<Int, Int> {
-        val card = (if (dark) darkCard else lightCard) or (0xFF shl 24)
-        val text = if (dark) darkText else lightText
-        val accentInk = if (dark) accent else ColorMath.mixAccentInkLight(accent)
-        val chip = PrCelebration.over(accent, chipAlpha, card)
-        val min = PrCelebration.MIN_ACCENT_TEXT_CONTRAST
-        return PrCelebration.readableInk(accentInk, card, text, min) to PrCelebration.readableInk(accentInk, chip, text, min)
-    }
+    private fun inks(accent: Int, dark: Boolean) =
+        if (dark) PrCelebration.prInks(accent, true, darkCard, darkText, darkCanvas)
+        else PrCelebration.prInks(accent, false, lightCard, lightText, lightCanvas)
 
     @Test
     fun contrastFollowsWcag() {
         assertEquals(21.0, PrCelebration.contrast(0xFF000000.toInt(), 0xFFFFFFFF.toInt()), 1e-9)
         assertEquals(1.0, PrCelebration.contrast(0xFF777777.toInt(), 0xFF777777.toInt()), 1e-9)
-        // Order and alpha don't matter.
+        // Order and alpha don't matter to the ratio (prInks makes the accent opaque before drawing).
         assertEquals(PrCelebration.contrast(0xFF00F0FF.toInt(), 0xFF0A0F19.toInt()), PrCelebration.contrast(0x0A0F19, 0x8000F0FF.toInt()), 1e-9)
         assertEquals(0xFF808080.toInt(), PrCelebration.over(0xFFFFFFFF.toInt(), 0.5f, 0xFF000000.toInt()))
         assertEquals(0xFF000000.toInt(), PrCelebration.over(0xFFFFFFFF.toInt(), 0f, 0xFF000000.toInt()))
@@ -364,35 +360,61 @@ class PrCelebrationTest {
 
     @Test
     fun accentTextFallsBackToTheThemeInkWhenItWouldNotRead() {
-        // A black accent on the dark card: the hero and the chip use the card's text ink.
-        assertEquals(darkText to darkText, inks(0xFF000000.toInt(), dark = true))
-        // On the light card black reads, and stays the lifter's.
+        // A black accent on the dark card: the hero, the chip and the trophy use the card's text ink.
+        val black = inks(0xFF000000.toInt(), dark = true)
+        assertEquals(listOf(darkText, darkText, darkText), listOf(black.hero, black.chip, black.trophy))
+        // On the light theme black reads, and stays the lifter's (as its light-theme ink).
         val blackLight = ColorMath.mixAccentInkLight(0xFF000000.toInt())
-        assertEquals(blackLight to blackLight, inks(0xFF000000.toInt(), dark = false))
+        val onLight = inks(0xFF000000.toInt(), dark = false)
+        assertEquals(listOf(blackLight, blackLight, blackLight), listOf(onLight.hero, onLight.chip, onLight.trophy))
         // #AAAAAA reads on the dark card.
-        assertEquals(0xFFAAAAAA.toInt() to 0xFFAAAAAA.toInt(), inks(0xFFAAAAAA.toInt(), dark = true))
-        // The stock accents keep their ink, except Dark Blue on the dark card.
+        val grey = inks(0xFFAAAAAA.toInt(), dark = true)
+        assertEquals(listOf(0xFFAAAAAA.toInt(), 0xFFAAAAAA.toInt()), listOf(grey.hero, grey.chip))
+        // The stock accents keep their ink, except Dark Blue on the dark card and screen.
         for (accent in swatches) {
             val light = ColorMath.mixAccentInkLight(accent)
-            assertEquals(light to light, inks(accent, dark = false), "light ${Integer.toHexString(accent)}")
-            val dark = if (accent == ColorMath.parseHexColor("#1D4ED8")) darkText else accent
-            assertEquals(dark to dark, inks(accent, dark = true), "dark ${Integer.toHexString(accent)}")
+            val l = inks(accent, dark = false)
+            assertEquals(listOf(light, light, light), listOf(l.hero, l.chip, l.trophy), "light ${Integer.toHexString(accent)}")
+            val dark = if (accent == darkBlue) darkText else accent
+            val d = inks(accent, dark = true)
+            assertEquals(listOf(dark, dark, dark), listOf(d.hero, d.chip, d.trophy), "dark ${Integer.toHexString(accent)}")
+        }
+        // A white accent on the light theme: its ink would be too pale on the screen, so the trophy is the text ink.
+        assertEquals(lightText, inks(0xFFFFFFFF.toInt(), dark = false).trophy)
+    }
+
+    @Test
+    fun anAccentWithAnAlphaByteIsDrawnOpaque() {
+        for (hex in listOf("#00000000", "#1AFFFFFF", "#80FFFFFF", "#2000F0FF", "#1A000000")) {
+            val raw = ColorMath.parseHexColor(hex)
+            for (dark in listOf(true, false)) {
+                val translucent = inks(raw, dark)
+                val opaque = inks(raw or (0xFF shl 24), dark)
+                assertEquals(opaque, translucent, "$hex dark=$dark")
+                for (c in listOf(translucent.accent, translucent.hero, translucent.chip, translucent.onAccent, translucent.trophy)) {
+                    assertEquals(0xFF, c ushr 24, "$hex dark=$dark: ${Integer.toHexString(c)} is opaque")
+                }
+            }
         }
     }
 
     @Test
-    fun whateverTheAccentTheHeroAndChipReadAtLeastAsWellAsTheThemeInk() {
-        val accents = swatches + listOf(0xFF000000.toInt(), 0xFFAAAAAA.toInt(), 0xFFFFFFFF.toInt(), 0xFF1A1A1A.toInt(), 0xFF333366.toInt())
+    fun whateverTheAccentItsTextAndTrophyReadOrUseTheThemeInk() {
+        val accents = swatches + listOf("#000000", "#AAAAAA", "#FFFFFF", "#1A1A1A", "#333366", "#777777", "#80FFFFFF", "#00000000")
+            .map { ColorMath.parseHexColor(it) }
         for (accent in accents) for (dark in listOf(true, false)) {
             val card = (if (dark) darkCard else lightCard) or (0xFF shl 24)
             val text = if (dark) darkText else lightText
-            val chip = PrCelebration.over(accent, chipAlpha, card)
-            val (hero, chipInk) = inks(accent, dark)
-            for ((ink, fill) in listOf(hero to card, chipInk to chip)) {
-                val c = PrCelebration.contrast(ink, fill)
+            val canvas = if (dark) darkCanvas else lightCanvas
+            val ink = inks(accent, dark)
+            val chip = PrCelebration.over(ink.accent, PrCelebration.PR_CHIP_FILL_ALPHA, card)
+            // The theme's own ink always reads well; an accent ink is used only where it reads at 3:1.
+            for ((name, pair) in listOf("hero" to (ink.hero to card), "chip" to (ink.chip to chip), "trophy" to (ink.trophy to canvas))) {
+                val (c, fill) = pair
+                assertTrue(PrCelebration.contrast(text, fill) >= 4.5, "$name theme ink on ${Integer.toHexString(fill)}")
                 assertTrue(
-                    c >= PrCelebration.MIN_ACCENT_TEXT_CONTRAST || c >= PrCelebration.contrast(text, fill),
-                    "${Integer.toHexString(accent)} dark=$dark reads at $c"
+                    c == text || PrCelebration.contrast(c, fill) >= 3.0,
+                    "${Integer.toHexString(accent)} dark=$dark $name reads at ${PrCelebration.contrast(c, fill)}"
                 )
             }
         }

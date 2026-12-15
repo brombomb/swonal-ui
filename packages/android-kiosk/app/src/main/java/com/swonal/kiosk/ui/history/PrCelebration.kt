@@ -1,6 +1,7 @@
 package com.swonal.kiosk.ui.history
 
 import com.swonal.kiosk.model.Accessories
+import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.model.Units
 import java.util.Locale
 import kotlin.math.abs
@@ -441,6 +442,35 @@ object PrCelebration {
         if (contrast(dark, fill) >= contrast(light, fill)) dark else light
 
     /**
+     * The PR card's colours for a lifter's accent, chosen once per show.
+     * [accent] is opaque (an #AARRGGBB accent would draw everything translucent). [hero] (the number and
+     * unit) and [chip] (the gain chip's text and arrow) are the accent ink when it reads on the card or
+     * chip fill, else the card's text ink. [onAccent] is the eyebrow's ink on the accent pill. [trophy]
+     * tints the trophy: the accent ink when it stands out from the screen behind it, else the card's text ink.
+     */
+    data class PrInks(val accent: Int, val hero: Int, val chip: Int, val onAccent: Int, val trophy: Int)
+
+    /**
+     * [PrInks] for [lifterAccent] on a theme ([isDark]) whose card is [cardFill] (drawn as if opaque),
+     * card text [cardText] and screen [canvas]. Any hex can be an accent, so every accent colour that
+     * carries meaning is checked against what it is drawn on.
+     */
+    fun prInks(lifterAccent: Int, isDark: Boolean, cardFill: Int, cardText: Int, canvas: Int): PrInks {
+        val accent = lifterAccent or OPAQUE
+        // The accent for text on the card: plain on dark, darkened for contrast on light.
+        val ink = if (isDark) accent else ColorMath.mixAccentInkLight(accent)
+        val card = cardFill or OPAQUE
+        val chip = over(accent, PR_CHIP_FILL_ALPHA, card)
+        return PrInks(
+            accent = accent,
+            hero = readableInk(ink, card, cardText, MIN_ACCENT_TEXT_CONTRAST),
+            chip = readableInk(ink, chip, cardText, MIN_ACCENT_TEXT_CONTRAST),
+            onAccent = betterInk(accent, DARK_ON_ACCENT, LIGHT_ON_ACCENT),
+            trophy = readableInk(ink, canvas or OPAQUE, cardText, MIN_GRAPHIC_CONTRAST)
+        )
+    }
+
+    /**
      * One logged set, as the PR log judged it. [previousBestWeightLb] / [previousBestReps] are the best
      * set it beat (null when there was none). [lifterName] is set only in partner mode.
      */
@@ -612,6 +642,11 @@ object PrCelebration {
      * (the 64 dp hero, the 28 dp unit, and the 18 dp ExtraBold gain chip, about the large-bold size).
      */
     const val MIN_ACCENT_TEXT_CONTRAST = 3.0
+    /** A trophy that stands out from the screen behind it (WCAG non-text contrast). */
+    const val MIN_GRAPHIC_CONTRAST = 3.0
+    /** The PR card's gain chip: the accent at this alpha over the card. */
+    const val PR_CHIP_FILL_ALPHA = 0.16f
+    private const val OPAQUE = 0xFF shl 24
     /** The dark ink for text on a light accent fill (as [com.swonal.kiosk.model.ColorMath.getContrastTextColor]). */
     const val DARK_ON_ACCENT = 0xFF07090E.toInt()
     /** The light ink for text on a dark accent fill. */

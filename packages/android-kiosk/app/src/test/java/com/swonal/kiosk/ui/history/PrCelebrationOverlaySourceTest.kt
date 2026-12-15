@@ -181,8 +181,8 @@ class PrCelebrationOverlaySourceTest {
     @Test
     fun `the trophy is rasterized once and tinted per show by a prebuilt filter`() {
         val prepare = body("prepareTrophy")
-        assertTrue(prepare.contains("trophyBitmap?.width == px && trophyHighlight?.width == px"),
-            "re-rasterize only when the size changes or a part is missing")
+        assertTrue(prepare.contains("if (trophyBitmap?.width != px) {"), "the body is rasterized only when the size changes")
+        assertTrue(prepare.contains("if (trophyHighlight == null) {"), "a missing highlight is retried on its own")
         assertTrue(prepare.contains("PrCelebration.MEDAL_RASTER_SCALE"), "rasterized at the pop's peak, only scaled down")
         assertEquals(2, Regex("""rasterize\(""").findAll(prepare).count(), "the grey body and its white highlight")
         // Its own vectors: ic_trophy stays the outline icon the History button and the PR badge tint.
@@ -191,7 +191,7 @@ class PrCelebrationOverlaySourceTest {
         assertTrue(body("onAttachedToWindow").contains("prepareTrophy()"))
         // The lifter's accent: one filter and one glow shader per show, never per frame.
         val colors = body("applyColors")
-        assertTrue(colors.contains("trophyPaint.colorFilter = PorterDuffColorFilter(accent, PorterDuff.Mode.MULTIPLY)"))
+        assertTrue(colors.contains("trophyPaint.colorFilter = PorterDuffColorFilter(inks.trophy, PorterDuff.Mode.MULTIPLY)"))
         assertTrue(colors.contains("prepareGlow()"))
         assertTrue(body("prepareGlow").contains("RadialGradient("))
         assertEquals(1, Regex("""RadialGradient\(""").findAll(src).count())
@@ -240,15 +240,14 @@ class PrCelebrationOverlaySourceTest {
     @Test
     fun `accent text uses the theme's ink, numbers are counted from one buffer`() {
         val colors = body("applyColors")
-        assertTrue(colors.contains("accentInk = if (palette.isDark) accent else ColorMath.mixAccentInkLight(accent)"))
-        // Any hex can be an accent: made opaque (an #AARRGGBB accent would draw everything translucent),
-        // then its text is checked against the fill it sits on, once per show.
-        assertTrue(colors.contains("accent = lifterAccent or Color.BLACK"))
-        assertTrue(colors.contains("val card = cardFill or Color.BLACK"))
-        assertTrue(colors.contains("val chip = PrCelebration.over(accent, CHIP_FILL_ALPHA, card)"))
-        assertTrue(colors.contains("heroInk = PrCelebration.readableInk(accentInk, card, cardText, PrCelebration.MIN_ACCENT_TEXT_CONTRAST)"))
-        assertTrue(colors.contains("chipInk = PrCelebration.readableInk(accentInk, chip, cardText, PrCelebration.MIN_ACCENT_TEXT_CONTRAST)"))
-        assertTrue(colors.contains("onAccent = PrCelebration.betterInk(accent, PrCelebration.DARK_ON_ACCENT, PrCelebration.LIGHT_ON_ACCENT)"))
+        // Any hex can be an accent: every colour comes from the tested PrCelebration.prInks, once per show,
+        // and the raw accent is read nowhere else (it may carry an alpha byte).
+        assertTrue(colors.contains("val inks = PrCelebration.prInks(lifterAccent, palette.isDark, cardFill, cardText, palette.bgCanvas)"))
+        assertEquals(1, Regex("""\blifterAccent\b""").findAll(colors).count(), "the raw accent is only handed to prInks")
+        for (line in listOf("accent = inks.accent", "heroInk = inks.hero", "chipInk = inks.chip", "onAccent = inks.onAccent")) {
+            assertTrue(colors.contains(line), line)
+        }
+        assertTrue(src.contains("const val CHIP_FILL_ALPHA = PrCelebration.PR_CHIP_FILL_ALPHA"), "the chip drawn is the chip checked")
         val card = body("drawPrCard")
         val chip = body("drawChip")
         for (b in listOf(card, chip)) {

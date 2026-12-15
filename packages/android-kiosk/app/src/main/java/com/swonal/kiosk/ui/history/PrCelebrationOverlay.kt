@@ -25,7 +25,6 @@ import android.view.animation.LinearInterpolator
 import android.view.animation.OvershootInterpolator
 import androidx.appcompat.content.res.AppCompatResources
 import com.swonal.kiosk.R
-import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.theme.AwardColors
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalPalette
@@ -283,21 +282,17 @@ class PrCelebrationOverlay(
 
     /** This show's colours: the text inks, the trophy's tint filter and the glow (never per frame). */
     private fun applyColors(palette: SwonalPalette, lifterAccent: Int) {
-        // Opaque: an #AARRGGBB accent would draw every ink, fill and tint below translucent.
-        accent = lifterAccent or Color.BLACK
-        // The accent for text on the card: plain on dark, darkened for contrast on light.
-        val accentInk = if (palette.isDark) accent else ColorMath.mixAccentInkLight(accent)
         cardFill = palette.bgDialog
         cardText = palette.textPrimary
-        // Any hex can be a lifter's accent: check the PR card's accent text against the fill it sits on.
-        val card = cardFill or Color.BLACK
-        val chip = PrCelebration.over(accent, CHIP_FILL_ALPHA, card)
-        heroInk = PrCelebration.readableInk(accentInk, card, cardText, PrCelebration.MIN_ACCENT_TEXT_CONTRAST)
-        chipInk = PrCelebration.readableInk(accentInk, chip, cardText, PrCelebration.MIN_ACCENT_TEXT_CONTRAST)
-        onAccent = PrCelebration.betterInk(accent, PrCelebration.DARK_ON_ACCENT, PrCelebration.LIGHT_ON_ACCENT)
+        // Any hex can be a lifter's accent: made opaque, and checked against what it is drawn on.
+        val inks = PrCelebration.prInks(lifterAccent, palette.isDark, cardFill, cardText, palette.bgCanvas)
+        accent = inks.accent
+        heroInk = inks.hero
+        chipInk = inks.chip
+        onAccent = inks.onAccent
         cardMuted = palette.textMuted
         goldInk = AwardColors.goldInk(palette.isDark)
-        trophyPaint.colorFilter = PorterDuffColorFilter(accent, PorterDuff.Mode.MULTIPLY)
+        trophyPaint.colorFilter = PorterDuffColorFilter(inks.trophy, PorterDuff.Mode.MULTIPLY)
         prepareGlow()
     }
 
@@ -772,17 +767,22 @@ class PrCelebrationOverlay(
     }
 
     /**
-     * Rasterizes the trophy like the medal: its body in greys (multiplied by the lifter's accent per
+     * Rasterizes the trophy like the medal: its body in greys (multiplied by the trophy tint, PrInks.trophy, per
      * show through [trophyPaint]'s filter, so white is the accent and each grey a darker shade) and,
      * untinted on top, its white highlight and star.
      */
     private fun prepareTrophy() {
         val px = ceil(dp(TROPHY_DP) * PrCelebration.MEDAL_RASTER_SCALE).toInt()
-        // Both parts at this size, else try again (a highlight that once had no memory is retried too).
-        if (px <= 0 || (trophyBitmap?.width == px && trophyHighlight?.width == px)) return
-        val body = AppCompatResources.getDrawable(context, R.drawable.ic_trophy_pr)?.let { rasterize(it, px) } ?: return
-        trophyHighlight = AppCompatResources.getDrawable(context, R.drawable.ic_trophy_highlight)?.let { rasterize(it, px) }
-        trophyBitmap = body
+        if (px <= 0) return
+        if (trophyBitmap?.width != px) {
+            // A new size: the body first (keep the old pair if there's no memory for it), then its highlight.
+            trophyBitmap = AppCompatResources.getDrawable(context, R.drawable.ic_trophy_pr)?.let { rasterize(it, px) } ?: return
+            trophyHighlight = null
+        }
+        // Only the highlight is missing (it once had no memory): retried on its own at the next attach.
+        if (trophyHighlight == null) {
+            trophyHighlight = AppCompatResources.getDrawable(context, R.drawable.ic_trophy_highlight)?.let { rasterize(it, px) }
+        }
     }
 
     /** The card's light sweep: a white band across x at the origin, slanted once; a frame only moves it. */
@@ -1288,7 +1288,7 @@ class PrCelebrationOverlay(
         const val CHIP_AT_MS = 850f
         const val CHIP_MS = 260f
         const val CHIP_START_SCALE = 0.6f
-        const val CHIP_FILL_ALPHA = 0.16f
+        const val CHIP_FILL_ALPHA = PrCelebration.PR_CHIP_FILL_ALPHA
         const val ARROW_DP = 16f
         const val ARROW_GAP_DP = 6f
         /** The arrow icon's 24-unit box: tip, middle, tail and wing reach, and its stroke as a share of its size. */
