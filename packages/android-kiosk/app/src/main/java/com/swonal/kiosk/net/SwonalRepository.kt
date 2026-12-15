@@ -5945,7 +5945,7 @@ class SwonalRepository(
         val shown = current.profileMode.lowercase(Locale.US)
         val combined = ModePills.next(shown, norm, toggle)
         // A combined mode shown (normally one the daemon took, though its /health didn't say so; for a frame, one
-        // just sent and not yet answered) lets the picks combine too, as the web client's pills do.
+        // just sent and not yet answered) lets the picks combine too.
         val canCombine = _uiStateFlow.value.compositeModesSupported || ModeCombos.isComposite(shown)
         // Not confirmed (perhaps a read failed just after a restart): read /health again so a later pick can combine.
         if (!canCombine && combined != null && ModeCombos.isComposite(combined)) scope.launch { refreshDaemonHealth() }

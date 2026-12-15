@@ -74,12 +74,12 @@ class ModeWordingTest {
         val eccentric = "Eccentric — Adds +25% extra load during the lowering phase"
         val chains = "Chains — Progressively adds up to +80% as you extend the cables"
         val smartFlex = "Smart Flex — Adds up to +40% extra load through the rep"
-        assertEquals("$eccentric • Spotter: lighter if you stall", ModeWording.description("eccentric+spotter", 25))
-        assertEquals("$eccentric • Burnout: lighter as you fatigue", ModeWording.description("eccentric+burnout", 25))
-        assertEquals("$chains • Spotter: lighter if you stall", ModeWording.description("chains+spotter", 80))
-        assertEquals("$chains • Burnout: lighter as you fatigue", ModeWording.description("chains+burnout", 80))
-        assertEquals("$smartFlex • Spotter: lighter if you stall", ModeWording.description("smart_flex+spotter", 40))
-        assertEquals("$smartFlex • Burnout: lighter as you fatigue", ModeWording.description("smart_flex+burnout", 40))
+        assertEquals("$eccentric • Spotter: may lighten if you stall", ModeWording.description("eccentric+spotter", 25))
+        assertEquals("$eccentric • Burnout: may lighten as you fatigue", ModeWording.description("eccentric+burnout", 25))
+        assertEquals("$chains • Spotter: may lighten if you stall", ModeWording.description("chains+spotter", 80))
+        assertEquals("$chains • Burnout: may lighten as you fatigue", ModeWording.description("chains+burnout", 80))
+        assertEquals("$smartFlex • Spotter: may lighten if you stall", ModeWording.description("smart_flex+spotter", 40))
+        assertEquals("$smartFlex • Burnout: may lighten as you fatigue", ModeWording.description("smart_flex+burnout", 40))
         assertEquals("CHAINS EXTRA LOAD", ModeWording.modifierLabel("chains+spotter"))
         assertEquals("SMART FLEX EXTRA LOAD", ModeWording.modifierLabel("smart_flex+burnout"))
         // Single Spotter / Burnout and strings that are not a combined mode keep their own text.
