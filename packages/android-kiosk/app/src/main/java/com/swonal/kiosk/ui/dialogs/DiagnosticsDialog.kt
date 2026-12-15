@@ -111,25 +111,33 @@ class DiagnosticsDialog : BaseSwonalDialog() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(8) }
         }
+        val stockDisabled = com.swonal.kiosk.util.StockTonalControl.isStockTonalDisabled(
+            requireContext(),
+            app.prefs.stockTonalDisabled
+        )
         tonalModeRow.addView(makePillButton("Switch to Custom Mode") {
             repo.switchToCustomMode()
         }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginEnd = dp(8) }
-        })
-        tonalModeRow.addView(makePillButton("Switch to Stock Mode") {
-            viewLifecycleOwner.lifecycleScope.launch {
-                if (repo.stockHandoffBlockedByBoot()) return@launch
-                val safe = repo.disableWeightAndAwait()
-                if (!safe) {
-                    Toast.makeText(requireContext(), "Disengage weight before switching to Stock mode", Toast.LENGTH_SHORT).show()
-                    return@launch
-                }
-                // Only once the hand-off went through (it can be refused, e.g. during a Restart).
-                if (repo.switchToStockMode() && isAdded) StockOverlayService.start(requireContext())
+            layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f).apply {
+                if (!stockDisabled) marginEnd = dp(8)
             }
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f)
         })
+        if (!stockDisabled) {
+            tonalModeRow.addView(makePillButton("Switch to Stock Mode") {
+                viewLifecycleOwner.lifecycleScope.launch {
+                    if (repo.stockHandoffBlockedByBoot()) return@launch
+                    val safe = repo.disableWeightAndAwait()
+                    if (!safe) {
+                        Toast.makeText(requireContext(), "Disengage weight before switching to Stock mode", Toast.LENGTH_SHORT).show()
+                        return@launch
+                    }
+                    // Only once the hand-off went through (it can be refused, e.g. during a Restart).
+                    if (repo.switchToStockMode() && isAdded) StockOverlayService.start(requireContext())
+                }
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f)
+            })
+        }
         content.addView(tonalModeRow)
 
         // Mock / Simulator Hardware Controls (ONLY visible when daemon reports mock_mode == true)
@@ -171,167 +179,6 @@ class DiagnosticsDialog : BaseSwonalDialog() {
             ).apply { bottomMargin = dp(8) }
         })
         content.addView(mockSection)
-
-        // Home Assistant & Data Export
-        content.addView(makeSectionLabel("Home Assistant & Data Export"))
-        content.addView(makePillButton("Publish Home Assistant Test Event") {
-            repo.testHomeAssistant()
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(36)
-            ).apply { bottomMargin = dp(8) }
-        })
-
-        val exportRow = LinearLayout(requireContext()).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(8) }
-        }
-        fun addExportButton(label: String, isLast: Boolean, exporter: suspend () -> Result<java.io.File>) {
-            lateinit var btn: TextView
-            btn = makePillButton(label) {
-                if (!btn.isEnabled) return@makePillButton
-                btn.isEnabled = false
-                btn.alpha = 0.55f
-                btn.text = "Saving..."
-                viewLifecycleOwner.lifecycleScope.launch {
-                    val result = try {
-                        exporter()
-                    } catch (ce: kotlinx.coroutines.CancellationException) {
-                        throw ce
-                    } catch (t: Throwable) {
-                        Result.failure(t)
-                    }
-                    if (!isAdded) return@launch
-                    btn.isEnabled = true
-                    btn.alpha = 1f
-                    btn.text = label
-                    result.onSuccess { file ->
-                        val size = LocalBackupExporter.formatFileSize(file.length())
-                        Toast.makeText(
-                            requireContext(),
-                            "Saved ${file.name} ($size) to ${file.parent}",
-                            Toast.LENGTH_LONG
-                        ).show()
-                    }.onFailure { err ->
-                        Toast.makeText(
-                            requireContext(),
-                            "$label failed: ${err.message ?: "unknown error"}",
-                            Toast.LENGTH_LONG
-                        ).show()
-                    }
-                }
-            }.apply {
-                textSize = 11.5f
-                layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply {
-                    if (!isLast) marginEnd = dp(6)
-                }
-            }
-            exportRow.addView(btn)
-        }
-        val appContext = requireContext().applicationContext
-        addExportButton("Export CSV", isLast = false) {
-            val uid = repo.uiStateFlow.value.activeUser?.id
-            val csv = withContext(Dispatchers.IO) { repo.localEngine.exportSessionsCsv(uid) }
-            LocalBackupExporter.saveTextExport(appContext, "swonal-workouts", "csv", csv)
-        }
-        addExportButton("Export JSON", isLast = false) {
-            val uid = repo.uiStateFlow.value.activeUser?.id
-            val json = withContext(Dispatchers.IO) { repo.localEngine.exportSessionsJson(uid) }
-            LocalBackupExporter.saveTextExport(appContext, "swonal-workouts", "json", json)
-        }
-        addExportButton("Backup DB", isLast = true) {
-            LocalBackupExporter.saveBackupDb(appContext, repo.localEngine)
-        }
-        content.addView(exportRow)
-
-        // In-App Auto-Updater Check
-        lateinit var checkUpdateBtn: TextView
-        checkUpdateBtn = makePillButton("Check for App Updates (v${com.swonal.kiosk.BuildConfig.VERSION_NAME})") {
-            checkUpdateBtn.isEnabled = false
-            checkUpdateBtn.text = "Checking for updates..."
-            viewLifecycleOwner.lifecycleScope.launch {
-                val res = com.swonal.kiosk.net.AppUpdateManager.checkForUpdate()
-                if (!isAdded) return@launch
-                checkUpdateBtn.isEnabled = true
-                when (res) {
-                    is com.swonal.kiosk.net.UpdateCheckResult.UpdateAvailable -> {
-                        checkUpdateBtn.text = "Update Available: v${res.info.versionName} →"
-                        if (repo.isWeightCurrentlyEngaged()) {
-                            Toast.makeText(
-                                requireContext(),
-                                "Disengage weight before installing updates",
-                                Toast.LENGTH_LONG
-                            ).show()
-                            return@launch
-                        }
-                        val fm = parentFragmentManager
-                        if (fm.isStateSaved) return@launch
-                        dismiss()
-                        val existing = fm.findFragmentByTag("app_update")
-                        if (existing != null) {
-                            runCatching { fm.beginTransaction().remove(existing).commitNowAllowingStateLoss() }
-                        }
-                        UpdateDialog.newInstance(res.info).show(fm, "app_update")
-                    }
-                    is com.swonal.kiosk.net.UpdateCheckResult.UpToDate -> {
-                        checkUpdateBtn.text = "Swonal v${res.currentVersion} is up to date ✓"
-                    }
-                    is com.swonal.kiosk.net.UpdateCheckResult.Error -> {
-                        checkUpdateBtn.text = "Check for App Updates (v${com.swonal.kiosk.BuildConfig.VERSION_NAME})"
-                        Toast.makeText(requireContext(), "Update check failed: ${res.message}", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(38)
-            ).apply { bottomMargin = dp(8) }
-        }
-        content.addView(checkUpdateBtn)
-
-        content.addView(makePillButton("Send Bug Report (Discord)") {
-            val fm = parentFragmentManager
-            dismiss()
-            if (!fm.isStateSaved && fm.findFragmentByTag("bug_report") == null) {
-                BugReportDialog().show(fm, "bug_report")
-            }
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(38)
-            ).apply { bottomMargin = dp(8) }
-        })
-
-        // Link to Application Settings & Standalone/Server Sync Settings
-        content.addView(makePillButton("Application & AI Coach Settings →") {
-            val fm = parentFragmentManager
-            dismiss()
-            if (!fm.isStateSaved && fm.findFragmentByTag("app_settings") == null) {
-                AppSettingsDialog().show(fm, "app_settings")
-            }
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(38)
-            ).apply { bottomMargin = dp(8) }
-        })
-        content.addView(makePillButton("Standalone & Home Server Sync →") {
-            val fm = parentFragmentManager
-            dismiss()
-            if (!fm.isStateSaved && fm.findFragmentByTag("server_sync") == null) {
-                ServerSyncSettingsDialog().show(fm, "server_sync")
-            }
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(38)
-            )
-        })
 
         // Developer-Mode-Only Section: Server & Local Fail-Safe Endpoints
         val devSection = LinearLayout(requireContext()).apply {
