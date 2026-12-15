@@ -9,8 +9,8 @@ missing (a line the supervisor appends at any moment lands in one of the two fil
 renames move no data, so nothing written is lost and no logging record is split between the two
 files (text written in pieces outside logging, such as a traceback printed to stderr, can be).
 Nothing outside this process takes part: there is nothing to coordinate with the supervisor. Each
-log then takes at most about twice its cap on disk, and up to three times while a previous LOG.1
-is left aside as LOG.1.prev (a daemon killed in the middle of a rotation, a rollback that failed,
+log then normally takes about twice its cap on disk (more if it passed its cap between checks), and
+one more backup's worth while a previous LOG.1 is left aside as LOG.1.prev (a daemon killed in the middle of a rotation, a rollback that failed,
 or a dup2 that failed; the next successful rotation removes it). A killed daemon can also leave an empty LOG.new
 or a LOG.1.tmp, which the next rotation empties or removes.
 
