@@ -2398,11 +2398,11 @@ def test_a_startup_failing_after_the_motor_is_up_releases_the_motor(
 
         async def release():
             calls.append(("release_port", len(board.log)))
+            await real_release()  # the port is closed and the loop stopped in every variant
             if release_raises == "error":
                 raise RuntimeError("release failed")
             if release_raises == "cancelled":
                 raise asyncio.CancelledError()
-            await real_release()
 
         async def finish_record_writes(*args, **kwargs):
             calls.append(("finish_record_writes", len(board.log)))
@@ -2432,8 +2432,7 @@ def test_a_startup_failing_after_the_motor_is_up_releases_the_motor(
     at_release = calls[0][1]
     # The motor had come up (its bring-up wrote the minimum) before the release.
     assert ("configure_resistance", MIN_LB) in _writes(board.log[:at_release], "board")
-    if release_raises is None:
-        assert "disable_resistance" in _writes(board.log[at_release:], "board")
+    assert "disable_resistance" in _writes(board.log[at_release:], "board")
 
 
 def test_shutdown_releases_the_motor_even_when_the_audio_teardown_fails(monkeypatch, record_path):

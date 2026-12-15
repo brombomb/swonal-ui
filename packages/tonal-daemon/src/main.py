@@ -266,8 +266,14 @@ async def lifespan(_: FastAPI):
         finally:
             # The record deletion a firmware refusal queued must reach storage before the
             # process exits, or a supervised restart on the still-warm board could accept the
-            # old record.
-            await motor.finish_record_writes()
+            # old record. A cancelled drain is logged too, so the startup's error propagates.
+            try:
+                await motor.finish_record_writes()
+            except BaseException:
+                logger.critical(
+                    "Draining the firmware-record writes after the failed startup raised",
+                    exc_info=True,
+                )
         raise
 
     try:
