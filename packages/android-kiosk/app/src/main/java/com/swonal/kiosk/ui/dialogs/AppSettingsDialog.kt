@@ -1485,9 +1485,219 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         renderExperimentalModesCard()
         renderEmbeddedHardwareDiagnosticsCard()
         renderEmbeddedCloudSyncCard()
+        renderBackupsAndExportCard()
         renderEmbeddedExerciseCatalogCard()
         renderEmbeddedBugReportCard()
         renderSafetyDisclaimerCard()
+    }
+
+    private fun renderBackupsAndExportCard() {
+        val p = palette
+        val d = resources.displayMetrics.density
+        val appContext = requireContext().applicationContext
+        val card = createSurfaceCard()
+        card.addView(
+            makeCardHeading(
+                "Backups, Restore & Data Export",
+                "Create local SQLite (.db) or full JSON backups, export session CSVs, or restore a saved backup on-device"
+            )
+        )
+
+        val backupListContainer = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        }
+
+        val dateFmt = java.text.SimpleDateFormat("MMM d, yyyy · h:mm a", Locale.US)
+
+        lateinit var refreshBackupsList: () -> Unit
+        refreshBackupsList = {
+            viewLifecycleOwner.lifecycleScope.launch {
+                val files = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.swonal.kiosk.util.LocalBackupExporter.listLocalBackups(appContext)
+                }
+                if (!isAdded) return@launch
+                backupListContainer.removeAllViews()
+                if (files.isEmpty()) {
+                    backupListContainer.addView(TextView(requireContext()).apply {
+                        text = "No local backups found yet. Tap Backup DB or Backup JSON above to create one."
+                        textSize = 12.5f
+                        setTextColor(p.textMuted)
+                    })
+                    return@launch
+                }
+                backupListContainer.addView(TextView(requireContext()).apply {
+                    text = "Saved Local Backups (${files.size})"
+                    textSize = 12.5f
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    setTextColor(p.textMuted)
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(6) }
+                })
+                for (file in files.take(10)) {
+                    val row = LinearLayout(requireContext()).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        background = p.elevatedPillDrawable(d, 10f)
+                        setPadding(dp(12), dp(8), dp(10), dp(8))
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = dp(6) }
+                    }
+                    val meta = LinearLayout(requireContext()).apply {
+                        orientation = LinearLayout.VERTICAL
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    }
+                    meta.addView(TextView(requireContext()).apply {
+                        text = file.name
+                        textSize = 13f
+                        setTypeface(typeface, android.graphics.Typeface.BOLD)
+                        setTextColor(p.textPrimary)
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+                    })
+                    val sizeStr = com.swonal.kiosk.util.LocalBackupExporter.formatFileSize(file.length())
+                    val tsStr = dateFmt.format(java.util.Date(file.lastModified()))
+                    meta.addView(TextView(requireContext()).apply {
+                        text = "$sizeStr · $tsStr"
+                        textSize = 11.5f
+                        setTextColor(p.textMuted)
+                    })
+                    row.addView(meta)
+
+                    lateinit var restoreBtn: TextView
+                    restoreBtn = makePillButton("Restore", active = false) {
+                        if (repo.isWeightCurrentlyEngaged()) {
+                            Toast.makeText(requireContext(), "Disengage weight before restoring a backup", Toast.LENGTH_SHORT).show()
+                            return@makePillButton
+                        }
+                        if (repo.uiStateFlow.value.sessionState.activeSessionId != null) {
+                            Toast.makeText(requireContext(), "Finish or end the active workout before restoring", Toast.LENGTH_SHORT).show()
+                            return@makePillButton
+                        }
+                        val confirm = android.app.AlertDialog.Builder(requireContext())
+                            .setTitle("Restore Backup?")
+                            .setMessage("Restore data from ${file.name}?\n\nA safety backup of your current database will be created first.")
+                            .setNegativeButton("Cancel", null)
+                            .setPositiveButton("Restore Now") { _, _ ->
+                                restoreBtn.isEnabled = false
+                                restoreBtn.text = "Restoring…"
+                                viewLifecycleOwner.lifecycleScope.launch {
+                                    // Safety snapshot first
+                                    com.swonal.kiosk.util.LocalBackupExporter.saveBackupDb(appContext, repo.localEngine)
+                                    val res = com.swonal.kiosk.util.LocalBackupExporter.restoreFromBackupFile(
+                                        appContext.cacheDir,
+                                        file,
+                                        repo.localDb,
+                                        repo.localEngine
+                                    )
+                                    if (!isAdded) return@launch
+                                    restoreBtn.isEnabled = true
+                                    restoreBtn.text = "Restore"
+                                    res.onSuccess { summary ->
+                                        repo.refreshAppState()
+                                        repo.notifyDirtySync()
+                                        Toast.makeText(
+                                            requireContext(),
+                                            "Restored ${summary.users} profiles, ${summary.templates} routines, ${summary.sessions} workouts",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                        refreshBackupsList()
+                                    }.onFailure { err ->
+                                        Toast.makeText(
+                                            requireContext(),
+                                            "Restore failed: ${err.message ?: "unknown error"}",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                }
+                            }
+                            .create()
+                        val safetyJob = viewLifecycleOwner.lifecycleScope.launch {
+                            kotlinx.coroutines.flow.merge(
+                                repo.telemetryFlow,
+                                repo.localDaemon.lastLocalTelemetry
+                            ).collect { frame ->
+                                if (frame?.weightEnabled == true || repo.isWeightCurrentlyEngaged()) {
+                                    if (confirm.isShowing) confirm.dismiss()
+                                    dismissAllowingStateLoss()
+                                }
+                            }
+                        }
+                        confirm.setOnDismissListener { safetyJob.cancel() }
+                        confirm.show()
+                    }
+                    restoreBtn.layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        dp(48)
+                    ).apply { marginStart = dp(8) }
+                    row.addView(restoreBtn)
+                    backupListContainer.addView(row)
+                }
+            }
+        }
+
+        val btnRow = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        fun addAction(label: String, isLast: Boolean, exporter: suspend () -> Result<java.io.File>) {
+            lateinit var btn: TextView
+            btn = makePillButton(label, active = false) {
+                if (!btn.isEnabled) return@makePillButton
+                btn.isEnabled = false
+                btn.text = "Saving…"
+                viewLifecycleOwner.lifecycleScope.launch {
+                    val result = try {
+                        exporter()
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        Result.failure(t)
+                    }
+                    if (!isAdded) return@launch
+                    btn.isEnabled = true
+                    btn.text = label
+                    result.onSuccess { file ->
+                        val size = com.swonal.kiosk.util.LocalBackupExporter.formatFileSize(file.length())
+                        Toast.makeText(requireContext(), "Saved ${file.name} ($size)", Toast.LENGTH_LONG).show()
+                        refreshBackupsList()
+                    }.onFailure { err ->
+                        Toast.makeText(requireContext(), "$label failed: ${err.message ?: "unknown error"}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+            btn.layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+                if (!isLast) marginEnd = dp(8)
+            }
+            btnRow.addView(btn)
+        }
+        addAction("Backup DB", isLast = false) {
+            com.swonal.kiosk.util.LocalBackupExporter.saveBackupDb(appContext, repo.localEngine)
+        }
+        addAction("Backup JSON", isLast = false) {
+            com.swonal.kiosk.util.LocalBackupExporter.saveFullJsonBackup(appContext, repo.localDb)
+        }
+        addAction("Export CSV", isLast = true) {
+            val uid = repo.uiStateFlow.value.activeUser?.id
+            val csv = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                repo.localEngine.exportSessionsCsv(uid)
+            }
+            com.swonal.kiosk.util.LocalBackupExporter.saveTextExport(appContext, "swonal-workouts", "csv", csv)
+        }
+        card.addView(btnRow)
+        card.addView(backupListContainer)
+        bodyContainer.addView(card)
+        refreshBackupsList()
     }
 
     private fun renderVersionUpdateCard() {
