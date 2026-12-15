@@ -568,6 +568,11 @@ class AutoAdjustRepositoryTest {
         assertEquals("u-alex", engineWithAlex.activeUserId)
         val samRead = CompletableDeferred<Unit>()
         val shown = switchToSamWhoseSettingIsReadLate(samOn = true, samRead = samRead)
+        // The scenario this is about: Alex's set logged and the switch made, Sam the engine's lifter on step 1, the
+        // workout still running
+        assertEquals("u-sam", repo.localEngine.getSessionState().activeUserId)
+        assertEquals(1, repo.uiStateFlow.value.currentStepIdx)
+        assertNotNull(repo.localEngine.getSessionState().activeSessionId)
         fun field(name: String) = SwonalRepository::class.java.getDeclaredField(name).apply { isAccessible = true }
         val plantedOverlay = engineWithAlex.copy(activeUserId = "u-sam") to engineWithAlex
         if (leftoverOverlay) {
@@ -583,9 +588,13 @@ class AutoAdjustRepositoryTest {
         val liftersAtRead = java.util.concurrent.atomic.AtomicReference<Pair<String, String?>>()
         val overlayAtRead = java.util.concurrent.atomic.AtomicReference<Any?>()
         val revisionsAtRead = java.util.concurrent.atomic.AtomicReference<Pair<Any?, Long>>()
+        val stepAndSessionAtRead = java.util.concurrent.atomic.AtomicReference<Pair<Int, String?>>()
         repo.beforeLogSetAdvanceForTest = {
             repo.beforeLogSetAdvanceForTest = null
             liftersAtRead.set(repo.localEngine.getSessionState().activeUserId to repo.uiStateFlow.value.activeUser?.id)
+            stepAndSessionAtRead.set(
+                repo.uiStateFlow.value.currentStepIdx to repo.localEngine.getSessionState().activeSessionId
+            )
             samRead.complete(Unit)
             awaitTrue("Sam's setting read") { repo.autoAdjustKnownForTest("u-sam") == true }
             Thread.sleep(300)
@@ -599,8 +608,12 @@ class AutoAdjustRepositoryTest {
         awaitTrue("rotated") { rotationWeights.isNotEmpty() }
         // The hook waits for the read (up to its own 5 s) before the advance
         awaitTrue("advanced", 2 * SWITCH_STEP_TIMEOUT_MS) { repo.uiStateFlow.value.currentStepIdx == 2 }
-        // The engine's lifter Alex, the screen's still Sam, as the read landed
+        // The engine's lifter Alex, the screen's still Sam, as the read landed: on Sam's step 1, the workout running
         assertEquals("u-alex" to "u-sam", liftersAtRead.get())
+        assertEquals(1, stepAndSessionAtRead.get().first)
+        assertNotNull(stepAndSessionAtRead.get().second)
+        // And still running after the advance: the step Alex lifts next
+        assertNotNull(repo.localEngine.getSessionState().activeSessionId)
         if (leftoverOverlay) {
             // The planted overlay was still there once the read landed: ignored, not gone
             assertSame(plantedOverlay, overlayAtRead.get())
