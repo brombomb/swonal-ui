@@ -151,7 +151,12 @@ class OffTonalStepTest {
         }
 
         /** Starts a routine of one set per item ([items]: exercise name to its weight), the weight off and confirmed. */
-        suspend fun startRoutine(vararg items: Pair<String, Double>, targetReps: Int = 10) {
+        suspend fun startRoutine(
+            vararg items: Pair<String, Double>,
+            targetReps: Int = 10,
+            mode: String = "standard",
+            modifierPct: Int = 0
+        ) {
             awaitTrue("the kiosk confirms the weight off") { repo.weightOffConfirmedForTest() }
             repo.startWorkoutTemplate(
                 WorkoutTemplate(
@@ -162,7 +167,12 @@ class OffTonalStepTest {
                         WorkoutBlock(
                             blockType = "STRAIGHT_SET",
                             restSeconds = 60,
-                            items = listOf(WorkoutBlockItem(exerciseId = exerciseId(name), sets = 1, targetReps = targetReps, targetWeightLb = lb))
+                            items = listOf(
+                                WorkoutBlockItem(
+                                    exerciseId = exerciseId(name), sets = 1, targetReps = targetReps,
+                                    mode = mode, modifierPct = modifierPct, targetWeightLb = lb
+                                )
+                            )
                         )
                     }
                 )
@@ -381,6 +391,36 @@ class OffTonalStepTest {
         assertEquals(listOf(5.0, 5.0, 5.0), weightsSent())
         assertTrue(commands("set_weight").all { it["profile"]!!.jsonPrimitive.content == "standard" && it["modifier_pct"]!!.jsonPrimitive.content == "0" })
         assertFalse(repo.overloadPillOffered())
+    }
+
+    @Test
+    fun `a combined mode on an off-Tonal step still loads only the lowest weight in standard`() = withRepo {
+        // A routine built with a combined Spotter / Burnout mode on a dumbbell move: neither its mode nor its % goes out.
+        startRoutine("Dumbbell Curl" to 40.0, "Bench Press" to 45.0, mode = "chains+burnout", modifierPct = 40)
+        assertTrue(weightsSent().all { it == 5.0 }, "never the curl's 40 lb: ${weightsSent()}")
+        assertTrue(
+            commands("set_weight").all { it["profile"]!!.jsonPrimitive.content == "standard" && it["modifier_pct"]!!.jsonPrimitive.content == "0" },
+            "${commands("set_weight")}"
+        )
+        // The lifter (or a phone) picking a combined mode there: still the lowest weight in standard, and told why.
+        clearCommands()
+        assertEquals(listOf(OffTonal.MOTOR_STAYS_AT_LOWEST), messagesFrom { repo.setWeight(30.0, "eccentric+spotter", 30) })
+        assertEquals(listOf(5.0), weightsSent())
+        assertEquals("standard", commands("set_weight").single()["profile"]!!.jsonPrimitive.content)
+        // A combined mode that reaches the motor anyway (an older phone) is put back to the lowest weight in standard.
+        clearCommands()
+        motor.profile = "chains+burnout"
+        motor.modifierPct = 40
+        awaitTrue("the kiosk sends the lowest weight in standard again") {
+            commands("set_weight").any { it["profile"]!!.jsonPrimitive.content == "standard" }
+        }
+        awaitTrue("the motor is back in standard at 0%") { motor.profile == "standard" && motor.modifierPct == 0 }
+
+        // The next, Tonal, step loads its own combined mode as before.
+        clearCommands()
+        repo.stepRoutine(1)
+        awaitTrue("the bench step loads its own weight") { weightsSent() == listOf(45.0) }
+        assertEquals("chains+burnout", commands("set_weight").single()["profile"]!!.jsonPrimitive.content)
     }
 
     @Test
