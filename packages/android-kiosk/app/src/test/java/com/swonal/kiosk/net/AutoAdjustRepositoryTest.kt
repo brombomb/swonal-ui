@@ -488,19 +488,15 @@ class AutoAdjustRepositoryTest {
      * link that went down since): an engine whose lifter is Alex again doesn't bring it back.
      */
     private fun readAfterRotationNeverLoadsForPartner(leftoverOverlay: Boolean) {
-        val engineWithAlex = repo.localEngine.getSessionState()
+        // The engine's state, and its lifter revision, while its lifter is Alex
+        val (engineWithAlex, alexLifterRevision) = repo.localEngine.sessionStateWithLifterRevision()
         assertEquals("u-alex", engineWithAlex.activeUserId)
-        // The engine's lifter revision then (read reflectively: a build from before it has none, and then has the
-        // overlay alone)
-        val alexLifterRevision = runCatching {
-            repo.localEngine.javaClass.getDeclaredField("lifterRevision").apply { isAccessible = true }.get(repo.localEngine)
-        }.getOrNull()
         val samRead = CompletableDeferred<Unit>()
         val shown = switchToSamWhoseSettingIsReadLate(samOn = true, samRead = samRead)
         if (leftoverOverlay) {
             fun field(name: String) = SwonalRepository::class.java.getDeclaredField(name).apply { isAccessible = true }
             field("serverLifterOverlay").set(repo, engineWithAlex.copy(activeUserId = "u-sam") to engineWithAlex)
-            alexLifterRevision?.let { field("serverLifterOverlayRevision").set(repo, it) }
+            field("serverLifterOverlayRevision").set(repo, alexLifterRevision)
         }
         repo.setPartnerMode(true, "u-alex")
         awaitTrue("Work In") { repo.uiStateFlow.value.sessionState.partnerModeEnabled }
