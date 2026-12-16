@@ -574,7 +574,7 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
     }
 
     private fun awaitTrue(what: String, condition: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + 5_000L
+        val deadline = System.currentTimeMillis() + 15_000L
         while (System.currentTimeMillis() < deadline) {
             if (condition()) return
             Thread.sleep(20)

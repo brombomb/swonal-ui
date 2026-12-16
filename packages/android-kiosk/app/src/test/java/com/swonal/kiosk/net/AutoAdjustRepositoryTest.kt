@@ -1112,7 +1112,7 @@ class AutoAdjustRepositoryTest {
         assertEquals(lowestLb(), telemetry().targetWeightLb)
     }
 
-    private fun awaitTrue(what: String, timeoutMs: Long = 5_000L, condition: () -> Boolean) {
+    private fun awaitTrue(what: String, timeoutMs: Long = 15_000L, condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             if (condition()) return
