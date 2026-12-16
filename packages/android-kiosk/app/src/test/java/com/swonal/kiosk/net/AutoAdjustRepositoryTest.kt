@@ -593,6 +593,9 @@ class AutoAdjustRepositoryTest {
         val stepAndSessionAtRead = java.util.concurrent.atomic.AtomicReference<Pair<Int, String?>>()
         val samHeldAtRead = java.util.concurrent.atomic.AtomicReference<Boolean>()
         val weightAfterRead = java.util.concurrent.atomic.AtomicReference<Double>()
+        // Held loads sent toward the motor, counted as each one is sent, refused or not (heldAutoLoadSeq): around the read
+        val heldLoadsAroundRead = java.util.concurrent.atomic.AtomicReference<Pair<Long, Long>>()
+        val heldLoadSeq = field("heldAutoLoadSeq").get(repo) as java.util.concurrent.atomic.AtomicLong
         repo.beforeLogSetAdvanceForTest = {
             repo.beforeLogSetAdvanceForTest = null
             liftersAtRead.set(repo.localEngine.getSessionState().activeUserId to repo.uiStateFlow.value.activeUser?.id)
@@ -602,14 +605,17 @@ class AutoAdjustRepositoryTest {
             // Sam's step still held for his setting as it is read: the held load this test is about has something
             // to load
             samHeldAtRead.set(repo.autoWeightHeldForTest("u-sam"))
+            val heldLoadsBefore = heldLoadSeq.get()
             samRead.complete(Unit)
             awaitTrue("Sam's setting read") { repo.autoAdjustKnownForTest("u-sam") == true }
             // The read's held load has run: it ends the hold either way, by dropping a step Sam no longer lifts or by
             // loading it (his setting is published before that load, so its wait alone isn't enough)
             awaitTrue("Sam's held step worked out") { !repo.autoWeightHeldForTest("u-sam") }
-            // The weight that load set, in the same locked section that ended the hold: read here, before the
-            // advance replaces it (a weight shown only that briefly can be missed by the screen's list)
+            // The weight that section set, with nothing else writing it before this read, and whether it sent one to
+            // the motor at all: read here, before the advance replaces the weight (a weight shown only that briefly
+            // can be missed by the screen's list)
             weightAfterRead.set(telemetry().targetWeightLb)
+            heldLoadsAroundRead.set(heldLoadsBefore to heldLoadSeq.get())
             // Once the read has landed (and anything it loads has gone out), still before the advance
             overlayAtRead.set(field("serverLifterOverlay").get(repo))
             revisionsAtRead.set(field("serverLifterOverlayRevision").get(repo) to repo.localEngine.sessionStateWithLifterRevision().second)
@@ -624,6 +630,9 @@ class AutoAdjustRepositoryTest {
         assertEquals("u-alex" to "u-sam", liftersAtRead.get())
         assertEquals(true, samHeldAtRead.get())
         assertTrue(weightAfterRead.get() != 33.0, "weight after the read ${weightAfterRead.get()}")
+        // No held load was sent toward the motor as Sam's setting was read, whatever weight it would have set
+        val (heldLoadsBefore, heldLoadsAfter) = heldLoadsAroundRead.get()
+        assertEquals(heldLoadsBefore, heldLoadsAfter, "held loads sent as Sam's setting was read")
         assertEquals(1, stepAndSessionAtRead.get().first)
         assertNotNull(stepAndSessionAtRead.get().second)
         // And still running after the advance: the step Alex lifts next
