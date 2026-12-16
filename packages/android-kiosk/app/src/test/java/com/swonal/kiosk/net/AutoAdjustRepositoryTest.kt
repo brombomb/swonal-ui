@@ -384,18 +384,18 @@ class AutoAdjustRepositoryTest {
 
     /**
      * Work-In: Alex lifts a 40 lb Row set, logged by its release, and Sam (Auto-Adjust ON, [samAutoLb] remembered for
-     * the next step, an AUTO Bench step at 10 reps, with no Bench best) lifts next. Sam's setting can't be read while
+     * the next step, null: nothing, an AUTO Bench step at 10 reps, with no Bench best) lifts next. Sam's setting can't be read while
      * [samReadFails] is set, so Sam's weight for that step, worked out as the set is logged, is held at the lowest.
      * [beforeAdvance] runs once the set is saved, before its advance. Returns once the step shows (the next one's
      * index).
      */
     private fun partnerLogsIntoAutoStep(
         samReadFails: AtomicBoolean,
-        samAutoLb: Double = 33.0,
+        samAutoLb: Double? = 33.0,
         beforeAdvance: () -> Unit
     ) {
         runBlocking { repo.localEngine.setAutoAdjustWeights("u-sam", true) }
-        remember(ExercisePref("u-sam", BENCH, samAutoLb, scope = ExercisePref.routineScope(10)))
+        samAutoLb?.let { remember(ExercisePref("u-sam", BENCH, it, scope = ExercisePref.routineScope(10))) }
         repo.beforeAutoAdjustReadForTest = { if (samReadFails.get()) throw java.io.IOException("read failed") }
         assertNull(repo.autoAdjustKnownForTest("u-sam"))
         frame(on = false, lb = 50.0)
@@ -544,6 +544,33 @@ class AutoAdjustRepositoryTest {
         repo.mirrorSessionStateForTest()
         assertEquals("u-sam", repo.uiStateFlow.value.activeUser?.id)
         assertEquals(33.0, telemetry().targetWeightLb)
+        assertTrue(AUTO_WEIGHT_UNREADABLE !in messages, "$messages")
+    }
+
+    @Test
+    fun `a Work-In partner's AUTO step that waits on their records once the screen shows them still loads`() {
+        // Sam has nothing remembered for the step, so with his setting read his weight comes from his records. The
+        // retries read the records of the lifter shown only, and the screen's session mirror lags the rotation:
+        // still showing Alex as Sam's setting is read
+        val samReadFails = AtomicBoolean(true)
+        partnerLogsIntoAutoStep(samReadFails, samAutoLb = null) {}
+        assertTrue(repo.uiStateFlow.value.activeUser?.id != "u-sam", "the screen still shows the lifter before")
+        awaitTrue("lowest weight") { telemetry().targetWeightLb == lowestLb() }
+        samReadFails.set(false)
+        // A retry reads Sam's setting: his step then waits only on his records, which no retry reads while he isn't
+        // shown, so the run ends with the step still held
+        awaitTrue("Sam's setting read", timeoutMs = 10_000L) { repo.autoAdjustKnownForTest("u-sam") == true }
+        val retry = SwonalRepository::class.java.getDeclaredField("rememberedReadRetry").apply { isAccessible = true }
+        awaitTrue("the retry run ended", timeoutMs = 10_000L) { (retry.get(repo) as kotlinx.coroutines.Job?)?.isActive != true }
+        assertTrue(repo.autoWeightHeldForTest("u-sam"), "Sam's step is still held")
+        assertEquals(lowestLb(), telemetry().targetWeightLb)
+        // The screen shows Sam: his records are read, and his step loads the first-time weight from them
+        repo.mirrorSessionStateForTest()
+        assertEquals("u-sam", repo.uiStateFlow.value.activeUser?.id)
+        runBlocking { repo.followActiveLifterForTest("u-sam") }
+        awaitTrue("Sam's first-time weight", timeoutMs = 10_000L) {
+            telemetry().targetWeightLb == AutoAdjust.AUTO_FIRST_TIME_WEIGHT_LB
+        }
         assertTrue(AUTO_WEIGHT_UNREADABLE !in messages, "$messages")
     }
 

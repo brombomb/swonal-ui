@@ -1951,11 +1951,7 @@ class SwonalRepository(
             managedJobs += scope.launch {
                 // Per-lifter preferences follow the active lifter however it changes (profile switch,
                 // Work-In rotation, Companion, server sync)
-                _uiStateFlow.map { it.activeUser?.id }.distinctUntilChanged().collect { uid ->
-                    if (uid != null) publishAutoAdjustFor(uid)
-                    // A switch drops it itself; this covers the rest.
-                    clearCoachAnswerOfAnotherLifter()
-                }
+                _uiStateFlow.map { it.activeUser?.id }.distinctUntilChanged().collect { uid -> followActiveLifter(uid) }
             }
 
             managedJobs += scope.launch {
@@ -2414,6 +2410,24 @@ class SwonalRepository(
             }
         }
     }
+
+    /**
+     * The lifter shown is now [uid], however it changed: shows their Auto-Adjust setting. A held AUTO step of theirs
+     * that now waits only on their records gets a run of reads: the retries read the records of the lifter shown
+     * only, so a Work-In partner's step held while the screen still showed the lifter before can have found nothing
+     * to read and ended its run, held at the lowest weight with no give-up.
+     */
+    private suspend fun followActiveLifter(uid: String?) {
+        if (uid != null) {
+            publishAutoAdjustFor(uid)
+            synchronized(telemetryLock) { if (recordsAwaitedLocked() == uid) retryRememberedReadLocked() }
+        }
+        // A switch drops it itself; this covers the rest.
+        clearCoachAnswerOfAnotherLifter()
+    }
+
+    /** Tests only: what the lifter-shown observer runs when the lifter shown changes ([followActiveLifter]). */
+    internal suspend fun followActiveLifterForTest(uid: String?) = followActiveLifter(uid)
 
     private suspend fun refreshUserScopedData(userId: String) {
         publishAutoAdjustFor(userId)
