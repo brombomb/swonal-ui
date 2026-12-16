@@ -2,6 +2,14 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.37.1](https://github.com/brombomb/swonal-ui/compare/v2.37.0...v2.37.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* deleted workouts stay out of MCP history, records and the exercise delete guard ([#340](https://github.com/brombomb/swonal-ui/issues/340)) ([fda1ec5](https://github.com/brombomb/swonal-ui/commit/fda1ec55d2d680671afa18915f82105997c0d374))
+* **kiosk:** use compact single-line lifting mode labels under weight dial to prevent UI jump ([#331](https://github.com/brombomb/swonal-ui/issues/331)) ([d996a94](https://github.com/brombomb/swonal-ui/commit/d996a945819906ca604ef3feef945465039e16fd))
+
 ## [2.37.0](https://github.com/brombomb/swonal-ui/compare/v2.36.0...v2.37.0) (2026-12-16)
 
 
