@@ -175,11 +175,12 @@ async def handle_ble_event(event: dict) -> None:
             # step's weight. OFF_TONAL_STEP: an app shows a step done off the Tonal
             # (off_tonal_step): nothing should engage. toggle_resistance has already tried to send
             # a disengage (the board latches a button-2 press on by itself). Tell every client why
-            # nothing engaged. If that disengage wasn't confirmed, the weight may be on (FAULT):
+            # nothing engaged. If the weight isn't confirmed off (the disengage failed or wasn't
+            # confirmed, or none could be sent: a read-only link), it may be on:
             # that is what every client is told instead (HELD_PRESS_NOT_CONFIRMED_OFF, which no app
             # takes for a held press, so each shows a cutout), with the hold's reason in held_reason.
-            if exc.disengage_failed:
-                logger.critical("Button engage refused, but its disengage was NOT confirmed: %s", exc)
+            if exc.off_not_confirmed:
+                logger.critical("Button engage refused, but the weight is NOT confirmed off: %s", exc)
                 refusal = {
                     "type": "safety_event",
                     "reason": HELD_PRESS_NOT_CONFIRMED_OFF,

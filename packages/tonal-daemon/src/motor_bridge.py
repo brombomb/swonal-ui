@@ -538,8 +538,8 @@ FIRMWARE_NOT_CHECKED_PROBLEM = (
 )
 
 
-# The safety_event reason for a held button press whose disengage was not confirmed (see
-# ButtonEngageHeld.disengage_failed): the weight may be on. Not one of the held-press reasons, so
+# The safety_event reason for a held button press whose weight off was not confirmed (see
+# ButtonEngageHeld.off_not_confirmed): the weight may be on. Not one of the held-press reasons, so
 # every app shows it as a cutout; the hold's own reason goes in its held_reason field.
 HELD_PRESS_NOT_CONFIRMED_OFF = "HELD_PRESS_NOT_CONFIRMED_OFF"
 
@@ -554,14 +554,16 @@ class ButtonEngageHeld(RuntimeError):
     RuntimeError, so callers that already catch RuntimeError from toggle_resistance keep
     working.
 
-    ``disengage_failed`` is True when that disengage was sent but not confirmed (the write
-    failed, the board didn't confirm off in time, ...): the bridge is then in FAULT with the
-    weight possibly on, and the press must be reported as that (HELD_PRESS_NOT_CONFIRMED_OFF),
-    not as a held press, which apps take to mean nothing engaged.
+    ``off_not_confirmed`` is True unless that disengage was sent and the board confirmed the
+    weight off: the write failed or wasn't confirmed in time (the bridge is then in FAULT with the
+    weight possibly on), or no disengage could be sent (a read-only link, STOCK_MODE or
+    DISCONNECTED) or was skipped because an app turned the weight on meanwhile. The press must then
+    be reported as that (HELD_PRESS_NOT_CONFIRMED_OFF), not as a held press, which apps take to
+    mean nothing engaged.
     """
 
     code = ""
-    disengage_failed = False
+    off_not_confirmed = False
 
     def safety_event_fields(self) -> dict:
         """Extra fields for the broadcast ``safety_event`` (between ``source`` and ``message``)."""
@@ -4603,7 +4605,7 @@ class MotorBridge:
                 self._check_button_engage_allowed()
             except ButtonEngageHeld as held:
                 async with self._cmd_lock:
-                    held.disengage_failed = await self._disengage_after_held_press_unlocked()
+                    held.off_not_confirmed = await self._disengage_after_held_press_unlocked()
                 raise
         if not self._toggle_turns_off():
             self._refuse_engage_while_lock_unread()  # an engage; turning off is never refused
@@ -4621,15 +4623,17 @@ class MotorBridge:
                     try:
                         self._check_button_engage_allowed()
                     except ButtonEngageHeld as held:
-                        held.disengage_failed = await self._disengage_after_held_press_unlocked()
+                        held.off_not_confirmed = await self._disengage_after_held_press_unlocked()
                         raise
                 self._refuse_enable_after_weight_off(epoch)
                 await self._enable_resistance_unlocked()
             return self.weight_enabled
 
     async def _disengage_after_held_press_unlocked(self) -> bool:
-        """Disengage after a refused button engage (caller holds _cmd_lock). Returns True if it sent
-        a disengage that was not confirmed (the weight is possibly on, in FAULT), else False.
+        """Disengage after a refused button engage (caller holds _cmd_lock). Returns False only if
+        the board confirmed the weight off (or, without a motor board, the disengage returned); True
+        if it is not confirmed off: a disengage sent but not confirmed (the weight is possibly on, in
+        FAULT), or none sent (skipped, below), where the board's own latch from the press may be on.
 
         The motor board latches resistance on by itself on a button-2 press (see
         _is_accessory_button_press), before the daemon decides. Without this, a refused press
@@ -4674,13 +4678,18 @@ class MotorBridge:
         stays, and in FAULT the uncommanded-engage guard still disengages a latch that reads on. The
         failure is logged and returned (True): the press is then broadcast as
         HELD_PRESS_NOT_CONFIRMED_OFF, never as the hold's own reason, which the apps take to mean
-        nothing engaged. Without a motor board (--mock) nothing can latch, so it is a plain
+        nothing engaged. A skipped disengage returns True as well (nothing confirmed the latch off;
+        on a read-only link the board may have latched on by itself and nothing can turn it off),
+        without sending anything or changing the state; except without a motor board (--mock),
+        where nothing can latch. Without a motor board (--mock) nothing can latch, so it is a plain
         disengage (a failure of it is returned the same way).
         """
         if self.state in ("STOCK_MODE", "DISCONNECTED") or self._read_only_link():
-            return False
+            # Nothing sent. Without a motor board (--mock) nothing can latch, so the weight is off;
+            # on the board the press's own latch may be on and nothing confirmed it off.
+            return not self.mock_mode
         if self.weight_enabled and self.state != "FAULT":
-            return False
+            return True  # an app turned the weight on meanwhile: on, and never undone here
         was_state = self.state
         on_board = not self.mock_mode and self._controller is not None
         try:

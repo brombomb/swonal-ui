@@ -8813,9 +8813,13 @@ async def test_held_press_disengages_in_fault_where_the_weight_may_be_on(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_held_press_sends_nothing_on_a_read_only_link(monkeypatch):
+@pytest.mark.parametrize("hold", ["STEP_LOAD_PENDING", "OFF_TONAL_STEP"])
+async def test_held_press_sends_nothing_on_a_read_only_link(monkeypatch, hold):
     """allow_motor_commands: false: like the automatic cutoffs, the refused press sends no
-    disengage (swolectl would refuse it) and leaves the state alone."""
+    disengage (swolectl would refuse it) and leaves the state alone. Nothing confirmed off the
+    latch the board may have set on by itself for the press, so it is broadcast as
+    HELD_PRESS_NOT_CONFIRMED_OFF (a cutout in every app), never as the hold's own reason, which
+    apps take to mean the motor stayed off."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     log: list = []
     ctrl = LinkFakeController("ctrl", log)
@@ -8835,11 +8839,16 @@ async def test_held_press_sends_nothing_on_a_read_only_link(monkeypatch):
         state = bridge.state
         assert state != "FAULT"
         refused.clear()
-        bridge.set_button_engage_hold(True)
+        if hold == "OFF_TONAL_STEP":
+            bridge.set_off_tonal_step(True)
+        else:
+            bridge.set_button_engage_hold(True)
         await daemon_main.handle_ble_event(dict(HANDLE_TOGGLE))
         assert refused == []
         assert bridge.state == state
-        assert broadcasts[0]["reason"] == "STEP_LOAD_PENDING"
+        assert broadcasts[0]["reason"] == "HELD_PRESS_NOT_CONFIRMED_OFF"
+        assert broadcasts[0]["held_reason"] == hold
+        assert "may still be on" in broadcasts[0]["message"]
     finally:
         await _stop_loop(bridge)
 
