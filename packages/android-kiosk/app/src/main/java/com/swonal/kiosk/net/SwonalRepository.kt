@@ -981,6 +981,7 @@ class SwonalRepository(
         prefs = prefs,
         scope = scope,
         tlsConfig = tlsConfig,
+        mediaRootDir = localDbPath?.let { java.io.File(it).parentFile },
         onStatusUpdate = { connected, pending, lastMs, err ->
             _uiStateFlow.update {
                 it.copy(
