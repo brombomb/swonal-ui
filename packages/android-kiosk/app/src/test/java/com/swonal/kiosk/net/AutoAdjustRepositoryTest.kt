@@ -567,7 +567,8 @@ class AutoAdjustRepositoryTest {
         val (engineWithAlex, alexLifterRevision) = repo.localEngine.sessionStateWithLifterRevision()
         assertEquals("u-alex", engineWithAlex.activeUserId)
         val samRead = CompletableDeferred<Unit>()
-        // No retry of the reads in this test: one would work out (and end) Sam's hold on its own, before the read
+        // No retry of the reads in this test: a retry's attempt after the rotation would drop Sam's hold (Alex
+        // lifts next) before his setting is read, so the read would have no held step left to load
         repo.rememberedReadRetryMsForTest = 60_000L
         val shown = switchToSamWhoseSettingIsReadLate(samOn = true, samRead = samRead)
         // The scenario this is about: Alex's set logged and the switch made, Sam the engine's lifter on step 1, the
@@ -593,7 +594,8 @@ class AutoAdjustRepositoryTest {
         val stepAndSessionAtRead = java.util.concurrent.atomic.AtomicReference<Pair<Int, String?>>()
         val samHeldAtRead = java.util.concurrent.atomic.AtomicReference<Boolean>()
         val weightAfterRead = java.util.concurrent.atomic.AtomicReference<Double>()
-        // Held loads sent toward the motor, counted as each one is sent, refused or not (heldAutoLoadSeq): around the read
+        // Held loads sent toward the motor, counted as each one is sent, refused or not (heldAutoLoadSeq): taken
+        // around the read
         val heldLoadsAroundRead = java.util.concurrent.atomic.AtomicReference<Pair<Long, Long>>()
         val heldLoadSeq = field("heldAutoLoadSeq").get(repo) as java.util.concurrent.atomic.AtomicLong
         repo.beforeLogSetAdvanceForTest = {
