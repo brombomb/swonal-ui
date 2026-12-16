@@ -152,8 +152,9 @@ No achievements are built in this project.
 
 - ~3-second overlay: trophy pops in, confetti in the profile's accent color, message like
   "New PR! Bench Press · 110 lb × 8 · +10 lb". Partner mode names the lifter.
-- Plays after the set is logged, dismisses itself (tap to dismiss early), never blocks the rest
-  timer or the next set. Keeps the existing PR sound and music dip.
+- Plays after the set is logged and never blocks the rest timer or the next set; a tap or a lift hides it
+  and stops its sound, and none starts mid-rep. Kiosk sound: a PR fanfare (the web keeps its chime) with
+  the music dip; an award adds a twinkle or ding after the set's own sound.
 - Uses the new PR rule; a "first" gets a small "First time!" note instead. Each PR in a workout
   celebrates; the post-workout summary lists them all.
 - Built with built-in Android animation (API 23 safe, light on Tonal V1 hardware).
@@ -208,15 +209,25 @@ lifter has no score or the read fails.
   change since the previous workout that had a scored set ("▲ 8 since Mar 3" / "▼ 3 since …"; nothing
   when it is unchanged or the first score). Below it, Upper body, Lower body and Core, each with its
   muscle groups; a part the lifter hasn't trained reads "Not counted yet".
-- Between the score and the parts, "Over time" charts the score after each workout that had a scored set
-  (the exercise chart's view): Overall or one trained part (from that part's first score on, each scored
-  workout is a point; a workout that didn't train it repeats its score), over
-  3 months / 1 year / All (opens on the shortest range with two workouts). A ringed dot beat every earlier
-  score of that line, over all history; tapping one shows "Mar 3, 2026 · 512" (plus "New high" when it
-  is ringed). The chips only change the view, and start over when the tab rebuilds its body: a tab or
-  lifter switch, or a reload that changes what the tab shows (the report, the weight unit or the score
-  card). A reload that changes none of these keeps them. Hidden until the lifter has two scored workouts;
-  a range or part with fewer than two says so instead of drawing.
+- Between the score and the parts, "Over time" charts the score with one dot per day (the exercise chart's
+  view, with a quieter selection: a faint dashed line and a ring around the dot). Overall or one trained
+  part: a day's dot is the score after that day's last workout that trained the line (any scored set for
+  Overall, a set of one of the part's groups for a part), so a part gets no dot on a day that didn't train
+  it. Timeframes: 1 month, 3 months, 6 months, 12 months and Lifetime, each counted back from today's
+  date; a timeframe is offered only when the history reaches back past its start (a longer one would draw
+  the same line as Lifetime), and the row is hidden when Lifetime is the only one. It opens on 3 months;
+  when that has fewer than two days, on the shortest longer timeframe that has two; else on Lifetime (so a
+  lifter with less than 3 months of history opens on Lifetime). The axis starts at the first day shown, not
+  at the timeframe's start, so the line always spans the width, and ends today (or on the latest day, if the
+  clock has moved back before it). A ringed dot beat every
+  earlier day of that line, over all history; tapping one shows "Mar 3, 2026 · 512", plus "New high" when
+  it is ringed, how many of the day's workouts trained the line when more than one did, and the groups first
+  counted that day
+  ("Back counted for the first time"), since a newly counted weaker group lowers the average. The chips
+  only change the view, and start over when the tab rebuilds its body: a tab or lifter switch, or a reload
+  that changes what the tab shows (the report, the weight unit or the score card). A reload that changes
+  none of these keeps them. Hidden until the lifter has scored workouts on two different days; a timeframe
+  or part with fewer than two days says so instead of drawing.
 - With no scored set yet it says "No Strength Score yet" and "Do any workout to get your first Strength
   Score." A failed read shows an error with Try again, never zeros.
 - It reads `strengthReportFor` off the main thread and reloads while shown when a set is logged, edited or
@@ -233,14 +244,15 @@ lifter has no score or the read fails.
 
 ### Post-workout summary
 
-- One line below the heart-rate card (when there is one), above the muscle-group breakdown
-  (`ui/dialogs/StrengthSummaryLine.kt`): the workout owner's score right after this workout and its change
-  since their previous scored workout: "Strength Score 512 ▲8", "Strength Score 512 ▼3", "Strength Score
-  512 (no change)", or "First Strength Score: 512" for their first. The change is the difference of the two
-  shown (rounded) overall scores.
+- A "STRENGTH SCORE" tile beside the heart-rate tile (or alone across the row when there is none),
+  after the new PRs (`ui/dialogs/StrengthSummaryLine.kt`): the workout owner's score right after this
+  workout ("512"), a chip with its change since their previous scored workout ("▲ 8", "▼ 3", "No change",
+  or "First score" for their first), and, from their second scored workout, a trend line of their last
+  7 scored workouts up to this one. The change is the difference of the two shown (rounded) overall
+  scores.
 - Owner only: a work-in partner's score is not shown here.
 - The summary never waits for it. The score is read when the summary opens, with the awards card's time
-  limit; it shares the database with the awards read, so the limit includes any wait for it. The line
+  limit; it shares the database with the awards read, so the limit includes any wait for it. The tile
   stays hidden when the read fails or runs out of time, or when the workout had no scored set.
 
 ## PR plan

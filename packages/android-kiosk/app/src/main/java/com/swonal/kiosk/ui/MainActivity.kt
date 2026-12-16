@@ -12,6 +12,7 @@ import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.LayerDrawable
 import android.media.AudioManager
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -93,6 +94,8 @@ import com.swonal.kiosk.ui.dialogs.SafetyDisclaimerDialog
 import com.swonal.kiosk.ui.dialogs.SwocialDialog
 import com.swonal.kiosk.ui.dialogs.WeightKeypadDialog
 import com.swonal.kiosk.ui.dialogs.WorkoutLibraryDialog
+import com.swonal.kiosk.ui.history.CelebrationGuard
+import com.swonal.kiosk.ui.history.PrCelebration
 import com.swonal.kiosk.ui.history.PrCelebrationOverlay
 import com.swonal.kiosk.ui.history.SummaryQueue
 import kotlinx.coroutines.delay
@@ -114,6 +117,14 @@ class MainActivity : AppCompatActivity() {
 
     private var currentPalette: SwonalPalette = SwonalThemeTokens.resolve("dark", "#00F0FF")
     private var prCelebration: PrCelebrationOverlay? = null
+    /** Hides [prCelebration] and stops its sound when the lifter starts lifting. */
+    private val celebrationGuard = CelebrationGuard()
+    /**
+     * The key and style of the last celebration handed to the overlay: a mid-rep event with both
+     * updates the pop-up still up in place (its award line); any other is a new pop-up.
+     */
+    private var celebrationKey: String? = null
+    private var celebrationStyle: PrCelebration.Style? = null
     /**
      * Workout summaries waiting to show (locked, weight on, or another summary still up) and the one
      * on screen, so a lock can take it back. Saved state.
@@ -397,6 +408,17 @@ class MainActivity : AppCompatActivity() {
     override fun onUserInteraction() {
         super.onUserInteraction()
         com.swonal.kiosk.util.IdleActivityTracker.noteActivity()
+    }
+
+    /**
+     * Any tap while a PR or award pop-up shows hides it and stops its sound. The touch is always passed
+     * on unchanged, to whatever is under it.
+     */
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN && prCelebration?.visibility == View.VISIBLE) {
+            runCatching { stepCelebrationAside() }
+        }
+        return super.dispatchTouchEvent(ev)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -1274,6 +1296,32 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * Notes the cables' motion ([CelebrationGuard.noteMotion]), and the PR or award pop-up steps aside
+     * (hides, and its sound stops) once the lifter starts lifting ([CelebrationGuard.onFrame]).
+     * [weightOn]: the weight is engaged by any telemetry ([SwonalRepository.isWeightCurrentlyEngaged]).
+     * O(1) and allocation-free: runs on every telemetry frame.
+     */
+    private fun stepCelebrationAsideIfLifting(frame: TelemetryFrame, weightOn: Boolean) {
+        val replayed = frame.snapshot || frame.linkLost
+        val l = frame.leftCable
+        val r = frame.rightCable
+        celebrationGuard.noteMotion(weightOn, l.velocity, r.velocity, replayed, SystemClock.elapsedRealtime())
+        if (prCelebration?.visibility != View.VISIBLE) return
+        if (celebrationGuard.onFrame(weightOn, l.position, r.position, replayed)) {
+            stepCelebrationAside()
+        }
+    }
+
+    /**
+     * Hides the PR or award pop-up and stops its sound. An award sound still waiting then never plays
+     * (it needs the pop-up); a PR fanfare still waiting for the weight-off cue does.
+     */
+    private fun stepCelebrationAside() {
+        prCelebration?.dismiss()
+        app.soundEngine.stopCelebrationCues()
+    }
+
     private fun isDescendantOf(view: View, ancestor: View): Boolean {
         var parent = view.parent
         while (parent is View) {
@@ -1317,6 +1365,8 @@ class MainActivity : AppCompatActivity() {
                             maybeShowPendingWorkoutSummary()
                         }
                         lastObservedWeightEngaged = engagedNow
+                        // After the weight's own dismissals above, so nothing here can hold them up.
+                        stepCelebrationAsideIfLifting(frame, engagedNow)
                     }
                 }
 
@@ -1440,7 +1490,10 @@ class MainActivity : AppCompatActivity() {
                         when (effect) {
                             is KioskEffect.PlayCue -> {
                                 app.soundEngine.muted = repo.uiStateFlow.value.soundMuted
-                                playRepositoryCue(effect.cue)
+                                // An award's sound only while its pop-up still shows (a tap, a lift or the lock hid it).
+                                val awardHidden = effect.cue in SwonalSoundEngine.AWARD_CUES &&
+                                    (prCelebration?.visibility != View.VISIBLE || repo.uiStateFlow.value.authRequired)
+                                if (!awardHidden) playRepositoryCue(effect.cue)
                             }
                             is KioskEffect.ShowWorkoutSummary -> {
                                 // Queued, then shown at once if it can be. Locked: its own window would
@@ -1468,11 +1521,34 @@ class MainActivity : AppCompatActivity() {
                                 }
                             }
                             // Locked: nothing shown or announced (the scrim hides PRs; announcements would not be).
+                            // Mid-rep: no new pop-up (it would only get in the way); still in the summary.
                             is KioskEffect.CelebratePr -> if (!repo.uiStateFlow.value.authRequired) {
-                                val accent = effect.event.accentHex
-                                    ?.let { ColorMath.parseHexColor(it, currentPalette.accentPrimary) }
-                                    ?: currentPalette.accentPrimary
-                                prCelebration?.show(effect.event, currentPalette, accent)
+                                val frame = repo.telemetryFlow.value
+                                val weightOn = frame.weightEnabled || repo.isWeightCurrentlyEngaged()
+                                val replayed = frame.snapshot || frame.linkLost
+                                val l = frame.leftCable
+                                val r = frame.rightCable
+                                val now = SystemClock.elapsedRealtime()
+                                val visible = prCelebration?.visibility == View.VISIBLE
+                                val style = PrCelebration.styleOf(effect.event)
+                                // The award line for the pop-up still up: shown even mid-rep (a real lift hides it).
+                                // Same key but a new style (a first-time note turning into an award card) is a new pop-up.
+                                val update = visible && effect.event.key != null && effect.event.key == celebrationKey &&
+                                    style == celebrationStyle
+                                if (!update && celebrationGuard.liftingNow(weightOn, now)) {
+                                    // An older pop-up still up goes too. The set's own sound plays as it
+                                    // would with no pop-up; its award sound needs the pop-up, so none plays.
+                                    if (visible) prCelebration?.dismiss()
+                                } else {
+                                    val accent = effect.event.accentHex
+                                        ?.let { ColorMath.parseHexColor(it, currentPalette.accentPrimary) }
+                                        ?: currentPalette.accentPrimary
+                                    // A pop-up already up (an update, or a newer card) keeps watching from when it showed.
+                                    prCelebration?.show(effect.event, currentPalette, accent)
+                                    celebrationKey = effect.event.key
+                                    celebrationStyle = style
+                                    if (!visible) celebrationGuard.onShown(weightOn, l.position, r.position, replayed)
+                                }
                             }
                             is KioskEffect.DismissRepPrompt -> {
                                 // Its set ended elsewhere (a phone's log, the workout's end), or the
@@ -1837,7 +1913,8 @@ class MainActivity : AppCompatActivity() {
         binding.authLockScrim.visibility = if (ui.authRequired) View.VISIBLE else View.GONE
         if (ui.authRequired) {
             profileMenu?.dismiss()
-            prCelebration?.dismiss()
+            // The lock also stops the sound of a pop-up it hides (once: this runs on every state change).
+            if (prCelebration?.visibility == View.VISIBLE) stepCelebrationAside()
             audioPopup?.dismiss()
             hideWorkoutSummaryForLock()
         } else {
