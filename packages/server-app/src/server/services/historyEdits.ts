@@ -98,13 +98,17 @@ export async function workingMaxWeightLb(
   return stored?.maxWeightLb ?? null;
 }
 
-/** A lifter's sets with at least one rep: their own, or an older set without one in their session. */
-function countedSetsOf(userId: string, exerciseIds?: readonly string[]) {
+/** A lifter's sets: their own, or an older set without one in their session. */
+function setsOf(userId: string, exerciseIds?: readonly string[]) {
   return {
-    repsCompleted: { gte: 1 },
     OR: [{ userId }, { userId: null, session: { userId } }],
     ...(exerciseIds ? { exerciseId: { in: [...exerciseIds] } } : {}),
   } satisfies Prisma.SetLogWhereInput;
+}
+
+/** A lifter's sets with at least one rep ([setsOf]). */
+function countedSetsOf(userId: string, exerciseIds?: readonly string[]) {
+  return { ...setsOf(userId, exerciseIds), repsCompleted: { gte: 1 } } satisfies Prisma.SetLogWhereInput;
 }
 
 /** A record as the readers for agents and the web show it ([liveRecords]). */
@@ -222,12 +226,17 @@ function exercisesByLifter(pairs: Iterable<readonly [userId: string, exerciseId:
 /**
  * Brings the stored PersonalRecord of each (lifter, exercise) in [pairs] in line with the lifter's
  * counted sets here, like the kiosk does after History changes and pulls:
- *  - all of them deleted (deleted sets, or sets in deleted workouts): the record is removed, so it
- *    stops showing and travelling;
- *  - a live one: the record is raised to the live best (created if missing, e.g. after another
- *    device removed it and the workout came back), never lowered: sync keeps the higher of two, so a
- *    lower value would come back from any peer, and readers use [liveRecords] anyway;
- *  - none at all: left as it is (seeded, or its sets haven't arrived).
+ *  - all of them deleted (deleted sets, or sets in deleted workouts), at least one stored with this
+ *    lifter: the record is removed, so it stops showing and travelling;
+ *  - a live one stored with this lifter: the record is raised to the best of those (created if
+ *    missing, e.g. after another device removed it and the workout came back), never lowered: sync
+ *    keeps the higher of two, so a lower value would come back from any peer, and readers use
+ *    [liveRecords] anyway;
+ *  - otherwise left as it is (seeded, its sets haven't arrived, or a live set is left).
+ * Only a set stored with its lifter changes a record. One without (an older set, or one whose lifter
+ * this server didn't know yet) is the session owner's only by inference, and a later push can name
+ * another lifter: a record built from it could belong to someone else, and one removed for it could
+ * be a seeded record no set can rebuild. Readers still count such a set for the owner.
  * Run after a push's records are merged, so a device still holding the old record can't bring it back.
  */
 export async function reconcileStoredRecords(
@@ -239,6 +248,7 @@ export async function reconcileStoredRecords(
       const sets = await tx.setLog.findMany({
         where: countedSetsOf(userId, ids),
         select: {
+          userId: true,
           exerciseId: true,
           weightLb: true,
           repsCompleted: true,
@@ -246,11 +256,18 @@ export async function reconcileStoredRecords(
           session: { select: { deletedAtMs: true } },
         },
       });
-      const counted = new Set<string>();
+      // Exercises with a deleted counted set stored with this lifter, and with any live counted set.
+      const deletedOwn = new Set<string>();
+      const anyLive = new Set<string>();
       const live = new Map<string, { maxWeightLb: number; oneRepMaxEst: number }>();
       for (const s of sets) {
-        counted.add(s.exerciseId);
-        if (s.deletedAtMs != null || s.session.deletedAtMs != null) continue;
+        const own = s.userId === userId;
+        if (s.deletedAtMs != null || s.session.deletedAtMs != null) {
+          if (own) deletedOwn.add(s.exerciseId);
+          continue;
+        }
+        anyLive.add(s.exerciseId);
+        if (!own) continue;
         const e1rm = estimateOneRepMaxLb(s.weightLb, s.repsCompleted);
         const best = live.get(s.exerciseId);
         live.set(s.exerciseId, {
@@ -276,7 +293,7 @@ export async function reconcileStoredRecords(
               },
             });
           }
-        } else if (row && counted.has(exerciseId)) {
+        } else if (row && deletedOwn.has(exerciseId) && !anyLive.has(exerciseId)) {
           await tx.personalRecord.delete({ where: { id: row.id } });
         }
       }
@@ -286,8 +303,9 @@ export async function reconcileStoredRecords(
 
 /**
  * The exercises (of [exerciseIds]) whose stored record a History change may have raised past the
- * lifter's live sets: one with a counted set that was deleted (or is in a deleted workout) or edited
- * (its revision is later than its own time: logging stamps both the same, an edit stamps after).
+ * lifter's live sets: one with a counted set that was deleted (or is in a deleted workout), or a
+ * live set that was edited (its revision is later than its own time: logging stamps both the same,
+ * an edit stamps after), even to 0 reps, since it may have counted before the edit.
  * The stored record only goes up, so it can't follow such a change.
  */
 export async function exercisesWithChangedSets(
@@ -300,7 +318,7 @@ export async function exercisesWithChangedSets(
     const rows = await db.setLog.findMany({
       where: {
         AND: [
-          countedSetsOf(userId, ids),
+          setsOf(userId, ids),
           {
             OR: [
               { deletedAtMs: { not: null } },
@@ -310,11 +328,21 @@ export async function exercisesWithChangedSets(
           },
         ],
       },
-      select: { exerciseId: true, deletedAtMs: true, revisionMs: true, timestamp: true, session: { select: { deletedAtMs: true } } },
+      select: {
+        exerciseId: true,
+        repsCompleted: true,
+        deletedAtMs: true,
+        revisionMs: true,
+        timestamp: true,
+        session: { select: { deletedAtMs: true } },
+      },
     });
     for (const r of rows) {
+      // A deletion stamps the revision too, so a deleted set counts only if it has a rep (one logged
+      // with none never raised the record).
+      const deleted = r.deletedAtMs != null || r.session.deletedAtMs != null;
       const edited = r.revisionMs != null && r.revisionMs > r.timestamp.getTime();
-      if (r.deletedAtMs != null || r.session.deletedAtMs != null || edited) out.add(r.exerciseId);
+      if (deleted ? r.repsCompleted >= 1 : edited) out.add(r.exerciseId);
     }
   }
   return out;

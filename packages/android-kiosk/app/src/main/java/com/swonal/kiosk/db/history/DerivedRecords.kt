@@ -29,9 +29,16 @@ internal const val LIVE_SESSION_VOLUME_SQL = """
  * stored record is used as is only where the lifter has never logged a counted set of the
  * exercise on this kiosk, deleted or not (seeded demo records, records pulled without sets).
  * Newest first, like [SwonalDatabase.listPrs]. [exerciseId] limits it to one exercise.
+ * [recordedOnly] derives from the sets whose lifter is recorded (not inferred from the session's owner).
  */
-internal fun SwonalDatabase.derivedPrsUnlocked(c: SQLiteConnection, userId: String, exerciseId: String? = null): List<PersonalRecord> {
-    val exFilter = if (exerciseId != null) " AND sl.exercise_id = ?" else ""
+internal fun SwonalDatabase.derivedPrsUnlocked(
+    c: SQLiteConnection,
+    userId: String,
+    exerciseId: String? = null,
+    recordedOnly: Boolean = false
+): List<PersonalRecord> {
+    val exFilter = (if (exerciseId != null) " AND sl.exercise_id = ?" else "") +
+        (if (recordedOnly) " AND sl.user_id_inferred = 0" else "")
 
     // Aggregated in SQL per exercise (not row by row), so refreshing after every logged set stays
     // cheap: it walks idx_setlogs_user_ex_time and returns one row per exercise. A set's lifter is
@@ -123,6 +130,10 @@ internal fun SwonalDatabase.derivedPrsUnlocked(c: SQLiteConnection, userId: Stri
  * its delete removed, here and, through the push, on the server. A pull only removes: the server
  * keeps its own rows in line. A row with no counted sets behind it (seeded, or synced without its
  * sets) is left as it is.
+ * Only a set whose lifter is recorded changes a row: one inferred from its session's owner
+ * (user_id_inferred = 1) may be a partner's that a later pull names, so a row raised from it could
+ * carry someone else's lift, and one removed for it could be a seeded record no set can rebuild.
+ * Readers still count such a set for the owner.
  */
 internal fun SwonalDatabase.reconcileStoredRecordsUnlocked(
     c: SQLiteConnection,
@@ -132,9 +143,15 @@ internal fun SwonalDatabase.reconcileStoredRecordsUnlocked(
     for ((userId, exerciseId) in pairs) {
         // Null: no live counted set, and either no stored row or counted sets that are all deleted
         // (with no counted set at all, the stored row comes back as is).
-        val live = derivedPrsUnlocked(c, userId, exerciseId).firstOrNull()
-        if (live == null) {
-            c.prepare("DELETE FROM personal_records WHERE user_id = ? AND exercise_id = ?").useStmt { s ->
+        if (derivedPrsUnlocked(c, userId, exerciseId).firstOrNull() == null) {
+            // ...and only if a deleted one was recorded as this lifter's.
+            c.prepare(
+                """
+                DELETE FROM personal_records WHERE user_id = ?1 AND exercise_id = ?2
+                  AND EXISTS (SELECT 1 FROM set_logs sl WHERE sl.user_id = ?1 AND sl.exercise_id = ?2
+                                AND sl.reps_completed >= 1 AND sl.user_id_inferred = 0)
+                """.trimIndent()
+            ).useStmt { s ->
                 s.bindText(1, userId)
                 s.bindText(2, exerciseId)
                 s.step()
@@ -142,6 +159,8 @@ internal fun SwonalDatabase.reconcileStoredRecordsUnlocked(
             continue
         }
         if (!raise) continue
+        // Raised from the live sets recorded as this lifter's (none: the row stays as it is).
+        val live = derivedPrsUnlocked(c, userId, exerciseId, recordedOnly = true).firstOrNull() ?: continue
         val nowMs = System.currentTimeMillis()
         c.prepare(
             """

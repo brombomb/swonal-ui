@@ -1,10 +1,16 @@
 import { randomUUID } from 'crypto';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { prisma } from '../src/server/db';
 import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
 import { getUserProfileAndPrs, getUserStrengthHistory } from '../src/server/mcp/mcpServer';
+import { aiCoachService } from '../src/server/services/aiCoach';
 import { listWorkoutTemplates } from '../src/server/services/routineList';
+import { invalidateRuntimeSettingsCache } from '../src/server/services/runtimeSettings';
 import { getWorkoutHistory } from '../src/server/services/workoutHistory';
+import { estimateOneRepMaxLb } from '../src/server/utils/units';
 
 // Workouts and sets deleted in a kiosk's History (synced deletion marks) stay stored so every device
 // learns of the deletion, and every read that feeds agents or the web leaves them out: MCP
@@ -13,6 +19,9 @@ import { getWorkoutHistory } from '../src/server/services/workoutHistory';
 describe('Deleted history stays out of agent and web reads', () => {
   let srv: SwonalServerHandle;
   let baseUrl: string;
+  // The coach test saves its config: keep it in a file of its own, not the developer's settings.
+  let settingsFile: string;
+  const priorSettingsFile = process.env.SWONAL_SETTINGS_FILE;
   const stamp = Date.now();
   const DAY = 24 * 60 * 60 * 1000;
   const t0 = stamp - 10 * DAY;
@@ -88,6 +97,10 @@ describe('Deleted history stays out of agent and web reads', () => {
   });
 
   beforeAll(async () => {
+    settingsFile = path.join(os.tmpdir(), `swonal-history-delete-gaps-${stamp}.json`);
+    process.env.SWONAL_SETTINGS_FILE = settingsFile;
+    invalidateRuntimeSettingsCache();
+    aiCoachService.reloadFromSettings();
     srv = await createSwonalServer({ port: 0, connectDaemonWs: false });
     baseUrl = `http://127.0.0.1:${srv.port}`;
   });
@@ -100,6 +113,11 @@ describe('Deleted history stays out of agent and web reads', () => {
     await prisma.user.deleteMany({ where: { id: { in: userIds } } }).catch(() => {});
     await srv.close();
     await prisma.$disconnect();
+    if (priorSettingsFile === undefined) delete process.env.SWONAL_SETTINGS_FILE;
+    else process.env.SWONAL_SETTINGS_FILE = priorSettingsFile;
+    invalidateRuntimeSettingsCache();
+    aiCoachService.reloadFromSettings();
+    fs.rmSync(settingsFile, { force: true });
   });
 
   it('get_workout_history leaves out deleted workouts, workouts with only deleted sets, and deleted sets', async () => {
@@ -212,6 +230,8 @@ describe('Deleted history stays out of agent and web reads', () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ provider: 'local', model: 'swonal-local-coach-v1' }),
     });
+    // Saved to this file's own settings, not the developer's.
+    expect(fs.existsSync(settingsFile)).toBe(true);
     // Only the seeded record and the live row remain; the row's record rose last (the set's day).
     const ask = (await (
       await fetch(`${baseUrl}/api/coach/ask`, {
@@ -373,5 +393,83 @@ describe('Deleted history stays out of agent and web reads', () => {
     const refused = await remove(stillUsed);
     expect(refused.status).toBe(409);
     expect(((await refused.json()) as { error: string }).error).toBe('Cannot delete exercise with 1 logged sets.');
+  });
+  it("get_workout_history skips a workout where only a partner's sets are left live", async () => {
+    const a = await makeUser('Gaps Owner');
+    const b = await makeUser('Gaps Partner');
+    const ex = await makeExercise('Gaps Shared Squat');
+    const [older, shared] = ['partner-older', 'partner-shared'].map((k) => `gaps-${k}-${stamp}`);
+    await push({
+      sessions: [session(older, a, 0), session(shared, a, 1)],
+      setLogs: [
+        set(`${older}-1`, older, a, ex, 0, 3, 40, 5),
+        // The owner deleted their only set of the shared workout; the partner's stays.
+        set(`${shared}-1`, shared, a, ex, 1, 3, 50, 5, t0 + 9 * DAY),
+        set(`${shared}-2`, shared, b, ex, 1, 5, 60, 5),
+      ],
+    });
+    // Limit 1: the shared workout mustn't take the only slot (or fail the request).
+    const h = await getWorkoutHistory({ userId: a, limit: 1 });
+    expect(h.sessions.map((s) => s.id)).toEqual([older]);
+  });
+
+  it("get_workout_history doesn't count a stored record a set edited to 0 reps raised", async () => {
+    const u = await makeUser('Gaps Zeroed');
+    const ex = await makeExercise('Gaps Zeroed Row');
+    const [first, later] = ['zeroed-first', 'zeroed-later'].map((k) => `gaps-${k}-${stamp}`);
+    await push({
+      sessions: [session(first, u, 0), session(later, u, 1)],
+      setLogs: [set(`${first}-1`, first, u, ex, 0, 3, 180, 5), set(`${first}-2`, first, u, ex, 0, 5, 50, 5)],
+    });
+    await storeRecord(u, ex, 180, 210, new Date(t0));
+    // The 180 lb set's reps fixed to 0 in History (the set never happened).
+    await push({ setLogs: [{ ...set(`${first}-1`, first, u, ex, 0, 3, 180, 0), revisionMs: t0 + 9 * DAY }] });
+    await push({ setLogs: [set(`${later}-1`, later, u, ex, 1, 3, 60, 5)] });
+
+    const [latest] = (await getWorkoutHistory({ userId: u })).sessions;
+    expect(latest.exercises[0].record).toMatchObject({ newPr: true, maxWeight: { before: 50, now: 60 } });
+  });
+
+  it('a set stored without its lifter neither removes nor creates a stored record', async () => {
+    const a = await makeUser('Gaps Inferred Owner');
+    const b = await makeUser('Gaps Inferred Partner');
+    const seeded = await makeExercise('Gaps Inferred Seeded');
+    const made = await makeExercise('Gaps Inferred Made');
+    const [s1, s2] = ['inferred-1', 'inferred-2'].map((k) => `gaps-${k}-${stamp}`);
+    const stored = (userId: string, exerciseId: string) =>
+      prisma.personalRecord.findUnique({ where: { userId_exerciseId: { userId, exerciseId } } });
+    // The owner's seeded record (e.g. an import), and a set with no lifter in their workout: the
+    // server takes it for the owner's, but it may be a partner's whose lifter a later push names.
+    await prisma.personalRecord.create({ data: { userId: a, exerciseId: seeded, maxWeightLb: 60, oneRepMaxEst: 70 } });
+    await push({
+      sessions: [session(s1, a, 1), session(s2, a, 2)],
+      setLogs: [
+        { ...set(`${s1}-1`, s1, a, seeded, 1, 3, 40, 5), userId: null },
+        { ...set(`${s2}-1`, s2, a, made, 2, 3, 100, 5), userId: null },
+      ],
+    });
+    // No record is made for the owner from a set that may not be theirs.
+    expect(await stored(a, made)).toBeNull();
+
+    // Deleting the lifterless set leaves the seeded record: no set of the owner's own was deleted.
+    await push({ setLogs: [{ ...set(`${s1}-1`, s1, a, seeded, 1, 3, 40, 5, t0 + 9 * DAY), userId: null }] });
+    expect(await stored(a, seeded)).toMatchObject({ maxWeightLb: 60, oneRepMaxEst: 70 });
+
+    // A later push names the partner: the owner keeps the seeded record and gets none for the other.
+    await push({ setLogs: [{ ...set(`${s1}-1`, s1, b, seeded, 1, 3, 40, 5, t0 + 9 * DAY) }, set(`${s2}-1`, s2, b, made, 2, 3, 100, 5)] });
+    expect(await stored(a, seeded)).toMatchObject({ maxWeightLb: 60, oneRepMaxEst: 70 });
+    expect(await stored(a, made)).toBeNull();
+    const prs = (await (await fetch(`${baseUrl}/api/prs/${a}`)).json()) as Array<{ exerciseId: string; maxWeightLb: number }>;
+    expect(prs.map((p) => [p.exerciseId, p.maxWeightLb])).toEqual([[seeded, 60]]);
+  });
+
+  it('the estimated 1RM rounds an exact tie to even, as the kiosk does; other values are unchanged', () => {
+    // 7.5 x 3 = 8.25 and 7.25 x 1 = 7.25, exact ties at 0.1 lb: the kiosk stores 8.2 and 7.2.
+    expect(estimateOneRepMaxLb(7.5, 3)).toBe(8.2);
+    expect(estimateOneRepMaxLb(7.25, 1)).toBe(7.2);
+    expect(estimateOneRepMaxLb(7.75, 1)).toBe(7.8);
+    expect(estimateOneRepMaxLb(100, 10)).toBe(133.3);
+    expect(estimateOneRepMaxLb(100, 5)).toBe(116.7);
+    expect(estimateOneRepMaxLb(150, 5)).toBe(175);
   });
 });

@@ -394,6 +394,12 @@ would never reach the server or other devices.
     server rebuilds its own from the pushed workout. A seeded record the lifter has since logged and
     then deleted every counted set of goes too (readers already ignored it once a counted set
     existed).
+  - Only a set stored with its lifter changes a stored record (removes, raises or creates it). A set
+    whose lifter is inferred from the workout's owner (the kiosk's `user_id_inferred`: back-filled,
+    or pulled without one; a server `SetLog` with no `userId`) may be a partner's that a later sync
+    names, so a record raised from it could carry someone else's lift and one removed for it could be
+    a seeded record nothing can rebuild. Such a record stays stored, as before this change; readers
+    still count the set for the owner, so they show the same records either way.
   - Known limit: an older kiosk or server keeps such a record (readers on an updated device ignore
     it). An older kiosk sends it again only if it logs a new record on that exercise, and an updated
     receiver then keeps it only while that exercise has a live set.
@@ -427,7 +433,8 @@ would never reach the server or other devices.
     preset, the MCP profile resource and strength history, the AI coach) come from live sets like the
     kiosk's (`liveRecords`): the stored record only where the lifter has no counted set of the
     exercise, deleted or not. `get_workout_history` still counts a stored record older than a workout
-    as "before" (seeded records), unless the lifter deleted or edited a counted set of that exercise.
+    as "before" (seeded records), unless the lifter deleted a counted set of that exercise or edited
+    one (even to 0 reps). It lists a workout only if the lifter has a live set in it.
     A set logged over REST is a "new PR" against the live record before it, not the stored one. An
     open web page shows these once it reloads its data (sync doesn't push a refresh to it).
   - Deleting an exercise (REST and kiosk) counts only live sets: one whose sets were all deleted can

@@ -239,6 +239,31 @@ class HistoryEditsDbTest {
     }
 
     @Test
+    fun `a set whose lifter is only inferred neither removes nor raises a stored record`() = runBlocking {
+        val f = fixture()
+        f.db.exec(
+            "INSERT INTO personal_records(id, user_id, exercise_id, one_rep_max_est, max_weight_lb, updated_at, updated_at_ms) " +
+                "VALUES ('seed', '${f.alex}', '${f.ex}', 120.0, 100.0, '2026-01-01T00:00:00.000Z', 1)"
+        )
+        // A set back-filled (or pulled without a lifter) as the owner's: it may be a partner's.
+        val inferred = f.log(f.alex, 50.0, 5)
+        f.db.exec("UPDATE set_logs SET user_id_inferred = 1 WHERE id = '$inferred'")
+        assertEquals(HistoryEditStatus.DONE, f.db.deleteHistorySet(inferred, null).status)
+        assertEquals(1L, f.db.long("SELECT COUNT(*) FROM personal_records WHERE id = 'seed'"), "seeded record kept")
+        assertEquals(100.0, f.db.double("SELECT max_weight_lb FROM personal_records WHERE id = 'seed'"))
+
+        // A live inferred set heavier than the stored row doesn't raise it when a recorded set changes.
+        f.db.exec("UPDATE set_logs SET deleted_at_ms = NULL WHERE id = '$inferred'")
+        f.db.exec("UPDATE set_logs SET weight_lb = 150.0 WHERE id = '$inferred'")
+        val own = f.log(f.alex, 60.0, 5)
+        f.db.exec("UPDATE personal_records SET dirty_sync = 0")
+        assertEquals(HistoryEditStatus.DONE, f.db.deleteHistorySet(own, null).status)
+        assertEquals(100.0, f.db.double("SELECT max_weight_lb FROM personal_records WHERE id = 'seed'"), "not raised")
+        assertEquals(0L, f.db.long("SELECT dirty_sync FROM personal_records WHERE id = 'seed'"))
+        f.db.close()
+    }
+
+    @Test
     fun `a stored record with no sets behind it is still shown`() = runBlocking {
         val f = fixture()
         f.db.exec(

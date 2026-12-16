@@ -372,12 +372,14 @@ export async function getWorkoutHistory(params: {
   const since = params.sinceDate !== undefined ? parseSinceDate(params.sinceDate) : null;
   if (params.sinceDate !== undefined && !since) throw new Error(`Invalid sinceDate "${params.sinceDate}": ${SINCE_DATE_FORMS}`);
 
-  // Workouts and sets deleted in a kiosk's History stay stored for sync; they never count here.
+  // Workouts and sets deleted in a kiosk's History stay stored for sync; they never count here. A
+  // workout is listed only with a live set of this lifter's (a set without a lifter is the owner's,
+  // as in isLifters): a partner's sets alone would leave it with none to show.
   const sessions = await prisma.workoutSession.findMany({
     where: {
       userId: user.id,
       ...LIVE_SESSION,
-      setLogs: { some: { deletedAtMs: null } },
+      setLogs: { some: { deletedAtMs: null, OR: [{ userId: user.id }, { userId: null }] } },
       ...(since ? { startedAt: { gte: since } } : {}),
     },
     orderBy: { startedAt: 'desc' },
