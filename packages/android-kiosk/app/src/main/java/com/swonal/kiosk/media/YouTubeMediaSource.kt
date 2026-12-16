@@ -148,8 +148,9 @@ class YouTubeMediaSource(
         val resolvedArtist = obj["uploader"]?.jsonPrimitive?.contentOrNull
             ?: obj["author"]?.jsonPrimitive?.contentOrNull
             ?: item.subtitle
-        val resolvedThumb = obj["thumbnailUrl"]?.jsonPrimitive?.contentOrNull
-            ?: item.artworkUrl
+        val resolvedThumb = MediaSourceConfigStore.sanitizeArtworkUrl(
+            obj["thumbnailUrl"]?.jsonPrimitive?.contentOrNull
+        ) ?: MediaSourceConfigStore.sanitizeArtworkUrl(item.artworkUrl)
         val resolvedDurationMs = (obj["duration"]?.jsonPrimitive?.longOrNull
             ?: obj["lengthSeconds"]?.jsonPrimitive?.longOrNull
             ?: 0L) * 1000L
@@ -160,10 +161,14 @@ class YouTubeMediaSource(
         val directStreamUrl = obj["streamUrl"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
         if (directStreamUrl != null) {
             val clean = UrlSecurity.sanitizeExternalUrl(directStreamUrl, allowLoopback = false)
-            val kind = when (obj["kind"]?.jsonPrimitive?.contentOrNull?.uppercase(Locale.US)) {
-                "VIDEO" -> MediaKind.VIDEO
-                "AUDIO" -> MediaKind.AUDIO
-                else -> if (audioOnly) MediaKind.AUDIO else MediaKind.VIDEO
+            val kind = if (audioOnly) {
+                MediaKind.AUDIO
+            } else {
+                when (obj["kind"]?.jsonPrimitive?.contentOrNull?.uppercase(Locale.US)) {
+                    "VIDEO" -> MediaKind.VIDEO
+                    "AUDIO" -> MediaKind.AUDIO
+                    else -> MediaKind.VIDEO
+                }
             }
             val updated = item.copy(
                 title = resolvedTitle,
@@ -177,7 +182,8 @@ class YouTubeMediaSource(
                 streamUrl = clean,
                 mimeType = obj["mimeType"]?.jsonPrimitive?.contentOrNull ?: DirectStreamMediaSource.inferMimeType(clean),
                 isLive = isLive,
-                kind = kind
+                kind = kind,
+                audioOnly = audioOnly
             )
         }
 
@@ -240,7 +246,8 @@ class YouTubeMediaSource(
                 streamUrl = clean,
                 mimeType = bestAudio.second,
                 isLive = isLive,
-                kind = MediaKind.AUDIO
+                kind = MediaKind.AUDIO,
+                audioOnly = audioOnly
             )
         }
 
@@ -260,7 +267,8 @@ class YouTubeMediaSource(
                 streamUrl = clean,
                 mimeType = DirectStreamMediaSource.MIME_HLS,
                 isLive = isLive,
-                kind = MediaKind.AUDIO
+                kind = MediaKind.AUDIO,
+                audioOnly = audioOnly
             )
         }
         return null
@@ -331,7 +339,7 @@ class YouTubeMediaSource(
             val subtitle = obj["uploaderName"]?.jsonPrimitive?.contentOrNull
                 ?: obj["uploader"]?.jsonPrimitive?.contentOrNull
                 ?: ""
-            val thumb = obj["thumbnail"]?.jsonPrimitive?.contentOrNull
+            val thumb = MediaSourceConfigStore.sanitizeArtworkUrl(obj["thumbnail"]?.jsonPrimitive?.contentOrNull)
             val durationSec = obj["duration"]?.jsonPrimitive?.longOrNull ?: 0L
             if (type == "playlist" || rawUrl.contains("list=")) {
                 val listId = Regex("[?&]list=([A-Za-z0-9_-]+)").find(rawUrl)?.groupValues?.getOrNull(1)
@@ -375,7 +383,9 @@ class YouTubeMediaSource(
             val author = obj["author"]?.jsonPrimitive?.contentOrNull.orEmpty()
             val lenSec = obj["lengthSeconds"]?.jsonPrimitive?.longOrNull ?: 0L
             val thumbs = obj["videoThumbnails"] as? JsonArray
-            val thumbUrl = (thumbs?.firstOrNull() as? JsonObject)?.get("url")?.jsonPrimitive?.contentOrNull
+            val thumbUrl = MediaSourceConfigStore.sanitizeArtworkUrl(
+                (thumbs?.firstOrNull() as? JsonObject)?.get("url")?.jsonPrimitive?.contentOrNull
+            )
             out.add(
                 MediaCatalogItem(
                     id = videoId,
@@ -394,6 +404,9 @@ class YouTubeMediaSource(
 
     private fun fetchJson(url: String, bearerToken: String?): JsonElement {
         val cleanUrl = UrlSecurity.sanitizeExternalUrl(url, allowLoopback = false)
+        if (!bearerToken.isNullOrBlank()) {
+            MediaSourceConfigStore.requireHttpsForCredentials("YouTube extractor", cleanUrl)
+        }
         val req = Request.Builder()
             .url(cleanUrl)
             .header("Accept", "application/json")

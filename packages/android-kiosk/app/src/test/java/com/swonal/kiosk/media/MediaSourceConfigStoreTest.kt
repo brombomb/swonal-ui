@@ -36,8 +36,8 @@ class MediaSourceConfigStoreTest {
 
     @Test
     fun `encrypts tokens at rest and redacts them from view`() = runTest {
-        store.updatePlex("http://192.168.1.20:32400/", newToken = "plex-secret-123")
-        store.updateJellyfin("http://192.168.1.20:8096/", userId = "u1", newApiKey = "jf-secret-456")
+        store.updatePlex("https://plex.local:32400/", newToken = "plex-secret-123")
+        store.updateJellyfin("https://jellyfin.local:8920/", userId = "u1", newApiKey = "jf-secret-456")
         store.updateYouTube("https://piped.example.com/", audioOnly = false, newToken = "yt-secret-789")
 
         val rawJson = db.getSetting(MediaSourceConfigStore.SETTING_MEDIA_STAGE_CONFIG).orEmpty()
@@ -46,9 +46,9 @@ class MediaSourceConfigStoreTest {
         assertTrue(rawJson.contains("ENC::yt-secret-789"))
 
         val view = store.loadView()
-        assertEquals("http://192.168.1.20:32400", view.plexUrl)
+        assertEquals("https://plex.local:32400", view.plexUrl)
         assertTrue(view.hasPlexToken)
-        assertEquals("http://192.168.1.20:8096", view.jellyfinUrl)
+        assertEquals("https://jellyfin.local:8920", view.jellyfinUrl)
         assertEquals("u1", view.jellyfinUserId)
         assertTrue(view.hasJellyfinApiKey)
         assertEquals("https://piped.example.com", view.youtubeExtractorUrl)
@@ -59,16 +59,82 @@ class MediaSourceConfigStoreTest {
         assertEquals("jf-secret-456", store.decryptJellyfinApiKey())
         assertEquals("yt-secret-789", store.decryptYoutubeExtractorToken())
 
-        store.updatePlex("http://192.168.1.20:32400", clearToken = true)
+        store.updatePlex("https://plex.local:32400", clearToken = true)
         assertNull(store.decryptPlexToken())
         assertFalse(store.loadView().hasPlexToken)
     }
 
     @Test
-    fun `rejects loopback and metadata URLs for SSRF safety`() = runTest {
+    fun `requires HTTPS for credentialed sources and allows unauthenticated HTTP`() = runTest {
+        // Unauthenticated HTTP is permitted
+        store.updatePlex("http://192.168.1.20:32400")
+        assertEquals("http://192.168.1.20:32400", store.loadView().plexUrl)
+
+        // Credentialed HTTP is rejected
         assertThrows(IllegalArgumentException::class.java) {
             kotlinx.coroutines.runBlocking {
-                store.updatePlex("http://127.0.0.1:32400")
+                store.updatePlex("http://192.168.1.20:32400", newToken = "secret")
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            kotlinx.coroutines.runBlocking {
+                store.updateJellyfin("http://192.168.1.20:8096", newApiKey = "secret")
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            kotlinx.coroutines.runBlocking {
+                store.updateYouTube("http://192.168.1.20:8080", audioOnly = true, newToken = "secret")
+            }
+        }
+    }
+
+    @Test
+    fun `refuses carrying saved credential to a different origin without replacement or clear`() = runTest {
+        store.updatePlex("https://plex-a.example.com:32400", newToken = "tok-a")
+
+        // Changing origin while leaving token blank must fail
+        assertThrows(IllegalArgumentException::class.java) {
+            kotlinx.coroutines.runBlocking {
+                store.updatePlex("https://plex-b.example.com:32400")
+            }
+        }
+        assertEquals("https://plex-a.example.com:32400", store.loadView().plexUrl)
+        assertEquals("tok-a", store.decryptPlexToken())
+
+        // Changing origin WITH a replacement token succeeds
+        store.updatePlex("https://plex-b.example.com:32400", newToken = "tok-b")
+        assertEquals("https://plex-b.example.com:32400", store.loadView().plexUrl)
+        assertEquals("tok-b", store.decryptPlexToken())
+    }
+
+    @Test
+    fun `updateAll saves atomically and leaves all settings untouched on validation failure`() = runTest {
+        store.updateYouTube("https://piped.example.com", audioOnly = true, newToken = "yt-keep-me")
+        store.updatePlex("https://plex.example.com:32400", newToken = "plex-keep-me")
+
+        assertThrows(IllegalArgumentException::class.java) {
+            kotlinx.coroutines.runBlocking {
+                store.updateAll(
+                    youtubeUrl = "https://piped.example.com",
+                    youtubeAudioOnly = false,
+                    clearYoutubeToken = true,
+                    plexUrl = "http://127.0.0.1:32400", // invalid loopback URL
+                    jellyfinUrl = ""
+                )
+            }
+        }
+
+        // YouTube token must NOT have been deleted
+        assertEquals("yt-keep-me", store.decryptYoutubeExtractorToken())
+        assertTrue(store.loadView().youtubeAudioOnly)
+        assertEquals("plex-keep-me", store.decryptPlexToken())
+    }
+
+    @Test
+    fun `rejects loopback and metadata URLs for SSRF safety and artwork`() = runTest {
+        assertThrows(IllegalArgumentException::class.java) {
+            kotlinx.coroutines.runBlocking {
+                store.updatePlex("https://127.0.0.1:32400")
             }
         }
         assertThrows(IllegalArgumentException::class.java) {
@@ -81,13 +147,18 @@ class MediaSourceConfigStoreTest {
                 store.addDirectBookmark("Local", "http://localhost:8765/status")
             }
         }
+
+        assertNull(MediaSourceConfigStore.sanitizeArtworkUrl("http://127.0.0.1:8765/health"))
+        assertEquals(
+            "https://img.example.com/art.jpg",
+            MediaSourceConfigStore.sanitizeArtworkUrl("https://img.example.com/art.jpg")
+        )
     }
 
     @Test
     fun `manages direct stream bookmarks with deduplication`() = runTest {
         val first = store.addDirectBookmark("Lo-Fi Radio", "https://stream.example.com/lofi.m3u8", MediaKind.AUDIO)
         val second = store.addDirectBookmark("Gym TV", "https://tv.example.com/live.m3u8", MediaKind.VIDEO)
-        // Updating same URL deduplicates and moves to top
         val updatedFirst = store.addDirectBookmark("Lo-Fi HD", "https://stream.example.com/lofi.m3u8", MediaKind.AUDIO)
 
         val list = store.loadView().directBookmarks

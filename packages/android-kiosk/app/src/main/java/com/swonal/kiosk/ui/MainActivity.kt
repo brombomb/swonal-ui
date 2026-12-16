@@ -534,13 +534,13 @@ class MainActivity : AppCompatActivity() {
                 binding.mediaStageAudioCard.visibility = View.VISIBLE
                 binding.tvMediaStageAudioTitle.text = item?.title?.ifBlank { "Audio Playing" } ?: "Audio Playing"
                 binding.tvMediaStageAudioSubtitle.text = item?.subtitle.orEmpty()
-                val artUrl = item?.artworkUrl
-                if (!artUrl.isNullOrBlank()) {
-                    binding.ivMediaStageArt.load(artUrl) {
+                val artUrl = com.swonal.kiosk.media.MediaSourceConfigStore.sanitizeArtworkUrl(item?.artworkUrl)
+                if (artUrl != null) {
+                    binding.ivMediaStageArt.load(artUrl, app.mediaArtworkImageLoader) {
                         crossfade(true)
                         placeholder(R.drawable.ic_music)
                         error(R.drawable.ic_music)
-                        for ((k, v) in item.headers) {
+                        for ((k, v) in item?.headers.orEmpty()) {
                             addHeader(k, v)
                         }
                     }
@@ -2440,14 +2440,14 @@ class MainActivity : AppCompatActivity() {
                     ((nativeMedia.positionMs * 1000L) / nativeMedia.durationMs).toInt().coerceIn(0, 1000)
                 } else 0
                 binding.musicProgressBar.progress = pct
-                val artUrl = item?.artworkUrl
+                val artUrl = com.swonal.kiosk.media.MediaSourceConfigStore.sanitizeArtworkUrl(item?.artworkUrl)
                 if (artUrl != lastAlbumArtUrl) {
                     lastAlbumArtUrl = artUrl
-                    if (!artUrl.isNullOrBlank()) {
+                    if (artUrl != null) {
                         binding.ivAlbumArt.visibility = View.VISIBLE
-                        binding.ivAlbumArt.load(artUrl) {
+                        binding.ivAlbumArt.load(artUrl, app.mediaArtworkImageLoader) {
                             crossfade(true)
-                            for ((k, v) in item.headers) {
+                            for ((k, v) in item?.headers.orEmpty()) {
                                 addHeader(k, v)
                             }
                         }

@@ -50,7 +50,8 @@ data class ResolvedMediaStream(
     val mimeType: String? = null,
     val headers: Map<String, String> = emptyMap(),
     val isLive: Boolean = false,
-    val kind: MediaKind = item.kind
+    val kind: MediaKind = item.kind,
+    val audioOnly: Boolean = false
 )
 
 data class MediaPlaybackSnapshot(

@@ -25,23 +25,26 @@ class NativeMediaStageControllerTest {
         var activeListener: MediaPlayerBackend.Listener? = null
         var preparedStreams = mutableListOf<ResolvedMediaStream>()
         var isPlaying = false
+        var stoppedCount = 0
         var releasedCount = 0
         var lastVolume = 1.0f
         var positionMs = 0L
         var durationMs = 120_000L
+        var throwOnPrepare: RuntimeException? = null
 
         override fun setListener(listener: MediaPlayerBackend.Listener?) {
             this.activeListener = listener
         }
 
         override fun prepareAndPlay(stream: ResolvedMediaStream) {
+            throwOnPrepare?.let { throw it }
             preparedStreams.add(stream)
             isPlaying = true
             positionMs = 0L
             activeListener?.onPlaybackStateChanged(
                 isPlaying = true,
                 isBuffering = false,
-                hasVideo = stream.kind == MediaKind.VIDEO,
+                hasVideo = !stream.audioOnly && stream.kind == MediaKind.VIDEO,
                 durationMs = durationMs
             )
         }
@@ -54,6 +57,11 @@ class NativeMediaStageControllerTest {
         override fun pause() {
             isPlaying = false
             activeListener?.onPlaybackStateChanged(false, false, false, durationMs)
+        }
+
+        override fun stop() {
+            isPlaying = false
+            stoppedCount++
         }
 
         override fun seekTo(positionMs: Long) {
@@ -196,6 +204,61 @@ class NativeMediaStageControllerTest {
         assertEquals("Network hiccup", controller.stateFlow.value.error)
         controller.clearError()
         assertNull(controller.stateFlow.value.error)
+
+        controller.stopAndRelease()
+    }
+
+    @Test
+    fun `retires previous stream before publishing replacement queue and catches prepareAndPlay errors`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val backend = FakeBackend()
+        val registry = MediaSourceRegistry(listOf(DirectStreamMediaSource(store)))
+        val controller = NativeMediaStageController(
+            registry = registry,
+            configStore = store,
+            backend = backend,
+            mainDispatcher = dispatcher,
+            ioDispatcher = dispatcher
+        )
+
+        val itemA = MediaCatalogItem(
+            id = "a",
+            sourceId = DirectStreamMediaSource.SOURCE_ID,
+            title = "A",
+            kind = MediaKind.AUDIO,
+            playableUrl = "https://cdn.example.com/a.mp3"
+        )
+        val itemB1 = MediaCatalogItem(
+            id = "b1",
+            sourceId = DirectStreamMediaSource.SOURCE_ID,
+            title = "B1",
+            kind = MediaKind.VIDEO,
+            playableUrl = "https://cdn.example.com/b1.mpd"
+        )
+        val itemB2 = MediaCatalogItem(
+            id = "b2",
+            sourceId = DirectStreamMediaSource.SOURCE_ID,
+            title = "B2",
+            kind = MediaKind.AUDIO,
+            playableUrl = "https://cdn.example.com/b2.mp3"
+        )
+
+        controller.playItem(itemA)
+        runCurrent()
+        assertEquals("a", controller.stateFlow.value.currentItem?.id)
+
+        // Start loading B1 (before runCurrent completes, A is stopped and stale onEnded must be ignored)
+        backend.throwOnPrepare = IllegalStateException("DASH module not installed")
+        controller.playItem(itemB1, queue = listOf(itemB1, itemB2))
+        assertTrue(backend.stoppedCount >= 2)
+        backend.activeListener?.onEnded() // stale callback from A
+        assertEquals("b1", controller.stateFlow.value.currentItem?.id)
+
+        // Completing load surfaces prepareAndPlay error cleanly without crashing
+        runCurrent()
+        assertFalse(controller.stateFlow.value.isPlaying)
+        assertFalse(controller.stateFlow.value.isExpanded)
+        assertEquals("DASH module not installed", controller.stateFlow.value.error)
 
         controller.stopAndRelease()
     }

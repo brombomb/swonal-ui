@@ -86,6 +86,9 @@ class JellyfinMediaSource(
         val base = cfg.jellyfinUrl.trim().removeSuffix("/")
         require(base.isNotBlank()) { "Configure Jellyfin server URL first" }
         val apiKey = configStore.decryptJellyfinApiKey(cfg)
+        if (!apiKey.isNullOrBlank()) {
+            MediaSourceConfigStore.requireHttpsForCredentials("Jellyfin", base)
+        }
         val headers = if (!apiKey.isNullOrBlank()) mapOf("X-Emby-Token" to apiKey) else emptyMap()
         val streamUrl = if (item.kind == MediaKind.AUDIO) {
             "$base/Audio/${item.id}/universal?Container=mp3,aac,m4a,flac,ogg&AudioCodec=aac"
@@ -135,7 +138,9 @@ class JellyfinMediaSource(
             val runTimeTicks = obj["RunTimeTicks"]?.jsonPrimitive?.longOrNull ?: 0L
             val durationMs = if (runTimeTicks > 0L) runTimeTicks / 10_000L else 0L
             val hasPrimaryImg = (obj["ImageTags"] as? JsonObject)?.containsKey("Primary") == true
-            val artUrl = if (hasPrimaryImg) "$base/Items/$id/Images/Primary?maxHeight=240" else null
+            val artUrl = if (hasPrimaryImg) {
+                MediaSourceConfigStore.sanitizeArtworkUrl("$base/Items/$id/Images/Primary?maxHeight=240")
+            } else null
             out.add(
                 MediaCatalogItem(
                     id = id,
@@ -164,6 +169,9 @@ class JellyfinMediaSource(
 
     private fun executeGet(url: String, apiKey: String?): String {
         val cleanUrl = UrlSecurity.sanitizeExternalUrl(url, allowLoopback = false)
+        if (!apiKey.isNullOrBlank()) {
+            MediaSourceConfigStore.requireHttpsForCredentials("Jellyfin", cleanUrl)
+        }
         val req = Request.Builder()
             .url(cleanUrl)
             .header("Accept", "application/json")

@@ -118,12 +118,18 @@ class PlexMediaSource(
         val base = cfg.plexUrl.trim().removeSuffix("/")
         require(base.isNotBlank()) { "Configure Plex server URL first" }
         val token = configStore.decryptPlexToken(cfg)
+        if (!token.isNullOrBlank()) {
+            MediaSourceConfigStore.requireHttpsForCredentials("Plex", base)
+        }
         val headers = if (!token.isNullOrBlank()) mapOf("X-Plex-Token" to token) else emptyMap()
 
-        // If item already has a direct part URL, use it immediately
+        // If item already has a direct part URL, verify it belongs to the currently configured Plex origin
         val direct = item.playableUrl?.takeIf { it.isNotBlank() }
         if (direct != null) {
             val clean = UrlSecurity.sanitizeExternalUrl(direct, allowLoopback = false)
+            if (!MediaSourceConfigStore.isSameOrigin(clean, base)) {
+                throw IllegalStateException("Plex server changed; reload the library before playing")
+            }
             return@withContext ResolvedMediaStream(
                 item = item,
                 streamUrl = clean,
@@ -177,7 +183,9 @@ class PlexMediaSource(
                 obj["year"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
             ).joinToString(" • ").ifBlank { type.replaceFirstChar { it.uppercase(Locale.US) } }
             val thumbPath = obj["thumb"]?.jsonPrimitive?.contentOrNull
-            val thumbUrl = if (!thumbPath.isNullOrBlank()) "$base$thumbPath" else null
+            val thumbUrl = if (!thumbPath.isNullOrBlank()) {
+                MediaSourceConfigStore.sanitizeArtworkUrl("$base$thumbPath")
+            } else null
             val itemHeaders = if (!token.isNullOrBlank()) mapOf("X-Plex-Token" to token) else emptyMap()
             val partKey = if (!isContainer) extractPartKey(obj) else null
             val playableUrl = partKey?.let { "$base$it" }
@@ -210,6 +218,9 @@ class PlexMediaSource(
 
     private fun fetchPlexContainer(url: String, token: String?): JsonObject {
         val cleanUrl = UrlSecurity.sanitizeExternalUrl(url, allowLoopback = false)
+        if (!token.isNullOrBlank()) {
+            MediaSourceConfigStore.requireHttpsForCredentials("Plex", cleanUrl)
+        }
         val req = Request.Builder()
             .url(cleanUrl)
             .header("Accept", "application/json")

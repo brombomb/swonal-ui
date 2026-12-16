@@ -61,7 +61,7 @@ class MediaSourceSettingsDialog : BaseSwonalDialog() {
         // --- YouTube Music / Video ---
         body.addView(makeSectionLabel("YouTube Music / Video"))
         body.addView(TextView(requireContext()).apply {
-            text = "Point to a self-hosted Piped, Invidious, or yt-dlp/ytmusicapi JSON bridge URL."
+            text = "Point to a self-hosted Piped, Invidious, or yt-dlp/ytmusicapi JSON bridge URL (https:// required when saving a token)."
             textSize = 12f
             setTextColor(p.textMuted)
             layoutParams = LinearLayout.LayoutParams(
@@ -69,7 +69,7 @@ class MediaSourceSettingsDialog : BaseSwonalDialog() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(8) }
         })
-        etYoutubeUrl = makeInput("Extractor URL (e.g. http://192.168.1.10:8080)").apply {
+        etYoutubeUrl = makeInput("Extractor URL (e.g. https://piped.local:8080)").apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)).apply {
                 bottomMargin = dp(8)
             }
@@ -102,7 +102,7 @@ class MediaSourceSettingsDialog : BaseSwonalDialog() {
 
         // --- Plex Media Server ---
         body.addView(makeSectionLabel("Plex Media Server"))
-        etPlexUrl = makeInput("Plex URL (e.g. http://192.168.1.20:32400)").apply {
+        etPlexUrl = makeInput("Plex URL (e.g. https://192-168-1-20.plex.direct:32400)").apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)).apply {
                 bottomMargin = dp(8)
             }
@@ -127,7 +127,7 @@ class MediaSourceSettingsDialog : BaseSwonalDialog() {
 
         // --- Jellyfin ---
         body.addView(makeSectionLabel("Jellyfin"))
-        etJellyfinUrl = makeInput("Jellyfin URL (e.g. http://192.168.1.20:8096)").apply {
+        etJellyfinUrl = makeInput("Jellyfin URL (e.g. https://jellyfin.local:8920)").apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)).apply {
                 bottomMargin = dp(8)
             }
@@ -243,9 +243,19 @@ class MediaSourceSettingsDialog : BaseSwonalDialog() {
         viewLifecycleOwner.lifecycleScope.launch {
             val store = app.mediaStageController.configStore
             val err = runCatching {
-                store.updateYouTube(ytUrl, ytAudioOnly, newToken = ytTok, clearToken = clearYoutubeToken && ytTok == null)
-                store.updatePlex(plexUrl, newToken = plexTok, clearToken = clearPlexToken && plexTok == null)
-                store.updateJellyfin(jfUrl, userId = jfUser, newApiKey = jfKey, clearApiKey = clearJellyfinKey && jfKey == null)
+                store.updateAll(
+                    youtubeUrl = ytUrl,
+                    youtubeAudioOnly = ytAudioOnly,
+                    newYoutubeToken = ytTok,
+                    clearYoutubeToken = clearYoutubeToken && ytTok == null,
+                    plexUrl = plexUrl,
+                    newPlexToken = plexTok,
+                    clearPlexToken = clearPlexToken && plexTok == null,
+                    jellyfinUrl = jfUrl,
+                    jellyfinUserId = jfUser,
+                    newJellyfinApiKey = jfKey,
+                    clearJellyfinApiKey = clearJellyfinKey && jfKey == null
+                )
             }.exceptionOrNull()
             if (!isAdded) return@launch
             if (err != null) {

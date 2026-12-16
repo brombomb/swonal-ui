@@ -451,8 +451,9 @@ class MediaBrowserDialog : BaseSwonalDialog() {
                     item.kind == MediaKind.VIDEO -> R.drawable.ic_play
                     else -> R.drawable.ic_music
                 }
-                if (!item.artworkUrl.isNullOrBlank()) {
-                    load(item.artworkUrl) {
+                val safeArtUrl = com.swonal.kiosk.media.MediaSourceConfigStore.sanitizeArtworkUrl(item.artworkUrl)
+                if (safeArtUrl != null) {
+                    load(safeArtUrl, app.mediaArtworkImageLoader) {
                         crossfade(true)
                         placeholder(fallbackRes)
                         error(fallbackRes)

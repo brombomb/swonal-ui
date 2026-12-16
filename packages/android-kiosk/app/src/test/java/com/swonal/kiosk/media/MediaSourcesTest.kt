@@ -12,6 +12,8 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -84,6 +86,7 @@ class MediaSourcesTest {
                           "url": "/watch?v=dQw4w9WgXcQ",
                           "title": "Workout Track",
                           "uploaderName": "Gym Artist",
+                          "thumbnail": "http://127.0.0.1:8765/ssrf.png",
                           "duration": 212
                         }
                       ]
@@ -113,17 +116,34 @@ class MediaSourcesTest {
         val results = yt.search("workout")
         assertEquals(1, results.size)
         assertEquals("dQw4w9WgXcQ", results[0].id)
+        assertNull(results[0].artworkUrl) // loopback thumbnail rejected
         assertEquals("Bearer tok-yt", seenAuthHeader)
 
         val stream = yt.resolveStream(results[0])
         assertEquals("https://cdn.example.com/high.webm", stream.streamUrl)
         assertEquals(MediaKind.AUDIO, stream.kind)
+        assertTrue(stream.audioOnly)
         assertEquals("audio/webm", stream.mimeType)
     }
 
     @Test
-    fun `plex source sends X-Plex-Token in header and never in artwork URL`() = runTest {
-        store.updatePlex("http://192.168.1.50:32400", newToken = "plex-tok-xyz")
+    fun `youtube source enforces audioOnly even when bridge returns VIDEO kind`() = runTest {
+        store.updateYouTube("https://bridge.example.com", audioOnly = true)
+        val client = stubClient { req ->
+            if (req.url.encodedPath == "/streams/dQw4w9WgXcQ") {
+                200 to """{"title":"Track","streamUrl":"https://cdn.example.com/master.m3u8","kind":"VIDEO"}"""
+            } else 404 to "{}"
+        }
+        val yt = YouTubeMediaSource(store, httpClientOverride = client)
+        val item = MediaCatalogItem(id = "dQw4w9WgXcQ", sourceId = YouTubeMediaSource.SOURCE_ID, title = "Track")
+        val resolved = yt.resolveStream(item)
+        assertEquals(MediaKind.AUDIO, resolved.kind)
+        assertTrue(resolved.audioOnly)
+    }
+
+    @Test
+    fun `plex source sends X-Plex-Token in header, never in artwork URL, and rejects cross-origin queued items`() = runTest {
+        store.updatePlex("https://plex-a.example.com:32400", newToken = "plex-tok-xyz")
         var seenPlexHeader: String? = null
         val client = stubClient { req ->
             seenPlexHeader = req.header("X-Plex-Token")
@@ -169,13 +189,21 @@ class MediaSourcesTest {
         assertEquals("plex-tok-xyz", tracks[0].headers["X-Plex-Token"])
 
         val stream = plex.resolveStream(tracks[0])
-        assertEquals("http://192.168.1.50:32400/library/parts/99/file.mp3", stream.streamUrl)
+        assertEquals("https://plex-a.example.com:32400/library/parts/99/file.mp3", stream.streamUrl)
         assertEquals("plex-tok-xyz", stream.headers["X-Plex-Token"])
+
+        // Switching Plex server must refuse sending the new token to an item queued from the old server
+        store.updatePlex("https://plex-b.example.com:32400", newToken = "plex-tok-new")
+        assertThrows(IllegalStateException::class.java) {
+            kotlinx.coroutines.runBlocking {
+                plex.resolveStream(tracks[0])
+            }
+        }
     }
 
     @Test
     fun `jellyfin source sends X-Emby-Token in header and resolves audio and video streams`() = runTest {
-        store.updateJellyfin("http://192.168.1.60:8096", userId = "user-1", newApiKey = "jf-key-999")
+        store.updateJellyfin("https://jellyfin.example.com:8920", userId = "user-1", newApiKey = "jf-key-999")
         var seenEmbyHeader: String? = null
         val client = stubClient { req ->
             seenEmbyHeader = req.header("X-Emby-Token")
@@ -210,7 +238,7 @@ class MediaSourcesTest {
         assertEquals(3_600_000L, movies[0].durationMs)
 
         val resolved = jellyfin.resolveStream(movies[0])
-        assertEquals("http://192.168.1.60:8096/Videos/vid-7/stream?static=true", resolved.streamUrl)
+        assertEquals("https://jellyfin.example.com:8920/Videos/vid-7/stream?static=true", resolved.streamUrl)
         assertEquals("jf-key-999", resolved.headers["X-Emby-Token"])
     }
 }

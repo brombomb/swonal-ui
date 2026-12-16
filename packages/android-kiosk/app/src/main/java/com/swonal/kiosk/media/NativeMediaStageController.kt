@@ -35,6 +35,7 @@ class NativeMediaStageController(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
     private val generation = AtomicLong(0L)
+    private val acceptedBackendToken = AtomicLong(-1L)
     private val _stateFlow = MutableStateFlow(MediaPlaybackSnapshot())
     val stateFlow: StateFlow<MediaPlaybackSnapshot> = _stateFlow.asStateFlow()
 
@@ -50,6 +51,7 @@ class NativeMediaStageController(
                 hasVideo: Boolean,
                 durationMs: Long
             ) {
+                if (generation.get() != acceptedBackendToken.get()) return
                 val snap = _stateFlow.value
                 if (!snap.isActive) return
                 _stateFlow.update { cur ->
@@ -65,6 +67,7 @@ class NativeMediaStageController(
             }
 
             override fun onEnded() {
+                if (generation.get() != acceptedBackendToken.get()) return
                 val cur = _stateFlow.value
                 if (!cur.isActive) return
                 if (cur.canSkipNext) {
@@ -82,6 +85,7 @@ class NativeMediaStageController(
             }
 
             override fun onError(message: String) {
+                if (generation.get() != acceptedBackendToken.get()) return
                 stopProgressTicker()
                 _stateFlow.update { cur ->
                     cur.copy(
@@ -236,6 +240,7 @@ class NativeMediaStageController(
 
     fun stopAndRelease() {
         generation.incrementAndGet()
+        acceptedBackendToken.set(-1L)
         activeLoadJob?.cancel()
         activeLoadJob = null
         stopProgressTicker()
@@ -271,8 +276,11 @@ class NativeMediaStageController(
         resolver: suspend () -> ResolvedMediaStream
     ) {
         val token = generation.incrementAndGet()
+        // Isolate & retire any previously playing stream before publishing the replacement queue
+        acceptedBackendToken.set(-1L)
         activeLoadJob?.cancel()
         stopProgressTicker()
+        runCatching { backend.stop() }
         val canExpandNow = allowExpand && !isWeightEngaged()
         val willExpandInitially = initialItem.kind == MediaKind.VIDEO && expandIfVideo && canExpandNow
         _stateFlow.value = MediaPlaybackSnapshot(
@@ -301,7 +309,7 @@ class NativeMediaStageController(
                 if (queueIndex in updatedQueue.indices) {
                     updatedQueue[queueIndex] = resolved.item
                 }
-                val isVideo = resolved.kind == MediaKind.VIDEO
+                val isVideo = !resolved.audioOnly && resolved.kind == MediaKind.VIDEO
                 val safeToExpand = allowExpand && !isWeightEngaged()
                 val shouldExpand = isVideo && expandIfVideo && safeToExpand
                 _stateFlow.update { cur ->
@@ -316,9 +324,27 @@ class NativeMediaStageController(
                         error = null
                     )
                 }
-                backend.setVolume(if (ducked) DUCKED_VOLUME else FULL_VOLUME)
-                backend.prepareAndPlay(resolved)
+                val prepErr = runCatching {
+                    backend.setVolume(if (ducked) DUCKED_VOLUME else FULL_VOLUME)
+                    acceptedBackendToken.set(token)
+                    backend.prepareAndPlay(resolved)
+                }.exceptionOrNull()
+                if (prepErr != null) {
+                    acceptedBackendToken.set(-1L)
+                    stopProgressTicker()
+                    val msg = prepErr.message?.takeIf { it.isNotBlank() }
+                        ?: "Unsupported media stream format"
+                    _stateFlow.update { cur ->
+                        cur.copy(
+                            isPlaying = false,
+                            isBuffering = false,
+                            isExpanded = false,
+                            error = msg
+                        )
+                    }
+                }
             }.onFailure { err ->
+                acceptedBackendToken.set(-1L)
                 val msg = err.message?.takeIf { it.isNotBlank() } ?: "Failed to load media stream"
                 _stateFlow.update { cur ->
                     cur.copy(

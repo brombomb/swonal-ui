@@ -165,6 +165,28 @@ class SwonalApp : Application(), ImageLoaderFactory {
             .build()
     }
 
+    /**
+     * Hardened, cookie-less Coil [ImageLoader] for untrusted external media artwork URLs
+     * (YouTube extractors, Plex, Jellyfin): enforces [com.swonal.kiosk.util.UrlSecurity.createSafeDns]
+     * (`allowLoopback = false`, permitting RFC1918 LAN) and disables HTTP redirects so crafted
+     * extractor thumbnails can never probe loopback services like `:8765`.
+     */
+    val mediaArtworkImageLoader: ImageLoader by lazy {
+        val safeClient = OkHttpClient.Builder()
+            .sslSocketFactory(tlsConfig.sslSocketFactory, tlsConfig.trustManager)
+            .dns(com.swonal.kiosk.util.UrlSecurity.createSafeDns(allowLoopback = false))
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .cookieJar(okhttp3.CookieJar.NO_COOKIES)
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .build()
+        ImageLoader.Builder(this)
+            .okHttpClient(safeClient)
+            .crossfade(150)
+            .build()
+    }
+
     private fun startEmbeddedCompanionServer() {
         val mediaDir = java.io.File(filesDir, "media").apply { mkdirs() }
         localTlsCertManager = com.swonal.kiosk.server.LocalTlsCertManager(java.io.File(filesDir, "tls"))
