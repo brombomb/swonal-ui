@@ -86,6 +86,8 @@ import com.swonal.kiosk.ui.dialogs.AuthLockDialog
 import com.swonal.kiosk.ui.dialogs.CoachPromptDialog
 import com.swonal.kiosk.ui.dialogs.CompanionQrDialog
 import com.swonal.kiosk.ui.dialogs.DiagnosticsDialog
+import com.swonal.kiosk.media.MediaPlaybackSnapshot
+import com.swonal.kiosk.ui.dialogs.MediaBrowserDialog
 import com.swonal.kiosk.ui.dialogs.MusicPickerDialog
 import com.swonal.kiosk.ui.dialogs.PostWorkoutSummaryDialog
 import com.swonal.kiosk.ui.dialogs.RepCountDialog
@@ -283,6 +285,21 @@ class MainActivity : AppCompatActivity() {
         ) { _, _ ->
             maybeShowPendingAutoUpdate()
         }
+        onBackPressedDispatcher.addCallback(
+            this,
+            object : androidx.activity.OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    val media = app.mediaStageController.stateFlow.value
+                    if (media.isActive && media.isExpanded) {
+                        app.mediaStageController.minimize()
+                    } else {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                        isEnabled = true
+                    }
+                }
+            }
+        )
         observeStateFlows()
         renderBootMotorNotice()
         // The boot hook records its result after its root commands finish, which can be long after
@@ -460,6 +477,84 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         handleLaunchIntent(intent)
         renderBootMotorNotice()
+    }
+
+    private fun openMediaBrowserDialog() {
+        if (app.repository.uiStateFlow.value.authRequired || app.repository.isWeightCurrentlyEngaged()) return
+        showDialogOnce(MediaBrowserDialog.TAG) {
+            MediaBrowserDialog.newInstance(app.mediaStageController.stateFlow.value.sourceId)
+        }
+    }
+
+    private fun updateNativeMediaButtonStyle() {
+        val p = currentPalette
+        val d = resources.displayMetrics.density
+        val snap = app.mediaStageController.stateFlow.value
+        binding.btnNativeMedia.background = when {
+            snap.isActive && snap.isPlaying -> p.accentPillDrawable(d, 10f)
+            snap.isActive -> p.accentMutedDrawable(d, 10f, 1.2f)
+            else -> p.elevatedPillDrawable(d, 10f)
+        }
+        val fg = when {
+            snap.isActive && snap.isPlaying -> p.accentTextColor
+            snap.isActive -> p.accentInk
+            else -> p.textPrimary
+        }
+        binding.ivNativeMedia.setColorFilter(if (snap.isActive && snap.isPlaying) p.accentTextColor else p.accentInk)
+        binding.tvNativeMedia.setTextColor(fg)
+        binding.tvNativeMedia.text = when {
+            snap.isActive && snap.hasVideo -> if (snap.isPlaying) "Video" else "Paused"
+            snap.isActive && snap.isPlaying -> "Playing"
+            snap.isActive -> "Media"
+            else -> "Media"
+        }
+    }
+
+    private fun renderNativeMediaStage(snap: MediaPlaybackSnapshot) {
+        updateNativeMediaButtonStyle()
+        val overlay = binding.mediaStageOverlay
+        val canExpand = snap.isActive &&
+            snap.isExpanded &&
+            !app.repository.isWeightCurrentlyEngaged() &&
+            !app.repository.uiStateFlow.value.authRequired
+        if (canExpand) {
+            if (overlay.visibility != View.VISIBLE) {
+                overlay.visibility = View.VISIBLE
+            }
+            val item = snap.currentItem
+            binding.tvMediaStageSource.text = snap.sourceName.uppercase().ifBlank { "MEDIA STAGE" }
+            binding.tvMediaStageTitle.text = item?.title?.ifBlank { snap.sourceName } ?: snap.sourceName
+            if (snap.hasVideo) {
+                binding.mediaStageAudioCard.visibility = View.GONE
+                binding.mediaStagePlayerView.visibility = View.VISIBLE
+                app.mediaStageController.attachPlayerView(binding.mediaStagePlayerView)
+            } else {
+                app.mediaStageController.detachPlayerView(binding.mediaStagePlayerView)
+                binding.mediaStagePlayerView.visibility = View.GONE
+                binding.mediaStageAudioCard.visibility = View.VISIBLE
+                binding.tvMediaStageAudioTitle.text = item?.title?.ifBlank { "Audio Playing" } ?: "Audio Playing"
+                binding.tvMediaStageAudioSubtitle.text = item?.subtitle.orEmpty()
+                val artUrl = item?.artworkUrl
+                if (!artUrl.isNullOrBlank()) {
+                    binding.ivMediaStageArt.load(artUrl) {
+                        crossfade(true)
+                        placeholder(R.drawable.ic_music)
+                        error(R.drawable.ic_music)
+                        for ((k, v) in item.headers) {
+                            addHeader(k, v)
+                        }
+                    }
+                } else {
+                    binding.ivMediaStageArt.setImageResource(R.drawable.ic_music)
+                }
+            }
+        } else {
+            app.mediaStageController.detachPlayerView(binding.mediaStagePlayerView)
+            if (overlay.visibility != View.GONE) {
+                overlay.visibility = View.GONE
+            }
+        }
+        renderMusicDock(app.repository.uiStateFlow.value)
     }
 
     /**
@@ -675,6 +770,7 @@ class MainActivity : AppCompatActivity() {
         stopInlineVoiceControl()
         runCatching { offlineVoiceRecognizer?.close() }
         offlineVoiceRecognizer = null
+        app.mediaStageController.detachPlayerView(binding.mediaStagePlayerView)
         super.onDestroy()
         statusDotAnimator?.cancel()
         releaseFormDemoVideo()
@@ -1051,11 +1147,75 @@ class MainActivity : AppCompatActivity() {
             repo.executeCoachAction(act)
         }
 
-        // Music Dock
-        binding.btnDismissMusicError.setOnClickListener { repo.clearMusicError() }
-        binding.btnMusicPrev.setOnClickListener { repo.musicPrevious() }
-        binding.btnMusicPlayPause.setOnClickListener { repo.toggleMusicPlayPause() }
-        binding.btnMusicNext.setOnClickListener { repo.musicNext() }
+        // Music Dock + Native Media Stage
+        binding.btnDismissMusicError.setOnClickListener {
+            if (app.mediaStageController.stateFlow.value.error != null) {
+                app.mediaStageController.clearError()
+            }
+            repo.clearMusicError()
+        }
+        binding.btnMusicPrev.setOnClickListener {
+            if (repo.uiStateFlow.value.authRequired) return@setOnClickListener
+            if (app.mediaStageController.stateFlow.value.isActive) {
+                app.mediaStageController.previous(allowExpand = !repo.isWeightCurrentlyEngaged())
+            } else {
+                repo.musicPrevious()
+            }
+        }
+        binding.btnMusicPlayPause.setOnClickListener {
+            if (repo.uiStateFlow.value.authRequired) return@setOnClickListener
+            if (app.mediaStageController.stateFlow.value.isActive) {
+                app.mediaStageController.togglePlayPause()
+            } else {
+                repo.toggleMusicPlayPause()
+            }
+        }
+        binding.btnMusicNext.setOnClickListener {
+            if (repo.uiStateFlow.value.authRequired) return@setOnClickListener
+            if (app.mediaStageController.stateFlow.value.isActive) {
+                app.mediaStageController.next(allowExpand = !repo.isWeightCurrentlyEngaged())
+            } else {
+                repo.musicNext()
+            }
+        }
+        binding.btnNativeMedia.setOnClickListener {
+            if (repo.uiStateFlow.value.authRequired) return@setOnClickListener
+            if (repo.isWeightCurrentlyEngaged()) {
+                Toast.makeText(
+                    this,
+                    "Disengage weight before opening Media Stage (long-press Media to stop)",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@setOnClickListener
+            }
+            val snap = app.mediaStageController.stateFlow.value
+            if (snap.isActive && snap.hasVideo && !snap.isExpanded) {
+                app.mediaStageController.expand(allowExpand = true)
+            } else {
+                openMediaBrowserDialog()
+            }
+        }
+        binding.btnNativeMedia.setOnLongClickListener {
+            if (repo.uiStateFlow.value.authRequired) return@setOnLongClickListener true
+            if (app.mediaStageController.stateFlow.value.isActive) {
+                app.mediaStageController.stopAndRelease()
+                Toast.makeText(this, "Media stopped and player released", Toast.LENGTH_SHORT).show()
+            }
+            true
+        }
+        binding.btnMediaStageBrowse.setOnClickListener {
+            if (repo.uiStateFlow.value.authRequired) return@setOnClickListener
+            app.mediaStageController.minimize()
+            if (!repo.isWeightCurrentlyEngaged()) {
+                openMediaBrowserDialog()
+            }
+        }
+        binding.btnMediaStageMinimize.setOnClickListener {
+            app.mediaStageController.minimize()
+        }
+        binding.btnMediaStageStop.setOnClickListener {
+            app.mediaStageController.stopAndRelease()
+        }
         binding.btnMuteChimes.setOnClickListener {
             repo.toggleSoundMuted()
             app.soundEngine.muted = repo.uiStateFlow.value.soundMuted
@@ -1348,6 +1508,13 @@ class MainActivity : AppCompatActivity() {
                     app.deviceVolume.state.collect { renderDeviceVolume(it) }
                 }
 
+                // 0b. Native ExoPlayer Media Stage state
+                launch {
+                    app.mediaStageController.stateFlow.collect { snap ->
+                        renderNativeMediaStage(snap)
+                    }
+                }
+
                 // 1. High-Frequency 30Hz Telemetry Hot Path (Canvas + strictly diffed discrete labels)
                 launch {
                     repo.telemetryFlow.collect { frame ->
@@ -1357,6 +1524,7 @@ class MainActivity : AppCompatActivity() {
                         if (engagedNow) {
                             profileMenu?.dismiss()
                             dismissWorkoutSummaryForWeight()
+                            app.mediaStageController.minimizeForSafety()
                         } else if (lastObservedWeightEngaged) {
                             if (!app.prefs.hasAcceptedSafetyDisclaimer) {
                                 maybeShowSafetyDisclaimer()
@@ -1378,6 +1546,7 @@ class MainActivity : AppCompatActivity() {
                         if (engagedNow) {
                             profileMenu?.dismiss()
                             dismissWorkoutSummaryForWeight()
+                            app.mediaStageController.minimizeForSafety()
                         } else if (lastObservedWeightEngaged) {
                             if (!app.prefs.hasAcceptedSafetyDisclaimer) {
                                 maybeShowSafetyDisclaimer()
@@ -1913,6 +2082,7 @@ class MainActivity : AppCompatActivity() {
         binding.authLockScrim.visibility = if (ui.authRequired) View.VISIBLE else View.GONE
         if (ui.authRequired) {
             profileMenu?.dismiss()
+            app.mediaStageController.minimize()
             // The lock also stops the sound of a pop-up it hides (once: this runs on every state change).
             if (prCelebration?.visibility == View.VISIBLE) stepCelebrationAside()
             audioPopup?.dismiss()
@@ -2240,11 +2410,64 @@ class MainActivity : AppCompatActivity() {
         binding.btnAudioControls.visibility = if (showAudioButton) View.VISIBLE else View.GONE
         if (!showAudioButton) audioPopup?.dismiss()
         val showRow = audioMode == CardMode.SHOWN
-        val hasError = ui.musicConfigured && !ui.musicError.isNullOrBlank()
-        binding.musicDock.visibility = if (showRow || hasError) View.VISIBLE else View.GONE
+        val nativeMedia = app.mediaStageController.stateFlow.value
+        val hasNativeMedia = nativeMedia.isActive || !nativeMedia.error.isNullOrBlank()
+        val hasError = (ui.musicConfigured && !ui.musicError.isNullOrBlank()) || !nativeMedia.error.isNullOrBlank()
+        binding.musicDock.visibility = if (showRow || hasError || nativeMedia.isActive) View.VISIBLE else View.GONE
         if (audioPopup?.isShowing != true) {
             binding.deviceVolumeRow.visibility = if (showRow) View.VISIBLE else View.GONE
         }
+        app.mediaStageController.setDucked(ui.musicState.isDucked)
+        if (hasNativeMedia) {
+            binding.musicPlayerRow.visibility = if (nativeMedia.isActive) View.VISIBLE else View.GONE
+            if (!nativeMedia.error.isNullOrBlank()) {
+                binding.musicErrorRow.visibility = View.VISIBLE
+                binding.tvMusicError.text = nativeMedia.error
+            } else {
+                binding.musicErrorRow.visibility = View.GONE
+            }
+            if (nativeMedia.isActive) {
+                val item = nativeMedia.currentItem
+                binding.tvTrackTitle.text = item?.title?.ifBlank { nativeMedia.sourceName } ?: nativeMedia.sourceName
+                val sub = listOfNotNull(
+                    item?.subtitle?.takeIf { it.isNotBlank() },
+                    nativeMedia.sourceName.takeIf { it.isNotBlank() },
+                    if (nativeMedia.isBuffering) "Buffering..." else null
+                ).joinToString(" • ")
+                binding.tvTrackSubtitle.text = sub.ifBlank { "Native Media Stage" }
+                binding.tvDuckedBadge.visibility = if (ui.musicState.isDucked) View.VISIBLE else View.GONE
+                val pct = if (nativeMedia.durationMs > 0L) {
+                    ((nativeMedia.positionMs * 1000L) / nativeMedia.durationMs).toInt().coerceIn(0, 1000)
+                } else 0
+                binding.musicProgressBar.progress = pct
+                val artUrl = item?.artworkUrl
+                if (artUrl != lastAlbumArtUrl) {
+                    lastAlbumArtUrl = artUrl
+                    if (!artUrl.isNullOrBlank()) {
+                        binding.ivAlbumArt.visibility = View.VISIBLE
+                        binding.ivAlbumArt.load(artUrl) {
+                            crossfade(true)
+                            for ((k, v) in item.headers) {
+                                addHeader(k, v)
+                            }
+                        }
+                    } else {
+                        binding.ivAlbumArt.visibility = View.GONE
+                    }
+                }
+                binding.ivMusicPlayPause.setImageResource(if (nativeMedia.isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
+                binding.btnMusicPrev.alpha = if (nativeMedia.canSkipPrevious) 1.0f else 0.40f
+                binding.btnMusicPrev.isEnabled = nativeMedia.canSkipPrevious
+                binding.btnMusicPlayPause.alpha = 1.0f
+                binding.btnMusicPlayPause.isEnabled = true
+                binding.btnMusicNext.alpha = if (nativeMedia.canSkipNext) 1.0f else 0.40f
+                binding.btnMusicNext.isEnabled = nativeMedia.canSkipNext
+            }
+            binding.ivMuteChimes.setImageResource(if (ui.soundMuted) R.drawable.ic_volume_x else R.drawable.ic_activity)
+            binding.ivMuteChimes.setColorFilter(if (ui.soundMuted) currentPalette.textMuted else currentPalette.accentInk)
+            return
+        }
+        binding.musicPlayerRow.visibility = View.GONE
         if (!ui.musicConfigured) {
             binding.musicErrorRow.visibility = View.GONE
             binding.ivMuteChimes.setImageResource(if (ui.soundMuted) R.drawable.ic_volume_x else R.drawable.ic_activity)
@@ -2838,6 +3061,19 @@ class MainActivity : AppCompatActivity() {
         binding.btnCallAgent.background = p.accentMutedDrawable(d, 10f, 1.2f)
         binding.ivCallAgent.setColorFilter(p.accentInk)
         binding.tvCallAgent.setTextColor(p.textPrimary)
+        updateNativeMediaButtonStyle()
+        binding.mediaStageOverlay.setBackgroundColor(p.bgCanvas)
+        binding.mediaStageTopBar.setBackgroundColor(p.bgDialog)
+        binding.tvMediaStageSource.setTextColor(p.accentInk)
+        binding.tvMediaStageTitle.setTextColor(p.textPrimary)
+        binding.btnMediaStageBrowse.background = p.elevatedPillDrawable(d, 10f)
+        binding.btnMediaStageBrowse.setTextColor(p.textPrimary)
+        binding.btnMediaStageMinimize.background = p.accentMutedDrawable(d, 10f, 1.2f)
+        binding.btnMediaStageMinimize.setTextColor(p.accentInk)
+        binding.btnMediaStageStop.background = p.elevatedPillDrawable(d, 10f)
+        binding.btnMediaStageStop.setTextColor(p.textPrimary)
+        binding.tvMediaStageAudioTitle.setTextColor(p.textPrimary)
+        binding.tvMediaStageAudioSubtitle.setTextColor(p.textMuted)
 
         binding.volumePill.background = p.elevatedPillDrawable(d, 10f, interactive = false)
         binding.ivVolume.setColorFilter(p.accentInk)

@@ -38,6 +38,8 @@ class SwonalApp : Application(), ImageLoaderFactory {
         private set
     lateinit var bleHeartRateMonitor: com.swonal.kiosk.heartrate.BleHeartRateMonitor
         private set
+    lateinit var mediaStageController: com.swonal.kiosk.media.NativeMediaStageController
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -108,6 +110,24 @@ class SwonalApp : Application(), ImageLoaderFactory {
                     prefs.setHeartRateSensor(uid, address, name)
                 }
             }
+        )
+        val mediaConfigStore = com.swonal.kiosk.media.MediaSourceConfigStore(
+            db = repository.localDb,
+            cipher = prefs.secretCipher
+        )
+        val mediaRegistry = com.swonal.kiosk.media.MediaSourceRegistry(
+            listOf(
+                com.swonal.kiosk.media.YouTubeMediaSource(mediaConfigStore, tlsConfig),
+                com.swonal.kiosk.media.PlexMediaSource(mediaConfigStore, tlsConfig),
+                com.swonal.kiosk.media.JellyfinMediaSource(mediaConfigStore, tlsConfig),
+                com.swonal.kiosk.media.DirectStreamMediaSource(mediaConfigStore)
+            )
+        )
+        mediaStageController = com.swonal.kiosk.media.NativeMediaStageController(
+            registry = mediaRegistry,
+            configStore = mediaConfigStore,
+            backend = com.swonal.kiosk.media.ExoPlayerMediaBackend(this, tlsConfig),
+            isWeightEngaged = { repository.isWeightCurrentlyEngaged() }
         )
         startEmbeddedCompanionServer()
     }
