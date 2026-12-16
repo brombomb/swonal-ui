@@ -617,7 +617,7 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
     }
 
     /**
-     * Waits up to 5 s for [condition]. A timeout's error starts at the caller's line, not this one's (a
+     * Waits up to 15 s for [condition]. A timeout's error starts at the caller's line, not this one's (a
      * helper's line, for a wait inside a helper such as [awaitTurn]): the CI log shows a failure as its
      * exception and the line it was thrown at, without the message, so it then names the wait that timed out.
      */
