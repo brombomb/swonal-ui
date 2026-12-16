@@ -191,9 +191,17 @@ class PrCelebrationOverlaySourceTest {
         for (name in listOf("ic_award_medal_disc", "ic_award_ribbon")) {
             val xml = File("src/main/res/drawable/$name.xml").readText()
             assertFalse(xml.contains("<gradient") || xml.contains("aapt:attr"), "$name uses a gradient")
-            for (m in Regex("""#FF([0-9A-Fa-f]{2})([0-9A-Fa-f]{2})([0-9A-Fa-f]{2})""").findAll(xml)) {
-                val (r, g, b) = m.destructured
-                assertTrue(r == g && g == b, "$name colour ${m.value} is not a grey: the filter could not tint it")
+            // Every fill and stroke is a colour literal, and every literal is a grey whatever its alpha:
+            // #RRGGBB or #AARRGGBB, judged on the red, green and blue only.
+            val paints = Regex("""android:(?:fillColor|strokeColor)="([^"]*)"""").findAll(xml).map { it.groupValues[1] }.toList()
+            assertTrue(paints.isNotEmpty(), "$name has no fill or stroke to check")
+            val literals = Regex("""android:\w+="(#[^"]*)"""").findAll(xml).map { it.groupValues[1] }.toList()
+            assertTrue(literals.containsAll(paints), "$name paints with a colour that is not a literal: $paints")
+            for (c in literals) {
+                val m = Regex("""#(?:[0-9A-Fa-f]{2})?([0-9A-Fa-f]{2})([0-9A-Fa-f]{2})([0-9A-Fa-f]{2})""").matchEntire(c)
+                assertTrue(m != null, "$name colour $c is not #RRGGBB or #AARRGGBB")
+                val (r, g, b) = m!!.destructured
+                assertTrue(r.equals(g, true) && g.equals(b, true), "$name colour $c is not a grey: the filter could not tint it")
             }
         }
         val raster = body("rasterize")
@@ -406,7 +414,19 @@ class PrCelebrationOverlaySourceTest {
         assertTrue(body("layoutFor").contains("glideFromPx = if (keepAnchor) glideOffset(elapsedMs) + shownTop - blockTop else 0f"))
         val draw = body("onDraw")
         for (style in listOf("Style.PR -> {", "Style.AWARD_BIG -> {")) {
-            val branch = draw.substring(draw.indexOf(style))
+            // Only this style's own `{ ... }` branch, so another style's calls can't stand in for it.
+            val start = draw.indexOf(style)
+            assertTrue(start >= 0, "no $style branch in onDraw")
+            var depth = 0
+            var end = -1
+            for (j in start + style.length - 1 until draw.length) {
+                when (draw[j]) {
+                    '{' -> depth++
+                    '}' -> if (--depth == 0) { end = j; break }
+                }
+            }
+            assertTrue(end > start, "unbalanced $style branch")
+            val branch = draw.substring(start, end + 1)
             assertTrue(branch.indexOf("drawConfetti(") in 0 until branch.indexOf("canvas.translate(0f, glide)"), style)
         }
     }

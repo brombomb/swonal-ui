@@ -1,6 +1,7 @@
 package com.swonal.kiosk.ui.history
 
 import com.swonal.kiosk.theme.AwardColors
+import com.swonal.kiosk.theme.SwonalThemeTokens
 import com.swonal.kiosk.ui.history.PrCelebration.Award
 import com.swonal.kiosk.ui.history.PrCelebration.AwardLine
 import com.swonal.kiosk.ui.history.PrCelebration.AwardSummary
@@ -119,13 +120,16 @@ class PrCelebrationAwardsTest {
 
     @Test
     fun `every award ink reads on what it is drawn on, in both themes and every metal`() {
-        // The themes' card fill, card text and raised surface (SwonalThemeTokens).
+        // The colours the overlay passes in: each theme's card fill, card text and raised surface.
         val themes = listOf(
-            Triple(true, 0xF50A0F19.toInt(), 0xFFF8FAFC.toInt()) to 0xB81A2438.toInt(),
-            Triple(false, 0xF7FFFFFF.toInt(), 0xFF0F172A.toInt()) to 0xD9E2E8F0.toInt()
+            SwonalThemeTokens.resolve("dark", "#00F0FF", systemNight = true),
+            SwonalThemeTokens.resolve("light", "#00F0FF", systemNight = false)
         )
-        for ((theme, elevated) in themes) {
-            val (isDark, cardFill, cardText) = theme
+        for (palette in themes) {
+            val isDark = palette.isDark
+            val cardFill = palette.bgDialog
+            val cardText = palette.textPrimary
+            val elevated = palette.bgElevated
             val card = cardFill or (0xFF shl 24)
             val chipFill = PrCelebration.over(AwardColors.GOLD, PrCelebration.AWARD_CHIP_FILL_ALPHA, card)
             for (metal in AwardMetal.values()) {
@@ -139,7 +143,10 @@ class PrCelebrationAwardsTest {
         }
         // Light silver on the white card is ~1.7:1, so the pip is darkened until it reads.
         assertTrue(PrCelebration.contrast(AwardColors.SILVER, 0xFFFFFFFF.toInt()) < 3.0)
-        val light = PrCelebration.awardInks(AwardMetal.SILVER, false, 0xF7FFFFFF.toInt(), 0xFF0F172A.toInt(), 0xD9E2E8F0.toInt())
+        val lightTheme = themes.first { !it.isDark }
+        val light = PrCelebration.awardInks(
+            AwardMetal.SILVER, false, lightTheme.bgDialog, lightTheme.textPrimary, lightTheme.bgElevated
+        )
         assertTrue(light.pip != AwardColors.SILVER)
     }
 
