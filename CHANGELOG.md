@@ -2,6 +2,27 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.37.0](https://github.com/brombomb/swonal-ui/compare/v2.36.0...v2.37.0) (2026-12-16)
+
+
+### New Features
+
+* **daemon:** report the motor board's temperatures and fan in /health (read only) ([#337](https://github.com/brombomb/swonal-ui/issues/337)) ([efdce82](https://github.com/brombomb/swonal-ui/commit/efdce8297dfb4e8d36b38d2117541467f988efea))
+* **kiosk:** a clearer, livelier PR pop-up ([#336](https://github.com/brombomb/swonal-ui/issues/336)) ([c46f083](https://github.com/brombomb/swonal-ui/commit/c46f08323cf457f86f52642c8262c9cf0a47b292))
+* **kiosk:** an award pop-up that shows the medal you earned ([#342](https://github.com/brombomb/swonal-ui/issues/342)) ([7169027](https://github.com/brombomb/swonal-ui/commit/7169027850b9804c0947967942c84b7abd5f7573))
+* **kiosk:** new pop-up sounds, and pop-ups step aside when you lift ([#335](https://github.com/brombomb/swonal-ui/issues/335)) ([d12a09c](https://github.com/brombomb/swonal-ui/commit/d12a09cdff5e503c8e122f57da3a9d9ed4694cf4))
+* **kiosk:** polish the post-workout summary ([#333](https://github.com/brombomb/swonal-ui/issues/333)) ([2aa8016](https://github.com/brombomb/swonal-ui/commit/2aa80165d805c92774775f18b412b5418d601cbb))
+* **kiosk:** set an assistive mode on routine steps ([#309](https://github.com/brombomb/swonal-ui/issues/309)) ([b6141ab](https://github.com/brombomb/swonal-ui/commit/b6141ab24ea1d6363caf92656566696c2bebc0aa))
+* **kiosk:** Strength chart timeframes, one dot per day and a quieter selection ([#324](https://github.com/brombomb/swonal-ui/issues/324)) ([9cdb22c](https://github.com/brombomb/swonal-ui/commit/9cdb22cb02b5a2c1389aa3386287b998746b48ec))
+
+
+### Bug Fixes
+
+* **daemon:** a second handle press while a held press confirms its disengage no longer faults ([#338](https://github.com/brombomb/swonal-ui/issues/338)) ([e8bf93f](https://github.com/brombomb/swonal-ui/commit/e8bf93f6708e22ddbd925a7e7927c1472c315b99))
+* **daemon:** shield the supervisor and daemon from the low-memory killer and rotate daemon.log while the daemon runs ([#255](https://github.com/brombomb/swonal-ui/issues/255)) ([38fa895](https://github.com/brombomb/swonal-ui/commit/38fa8958083ce89b26f6f4f4b303324525b62a99))
+* **kiosk,scripts:** add on-demand daemon sync, boot root retries, and Magisk SU persistence ([#328](https://github.com/brombomb/swonal-ui/issues/328)) ([eca6eda](https://github.com/brombomb/swonal-ui/commit/eca6eda5a680cfac6767da9f0ecc037491410e2d))
+* **kiosk:** stage SQLite backups off FUSE, move export to Admin, and add on-device restore ([#330](https://github.com/brombomb/swonal-ui/issues/330)) ([e530983](https://github.com/brombomb/swonal-ui/commit/e530983c3b1da0b455bd100e6457fe1a62cd8abc))
+
 ## [2.36.0](https://github.com/brombomb/swonal-ui/compare/v2.35.0...v2.36.0) (2026-12-15)
 
 
