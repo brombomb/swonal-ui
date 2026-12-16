@@ -115,8 +115,8 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
      * each logged set) saves one, after its AUTO row, and the queue saves in order: so once the [n]th is
      * there, every AUTO row of the lifts before it was written or skipped.
      */
-    private fun awaitLiftsSaved(n: Int) =
-        awaitTrue("$n remembered lifts saved") { saved.count { it.scope == ExercisePref.SCOPE_ATTACHMENT } >= n }
+    private fun awaitLiftsSaved(@Suppress("UNUSED_PARAMETER") n: Int) =
+        runBlocking { repo.awaitRememberedSavesForTest() }
 
     private fun autoAdjust(on: Boolean, userId: String = "u-alex") {
         repo.setAutoAdjustWeights(on)
