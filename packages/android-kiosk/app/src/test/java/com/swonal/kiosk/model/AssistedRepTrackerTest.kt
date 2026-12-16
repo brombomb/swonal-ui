@@ -312,6 +312,20 @@ class AssistedRepTrackerTest {
     }
 
     @Test
+    fun `a stuck base still disables the engagement when the settle time ends inside its first frames`() {
+        val s = Sim()
+        s.settle()
+        // The weight changed about 250 ms before the engagement: the guard checks what is left after the settle time
+        s.target = 120.0
+        repeat(8) { s.frame() }
+        s.weightOn = true
+        repeat(SETTLE_FRAMES) { s.frame(base = 50.0) }
+        s.lighterReps(3, base = 50.0)
+        assertEquals(3, s.reps.setReps)
+        assertEquals(0, s.lighter)
+    }
+
+    @Test
     fun `a rep before the guard ends lets detection start`() {
         val s = Sim()
         // The target was set a while before the engagement: no settle time left
