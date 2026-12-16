@@ -1,0 +1,147 @@
+catalogKey,exercise,status,reversedReturn
+bench-press,Bench Press,approved,no
+incline-bench-press,Incline Bench Press,approved,no
+decline-bench-press,Decline Bench Press,held,no
+cable-fly,Cable Fly,held,yes
+incline-cable-fly,Incline Cable Fly,approved,yes
+decline-cable-fly,Decline Cable Fly,approved,no
+single-arm-chest-press,Single-Arm Chest Press,held,no
+push-up,Push-Up,approved,no
+lat-pulldown,Lat Pulldown,approved,no
+neutral-grip-lat-pulldown,Neutral-Grip Lat Pulldown,approved,no
+seated-cable-row,Seated Cable Row,approved,yes
+single-arm-low-row,Single-Arm Low Row,approved,yes
+bent-over-barbell-row,Bent-Over Barbell Row,approved,no
+face-pull,Face Pull,approved,no
+straight-arm-pulldown,Straight-Arm Pulldown,approved,no
+standing-reverse-fly,Standing Reverse Fly,held,no
+single-arm-lat-pulldown,Single-Arm Lat Pulldown,approved,no
+standing-overhead-press,Standing Overhead Press,approved,no
+seated-overhead-press,Seated Overhead Press,approved,no
+lateral-raise,Lateral Raise,approved,no
+single-arm-cable-lateral-raise,Single-Arm Cable Lateral Raise,approved,no
+front-raise,Front Raise,approved,no
+arnold-press,Arnold Press,held,yes
+upright-row,Upright Row,approved,no
+cable-shrug,Cable Shrug,held,yes
+bicep-curl,Bicep Curl,approved,yes
+barbell-bicep-curl,Barbell Bicep Curl,approved,no
+hammer-curl,Hammer Curl,approved,no
+single-arm-concentration-curl,Single-Arm Concentration Curl,approved,no
+overhead-bicep-curl,Overhead Bicep Curl,approved,no
+tricep-extension,Tricep Extension,approved,no
+overhead-tricep-extension,Overhead Tricep Extension,approved,yes
+single-arm-tricep-kickback,Single-Arm Tricep Kickback,approved,yes
+close-grip-bench-press,Close-Grip Bench Press,approved,no
+goblet-squat,Goblet Squat,approved,no
+barbell-front-squat,Barbell Front Squat,approved,no
+resisted-split-squat,Resisted Split Squat,approved,no
+bulgarian-split-squat,Bulgarian Split Squat,approved,no
+alternating-reverse-lunge,Alternating Reverse Lunge,held,no
+lateral-lunge,Lateral Lunge,approved,no
+standing-calf-raise,Standing Calf Raise,approved,no
+romanian-deadlift,Romanian Deadlift,approved,no
+sumo-deadlift,Sumo Deadlift,approved,yes
+barbell-hip-thrust,Barbell Hip Thrust,held,no
+single-leg-rdl,Single-Leg RDL,held,no
+cable-pull-through,Cable Pull-Through,approved,no
+pallof-press,Pallof Press,approved,no
+standing-woodchopper,Standing Woodchopper,held,yes
+kneeling-cable-crunch,Kneeling Cable Crunch,approved,no
+rotational-lift,Rotational Lift,approved,yes
+tall-kneeling-single-arm-chest-press,Tall Kneeling Single-Arm Chest Press,held,no
+alternating-bench-press,Alternating Bench Press,held,no
+standing-decline-chest-press,Standing Decline Chest Press,approved,yes
+single-arm-decline-chest-fly,Single-Arm Decline Chest Fly,held,no
+middle-chest-fly,Middle Chest Fly,held,no
+bench-chest-fly,Bench Chest Fly,held,yes
+inline-chest-press,Inline Chest Press,approved,no
+isometric-split-squat-single-arm-chest-press,Isometric Split Squat Single-Arm Chest Press,approved,no
+standing-chest-press,Standing Chest Press,approved,no
+single-arm-bench-press,Single-Arm Bench Press,approved,no
+wide-grip-barbell-bench-press,Wide Grip Barbell Bench Press,approved,yes
+single-arm-bent-over-row,Single-Arm Bent Over Row,approved,no
+half-kneeling-single-arm-row,Half Kneeling Single-Arm Row,held,no
+bent-over-row,Bent Over Row,approved,yes
+rotational-row,Rotational Row,approved,no
+standing-single-arm-row,Standing Single-Arm Row,approved,yes
+half-kneeling-single-arm-pulldown,Half Kneeling Single-Arm Pulldown,approved,no
+seated-alternating-row,Seated Alternating Row,approved,yes
+standing-alternating-push-pull,Standing Alternating Push-Pull,held,no
+tall-kneeling-single-arm-lat-pulldown,Tall Kneeling Single-Arm Lat Pulldown,approved,no
+alternating-neutral-grip-lat-pulldown,Alternating Neutral-Grip Lat Pulldown,approved,no
+crossover-pulldown,Crossover Pulldown,held,yes
+crossover-pulldown-with-triceps-extension,Crossover Pulldown with Triceps Extension,held,yes
+barbell-chinup,Barbell Chinup,held,yes
+neutral-single-arm-straight-arm-pulldown,Neutral Single-Arm Straight Arm Pulldown,approved,no
+barbell-straight-arm-pulldown,Barbell Straight Arm Pulldown,held,no
+standing-incline-press,Standing Incline Press,approved,no
+half-kneeling-single-arm-overhead-press,Half Kneeling Single-Arm Overhead Press,approved,no
+seated-single-arm-overhead-press,Seated Single-Arm Overhead Press,approved,no
+seated-alternating-overhead-press,Seated Alternating Overhead Press,approved,no
+half-kneeling-alternating-overhead-press,Half Kneeling Alternating Overhead Press,approved,no
+half-kneeling-overhead-press,Half Kneeling Overhead Press,approved,no
+y-pull,Y-Pull,held,no
+barbell-pullover,Barbell Pullover,held,no
+barbell-seated-overhead-press,Barbell Seated Overhead Press,approved,no
+skull-crusher,Skull Crusher,held,no
+triceps-kickback,Triceps Kickback,held,yes
+reverse-grip-triceps-extension,Reverse Grip Triceps Extension,held,no
+lying-biceps-curl,Lying Biceps Curl,approved,yes
+seated-alternating-biceps-curl,Seated Alternating Biceps Curl,held,yes
+seated-biceps-curl,Seated Biceps Curl,approved,no
+alternating-biceps-curl,Alternating Biceps Curl,held,no
+lying-cable-curl,Lying Cable Curl,held,no
+reverse-grip-biceps-curl,Reverse Grip Biceps Curl,held,yes
+reverse-grip-barbell-biceps-curl,Reverse Grip Barbell Biceps Curl,held,yes
+single-arm-triceps-extension,Single-Arm Triceps Extension,approved,no
+barbell-skull-crusher,Barbell Skull Crusher,held,no
+reverse-grip-barbell-triceps-extension,Reverse Grip Barbell Triceps Extension,held,no
+goblet-reverse-lunge,Goblet Reverse Lunge,approved,no
+neutral-grip-deadlift,Neutral Grip Deadlift,approved,yes
+goblet-curtsey-lunge,Goblet Curtsey Lunge,held,no
+suitcase-deadlift,Suitcase Deadlift,held,yes
+single-arm-deadlift,Single-Arm Deadlift,approved,no
+offset-front-rack-squat,Offset Front Rack Squat,approved,no
+goblet-split-squat,Goblet Split Squat,approved,no
+reverse-lunge-with-single-arm-row,Reverse Lunge with Single-Arm Row,held,no
+front-rack-squat,Front Rack Squat,approved,no
+front-rack-reverse-lunge,Front Rack Reverse Lunge,held,no
+resisted-step-up,Resisted Step Up,approved,no
+handle-romanian-deadlift,Handle Romanian Deadlift,approved,no
+suitcase-reverse-lunge,Suitcase Reverse Lunge,approved,no
+resisted-alternating-lunge,Resisted Alternating Lunge,held,no
+resisted-calf-raise,Resisted Calf Raise,approved,no
+single-arm-squat-with-row,Single-Arm Squat with Row,held,no
+squat-to-press,Squat to Press,approved,no
+mini-sumo-squat,Mini Sumo Squat,held,no
+bulgarian-split-squat-with-hip-internal-rotation,Bulgarian Split Squat with Hip Internal Rotation,held,yes
+alternating-goblet-reverse-lunge,Alternating Goblet Reverse Lunge,held,no
+offset-split-squat-with-rotation,Offset Split Squat with Rotation,held,no
+goblet-squat-to-bench,Goblet Squat to Bench,approved,no
+squat-to-bench,Squat to Bench,approved,no
+barbell-deadlift,Barbell Deadlift,held,no
+squat-with-row,Squat with Row,held,no
+barbell-front-racked-split-squat,Barbell Front Racked Split Squat,approved,no
+barbell-lying-glute-bridge,Barbell Lying Glute Bridge,held,no
+barbell-single-leg-rdl,Barbell Single-Leg RDL,approved,no
+barbell-front-racked-reverse-lunge,Barbell Front Racked Reverse Lunge,approved,no
+barbell-squat-to-press,Barbell Squat to Press,approved,no
+standing-hip-abduction,Standing Hip Abduction,approved,yes
+standing-straight-leg-glute-kickback,Standing Straight Leg Glute Kickback,held,no
+standing-diagonal-glute-kickback,Standing Diagonal Glute Kickback,held,no
+quadruped-donkey-kick,Quadruped Donkey Kick,held,no
+standing-single-leg-hamstring-curl,Standing Single-Leg Hamstring Curl,approved,no
+half-kneeling-lift,Half Kneeling Lift,approved,no
+half-kneeling-chop,Half Kneeling Chop,approved,no
+bird-dog-with-row,Bird Dog with Row,approved,no
+lateral-bridge-with-row,Lateral Bridge with Row,held,no
+straight-line-chop,Straight-Line Chop,approved,no
+pullover-crunch,Pullover Crunch,held,no
+isometric-split-squat-lift,Isometric Split Squat Lift,approved,yes
+half-kneeling-pallof-press,Half Kneeling Pallof Press,held,yes
+resisted-dead-bug,Resisted Dead Bug,held,yes
+resisted-star-reach,Resisted Star Reach,approved,no
+single-arm-pullover-with-single-leg-hip-thrust,Single-Arm Pullover with Single-Leg Hip Thrust,held,no
+rotational-chop,Rotational Chop,held,no
+barbell-bench-press,Barbell Bench Press,approved,no

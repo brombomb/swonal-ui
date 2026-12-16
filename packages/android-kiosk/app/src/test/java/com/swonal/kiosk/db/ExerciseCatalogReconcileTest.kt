@@ -2,6 +2,7 @@ package com.swonal.kiosk.db
 
 import androidx.sqlite.execSQL
 import com.swonal.kiosk.model.ArmPositionSets
+import com.swonal.kiosk.net.FormDemoMedia
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -179,6 +180,41 @@ class ExerciseCatalogReconcileTest {
         assertTrue(withEntry("bench-press") { it.copy(sides = "both") }.validate().any { "sides both" in it })
         assertTrue(withEntry("bench-press") { it.copy(sides = "one-side") }.validate().any { "unilateral must be" in it })
         assertTrue(withEntry("bench-press") { it.copy(tracking = "distance") }.validate().any { "tracking distance" in it })
+    }
+
+    @Test
+    fun `a partial demo pack works on fresh install and upgrade without changing custom media`() {
+        val video = "file:///demos/bench-press.mp4"
+        val demos = FormDemoMedia(catalog)
+        fun installedDemo(exercise: com.swonal.kiosk.model.Exercise) =
+            demos.resolve(exercise) { if (it == "bench-press") video else null }
+        run()
+        val installed = runBlocking { db.listExercises() }
+        assertEquals(entries.size, installed.size)
+        for (exercise in installed) {
+            assertEquals(exercise.mediaUrl, demos.resolve(exercise))
+            val expected = if (exercise.catalogKey == "bench-press") video else exercise.mediaUrl
+            assertEquals(expected, installedDemo(exercise))
+        }
+        val bench = installed.single { it.catalogKey == "bench-press" }
+        val review = bench.copy(mediaUrl = "/media/swonal-form-20261213/bench-press.mp4")
+        assertEquals(bench.mediaUrl, demos.resolve(review))
+        assertEquals(video, installedDemo(review))
+        assertEquals(video, installedDemo(bench.copy(mediaUrl = null)))
+        assertNull(demos.resolve(bench.copy(mediaUrl = null)))
+        assertEquals(bench.mediaUrl, installedDemo(bench.copy(id = "custom", catalogKey = null)))
+        val legacyBench = bench.copy(
+            id = legacy("bench-press").ids.single(),
+            catalogKey = null,
+            mediaUrl = preArmScales("bench-press").mediaUrl
+        )
+        assertEquals(video, installedDemo(legacyBench))
+        val custom = "/media/my-own-video.mp4"
+        exec("UPDATE exercises SET media_url = '$custom' WHERE id = '${bench.id}'")
+        run()
+        val upgraded = runBlocking { db.listExercises() }.single { it.id == bench.id }
+        assertEquals(custom, installedDemo(upgraded))
+        assertEquals(custom, demos.resolve(upgraded))
     }
 
     @Test

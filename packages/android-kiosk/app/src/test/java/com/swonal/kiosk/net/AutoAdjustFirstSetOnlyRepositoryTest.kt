@@ -153,8 +153,8 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
     }
 
     /**
-     * Lifts [reps] at [lb], logs them and waits for step [nextIdx]. A release at the rep goal or above
-     * auto-logs the set, so the log may be that one (the tap is then quiet). The motor reads [markLb] just
+     * Lifts [reps] at [lb] and waits for step [nextIdx]. Only tap below the goal. At or above it,
+     * the release auto-logs and a late tap can log the next set. The motor reads [markLb] just
      * before the step advances, so a wait for the next step's weight sees the weight that step loads, not
      * one left on from before.
      */
@@ -163,8 +163,9 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
             repo.beforeLogSetAdvanceForTest = null
             frame(on = false, lb = markLb)
         }
+        val goal = requireNotNull(repo.uiStateFlow.value.currentStep).targetReps
         lift(reps, lb)
-        repo.logCompletedSet(reps)
+        if (reps < goal) repo.logCompletedSet(reps)
         awaitTrue("step $nextIdx") { step() == nextIdx }
         assertNull(repo.beforeLogSetAdvanceForTest)
     }
@@ -300,8 +301,7 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
         liftAndLog(reps = 6, lb = 22.0, nextIdx = 2)
         awaitTrue("set 3 loads 19 lb") { telemetry().targetWeightLb == 19.0 }
         firstSetOnly(true)
-        lift(reps = 14, lb = 19.0)
-        repo.logCompletedSet(14)
+        lift(reps = 14, lb = 19.0) // Above goal, logged on release.
         awaitLiftsSaved(6)
         assertEquals(19.0, autoRow()?.weightLb)
         assertEquals(6, autoRow()?.lastReps)

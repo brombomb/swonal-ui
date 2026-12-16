@@ -49,7 +49,7 @@
 | **Arm Alignment & Sensor Sync** *(Neon Cyan)* | **Form Demo & Biomechanics** *(Hot Coral)* |
 |:---:|:---:|
 | <img src="docs/screenshots/kiosk_arm_guide.png" alt="Arm Alignment Guide" width="420" /> | <img src="docs/screenshots/kiosk_form_demo.png" alt="Form Demo Preview" width="420" /> |
-| *Live arm height, rotation, and angle position indicators matching the target exercise configuration.* | *Picture-in-Picture (PiP) animated form loop demonstrating proper lifting technique and primary muscle activation.* |
+| *Live arm height, rotation, and angle position indicators matching the target exercise configuration.* | *The kiosk uses built-in diagrams or an [optional pack of 91 offline form demos](packages/device-assets/form-demos/README.md) with muscle highlights.* |
 
 | **AI Voice Coach & MCP Agent** *(Solar Amber)* | **Swocial Network & Feed** *(Emerald)* |
 |:---:|:---:|

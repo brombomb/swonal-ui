@@ -2103,6 +2103,10 @@ class SwonalRepository(
         )
     }
 
+    @Volatile
+    internal var formDemos: FormDemoMedia? = null
+        private set
+
     private suspend fun ensureLocalDatabaseReady() {
         if (localDbInitialized) return
         val seedJson = seedCatalogJson ?: "{}"
@@ -2113,6 +2117,7 @@ class SwonalRepository(
                 }
                 .getOrNull()
         }
+        formDemos = catalog?.let { FormDemoMedia(it) }
         // Every start: brings the built-in exercises up to the bundled catalog (see ExerciseCatalogReconciler).
         val report = localEngine.initialize(
             seedJson,
