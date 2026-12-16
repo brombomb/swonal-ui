@@ -2788,10 +2788,13 @@ class SwonalRepository(
                     )
                 ) {
                     // Another client logged the current set: its held reps are used up, and so is a held AUTO
-                    // weight of its lifter's for the step shown ([dropHeldLoadOfLoggedSetLocked])
+                    // weight of its lifter's for the step shown, if that is the set logged
+                    // ([dropHeldLoadOfLoggedSetLocked])
                     synchronized(telemetryLock) {
                         resetSetRepsLocked()
-                        dropHeldLoadOfLoggedSetLocked(msg.setLog.userId, _uiStateFlow.value.currentStep)
+                        _uiStateFlow.value.currentStep
+                            ?.takeIf { it.exerciseId == msg.setLog.exerciseId && it.setNumber == msg.setLog.setNumber }
+                            ?.let { dropHeldLoadOfLoggedSetLocked(msg.setLog.userId, it) }
                     }
                 }
                 val uid = _uiStateFlow.value.activeUser?.id
@@ -7656,13 +7659,18 @@ class SwonalRepository(
     }
 
     /**
-     * Under [telemetryLock], as [userId]'s set of [step] (the step occurrence shown, null in Free Lift) is logged, in
-     * the section that ends its reps: their AUTO weight held for it never loads now. The set is done, and a phone's
-     * log switches a Work-In rotation to the next lifter only after it, loading their weight only while the dial is
-     * as the log left it: a held load landing between would stay on the dial for them.
+     * Under [telemetryLock], as [userId]'s set of [step] (the routine step occurrence shown) is logged, in the section
+     * that ends its reps, only if that set is still the current one: their AUTO weight held for it never loads now.
+     * The set is done, and a phone's log switches a Work-In rotation to the next lifter only after it, loading their
+     * weight only while the dial is as the log left it: a held load landing between would stay on the dial for them.
+     * Not when a newer set began while the log saved (the lifter came back to that step, say): its hold is that
+     * set's, theirs to lift and log again. A hold dropped here marks the set as a hold given up does
+     * ([autoSetLiftedUnread]): its lift at the lowest weight, which the log notes after this, adjusts nothing.
      */
-    private fun dropHeldLoadOfLoggedSetLocked(userId: String, step: RoutineStep?) {
-        if (step != null) autoWeightHolds.removeAll { it.isFor(userId, step) }
+    private fun dropHeldLoadOfLoggedSetLocked(userId: String, step: RoutineStep) {
+        if (autoWeightHolds.removeAll { it.isFor(userId, step) }) {
+            autoSetLiftedUnread[userId] = AutoWeightMark(step, _uiStateFlow.value.weightLimits.minLb)
+        }
     }
 
     /**
@@ -9948,13 +9956,11 @@ class SwonalRepository(
                 ?.let { LoggedStep(it, loggedIdx, loggedExerciseId, setOf(user.id), message = "") }
             fun endLoggedSetCountLocked() {
                 resetSetRepsLocked()
+                loggedSteps.getOrNull(loggedIdx)?.let { dropHeldLoadOfLoggedSetLocked(user.id, it) }
                 loggedStepForCues?.let { repCuesLoggedSet = setRepTracker.generation to it }
             }
-            // Whatever set is current by then: the logged one's is logged ([dropHeldLoadOfLoggedSetLocked])
-            val dropLoggedHold = { loggedSteps.getOrNull(loggedIdx)?.let { dropHeldLoadOfLoggedSetLocked(user.id, it) } }
             val endLoggedSet = {
                 synchronized(telemetryLock) {
-                    dropLoggedHold()
                     if (setRepTracker.generation == genAtLog) {
                         endLoggedSetCountLocked()
                         resetBoardReps()
@@ -10081,10 +10087,7 @@ class SwonalRepository(
             // Logged (counted, entered or auto-logged): the next set starts at 0. The engine has
             // ended it already (endLoggedSet) unless a newer set began while it saved; this only
             // covers a log that didn't reach it.
-            synchronized(telemetryLock) {
-                dropLoggedHold()
-                if (setRepTracker.generation == genAtLog) endLoggedSetCountLocked()
-            }
+            synchronized(telemetryLock) { if (setRepTracker.generation == genAtLog) endLoggedSetCountLocked() }
 
             emitLocalBroadcast("set_logged") {
                 // Who lifted (the row's userId is the session owner, not a Work-In partner or a
@@ -10666,8 +10669,10 @@ class SwonalRepository(
                     }
                     if (consumed) countCommittedSet(setKeyOf(ui))
                     frameAtLog = _telemetryFlow.value
-                    // Before this section ends: a held load landing after it would move the dial off frameAtLog
-                    lifterId?.let { dropHeldLoadOfLoggedSetLocked(it, ui.currentStep) }
+                    // The set this log ends ([consumed]), before its lift is noted below: a held load landing after
+                    // this section would move the dial off frameAtLog ([dropHeldLoadOfLoggedSetLocked])
+                    val shownStep = ui.currentStep
+                    if (consumed && shownStep != null) lifterId?.let { dropHeldLoadOfLoggedSetLocked(it, shownStep) }
                     remoteNextStep = ui.routineSteps.getOrNull(ui.currentStepIdx + 1)
                     ui.activeExercise?.let { ex ->
                         remoteExerciseName = ex.name

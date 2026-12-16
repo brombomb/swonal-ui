@@ -543,7 +543,10 @@ class AutoAdjustRepositoryTest {
         // AUTO weight held for it
         repo.handleServerMessageForTest(
             WsInboundMessage.SetLogged(
-                SetLog(id = "s-phone", sessionId = sessionId, userId = "u-sam", exerciseId = BENCH, weightLb = 25.0, repsCompleted = 10),
+                SetLog(
+                    id = "s-phone", sessionId = sessionId, userId = "u-sam", exerciseId = BENCH,
+                    setNumber = repo.uiStateFlow.value.currentStep!!.setNumber, weightLb = 25.0, repsCompleted = 10
+                ),
                 newPr = false,
                 totalVolume = 250.0
             )
@@ -554,6 +557,42 @@ class AutoAdjustRepositoryTest {
         runBlocking { repo.readAutoAdjustForTest("u-sam") }
         assertEquals(true, repo.autoAdjustKnownForTest("u-sam"))
         assertEquals(lowestLb(), telemetry().targetWeightLb)
+    }
+
+    @Test
+    fun `a held AUTO step's set logged mid-lift at the lowest weight adjusts nothing`() {
+        runBlocking { repo.localEngine.setAutoAdjustWeights("u-sam", true) }
+        assertTrue(repo.rememberedReadForTest())
+        frame(on = false, lb = 50.0)
+        startRowThenAutoBench()
+        // No retry reads in this test: they would wait on Sam's records with the rest
+        repo.rememberedReadRetryMsForTest = 60_000L
+        // Sam is switched to; the switch's refresh reads Sam's setting (ON), then waits on Sam's records
+        val recordsMayLand = CompletableDeferred<Unit>()
+        repo.beforePrsReadForTest = { if (repo.uiStateFlow.value.activeUser?.id == "u-sam") recordsMayLand.await() }
+        try {
+            repo.switchUser("u-sam")
+            awaitTrue("Sam active") { repo.uiStateFlow.value.activeUser?.id == "u-sam" }
+            awaitTrue("Sam's Auto-Adjust read") { repo.autoAdjustKnownForTest("u-sam") == true }
+            // Next, before Sam's records land: his AUTO step is held at the lowest weight
+            repo.stepRoutine(1)
+            awaitTrue("bench step") { repo.uiStateFlow.value.currentStepIdx == 1 }
+            awaitTrue("lowest weight") { telemetry().targetWeightLb == lowestLb() }
+            assertTrue(repo.autoWeightHeldForTest("u-sam"))
+            // Sam lifts there and logs the set mid-lift, the weight still on: lifted at the lowest weight while held,
+            // it adjusts nothing, so no AUTO weight is saved for him (one adjusted from the lowest would be)
+            val logFinished = AtomicBoolean(false)
+            repo.beforeLogSetFinishForTest = { logFinished.set(true) }
+            frame(on = true, lb = lowestLb())
+            frame(on = true, reps = 8, lb = lowestLb())
+            repo.logCompletedSet(8)
+            awaitTrue("logged") { logFinished.get() }
+            drainSaves()
+            assertFalse(repo.autoWeightHeldForTest("u-sam"))
+            assertNull(savedPref("u-sam", BENCH, ExercisePref.routineScope(10)))
+        } finally {
+            recordsMayLand.complete(Unit)
+        }
     }
 
     @Test
@@ -717,7 +756,14 @@ class AutoAdjustRepositoryTest {
             overlayAtRead.set(field("serverLifterOverlay").get(repo))
             revisionsAtRead.set(field("serverLifterOverlayRevision").get(repo) to repo.localEngine.sessionStateWithLifterRevision().second)
         }
-        // Logged by its release, with the hook above in place
+        // Sam taps Reset Reps while his set saves: the log then ends no set that is current, so it leaves his hold
+        // (a log that ends his set drops it), the hold this test is about once the rotation made Alex the engine's
+        // lifter
+        repo.beforeSetSaveForTest = {
+            repo.beforeSetSaveForTest = null
+            repo.resetReps()
+        }
+        // Logged by its release, with the hooks above in place
         assertEquals(0, repo.uiStateFlow.value.autoCompleteTimerSec)
         lift(reps = 10, lb = lowestLb())
         awaitTrue("rotated") { rotationWeights.isNotEmpty() }
@@ -1513,6 +1559,42 @@ class AutoAdjustRepositoryTest {
         awaitTrue("saved weight", timeoutMs = 10_000) { telemetry().targetWeightLb == 30.0 }
         drainSaves()
         assertEquals(30.0, savedPref("u-alex", BENCH, ExercisePref.routineScope(10))?.weightLb)
+    }
+
+    @Test
+    fun `a held AUTO step the lifter came back to while its set saved still loads once read`() {
+        relaunchWithSavedAutoWeight()
+        // No retry reads in this test: the read below decides it, and no retry gives up first however slowly it runs
+        repo.rememberedReadRetryMsForTest = 60_000L
+        val readsFail = AtomicBoolean(true)
+        repo.beforeRememberedReadForTest = { if (readsFail.get()) throw java.io.IOException("read failed") }
+        runBlocking { repo.refreshAppState() }
+        startsAtTheLowestWeight()
+        assertTrue(repo.autoWeightHeldForTest("u-alex"))
+        // While set 1 saves, the lifter taps Next and Back: set 1 shows again, a new set of theirs to lift and log,
+        // held afresh. The log ends no set that is current, so it leaves that hold.
+        val heldAgain = AtomicBoolean(false)
+        repo.beforeSetSaveForTest = {
+            repo.beforeSetSaveForTest = null
+            repo.stepRoutine(1)
+            awaitTrue("set 2") { repo.uiStateFlow.value.currentStepIdx == 1 }
+            repo.stepRoutine(-1)
+            awaitTrue("set 1 again") { repo.uiStateFlow.value.currentStepIdx == 0 }
+            heldAgain.set(repo.autoWeightHeldForTest("u-alex"))
+        }
+        val logFinished = AtomicBoolean(false)
+        repo.beforeLogSetFinishForTest = { logFinished.set(true) }
+        // Short of the goal, so the release logs nothing: the tap below is the set's one log
+        lift(reps = 8, lb = lowestLb())
+        repo.logCompletedSet(8)
+        awaitTrue("logged") { logFinished.get() }
+        assertTrue(heldAgain.get(), "set 1 was held afresh as it showed again")
+        assertEquals(0, repo.uiStateFlow.value.currentStepIdx)
+        assertTrue(repo.autoWeightHeldForTest("u-alex"), "the hold of the set shown outlives the log")
+        // The saved weights are read: set 1 loads Alex's saved 30 lb
+        readsFail.set(false)
+        runBlocking { repo.refreshAppState() }
+        awaitTrue("saved weight") { telemetry().targetWeightLb == 30.0 }
     }
 
     @Test
