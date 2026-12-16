@@ -594,7 +594,7 @@ class AutoAdjustRepositoryTest {
         val stepAndSessionAtRead = java.util.concurrent.atomic.AtomicReference<Pair<Int, String?>>()
         val samHeldAtRead = java.util.concurrent.atomic.AtomicReference<Boolean>()
         val weightAfterRead = java.util.concurrent.atomic.AtomicReference<Double>()
-        // Held loads sent toward the motor, counted as each one is sent, refused or not (heldAutoLoadSeq): taken
+        // Held loads attempted, counted as each one calls the motor send, sent or refused (heldAutoLoadSeq): taken
         // around the read
         val heldLoadsAroundRead = java.util.concurrent.atomic.AtomicReference<Pair<Long, Long>>()
         val heldLoadSeq = field("heldAutoLoadSeq").get(repo) as java.util.concurrent.atomic.AtomicLong
@@ -632,7 +632,7 @@ class AutoAdjustRepositoryTest {
         assertEquals("u-alex" to "u-sam", liftersAtRead.get())
         assertEquals(true, samHeldAtRead.get())
         assertTrue(weightAfterRead.get() != 33.0, "weight after the read ${weightAfterRead.get()}")
-        // No held load was sent toward the motor as Sam's setting was read, whatever weight it would have set
+        // No held load was attempted as Sam's setting was read, whatever weight it would have set
         val (heldLoadsBefore, heldLoadsAfter) = heldLoadsAroundRead.get()
         assertEquals(heldLoadsBefore, heldLoadsAfter, "held loads sent as Sam's setting was read")
         assertEquals(1, stepAndSessionAtRead.get().first)
