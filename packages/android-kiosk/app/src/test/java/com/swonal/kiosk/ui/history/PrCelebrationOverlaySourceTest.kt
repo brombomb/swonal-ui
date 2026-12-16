@@ -8,9 +8,11 @@ import java.io.File
 
 /**
  * Unit tests can't run the overlay's View, so these guard its source: every frame (onDraw and what
- * it calls) must allocate nothing and never clip with a path (the Tonal's GPU draws HW clip paths
- * through the stencil, slowly and jagged), the medal is rasterized outside the frame, and the safety
- * properties (touch-through, keep-clear bands, deferred first show) are still in place.
+ * it calls) must allocate nothing, measure no text, use no layers or blurs and never clip with a path
+ * (the Tonal's GPU draws HW clip paths through the stencil, slowly and jagged), the trophy and medal
+ * are rasterized outside the frame and outside show, the confetti stays within its budget and fades
+ * out in its band, and the safety properties (touch-through, keep-clear bands, deferred first show)
+ * are still in place.
  */
 class PrCelebrationOverlaySourceTest {
 
@@ -85,32 +87,65 @@ class PrCelebrationOverlaySourceTest {
     @Test
     fun `the frame reaches the drawing helpers`() {
         val names = frameFunctions().keys
-        for (expected in listOf("onDraw", "drawConfetti", "drawTrophy", "drawMedal", "drawShine", "drawCard", "withAlpha")) {
+        for (expected in listOf(
+            "onDraw", "drawConfetti", "drawGlow", "drawTrophy", "drawMedal", "drawShine", "drawCard", "drawPrCard",
+            "drawSweep", "drawChip", "applyRise", "withAlpha"
+        )) {
             assertTrue(expected in names, "$expected not reached from onDraw: $names")
         }
-        // Rasterizing and layout are never part of a frame.
-        assertFalse("prepareMedal" in names)
-        assertFalse("layoutFor" in names)
-        assertFalse("seedConfetti" in names)
+        // Rasterizing, shader building, layout and seeding are never part of a frame.
+        for (never in listOf(
+            "prepareMedal", "prepareTrophy", "prepareSweep", "prepareGlow", "rasterize", "applyColors", "layoutFor",
+            "layoutPrCard", "layoutHero", "seedConfetti", "emitConfetti", "setShades"
+        )) {
+            assertTrue(never in declared, "$never is gone: update this test")
+            assertFalse(never in names, "$never is reached from onDraw")
+        }
     }
 
     @Test
     fun `nothing in a frame allocates or clips with a path`() {
         val forbidden = listOf(
-            "Bitmap.createBitmap", "clipPath", "String.format", ".format(", "toString(", "intArrayOf",
+            "Bitmap.create", "clipPath", "String.format", ".format(", "toString(", "intArrayOf",
             "floatArrayOf", "listOf(", "arrayOf(", "buildString", "StringBuilder", "TextUtils.ellipsize",
-            "getDrawable", "\${", "+ \"", "\" +"
+            "getDrawable", "\${", "+ \"", "\" +", "measureText", "requestLayout", "colorFilter =", "typeface =",
+            "textSize =", "textSize *=", "uppercase(", "setTextSize(", "setTypeface(", "setColorFilter(", "setShader(",
+            "letterSpacing", "fontFeatureSettings", "maskFilter", "pathEffect", "xfermode", ".eyebrowName",
+            ".eyebrowLead", ".awardLine", ".announcement", ".iconPrefix", ".suffix", "forEach", ".map {", "post {",
+            "postDelayed", "valueOf(", "getString(", "context.", "resources."
         )
-        // Constructors (not drawRect / clipRect and friends).
-        val constructors = Regex("""(?<![\w.])(LinearGradient|RadialGradient|Shader|Path|Matrix|RectF|Rect|Paint|TextPaint|Canvas|String|Bitmap)\(""")
+        // Any constructor call (a capitalized name called directly; drawRect / clipRect and friends are lowercase).
+        val constructors = Regex("""(?<![\w.])[A-Z]\w*\(""")
+        // Calls on a class: only the pure model helpers and the allocation-free Color / Math ones.
+        val classCalls = Regex("""(?<![\w.])([A-Z]\w*)\.\w+\(""")
+        val allowedClasses = setOf("PrCelebration", "Color", "Math")
+        // Loops over Int ranges only (until, downTo, .., .indices compile to plain counters): an iterator allocates.
+        val iteratorLoop = Regex("""for \(\w+ in (?![^)\n]*(?: until | downTo |\.\.|\.indices))""")
         // The model's helpers a frame calls are held to the same rule.
         val modelHelpers = Regex("""PrCelebration\.(\w+)\(""").findAll(frameFunctions().values.joinToString("\n"))
             .map { it.groupValues[1] }.toSet()
-        assertEquals(setOf("countedScore", "writeScore"), modelHelpers)
-        val bodies = frameFunctions() + modelHelpers.associate { "PrCelebration.$it" to body(it, modelSrc) }
+        assertEquals(setOf("countedScore", "writeScore", "countedTenths", "writeTenths", "backOut", "bandFade"), modelHelpers)
+        // ...and every model function those reach, transitively (easeOut and the like).
+        val modelDeclared = Regex("""fun (\w+)\(""").findAll(modelSrc).map { it.groupValues[1] }.toSet()
+        val modelBodies = LinkedHashMap<String, String>()
+        val todo = ArrayDeque(modelHelpers)
+        while (todo.isNotEmpty()) {
+            val name = todo.removeFirst()
+            if (name in modelBodies) continue
+            val b = body(name, modelSrc)
+            modelBodies[name] = b
+            Regex("""(?<![.\w])(\w+)\(""").findAll(b).map { it.groupValues[1] }
+                .filter { it in modelDeclared && it !in modelBodies }.forEach { todo.addLast(it) }
+        }
+        assertTrue("easeOut" in modelBodies, "the walk reaches second-level helpers: ${modelBodies.keys}")
+        val bodies = frameFunctions() + modelBodies.mapKeys { "PrCelebration.${it.key}" }
         for ((name, b) in bodies) {
             for (f in forbidden) assertFalse(b.contains(f), "$name must not use $f in a frame")
             assertFalse(constructors.containsMatchIn(b), "$name constructs ${constructors.find(b)?.value} in a frame")
+            for (m in classCalls.findAll(b)) {
+                assertTrue(m.groupValues[1] in allowedClasses, "$name calls ${m.value} in a frame")
+            }
+            assertFalse(iteratorLoop.containsMatchIn(b), "$name loops with an iterator: ${iteratorLoop.find(b)?.value}")
             // No string templates: a quote followed by text with a $ before the closing quote.
             assertFalse(Regex(""""[^"\n]*\$\w""").containsMatchIn(b), "$name builds a String per frame")
         }
@@ -119,18 +154,122 @@ class PrCelebrationOverlaySourceTest {
     @Test
     fun `the medal is rasterized once, outside show and the frame`() {
         val prepare = body("prepareMedal")
-        assertTrue(prepare.contains("Bitmap.createBitmap"))
-        assertTrue(prepare.contains("prepareToDraw()"))
+        assertTrue(prepare.contains("rasterize("))
         assertTrue(prepare.contains("PrCelebration.MEDAL_RASTER_SCALE"))
         assertTrue(prepare.contains("medalBitmap?.width == px"), "re-rasterize only when the size changes")
         assertTrue(prepare.contains("LinearGradient("), "the shine gradient is built with the bitmap")
         assertTrue(prepare.contains("d.setTint(AwardColors.GOLD)"), "the medal's gold comes from the theme layer")
         assertTrue(prepare.contains("PorterDuff.Mode.MULTIPLY"))
         assertTrue(body("onAttachedToWindow").contains("prepareMedal()"))
-        assertFalse(body("show").contains("prepareMedal"))
-        assertFalse(body("show").contains("createBitmap"))
+        val raster = body("rasterize")
+        assertTrue(raster.contains("Bitmap.createBitmap"))
+        assertTrue(raster.contains("prepareToDraw()"))
+        assertTrue(raster.contains("OutOfMemoryError"), "no bitmap memory: the card still shows")
+        // Drawing the vector can allocate too: it runs inside its own guard, and a failed bitmap is dropped.
+        val drawTry = raster.indexOf("try {", raster.indexOf("Bitmap.createBitmap"))
+        assertTrue(drawTry in 0 until raster.indexOf("d.draw(Canvas(bmp))"), "the draw is inside a try")
+        assertEquals(2, Regex("""catch \(e: OutOfMemoryError\)""").findAll(raster).count())
+        assertTrue(raster.indexOf("bmp.recycle()") > raster.lastIndexOf("catch (e: OutOfMemoryError)"), "a half-drawn bitmap is freed")
+        for (fn in listOf("show", "applyColors", "updateInPlace", "layoutFor", "startAnimation")) {
+            assertFalse(Regex("""prepareMedal|prepareTrophy|rasterize\(|createBitmap""").containsMatchIn(body(fn)), "$fn rasterizes")
+        }
         assertEquals(1, Regex("""Bitmap\.createBitmap""").findAll(src).count())
-        assertEquals(1, Regex("""LinearGradient\(""").findAll(src).count())
+        // The medal's shine and the card's sweep, each built once at attach.
+        assertEquals(2, Regex("""LinearGradient\(""").findAll(src).count())
+    }
+
+    @Test
+    fun `the trophy is rasterized once and tinted per show by a prebuilt filter`() {
+        val prepare = body("prepareTrophy")
+        assertTrue(prepare.contains("if (trophyBitmap?.width != px) {"), "the body is rasterized only when the size changes")
+        assertTrue(prepare.contains("if (trophyHighlight == null) {"), "a missing highlight is retried on its own")
+        // A new body drops the old highlight (never an old-size highlight over a new-size body), and a body
+        // with no memory keeps the old pair.
+        val sizeBlock = prepare.indexOf("if (trophyBitmap?.width != px) {")
+        val reset = prepare.indexOf("trophyHighlight = null")
+        assertTrue(reset > sizeBlock && reset < prepare.indexOf("if (trophyHighlight == null) {"))
+        assertTrue(prepare.contains("rasterize(it, px) } ?: return"))
+        assertTrue(prepare.contains("PrCelebration.MEDAL_RASTER_SCALE"), "rasterized at the pop's peak, only scaled down")
+        assertEquals(2, Regex("""rasterize\(""").findAll(prepare).count(), "the grey body and its white highlight")
+        // Its own vectors: ic_trophy stays the outline icon the History button and the PR badge tint.
+        assertTrue(prepare.contains("R.drawable.ic_trophy_pr)") && prepare.contains("R.drawable.ic_trophy_highlight)"))
+        assertFalse(src.contains("R.drawable.ic_trophy)"), "the overlay must not draw (or restyle) the shared outline icon")
+        assertTrue(body("onAttachedToWindow").contains("prepareTrophy()"))
+        // The lifter's accent: one filter and one glow shader per show, never per frame.
+        val colors = body("applyColors")
+        assertTrue(colors.contains("trophyPaint.colorFilter = PorterDuffColorFilter(inks.trophy, PorterDuff.Mode.MULTIPLY)"))
+        assertTrue(colors.contains("prepareGlow()"))
+        assertTrue(body("prepareGlow").contains("RadialGradient("))
+        assertEquals(1, Regex("""RadialGradient\(""").findAll(src).count())
+        assertTrue(body("show").contains("applyColors("))
+        // The glow is no wider than the design's 300 dp circle.
+        val glow = Regex("""const val GLOW_DP = (\d+)f""").find(src)?.groupValues?.get(1)?.toInt()
+        assertTrue(glow != null && glow <= 300, "GLOW_DP = $glow")
+    }
+
+    @Test
+    fun `no layers, blurs or shadows anywhere`() {
+        for (f in listOf("saveLayer", "setLayerType", "setShadowLayer", "BlurMaskFilter", "clipPath", "requestLayout")) {
+            assertFalse(src.contains(f), "the overlay uses $f")
+        }
+    }
+
+    @Test
+    fun `the confetti stays within 72 pieces and fades out in its band`() {
+        fun const(name: String): Int = Regex("""const val $name = (\d+)\b""").find(src)?.groupValues?.get(1)?.toInt()
+            ?: error("no $name")
+        assertEquals(72, const("PARTICLES"))
+        assertEquals(const("PARTICLES"), const("TROPHY_BURST") + 2 * const("CORNER_BURST"), "the PR's three emitters")
+        // Every emitter writes into the one preallocated set, never past it.
+        val emit = body("emitConfetti")
+        assertTrue(emit.contains("val end = min(PARTICLES, confettiCount + count)"))
+        assertFalse(Regex("""FloatArray\(|IntArray\(""").containsMatchIn(emit))
+        assertTrue(body("seedConfetti").contains("confettiCount = 0"))
+        val draw = body("drawConfetti")
+        assertTrue(draw.contains("for (i in 0 until confettiCount)"))
+        assertTrue(draw.contains("PrCelebration.bandFade(y, fadeTop, bandBottom, dp(CONFETTI_FADE_DP))"))
+        assertEquals("140", Regex("""const val CONFETTI_FADE_DP = (\d+)f""").find(src)?.groupValues?.get(1), "fade distance (design F7)")
+    }
+
+    @Test
+    fun `the card sweep moves a prebuilt gradient through the card's own shape`() {
+        val sweep = body("drawSweep")
+        assertTrue(sweep.contains("canvas.translate("))
+        assertTrue(sweep.contains("drawRoundRect("))
+        assertTrue(body("onAttachedToWindow").contains("prepareSweep()"))
+        val prepare = body("prepareSweep")
+        val matrixAt = prepare.indexOf("sweep.setLocalMatrix(")
+        val attachAt = prepare.indexOf("sweepPaint.shader = sweep")
+        assertTrue(matrixAt in 0 until attachAt, "slant first: before API 26 setLocalMatrix replaces the native shader")
+    }
+
+    @Test
+    fun `accent text uses the theme's ink, numbers are counted from one buffer`() {
+        val colors = body("applyColors")
+        // Any hex can be an accent: every colour comes from the tested PrCelebration.prInks, once per show,
+        // and the raw accent is read nowhere else (it may carry an alpha byte).
+        assertTrue(colors.contains("val inks = PrCelebration.prInks(lifterAccent, palette.isDark, cardFill, cardText, palette.bgCanvas)"))
+        assertEquals(1, Regex("""\blifterAccent\b""").findAll(colors).count(), "the raw accent is only handed to prInks")
+        for (line in listOf("accent = inks.accent", "heroInk = inks.hero", "chipInk = inks.chip", "onAccent = inks.onAccent")) {
+            assertTrue(colors.contains(line), line)
+        }
+        assertTrue(src.contains("const val CHIP_FILL_ALPHA = PrCelebration.PR_CHIP_FILL_ALPHA"), "the chip drawn is the chip checked")
+        val card = body("drawPrCard")
+        val chip = body("drawChip")
+        for (b in listOf(card, chip)) {
+            assertFalse(Regex("""(heroPaint|unitPaint|chipTextPaint|arrowPaint|headlinePaint|detailPaint)\.color = withAlpha\(accent(Ink)?\b""").containsMatchIn(b),
+                "PR accent text must use its checked ink (heroInk / chipInk)")
+        }
+        assertTrue(card.contains("heroPaint.color = withAlpha(heroInk, a)"))
+        assertTrue(card.contains("unitPaint.color = withAlpha(heroInk, a)"))
+        assertTrue(chip.contains("arrowPaint.color = withAlpha(chipInk, ca)"))
+        assertTrue(chip.contains("chipTextPaint.color = withAlpha(chipInk, ca)"))
+        assertTrue(card.contains("eyebrowPaint.color = withAlpha(onAccent, a)"))
+        assertTrue(card.contains("if (counted != shownCount)"), "the count rewrites its buffer only when the number changes")
+        assertTrue(card.contains("leftStart = PrCelebration.writeTenths(counted, leftChars)"))
+        assertTrue(card.contains("rightStart = PrCelebration.writeTenths(counted, rightChars)"))
+        // The line is measured for the widest number the count passes, so it never moves while counting.
+        assertTrue(body("layoutHero").contains("PrCelebration.widestCount(c.countFromTenths, c.countToTenths, c.countStepTenths)"))
     }
 
     @Test
@@ -159,7 +298,7 @@ class PrCelebrationOverlaySourceTest {
         assertTrue(body("layoutFor").contains("PrCelebration.styleOf(event)"))
         // No `else` in a when over a Style: a new kind must be handled everywhere, or not compile.
         val blocks = whenBlocks("st") + whenBlocks("style")
-        assertTrue(blocks.size >= 6, "expected the style whens, found ${blocks.size}")
+        assertTrue(blocks.size >= 7, "expected the style whens, found ${blocks.size}")
         for (b in blocks) assertFalse(Regex("""\belse\s*->""").containsMatchIn(b), "else branch in: $b")
     }
 
@@ -171,8 +310,11 @@ class PrCelebrationOverlaySourceTest {
         assertFalse(Regex("""return true""").containsMatchIn(touch))
         assertTrue(src.contains("isClickable = false"))
         assertTrue(src.contains("isFocusable = false"))
-        // Keep-clear bands are cut out of every frame.
-        assertTrue(body("onDraw").contains("canvas.clipRect(clearRect, Region.Op.DIFFERENCE)"))
+        // Keep-clear bands are cut out of every frame, before anything is drawn.
+        val draw = body("onDraw")
+        val clipAt = draw.indexOf("canvas.clipRect(clearRect, Region.Op.DIFFERENCE)")
+        val firstDraw = Regex("""\bdraw\w*\(""").find(draw)?.range?.first ?: Int.MAX_VALUE
+        assertTrue(clipAt in 0 until firstDraw, "the clip must come before the first draw call")
         // First show waits for a size.
         assertTrue(body("show").contains("if (width == 0 || height == 0)"))
         assertTrue(body("show").contains("post {"))
