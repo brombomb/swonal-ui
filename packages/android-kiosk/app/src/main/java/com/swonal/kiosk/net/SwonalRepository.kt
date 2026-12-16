@@ -7444,9 +7444,11 @@ class SwonalRepository(
     /**
      * A held AUTO step's set ([step], the occurrence [AutoWeightHeld] names), once its load ran, whatever came of it
      * (sent, refused, not sent) or nothing could read its weight: its lifts at [fallbackLb], the lowest weight it was
-     * held at, adjust nothing ([autoBaseKnownLocked]). So a load the daemon refused after a socket took it, or one
+     * held at (no limit for a set logged while held: [dropHeldLoadOfLoggedSetLocked]), adjust nothing
+     * ([autoBaseKnownLocked]). So a load the daemon refused after a socket took it, or one
      * that never reached the motor, can't let a set lifted at the lowest replace the saved weight; one lifted at the
-     * weight that did load adjusts as any.
+     * weight that did load adjusts as any. [fallbackLb] is only that comparison's threshold, never a weight to send or
+     * save.
      */
     private class AutoWeightMark(val step: RoutineStep, val fallbackLb: Double)
 
@@ -7664,12 +7666,15 @@ class SwonalRepository(
      * The set is done, and a phone's log switches a Work-In rotation to the next lifter only after it, loading their
      * weight only while the dial is as the log left it: a held load landing between would stay on the dial for them.
      * Not when a newer set began while the log saved (the lifter came back to that step, say): its hold is that
-     * set's, theirs to lift and log again. A hold dropped here marks the set as a hold given up does
-     * ([autoSetLiftedUnread]): its lift at the lowest weight, which the log notes after this, adjusts nothing.
+     * set's, theirs to lift and log again. A hold dropped here marks the set ([autoSetLiftedUnread]) so that its
+     * lift, which the log notes after this, adjusts nothing at any weight, as while the hold was kept
+     * ([autoBaseKnownLocked]): one set by hand included. A mark made after the log noted its lift (a log whose engine
+     * left the set's reps, or `server-app`'s) stays on that step occurrence, logged already, until the lifter's next
+     * log or mark.
      */
     private fun dropHeldLoadOfLoggedSetLocked(userId: String, step: RoutineStep) {
         if (autoWeightHolds.removeAll { it.isFor(userId, step) }) {
-            autoSetLiftedUnread[userId] = AutoWeightMark(step, _uiStateFlow.value.weightLimits.minLb)
+            autoSetLiftedUnread[userId] = AutoWeightMark(step, fallbackLb = Double.MAX_VALUE)
         }
     }
 
@@ -7689,10 +7694,15 @@ class SwonalRepository(
      * doesn't load. [engineLifter]: the lifter the engine has active, taken as shown while the screen lags it.
      */
     private fun loadAutoWeightHeldLocked(engineLifter: String? = null) {
-        // Nor one whose set shows as logged ([dropHeldLoadOfLoggedSetLocked] drops those as it is logged)
-        autoWeightHolds.removeAll {
-            !heldStepShownLocked(it, engineLifter) || loggedAwaitingAdvance?.isShownFor(_uiStateFlow.value, it.userId) == true
-        }
+        // One of a set shown as logged for its lifter: dropped and marked as its log drops one
+        // ([dropHeldLoadOfLoggedSetLocked]), which leaves it when a newer set began while it saved
+        val shownNow = _uiStateFlow.value
+        val loggedShown = loggedAwaitingAdvance
+        autoWeightHolds.filter {
+            it.step === shownNow.routineSteps.getOrNull(shownNow.currentStepIdx) &&
+                loggedShown?.isShownFor(shownNow, it.userId) == true
+        }.forEach { dropHeldLoadOfLoggedSetLocked(it.userId, it.step) }
+        autoWeightHolds.removeAll { !heldStepShownLocked(it, engineLifter) }
         val held = autoWeightHolds.firstOrNull() ?: return
         // Still waiting on another read (the setting, the saved weights, or the lifter's records): kept
         if (autoWeightUnknownLocked(held.userId, held.exerciseId, held.targetReps)) return

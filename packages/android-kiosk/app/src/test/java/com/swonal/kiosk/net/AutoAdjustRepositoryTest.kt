@@ -560,7 +560,19 @@ class AutoAdjustRepositoryTest {
     }
 
     @Test
-    fun `a held AUTO step's set logged mid-lift at the lowest weight adjusts nothing`() {
+    fun `a held AUTO step's set logged mid-lift at the lowest weight adjusts nothing`() =
+        heldSetLoggedMidLiftAdjustsNothing(byHand = false)
+
+    @Test
+    fun `a held AUTO step's set logged mid-lift at a weight set by hand adjusts nothing`() =
+        heldSetLoggedMidLiftAdjustsNothing(byHand = true)
+
+    /**
+     * Sam's AUTO step is held at the lowest weight for his records, his setting known (ON) and the saved weights read.
+     * He lifts it (at a weight he set by hand above the lowest with [byHand]) and logs it mid-lift, the weight still
+     * on: logged while held, the set adjusts nothing, so no AUTO weight is saved for him.
+     */
+    private fun heldSetLoggedMidLiftAdjustsNothing(byHand: Boolean) {
         runBlocking { repo.localEngine.setAutoAdjustWeights("u-sam", true) }
         assertTrue(repo.rememberedReadForTest())
         frame(on = false, lb = 50.0)
@@ -579,12 +591,19 @@ class AutoAdjustRepositoryTest {
             awaitTrue("bench step") { repo.uiStateFlow.value.currentStepIdx == 1 }
             awaitTrue("lowest weight") { telemetry().targetWeightLb == lowestLb() }
             assertTrue(repo.autoWeightHeldForTest("u-sam"))
-            // Sam lifts there and logs the set mid-lift, the weight still on: lifted at the lowest weight while held,
-            // it adjusts nothing, so no AUTO weight is saved for him (one adjusted from the lowest would be)
+            val lb = if (byHand) {
+                repo.stepWeight(10.0)
+                awaitTrue("set by hand") { telemetry().targetWeightLb > lowestLb() }
+                telemetry().targetWeightLb
+            } else {
+                lowestLb()
+            }
+            // Sam lifts there and logs the set mid-lift, the weight still on: lifted while held, it adjusts nothing,
+            // so no AUTO weight is saved for him (one adjusted from the weight lifted would be)
             val logFinished = AtomicBoolean(false)
             repo.beforeLogSetFinishForTest = { logFinished.set(true) }
-            frame(on = true, lb = lowestLb())
-            frame(on = true, reps = 8, lb = lowestLb())
+            frame(on = true, lb = lb)
+            frame(on = true, reps = 8, lb = lb)
             repo.logCompletedSet(8)
             awaitTrue("logged") { logFinished.get() }
             drainSaves()
@@ -756,9 +775,9 @@ class AutoAdjustRepositoryTest {
             overlayAtRead.set(field("serverLifterOverlay").get(repo))
             revisionsAtRead.set(field("serverLifterOverlayRevision").get(repo) to repo.localEngine.sessionStateWithLifterRevision().second)
         }
-        // Sam taps Reset Reps while his set saves: the log then ends no set that is current, so it leaves his hold
-        // (a log that ends his set drops it), the hold this test is about once the rotation made Alex the engine's
-        // lifter
+        // Sam taps Reset Reps while his set saves: the log then ends no set that is current, so it leaves his hold,
+        // the hold this test is about once the rotation made Alex the engine's lifter. (A log that ends his set drops
+        // it: then nothing is left to load for anyone, which the drop's own tests cover.)
         repo.beforeSetSaveForTest = {
             repo.beforeSetSaveForTest = null
             repo.resetReps()
