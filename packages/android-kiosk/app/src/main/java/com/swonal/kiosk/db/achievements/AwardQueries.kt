@@ -1,7 +1,6 @@
 package com.swonal.kiosk.db.achievements
 
 import androidx.sqlite.SQLiteConnection
-import com.swonal.kiosk.achievements.AwardCatalog
 import com.swonal.kiosk.achievements.AwardEngine
 import com.swonal.kiosk.achievements.AwardInputs
 import com.swonal.kiosk.achievements.AwardSetRow
@@ -9,6 +8,7 @@ import com.swonal.kiosk.achievements.AwardState
 import com.swonal.kiosk.achievements.AwardWorkout
 import com.swonal.kiosk.achievements.EarnedAward
 import com.swonal.kiosk.achievements.TopSetTally
+import com.swonal.kiosk.achievements.addExplorerModes
 import com.swonal.kiosk.achievements.awardWorkoutOf
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.history.PrLog
@@ -19,7 +19,6 @@ import com.swonal.kiosk.util.IsoTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.util.Locale
 import java.util.TimeZone
 
 // The reads behind achievements: per-workout aggregates of one lifter's live sets, fed to AwardEngine.
@@ -331,9 +330,9 @@ internal val AWARD_WORKOUTS_SQL = """
  * [userId]'s workouts (live sessions with at least one of their live sets and a readable start), each
  * aggregated exactly as [awardWorkoutOf] would aggregate its rows. Sets are grouped per (workout,
  * exercise, mode, lifted weight) in SQL, so the rows read grow with workouts × exercises × the weights
- * used, not with sets: the heaviest set skips bodyweight exercises here ([exercises]), modes are
- * normalized here, and each exercise's top set is merged across its modes and weights here, as
- * [awardWorkoutOf] does all three per row.
+ * used, not with sets: the heaviest set skips bodyweight exercises here ([exercises]), modes count
+ * here as [addExplorerModes] counts them, and each exercise's top set is merged across its modes and
+ * weights here, as [awardWorkoutOf] does all three per row.
  */
 internal fun awardWorkoutsUnlocked(c: SQLiteConnection, userId: String, exercises: Map<String, ExerciseInfo>): List<AwardWorkout> {
     val builders = LinkedHashMap<String, WorkoutBuilder>()
@@ -352,7 +351,7 @@ internal fun awardWorkoutsUnlocked(c: SQLiteConnection, userId: String, exercise
             if (lifted != null && !bodyweight && w.heaviestLb.let { it == null || lifted > it }) w.heaviestLb = lifted
             w.exerciseIds += exerciseId
             w.catalogGroups += exercise?.muscleGroup
-            explorerModeOf(if (s.isNull(3)) null else s.getText(3))?.let { w.modes += it }
+            addExplorerModes(if (s.isNull(3)) null else s.getText(3), w.modes)
             if (!s.isNull(9)) {
                 // A lifted weight implies reps ≥ 1, so the group's most reps are the most at that weight.
                 val repsAtLifted = if (lifted == null) 0 else s.getInt(8)
@@ -493,10 +492,6 @@ internal fun workoutSetRowsUnlocked(c: SQLiteConnection, userId: String, session
         }
         out
     }
-
-/** [raw] normalized as [awardWorkoutOf] normalizes a mode (trim + lowercase), if it is one of [AwardCatalog.EXPLORER_MODES]. */
-private fun explorerModeOf(raw: String?): String? =
-    raw?.trim()?.lowercase(Locale.US)?.takeIf { it in AwardCatalog.EXPLORER_MODES }
 
 /** Running aggregates of one workout's grouped rows. */
 private class WorkoutBuilder(val sessionId: String, val startMs: Long) {

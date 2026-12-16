@@ -25,7 +25,6 @@ import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutBlockItem
 import com.swonal.kiosk.theme.SwonalFonts
 import kotlinx.coroutines.launch
-import java.util.Locale
 import java.util.UUID
 
 /**
@@ -421,8 +420,8 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                 }
                 itemRow.addView(nameRow)
 
-                // Sets, reps and weight open a keypad; mode and % cycle on each tap. All 48dp tall, the
-                // kiosk's touch-target minimum.
+                // Sets, reps and weight open a keypad; weight mode, assist and % cycle on each tap. All
+                // 48dp tall, the kiosk's touch-target minimum.
                 val paramHeight = dp(48)
                 val paramsRow = LinearLayout(requireContext()).apply {
                     orientation = LinearLayout.HORIZONTAL
@@ -445,24 +444,31 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                 }.apply {
                     layoutParams = LinearLayout.LayoutParams(0, paramHeight, 1.2f).apply { marginEnd = dp(4) }
                 })
-                val baseModes = listOf("standard", "chains", "eccentric", "spotter", "burnout", "smart_flex")
-                val modes = if (ui.experimentalModesEnabled) {
-                    baseModes + Units.EXPERIMENTAL_DYNAMIC_MODES
-                } else {
-                    baseModes
-                }
-                val modeLower = item.mode.lowercase(Locale.US)
-                val showsModifierPct = Units.modeSupportsModifier(modeLower)
-                paramsRow.addView(makeStepperButton(item.mode.replace('_', ' ').uppercase(Locale.US)) {
-                    val curIdx = modes.indexOf(modeLower)
-                    val nextIdx = if (curIdx < 0) 0 else (curIdx + 1) % modes.size
-                    val nextMode = modes[nextIdx]
+                // Weight mode and assist: two buttons, one mode string (RoutineStepModes). The assist
+                // button stays in place, dimmed, when the mode can't take one, so the row doesn't shift.
+                val showsModifierPct = Units.modeSupportsModifier(item.mode)
+                val modeLabel = RoutineStepModes.weightLabel(item.mode)
+                paramsRow.addView(makeStepperButton(modeLabel, RoutineStepModes.weightDescription(item.mode)) {
+                    val nextMode = RoutineStepModes.nextWeightMode(item.mode, ui.experimentalModesEnabled)
                     item.mode = nextMode
                     item.modifierPct = Units.routineModifierPctForModeChange(nextMode, item.modifierPct)
                     renderBlocks()
                 }.apply {
-                    layoutParams = LinearLayout.LayoutParams(0, paramHeight, 1.2f).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, paramHeight, 1.4f).apply { marginEnd = dp(4) }
+                })
+                val takesAssist = RoutineStepModes.takesAssist(item.mode)
+                val assistLabel = RoutineStepModes.assistLabel(item.mode)
+                // Only the assist changes: the weight part, and so its %, stays as it is.
+                paramsRow.addView(makeStepperButton(assistLabel, RoutineStepModes.assistDescription(item.mode)) {
+                    item.mode = RoutineStepModes.nextAssistMode(item.mode)
+                    renderBlocks()
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(0, paramHeight, 0.8f).apply {
                         if (showsModifierPct) marginEnd = dp(4)
+                    }
+                    if (!takesAssist) {
+                        isEnabled = false
+                        alpha = DISABLED_STEPPER_ALPHA
                     }
                 })
                 if (showsModifierPct) {
@@ -775,6 +781,9 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
 
         /** The unit the engine gets with the saved steps: each step's weight is converted to canonical lb first. */
         private const val CANONICAL_UNIT = "LB"
+
+        /** How faint a step button is while it can't be tapped (the assist when the mode can't take one). */
+        private const val DISABLED_STEPPER_ALPHA = 0.35f
 
         fun newInstance(templateId: String? = null, onSaved: (() -> Unit)? = null): RoutineBuilderDialog {
             return RoutineBuilderDialog().apply {

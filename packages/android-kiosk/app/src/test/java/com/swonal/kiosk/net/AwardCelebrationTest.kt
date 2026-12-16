@@ -7,7 +7,9 @@ import com.swonal.kiosk.achievements.AwardIcons
 import com.swonal.kiosk.achievements.AwardId
 import com.swonal.kiosk.achievements.AwardText
 import com.swonal.kiosk.achievements.EarnedAward
+import com.swonal.kiosk.audio.SwonalSoundEngine
 import com.swonal.kiosk.db.achievements.SetAwards
+import com.swonal.kiosk.model.RepCuePolicy
 import com.swonal.kiosk.model.SetLogResponse
 import com.swonal.kiosk.ui.history.PrCelebration
 import com.swonal.kiosk.util.IsoTime
@@ -24,6 +26,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -763,5 +766,76 @@ class AwardCelebrationTest {
               ]
             }
         """.trimIndent()
+    }
+
+    // --- The award's sound, after the set's own cue (design T5) -------------------------------------
+
+    /** Every cue [kiosk] plays from now on, with when (ms, nanoTime), until [until] has played. */
+    private fun cuesUntil(kiosk: Kiosk, until: SwonalSoundEngine.Cue, act: () -> Unit): List<Pair<SwonalSoundEngine.Cue, Long>> {
+        val played = CopyOnWriteArrayList<Pair<SwonalSoundEngine.Cue, Long>>()
+        val done = CompletableDeferred<Unit>()
+        val collector = scope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            kiosk.repo.effectsFlow.collect {
+                if (it is KioskEffect.PlayCue) {
+                    played += it.cue to System.nanoTime() / 1_000_000L
+                    if (it.cue == until) done.complete(Unit)
+                }
+            }
+        }
+        try {
+            act()
+            runBlocking { withTimeout(10_000L) { done.await() } }
+        } finally {
+            collector.cancel()
+        }
+        return played.toList()
+    }
+
+    @Test
+    fun `an award set plays the twinkle once the set chime is over`() {
+        val kiosk = Kiosk()
+        kiosk.nineEarlierWorkouts(weightLb = 50.0)
+        val played = cuesUntil(kiosk, SwonalSoundEngine.Cue.AWARD_BIG) { kiosk.repo.logCompletedSet(5) }
+        assertEquals(listOf(SwonalSoundEngine.Cue.SET_COMPLETE, SwonalSoundEngine.Cue.AWARD_BIG), played.map { it.first })
+        // Not before the chime's 0.5 s (less clock rounding and a pause between its timing and its emit).
+        assertTrue(played[1].second - played[0].second >= RepCuePolicy.AWARD_AFTER_SET_COMPLETE_MS - 20, "played: $played")
+    }
+
+    @Test
+    fun `a PR set's award line plays the ding once the fanfare's chord settles`() {
+        val kiosk = Kiosk()
+        kiosk.nineEarlierWorkouts(weightLb = 20.0)
+        val played = cuesUntil(kiosk, SwonalSoundEngine.Cue.AWARD_SMALL) { kiosk.repo.logCompletedSet(5) }
+        assertEquals(listOf(SwonalSoundEngine.Cue.PERSONAL_RECORD, SwonalSoundEngine.Cue.AWARD_SMALL), played.map { it.first })
+        assertTrue(played[1].second - played[0].second >= RepCuePolicy.AWARD_AFTER_PR_MS - 20, "played: $played")
+    }
+
+    @Test
+    fun `a newer card's cancel and an award sound's emit take one lock, so a cancelled sound never follows it`() {
+        // A race can't be timed in a unit test, so this pins the wiring: the cancel and the newer card's
+        // emit, and the award sound's own emit (checking it wasn't cancelled), all under awardCueLock.
+        val repo = File("src/main/java/com/swonal/kiosk/net/SwonalRepository.kt").readText().replace("\r\n", "\n")
+        assertTrue(
+            repo.contains(
+                "        synchronized(awardCueLock) {\n" +
+                    "            awardCueJob?.cancel()\n" +
+                    "            _effectsFlow.tryEmit(KioskEffect.CelebratePr(it))\n" +
+                    "        }\n" +
+                    "        scheduleAwardCue(it)"
+            ),
+            "emit lambda"
+        )
+        val schedule = repo.substringAfter("private fun scheduleAwardCue(event: PrCelebration.Event) {").substringBefore("\n    }\n")
+        assertTrue(
+            schedule.contains(
+                "            delay(wait)\n" +
+                    "            // A newer card's cancel may land after the delay: checked under the lock it takes.\n" +
+                    "            synchronized(awardCueLock) {\n" +
+                    "                if (isActive) _effectsFlow.tryEmit(KioskEffect.PlayCue(cue))\n" +
+                    "            }"
+            ),
+            schedule
+        )
+        assertEquals(1, Regex("KioskEffect\\.CelebratePr\\(").findAll(repo).count(), "one CelebratePr emit")
     }
 }

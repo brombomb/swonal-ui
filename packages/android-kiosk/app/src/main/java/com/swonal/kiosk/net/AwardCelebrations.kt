@@ -44,7 +44,8 @@ import java.util.TimeZone
  *  - the set's workout is no longer the active one, or the kiosk is locked ([canShow]). Checked
  *    before the read too: a routine's last set finishes its workout before the check starts, and
  *    then nothing is read.
- * No sound is added: the set's own cue has played already (design D7).
+ * The award's own sound follows the set's cue: the repository schedules it as [emit] shows the award
+ * (`SwonalRepository.scheduleAwardCue`), and it plays only while the pop-up still shows.
  */
 internal class AwardCelebrations(
     private val scope: CoroutineScope,

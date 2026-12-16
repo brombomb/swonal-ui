@@ -94,7 +94,6 @@ import { nextKeypadDraft } from '../utils/keypadDraft';
 import {
   AiCoachPublicConfig,
   CoachSuggestedAction,
-  DynamicMode,
   Exercise,
   EXPERIMENTAL_DYNAMIC_MODES,
   HomeAssistantBusStatus,
@@ -104,6 +103,8 @@ import { sidesOf, sidesRepsSuffix, sidesTag, upNextLabel } from '../utils/sidesL
 import { armsMatchExercise, formatArmTarget } from '../utils/armPositions';
 import { resolveAccessory } from '../utils/accessories';
 import { ATTACHMENT_BUTTONS, accessoryLabel } from '../utils/accessoryLabels';
+import { label as modeLabel } from '../utils/modeCombos';
+import { isAssistMode, isPillLit, liveModeLabel, MODE_PILLS } from '../utils/modePicks';
 import {
   formatDisplayWeight,
   getContrastTextColor,
@@ -126,15 +127,6 @@ const ACCENT_SWATCHES = [
   { name: 'Emerald Green', hex: '#10B981' },
   { name: 'Crimson Red', hex: '#EF4444' },
   { name: 'Dark Blue', hex: '#1D4ED8' },
-];
-
-const DYNAMIC_MODES: Array<{ id: DynamicMode; label: string; defaultPct: number }> = [
-  { id: 'standard', label: 'Standard', defaultPct: 0 },
-  { id: 'spotter', label: 'Spotter', defaultPct: 0 },
-  { id: 'burnout', label: 'Burnout', defaultPct: 0 },
-  { id: 'eccentric', label: 'Eccentric', defaultPct: 25 },
-  { id: 'chains', label: 'Chains', defaultPct: 25 },
-  { id: 'smart_flex', label: 'Smart Flex', defaultPct: 25 },
 ];
 
 type SwonalHookReturn = ReturnType<typeof useSwonalState>;
@@ -191,6 +183,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     toggleWeight,
     setWeightEnabled,
     setWeightMode,
+    tapModePill,
+    setDaemonCompositeModes,
     setAccessory,
     alignMockArmsToExercise,
     switchUser,
@@ -372,17 +366,18 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     const checkHealth = () => {
       void fetch('/api/daemon/health')
         .then((r) => (r.ok ? r.json() : null))
-        .then((h: { mock?: boolean; mock_mode?: boolean } | null) => {
+        .then((h: { mock?: boolean; mock_mode?: boolean; composite_modes?: unknown } | null) => {
           if (h && (h.mock_mode !== undefined || h.mock !== undefined)) {
             setIsMockMode(Boolean(h.mock_mode ?? h.mock));
           }
+          setDaemonCompositeModes(h?.composite_modes === true);
         })
         .catch(() => {});
     };
     checkHealth();
     const interval = setInterval(checkHealth, 5000);
     return () => clearInterval(interval);
-  }, []);
+  }, [setDaemonCompositeModes]);
 
   useEffect(() => {
     void fetch('/api/network-info')
@@ -1995,7 +1990,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
               {activeExercisePr?.oneRepMaxEst
                 ? `${Math.round((telemetry.target_weight_lb / activeExercisePr.oneRepMaxEst) * 100)}% 1RM`
                 : telemetry.modifier_pct > 0
-                  ? `+${telemetry.modifier_pct}% ${telemetry.profile_mode}`
+                  ? `+${telemetry.modifier_pct}% ${liveModeLabel(telemetry.profile_mode)}`
                   : activeUnit === 'KG'
                     ? '2.5–90 KG'
                     : '5–200 LB'}
@@ -2190,7 +2185,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                 {vbtMetrics.fatigueAlert ? (
                   <button
                     type="button"
-                    onClick={() => setWeight(telemetry.target_weight_lb, 'spotter', 0)}
+                    onClick={() => setWeightMode('spotter')}
                     className={`px-3 py-1 rounded-xl border text-xs font-black flex items-center gap-1 ${
                       isLightTheme
                         ? 'bg-amber-500/20 border-amber-600/50 text-amber-900'
@@ -2321,21 +2316,23 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
             </div>
           </div>
 
-          {/* Dynamic Mode Selector Pills (Unified inside Set Control Deck) */}
+          {/* Dynamic Mode Selector Pills (Unified inside Set Control Deck): a weight mode, then Spotter or Burnout
+              beside it where combining is available (utils/modePicks). */}
           <div
             className="border-t pt-4 flex items-center justify-between gap-3"
             style={{ borderColor: 'var(--border-subtle)' }}
           >
-            {DYNAMIC_MODES.map((m) => {
-              const active = telemetry.profile_mode === m.id;
+            {MODE_PILLS.map((id) => {
+              const active = isPillLit(telemetry.profile_mode, id);
               return (
                 <button
-                  key={m.id}
+                  key={id}
                   type="button"
-                  onClick={() => setWeight(telemetry.target_weight_lb, m.id, m.defaultPct)}
+                  aria-pressed={active}
+                  onClick={() => tapModePill(id)}
                   className={`flex-1 py-4 px-4 rounded-2xl font-extrabold text-base transition ${
                     active ? '' : 'elevated-pill opacity-85 hover:opacity-100'
-                  }`}
+                  }${id === 'spotter' ? ' ml-3' : ''}`}
                   style={
                     active
                       ? {
@@ -2346,8 +2343,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                       : undefined
                   }
                 >
-                  {m.label}
-                  {active && telemetry.modifier_pct > 0 ? ` (+${telemetry.modifier_pct}%)` : ''}
+                  {modeLabel(id)}
+                  {active && !isAssistMode(id) && telemetry.modifier_pct > 0 ? ` (+${telemetry.modifier_pct}%)` : ''}
                 </button>
               );
             })}

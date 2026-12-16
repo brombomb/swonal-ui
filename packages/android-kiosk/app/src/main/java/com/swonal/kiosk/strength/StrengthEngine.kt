@@ -44,7 +44,8 @@ object StrengthEngine {
      *   weight below 0 or above [Units.MAX_WEIGHT_LB], or fewer than 1 rep are ignored entirely (the database
      *   read already drops them).
      * - [StrengthReport.history] has one point per workout with a counted row of a scored move, each the
-     *   score right after it; [StrengthReport.current] is the latest, or null when nothing is scored.
+     *   score right after it and the groups it had a counted row of; [StrengthReport.current] is the latest,
+     *   or null when nothing is scored.
      * - [StrengthReport.moves] lists every exercise in the rows: scored moves first (by group, then
      *   points high to low, then name, then id), then the rest (by name, then id). A move that classifies
      *   as scored but has no row above 0 lb is listed as [NotScoredReason.NO_WEIGHT] and keeps its group;
@@ -58,18 +59,20 @@ object StrengthEngine {
         val moves = LinkedHashMap<String, MoveState>()
         val history = ArrayList<StrengthPoint>()
         for (workout in workouts) {
-            var scoredRow = false
+            val trained = LinkedHashSet<StrengthGroup>()
             for ((exerciseId, rows) in workout.rows.groupBy { it.exerciseId }) {
                 val move = moves.getOrPut(exerciseId) { MoveState(exerciseId, exercises[exerciseId]) }
                 move.workouts++
-                if (move.scored == null) continue
+                val scored = move.scored ?: continue
                 val best = rows.filter { it.weightLb > 0.0 }
                     .maxOfOrNull { Units.estimateEpley1Rm(it.weightLb, countedReps(it.reps, move.alternating)) }
                     ?: continue
                 move.addWorkoutBest(best)
-                scoredRow = true
+                trained += scored.group
             }
-            if (scoredRow) score(moves.values)?.let { history += StrengthPoint(workout.sessionId, workout.startedMs, it) }
+            if (trained.isNotEmpty()) {
+                score(moves.values)?.let { history += StrengthPoint(workout.sessionId, workout.startedMs, it, trained) }
+            }
         }
         return StrengthReport(history.lastOrNull()?.score, history, moves.values.sortedWith(MOVE_ORDER).map { it.toMoveScore() })
     }

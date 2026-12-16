@@ -5,6 +5,7 @@ import androidx.sqlite.SQLiteStatement
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.model.Accessories
+import com.swonal.kiosk.model.ModeCombos
 import com.swonal.kiosk.util.IsoTime
 import java.util.Locale
 
@@ -97,7 +98,7 @@ object WorkoutDetailRules {
             else -> Trend.DOWN
         }
 
-    /** Null for Standard; known modes get their display name; unknown modes show their raw name. */
+    /** Null for Standard; known and combined modes get their display name; unknown modes show their raw name. */
     fun modeTag(mode: String?): String? {
         val raw = mode?.trim().orEmpty()
         return when (raw.lowercase(Locale.US)) {
@@ -107,7 +108,7 @@ object WorkoutDetailRules {
             "spotter" -> "Spotter"
             "burnout" -> "Burnout"
             "smart_flex" -> "Smart Flex"
-            else -> raw
+            else -> if (ModeCombos.isComposite(raw)) ModeCombos.label(raw) else raw
         }
     }
 

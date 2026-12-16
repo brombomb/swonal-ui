@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { Exercise, Prisma } from '@prisma/client';
 import { AccessorySchema } from '../accessories';
 import { SetPlanSchema, setPlanColumns } from '../setPlan';
+import { MAX_SET_REPS, assistedColumns, clampAssistedReps, countedAssistedVolumeLb, setVolumeLb } from '../setVolume';
 import { prisma } from '../db';
 import { getServerMode } from '../config';
 import {
@@ -17,6 +18,7 @@ import {
   WorkoutBlockSchema,
 } from '../mcp/mcpServer';
 import { RESISTANCE_MODES } from '../mcp/resistanceModes';
+import { COMPOSITE_MODES } from '../modeCombos';
 import { endDeletedActiveSession, sessionCoordinator } from '../services/sessionState';
 import {
   lastCompletedByTemplate,
@@ -143,7 +145,7 @@ const CreateSessionSchema = z.object({
   templateId: z.string().uuid().optional().nullable(),
 });
 
-/** The modes a logged set (and the step it is followed by) can name. */
+/** The modes a logged set (and the step it is followed by) can name, the six combined ones included. */
 const SET_MODES = [
   'standard',
   'eccentric',
@@ -158,6 +160,7 @@ const SET_MODES = [
   'perturbation',
   'reverse_chains',
   'eccentric_reduction',
+  ...COMPOSITE_MODES,
 ] as const;
 
 /**
@@ -183,12 +186,26 @@ const LogSetSchema = z.object({
   modifierPct: z.number().int().min(0).max(100).default(0),
   weightLb: z.number().min(MIN_WEIGHT_LB).max(MAX_WEIGHT_LB),
   repsCompleted: z.number().int().min(0).max(500),
+  // Lighter reps an assist gave the set, apart from repsCompleted (full-weight reps), and their
+  // volume; omitted or null = not measured. Clamped when saved (setVolume.ts).
+  assistedReps: z.number().int().min(0).max(MAX_SET_REPS).optional().nullable(),
+  assistedVolumeLb: z.number().min(0).optional().nullable(),
   rpe: z.number().min(1).max(10).optional().nullable(),
   restSeconds: z.number().int().min(0).max(600).default(60),
   // Optional, from newer web clients: one that is missing or malformed is left out, so the set is still saved and
   // the rotation loads the partner for this set, as for an older client.
   nextStep: NextStepSchema.nullish().catch(undefined),
 }).merge(SetPlanSchema);
+
+/** The lighter reps' volume an export shows: the part the set's volume counts (capped by its weight). */
+function exportedAssistedVolume<T>(
+  log: { weightLb: number; repsCompleted: number; assistedReps: number | null; assistedVolumeLb: number | null },
+  unit: WeightUnit,
+  none: T
+): number | T {
+  const lb = countedAssistedVolumeLb(log.weightLb, log.repsCompleted, log.assistedReps, log.assistedVolumeLb);
+  return lb == null ? none : formatWeight(lb, unit);
+}
 
 /**
  * What a Work-In rotation after [set] loads the partner for: the step they lift next when the client named one that
@@ -348,9 +365,9 @@ const PUBLIC_USER_SELECT = {
         daemonConnected: bridge.isDaemonConnected(),
         tonalSyncConnected: bridge.isTonalSyncConnected?.() ?? false,
         experimentalModesEnabled: getExperimentalModesEnabled(),
-        // The modes a routine saved here may use (WorkoutItemSchema): the routine builder offers an experimental
-        // mode only if it is listed.
-        routineModes: RESISTANCE_MODES,
+        // The modes a routine saved here may use (WorkoutItemSchema), combined ones included: the routine builder
+        // offers an experimental mode only if it is listed.
+        routineModes: [...RESISTANCE_MODES, ...COMPOSITE_MODES],
         users,
         exercises,
         templates: templates.map((t) => ({
@@ -1075,7 +1092,8 @@ const PUBLIC_USER_SELECT = {
         coordinatorUserId = null;
       }
       const effectiveUserId = parsed.userId || coordinatorUserId || session.userId;
-      const volumeLb = Math.round(parsed.weightLb * parsed.repsCompleted * 10) / 10;
+      const assisted = assistedColumns(parsed.weightLb, parsed.repsCompleted, parsed);
+      const volumeLb = setVolumeLb(parsed.weightLb, parsed.repsCompleted, assisted.assistedReps, assisted.assistedVolumeLb);
 
       // The set and the workout total in one transaction, the total summed from the live sets: a
       // sync push that re-totals the workout can't land between them and count the set twice, and a
@@ -1093,6 +1111,7 @@ const PUBLIC_USER_SELECT = {
             weightLb: parsed.weightLb,
             repsCompleted: parsed.repsCompleted,
             volumeLb,
+            ...assisted,
             rpe: parsed.rpe ?? null,
             ...setPlanColumns(parsed),
             userId: effectiveUserId,
@@ -1335,7 +1354,7 @@ const PUBLIC_USER_SELECT = {
         exerciseId: parsed.exerciseId,
         weightLb: parsed.weightLb,
         repsCompleted: parsed.repsCompleted,
-        volumeLb: parsed.weightLb * parsed.repsCompleted,
+        volumeLb,
         newPr,
       });
 
@@ -1565,7 +1584,7 @@ const PUBLIC_USER_SELECT = {
         return `"${safe.replace(/"/g, '""')}"`;
       };
 
-      const header = ['SessionId', 'Routine', 'StartedAt', 'Exercise', 'MuscleGroup', 'Set', 'Mode', `Weight(${unit})`, 'Reps', `Volume(${unit})`, 'Timestamp'];
+      const header = ['SessionId', 'Routine', 'StartedAt', 'Exercise', 'MuscleGroup', 'Set', 'Mode', `Weight(${unit})`, 'Reps', `Volume(${unit})`, 'Timestamp', 'AssistedReps', `AssistedVolume(${unit})`];
       const rows = [header.join(',')];
       for (const s of sessions) {
         const routineName = s.template?.name ?? 'Free Lift';
@@ -1582,6 +1601,8 @@ const PUBLIC_USER_SELECT = {
             String(log.repsCompleted),
             String(formatWeight(log.volumeLb, unit)),
             escapeCsvCell(log.timestamp.toISOString()),
+            String(clampAssistedReps(log.assistedReps, log.repsCompleted) ?? ''),
+            String(exportedAssistedVolume(log, unit, '')),
           ].join(','));
         }
       }
@@ -1637,6 +1658,8 @@ const PUBLIC_USER_SELECT = {
             reps: l.repsCompleted,
             volume: formatWeight(l.volumeLb, unit),
             timestamp: l.timestamp,
+            assistedReps: clampAssistedReps(l.assistedReps, l.repsCompleted),
+            assistedVolume: exportedAssistedVolume(l, unit, null),
           })),
         })),
       });

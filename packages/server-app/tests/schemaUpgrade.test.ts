@@ -14,6 +14,7 @@ import {
 
 const SERVER_DIR = path.resolve(__dirname, '..');
 const ADDED = ['catalogKey', 'catalogRev', 'catalogHash', 'catalogAppliedAt', 'muscleGroups', 'place', 'sides', 'tracking'];
+const SET_LOG_ADDED = ['userId', 'deletedAtMs', 'revisionMs', 'assistedReps', 'assistedVolumeLb'];
 
 // An install made before the catalog columns, updated without `prisma db push`.
 describe('Exercise columns added at startup (no prisma db push)', () => {
@@ -31,7 +32,7 @@ describe('Exercise columns added at startup (no prisma db push)', () => {
     // Back to the Exercise table an older release created.
     await db.$executeRawUnsafe('DROP INDEX "Exercise_catalogKey_idx"');
     for (const c of ADDED) await db.$executeRawUnsafe(`ALTER TABLE "Exercise" DROP COLUMN "${c}"`);
-    for (const c of ['userId', 'deletedAtMs', 'revisionMs']) await db.$executeRawUnsafe(`ALTER TABLE "SetLog" DROP COLUMN "${c}"`);
+    for (const c of SET_LOG_ADDED) await db.$executeRawUnsafe(`ALTER TABLE "SetLog" DROP COLUMN "${c}"`);
     for (const c of ['deletedAtMs', 'revisionMs']) {
       await db.$executeRawUnsafe(`ALTER TABLE "WorkoutSession" DROP COLUMN "${c}"`);
     }
@@ -62,7 +63,7 @@ describe('Exercise columns added at startup (no prisma db push)', () => {
   });
 
   it('adds the SetLog columns once', async () => {
-    expect(await ensureSetLogColumns(db)).toEqual(['userId', 'deletedAtMs', 'revisionMs']);
+    expect(await ensureSetLogColumns(db)).toEqual(SET_LOG_ADDED);
     expect(await ensureSetLogColumns(db)).toEqual([]);
   });
 
