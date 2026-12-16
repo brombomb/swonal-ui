@@ -153,6 +153,7 @@ data class SwonalUserSummary(
     val id: String = "",
     val name: String = "",
     val avatarColor: String = "#3B82F6",
+    val accentColor: String? = null,
     val weightUnit: String = "LB"
 )
 
@@ -225,11 +226,20 @@ data class SwonalPersonalRecord(
     val userId: String = "",
     val exerciseId: String = "",
     val exerciseName: String? = null,
+    val exercise: SwonalExerciseSummary? = null,
     val maxWeightLb: Double = 0.0,
     val maxReps: Int = 0,
+    val oneRepMaxEst: Double = 0.0,
     val estimated1Rm: Double = 0.0,
+    val updatedAt: String = "",
     val achievedAt: String = ""
-)
+) {
+    val resolved1Rm: Double
+        get() = if (oneRepMaxEst > 0.0) oneRepMaxEst else estimated1Rm
+
+    val resolvedExerciseName: String?
+        get() = exercise?.name?.takeIf { it.isNotBlank() } ?: exerciseName?.takeIf { it.isNotBlank() }
+}
 
 @Serializable
 data class SwonalNostrIdentity(

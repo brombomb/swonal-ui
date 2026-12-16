@@ -1857,9 +1857,9 @@ class SwonalDatabase(
         )
 
         // The synced single-best record (overload hint, partner start weight, server) keeps its own
-        // rule. A set with no completed reps can't set a record.
+        // rule. A set with no completed reps or zero resistance can't set a record.
         val existingPr = getPrForExerciseUnlocked(c, effectiveUserId, exerciseId)
-        val raisesRecord = repsCompleted >= 1 && (
+        val raisesRecord = repsCompleted >= 1 && weightLb > 0.0 && oneRepMaxEst > 0.0 && (
             existingPr == null ||
                 weightLb > existingPr.maxWeightLb ||
                 oneRepMaxEst > existingPr.oneRepMaxEst
