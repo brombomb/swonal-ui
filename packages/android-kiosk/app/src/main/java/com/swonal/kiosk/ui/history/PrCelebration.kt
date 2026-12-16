@@ -103,7 +103,7 @@ object PrCelebration {
     }
 
     /**
-     * A set earned one or more awards (and no PR): the top award's medal in its metal ([metal]), gold
+     * A set earned one or more awards (and no PR): the top award's medal in its metal ([AwardSummary.metal]), gold
      * confetti and an "AWARD UNLOCKED" card with its title, points, "+K more", tier pips and the score
      * counting up from [scoreFrom] to [scoreTo]. [big] (the top award is worth [AWARD_BIG_POINTS] or
      * more) plays the full ~3 s show; otherwise a compact toast for [AWARD_SMALL_DURATION_MS].
@@ -189,7 +189,7 @@ object PrCelebration {
     /**
      * The celebration for a set that earned [awards] on top of what the PR log decided ([pr]):
      *  - no awards: [pr] unchanged;
-     *  - a PR: the same PR card with an award line for the biggest award ("+K more" for the rest).
+     *  - a PR: the same PR card with a gold tray for the biggest award ("+K more" for the rest).
      *    The PR card has no score line and already names the lifter, so [scoreFrom], [scoreTo] and
      *    [lifterName] are not used;
      *  - otherwise (an ordinary or first-time set): the award card. A first-time note gives way to it.
@@ -715,7 +715,7 @@ object PrCelebration {
     /** Timings shared by the overlay; ~3 s for a PR, shorter for the "first time" note. */
     const val CELEBRATE_DURATION_MS = 3000L
     const val FIRST_TIME_DURATION_MS = 1800L
-    /** Awards: as long as a PR for one worth [AWARD_BIG_POINTS] or more, a short card below that. */
+    /** Awards: as long as a PR for one worth [AWARD_BIG_POINTS] or more, a short toast below that. */
     const val AWARD_BIG_DURATION_MS = CELEBRATE_DURATION_MS
     const val AWARD_SMALL_DURATION_MS = FIRST_TIME_DURATION_MS
     const val AWARD_BIG_POINTS = 25
@@ -724,7 +724,7 @@ object PrCelebration {
     /** The award cards' eyebrow. */
     const val AWARD_EYEBROW = "AWARD UNLOCKED"
     private const val TOP_TIER = "Top tier"
-    /** Starts a PR card's award line. */
+    /** Starts the announcement of an award joining a PR card ([Celebrate.awardLine]). */
     const val AWARD_LINE_PREFIX = "$AWARD_UNLOCKED: "
     private const val SCORE_PREFIX = "Score "
     /** Fits "Score " and any Int with grouping commas and a sign. */

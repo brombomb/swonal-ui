@@ -28,7 +28,7 @@ import java.util.TimeZone
  * released, and it reads ([awardsEarnedBySet]) on [Dispatchers.IO]. The set's own PR or first-time
  * celebration is not waited for either: it is emitted at once, keyed by the set's id ([emitForSet];
  * [emitForSavedSet] for another client's set, skipped if a newer set's celebration went out first).
- * The award then arrives with the same key: an award line on the PR card still playing, or the award
+ * The award then arrives with the same key: a gold tray on the PR card still playing, or the award
  * card ([PrCelebration.withAwards], [PrCelebration.updateAction]).
  *
  * [AWARD_CHECK_BUDGET_MS] bounds how long the celebration waits for the read. Past it the read is

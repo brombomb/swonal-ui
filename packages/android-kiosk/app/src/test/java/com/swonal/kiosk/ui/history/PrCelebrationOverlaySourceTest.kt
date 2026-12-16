@@ -199,6 +199,8 @@ class PrCelebrationOverlaySourceTest {
         val raster = body("rasterize")
         assertTrue(raster.contains("Bitmap.createBitmap"))
         assertTrue(raster.contains("prepareToDraw()"))
+        // Mipmapped before upload: the tray's mini medal draws the disc at about a third of its size.
+        assertTrue(raster.indexOf("bmp.setHasMipMap(true)") in 0 until raster.indexOf("bmp.prepareToDraw()"))
         assertTrue(raster.contains("OutOfMemoryError"), "no bitmap memory: the card still shows")
         // Drawing the vector can allocate too: it runs inside its own guard, and a failed bitmap is dropped.
         val drawTry = raster.indexOf("try {", raster.indexOf("Bitmap.createBitmap"))
@@ -424,6 +426,9 @@ class PrCelebrationOverlaySourceTest {
         }
         assertTrue(src.contains("const val AWARD_CHIP_FILL_ALPHA = PrCelebration.AWARD_CHIP_FILL_ALPHA"), "the chip drawn is the chip checked")
         assertTrue(body("drawPoints").contains("pointsPaint.color = withAlpha(goldChipInk, a)"))
+        // Rings are drawn at the strength their ink was checked at; gold sparkles use the checked gold.
+        assertTrue(body("drawBadge").contains("outlinePaint.color = withAlpha(ringInk, a)"))
+        assertTrue(body("drawSparkles").contains("Color.WHITE else goldInk"))
         assertTrue(body("drawAwardText").contains("awardEyebrowPaint.color = withAlpha(goldInk, a)"))
         for ((name, b) in frameFunctions()) {
             assertFalse(Regex("""(Text|Eyebrow|Title|points|plus|tier|more|score)Paint\.color = withAlpha\(AwardColors\.""")
@@ -451,6 +456,8 @@ class PrCelebrationOverlaySourceTest {
         assertTrue(update.contains("if (event == this.event) return"))
         assertTrue(update.contains("if (animator == null) return"))
         assertTrue(update.contains("layoutFor(event, keepAnchor = true)"))
+        // The tray slides out once, when the award first joins; a later update never replays it.
+        assertTrue(update.contains("if (awardOf(previous) == null) awardAtMs = elapsedMs"))
         // In place, the block is re-checked against the band read afresh (both edges, pure helper).
         val layout = body("layoutFor")
         assertTrue(layout.contains("PrCelebration.blockTop(bandTop, bandBottom, dp(BAND_MARGIN_DP), block, anchorTop)"))

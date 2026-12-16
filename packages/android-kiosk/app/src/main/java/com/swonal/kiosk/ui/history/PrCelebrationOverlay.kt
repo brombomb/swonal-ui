@@ -250,6 +250,8 @@ class PrCelebrationOverlay(
     // The award card's counting score: rewritten into one buffer only when the shown number changes.
     private var scoreFrom = 0
     private var scoreTo = 0
+    /** The set's own gain ("+N"): what it added, also when an in-place update counts on from the screen. */
+    private var scoreGain = 0
     private val scoreChars = CharArray(PrCelebration.SCORE_BUFFER_CHARS)
     private var scoreStart = scoreChars.size
     private var shownScore = Int.MIN_VALUE
@@ -437,12 +439,14 @@ class PrCelebrationOverlay(
      */
     private fun updateInPlace(event: PrCelebration.Event, palette: SwonalPalette, lifterAccent: Int) {
         if (event == this.event) return // Delivered twice: nothing new to show or say.
+        val previous = this.event
         this.event = event
         applyColors(palette, lifterAccent)
         announceForAccessibility(PrCelebration.updateAnnouncement(event))
         if (animator == null) return // Not started yet: the pending start lays the new event out.
         layoutFor(event, keepAnchor = true)
-        awardAtMs = elapsedMs
+        // The tray slides out when the award first joins; a later update to it never replays the slide.
+        if (awardOf(previous) == null) awardAtMs = elapsedMs
         PrCelebration.extendedDurationMs(elapsedMs, durationMs, UPDATE_MIN_VISIBLE_MS, FADE_MS)?.let {
             durationMs = it
             runAnimator(from = elapsedMs)
@@ -549,6 +553,7 @@ class PrCelebrationOverlay(
                     scoreCountFromMs = SCORE_AT_MS
                 }
                 scoreTo = event.scoreTo
+                scoreGain = event.scoreTo - event.scoreFrom
             }
         }
         val cardHeight = dp(when (st) {
@@ -683,7 +688,7 @@ class PrCelebrationOverlay(
         setFont(scoreLabelPaint, extraBold, SCORE_LABEL_DP, SCORE_LABEL_TRACKING)
         setFont(scorePaint, extraBold, SCORE_DP)
         setFont(plusPaint, extraBold, PLUS_DP)
-        val gain = scoreTo - scoreFrom
+        val gain = scoreGain
         plusText = if (gain > 0) "+" + PrCelebration.groupedText(gain) else ""
         val labelWidth = scoreLabelPaint.measureText(SCORE_LABEL)
         val scoreWidth = max(scorePaint.measureText(PrCelebration.groupedText(scoreFrom)),
@@ -955,6 +960,8 @@ class PrCelebrationOverlay(
             // Drawing a vector can allocate too: no bitmap unless it is drawn whole.
             d.setBounds(0, 0, px, px)
             d.draw(Canvas(bmp))
+            // Drawn scaled down (the tray's mini medal to about a third): mipmaps keep the rim from shimmering.
+            bmp.setHasMipMap(true)
             bmp.prepareToDraw()
             bmp
         } catch (e: OutOfMemoryError) {
@@ -1269,7 +1276,7 @@ class PrCelebrationOverlay(
     private fun drawMiniMedal(canvas: Canvas, a: Float) {
         val disc = medalBitmap
         if (disc == null) {
-            drawBadge(canvas, badgeCx, badgeCy, dp(TRAY_MEDAL_DP) / 2f, dp(TRAY_RING_DP), 1f, awardIcon, iconPaint, badgeCy + iconDrop, a)
+            drawBadge(canvas, badgeCx, badgeCy, dp(TRAY_MEDAL_DP) / 2f, dp(TRAY_RING_DP), awardIcon, iconPaint, badgeCy + iconDrop, a)
             return
         }
         val size = disc.width.toFloat()
@@ -1289,18 +1296,18 @@ class PrCelebrationOverlay(
     }
 
     /**
-     * A round icon badge of radius [r] at ([cx], [cy]): the badge fill, a gold ring [ring] wide at
-     * [ringAlpha] and [icon] drawn with [paint] on [baseline]. The toast's badge, the "+K more" mini
-     * badge, and the tray's mini medal's stand-in.
+     * A round icon badge of radius [r] at ([cx], [cy]): the badge fill, a gold ring [ring] wide (opaque:
+     * its ink is checked at full strength on the fill) and [icon] drawn with [paint] on [baseline]. The
+     * toast's badge, the "+K more" mini badge, and the tray's mini medal's stand-in.
      */
     private fun drawBadge(
-        canvas: Canvas, cx: Float, cy: Float, r: Float, ring: Float, ringAlpha: Float,
+        canvas: Canvas, cx: Float, cy: Float, r: Float, ring: Float,
         icon: String, paint: TextPaint, baseline: Float, a: Float
     ) {
         fillPaint.color = withAlpha(badgeFill, a)
         canvas.drawCircle(cx, cy, r, fillPaint)
         outlinePaint.strokeWidth = ring
-        outlinePaint.color = withAlpha(ringInk, a * ringAlpha)
+        outlinePaint.color = withAlpha(ringInk, a)
         canvas.drawCircle(cx, cy, r - ring / 2f, outlinePaint)
         paint.alpha = (OPAQUE * a).toInt()
         canvas.drawText(icon, cx, baseline, paint)
@@ -1321,7 +1328,7 @@ class PrCelebrationOverlay(
                 if (q <= 0f || q >= 1f) continue
                 val angle = Math.toRadians(rows[o].toDouble())
                 val dist = dp(rows[o + SPARKLE_DIST])
-                val color = if (rows[o + SPARKLE_WHITE] > 0f) Color.WHITE else AwardColors.GOLD
+                val color = if (rows[o + SPARKLE_WHITE] > 0f) Color.WHITE else goldInk
                 drawStar(canvas, cx + (cos(angle) * dist).toFloat(), cy + (sin(angle) * dist).toFloat(),
                     dp(rows[o + SPARKLE_SIZE]) * sin(HALF_TURN_RAD * q), QUARTER_TURN * q, color, alpha)
             }
@@ -1510,7 +1517,7 @@ class PrCelebrationOverlay(
         drawPoints(canvas, a)
         if (moreText.isNotEmpty()) {
             if (moreIcon.isNotEmpty()) {
-                drawBadge(canvas, moreBadgeCx, rowCy, dp(MORE_BADGE_DP) / 2f, dp(MORE_RING_DP), MORE_RING_ALPHA,
+                drawBadge(canvas, moreBadgeCx, rowCy, dp(MORE_BADGE_DP) / 2f, dp(MORE_RING_DP),
                     moreIcon, moreIconPaint, moreIconBaseline, a)
             }
             morePaint.color = withAlpha(cardMuted, a)
@@ -1583,7 +1590,7 @@ class PrCelebrationOverlay(
         if (badgePop > 0f) {
             canvas.save()
             canvas.scale(badgePop, badgePop, badgeCx, badgeCy)
-            drawBadge(canvas, badgeCx, badgeCy, dp(TOAST_BADGE_DP) / 2f, dp(TOAST_RING_DP), 1f,
+            drawBadge(canvas, badgeCx, badgeCy, dp(TOAST_BADGE_DP) / 2f, dp(TOAST_RING_DP),
                 awardIcon, iconPaint, badgeCy + iconDrop, a)
             canvas.restore()
         }
@@ -1746,7 +1753,6 @@ class PrCelebrationOverlay(
         // Card (positions in dp from the card's top).
         const val CARD_PR_WIDE_DP = 600f
         const val CARD_PR_DP = 224f
-        const val CARD_PR_AWARD_DP = 260f
         const val CARD_PR_RADIUS_DP = 24f
         /** The PR and big award cards' fill. */
         const val CARD_PR_FILL_ALPHA = 0.93f
@@ -1916,7 +1922,6 @@ class PrCelebrationOverlay(
         const val MORE_ICON_DP = 17f
         const val MORE_BADGE_DP = 34f
         const val MORE_RING_DP = 2f
-        const val MORE_RING_ALPHA = 0.75f
         const val PIPS_CY_DP = 161f
         const val PIP_DP = 10f
         const val PIP_GAP_DP = 6f
