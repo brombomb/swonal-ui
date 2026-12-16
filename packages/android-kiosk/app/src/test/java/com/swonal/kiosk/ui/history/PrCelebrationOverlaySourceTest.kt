@@ -199,7 +199,7 @@ class PrCelebrationOverlaySourceTest {
         val raster = body("rasterize")
         assertTrue(raster.contains("Bitmap.createBitmap"))
         assertTrue(raster.contains("prepareToDraw()"))
-        // Mipmapped before upload: the tray's mini medal draws the disc at about a third of its size.
+        // Mipmapped before the first draw: the tray's mini medal draws the disc at about a third of its size.
         assertTrue(raster.indexOf("bmp.setHasMipMap(true)") in 0 until raster.indexOf("bmp.prepareToDraw()"))
         assertTrue(raster.contains("OutOfMemoryError"), "no bitmap memory: the card still shows")
         // Drawing the vector can allocate too: it runs inside its own guard, and a failed bitmap is dropped.
@@ -458,6 +458,9 @@ class PrCelebrationOverlaySourceTest {
         assertTrue(update.contains("layoutFor(event, keepAnchor = true)"))
         // The tray slides out once, when the award first joins; a later update never replays it.
         assertTrue(update.contains("if (awardOf(previous) == null) awardAtMs = elapsedMs"))
+        // "+N" is the set's own gain, also when an in-place update counts on from the number on screen.
+        assertTrue(body("layoutFor").contains("scoreGain = event.scoreTo - event.scoreFrom"))
+        assertTrue(body("layoutAwardCard").contains("val gain = scoreGain"))
         // In place, the block is re-checked against the band read afresh (both edges, pure helper).
         val layout = body("layoutFor")
         assertTrue(layout.contains("PrCelebration.blockTop(bandTop, bandBottom, dp(BAND_MARGIN_DP), block, anchorTop)"))

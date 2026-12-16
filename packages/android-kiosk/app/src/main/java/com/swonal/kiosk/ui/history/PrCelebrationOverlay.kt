@@ -342,8 +342,8 @@ class PrCelebrationOverlay(
 
     /**
      * Plays [event] now; a newer one replaces one still playing (every PR in a workout celebrates).
-     * An event with the key and style of the one still playing updates it in place instead (the award
-     * line joining a PR card); one whose same-key, same-style celebration already ended, or whose key
+     * An event with the key and style of the one still playing updates it in place instead (an award's
+     * tray joining a PR card); one whose same-key, same-style celebration already ended, or whose key
      * a newer celebration replaced, is dropped ([PrCelebration.updateAction]). [lifterAccent] is the
      * accent to use when the event carries none.
      */
@@ -960,7 +960,8 @@ class PrCelebrationOverlay(
             // Drawing a vector can allocate too: no bitmap unless it is drawn whole.
             d.setBounds(0, 0, px, px)
             d.draw(Canvas(bmp))
-            // Drawn scaled down (the tray's mini medal to about a third): mipmaps keep the rim from shimmering.
+            // Every bitmap here is drawn scaled down (the tray's mini medal to about a third of the disc):
+            // mipmaps keep edges from shimmering.
             bmp.setHasMipMap(true)
             bmp.prepareToDraw()
             bmp
@@ -1672,7 +1673,7 @@ class PrCelebrationOverlay(
         const val FADE_MS = 400f
         const val KEEP_CLEAR_MARGIN_PX = 8f
         const val EARLIER_KEYS = 8
-        /** An in-place update keeps the card up at least this long after the new line arrives. */
+        /** An in-place update keeps the card up at least this long after the award's tray arrives. */
         const val UPDATE_MIN_VISIBLE_MS = 1200f
         /** An in-place update that moves the block glides there over this long. */
         const val GLIDE_MS = 320f

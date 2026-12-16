@@ -83,7 +83,7 @@ internal class AwardCelebrations(
          * reported another lifter or workout.
          */
         NONE,
-        /** The award line or card was emitted. */
+        /** The award was emitted: a PR card's tray, or the award card. */
         SHOWN,
         /**
          * Not shown: a newer set was logged (before the check started or before its result), the

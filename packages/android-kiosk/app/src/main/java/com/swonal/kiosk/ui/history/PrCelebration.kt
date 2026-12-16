@@ -106,7 +106,8 @@ object PrCelebration {
      * A set earned one or more awards (and no PR): the top award's medal in its metal ([AwardSummary.metal]), gold
      * confetti and an "AWARD UNLOCKED" card with its title, points, "+K more", tier pips and the score
      * counting up from [scoreFrom] to [scoreTo]. [big] (the top award is worth [AWARD_BIG_POINTS] or
-     * more) plays the full ~3 s show; otherwise a compact toast for [AWARD_SMALL_DURATION_MS].
+     * more) plays the full ~3 s show; otherwise a compact toast for [AWARD_SMALL_DURATION_MS] with the
+     * top award's icon, title and points only (the rest are in its announcement).
      * [lifterName] is set only in partner mode.
      */
     data class Award(
@@ -189,7 +190,8 @@ object PrCelebration {
     /**
      * The celebration for a set that earned [awards] on top of what the PR log decided ([pr]):
      *  - no awards: [pr] unchanged;
-     *  - a PR: the same PR card with a gold tray for the biggest award ("+K more" for the rest).
+     *  - a PR: the same PR card with a gold tray for the biggest award (its icon, title and points; the
+     *    rest are only in the announcement, [Celebrate.awardLine]).
      *    The PR card has no score line and already names the lifter, so [scoreFrom], [scoreTo] and
      *    [lifterName] are not used;
      *  - otherwise (an ordinary or first-time set): the award card. A first-time note gives way to it.
