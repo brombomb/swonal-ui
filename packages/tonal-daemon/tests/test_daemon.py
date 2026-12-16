@@ -7317,9 +7317,11 @@ async def test_held_press_stays_possibly_on_without_fresh_telemetry_after_its_wr
 @pytest.mark.asyncio
 async def test_held_press_confirms_again_after_a_weight_off_sent_meanwhile(monkeypatch, tmp_path):
     """A WEIGHT OFF goes past the lock while the held press confirms, and its write is still in
-    flight when that confirmation finishes; the board then latches on again and that write
-    doesn't turn it off. The press waits for the write and confirms again from samples received
-    after it, so it ends in FAULT with the weight possibly on, not IDLE_WEIGHT_OFF."""
+    flight when the press's own write has landed and the board reads off; the board then latches
+    on again and that write doesn't turn it off. The press doesn't report off on its own write's
+    samples: the newer write supersedes that confirmation, and the press waits for the write and
+    confirms again from samples received after it, so it ends in FAULT with the weight possibly
+    on, not IDLE_WEIGHT_OFF."""
     log: list = []
     bridge, first, _gate = _link_bridge_with_reconnect(monkeypatch, tmp_path, log)
     await bridge.initialize()
@@ -7363,10 +7365,11 @@ async def test_held_press_confirms_again_after_a_weight_off_sent_meanwhile(monke
         weight_off = asyncio.ensure_future(bridge.disable_resistance())  # past the lock
         assert await _wait_for(started[1].is_set)
         gates[0].set()  # the press's write lands: the board reports off
-        assert await _wait_for(lambda: len(confirmations) == 1)  # its first confirmation
+        assert await _wait_for(lambda: first.telemetry.device_enabled is False)
         await asyncio.sleep(0.5)  # longer than a confirmation takes while the latch reads off
         assert not press.done()
-        assert len(confirmations) == 1  # it waits for the WEIGHT OFF's write before the next
+        # Nothing confirmed yet: the WEIGHT OFF's write is the latest, and the press waits for it.
+        assert confirmations == []
         first._new_sample(device_enabled=True)  # the board latched on again
         gates[1].set()
         await asyncio.wait_for(weight_off, 3.0)
@@ -7378,6 +7381,90 @@ async def test_held_press_confirms_again_after_a_weight_off_sent_meanwhile(monke
         for gate in gates:
             gate.set()
         await _finish_task(weight_off)
+        await _finish_task(press)
+        await _stop_loop(bridge)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("more_presses", [1, 2])
+@pytest.mark.parametrize("latch", ["turns_off", "stays_on"])
+async def test_a_press_while_a_held_press_confirms_joins_its_confirmation(
+    monkeypatch, tmp_path, more_presses, latch
+):
+    """Button mashing on a held step: the next press (or two) comes while the first refused
+    press is still confirming its disengage. The board latches each press on by itself, so the
+    first confirmation sees the latch on again, and the press goes out as a WEIGHT OFF past the
+    lock (the weight reads possibly on meanwhile). That WEIGHT OFF's write is the latest: the
+    first press confirms from samples after it, instead of failing on its own write's window
+    (which ran out while the board read the new press's latch). If the board turns off, the
+    press ends in IDLE_WEIGHT_OFF with the weight off, not in FAULT; if the latch stays on, it
+    still ends in FAULT with the weight possibly on."""
+    log: list = []
+    bridge, first, _gate = _link_bridge_with_reconnect(monkeypatch, tmp_path, log)
+    broadcasts = _capture_broadcasts(monkeypatch, bridge)
+    await bridge.initialize()
+    monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 1e9)  # only the refusal acts
+    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.6)  # after bring-up
+    real_disable = first.disable_resistance
+    second_write = threading.Event()
+    release = threading.Event()
+    calls: list = []
+
+    def disable():
+        calls.append("disable_resistance")
+        if len(calls) == 2:  # the next press's WEIGHT OFF: lands once released
+            second_write.set()
+            release.wait(5.0)
+        real_disable()
+
+    first.disable_resistance = disable
+    press = None
+    later: list = []
+    try:
+        bridge.set_button_engage_hold(True)
+        writes_before = len(log)
+        first._new_sample(device_enabled=True)  # the board latched button 2 on by itself
+        (relayed,) = _bar_button_press(bridge, button_byte=0x11)
+        press = asyncio.ensure_future(daemon_main.handle_ble_event(relayed))
+        assert await _wait_for(lambda: len(_motor_writes(log, "old", writes_before)) == 1)
+        assert not press.done()  # still confirming its disengage
+        for _ in range(more_presses):
+            first._new_sample(device_enabled=True)  # the board latches this press on too
+            (relayed,) = _bar_button_press(bridge, button_byte=0x11)
+            later.append(asyncio.ensure_future(daemon_main.handle_ble_event(relayed)))
+            assert await _wait_for(second_write.is_set)
+        assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is True  # possibly on while it confirms
+        # Longer than the first write's own confirmation window: the board reads the latch on
+        # (the new press's) until the WEIGHT OFF's write lands.
+        await asyncio.sleep(0.8)
+        assert not press.done()
+        if latch == "stays_on":
+            first.disable_takes_effect = False  # the board ignores the WEIGHT OFF too
+        release.set()
+        await asyncio.wait_for(asyncio.gather(press, *later), 3.0)  # the refusal is broadcast
+        # One write per press: the third press shares the follow-up write (_held_press_off_to_join).
+        assert _motor_writes(log, "old", writes_before) == ["disable_resistance"] * (1 + more_presses)
+        if latch == "turns_off":
+            assert bridge.state == "IDLE_WEIGHT_OFF"
+            assert bridge.weight_enabled is False
+            assert bridge._board_disengage_confirmed()
+        else:
+            assert bridge.state == "FAULT"
+            assert bridge.weight_enabled is True
+        events = [b for b in broadcasts if b["type"] == "safety_event"]
+        # One refusal: the later presses were WEIGHT OFFs. Unconfirmed off, it is reported as
+        # possibly on, with the hold's reason alongside, never as a plain held press.
+        if latch == "turns_off":
+            assert [e.get("reason") for e in events] == ["STEP_LOAD_PENDING"]
+        else:
+            assert [e.get("reason") for e in events] == ["HELD_PRESS_NOT_CONFIRMED_OFF"]
+            assert events[0]["held_reason"] == "STEP_LOAD_PENDING"
+        assert [b["type"] for b in broadcasts].count("handle_event") == 1 + more_presses
+    finally:
+        release.set()
+        for task in later:
+            await _finish_task(task)
         await _finish_task(press)
         await _stop_loop(bridge)
 
@@ -7558,6 +7645,61 @@ async def test_failsafe_stop_parked_before_a_held_press_goes_past_it(monkeypatch
         if held:
             bridge._cmd_lock.release()
         await _finish_task(failsafe)
+        await _finish_task(press)
+        await _stop_loop(bridge)
+
+
+@pytest.mark.asyncio
+async def test_failsafe_fault_during_a_held_press_stands_when_its_stop_queues_behind_it(
+    monkeypatch, tmp_path
+):
+    """The telemetry-loop fail-safe enters FAULT while a refused press, begun outside FAULT,
+    holds its provisional FAULT, and its stop only reaches the bridge once the press's
+    confirmation has closed the WEIGHT OFF bypass, before the press commits: the stop waits for
+    the lock and its write starts only after the press. The press must not publish
+    IDLE_WEIGHT_OFF over that FAULT (the fail-safe's own decision, not the press's), and FAULT
+    must stay once the stop has gone out and the ticks have recovered: only a re-init ends it."""
+    log: list = []
+    bridge, first, _gate = _link_bridge_with_reconnect(monkeypatch, tmp_path, log)
+    await bridge.initialize()
+    monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 1e9)  # only the refusal acts
+    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.6)  # after bring-up
+    await _stop_loop(bridge)  # drive the fail-safe by hand
+    real_confirm = bridge._send_and_confirm_held_press_off
+    stop_parked: list = []
+
+    async def confirm_then_failsafe(epoch, watches):
+        result = await real_confirm(epoch, watches)
+        # The press's confirmation is done; the press itself hasn't resumed yet. A failed tick
+        # past the threshold dispatches the fail-safe's stop, which reaches the bridge now.
+        now = time.monotonic()
+        bridge._loop_errors_since = now - motor_bridge_mod.TELEMETRY_LOOP_FAULT_SEC - 1.0
+        await bridge._telemetry_loop_failsafe(TypeError("frame build failed"), now)
+        for _ in range(5):
+            await asyncio.sleep(0)  # the stop task's first steps
+        stop_parked.append(bool(bridge._cmd_lock.locked()) and not bridge._loop_stop_task.done())
+        return result
+
+    monkeypatch.setattr(bridge, "_send_and_confirm_held_press_off", confirm_then_failsafe)
+    press = None
+    try:
+        bridge.set_button_engage_hold(True)
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+        writes_before = len(log)
+        first._new_sample(device_enabled=True)  # the board latched button 2 on by itself
+        press = asyncio.ensure_future(bridge.toggle_resistance(from_button=True))
+        with pytest.raises(StepLoadPendingRefused) as held:
+            await asyncio.wait_for(press, 4.0)
+        assert held.value.off_not_confirmed is True  # reported as possibly on, not a held press
+        assert stop_parked == [True]  # it reached the bridge while the press held the lock
+        assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is True
+        await asyncio.wait_for(bridge._settle_loop_stop(), 3.0)
+        assert _motor_writes(log, "old", writes_before) == ["disable_resistance"] * 2
+        bridge._end_loop_error_streak(recovered=True)  # the ticks recover
+        assert bridge.state == "FAULT"
+    finally:
+        bridge._loop_errors_since = None
         await _finish_task(press)
         await _stop_loop(bridge)
 
@@ -8038,12 +8180,12 @@ async def test_weight_off_queued_behind_refused_presses_does_not_wait_for_them(
         press_writing = asyncio.Event()
         press_go = asyncio.Event()
 
-        async def gated_send():
+        async def gated_send(superseded=None):
             press_sends.append(True)
             if len(press_sends) == 1:  # the first press's
                 press_writing.set()
                 await press_go.wait()
-            return await real_send()
+            return await real_send(superseded)
 
         monkeypatch.setattr(bridge, "_send_disengage_after_reconnect", gated_send)
         mark = len(log)  # before anything can write
@@ -8481,7 +8623,7 @@ async def test_held_press_watches_the_latch_without_a_gap_after_its_confirmation
     ctrl = _TapController()
     bridge._controller = ctrl
 
-    async def confirm():
+    async def confirm(superseded=None):
         tap = bridge._latch_tap_for(ctrl)
         tap.start()
         if not after_the_last_look:
@@ -13258,3 +13400,279 @@ async def test_a_failed_reconnect_judges_the_weight_by_the_latest_disengage_reco
     finally:
         await bridge._settle_loop_stop()
         await _stop_loop(bridge)
+
+
+
+# --- Motor board thermal sample (0x1018): read-only decode into /health -------------------------
+
+import logging
+
+from src.motor_bridge import (
+    MSG_THERMAL_SAMPLE,
+    THERMAL_LOG_INTERVAL_SEC,
+    THERMAL_MAX_LOCATIONS,
+    decode_thermal_sample,
+)
+from swolectl import Controller
+from swolectl.frame import Frame
+
+# motor 31.2 C, driver 40.5 C, shunt 28.7 C, MCU -5.3 C, fan 35 %, 1820 rpm, location 0, written
+# out byte by byte (little-endian) so the test doesn't share the decoder's struct format.
+_THERMAL_HEX = "3801" "9501" "1f01" "cbff" "2300" "1c07" "0000"
+_THERMAL_KEYS = {"motor_c", "driver_c", "shunt_c", "mcu_c", "fan_pct", "fan_rpm", "location"}
+
+
+def _thermal_payload(location: int = 0, fan_pct: int = 35, fan_rpm: int = 1820) -> bytes:
+    raw = bytearray(bytes.fromhex(_THERMAL_HEX))
+    raw[8:10] = fan_pct.to_bytes(2, "little")
+    raw[10:12] = fan_rpm.to_bytes(2, "little")
+    raw[12:14] = location.to_bytes(2, "little")
+    return bytes(raw)
+
+
+def _thermal_frame(payload: bytes) -> SimpleNamespace:
+    return SimpleNamespace(message_type=MSG_THERMAL_SAMPLE, payload=payload, source=1)
+
+
+def _thermal_bridge() -> MotorBridge:
+    return MotorBridge(make_test_config(mock_mode=False), controller=SimpleNamespace())
+
+
+def _only_thermal(bridge: MotorBridge) -> dict:
+    status = bridge.get_thermal_status()
+    assert isinstance(status, list) and len(status) == 1
+    return status[0]
+
+
+def test_decode_thermal_sample_known_vector_with_negative_temperature():
+    sample = decode_thermal_sample(bytes.fromhex(_THERMAL_HEX))
+    assert sample == {
+        "motor_c": pytest.approx(31.2),
+        "driver_c": pytest.approx(40.5),
+        "shunt_c": pytest.approx(28.7),
+        "mcu_c": pytest.approx(-5.3),
+        "fan_pct": 35,
+        "fan_rpm": 1820,
+        "location": 0,
+    }
+    # Temperatures are signed, fan and location unsigned: 0xffff is -0.1 C but 65535 rpm.
+    edge = decode_thermal_sample(bytes.fromhex("ffff" "0080" "ff7f" "0000" "6400" "ffff" "0100"))
+    assert edge["motor_c"] == pytest.approx(-0.1)
+    assert edge["driver_c"] == pytest.approx(-3276.8)
+    assert edge["shunt_c"] == pytest.approx(3276.7)
+    assert edge["mcu_c"] == 0.0
+    assert (edge["fan_pct"], edge["fan_rpm"], edge["location"]) == (100, 65535, 1)
+
+
+@pytest.mark.parametrize("size", [0, 1, 12, 13, 15, 16, 28])
+def test_decode_thermal_sample_rejects_other_lengths(size):
+    with pytest.raises(ValueError, match="0x1018"):
+        decode_thermal_sample(bytes(size))
+
+
+def test_thermal_sample_kept_with_age_and_bad_lengths_ignored_and_logged_once(caplog):
+    bridge = _thermal_bridge()
+    assert bridge.get_thermal_status() is None  # nothing until the board sends a sample
+
+    caplog.set_level(logging.INFO, logger="src.motor_bridge")
+    for bad in (b"", bytes(13), bytes(15), bytes(28)):
+        bridge._on_swolectl_frame(_thermal_frame(bad))  # must not raise
+    assert bridge.get_thermal_status() is None
+    warnings = [r for r in caplog.records if "THERMAL_SAMPLE (0x1018) ignored" in r.getMessage()]
+    assert len(warnings) == 1  # once, not once per frame
+
+    bridge._on_swolectl_frame(_thermal_frame(bytes.fromhex(_THERMAL_HEX)))
+    status = _only_thermal(bridge)
+    assert set(status) == _THERMAL_KEYS | {"age_s"}
+    assert status["mcu_c"] == pytest.approx(-5.3)
+    assert status["fan_pct"] == 35 and status["fan_rpm"] == 1820
+    assert 0.0 <= status["age_s"] < 1.0
+
+    # A bad sample after a good one keeps the good one (and logs nothing more).
+    bridge._on_swolectl_frame(_thermal_frame(bytes(13)))
+    assert _only_thermal(bridge)["fan_rpm"] == 1820
+    assert len([r for r in caplog.records if "ignored" in r.getMessage()]) == 1
+    # The thermal sample is no auxiliary frame for the diagnostics list.
+    assert bridge._recent_aux_frames == []
+
+
+def test_thermal_samples_are_kept_per_location_and_the_table_is_bounded(caplog):
+    bridge = _thermal_bridge()
+    caplog.set_level(logging.INFO, logger="src.motor_bridge")
+    bridge._on_swolectl_frame(_thermal_frame(_thermal_payload(location=1, fan_rpm=1500)))
+    bridge._on_swolectl_frame(_thermal_frame(_thermal_payload(location=0, fan_rpm=1820)))
+    bridge._on_swolectl_frame(_thermal_frame(_thermal_payload(location=1, fan_rpm=1600)))
+    status = bridge.get_thermal_status()
+    # One entry per location, sorted, each the latest for its motor (no flipping between them).
+    assert [(s["location"], s["fan_rpm"]) for s in status] == [(0, 1820), (1, 1600)]
+    assert all(set(s) == _THERMAL_KEYS | {"age_s"} for s in status)
+
+    for location in range(2, 40):
+        bridge._on_swolectl_frame(_thermal_frame(_thermal_payload(location=location)))
+    status = bridge.get_thermal_status()
+    assert [s["location"] for s in status] == list(range(THERMAL_MAX_LOCATIONS))
+    extra = [r for r in caplog.records if "for location" in r.getMessage()]
+    assert len(extra) == 1  # logged once
+    # A known location still updates once the table is full.
+    bridge._on_swolectl_frame(_thermal_frame(_thermal_payload(location=1, fan_rpm=1700)))
+    assert bridge.get_thermal_status()[1]["fan_rpm"] == 1700
+
+
+def test_thermal_sample_age_grows_while_no_new_sample_arrives():
+    bridge = _thermal_bridge()
+    bridge._on_swolectl_frame(_thermal_frame(bytes.fromhex(_THERMAL_HEX)))
+    sample, received_at = bridge._thermal_samples[0]
+    bridge._thermal_samples = {0: (sample, received_at - 90.0)}  # as if it came 90 s ago
+    stale = _only_thermal(bridge)
+    assert 90.0 <= stale["age_s"] < 91.0
+    assert stale["fan_rpm"] == 1820  # the values stay; the age tells it's old
+
+    bridge._on_swolectl_frame(_thermal_frame(_thermal_payload(fan_rpm=900)))
+    fresh = _only_thermal(bridge)
+    assert fresh["fan_rpm"] == 900 and fresh["age_s"] < 1.0
+
+
+def test_thermal_log_line_is_rate_limited_per_location(caplog):
+    bridge = _thermal_bridge()
+    caplog.set_level(logging.INFO, logger="src.motor_bridge")
+
+    def thermal_lines() -> list:
+        return [r.getMessage() for r in caplog.records if r.getMessage().startswith("MCB thermal:")]
+
+    for _ in range(5):
+        bridge._on_swolectl_frame(_thermal_frame(_thermal_payload(location=0)))
+        bridge._on_swolectl_frame(_thermal_frame(_thermal_payload(location=1)))
+    assert len(thermal_lines()) == 2  # the first sample of each location, then quiet
+    for location in (0, 1):
+        bridge._thermal_last_log_ts[location] -= THERMAL_LOG_INTERVAL_SEC
+    bridge._on_swolectl_frame(_thermal_frame(_thermal_payload(location=0)))
+    assert len(thermal_lines()) == 3
+    assert thermal_lines()[-1].endswith("fan=35% 1820rpm loc=0")
+
+
+def test_thermal_sample_handling_never_raises_into_the_reader_thread(monkeypatch, caplog):
+    bridge = _thermal_bridge()
+
+    def broken_decode(payload):
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(motor_bridge_mod, "decode_thermal_sample", broken_decode)
+    caplog.set_level(logging.INFO, logger="src.motor_bridge")
+    for _ in range(3):
+        bridge._on_swolectl_frame(_thermal_frame(bytes.fromhex(_THERMAL_HEX)))  # must not raise
+    assert bridge.get_thermal_status() is None
+    failed = [r for r in caplog.records if "handling failed" in r.getMessage()]
+    assert len(failed) == 1 and failed[0].levelno == logging.WARNING  # visible once, then quiet
+
+
+def test_thermal_sample_touches_no_controller_and_no_client_callback():
+    bridge = _thermal_bridge()
+    ctrl = MagicMock()
+    bridge._controller = ctrl
+    relayed: list = []
+    bridge._ble_button_callbacks = [relayed.append]
+    for payload in (bytes.fromhex(_THERMAL_HEX), bytes(13), _thermal_payload(location=1)):
+        bridge._on_swolectl_frame(_thermal_frame(payload))
+    assert len(bridge.get_thermal_status()) == 2
+    assert ctrl.mock_calls == []  # no command, no read, nothing on the controller
+    assert relayed == []  # nothing relayed to the clients (the event loop)
+
+
+class _RecordingTransport:
+    """swolectl transport fake: hands the reader the queued byte chunks, records every write."""
+
+    def __init__(self, chunks: list):
+        self._chunks = queue.Queue()
+        for chunk in chunks:
+            self._chunks.put(chunk)
+        self.writes: list = []
+
+    def read(self, size: int = 512) -> bytes:
+        try:
+            return self._chunks.get(timeout=0.02)
+        except queue.Empty:
+            return b""
+
+    def write(self, data: bytes) -> int:
+        self.writes.append(bytes(data))
+        return len(data)
+
+    def close(self) -> None:
+        pass
+
+
+def test_thermal_samples_through_swolectl_send_nothing_to_the_board():
+    """Read only: thermal samples (good and malformed) arriving through swolectl's real reader and
+    frame callback write no byte to the board, call no controller command, and leave the reader
+    running."""
+    chunks = [
+        Frame(MSG_THERMAL_SAMPLE, _thermal_payload(), source=1, destination=7).encode(),
+        Frame(MSG_THERMAL_SAMPLE, bytes(13), source=1, destination=7).encode(),
+        Frame(MSG_THERMAL_SAMPLE, bytes(15), source=1, destination=7).encode(),
+        Frame(MSG_THERMAL_SAMPLE, _thermal_payload(fan_pct=60), source=1, destination=7).encode(),
+    ]
+    transport = _RecordingTransport(chunks)
+    # Motor commands allowed, as on a live Tonal, so a stray write would not be refused first.
+    ctrl = Controller(
+        "/dev/null",
+        safety=SafetyPolicy(allow_motor_commands=True, disable_on_close=False),
+        transport_factory=lambda port: transport,
+    )
+    bridge = MotorBridge(make_test_config(mock_mode=False), controller=ctrl)
+    ctrl.add_frame_callback(bridge._on_swolectl_frame)
+    calls: list = []
+    for name in ("send_raw", "enable_resistance", "disable_resistance", "configure_resistance"):
+        if hasattr(ctrl, name):
+            real = getattr(ctrl, name)
+
+            def record(*args, _name=name, _real=real, **kwargs):
+                calls.append(_name)
+                return _real(*args, **kwargs)
+
+            setattr(ctrl, name, record)
+    ctrl.open()
+    try:
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            status = bridge.get_thermal_status()
+            if status is not None and status[0]["fan_pct"] == 60:
+                break
+            time.sleep(0.01)
+        status = bridge.get_thermal_status()
+        assert status is not None and status[0]["fan_pct"] == 60  # the last good sample
+        assert ctrl._thread is not None and ctrl._thread.is_alive()  # reader survived bad lengths
+    finally:
+        ctrl.close()
+    assert transport.writes == []  # zero bytes sent to the board
+    assert calls == []
+
+
+def test_health_reports_thermal_null_then_the_latest_sample(monkeypatch):
+    monkeypatch.setenv("MOCK_TONAL", "true")
+    daemon_main._cli_mock_override = True
+    monkeypatch.setattr(daemon_main, "load_config", lambda path=None: make_test_config(mock_mode=True))
+
+    with TestClient(daemon_main.app) as client:
+        body = client.get("/health").json()
+        assert "thermal" in body and body["thermal"] is None
+        before = dict(body)
+
+        daemon_main.motor._on_swolectl_frame(_thermal_frame(bytes.fromhex(_THERMAL_HEX)))
+        body = client.get("/health").json()
+        assert isinstance(body["thermal"], list) and len(body["thermal"]) == 1
+        thermal = body["thermal"][0]
+        assert set(thermal) == _THERMAL_KEYS | {"age_s"}
+        assert thermal["motor_c"] == pytest.approx(31.2)
+        assert thermal["driver_c"] == pytest.approx(40.5)
+        assert thermal["shunt_c"] == pytest.approx(28.7)
+        assert thermal["mcu_c"] == pytest.approx(-5.3)
+        assert (thermal["fan_pct"], thermal["fan_rpm"], thermal["location"]) == (35, 1820, 0)
+        assert 0.0 <= thermal["age_s"] < 5.0
+        # Every other /health field is unchanged by a thermal sample.
+        assert {k: v for k, v in body.items() if k != "thermal"} == {
+            k: v for k, v in before.items() if k != "thermal"
+        }
+
+        sample, received_at = daemon_main.motor._thermal_samples[0]
+        daemon_main.motor._thermal_samples = {0: (sample, received_at - 300.0)}
+        assert client.get("/health").json()["thermal"][0]["age_s"] >= 300.0

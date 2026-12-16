@@ -91,8 +91,8 @@ class BootReceiver : BroadcastReceiver() {
          * boot" is on (see [DaemonDeployer.deployCommand]). Runs before [BootSequence], so its daemon
          * probe finds a fresh install. Never throws: a failed deploy must not stop the boot hook.
          */
-        private fun deployBundledDaemon(context: Context) {
-            try {
+        fun deployBundledDaemon(context: Context, force: Boolean = false): DaemonDeployer.Outcome {
+            return try {
                 val assets = context.assets
                 val hash = assets.open("${DaemonDeployer.ASSET_DIR}/${DaemonDeployer.BUNDLE_HASH_FILE}")
                     .bufferedReader().use { it.readText().trim() }
@@ -101,16 +101,23 @@ class BootReceiver : BroadcastReceiver() {
                 copyAssetDir(context, DaemonDeployer.ASSET_DIR, stage)
                 val takeOver = SwonalPreferences(context).takeOverMotorOnBoot
                 val result = BoundedShell.su(
-                    DaemonDeployer.deployCommand(stage.absolutePath, hash, takeOverMotor = takeOver),
+                    DaemonDeployer.deployCommand(
+                        stage.absolutePath,
+                        hash,
+                        takeOverMotor = takeOver,
+                        force = force
+                    ),
                     BootPlanner.ROOT_COMMAND_TIMEOUT_MS * 2
                 )
                 val outcome = DaemonDeployer.parseOutcome(result.exitCode, result.stdout, result.timedOut)
-                Log.i(TAG, "Bundled daemon deploy: $outcome (exit=${result.exitCode}, stdout='${result.stdout}', stderr='${result.stderr}')")
+                Log.i(TAG, "Bundled daemon deploy (force=$force): $outcome (exit=${result.exitCode}, stdout='${result.stdout}', stderr='${result.stderr}')")
                 // After a timeout Magisk may still run the command later: keep the stage it copies from
                 // (the next boot replaces it), so it can't copy from a half-deleted one.
                 if (!result.timedOut) stage.deleteRecursively()
+                outcome
             } catch (e: Exception) {
                 Log.e(TAG, "Bundled daemon deploy failed", e)
+                DaemonDeployer.Outcome.FAILED
             }
         }
 

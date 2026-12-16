@@ -299,6 +299,24 @@ class BootSequenceTest {
     }
 
     @Test
+    fun `daemon probe retries when Magisk su times out and recovers on subsequent attempt`() {
+        var attempts = 0
+        val host = FakeHost(takeOverMotor = true) { command ->
+            when (command) {
+                BootPlanner.daemonProbeCommand() -> {
+                    attempts++
+                    if (attempts == 1) timedOut else probeInstalled
+                }
+                BootPlanner.motorStateCheckCommand() -> checkTakenOver
+                else -> ok
+            }
+        }
+        BootSequence(host).run()
+        assertEquals(2, attempts)
+        assertEquals(MotorBootOutcome.TAKEN_OVER, host.recorded, host.events.toString())
+    }
+
+    @Test
     fun `kiosk is still launched when a step throws`() {
         val host = FakeHost(takeOverMotor = true) { command ->
             if (command == BootPlanner.daemonProbeCommand()) throw IllegalStateException("su exploded") else ok
