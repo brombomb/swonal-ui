@@ -7435,6 +7435,60 @@ async def test_failsafe_stop_parked_before_a_held_press_goes_past_it(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_failsafe_fault_during_a_held_press_stands_when_its_stop_queues_behind_it(
+    monkeypatch, tmp_path
+):
+    """The telemetry-loop fail-safe enters FAULT while a refused press, begun outside FAULT,
+    holds its provisional FAULT, and its stop only reaches the bridge once the press's
+    confirmation has closed the WEIGHT OFF bypass, before the press commits: the stop waits for
+    the lock and its write starts only after the press. The press must not publish
+    IDLE_WEIGHT_OFF over that FAULT (the fail-safe's own decision, not the press's), and FAULT
+    must stay once the stop has gone out and the ticks have recovered: only a re-init ends it."""
+    log: list = []
+    bridge, first, _gate = _link_bridge_with_reconnect(monkeypatch, tmp_path, log)
+    await bridge.initialize()
+    monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 1e9)  # only the refusal acts
+    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.6)  # after bring-up
+    await _stop_loop(bridge)  # drive the fail-safe by hand
+    real_confirm = bridge._send_and_confirm_held_press_off
+    stop_parked: list = []
+
+    async def confirm_then_failsafe(epoch, watches):
+        result = await real_confirm(epoch, watches)
+        # The press's confirmation is done; the press itself hasn't resumed yet. A failed tick
+        # past the threshold dispatches the fail-safe's stop, which reaches the bridge now.
+        now = time.monotonic()
+        bridge._loop_errors_since = now - motor_bridge_mod.TELEMETRY_LOOP_FAULT_SEC - 1.0
+        await bridge._telemetry_loop_failsafe(TypeError("frame build failed"), now)
+        for _ in range(5):
+            await asyncio.sleep(0)  # the stop task's first steps
+        stop_parked.append(bool(bridge._cmd_lock.locked()) and not bridge._loop_stop_task.done())
+        return result
+
+    monkeypatch.setattr(bridge, "_send_and_confirm_held_press_off", confirm_then_failsafe)
+    press = None
+    try:
+        bridge.set_button_engage_hold(True)
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+        writes_before = len(log)
+        first._new_sample(device_enabled=True)  # the board latched button 2 on by itself
+        press = asyncio.ensure_future(bridge.toggle_resistance(from_button=True))
+        with pytest.raises(StepLoadPendingRefused):
+            await asyncio.wait_for(press, 4.0)
+        assert stop_parked == [True]  # it reached the bridge while the press held the lock
+        assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is True
+        await asyncio.wait_for(bridge._settle_loop_stop(), 3.0)
+        assert _motor_writes(log, "old", writes_before) == ["disable_resistance"] * 2
+        bridge._end_loop_error_streak(recovered=True)  # the ticks recover
+        assert bridge.state == "FAULT"
+    finally:
+        bridge._loop_errors_since = None
+        await _finish_task(press)
+        await _stop_loop(bridge)
+
+
+@pytest.mark.asyncio
 async def test_held_press_reports_off_only_if_the_write_record_confirms_it(monkeypatch, tmp_path):
     """The press's own confirmation passes, but the shared disengage-write record doesn't
     confirm the latest write: here a write whose caller was cancelled is still running in its

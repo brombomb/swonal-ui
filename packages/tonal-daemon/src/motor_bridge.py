@@ -1765,6 +1765,10 @@ class MotorBridge:
         # True while a refused button press waits for the board to confirm its disengage: then
         # only that confirmation clears weight_enabled, not a WEIGHT OFF sent past the lock.
         self._held_press_confirming = False
+        # Meanwhile, True while that press's FAULT is only provisional (it began outside FAULT):
+        # the telemetry-loop fail-safe's own FAULT then still counts as a fault event (see
+        # _telemetry_loop_failsafe()).
+        self._held_press_fault_provisional = False
         # Meanwhile, the WEIGHT OFF write waiting to follow the one in flight, which every WEIGHT
         # OFF arriving until it starts shares (see _held_press_off_to_join()).
         self._held_press_follow_up: Optional[asyncio.Future] = None
@@ -4630,8 +4634,9 @@ class MotorBridge:
         the lock meanwhile is refused (_off_epoch). Once confirmed, the bridge is back in
         IDLE_WEIGHT_OFF with the weight off (or stays in FAULT, with the weight off, if it was in
         FAULT before). If the write fails, the board doesn't confirm off in time, a WEIGHT OFF sent
-        meanwhile fails or comes after the last confirmation, a fail-safe disengage goes out
-        meanwhile (_fault_events), the latch reads on after it, the shared write record doesn't
+        meanwhile fails or comes after the last confirmation, the telemetry-loop fail-safe enters
+        FAULT (even with its stop still waiting for the lock) or sends a disengage meanwhile
+        (_fault_events), the latch reads on after it, the shared write record doesn't
         confirm the latest disengage write (_latest_disengage_write_confirmed()), the cap runs out,
         the link is lost meanwhile, or it is cancelled, it stays in FAULT with weight_enabled True:
         /health and the apps report the weight possibly on, and the heartbeat watchdog keeps
@@ -4662,6 +4667,7 @@ class MotorBridge:
             deadline = time.monotonic() + HELD_PRESS_CONFIRM_CAP_SEC
             epoch = self._off_epoch
             self._held_press_confirming = True  # only this confirmation clears weight_enabled
+            self._held_press_fault_provisional = was_state != "FAULT"
             self._held_press_follow_up = None
             self._bring_up_offs = []
             # Unlike a bring-up that owns the disengage, this press doesn't silence the
@@ -4720,6 +4726,7 @@ class MotorBridge:
                         self._off_epoch += 1
             finally:
                 self._held_press_confirming = False
+                self._held_press_fault_provisional = False
                 latch_on = [self._end_latch_watch(watch) for watch in watches]  # end each one
             latch_seen_on = any(latch_on)
             if off_error is not None:
@@ -4742,8 +4749,11 @@ class MotorBridge:
                 raise RuntimeError("motor board link lost while confirming the disengage")
             if self._fault_events != fault_events:
                 # As after a bring-up (_bring_up_link_unlocked()): the telemetry-loop fail-safe
-                # sent a disengage meanwhile, so FAULT stays until a re-init.
-                raise RuntimeError("a telemetry-loop fail-safe disengage went out meanwhile")
+                # entered FAULT or sent a disengage meanwhile (its stop may still wait for the
+                # lock), so FAULT stays until a re-init.
+                raise RuntimeError(
+                    "the telemetry-loop fail-safe entered FAULT or sent a disengage meanwhile"
+                )
             if not self._latest_disengage_write_confirmed():
                 # The shared write record, as a bring-up's commit checks it: every disengage
                 # write has returned (a cancelled caller's included), none failed since, and the
@@ -6226,6 +6236,17 @@ class MotorBridge:
             self.state = "FAULT"
             # Something took the bridge out of FAULT since the last disengage, so whatever is on
             # now is a new engagement, not a retry: don't wait out the retry interval.
+            self._loop_fault_disengage_at = None
+        elif self._held_press_fault_provisional:
+            # This FAULT is only a refused button press's provisional one (the press began
+            # outside FAULT, see _disengage_after_held_press_unlocked()), so the state setter
+            # doesn't count this entry: count it here, when it is decided. The press must not
+            # clear it when it confirms off, whether or not this stop's write has started by
+            # then: the stop may still wait for _cmd_lock behind the press (its confirmation
+            # closes the WEIGHT OFF bypass before the press commits), or not be sent on this
+            # tick. As above, not a retry.
+            self._held_press_fault_provisional = False
+            self._fault_events += 1
             self._loop_fault_disengage_at = None
         if self._bring_up_active and self._bring_up_sends_disengage:
             # A bring-up that sends its own disengage and waits for the board to confirm off
