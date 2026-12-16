@@ -16,10 +16,12 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -180,6 +182,123 @@ open class SwonalNetworkClient private constructor(
                 )
             }
         }
+    }
+
+    /** Fetches Swocial Nostr identity (`GET /api/friends/identity/:userId`). */
+    suspend fun fetchSwocialIdentity(
+        baseUrl: String,
+        apiToken: String = "",
+        userId: String
+    ): Result<SwonalNostrIdentity> = withContext(Dispatchers.IO) {
+        runCatching {
+            val normalized = normalizeSwonalBaseUrl(baseUrl)
+            require(normalized.isNotEmpty()) { "Swonal URL is invalid or empty" }
+            require(userId.isNotBlank()) { "userId is required" }
+            val req = buildRequest("$normalized/api/friends/identity/$userId", apiToken).get().build()
+            restHttpClient.newCall(req).execute().use { resp ->
+                if (resp.code == 401 || resp.code == 403) {
+                    throw UnauthorizedException("Authentication required (HTTP ${resp.code})")
+                }
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("HTTP ${resp.code}: ${resp.message}")
+                }
+                SwonalWearJson.decodeFromString(SwonalNostrIdentity.serializer(), resp.body?.string().orEmpty())
+            }
+        }
+    }
+
+    /** Fetches Swocial connected friends (`GET /api/friends/:userId`). */
+    suspend fun fetchSwocialFriends(
+        baseUrl: String,
+        apiToken: String = "",
+        userId: String
+    ): Result<List<SwonalFriend>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val normalized = normalizeSwonalBaseUrl(baseUrl)
+            require(normalized.isNotEmpty()) { "Swonal URL is invalid or empty" }
+            require(userId.isNotBlank()) { "userId is required" }
+            val req = buildRequest("$normalized/api/friends/$userId", apiToken).get().build()
+            restHttpClient.newCall(req).execute().use { resp ->
+                if (resp.code == 401 || resp.code == 403) {
+                    throw UnauthorizedException("Authentication required (HTTP ${resp.code})")
+                }
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("HTTP ${resp.code}: ${resp.message}")
+                }
+                SwonalWearJson.decodeFromString(
+                    kotlinx.serialization.builtins.ListSerializer(SwonalFriend.serializer()),
+                    resp.body?.string().orEmpty()
+                )
+            }
+        }
+    }
+
+    /** Fetches Swocial friend activity feed (`GET /api/friends/feed/:userId`). */
+    suspend fun fetchSwocialFeed(
+        baseUrl: String,
+        apiToken: String = "",
+        userId: String,
+        limit: Int = 40
+    ): Result<List<SwonalFeedItem>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val normalized = normalizeSwonalBaseUrl(baseUrl)
+            require(normalized.isNotEmpty()) { "Swonal URL is invalid or empty" }
+            require(userId.isNotBlank()) { "userId is required" }
+            val req = buildRequest("$normalized/api/friends/feed/$userId?limit=$limit", apiToken).get().build()
+            restHttpClient.newCall(req).execute().use { resp ->
+                if (resp.code == 401 || resp.code == 403) {
+                    throw UnauthorizedException("Authentication required (HTTP ${resp.code})")
+                }
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("HTTP ${resp.code}: ${resp.message}")
+                }
+                SwonalWearJson.decodeFromString(
+                    kotlinx.serialization.builtins.ListSerializer(SwonalFeedItem.serializer()),
+                    resp.body?.string().orEmpty()
+                )
+            }
+        }
+    }
+
+    /** Triggers a Nostr relay sync (`POST /api/friends/sync/:userId`). */
+    suspend fun syncSwocialFeed(
+        baseUrl: String,
+        apiToken: String = "",
+        userId: String
+    ): Result<Unit> = postJson(baseUrl, apiToken, "/api/friends/sync/$userId", "{}").map { }
+
+    /** Adds a Swocial friend by npub or hex pubkey (`POST /api/friends/:userId`). */
+    suspend fun addSwocialFriend(
+        baseUrl: String,
+        apiToken: String = "",
+        userId: String,
+        npubOrHex: String,
+        displayName: String? = null
+    ): Result<SwonalFriend> {
+        val body = buildJsonObject {
+            put("npubOrHex", npubOrHex.trim())
+            displayName?.trim()?.takeIf { it.isNotEmpty() }?.let { put("displayName", it) }
+        }.toString()
+        return postJson(baseUrl, apiToken, "/api/friends/$userId", body).mapCatching { raw ->
+            SwonalWearJson.decodeFromString(SwonalFriend.serializer(), raw)
+        }
+    }
+
+    /** Reacts to a Swocial feed item (`POST /api/friends/react/:userId`). */
+    suspend fun reactSwocialItem(
+        baseUrl: String,
+        apiToken: String = "",
+        userId: String,
+        targetEventId: String,
+        targetPubkey: String,
+        emoji: String = "💪"
+    ): Result<Unit> {
+        val body = buildJsonObject {
+            put("targetEventId", targetEventId)
+            put("targetPubkey", targetPubkey)
+            put("emoji", emoji)
+        }.toString()
+        return postJson(baseUrl, apiToken, "/api/friends/react/$userId", body).map { }
     }
 
     /** Protected hook for Phone Companion subclass to send validated remote WebSocket commands. */

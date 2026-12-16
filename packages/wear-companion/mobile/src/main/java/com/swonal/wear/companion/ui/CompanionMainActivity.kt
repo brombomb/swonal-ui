@@ -57,6 +57,9 @@ import com.swonal.wear.companion.update.MobileUpdateInstallResult
 import com.swonal.wear.companion.update.WearApkDownloadResult
 import com.swonal.wear.shared.DEFAULT_MAX_HR_BPM
 import com.swonal.wear.shared.SwonalPersonalRecord
+import com.swonal.wear.shared.SwonalFeedItem
+import com.swonal.wear.shared.SwonalFriend
+import com.swonal.wear.shared.SwonalNostrIdentity
 import com.swonal.wear.shared.SwonalWorkoutSession
 import com.swonal.wear.shared.WearConnectionConfig
 import kotlinx.coroutines.Dispatchers
@@ -69,6 +72,7 @@ private enum class NativeCompanionTab(val label: String) {
     LIFT("Lift"),
     WORKOUTS("Workouts"),
     HISTORY("History"),
+    SWOCIAL("Swocial"),
     WATCH("Watch")
 }
 
@@ -138,6 +142,11 @@ class CompanionMainActivity : ComponentActivity() {
         var sessions by remember { mutableStateOf<List<SwonalWorkoutSession>>(emptyList()) }
         var prs by remember { mutableStateOf<List<SwonalPersonalRecord>>(emptyList()) }
         var historyLoading by remember { mutableStateOf(false) }
+        var swocialIdentity by remember { mutableStateOf<SwonalNostrIdentity?>(null) }
+        var swocialFriends by remember { mutableStateOf<List<SwonalFriend>>(emptyList()) }
+        var swocialFeed by remember { mutableStateOf<List<SwonalFeedItem>>(emptyList()) }
+        var swocialLoading by remember { mutableStateOf(false) }
+        var swocialFeedback by remember { mutableStateOf<String?>(null) }
 
         // Mobile app auto-update state (delta diffs + full fallback)
         var availableUpdate by remember { mutableStateOf<MobileUpdateInfo?>(null) }
@@ -180,6 +189,28 @@ class CompanionMainActivity : ComponentActivity() {
                         .onSuccess { prs = it }
                 }
                 historyLoading = false
+            }
+        }
+
+        fun refreshSwocial(syncRelays: Boolean = false) {
+            val cfg = currentConfig()
+            if (!cfg.isConfigured()) return
+            val uid = liveState.activeUserId.ifBlank { liveState.users.firstOrNull()?.id.orEmpty() }
+            if (uid.isBlank()) return
+            scope.launch {
+                swocialLoading = true
+                if (syncRelays) {
+                    companionClient.syncSwocialFeed(cfg.baseUrl, cfg.apiToken, uid)
+                        .onSuccess { swocialFeedback = "Synced Swocial feed" }
+                        .onFailure { err -> swocialFeedback = err.message ?: "Swocial sync failed" }
+                }
+                companionClient.fetchSwocialIdentity(cfg.baseUrl, cfg.apiToken, uid)
+                    .onSuccess { swocialIdentity = it }
+                companionClient.fetchSwocialFriends(cfg.baseUrl, cfg.apiToken, uid)
+                    .onSuccess { swocialFriends = it }
+                companionClient.fetchSwocialFeed(cfg.baseUrl, cfg.apiToken, uid)
+                    .onSuccess { swocialFeed = it }
+                swocialLoading = false
             }
         }
 
@@ -275,10 +306,12 @@ class CompanionMainActivity : ComponentActivity() {
             )
         }
 
-        // Refresh history when opening the History tab or switching profiles
+        // Refresh history or Swocial when switching tabs or profiles
         LaunchedEffect(activeTab, liveState.activeUserId) {
-            if (activeTab == NativeCompanionTab.HISTORY) {
-                refreshHistory()
+            when (activeTab) {
+                NativeCompanionTab.HISTORY -> refreshHistory()
+                NativeCompanionTab.SWOCIAL -> refreshSwocial(syncRelays = false)
+                else -> Unit
             }
         }
 
@@ -396,6 +429,47 @@ class CompanionMainActivity : ComponentActivity() {
                         exerciseNamesById = exerciseNamesById,
                         isLoading = historyLoading,
                         onRefresh = { refreshHistory() }
+                    )
+
+                    NativeCompanionTab.SWOCIAL -> SwocialScreen(
+                        identity = swocialIdentity,
+                        friends = swocialFriends,
+                        feed = swocialFeed,
+                        isLoading = swocialLoading,
+                        feedback = swocialFeedback,
+                        onSyncFeed = { refreshSwocial(syncRelays = true) },
+                        onAddFriend = { npubOrHex, displayName ->
+                            val cfg = currentConfig()
+                            val uid = liveState.activeUserId.ifBlank { liveState.users.firstOrNull()?.id.orEmpty() }
+                            if (cfg.isConfigured() && uid.isNotBlank()) {
+                                scope.launch {
+                                    companionClient.addSwocialFriend(cfg.baseUrl, cfg.apiToken, uid, npubOrHex, displayName)
+                                        .onSuccess { created ->
+                                            swocialFeedback = "Added ${created.displayName}"
+                                            refreshSwocial(syncRelays = true)
+                                        }
+                                        .onFailure { err ->
+                                            swocialFeedback = err.message ?: "Unable to add friend"
+                                        }
+                                }
+                            }
+                        },
+                        onReact = { eventId, authorPubkey, emoji ->
+                            val cfg = currentConfig()
+                            val uid = liveState.activeUserId.ifBlank { liveState.users.firstOrNull()?.id.orEmpty() }
+                            if (cfg.isConfigured() && uid.isNotBlank()) {
+                                scope.launch {
+                                    companionClient.reactSwocialItem(cfg.baseUrl, cfg.apiToken, uid, eventId, authorPubkey, emoji)
+                                        .onSuccess {
+                                            swocialFeedback = "Sent $emoji"
+                                            refreshSwocial(syncRelays = false)
+                                        }
+                                        .onFailure { err ->
+                                            swocialFeedback = err.message ?: "Reaction failed"
+                                        }
+                                }
+                            }
+                        }
                     )
 
                     NativeCompanionTab.WATCH -> WatchHealthScreen(
