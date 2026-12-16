@@ -26,7 +26,7 @@ class StrengthTabModelTest {
     private fun score(overall: Int, regions: Map<StrengthRegion, Int> = emptyMap(), groups: Map<StrengthGroup, Int> = emptyMap()) =
         StrengthScore(overall, regions, groups)
 
-    private fun point(id: String, ms: Long, overall: Int) = StrengthPoint(id, ms, score(overall))
+    private fun point(id: String, ms: Long, overall: Int) = StrengthPoint(id, ms, score(overall), setOf(StrengthGroup.CHEST))
 
     private fun report(current: StrengthScore?, history: List<StrengthPoint>) = StrengthReport(current, history, emptyList())
 

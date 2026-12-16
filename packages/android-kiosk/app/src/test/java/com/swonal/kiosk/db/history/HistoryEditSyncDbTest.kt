@@ -1,6 +1,7 @@
 package com.swonal.kiosk.db.history
 
 import androidx.sqlite.execSQL
+import com.swonal.kiosk.db.StoredPrSyncRecord
 import com.swonal.kiosk.db.StoredSessionSyncRecord
 import com.swonal.kiosk.db.StoredSetLogSyncRecord
 import com.swonal.kiosk.db.SwonalDatabase
@@ -184,6 +185,34 @@ class HistoryEditSyncDbTest {
         assertNull(f.db.long("SELECT deleted_at_ms FROM workout_sessions WHERE id = ?", f.workout))
         assertEquals(PrRule.Best(100.0, 5), f.db.currentPrBest(f.alex, f.ex))
         assertEquals(500.0, f.storedVolume())
+        f.db.close()
+    }
+
+    @Test
+    fun `a pulled deletion removes the stored record of an exercise left with no live set, and a pulled one for it isn't kept`() = runBlocking {
+        val f = fixture()
+        val set = f.log(15.0, 2)
+        val (sessions, sets) = f.records()
+        val prRow = "SELECT COUNT(*) FROM personal_records WHERE user_id = ? AND exercise_id = ?"
+        assertEquals(1L, f.db.long(prRow, f.alex, f.ex))
+        val del = System.currentTimeMillis() + 10_000
+        f.pull(
+            sessions = listOf(sessions.getValue(f.workout).copy(deletedAtMs = del, revisionMs = del)),
+            sets = listOf(sets.getValue(set).copy(deletedAtMs = del, revisionMs = del))
+        )
+        assertEquals(0L, f.db.long(prRow, f.alex, f.ex))
+
+        // A server that kept the row (an older one) hands it back: it isn't stored again, so it never
+        // travels back to a server that removed it.
+        val stale = StoredPrSyncRecord("stale", f.alex, f.ex, oneRepMaxEst = 16.0, maxWeightLb = 15.0, updatedAtMs = del)
+        runBlocking { f.db.applyPulledSync(SyncPullResponse(serverTimeMs = 2, personalRecords = listOf(stale))) }
+        assertEquals(0L, f.db.long(prRow, f.alex, f.ex))
+        assertTrue(f.db.collectSyncPushRequest().personalRecords.isEmpty())
+
+        // A record for an exercise with no sets here (seeded, or its sets never came) is kept.
+        val other = f.db.createExercise("Sync Fly", "Chest").id
+        runBlocking { f.db.applyPulledSync(SyncPullResponse(serverTimeMs = 3, personalRecords = listOf(stale.copy(id = "fly", exerciseId = other)))) }
+        assertEquals(1L, f.db.long(prRow, f.alex, other))
         f.db.close()
     }
 
@@ -485,6 +514,8 @@ class HistoryEditSyncDbTest {
             inProgress = setOf("the-new-routine")
         )
         assertNull(f.db.currentPrBest(f.alex, f.ex))
+        val prRow = "SELECT COUNT(*) FROM personal_records WHERE user_id = ? AND exercise_id = ?"
+        assertEquals(0L, f.db.long(prRow, f.alex, f.ex), "the pulled deletion removed the stored record")
 
         assertTrue(f.db.keepWorkoutLive(f.workout))
         assertNull(f.db.long("SELECT deleted_at_ms FROM workout_sessions WHERE id = ?", f.workout))
@@ -493,6 +524,9 @@ class HistoryEditSyncDbTest {
         assertTrue(f.db.long("SELECT updated_at_ms FROM workout_sessions WHERE id = ?", f.workout)!! > del)
         assertEquals(1L, f.db.long("SELECT dirty_sync FROM workout_sessions WHERE id = ?", f.workout))
         assertEquals(PrRule.Best(100.0, 5), f.db.currentPrBest(f.alex, f.ex))
+        // Its stored record is back too (from the live set, not the deleted 120), marked for the server.
+        assertEquals(100.0, f.db.double("SELECT max_weight_lb FROM personal_records WHERE user_id = ?", f.alex))
+        assertEquals(1L, f.db.long("SELECT dirty_sync FROM personal_records WHERE user_id = ?", f.alex))
         assertEquals(500.0, f.storedVolume())
         assertEquals(false, f.db.keepWorkoutLive(f.workout), "already live")
         f.db.close()

@@ -1219,7 +1219,12 @@ class SwonalDatabase(
         exerciseId: String,
         queuedWorkout: () -> QueuedWorkoutPayload? = { null }
     ): Result<Unit> = withTx { c ->
-        val usage = c.prepare("SELECT COUNT(*) FROM set_logs WHERE exercise_id = ?").useStmt { s ->
+        // Only live sets block it. A deleted set (or one in a deleted workout) stays stored so sync
+        // tells every device, and keeps pointing at the exercise row, which a delete only marks.
+        val usage = c.prepare(
+            "SELECT COUNT(*) FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id " +
+                "WHERE sl.exercise_id = ? AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL"
+        ).useStmt { s ->
             s.bindText(1, exerciseId)
             if (s.step()) s.getLong(0) else 0L
         }
@@ -2006,7 +2011,7 @@ class SwonalDatabase(
         // Only while it is unfinished: once another finish (a phone's) completed it, it is no longer
         // in progress for a pull (LocalWorkoutEngine.completeSession), so a newer deletion a pull took
         // since stands. Brought back here, it would sync back over that deletion.
-        if (keepLive && isUnfinishedUnlocked(c, sessionId)) HistoryEditSync.keepWorkoutLiveUnlocked(c, sessionId)
+        if (keepLive && isUnfinishedUnlocked(c, sessionId)) HistoryEditSync.keepWorkoutLiveUnlocked(c, sessionId, this)
         val nowMs = System.currentTimeMillis()
         val nowIso = IsoTime.formatUtc(nowMs)
         // A deleted workout isn't finished: it isn't stamped, and it's returned as missing (null), so
@@ -2433,9 +2438,13 @@ class SwonalDatabase(
         const val TEMPLATE_COLUMNS =
             "wt.id, wt.user_id, wt.name, wt.description, wt.blocks_json, wt.schedule_days_json, " +
                 "wt.created_at, wt.updated_at, wt.archived_at_ms"
-        /** The latest completed_at of a finished session that used the routine `wt` (null: never done). */
+        /**
+         * The latest completed_at of a finished session that used the routine `wt` (null: never done).
+         * A workout deleted in History doesn't count.
+         */
         private const val LAST_COMPLETED_COLUMN =
-            "(SELECT MAX(ws.completed_at) FROM workout_sessions ws WHERE ws.template_id = wt.id AND ws.completed_at IS NOT NULL)"
+            "(SELECT MAX(ws.completed_at) FROM workout_sessions ws WHERE ws.template_id = wt.id AND ws.completed_at IS NOT NULL " +
+                "AND ws.deleted_at_ms IS NULL)"
 
         /** Number of columns in [TEMPLATE_COLUMNS]. */
         const val TEMPLATE_COLUMN_COUNT = 9

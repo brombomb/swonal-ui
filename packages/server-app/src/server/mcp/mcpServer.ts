@@ -24,7 +24,7 @@ import {
 } from './exerciseSides';
 import { QueuedWorkoutPayload, sessionCoordinator } from '../services/sessionState';
 import { assertExercisesExist } from '../services/exerciseValidation';
-import { LIVE_SESSION, LIVE_SET } from '../services/historyEdits';
+import { LIVE_SESSION, LIVE_SET, liveRecords } from '../services/historyEdits';
 import {
   ITEM_ACCESSORY_DESCRIPTION,
   MODE_FIELD_DESCRIPTION,
@@ -153,10 +153,6 @@ export async function getUserProfileAndPrs(userId: string) {
   const user = await prisma.user.findFirst({
     where: { id: userId, deletedAt: null },
     include: {
-      personalRecords: {
-        include: { exercise: true },
-        orderBy: { updatedAt: 'desc' },
-      },
       sessions: {
         where: LIVE_SESSION,
         orderBy: { startedAt: 'desc' },
@@ -169,6 +165,8 @@ export async function getUserProfileAndPrs(userId: string) {
   }
   const unit = (user.weightUnit === 'KG' ? 'KG' : 'LB') as WeightUnit;
   const recentTotalVolumeLb = user.sessions.reduce((acc, s) => acc + s.totalVolume, 0);
+  // From live sets, so a set or workout deleted in History stops counting (the stored record only goes up).
+  const personalRecords = await liveRecords(prisma, user.id);
 
   return {
     user: {
@@ -179,7 +177,7 @@ export async function getUserProfileAndPrs(userId: string) {
       accentColor: user.accentColor,
       preferredMusicProvider: user.preferredMusicProvider,
     },
-    personalRecords: user.personalRecords.map((pr) => ({
+    personalRecords: personalRecords.map((pr) => ({
       exerciseId: pr.exerciseId,
       exerciseName: pr.exercise.name,
       muscleGroup: pr.exercise.muscleGroup,
@@ -243,14 +241,18 @@ export async function getUserStrengthHistory(params: {
   const effectiveUnit: WeightUnit =
     params.unit ?? (user.weightUnit === 'KG' ? 'KG' : 'LB');
 
-  const pr = await prisma.personalRecord.findUnique({
-    where: {
-      userId_exerciseId: {
-        userId: params.userId,
-        exerciseId: params.exerciseId,
-      },
-    },
-  });
+  // From live sets, like the recent logs (the stored record only goes up, so it can't follow a delete).
+  const [live] = await liveRecords(prisma, params.userId, [params.exerciseId]);
+  const pr = live
+    ? {
+        id: live.id,
+        userId: live.userId,
+        exerciseId: live.exerciseId,
+        oneRepMaxEst: live.oneRepMaxEst,
+        maxWeightLb: live.maxWeightLb,
+        updatedAt: live.updatedAt,
+      }
+    : null;
 
   const setLogs = await prisma.setLog.findMany({
     where: {

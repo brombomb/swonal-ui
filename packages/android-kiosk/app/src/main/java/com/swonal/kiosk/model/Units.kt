@@ -110,7 +110,7 @@ object Units {
         "eccentric_reduction"
     )
 
-    /** The six standard modes (Tonal's own), in the order the routine builder cycles them. */
+    /** The six standard modes (Tonal's own). */
     val BASE_DYNAMIC_MODES: List<String> = listOf("standard", "chains", "eccentric", "spotter", "burnout", "smart_flex")
 
     /**

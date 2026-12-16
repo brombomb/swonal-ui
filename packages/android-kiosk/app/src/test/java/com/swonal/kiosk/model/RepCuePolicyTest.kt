@@ -72,4 +72,29 @@ class RepCuePolicyTest {
         assertEquals(0L, RepCuePolicy.endOfSetCueDelayMs(10_000L, -1L))
         assertEquals(gap, RepCuePolicy.endOfSetCueDelayMs(9_000L, 10_000L))
     }
+
+    @Test
+    fun `T5 - an award arriving 0,3 s into the set chime plays 0,5 s after the chime started`() {
+        // The chime started at 10 s; the award check answered 300 ms later: wait 200 ms more.
+        assertEquals(200L, RepCuePolicy.awardCueDelayMs(nowMs = 10_300L, endOfSetCueDueAtMs = 10_000L, afterPr = false))
+        // After the PR fanfare: 0,75 s after it started.
+        assertEquals(450L, RepCuePolicy.awardCueDelayMs(nowMs = 10_300L, endOfSetCueDueAtMs = 10_000L, afterPr = true))
+    }
+
+    @Test
+    fun `T6 - an award arriving after that moment plays at once`() {
+        assertEquals(0L, RepCuePolicy.awardCueDelayMs(nowMs = 11_300L, endOfSetCueDueAtMs = 10_000L, afterPr = false))
+        assertEquals(0L, RepCuePolicy.awardCueDelayMs(nowMs = 10_750L, endOfSetCueDueAtMs = 10_000L, afterPr = true))
+        assertEquals(0L, RepCuePolicy.awardCueDelayMs(nowMs = 10_500L, endOfSetCueDueAtMs = 10_000L, afterPr = false))
+    }
+
+    @Test
+    fun `an award with no end-of-set cue plays at once, and one still waiting for its chime waits for both`() {
+        assertEquals(0L, RepCuePolicy.awardCueDelayMs(nowMs = 10_000L, endOfSetCueDueAtMs = -1L, afterPr = true))
+        // The chime itself still waits for the weight-off cue (due 350 ms from now): its gap plus the award's.
+        val gap = RepCuePolicy.WEIGHT_OFF_CUE_GAP_MS
+        assertEquals(gap + RepCuePolicy.AWARD_AFTER_PR_MS, RepCuePolicy.awardCueDelayMs(10_000L, 10_000L + gap, afterPr = true))
+        // A clock reading far before the due time never waits longer than that.
+        assertEquals(gap + RepCuePolicy.AWARD_AFTER_SET_COMPLETE_MS, RepCuePolicy.awardCueDelayMs(0L, 10_000L, afterPr = false))
+    }
 }
