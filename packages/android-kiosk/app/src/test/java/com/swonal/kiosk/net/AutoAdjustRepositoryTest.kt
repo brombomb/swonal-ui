@@ -6,6 +6,7 @@ import com.swonal.kiosk.model.AutoAdjust
 import com.swonal.kiosk.model.ExercisePref
 import com.swonal.kiosk.model.QueuedWorkoutPayload
 import com.swonal.kiosk.model.SafetyEvent
+import com.swonal.kiosk.model.SetLog
 import com.swonal.kiosk.model.RoutineStep
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.TelemetryFrame
@@ -488,6 +489,71 @@ class AutoAdjustRepositoryTest {
         samReadFails.set(false)
         runBlocking { repo.readAutoAdjustForTest("u-sam") }
         awaitTrue("Sam's 33 lb AUTO weight", timeoutMs = 15_000L) { telemetry().targetWeightLb == 33.0 }
+    }
+
+    @Test
+    fun `a Work-In partner's held AUTO step logged by a phone never loads on the next lifter's turn`() {
+        // No retry reads in this test: the read below decides it, and no retry gives up first however slowly it runs
+        repo.rememberedReadRetryMsForTest = 60_000L
+        val samReadFails = AtomicBoolean(true)
+        partnerAutoStepHeldAtTheLog(samReadFails)
+        assertTrue(repo.autoWeightHeldForTest("u-sam"))
+        val ui = repo.uiStateFlow.value
+        val sessionId = ui.sessionState.activeSessionId!!
+        val setNumber = ui.currentStep!!.setNumber
+        // After the phone's log, before its Work-In rotation's switch to Alex: Sam's setting is read (as a retry's
+        // read or the log's refresh would), with the set's reps reset and the weight off. His step held at the lowest
+        // is logged, so his 33 lb AUTO weight never goes out for it, nor stays on the dial for Alex.
+        val hookRan = AtomicBoolean(false)
+        repo.beforeRemoteRotationForTest = {
+            repo.beforeRemoteRotationForTest = null
+            samReadFails.set(false)
+            repo.readAutoAdjustForTest("u-sam")
+            hookRan.set(true)
+        }
+        // Sam lifted it at 25 lb; with no Bench record of Alex's, that is Alex's Work-In weight
+        val rotation = runBlocking {
+            repo.logRemoteSet(sessionId, BENCH, "u-sam", setNumber) { lifterId ->
+                repo.localEngine.logSet(
+                    sessionId = sessionId, userId = lifterId!!, exerciseId = BENCH, setNumber = setNumber,
+                    weightLb = 25.0, repsCompleted = 10, remote = true
+                )
+            }.getOrThrow()
+        }.partnerRotation
+        assertTrue(hookRan.get(), "the phone's log reached its Work-In rotation")
+        assertEquals("u-alex", rotation?.rotatedToUserId)
+        assertEquals(25.0, rotation?.targetWeightLb)
+        awaitTrue("Alex's turn") { repo.localEngine.getSessionState().activeUserId == "u-alex" }
+        // The switch's load goes out once it has published Alex
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (telemetry().targetWeightLb != 25.0 && System.currentTimeMillis() < deadline) Thread.sleep(10)
+        assertEquals(25.0, telemetry().targetWeightLb, "Alex's Work-In weight, not Sam's 33 lb AUTO weight")
+        assertFalse(repo.autoWeightHeldForTest("u-sam"))
+    }
+
+    @Test
+    fun `a held AUTO step whose set another client logged through the server never loads on it`() {
+        // No retry reads in this test: the read below decides it, and no retry gives up first however slowly it runs
+        repo.rememberedReadRetryMsForTest = 60_000L
+        val samReadFails = AtomicBoolean(true)
+        partnerAutoStepHeldAtTheLog(samReadFails)
+        assertTrue(repo.autoWeightHeldForTest("u-sam"))
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        // The server says another client logged Sam's set of the step shown: its reps are used up, and so is the
+        // AUTO weight held for it
+        repo.handleServerMessageForTest(
+            WsInboundMessage.SetLogged(
+                SetLog(id = "s-phone", sessionId = sessionId, userId = "u-sam", exerciseId = BENCH, weightLb = 25.0, repsCompleted = 10),
+                newPr = false,
+                totalVolume = 250.0
+            )
+        )
+        assertFalse(repo.autoWeightHeldForTest("u-sam"))
+        // Sam's setting is read after all: his 33 lb never goes out for the logged set
+        samReadFails.set(false)
+        runBlocking { repo.readAutoAdjustForTest("u-sam") }
+        assertEquals(true, repo.autoAdjustKnownForTest("u-sam"))
+        assertEquals(lowestLb(), telemetry().targetWeightLb)
     }
 
     @Test
