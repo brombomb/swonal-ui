@@ -197,11 +197,14 @@ python3 mtk.py w boot ~/magisk_patched_adb.img
   adb install -r Magisk-v27.0.apk
   adb shell am start -n com.topjohnwu.magisk/.ui.MainActivity
   ```
-  Tap **OK** on Magisk's **"Requires Additional Setup"** dialog when prompted — the Tonal will automatically reboot once to finalize `/data/adb` binaries.
-* After the reboot, verify persistent root works over ADB:
+  **Required, not optional:** when Magisk shows its **"Requires Additional Setup"** dialog, tap **OK**. Despite the dialog's name, this step installs Magisk's own files under `/data/adb/magisk`, which the boot scripts from Phase 3 depend on. Skip it and the daemon may never start on boot, even though root seems to work. The Tonal reboots once to finish.
+* After the reboot, verify persistent root works over ADB, and that the additional setup really ran:
   ```bash
   adb shell "su -c id"
   # Expect: uid=0(root) gid=0(root) context=u:r:magisk:s0
+  adb shell "su -c 'ls /data/adb/magisk'"
+  # Expect a list including busybox, magisk32 or magisk64, and util_functions.sh. "No such file or directory" means
+  # the additional setup didn't run: open Magisk on the Tonal again and accept the dialog.
   ```
   *(Note: Android 6.0 `adb shell` always exits `0` on the host even if the inner command fails, so always read the printed `uid=0(root)` line rather than relying solely on the shell return code.)*
 * **Fallback if booting with a plain patch that still has the stock Kiosk LockTask or unapproved ADB key:**
@@ -299,6 +302,21 @@ adb -s <TONAL_LAN_IP>:5555 shell am start -n com.termux/.app.TermuxActivity
 This automatically installs **Termux** (Android 5/6 legacy build), **Swonal Native Kiosk APK** (Standalone-First mode with embedded SQLite, `:53013` LAN Companion Web UI, and GeckoView ESR), **`librespot-aarch64`** (`99-swonal-librespot.sh`), and **`tonal-daemon`** (`98-swonal-daemon.sh`), and runs cleanly on macOS and Android 6.0 (handling `shasum`/`mktemp`/AppleDouble-free `tar`, preserving Termux's `3003` `inet` group during `su`, clearing expired Termux Android 5/6 `game.list`/`science.list` apt sources, propagating true remote exit codes, and detaching daemon/ADB restarts). Optionally pass `--server-url http://<SERVER_IP>:3000` only if pairing an external sync server.
 
 The installer also grants the Swonal Kiosk **permanent root in Magisk** (no prompt). The kiosk uses it to hand the motor between Swonal and the stock app and for its in-app updater. On every boot the kiosk hands the motor to the daemon only if the daemon is installed and **Application Settings → Admin & System → Take over motor on boot** is on (the default); otherwise it leaves stock Tonal alone and shows a notice. To go back to stock later, follow *Going back to stock Tonal by hand* in [SECURITY.md](SECURITY.md) (setting off, daemon boot scripts removed, `pm enable com.riptlabs.mcb.service` and `pm enable com.tonal.apps.machineclient2.beta`, then reboot).
+
+### Verify the Install Survives a Reboot (Required)
+
+Don't go on to use the motor until this passes. The installer can finish without errors while the boot scripts never run (most often because Magisk's **"Requires Additional Setup"** step in Phase 1 was skipped), and then nothing starts the daemon after a reboot.
+
+1. Reboot the Tonal (`adb reboot`), wait about 60 seconds, and reconnect ADB.
+2. Confirm Magisk ran the daemon's boot script:
+   ```bash
+   adb shell "su -c 'grep -a service.d /cache/magisk.log'"
+   # Expect a line ending in: service.d: exec [98-swonal-daemon.sh]
+   ```
+   No `exec [98-swonal-daemon.sh]` line means Magisk didn't run it: check `ls /data/adb/magisk` (Phase 1, step 5) and that `/data/adb/service.d/98-swonal-daemon.sh` exists and is executable. An `exec` line with no daemon running means the script ran and something inside it failed: read `/data/swonal/daemon.log`.
+3. Confirm the daemon answers: `http://<TONAL_LAN_IP>:8765/health` returns `"status": "ok"` (on the first start of a new daemon it can also ask for one power cycle to verify the motor firmware: see the verification note at the end of Phase 4).
+
+Don't work around a failure here by starting the daemon from another computer or a script of your own: fix the boot step, or the daemon won't be running the next time the Tonal starts on its own.
 
 ### Post-Install Hardening (Optional — Recommended Once Setup Is Complete)
 
