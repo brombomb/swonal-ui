@@ -564,7 +564,9 @@ class AutoAdjustRepositoryTest {
         awaitTrue("the retry run ended", timeoutMs = 10_000L) { (retry.get(repo) as kotlinx.coroutines.Job?)?.isActive != true }
         assertTrue(repo.autoWeightHeldForTest("u-sam"), "Sam's step is still held")
         assertEquals(lowestLb(), telemetry().targetWeightLb)
-        // The screen shows Sam: his records are read, and his step loads the first-time weight from them
+        // The screen shows Sam: his records are read, and his step loads the first-time weight from them. This repository
+        // isn't started, so the test runs the lifter-shown observer's body itself: its wiring to that observer isn't
+        // covered here
         repo.mirrorSessionStateForTest()
         assertEquals("u-sam", repo.uiStateFlow.value.activeUser?.id)
         runBlocking { repo.followActiveLifterForTest("u-sam") }
