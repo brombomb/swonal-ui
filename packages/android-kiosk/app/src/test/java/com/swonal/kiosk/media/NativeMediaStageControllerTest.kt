@@ -3,10 +3,9 @@ package com.swonal.kiosk.media
 import androidx.media3.ui.PlayerView
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.util.SecretCipher
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.runCurrent
-import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -14,9 +13,27 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import kotlin.coroutines.CoroutineContext
 
-@OptIn(ExperimentalCoroutinesApi::class)
 class NativeMediaStageControllerTest {
+
+    private val immediateDispatcher = object : CoroutineDispatcher() {
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            block.run()
+        }
+    }
+
+    private class ManualDispatcher : CoroutineDispatcher() {
+        private val queue = ArrayDeque<Runnable>()
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            queue.addLast(block)
+        }
+        fun runCurrent() {
+            while (queue.isNotEmpty()) {
+                queue.removeFirst().run()
+            }
+        }
+    }
 
     private lateinit var db: SwonalDatabase
     private lateinit var store: MediaSourceConfigStore
@@ -103,8 +120,7 @@ class NativeMediaStageControllerTest {
     }
 
     @Test
-    fun `video expands when weight is off and minimizes immediately for safety when weight engages`() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
+    fun `video expands when weight is off and minimizes immediately for safety when weight engages`() = runBlocking {
         val backend = FakeBackend()
         var weightEngaged = false
         val registry = MediaSourceRegistry(listOf(DirectStreamMediaSource(store)))
@@ -113,8 +129,8 @@ class NativeMediaStageControllerTest {
             configStore = store,
             backend = backend,
             isWeightEngaged = { weightEngaged },
-            mainDispatcher = dispatcher,
-            ioDispatcher = dispatcher
+            mainDispatcher = immediateDispatcher,
+            ioDispatcher = immediateDispatcher
         )
 
         val videoItem = MediaCatalogItem(
@@ -125,7 +141,6 @@ class NativeMediaStageControllerTest {
             playableUrl = "https://cdn.example.com/workout.mp4"
         )
         controller.playItem(videoItem, allowExpand = true)
-        runCurrent()
 
         assertTrue(controller.stateFlow.value.isActive)
         assertTrue(controller.stateFlow.value.isPlaying)
@@ -149,16 +164,15 @@ class NativeMediaStageControllerTest {
     }
 
     @Test
-    fun `queue advances on next, previous, and track end, and respects ducking`() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
+    fun `queue advances on next, previous, and track end, and respects ducking`() = runBlocking {
         val backend = FakeBackend()
         val registry = MediaSourceRegistry(listOf(DirectStreamMediaSource(store)))
         val controller = NativeMediaStageController(
             registry = registry,
             configStore = store,
             backend = backend,
-            mainDispatcher = dispatcher,
-            ioDispatcher = dispatcher
+            mainDispatcher = immediateDispatcher,
+            ioDispatcher = immediateDispatcher
         )
 
         val track1 = MediaCatalogItem(
@@ -177,7 +191,6 @@ class NativeMediaStageControllerTest {
         )
 
         controller.playItem(track1, queue = listOf(track1, track2))
-        runCurrent()
         assertEquals("a1", controller.stateFlow.value.currentItem?.id)
         assertFalse(controller.stateFlow.value.isExpanded)
 
@@ -189,14 +202,12 @@ class NativeMediaStageControllerTest {
 
         // Track ends -> auto-advances to track 2
         backend.activeListener?.onEnded()
-        runCurrent()
         assertEquals("a2", controller.stateFlow.value.currentItem?.id)
         assertEquals(1, controller.stateFlow.value.queueIndex)
 
         // Previous goes back to track 1 when position <= 3s
         backend.positionMs = 1_000L
         controller.previous()
-        runCurrent()
         assertEquals("a1", controller.stateFlow.value.currentItem?.id)
 
         // Clear error works cleanly
@@ -209,8 +220,8 @@ class NativeMediaStageControllerTest {
     }
 
     @Test
-    fun `retires previous stream before publishing replacement queue and catches prepareAndPlay errors`() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
+    fun `retires previous stream before publishing replacement queue and catches prepareAndPlay errors`() = runBlocking {
+        val dispatcher = ManualDispatcher()
         val backend = FakeBackend()
         val registry = MediaSourceRegistry(listOf(DirectStreamMediaSource(store)))
         val controller = NativeMediaStageController(
@@ -244,10 +255,10 @@ class NativeMediaStageControllerTest {
         )
 
         controller.playItem(itemA)
-        runCurrent()
+        dispatcher.runCurrent()
         assertEquals("a", controller.stateFlow.value.currentItem?.id)
 
-        // Start loading B1 (before runCurrent completes, A is stopped and stale onEnded must be ignored)
+        // Start loading B1 (before dispatcher.runCurrent() completes, A is stopped and stale onEnded must be ignored)
         backend.throwOnPrepare = IllegalStateException("DASH module not installed")
         controller.playItem(itemB1, queue = listOf(itemB1, itemB2))
         assertTrue(backend.stoppedCount >= 2)
@@ -255,7 +266,7 @@ class NativeMediaStageControllerTest {
         assertEquals("b1", controller.stateFlow.value.currentItem?.id)
 
         // Completing load surfaces prepareAndPlay error cleanly without crashing
-        runCurrent()
+        dispatcher.runCurrent()
         assertFalse(controller.stateFlow.value.isPlaying)
         assertFalse(controller.stateFlow.value.isExpanded)
         assertEquals("DASH module not installed", controller.stateFlow.value.error)

@@ -2,7 +2,7 @@ package com.swonal.kiosk.media
 
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.util.SecretCipher
-import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -55,7 +55,7 @@ class MediaSourcesTest {
             .build()
 
     @Test
-    fun `direct stream source infers HLS and MP4 metadata cleanly`() = runTest {
+    fun `direct stream source infers HLS and MP4 metadata cleanly`() = runBlocking {
         val source = DirectStreamMediaSource(store)
         assertTrue(source.isConfigured())
         assertTrue(source.canHandleUrl("https://cdn.example.com/live/master.m3u8"))
@@ -72,7 +72,7 @@ class MediaSourcesTest {
     }
 
     @Test
-    fun `youtube source parses piped search and resolves highest bitrate audio stream`() = runTest {
+    fun `youtube source parses piped search and resolves highest bitrate audio stream`() = runBlocking {
         store.updateYouTube("https://piped.example.com", audioOnly = true, newToken = "tok-yt")
         var seenAuthHeader: String? = null
         val client = stubClient { req ->
@@ -127,7 +127,7 @@ class MediaSourcesTest {
     }
 
     @Test
-    fun `youtube source enforces audioOnly even when bridge returns VIDEO kind`() = runTest {
+    fun `youtube source enforces audioOnly even when bridge returns VIDEO kind`() = runBlocking {
         store.updateYouTube("https://bridge.example.com", audioOnly = true)
         val client = stubClient { req ->
             if (req.url.encodedPath == "/streams/dQw4w9WgXcQ") {
@@ -142,7 +142,7 @@ class MediaSourcesTest {
     }
 
     @Test
-    fun `plex source sends X-Plex-Token in header, never in artwork URL, and rejects cross-origin queued items`() = runTest {
+    fun `plex source sends X-Plex-Token in header, never in artwork URL, and rejects cross-origin queued items`() = runBlocking {
         store.updatePlex("https://plex-a.example.com:32400", newToken = "plex-tok-xyz")
         var seenPlexHeader: String? = null
         val client = stubClient { req ->
@@ -202,7 +202,7 @@ class MediaSourcesTest {
     }
 
     @Test
-    fun `jellyfin source sends X-Emby-Token in header and resolves audio and video streams`() = runTest {
+    fun `jellyfin source sends X-Emby-Token in header and resolves audio and video streams`() = runBlocking {
         store.updateJellyfin("https://jellyfin.example.com:8920", userId = "user-1", newApiKey = "jf-key-999")
         var seenEmbyHeader: String? = null
         val client = stubClient { req ->

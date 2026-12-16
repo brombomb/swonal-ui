@@ -2,7 +2,7 @@ package com.swonal.kiosk.media
 
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.util.SecretCipher
-import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -35,7 +35,7 @@ class MediaSourceConfigStoreTest {
     }
 
     @Test
-    fun `encrypts tokens at rest and redacts them from view`() = runTest {
+    fun `encrypts tokens at rest and redacts them from view`() = runBlocking {
         store.updatePlex("https://plex.local:32400/", newToken = "plex-secret-123")
         store.updateJellyfin("https://jellyfin.local:8920/", userId = "u1", newApiKey = "jf-secret-456")
         store.updateYouTube("https://piped.example.com/", audioOnly = false, newToken = "yt-secret-789")
@@ -65,7 +65,7 @@ class MediaSourceConfigStoreTest {
     }
 
     @Test
-    fun `requires HTTPS for credentialed sources and allows unauthenticated HTTP`() = runTest {
+    fun `requires HTTPS for credentialed sources and allows unauthenticated HTTP`() = runBlocking {
         // Unauthenticated HTTP is permitted
         store.updatePlex("http://192.168.1.20:32400")
         assertEquals("http://192.168.1.20:32400", store.loadView().plexUrl)
@@ -89,7 +89,7 @@ class MediaSourceConfigStoreTest {
     }
 
     @Test
-    fun `refuses carrying saved credential to a different origin without replacement or clear`() = runTest {
+    fun `refuses carrying saved credential to a different origin without replacement or clear`() = runBlocking {
         store.updatePlex("https://plex-a.example.com:32400", newToken = "tok-a")
 
         // Changing origin while leaving token blank must fail
@@ -108,7 +108,7 @@ class MediaSourceConfigStoreTest {
     }
 
     @Test
-    fun `updateAll saves atomically and leaves all settings untouched on validation failure`() = runTest {
+    fun `updateAll saves atomically and leaves all settings untouched on validation failure`() = runBlocking {
         store.updateYouTube("https://piped.example.com", audioOnly = true, newToken = "yt-keep-me")
         store.updatePlex("https://plex.example.com:32400", newToken = "plex-keep-me")
 
@@ -131,7 +131,7 @@ class MediaSourceConfigStoreTest {
     }
 
     @Test
-    fun `rejects loopback and metadata URLs for SSRF safety and artwork`() = runTest {
+    fun `rejects loopback and metadata URLs for SSRF safety and artwork`() = runBlocking {
         assertThrows(IllegalArgumentException::class.java) {
             kotlinx.coroutines.runBlocking {
                 store.updatePlex("https://127.0.0.1:32400")
@@ -156,7 +156,7 @@ class MediaSourceConfigStoreTest {
     }
 
     @Test
-    fun `manages direct stream bookmarks with deduplication`() = runTest {
+    fun `manages direct stream bookmarks with deduplication`() = runBlocking {
         val first = store.addDirectBookmark("Lo-Fi Radio", "https://stream.example.com/lofi.m3u8", MediaKind.AUDIO)
         val second = store.addDirectBookmark("Gym TV", "https://tv.example.com/live.m3u8", MediaKind.VIDEO)
         val updatedFirst = store.addDirectBookmark("Lo-Fi HD", "https://stream.example.com/lofi.m3u8", MediaKind.AUDIO)
