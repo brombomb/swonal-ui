@@ -2411,6 +2411,9 @@ export function useSwonalState() {
         return 'set_changed';
       }
 
+      // Off the Tonal: the step's own weight (the one picked up); the motor only had its lowest. Worked out once, for
+      // the log and the workout summary's PR alike.
+      const loggedWeight = loggedWeightLb(activeExercise, currentStep, telemetry.target_weight_lb);
       const resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/sets`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -2418,10 +2421,10 @@ export function useSwonalState() {
           userId: activeUser.id,
           exerciseId: activeExercise.id,
           setNumber: currentStep?.setNumber ?? 1,
-          // Off the Tonal: the step's own weight (the one picked up), in standard; the motor only had its lowest.
+          // Off the Tonal: in standard (see loggedWeight).
           mode: isOffTonal(activeExercise) ? 'standard' : telemetry.profile_mode,
           modifierPct: isOffTonal(activeExercise) ? 0 : telemetry.modifier_pct,
-          weightLb: loggedWeightLb(activeExercise, currentStep, telemetry.target_weight_lb),
+          weightLb: loggedWeight,
           repsCompleted,
           rpe: rpe ?? null,
           // The step's rest; left out in a free lift (the kiosk then uses the lifter's Default Rest).
@@ -2458,13 +2461,13 @@ export function useSwonalState() {
         setTimeout(() => setLastPrBanner(null), 5000);
         const est1Rm =
           repsCompleted <= 1
-            ? telemetry.target_weight_lb
-            : Math.round(telemetry.target_weight_lb * (1 + repsCompleted / 30) * 10) / 10;
+            ? loggedWeight
+            : Math.round(loggedWeight * (1 + repsCompleted / 30) * 10) / 10;
         const prHit: SessionPrHit = {
           exerciseId: activeExercise.id,
           exerciseName: activeExercise.name,
           oneRepMaxEstLb: est1Rm,
-          maxWeightLb: telemetry.target_weight_lb,
+          maxWeightLb: loggedWeight,
         };
         // Kept per session: a workout whose finish failed keeps its PRs out of the next one's summary.
         sessionPrsRef.current = recordSessionPr(sessionPrsRef.current, sessionId, prHit);
@@ -2840,11 +2843,13 @@ export function useSwonalState() {
 
   useEffect(() => {
     autoLogCallbackRef.current = (setReps: number) => {
-      if (!activeTemplateName || !currentStep) return;
+      // Off the Tonal, a weight-off frame never logs a set: reps on the cables say nothing about it (an engage
+      // another client made), and the set's weight is the dumbbell's. The reps stay held; the lifter logs with Log.
+      if (!activeTemplateName || !currentStep || isOffTonal(activeExercise)) return;
       const reps = autoLogReps(setReps, currentStep.targetReps);
       if (reps != null) void logSetOnce(() => logCompletedSet(reps));
     };
-  }, [activeTemplateName, currentStep, logSetOnce, logCompletedSet]);
+  }, [activeTemplateName, currentStep, activeExercise, logSetOnce, logCompletedSet]);
 
   // Spotify Web Playback SDK (opt-in) — registers this browser as "Swonal Web Player"
   // when enabled. librespot ("Tonal Gym") remains the default without loading third-party DRM.

@@ -194,6 +194,33 @@ describe('Partner Work-In rotation weight for the routine step lifted next', () 
     }
   });
 
+  it("loads only the motor's lowest weight for an off-Tonal next step in an experimental mode, opted in or not", async () => {
+    await prisma.exercise.update({ where: { id: nextExerciseId }, data: { place: 'off-tonal' } });
+    const nextStep = { exerciseId: nextExerciseId, mode: 'bell_eccentric', modifierPct: 20, targetWeightLb: 40, targetReps: 8 };
+    try {
+      // Opted out: the step's mode is never sent (an off-Tonal step goes out in standard), so it is still the step the
+      // partner lifts next, not the logged set's 60 lb.
+      const { body } = await logSet({ nextStep });
+      expect(rotationWeights()).toEqual([
+        { type: 'set_weight', weight_lb: 5, profile: 'standard', modifier_pct: 0, require_disengaged: true },
+      ]);
+      expect(body.partnerRotation).toEqual({ rotatedToUserId: DEFAULT_USERS.USER_TWO_ID, targetWeightLb: 5 });
+      expect(rotatedBroadcast()?.exerciseId).toBe(nextExerciseId);
+      setExperimentalModesEnabled(true);
+      try {
+        await logSet({ nextStep });
+        expect(rotationWeights()).toEqual([
+          { type: 'set_weight', weight_lb: 5, profile: 'standard', modifier_pct: 0, require_disengaged: true },
+        ]);
+        expect(rotatedBroadcast()?.exerciseId).toBe(nextExerciseId);
+      } finally {
+        setExperimentalModesEnabled(false);
+      }
+    } finally {
+      await prisma.exercise.update({ where: { id: nextExerciseId }, data: { place: null } });
+    }
+  });
+
   it("loads only the motor's lowest weight after a set logged off the Tonal (its weight is a dumbbell's)", async () => {
     await prisma.exercise.update({ where: { id: loggedExerciseId }, data: { place: 'off-tonal' } });
     try {

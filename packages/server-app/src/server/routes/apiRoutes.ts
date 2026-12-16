@@ -1250,8 +1250,13 @@ const PUBLIC_USER_SELECT = {
         // Looked up above: a next step that isn't experimental is chosen (or not) whatever the opt-in. One whose lookup
         // failed gives way to the logged set; if that one's failed too, no weight goes out (below). Nor does a logged
         // set's experimental mode given way to after the owner opted out (the daemon would refuse it, and the previous
-        // lifter's weight would stay on).
-        let partnerStep = partnerLoadStep(parsed);
+        // lifter's weight would stay on). A next step done off the Tonal goes out in standard whatever its mode
+        // (rotationLoad), so the experimental gate is no reason to pass it over: it is chosen as a standard step.
+        const forPartner =
+          next && offTonalExercises.has(next.exerciseId)
+            ? { ...parsed, nextStep: { ...next, mode: 'standard' as const, modifierPct: 0 } }
+            : parsed;
+        let partnerStep = partnerLoadStep(forPartner);
         let gaveWay = false;
         if (failedLookups.has(partnerStep.exerciseId)) {
           partnerStep = loggedStep;

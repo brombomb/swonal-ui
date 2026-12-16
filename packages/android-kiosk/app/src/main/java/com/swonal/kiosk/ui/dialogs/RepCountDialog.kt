@@ -48,6 +48,11 @@ class RepCountDialog : BaseSwonalDialog() {
     private var weightDisplay: TextView? = null
     private var repsBox: LinearLayout? = null
     private var weightBox: LinearLayout? = null
+    /** The unit labels beside the two numbers: recolored with them when their box is the selected (accent) one. */
+    private var repsUnitLabel: TextView? = null
+    private var weightUnitLabel: TextView? = null
+    /** Says the weight's range when the number entered is outside it (Log Set is off then). */
+    private var weightHint: TextView? = null
     private var guardJob: Job? = null
 
     /** The prompt this dialog asks about (KioskEffect.ConfirmReps.promptId); kept in its arguments. */
@@ -109,7 +114,7 @@ class RepCountDialog : BaseSwonalDialog() {
             textSize = 15f
             typeface = SwonalFonts.interBold(requireContext())
             setTextColor(p.textMuted)
-        })
+        }.also { repsUnitLabel = it })
         if (askWeight) {
             // Reps and weight side by side; the keypad edits the one last tapped (outlined).
             val boxes = LinearLayout(requireContext()).apply {
@@ -140,12 +145,23 @@ class RepCountDialog : BaseSwonalDialog() {
                 textSize = 15f
                 typeface = SwonalFonts.interBold(requireContext())
                 setTextColor(p.textMuted)
-            })
+            }.also { weightUnitLabel = it })
             boxes.addView(displayBox)
             boxes.addView(weightRow)
             repsBox = displayBox
             weightBox = weightRow
             root.addView(boxes)
+            weightHint = TextView(requireContext()).apply {
+                text = weightRangeHint(arguments?.getString(ARG_UNIT).orEmpty())
+                textSize = 13f
+                setTextColor(p.warningText)
+                visibility = View.GONE
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(12) }
+            }
+            root.addView(weightHint)
         } else {
             root.addView(displayBox)
         }
@@ -258,18 +274,14 @@ class RepCountDialog : BaseSwonalDialog() {
 
     private fun unitLabel(): String = if (Units.isKg(arguments?.getString(ARG_UNIT).orEmpty())) "KG" else "LB"
 
-    /** The prefilled weight, as a whole number in the lifter's unit. */
+    /** The prefilled weight, as a whole number in the lifter's unit, within the range a set can be logged at. */
     private fun suggestedWeightText(): String {
         val lb = arguments?.getDouble(ARG_SUGGESTED_WEIGHT_LB, Units.MIN_WEIGHT_LB) ?: Units.MIN_WEIGHT_LB
-        val shown = Units.formatDisplayWeight(lb, arguments?.getString(ARG_UNIT).orEmpty())
-        return Math.round(shown).toString()
+        return prefillWeight(lb, arguments?.getString(ARG_UNIT).orEmpty()).toString()
     }
 
-    /** The weight entered, in lb (on the dial's 0.5 lb grid, 5-200 lb), or null if none is. */
-    private fun enteredWeightLb(): Double? {
-        val shown = parseEnteredWeight(weightText) ?: return null
-        return Units.parseDisplayWeightToLb(shown.toDouble(), arguments?.getString(ARG_UNIT).orEmpty())
-    }
+    /** The weight entered, in lb (on the dial's 0.5 lb grid), or null if none is or it is outside 5-200 lb. */
+    private fun enteredWeightLb(): Double? = enteredWeightLb(weightText, arguments?.getString(ARG_UNIT).orEmpty())
 
     private fun selectBox(weight: Boolean) {
         editingWeight = weight
@@ -300,18 +312,26 @@ class RepCountDialog : BaseSwonalDialog() {
     private fun refreshDraft() {
         draftDisplay.text = if (draftText.isEmpty()) "0" else draftText
         weightDisplay?.text = if (weightText.isEmpty()) "0" else weightText
-        val weightOk = weightDisplay == null || parseEnteredWeight(weightText) != null
+        // A number outside the range a set can be logged at is refused, with the range shown, never changed to fit it.
+        val weightOk = weightDisplay == null || enteredWeightLb() != null
+        weightHint?.visibility = if (weightDisplay != null && parseEnteredWeight(weightText) != null && !weightOk) View.VISIBLE else View.GONE
         val valid = SetRepsPolicy.parseEnteredReps(draftText) != null && weightOk
         logButton.isEnabled = valid
         logButton.alpha = if (valid) 1f else 0.4f
         val d = resources.displayMetrics.density
         val p = palette
-        // The box the keypad edits is outlined; the other one is plain.
+        // The box the keypad edits is filled with the accent, its number and unit in the accent's text color; the
+        // other one is plain.
         if (weightDisplay != null) {
             repsBox?.background = if (editingWeight) p.elevatedPillDrawable(d, 14f, p.borderTopHighlight, interactive = true)
             else p.accentPillDrawable(d, 14f, interactive = false)
             weightBox?.background = if (editingWeight) p.accentPillDrawable(d, 14f, interactive = false)
             else p.elevatedPillDrawable(d, 14f, p.borderTopHighlight, interactive = true)
+            val repsSelected = !editingWeight
+            draftDisplay.setTextColor(if (repsSelected) p.accentTextColor else p.textPrimary)
+            repsUnitLabel?.setTextColor(if (repsSelected) p.accentTextColor else p.textMuted)
+            weightDisplay?.setTextColor(if (editingWeight) p.accentTextColor else p.textPrimary)
+            weightUnitLabel?.setTextColor(if (editingWeight) p.accentTextColor else p.textMuted)
         }
     }
 
@@ -347,6 +367,35 @@ class RepCountDialog : BaseSwonalDialog() {
 
         /** A weight as entered (whole numbers in the lifter's unit), or null for blank or 0. */
         internal fun parseEnteredWeight(text: String): Int? = text.trim().toIntOrNull()?.takeIf { it >= 1 }
+
+        /**
+         * The weight [text] (whole numbers in [unit]) logs at, in lb on the dial's 0.5 lb grid, or null when none is
+         * entered or it falls outside the range a set can be logged at (5-200 lb): refused, never changed to fit.
+         */
+        internal fun enteredWeightLb(text: String, unit: String): Double? {
+            val shown = parseEnteredWeight(text) ?: return null
+            val rawLb = if (Units.isKg(unit)) shown * Units.KG_TO_LB else shown.toDouble()
+            val lb = kotlin.math.round(rawLb * 2.0) / 2.0 // as Units.parseDisplayWeightToLb, without its clamp
+            return lb.takeIf { it >= Units.MIN_WEIGHT_LB && it <= Units.MAX_WEIGHT_LB }
+        }
+
+        /** The lowest and highest whole numbers in [unit] that [enteredWeightLb] takes. */
+        private fun wholeWeightRange(unit: String): IntRange {
+            val ok = (1..999).filter { enteredWeightLb(it.toString(), unit) != null }
+            return ok.first()..ok.last()
+        }
+
+        /** Shown under the boxes when the weight entered is outside [wholeWeightRange], e.g. "Enter 5 to 200 LB.". */
+        internal fun weightRangeHint(unit: String): String {
+            val range = wholeWeightRange(unit)
+            return "Enter ${range.first} to ${range.last} ${if (Units.isKg(unit)) "KG" else "LB"}."
+        }
+
+        /** The prefill for [lb]: rounded to a whole number in [unit], within [wholeWeightRange] so it can be logged. */
+        internal fun prefillWeight(lb: Double, unit: String): Int {
+            val range = wholeWeightRange(unit)
+            return Math.round(Units.formatDisplayWeight(lb, unit)).toInt().coerceIn(range.first, range.last)
+        }
 
         /** [text] after keypad [key] ("Clear", "⌫" or a digit); a digit replaces a prefill not yet edited. */
         internal fun editedText(text: String, key: String, replaceOnNextDigit: Boolean): String = when (key) {

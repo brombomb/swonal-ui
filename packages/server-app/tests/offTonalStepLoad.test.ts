@@ -116,7 +116,24 @@ describe("the web client's own weight controls off the Tonal", () => {
   });
 
   it("logs a set at the step's own weight, in standard", () => {
-    expect(hook).toContain('weightLb: loggedWeightLb(activeExercise, currentStep, telemetry.target_weight_lb),');
+    expect(hook).toContain('const loggedWeight = loggedWeightLb(activeExercise, currentStep, telemetry.target_weight_lb);');
+    expect(hook).toContain('weightLb: loggedWeight,');
     expect(hook).toContain("mode: isOffTonal(activeExercise) ? 'standard' : telemetry.profile_mode,");
+  });
+
+  it("works out the workout summary's PR from the weight logged, not the motor's", () => {
+    const start = hook.indexOf('if (result.newPr) {');
+    expect(start).toBeGreaterThanOrEqual(0);
+    const pr = hook.slice(start, hook.indexOf('sessionPrsRef.current = recordSessionPr(', start));
+    expect(pr).not.toContain('telemetry.target_weight_lb');
+    expect(pr).toContain('maxWeightLb: loggedWeight,');
+  });
+
+  it('never auto-logs a set off the Tonal on a weight-off frame (cable reps say nothing about it)', () => {
+    const start = hook.indexOf('autoLogCallbackRef.current = (setReps: number) => {');
+    expect(start).toBeGreaterThanOrEqual(0);
+    const effect = hook.slice(start, hook.indexOf('\n  }, [', start) + 120);
+    expect(effect).toMatch(/if \(!activeTemplateName \|\| !currentStep \|\| isOffTonal\(activeExercise\)\) return;/);
+    expect(effect).toMatch(/\}, \[[^\]]*\bactiveExercise\b[^\]]*\]\);/);
   });
 });

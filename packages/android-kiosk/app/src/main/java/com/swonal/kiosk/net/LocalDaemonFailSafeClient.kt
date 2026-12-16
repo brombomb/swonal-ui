@@ -311,6 +311,22 @@ class LocalDaemonFailSafeClient(
     /** The socket an off-Tonal value last went out on (guarded by [expectationLock]): see [sendHoldOnce]. */
     private var offTonalSentOn: WebSocket? = null
 
+    /**
+     * Whether the kiosk shows an off-Tonal exercise now (set by the repository before [start]; lock-free, it only reads
+     * the UI state). Read before the off-Tonal hold is first replayed on each socket ([offTonalHeldForReplayLocked]),
+     * so a new client (a kiosk process after a restart) whose repository hasn't set the hold yet never sends a
+     * cleared one first while such an exercise shows: the daemon, which keeps the hold across a kiosk restart, would
+     * let a button press engage until the repository's first frame set it again.
+     */
+    @Volatile
+    var offTonalShownCheck: (() -> Boolean)? = null
+
+    /** Under [expectationLock]: the off-Tonal hold to replay, set first if the exercise shown now is off-Tonal. */
+    private fun offTonalHeldForReplayLocked(): Boolean {
+        if (!offTonalHeld && runCatching { offTonalShownCheck?.invoke() }.getOrNull() == true) offTonalHeld = true
+        return offTonalHeld
+    }
+
     private fun safeLoopbackBaseUrl(): String =
         SwonalPreferences.normalizeLoopbackDaemonUrl(daemonBaseUrlProvider())
 
@@ -391,8 +407,9 @@ class LocalDaemonFailSafeClient(
                 if (buttonEngageHeld && ws.send(SwonalJson.encodeToString(holdButtonEngagePayload(true)))) {
                     holdSentOn = ws
                 }
-                // The off-Tonal step hold likewise: a set one at once, a cleared one on the first pong or frame.
-                if (offTonalHeld && ws.send(SwonalJson.encodeToString(offTonalStepPayload(true)))) {
+                // The off-Tonal step hold likewise: a set one at once, a cleared one on the first pong or frame. Set from
+                // the exercise shown first, so a new client never replays a cleared one while an off-Tonal move shows.
+                if (offTonalHeldForReplayLocked() && ws.send(SwonalJson.encodeToString(offTonalStepPayload(true)))) {
                     offTonalSentOn = ws
                 }
                 // Counted afresh: pongs answer this socket's pings only.
@@ -461,7 +478,7 @@ class LocalDaemonFailSafeClient(
         private fun sendHoldOnce(ws: WebSocket) {
             synchronized(expectationLock) {
                 if (holdSentOn !== ws && sendOn(ws, holdButtonEngagePayload(buttonEngageHeld))) holdSentOn = ws
-                if (offTonalSentOn !== ws && sendOn(ws, offTonalStepPayload(offTonalHeld))) offTonalSentOn = ws
+                if (offTonalSentOn !== ws && sendOn(ws, offTonalStepPayload(offTonalHeldForReplayLocked()))) offTonalSentOn = ws
             }
         }
 

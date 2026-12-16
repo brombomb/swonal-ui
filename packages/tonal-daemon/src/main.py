@@ -28,6 +28,7 @@ from src.mode_switcher import ModeSwitcher
 from src.motor_bridge import (
     ButtonEngageHeld,
     DisengageNotConfirmedError,
+    HELD_PRESS_NOT_CONFIRMED_OFF,
     LinkLostDuringBringUpError,
     MAX_DECLARATION_OWNER_LEN,
     MotorBridge,
@@ -174,11 +175,27 @@ async def handle_ble_event(event: dict) -> None:
             # step's weight. OFF_TONAL_STEP: an app shows a step done off the Tonal
             # (off_tonal_step): nothing should engage. toggle_resistance has already tried to send
             # a disengage (the board latches a button-2 press on by itself). Tell every client why
-            # nothing engaged.
-            logger.warning("Button engage refused: %s", exc)
-            refusal = {"type": "safety_event", "reason": exc.code, "source": "button"}
-            refusal.update(exc.safety_event_fields())
-            refusal["message"] = str(exc)
+            # nothing engaged. If that disengage wasn't confirmed, the weight may be on (FAULT):
+            # that is what every client is told instead (HELD_PRESS_NOT_CONFIRMED_OFF, which no app
+            # takes for a held press, so each shows a cutout), with the hold's reason in held_reason.
+            if exc.disengage_failed:
+                logger.critical("Button engage refused, but its disengage was NOT confirmed: %s", exc)
+                refusal = {
+                    "type": "safety_event",
+                    "reason": HELD_PRESS_NOT_CONFIRMED_OFF,
+                    "source": "button",
+                    "held_reason": exc.code,
+                }
+                refusal.update(exc.safety_event_fields())
+                refusal["message"] = (
+                    "A handle button press was refused (%s), but the motor board has not "
+                    "confirmed the weight off: it may still be on." % exc
+                )
+            else:
+                logger.warning("Button engage refused: %s", exc)
+                refusal = {"type": "safety_event", "reason": exc.code, "source": "button"}
+                refusal.update(exc.safety_event_fields())
+                refusal["message"] = str(exc)
             refusal["timestamp"] = time.time()
             await _broadcast_payload(json.dumps(refusal))
         except Exception as exc:  # e.g. motor board link lost: refused, weight_enabled unchanged

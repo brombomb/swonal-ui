@@ -21,9 +21,12 @@ object OffTonal {
     const val MOTOR_STAYS_AT_LOWEST =
         "This move is done off the Tonal, so the motor stays at its lowest weight. Log the weight you used with Complete Set."
 
-    /** Another app turned the weight on with a load on an off-Tonal exercise: the kiosk turned it off again. */
-    const val WEIGHT_TURNED_OFF =
-        "This move is done off the Tonal, so the weight was turned off. Log your reps and the weight you used with Complete Set."
+    /**
+     * Another app turned the weight on on an off-Tonal exercise: the kiosk is turning it off (sent, not yet confirmed;
+     * the dial shows the weight on until a frame reads it off).
+     */
+    const val WEIGHT_TURNING_OFF =
+        "This move is done off the Tonal, so the kiosk is turning the weight off. Log your reps and the weight you used with Complete Set."
 
     /** The daemon held a handle / bar button engage (`safety_event` OFF_TONAL_STEP). */
     const val BUTTON_HELD_MESSAGE = "This move is done off the Tonal, so the handle buttons don't turn the weight on."
@@ -43,13 +46,14 @@ object OffTonal {
 
     /**
      * The dial's centre for [exercise] ([step] of a routine, or a Free Lift when null; [accessory] the attachment it
-     * uses, [unit] the lifter's, [autoAdjust] their Auto-Adjust setting), or null when it is done on the Tonal (the
+     * uses, [unit] the lifter's, [autoAdjust] the shown lifter's own Auto-Adjust setting, null while it isn't known
+     * yet, e.g. just after a lifter switch, which counts as on), or null when it is done on the Tonal (the
      * dial shows the motor as usual). The step's weight to pick up ("25" over "TARGET LB"); on a Bodyweight move, a
      * step with no weight, or an AUTO step with Auto-Adjust on (its stored weight is only the builder's placeholder,
      * [stepWeightToPickUp]), its rep goal ("10" over "TARGET REPS"); else [NO_TARGET] over "LOG WHEN DONE".
      * Bodyweight is the rule the "Done off the Tonal" card uses to ask for reps only.
      */
-    fun dialTarget(exercise: Exercise?, step: RoutineStep?, accessory: String?, unit: String, autoAdjust: Boolean): DialTarget? {
+    fun dialTarget(exercise: Exercise?, step: RoutineStep?, accessory: String?, unit: String, autoAdjust: Boolean?): DialTarget? {
         if (exercise == null || !isOffTonal(exercise)) return null
         val routineStep = step?.takeIf { it.exerciseId == exercise.id }
         val bodyweight = accessory.equals(Accessories.BODYWEIGHT, ignoreCase = true)

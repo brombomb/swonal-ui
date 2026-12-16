@@ -7273,7 +7273,8 @@ async def test_held_press_stays_possibly_on_without_fresh_telemetry_after_its_wr
     """The disengage write returns, but no board telemetry follows it: nothing confirms the
     latch off. A WEIGHT OFF sent meanwhile (past the lock) returns too and still leaves the
     weight possibly on; the bridge ends in FAULT with weight_enabled True (the watchdog and
-    WEIGHT OFF keep retrying), and the refusal is still broadcast."""
+    WEIGHT OFF keep retrying), and the press is broadcast as HELD_PRESS_NOT_CONFIRMED_OFF (the
+    weight may be on), not as the hold's refusal."""
     log: list = []
     bridge, first, _gate = _link_bridge_with_reconnect(monkeypatch, tmp_path, log)
     broadcasts = _capture_broadcasts(monkeypatch, bridge)
@@ -7301,7 +7302,8 @@ async def test_held_press_stays_possibly_on_without_fresh_telemetry_after_its_wr
         ]
         assert bridge.state == "FAULT"
         assert bridge.weight_enabled is True
-        assert [b.get("reason") for b in broadcasts] == ["STEP_LOAD_PENDING", None]
+        assert [b.get("reason") for b in broadcasts] == ["HELD_PRESS_NOT_CONFIRMED_OFF", None]
+        assert broadcasts[0]["held_reason"] == "STEP_LOAD_PENDING"
 
         first.sends_samples = True
         await bridge.disable_resistance()  # WEIGHT OFF retries it
@@ -8695,10 +8697,16 @@ async def test_held_press_disengage_never_undoes_an_app_engage_that_came_first(m
 
 
 @pytest.mark.asyncio
-async def test_held_press_disengage_failure_still_reports_the_refusal(monkeypatch):
+@pytest.mark.parametrize("hold", ["STEP_LOAD_PENDING", "OFF_TONAL_STEP"])
+async def test_held_press_disengage_failure_is_reported_as_possibly_on_not_as_a_refusal(
+    monkeypatch, hold
+):
     """The disengage write fails (EIO) after a press that came while the weight was off: the
-    latch may still be on, so the bridge goes to FAULT with the weight reported possibly on, the
-    refusal and the press are still broadcast, and the heartbeat watchdog retries the disengage."""
+    latch may still be on, so the bridge goes to FAULT with the weight reported possibly on, and
+    the press is broadcast as HELD_PRESS_NOT_CONFIRMED_OFF (a reason no app treats as a held
+    press, so they show a cutout), never as the hold's own reason, which apps take as "nothing
+    engaged". The hold's reason rides along as held_reason. The heartbeat watchdog retries the
+    disengage."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     log: list = []
     ctrl = LinkFakeController("ctrl", log)
@@ -8715,14 +8723,22 @@ async def test_held_press_disengage_failure_still_reports_the_refusal(monkeypatc
 
         real_disable = ctrl.disable_resistance
         ctrl.disable_resistance = disable_eio
-        bridge.set_button_engage_hold(True)
+        if hold == "OFF_TONAL_STEP":
+            bridge.set_off_tonal_step(True)
+        else:
+            bridge.set_button_engage_hold(True)
         assert bridge.weight_enabled is False
         mark = len(log)
         await daemon_main.handle_ble_event(dict(HANDLE_TOGGLE))
         assert _motor_writes(log, "ctrl", mark) == ["disable_resistance"]
         assert bridge.state == "FAULT"
         assert bridge.weight_enabled is True  # not confirmed off: /health must not say off
-        assert [b.get("reason") for b in broadcasts] == ["STEP_LOAD_PENDING", None]
+        assert [b.get("reason") for b in broadcasts] == ["HELD_PRESS_NOT_CONFIRMED_OFF", None]
+        event = broadcasts[0]
+        assert event["type"] == "safety_event"
+        assert event["source"] == "button"
+        assert event["held_reason"] == hold
+        assert "may still be on" in event["message"]
         assert broadcasts[1]["type"] == "handle_event"
 
         ctrl.disable_resistance = real_disable

@@ -72,6 +72,8 @@ class OffTonalDialTest {
         assertEquals(OffTonal.DialTarget("12", "TARGET REPS"), OffTonal.dialTarget(curl, auto, Accessories.HANDLES, "LB", autoAdjust = true))
         // Auto-Adjust off: an AUTO item loads (on the Tonal) and asks for its stored weight, as a fixed step does.
         assertEquals(OffTonal.DialTarget("45", "TARGET LB"), OffTonal.dialTarget(curl, auto, Accessories.HANDLES, "LB", autoAdjust = false))
+        // The lifter's setting not read yet (just after a switch): the rep goal, never the placeholder as a weight.
+        assertEquals(OffTonal.DialTarget("12", "TARGET REPS"), OffTonal.dialTarget(curl, auto, Accessories.HANDLES, "LB", autoAdjust = null))
         // The card's prefill reads the same rule; a setting not known yet counts as on.
         assertNull(OffTonal.stepWeightToPickUp(auto, autoAdjust = true))
         assertNull(OffTonal.stepWeightToPickUp(auto, autoAdjust = null))

@@ -1066,6 +1066,14 @@ describe('heldButtonEngageNotice', () => {
     expect(heldButtonEngageNotice({ reason: 'OFF_TONAL_STEP' }, 'HANDLES')).toBe(OFF_TONAL_STEP_NOTICE);
   });
 
+  it("leaves a held press whose disengage the daemon couldn't confirm to the cutout banner (the weight may be on)", () => {
+    for (const held of ['OFF_TONAL_STEP', 'STEP_LOAD_PENDING', 'ACCESSORY_PENDING']) {
+      expect(
+        heldButtonEngageNotice({ reason: 'HELD_PRESS_NOT_CONFIRMED_OFF', held_reason: held, message: 'may still be on' } as never, 'HANDLES')
+      ).toBeNull();
+    }
+  });
+
   it('leaves real cutouts to the cutout banner', () => {
     for (const reason of ['BAR_TILT_CUTOUT', 'SAFETY_CUTOUT', 'INACTIVITY_CUTOUT', undefined]) {
       expect(heldButtonEngageNotice({ reason, message: 'cut' }, 'BAR')).toBeNull();

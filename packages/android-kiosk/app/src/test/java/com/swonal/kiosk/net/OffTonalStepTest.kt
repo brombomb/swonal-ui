@@ -116,7 +116,9 @@ class OffTonalStepTest {
         val motor: MockMotor,
         /** While set, the daemon streams a telemetry frame every 40 ms (the real one streams ~30 a second). */
         val streaming: AtomicBoolean,
-        private val daemonSocket: AtomicReference<WebSocket?>
+        private val daemonSocket: AtomicReference<WebSocket?>,
+        /** While set, the daemon answers nothing: its socket and its HTTP WEIGHT OFF are refused (503). */
+        val daemonRefusing: AtomicBoolean
     ) {
         fun commands(type: String): List<JsonObject> = synchronized(wsCommands) {
             wsCommands.filter { it["type"]?.jsonPrimitive?.content == type }
@@ -194,7 +196,8 @@ class OffTonalStepTest {
         }
     }
 
-    private fun withRepo(body: suspend Harness.() -> Unit) {
+    /** [daemonUp] false: no daemon answers at all (a kiosk with no motor), from the start. */
+    private fun withRepo(daemonUp: Boolean = true, body: suspend Harness.() -> Unit) {
         val tempDir = Files.createTempDirectory("swonal-off-tonal-test-").toFile()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val prefsStore = MemoryPrefs()
@@ -208,6 +211,7 @@ class OffTonalStepTest {
         val motor = MockMotor()
         val streaming = AtomicBoolean(true)
         val daemonSocket = AtomicReference<WebSocket?>(null)
+        val daemonRefusing = AtomicBoolean(!daemonUp)
         val openSockets = AtomicInteger(0)
         val socketListener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -249,6 +253,7 @@ class OffTonalStepTest {
         daemon.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.path.orEmpty()
+                if (daemonRefusing.get()) return MockResponse().setResponseCode(503)
                 if (path == "/ws") return MockResponse().withWebSocketUpgrade(socketListener)
                 if (path == "/api/motor/disable") motor.enabled = false
                 return MockResponse().setResponseCode(200).setBody("{}")
@@ -299,8 +304,8 @@ class OffTonalStepTest {
                 }
                 repo.refreshAppState()
                 repo.start()
-                withTimeout(15_000) { while (!repo.localDaemon.connected.value) delay(20) }
-                val harness = Harness(repo, messages, effects, wsCommands, motor, streaming, daemonSocket)
+                if (daemonUp) withTimeout(15_000) { while (!repo.localDaemon.connected.value) delay(20) }
+                val harness = Harness(repo, messages, effects, wsCommands, motor, streaming, daemonSocket, daemonRefusing)
                 assertEquals(
                     listOf(true, true),
                     listOf("Dumbbell Curl", "Push-Up").map { name -> OffTonal.isOffTonal(repo.uiStateFlow.value.exercises.first { it.name == name }) },
@@ -382,7 +387,7 @@ class OffTonalStepTest {
         motor.weightLb = 60.0
         motor.enabled = true
         awaitTrue("the kiosk turns the weight off") { commands("disable_weight").isNotEmpty() && !motor.enabled }
-        awaitTrue("and says why") { messages.contains(OffTonal.WEIGHT_TURNED_OFF) }
+        awaitTrue("and says why") { messages.contains(OffTonal.WEIGHT_TURNING_OFF) }
         awaitTrue("then puts the lowest weight back") { motor.weightLb == 5.0 }
     }
 
@@ -610,6 +615,80 @@ class OffTonalStepTest {
         clearCommands()
         closeDaemonSocket()
         awaitTrue("the kiosk reconnects and sends the hold again") { offTonalHolds().firstOrNull() == true }
+    }
+
+    @Test
+    fun `a held press whose disengage the daemon couldn't confirm is a cutout, not a notice`() = withRepo {
+        startRoutine("Dumbbell Curl" to 40.0)
+        val shown = messagesFrom {
+            daemonSends(
+                """{"type":"safety_event","reason":"HELD_PRESS_NOT_CONFIRMED_OFF","source":"button",""" +
+                    """"held_reason":"OFF_TONAL_STEP","message":"may still be on","timestamp":1}"""
+            )
+            daemonSends("""{"type":"handle_event","action":"toggle_weight","source":"ble"}""")
+        }
+        assertFalse(shown.contains(OffTonal.BUTTON_HELD_MESSAGE), "never the 'nothing engaged' notice: $shown")
+        awaitTrue("the cutout banner shows") { repo.uiStateFlow.value.safetyEvent?.reason == "HELD_PRESS_NOT_CONFIRMED_OFF" }
+    }
+
+    @Test
+    fun `turning off another app's load says the kiosk is turning it off, and warns when no route took the WEIGHT OFF`() = withRepo {
+        startRoutine("Dumbbell Curl" to 40.0)
+        // The daemon stops answering (its socket and its HTTP WEIGHT OFF), just after a frame read 60 lb engaged.
+        streaming.set(false)
+        daemonRefusing.set(true)
+        closeDaemonSocket()
+        awaitTrue("the daemon link is down") { !repo.localDaemon.connected.value }
+        messages.clear()
+        repo.handleLocalTelemetryFrame(com.swonal.kiosk.model.TelemetryFrame(weightEnabled = true, targetWeightLb = 60.0))
+        awaitTrue("says it is turning the weight off, not that it was") { messages.contains(OffTonal.WEIGHT_TURNING_OFF) }
+        awaitTrue("and that WEIGHT OFF may not have worked: ${messages.toList()}") { messages.contains(WEIGHT_OFF_UNANSWERED) }
+    }
+
+    @Test
+    fun `the lowest weight left engaged on an off-Tonal step is turned off once a refused press has had its time`() = withRepo {
+        repo.offTonalLowestEngagedGraceMs = 1_500L
+        startRoutine("Dumbbell Curl" to 40.0)
+        awaitTrue("the motor is at the lowest weight") { motor.weightLb == 5.0 }
+        clearCommands()
+        // An app's own Weight On at the lowest weight (a home server's web page showing a Tonal move): no daemon
+        // disengage follows it, as one does a refused handle press.
+        motor.enabled = true
+        delay(600)
+        assertEquals(emptyList<JsonObject>(), commands("disable_weight"), "not at once: a refused press's latch is the daemon's")
+        awaitTrue("turned off once the grace has run") { commands("disable_weight").isNotEmpty() && !motor.enabled }
+    }
+
+    @Test
+    fun `a new kiosk showing an off-Tonal move sends the hold set first, never a cleared one before it`() = withRepo {
+        // A fresh repository and daemon client (a kiosk process after a restart), the curl shown from the start.
+        assertTrue(repo.offTonalShown())
+        awaitTrue("a hold went out") { offTonalHolds().isNotEmpty() }
+        assertEquals(true, offTonalHolds().first(), "${offTonalHolds()}")
+    }
+
+    @Test
+    fun `with no motor at all, reps entered with the rep buttons still log an off-Tonal set`() = withRepo(daemonUp = false) {
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(
+                id = "", userId = "u-alex", name = "No Tonal",
+                blocks = listOf(
+                    WorkoutBlock(blockType = "STRAIGHT_SET", restSeconds = 60, items = listOf(WorkoutBlockItem(exerciseId = exerciseId("Dumbbell Curl"), sets = 1, targetReps = 10, targetWeightLb = 40.0))),
+                    WorkoutBlock(blockType = "STRAIGHT_SET", restSeconds = 60, items = listOf(WorkoutBlockItem(exerciseId = exerciseId("Bench Press"), sets = 1, targetReps = 10, targetWeightLb = 45.0)))
+                )
+            )
+        )
+        awaitTrue("the routine started") {
+            repo.uiStateFlow.value.routineSteps.size == 2 && repo.uiStateFlow.value.sessionState.activeSessionId != null &&
+                repo.uiStateFlow.value.activeExercise?.name == "Dumbbell Curl"
+        }
+        repeat(8) { assertTrue(repo.adjustSetReps(1)) }
+        repo.logCompletedSet()
+        awaitTrue("logged: ${messages.toList()}") { runBlocking { setsLogged().size } == 1 }
+        val set = setsLogged().single()
+        assertEquals(8, set.repsCompleted)
+        assertEquals(40.0, set.weightLb, "the weight the card would prefill (the step's), never a motor's")
+        assertEquals("standard", set.mode)
     }
 
     companion object {

@@ -232,6 +232,25 @@ describe('expect_accessory with a daemon link', () => {
       ]);
     });
 
+    it("gets a safety cutout for a held press whose disengage the daemon couldn't confirm (the weight may be on)", async () => {
+      const published = vi.spyOn(homeAssistantBus, 'publishSessionEvent').mockResolvedValue(undefined as never);
+      daemonSocket!.send(
+        JSON.stringify({
+          type: 'safety_event',
+          reason: 'HELD_PRESS_NOT_CONFIRMED_OFF',
+          held_reason: 'OFF_TONAL_STEP',
+          source: 'button',
+          timestamp: 1,
+        })
+      );
+      await until('relayed', () =>
+        client.got.some((m) => m.type === 'safety_event' && m.reason === 'HELD_PRESS_NOT_CONFIRMED_OFF')
+      );
+      expect(published.mock.calls).toEqual([
+        ['safety_cutout', expect.objectContaining({ reason: 'HELD_PRESS_NOT_CONFIRMED_OFF' })],
+      ]);
+    });
+
   });
 
   it("leaves whose declaration a clear removes to the daemon: forwards every owned clear, with its request id", async () => {
