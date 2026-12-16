@@ -3,6 +3,7 @@ import { prisma } from '../db';
 import { effectiveSides } from '../utils/exerciseFields';
 import { clampAssistedReps } from '../setVolume';
 import { estimateOneRepMaxLb, formatWeight, WeightUnit } from '../utils/units';
+import { exercisesWithChangedSets, LIVE_SESSION, LIVE_SET } from './historyEdits';
 import {
   computeOverloadSuggestion,
   OVERLOAD_RECENT_SET_COUNT,
@@ -101,7 +102,8 @@ const NOTES = {
   records:
     'A new record = a set (1+ reps) that beat every earlier set of that exercise by estimated 1RM ' +
     '(Epley: weight x (1 + reps/30)) and/or by weight; ties don\'t count. "before" includes a stored record ' +
-    'older than the workout (e.g. seeded). firstTime = first logged sets of that exercise, not compared with anything.',
+    'older than the workout (e.g. seeded) unless the lifter deleted or edited a set of that exercise. firstTime = first logged ' +
+    'sets of that exercise, not compared with anything. Workouts and sets deleted in History are left out everywhere.',
   nextWeight: `appRule is the app's simple rule (same as the kiosk "+5 lb ready" hint and GET /api/overload), as of right after that workout: ${OVERLOAD_RULE_TEXT} It is a hint, not a coaching verdict. current=false means the exercise was done again later, so the hint has moved on.`,
   targets:
     'targetReps/targetWeight come from the routine. planSource says how sure that is: set (stored with the set), ' +
@@ -370,26 +372,33 @@ export async function getWorkoutHistory(params: {
   const since = params.sinceDate !== undefined ? parseSinceDate(params.sinceDate) : null;
   if (params.sinceDate !== undefined && !since) throw new Error(`Invalid sinceDate "${params.sinceDate}": ${SINCE_DATE_FORMS}`);
 
+  // Workouts and sets deleted in a kiosk's History stay stored for sync; they never count here. A
+  // workout is listed only with a live set of this lifter's (a set without a lifter is the owner's,
+  // as in isLifters): a partner's sets alone would leave it with none to show.
   const sessions = await prisma.workoutSession.findMany({
     where: {
       userId: user.id,
-      setLogs: { some: {} },
+      ...LIVE_SESSION,
+      setLogs: { some: { deletedAtMs: null, OR: [{ userId: user.id }, { userId: null }] } },
       ...(since ? { startedAt: { gte: since } } : {}),
     },
     orderBy: { startedAt: 'desc' },
     take: limit,
     include: {
       template: true,
-      setLogs: { include: { exercise: { select: { name: true, sides: true, unilateral: true } } } },
+      setLogs: {
+        where: { deletedAtMs: null },
+        include: { exercise: { select: { name: true, sides: true, unilateral: true } } },
+      },
     },
   });
 
   const exerciseIds = Array.from(new Set(sessions.flatMap((s) => s.setLogs.map((l) => l.exerciseId))));
-  // Every earlier set of these exercises: records need "best before", the next-weight rule the latest sets.
+  // Every earlier live set of these exercises: records need "best before", the next-weight rule the latest sets.
   const history = exerciseIds.length
     ? (
         await prisma.setLog.findMany({
-          where: { exerciseId: { in: exerciseIds }, session: { userId: user.id } },
+          where: { exerciseId: { in: exerciseIds }, ...LIVE_SET, session: { userId: user.id, ...LIVE_SESSION } },
         })
       ).filter((r) => isLifters(r, user.id))
     : [];
@@ -399,10 +408,13 @@ export async function getWorkoutHistory(params: {
     list.push(row);
     historyByExercise.set(row.exerciseId, list);
   }
+  // The stored record only goes up (sync keeps the higher of two), so one a deleted or edited set
+  // may have raised can't stand for "best before": it is left out for an exercise with such a set.
+  const changed = await exercisesWithChangedSets(prisma, user.id, exerciseIds);
   const storedRecords = new Map(
     (
       await prisma.personalRecord.findMany({
-        where: { userId: user.id, exerciseId: { in: exerciseIds } },
+        where: { userId: user.id, exerciseId: { in: exerciseIds.filter((id) => !changed.has(id)) } },
       })
     ).map((pr) => [pr.exerciseId, pr])
   );

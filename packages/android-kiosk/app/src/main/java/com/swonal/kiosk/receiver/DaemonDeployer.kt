@@ -61,7 +61,13 @@ object DaemonDeployer {
      *
      * [root] prefixes every device path. Only tests set it, to run the command in a temporary directory.
      */
-    fun deployCommand(stageDir: String, bundleHash: String, takeOverMotor: Boolean, root: String = ""): String {
+    fun deployCommand(
+        stageDir: String,
+        bundleHash: String,
+        takeOverMotor: Boolean,
+        root: String = "",
+        force: Boolean = false
+    ): String {
         require(isSafePath(stageDir)) { "Unsafe stage dir: $stageDir" }
         require(isValidHash(bundleHash)) { "Invalid bundle hash" }
         require(root.isEmpty() || isSafePath(root)) { "Unsafe root: $root" }
@@ -95,10 +101,16 @@ object DaemonDeployer {
             "if [ ! -e $d ] && [ -d $bakDir ] && [ \"\$(cat $marker 2>/dev/null)\" = pending ]; then " +
                 "mv $bakDir $d || { echo '${PREFIX}failed:restore'; exit 1; }; fi",
             // Whose install is it? Only this path writes [HASH_MARKER]. Without it, any daemon install the
-            // boot probe would find (install-device.sh, the RUNBOOK, the OTA daemon sync) is left alone.
-            "if [ -f $marker ]; then code=stale; " +
-                "if [ \"\$(cat $marker)\" = '$bundleHash' ] && [ -f $d/src/main.py ]; then code=current; fi; " +
-                "else code=new; for f in $otherInstalls; do if [ -e \"\$f\" ]; then code=foreign; fi; done; fi",
+            // boot probe would find (install-device.sh, the RUNBOOK, the OTA daemon sync) is left alone
+            // during automatic boot deploys. When the user explicitly requests a sync (force = true),
+            // upgrade it in place while preserving config.yaml.
+            if (force) {
+                "if [ -f $marker ] && [ \"\$(cat $marker)\" = '$bundleHash' ] && [ -f $d/src/main.py ]; then code=current; else code=stale; fi"
+            } else {
+                "if [ -f $marker ]; then code=stale; " +
+                    "if [ \"\$(cat $marker)\" = '$bundleHash' ] && [ -f $d/src/main.py ]; then code=current; fi; " +
+                    "else code=new; for f in $otherInstalls; do if [ -e \"\$f\" ]; then code=foreign; fi; done; fi"
+            },
             "if [ \"\$code\" = foreign ]; then echo '${PREFIX}foreign-install'; exit 0; fi",
             bootScriptCheck,
             "if [ \"\$code\" = current ] && [ \"\$script\" = ok ]; then echo '${PREFIX}up-to-date'; exit 0; fi",

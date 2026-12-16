@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The award pop-up's medal disc (PrCelebrationOverlay), in a 140-unit box shared with ic_award_ribbon.
+     Drawn in greys only: the overlay multiplies it by the award's metal (AwardColors BRONZE, SILVER or
+     GOLD, by the trophy case's rule), so white comes out the metal and each grey a darker shade of it.
+     Its light and dark sides are a gradient the overlay draws over the face (API 23 vectors have none).
+     The overlay shades, shines and centres the award's icon on the face (center 70,88; radius 46):
+     keep the disc there if redrawn. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="140dp"
+    android:height="140dp"
+    android:viewportWidth="140"
+    android:viewportHeight="140">
+    <!-- Face with a darker rim. -->
+    <path android:fillColor="#FFFFFFFF" android:strokeColor="#FF9E9E9E" android:strokeWidth="4"
+        android:pathData="M24,88a46,46 0,1 0,92 0a46,46 0,1 0,-92 0z"/>
+    <!-- Inner ring. -->
+    <path android:strokeColor="#FFDADADA" android:strokeWidth="1.5"
+        android:pathData="M33,88a37,37 0,1 0,74 0a37,37 0,1 0,-74 0z"/>
+</vector>

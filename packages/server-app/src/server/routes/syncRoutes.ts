@@ -15,6 +15,7 @@ import {
   isNewerRevision,
   MAX_HISTORY_MS,
   recomputeSessionVolume,
+  reconcileStoredRecords,
   sessionRevisionMs,
   setRevisionMs,
 } from '../services/historyEdits';
@@ -703,6 +704,18 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         for (const sid of volumeSessions) {
           await recomputeSessionVolume(tx, sid);
         }
+        // Each (lifter, exercise) in those workouts has its stored record checked after step 6.
+        const recordPairs = new Map<string, readonly [string, string]>();
+        const addRecordPair = (userId: string, exerciseId: string) =>
+          recordPairs.set(JSON.stringify([userId, exerciseId]), [userId, exerciseId]);
+        const touched = Array.from(volumeSessions);
+        for (let i = 0; i < touched.length; i += 500) {
+          const rows = await tx.setLog.findMany({
+            where: { sessionId: { in: touched.slice(i, i + 500) } },
+            select: { userId: true, exerciseId: true, session: { select: { userId: true } } },
+          });
+          for (const r of rows) addRecordPair(r.userId ?? r.session.userId, r.exerciseId);
+        }
 
         // 6. PersonalRecords (max envelope). A PR with no estimated 1RM came from a set with
         // no completed reps: skip that row (not the whole push, so its sessions and set logs
@@ -738,7 +751,13 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
             });
           }
           acceptedCounts.personalRecords += 1;
+          addRecordPair(pr.userId, mappedExId);
         }
+        // A stored record whose counted sets are all deleted now (this push's deletions, or a record
+        // pushed by a device that still holds it) is removed, as the kiosk removes its own, so it
+        // stops showing and travelling. One with live sets is raised to them (put back if a workout
+        // came back), never lowered.
+        await reconcileStoredRecords(tx, recordPairs.values());
 
         // 7. Friends (LWW on unique [userId, pubkeyHex])
         for (const fr of bundle.friends) {

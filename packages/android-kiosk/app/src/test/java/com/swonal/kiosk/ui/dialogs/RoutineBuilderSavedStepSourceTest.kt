@@ -43,8 +43,26 @@ class RoutineBuilderSavedStepSourceTest {
     }
 
     @Test
-    fun `mode button offers the shared experimental mode list`() {
-        assertTrue(source.contains("baseModes + Units.EXPERIMENTAL_DYNAMIC_MODES"))
+    fun `mode buttons offer the shared mode lists`() {
+        // RoutineStepModes.weightModes adds Units.EXPERIMENTAL_DYNAMIC_MODES (RoutineStepModesTest).
+        assertTrue(source.contains("RoutineStepModes.nextWeightMode(item.mode, ui.experimentalModesEnabled)"))
         assertFalse(source.contains("\"bell_eccentric\""))
+        // Before: one button cycled spotter and burnout as modes of their own.
+        assertTrue(source.contains("RoutineStepModes.nextAssistMode(item.mode)"))
+        assertFalse(source.contains("\"spotter\""))
+        assertFalse(source.contains("\"burnout\""))
+    }
+
+    @Test
+    fun `a step opens and saves with its own mode string, as before`() {
+        // Opening and saving copy the step's mode string as it is: a composite ("chains+burnout"),
+        // a legacy "spotter" or a mode the builder doesn't know.
+        assertEquals(2, Regex("""\bmode = item\.mode,""").findAll(source).count())
+        // Only the two mode buttons' taps rewrite it.
+        assertEquals(
+            listOf("item.mode = nextMode", "item.mode = RoutineStepModes.nextAssistMode(item.mode)"),
+            Regex("""\bitem\.mode = [^\n]+""").findAll(source).map { it.value.trim() }.toList()
+        )
+        assertTrue(source.contains("val nextMode = RoutineStepModes.nextWeightMode(item.mode, ui.experimentalModesEnabled)"))
     }
 }

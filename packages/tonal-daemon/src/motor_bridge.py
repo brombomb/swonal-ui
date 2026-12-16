@@ -63,6 +63,14 @@ MSG_BLE_BATT_LEVEL = 0x1037
 MSG_BLE_CONNECTION_V2 = 0x2000
 MSG_BLE_BUTTON_V2 = 0x2003
 MSG_BLE_BATT_V2 = 0x2007
+# Motor board thermal sample (swolectl's SLOW_STATUS): read only, see decode_thermal_sample().
+MSG_THERMAL_SAMPLE = 0x1018
+THERMAL_SAMPLE_LEN = 14
+# At most one "MCB thermal" log line per location this often (the first sample is logged right away).
+THERMAL_LOG_INTERVAL_SEC = 600.0
+# Locations kept (Tonal's own tools name 0 left, 1 right, 2 virtual differential, 3 all motors);
+# samples for further locations are ignored, so bad data can't grow the table.
+THERMAL_MAX_LOCATIONS = 4
 
 # Physical Tonal V1 rotation degree thresholds (0x1025 rotation_position: ~37° -> R1, ~88° -> R2, ~138° -> R3)
 ROTATION_NOTCH_BOUNDARIES = (62, 112)
@@ -227,6 +235,31 @@ def decode_arm_position(payload: bytes) -> dict[str, Any]:
         "side": "left" if side_id == 0 else "right",
         "is_rotation_locked": bool(packed & (1 << 20)),
         "is_rotation_and_telescope_locked": bool(packed & (1 << 21)),
+    }
+
+
+def decode_thermal_sample(payload: bytes) -> dict[str, Any]:
+    """Decode the motor board's 0x1018 thermal sample (swolectl: "slow status", 14 bytes).
+
+    Seven little-endian 16-bit fields: motor, driver (inverter), shunt and MCU temperatures as
+    signed tenths of a degree C, then fan duty (%), fan speed (rpm) and location (0 = left motor,
+    1 = right motor) unsigned. The board's firmware runs the fan itself; this only reads it.
+    """
+    if len(payload) != THERMAL_SAMPLE_LEN:
+        raise ValueError(
+            f"thermal sample (0x1018) must be {THERMAL_SAMPLE_LEN} bytes, got {len(payload)}"
+        )
+    motor, driver, shunt, mcu, fan_pct, fan_rpm, location = struct.unpack(
+        "<hhhhHHH", bytes(payload)
+    )
+    return {
+        "motor_c": motor / 10.0,
+        "driver_c": driver / 10.0,
+        "shunt_c": shunt / 10.0,
+        "mcu_c": mcu / 10.0,
+        "fan_pct": fan_pct,
+        "fan_rpm": fan_rpm,
+        "location": location,
     }
 
 
@@ -622,6 +655,12 @@ class DisengageNotConfirmedError(RuntimeError):
     The bridge is left in FAULT with weight_enabled True; telemetry, the watchdog and
     disable_resistance() keep working, and a later initialize() tries again.
     """
+
+
+class _OffConfirmationSuperseded(Exception):
+    """A held press's confirmation pass stopped early because a newer WEIGHT OFF went past the
+    lock while it waited (see _send_and_confirm_held_press_off()): that write is now the latest,
+    so the press confirms from samples after it instead. Never raised outside that confirmation."""
 
 
 class LinkLostDuringBringUpError(RuntimeError):
@@ -1759,6 +1798,10 @@ class MotorBridge:
         # True while a refused button press waits for the board to confirm its disengage: then
         # only that confirmation clears weight_enabled, not a WEIGHT OFF sent past the lock.
         self._held_press_confirming = False
+        # Meanwhile, True while that press's FAULT is only provisional (it began outside FAULT):
+        # the telemetry-loop fail-safe's own FAULT then still counts as a fault event (see
+        # _telemetry_loop_failsafe()).
+        self._held_press_fault_provisional = False
         # Meanwhile, the WEIGHT OFF write waiting to follow the one in flight, which every WEIGHT
         # OFF arriving until it starts shares (see _held_press_off_to_join()).
         self._held_press_follow_up: Optional[asyncio.Future] = None
@@ -1820,6 +1863,14 @@ class MotorBridge:
         self._last_uncommanded_alert_ts: float = 0.0
         self._connected_ble_accessories: dict[int, dict[str, Any]] = {}
         self._recent_aux_frames: list[dict[str, Any]] = []
+        # Latest 0x1018 thermal sample per location, with when it arrived (monotonic). The reader
+        # thread replaces the whole dict on each sample (never changes it in place), /health reads it.
+        self._thermal_samples: dict[int, tuple[dict[str, Any], float]] = {}
+        # Reader-thread only: last "MCB thermal" log line per location, and the log-once flags.
+        self._thermal_last_log_ts: dict[int, float] = {}
+        self._thermal_bad_sample_logged = False
+        self._thermal_extra_location_logged = False
+        self._thermal_error_logged = False
         self._raw_column_rotation_bytes: Optional[bytes] = None
         self._prev_cable_pos: Optional[tuple[float, float]] = None
         self._prev_cable_ts: float = 0.0
@@ -1837,6 +1888,10 @@ class MotorBridge:
         msg_type = getattr(frame, "message_type", None)
         payload = getattr(frame, "payload", b"") or b""
         source = int(getattr(frame, "source", 0))
+
+        if msg_type == MSG_THERMAL_SAMPLE:
+            self._record_thermal_sample(payload)
+            return
 
         if msg_type == MSG_COLUMN_ROTATION and len(payload) == 4:
             raw_bytes = bytes(payload)
@@ -1909,6 +1964,80 @@ class MotorBridge:
                     cb(event)
                 except Exception as exc:
                     logger.error("BLE button callback error: %s", exc)
+
+    def _record_thermal_sample(self, payload: bytes) -> None:
+        """Keep the latest 0x1018 thermal sample per location for /health (see get_thermal_status()).
+
+        Read only: nothing is sent to the board. Runs on swolectl's reader thread, so it never
+        raises (an exception there would end the reader): a sample that doesn't decode is logged
+        once and ignored.
+        """
+        try:
+            try:
+                sample = decode_thermal_sample(payload)
+            except ValueError as exc:
+                if not self._thermal_bad_sample_logged:
+                    self._thermal_bad_sample_logged = True
+                    logger.warning(
+                        "MCB THERMAL_SAMPLE (0x1018) ignored: %s, payload=%s (not logged again)",
+                        exc,
+                        bytes(payload).hex(),
+                    )
+                return
+            location = sample["location"]
+            samples = self._thermal_samples
+            if location not in samples and len(samples) >= THERMAL_MAX_LOCATIONS:
+                if not self._thermal_extra_location_logged:
+                    self._thermal_extra_location_logged = True
+                    logger.warning(
+                        "MCB THERMAL_SAMPLE (0x1018) for location %d ignored: already %d locations"
+                        " (not logged again)",
+                        location,
+                        len(samples),
+                    )
+                return
+            now = time.monotonic()
+            updated = dict(samples)
+            updated[location] = (sample, now)
+            self._thermal_samples = updated
+            last = self._thermal_last_log_ts.get(location)
+            if last is None or now - last >= THERMAL_LOG_INTERVAL_SEC:
+                self._thermal_last_log_ts[location] = now
+                logger.info(
+                    "MCB thermal: motor=%.1fC driver=%.1fC shunt=%.1fC mcu=%.1fC fan=%d%% %drpm loc=%d",
+                    sample["motor_c"],
+                    sample["driver_c"],
+                    sample["shunt_c"],
+                    sample["mcu_c"],
+                    sample["fan_pct"],
+                    sample["fan_rpm"],
+                    sample["location"],
+                )
+        except Exception:  # never let a diagnostic end swolectl's reader thread
+            if not self._thermal_error_logged:
+                self._thermal_error_logged = True
+                logger.warning("MCB THERMAL_SAMPLE handling failed (not logged again)", exc_info=True)
+            else:
+                logger.debug("MCB THERMAL_SAMPLE handling failed", exc_info=True)
+
+    def get_thermal_status(self) -> Optional[list[dict[str, Any]]]:
+        """The latest 0x1018 thermal sample of each location (sorted by location), each with its age
+        in seconds, or None before the first sample.
+
+        The values stay after the link drops (Stock mode, a reconnect); age_s keeps growing, so a
+        reader can tell an old sample from a live one.
+        """
+        samples = self._thermal_samples  # replaced whole by the reader thread, never changed in place
+        if not samples:
+            return None
+        now = time.monotonic()
+        status = []
+        for location in sorted(samples):
+            sample, received_at = samples[location]
+            entry = dict(sample)
+            entry["age_s"] = round(max(0.0, now - received_at), 1)
+            status.append(entry)
+        return status
 
     def _load_cached_arm_positions(self) -> ArmPositions:
         if not self.mock_mode and self._arm_cache_path.exists():
@@ -4616,16 +4745,17 @@ class MotorBridge:
         cutoffs hold their disengage, with their timers running, and fire on the next tick if this
         ends in FAULT (see HELD_PRESS_CONFIRM_CAP_SEC). Their writes returning leave weight_enabled
         set (_held_press_confirming): only this confirmation clears it, and after any of them it
-        waits for their writes and confirms again from samples received after them. Those arriving
-        while one of their writes is in flight share the one write that follows it
+        waits for their writes and confirms again from samples received after them (a newer one
+        cuts a pass short: see _send_and_confirm_held_press_off()). Those arriving while one of their writes is in flight share the one write that follows it
         (_held_press_off_to_join). All of it, each pass included, must finish within
         HELD_PRESS_CONFIRM_CAP_SEC of the write, and a sample reading the latch on while it drains
         their writes afterwards fails it. As after a bring-up, an enable or toggle that waited for
         the lock meanwhile is refused (_off_epoch). Once confirmed, the bridge is back in
         IDLE_WEIGHT_OFF with the weight off (or stays in FAULT, with the weight off, if it was in
         FAULT before). If the write fails, the board doesn't confirm off in time, a WEIGHT OFF sent
-        meanwhile fails or comes after the last confirmation, a fail-safe disengage goes out
-        meanwhile (_fault_events), the latch reads on after it, the shared write record doesn't
+        meanwhile fails or comes after the last confirmation, the telemetry-loop fail-safe enters
+        FAULT (even with its stop still waiting for the lock) or sends a disengage meanwhile
+        (_fault_events), the latch reads on after it, the shared write record doesn't
         confirm the latest disengage write (_latest_disengage_write_confirmed()), the cap runs out,
         the link is lost meanwhile, or it is cancelled, it stays in FAULT with weight_enabled True:
         /health and the apps report the weight possibly on, and the heartbeat watchdog keeps
@@ -4656,6 +4786,7 @@ class MotorBridge:
             deadline = time.monotonic() + HELD_PRESS_CONFIRM_CAP_SEC
             epoch = self._off_epoch
             self._held_press_confirming = True  # only this confirmation clears weight_enabled
+            self._held_press_fault_provisional = was_state != "FAULT"
             self._held_press_follow_up = None
             self._bring_up_offs = []
             # Unlike a bring-up that owns the disengage, this press doesn't silence the
@@ -4714,6 +4845,7 @@ class MotorBridge:
                         self._off_epoch += 1
             finally:
                 self._held_press_confirming = False
+                self._held_press_fault_provisional = False
                 latch_on = [self._end_latch_watch(watch) for watch in watches]  # end each one
             latch_seen_on = any(latch_on)
             if off_error is not None:
@@ -4736,8 +4868,11 @@ class MotorBridge:
                 raise RuntimeError("motor board link lost while confirming the disengage")
             if self._fault_events != fault_events:
                 # As after a bring-up (_bring_up_link_unlocked()): the telemetry-loop fail-safe
-                # sent a disengage meanwhile, so FAULT stays until a re-init.
-                raise RuntimeError("a telemetry-loop fail-safe disengage went out meanwhile")
+                # entered FAULT or sent a disengage meanwhile (its stop may still wait for the
+                # lock), so FAULT stays until a re-init.
+                raise RuntimeError(
+                    "the telemetry-loop fail-safe entered FAULT or sent a disengage meanwhile"
+                )
             if not self._latest_disengage_write_confirmed():
                 # The shared write record, as a bring-up's commit checks it: every disengage
                 # write has returned (a cancelled caller's included), none failed since, and the
@@ -4768,15 +4903,39 @@ class MotorBridge:
         it marks the watch with the tap's drained_seq(): every frame recorded after the
         confirmation's last look counts. The caller still drains the writes sent past the lock,
         which can yield to the event loop, and a frame reading the latch on from that look on,
-        even one that reads off again before the watch ends, must fail the press."""
+        even one that reads off again before the watch ends, must fail the press.
+
+        A pass stops early (_OffConfirmationSuperseded) as soon as a WEIGHT OFF goes past the
+        lock while it waits, and the loop confirms again from that write: on a held step, the next
+        press on the handles comes as such a WEIGHT OFF (the weight reads possibly on meanwhile),
+        and the board latches that press on by itself, so the latch can read on again before the
+        WEIGHT OFF's write lands. Without this, the pass would count that latch against its own,
+        older write and run out its window (LINK_DISENGAGE_CONFIRM_SEC from that write), failing
+        the press into FAULT although the newer write then turns the board off. The newer write is
+        confirmed the same way, from samples received after it; the cap still bounds the whole
+        confirmation, and a latch that stays on still fails it."""
         watch = self._start_latch_watch()
         watches.append(watch)
-        if not await self._send_disengage_after_reconnect():
-            raise RuntimeError("no disengage could be sent, so none was confirmed")
+
+        def superseded() -> bool:
+            return self._off_epoch != epoch  # the epoch of the pass now running
+
+        try:
+            if not await self._send_disengage_after_reconnect(superseded):
+                raise RuntimeError("no disengage could be sent, so none was confirmed")
+        except _OffConfirmationSuperseded:
+            pass  # confirmed below, from the newer write
         while self._off_epoch != epoch:
             epoch = self._off_epoch
             await self._wait_for_offs_past_the_lock()
-            await self._confirm_board_off_from_now()
+            try:
+                await self._confirm_board_off_from_now(superseded)
+            except _OffConfirmationSuperseded:
+                pass  # another one went past the lock meanwhile: confirm from it
+        # Close the bypass in the same step as the last check (the caller's finally closes it
+        # too): a WEIGHT OFF handled before the caller resumes waits for the lock and runs right
+        # after this press, rather than going past it and failing it as arriving late.
+        self._bring_up_active = False
         tap = watch[1]
         watch[2] = tap.drained_seq() if tap is not None else 0
         return epoch
@@ -4819,9 +4978,12 @@ class MotorBridge:
         if offs:
             await asyncio.shield(asyncio.gather(*offs, return_exceptions=True))
 
-    async def _confirm_board_off_from_now(self) -> None:
+    async def _confirm_board_off_from_now(
+        self, superseded: Optional[Callable[[], bool]] = None
+    ) -> None:
         """Wait for the board to report its latch off in samples received from now on (no write
-        is sent); raises as _wait_for_board_resistance_off() does if it doesn't."""
+        is sent); raises as _wait_for_board_resistance_off() does if it doesn't (``superseded``
+        as there)."""
         ctrl = self._controller
         tap = self._latch_tap_for(ctrl)
         # Taken after the writes it follows have returned (_wait_for_offs_past_the_lock()): only
@@ -4830,7 +4992,7 @@ class MotorBridge:
         if tap is not None:
             tap.start()
         try:
-            await self._wait_for_board_resistance_off(ctrl, mark, tap)
+            await self._wait_for_board_resistance_off(ctrl, mark, tap, superseded)
         finally:
             if tap is not None:
                 tap.stop()
@@ -5403,12 +5565,15 @@ class MotorBridge:
         self._latch_tap = tap
         return tap
 
-    async def _send_disengage_after_reconnect(self) -> bool:
+    async def _send_disengage_after_reconnect(
+        self, superseded: Optional[Callable[[], bool]] = None
+    ) -> bool:
         """Send a disengage and wait for the board to confirm it (raises if it doesn't).
 
         Returns False, without raising, only for a read-only daemon whose disengage swolectl
         refused: nothing was sent and nothing was checked, which is not "confirmed off" (see
-        _read_only_latch_off()). True when the board confirmed resistance off.
+        _read_only_latch_off()). True when the board confirmed resistance off. ``superseded``
+        is passed to _wait_for_board_resistance_off() (a held press's confirmation only).
         """
         ctrl = self._controller
         tap = self._latch_tap_for(ctrl)
@@ -5429,7 +5594,7 @@ class MotorBridge:
         if tap is not None:
             tap.start()
         try:
-            await self._wait_for_board_resistance_off(ctrl, after_write, tap)
+            await self._wait_for_board_resistance_off(ctrl, after_write, tap, superseded)
         finally:
             if tap is not None:
                 tap.stop()
@@ -5474,7 +5639,11 @@ class MotorBridge:
         self._last_activity_cable_pos = None
         self._prev_cable_pos = None
     async def _wait_for_board_resistance_off(
-        self, ctrl: Any, mark: Optional[_RxMark], tap: Optional[_LatchSampleTap] = None
+        self,
+        ctrl: Any,
+        mark: Optional[_RxMark],
+        tap: Optional[_LatchSampleTap] = None,
+        superseded: Optional[Callable[[], bool]] = None,
     ) -> None:
         """Wait until the board's enable latch (device_enabled, read from its 0x1024 status word)
         reads off in every telemetry sample sent after the disengage write returned for
@@ -5495,7 +5664,12 @@ class MotorBridge:
         The window is only accepted on a fresh off sample, and it is measured between the receipt
         times of the samples themselves (the tap stamps each frame as it arrives), so off samples
         drained late after an event-loop stall cannot stretch it. If telemetry stops, the deadline
-        is reached and the reconnect retries: silence is no proof the latch stayed off."""
+        is reached and the reconnect retries: silence is no proof the latch stayed off.
+
+        ``superseded`` (a held press's confirmation only): checked on every poll that hasn't
+        confirmed; once it returns True this raises _OffConfirmationSuperseded instead of waiting
+        on (a newer WEIGHT OFF's write is the one to confirm, see
+        _send_and_confirm_held_press_off()). It never makes this return as confirmed."""
         deadline = time.monotonic() + LINK_DISENGAGE_CONFIRM_SEC
         rx = _rx_order_of(ctrl)
 
@@ -5548,6 +5722,8 @@ class MotorBridge:
                 and latches[-1][0] - off_since >= LINK_DISENGAGE_SETTLE_SEC
             ):
                 return
+            if superseded is not None and superseded():
+                raise _OffConfirmationSuperseded()
             if now >= deadline:
                 raise RuntimeError(
                     "motor board did not report resistance off within %.1f s of the disengage"
@@ -6179,6 +6355,17 @@ class MotorBridge:
             self.state = "FAULT"
             # Something took the bridge out of FAULT since the last disengage, so whatever is on
             # now is a new engagement, not a retry: don't wait out the retry interval.
+            self._loop_fault_disengage_at = None
+        elif self._held_press_fault_provisional:
+            # This FAULT is only a refused button press's provisional one (the press began
+            # outside FAULT, see _disengage_after_held_press_unlocked()), so the state setter
+            # doesn't count this entry: count it here, when it is decided. The press must not
+            # clear it when it confirms off, whether or not this stop's write has started by
+            # then: the stop may still wait for _cmd_lock behind the press (its confirmation
+            # closes the WEIGHT OFF bypass before the press commits), or not be sent on this
+            # tick. As above, not a retry.
+            self._held_press_fault_provisional = False
+            self._fault_events += 1
             self._loop_fault_disengage_at = None
         if self._bring_up_active and self._bring_up_sends_disengage:
             # A bring-up that sends its own disengage and waits for the board to confirm off

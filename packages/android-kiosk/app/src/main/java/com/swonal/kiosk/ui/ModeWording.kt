@@ -61,6 +61,28 @@ internal object ModeWording {
         }
     }
 
+    /**
+     * Compact single-line badge displayed under the weight dial (fits within 112dp without wrapping
+     * or jumping the stepper row), e.g. `"+25% REV CH+"` or `"-25% ECC RED"`.
+     */
+    fun dialBadge(mode: String, modifierPct: Int): String {
+        val base = loadMode(mode.lowercase(Locale.US))
+        val shortName = when (base) {
+            "eccentric" -> "ECC"
+            "chains" -> "CHAINS"
+            "smart_flex" -> "FLEX"
+            "bell_eccentric" -> "BELL+ECC"
+            "reverse_chains_eccentric" -> "REV CH+"
+            "chains_eccentric" -> "CH+ECC"
+            "quadratic_eccentric" -> "QUAD+ECC"
+            "perturbation" -> "PERTURB"
+            "reverse_chains" -> "REV CH"
+            ECCENTRIC_REDUCTION -> "ECC RED"
+            else -> base.replace('_', ' ').uppercase(Locale.US)
+        }
+        return "${sign(base, modifierPct)}$modifierPct% $shortName"
+    }
+
     /** The mode whose load [mode] has: a combined mode's weight mode, else [mode] itself. */
     private fun loadMode(mode: String): String = if (ModeCombos.isComposite(mode)) ModeCombos.weightPart(mode) else mode
 }

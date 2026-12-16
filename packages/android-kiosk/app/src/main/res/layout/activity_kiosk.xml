@@ -1015,9 +1015,11 @@
                     android:id="@+id/tvWeightCenterInfo"
                     android:layout_width="112dp"
                     android:layout_height="wrap_content"
+                    android:ellipsize="end"
                     android:fontFamily="monospace"
                     android:gravity="center"
-                    android:letterSpacing="0.08"
+                    android:letterSpacing="0.06"
+                    android:maxLines="1"
                     android:text="5–200 LB"
                     android:textSize="12sp"
                     android:textStyle="bold" />

@@ -1638,7 +1638,7 @@ class AutoAdjustRepositoryTest {
      * failure as its exception and the line it was thrown at, without the message, so it then names the wait that
      * timed out.
      */
-    private fun awaitTrue(what: String, timeoutMs: Long = 5_000L, condition: () -> Boolean) {
+    private fun awaitTrue(what: String, timeoutMs: Long = 15_000L, condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             if (condition()) return

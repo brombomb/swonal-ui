@@ -194,6 +194,76 @@ class HistoryEditsDbTest {
     }
 
     @Test
+    fun `deleting every set of an exercise removes its stored record, and undo puts it back for sync`() = runBlocking {
+        val f = fixture()
+        val first = f.log(f.alex, 15.0, 2)
+        val second = f.log(f.alex, 10.0, 5)
+        f.log(f.taylor, 20.0, 5)
+        val stored = "SELECT COUNT(*) FROM personal_records WHERE user_id = ? AND exercise_id = ?"
+        assertEquals(1L, f.db.long(stored, f.alex, f.ex))
+        f.db.exec("UPDATE personal_records SET dirty_sync = 0")
+
+        // One set left: the stored row stays as it was (sync merges it with MAX, so it never goes down).
+        f.db.deleteHistorySet(first, null)
+        assertEquals(15.0, f.db.double("SELECT max_weight_lb FROM personal_records WHERE user_id = ?", f.alex))
+        assertEquals(0L, f.db.long("SELECT dirty_sync FROM personal_records WHERE user_id = ?", f.alex))
+        val undoLast = f.db.deleteHistorySet(second, null).undo!!
+        assertEquals(0L, f.db.long(stored, f.alex, f.ex), "no live set left: removed")
+        assertEquals(1L, f.db.long(stored, f.taylor, f.ex), "another lifter's record stays")
+
+        // Undo brings the set back and stores its record again, marked for the server.
+        assertEquals(HistoryEditStatus.DONE, f.db.undoHistoryEdit(undoLast, null))
+        assertEquals(10.0, f.db.double("SELECT max_weight_lb FROM personal_records WHERE user_id = ?", f.alex))
+        assertEquals(1L, f.db.long("SELECT dirty_sync FROM personal_records WHERE user_id = ?", f.alex))
+        assertEquals(10.0, f.db.getPrForExercise(f.alex, f.ex)!!.maxWeightLb)
+
+        // A whole workout: every lifter in it.
+        f.db.deleteHistoryWorkout(f.old, null)
+        assertEquals(0L, f.db.long("SELECT COUNT(*) FROM personal_records"))
+        assertNull(f.db.getPrForExercise(f.taylor, f.ex))
+        f.db.close()
+    }
+
+    @Test
+    fun `a seeded record stays when only a 0-rep set of its exercise is deleted`() = runBlocking {
+        val f = fixture()
+        f.db.exec(
+            "INSERT INTO personal_records(id, user_id, exercise_id, one_rep_max_est, max_weight_lb, updated_at, updated_at_ms) " +
+                "VALUES ('seed', '${f.alex}', '${f.ex}', 85.0, 65.0, '2026-01-01T00:00:00.000Z', 1)"
+        )
+        // A 0-rep set never earned a record, so the seeded one has nothing behind it to lose.
+        val zero = f.log(f.alex, 50.0, 0)
+        assertEquals(HistoryEditStatus.DONE, f.db.deleteHistorySet(zero, null).status)
+        assertEquals(65.0, f.db.double("SELECT max_weight_lb FROM personal_records WHERE id = 'seed'"))
+        f.db.close()
+    }
+
+    @Test
+    fun `a set whose lifter is only inferred neither removes nor raises a stored record`() = runBlocking {
+        val f = fixture()
+        f.db.exec(
+            "INSERT INTO personal_records(id, user_id, exercise_id, one_rep_max_est, max_weight_lb, updated_at, updated_at_ms) " +
+                "VALUES ('seed', '${f.alex}', '${f.ex}', 120.0, 100.0, '2026-01-01T00:00:00.000Z', 1)"
+        )
+        // A set back-filled (or pulled without a lifter) as the owner's: it may be a partner's.
+        val inferred = f.log(f.alex, 50.0, 5)
+        f.db.exec("UPDATE set_logs SET user_id_inferred = 1 WHERE id = '$inferred'")
+        assertEquals(HistoryEditStatus.DONE, f.db.deleteHistorySet(inferred, null).status)
+        assertEquals(1L, f.db.long("SELECT COUNT(*) FROM personal_records WHERE id = 'seed'"), "seeded record kept")
+        assertEquals(100.0, f.db.double("SELECT max_weight_lb FROM personal_records WHERE id = 'seed'"))
+
+        // A live inferred set heavier than the stored row doesn't raise it when a recorded set changes.
+        f.db.exec("UPDATE set_logs SET deleted_at_ms = NULL WHERE id = '$inferred'")
+        f.db.exec("UPDATE set_logs SET weight_lb = 150.0 WHERE id = '$inferred'")
+        val own = f.log(f.alex, 60.0, 5)
+        f.db.exec("UPDATE personal_records SET dirty_sync = 0")
+        assertEquals(HistoryEditStatus.DONE, f.db.deleteHistorySet(own, null).status)
+        assertEquals(100.0, f.db.double("SELECT max_weight_lb FROM personal_records WHERE id = 'seed'"), "not raised")
+        assertEquals(0L, f.db.long("SELECT dirty_sync FROM personal_records WHERE id = 'seed'"))
+        f.db.close()
+    }
+
+    @Test
     fun `a stored record with no sets behind it is still shown`() = runBlocking {
         val f = fixture()
         f.db.exec(
@@ -242,6 +312,28 @@ class HistoryEditsDbTest {
         assertEquals(listOf("first" to 100.0), f.prKinds(f.alex))
         assertEquals(listOf("first" to 80.0), f.prKinds(f.taylor))
         assertEquals(900.0, f.db.listSessions(f.alex).single().totalVolume)
+        f.db.close()
+    }
+
+    @Test
+    fun `an exercise whose sets were all deleted can be deleted, while a live set still blocks it`() = runBlocking {
+        val f = fixture()
+        val gone = f.log(f.alex, 100.0, 5)
+        val other = f.db.createSession(f.alex, null).id
+        val kept = f.log(f.alex, 90.0, 5, other)
+        f.log(f.alex, 80.0, 5, other)
+        assertEquals("Cannot delete exercise with 3 logged sets.", f.db.deleteExerciseIfUnused(f.ex).exceptionOrNull()?.message)
+
+        f.db.deleteHistorySet(gone, null)
+        f.db.deleteHistorySet(kept, null)
+        // The one live set left blocks it, counted alone.
+        assertEquals("Cannot delete exercise with 1 logged sets.", f.db.deleteExerciseIfUnused(f.ex).exceptionOrNull()?.message)
+
+        f.db.deleteHistoryWorkout(other, null)
+        assertTrue(f.db.deleteExerciseIfUnused(f.ex).isSuccess)
+        // Only marked: the deleted sets still point at a stored row, and sync carries the mark.
+        assertNotNull(f.db.long("SELECT deleted_at_ms FROM exercises WHERE id = ?", f.ex))
+        assertEquals(3L, f.db.long("SELECT COUNT(*) FROM set_logs WHERE exercise_id = ?", f.ex))
         f.db.close()
     }
 

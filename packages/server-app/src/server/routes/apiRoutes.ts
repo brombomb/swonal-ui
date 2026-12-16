@@ -47,7 +47,7 @@ import {
 } from '../services/runtimeSettings';
 import { homeAssistantBus } from '../integrations/homeAssistantBus';
 import { publishWorkout } from '../services/nostrFriendsService';
-import { LIVE_SESSION, LIVE_SET, recomputeSessionVolume, workingMaxWeightLb } from '../services/historyEdits';
+import { LIVE_SESSION, LIVE_SET, liveRecords, recomputeSessionVolume, workingMaxWeightLb } from '../services/historyEdits';
 import { rotationWeightHold } from '../services/rotationWeight';
 import {
   effectiveModifierPct,
@@ -802,7 +802,9 @@ const PUBLIC_USER_SELECT = {
           if (!existing) {
             return { status: 404, body: { error: 'Exercise not found' } };
           }
-          const usageCount = await tx.setLog.count({ where: { exerciseId } });
+          // Only live sets block it. A deleted set (or one in a deleted workout) stays stored so sync
+          // tells every device, and keeps pointing at the soft-deleted exercise row, which stays too.
+          const usageCount = await tx.setLog.count({ where: { exerciseId, ...LIVE_SET } });
           if (usageCount > 0) {
             return { status: 409, body: { error: `Cannot delete exercise with ${usageCount} logged sets.` } };
           }
@@ -1126,9 +1128,14 @@ const PUBLIC_USER_SELECT = {
       }
       const { setLog, updatedSession } = written;
 
-      // Evaluate PR (a set with no completed reps can't set a record)
-      let newPr = false;
+      // Evaluate PR (a set with no completed reps can't set a record) against the lifter's live record
+      // before this set: the stored one only goes up, so a deleted or lowered set would hide a real best.
       const oneRepMaxEst = estimateOneRepMaxLb(parsed.weightLb, parsed.repsCompleted);
+      const [before] = await liveRecords(prisma, effectiveUserId, [parsed.exerciseId], setLog.id);
+      const newPr =
+        parsed.repsCompleted >= 1 &&
+        (!before || parsed.weightLb > before.maxWeightLb || oneRepMaxEst > before.oneRepMaxEst);
+      // The stored record (synced, merged with MAX) is raised when this set beats it.
       const existingPr = await prisma.personalRecord.findUnique({
         where: {
           userId_exerciseId: {
@@ -1144,7 +1151,6 @@ const PUBLIC_USER_SELECT = {
           parsed.weightLb > existingPr.maxWeightLb ||
           oneRepMaxEst > existingPr.oneRepMaxEst)
       ) {
-        newPr = true;
         await prisma.personalRecord.upsert({
           where: {
             userId_exerciseId: {
@@ -1455,20 +1461,10 @@ const PUBLIC_USER_SELECT = {
 
   router.get('/prs/:userId', async (req, res, next) => {
     try {
-      const prs = await prisma.personalRecord.findMany({
-        where: { userId: req.params.userId },
-        include: { exercise: true },
-        orderBy: { updatedAt: 'desc' },
-      });
       // The stored record only goes up, so a deleted or lowered set would still drive the browser's
-      // weight preset: report the working max from live sets (stored record only without counted sets).
-      const live = await Promise.all(
-        prs.map(async (pr) => {
-          const maxWeightLb = await workingMaxWeightLb(prisma, pr.userId, pr.exerciseId);
-          return maxWeightLb == null ? null : { ...pr, maxWeightLb, exercise: toApiExerciseRow(pr.exercise) };
-        }),
-      );
-      res.json(live.filter((pr) => pr != null));
+      // weight preset and PR cards: report the records from live sets (stored record only without counted sets).
+      const prs = await liveRecords(prisma, req.params.userId);
+      res.json(prs.map((pr) => ({ ...pr, exercise: toApiExerciseRow(pr.exercise) })));
     } catch (err) {
       next(err);
     }
