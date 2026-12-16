@@ -1,5 +1,6 @@
 package com.swonal.kiosk.net
 
+import com.swonal.kiosk.achievements.AwardCatalog
 import com.swonal.kiosk.achievements.AwardIcons
 import com.swonal.kiosk.achievements.AwardText
 import com.swonal.kiosk.achievements.EarnedAward
@@ -275,7 +276,15 @@ internal class AwardCelebrations(
     private fun show(set: SetToCheck, awards: SetAwards?): Outcome {
         if (awards == null || awards.userId != set.lifterId || awards.sessionId != set.sessionId) return Outcome.NONE
         if (awards.earned.isEmpty()) return Outcome.NONE
-        val lines = awards.earned.map { PrCelebration.AwardLine(awardTitle(it, set.unit), it.points, AwardIcons.of(it.id)) }
+        val lines = awards.earned.map { earned ->
+            // A ladder's tier of its listed tiers picks the medal's metal, as in the trophy case; a badge has none.
+            val ladder = AwardCatalog.LADDERS.firstOrNull { it.id == earned.id }
+            PrCelebration.AwardLine(
+                awardTitle(earned, set.unit), earned.points, AwardIcons.of(earned.id),
+                tier = if (ladder != null) earned.tier else 0,
+                tierCount = ladder?.tierCount ?: 0
+            )
+        }
         // Non-null: withAwards returns null only for no awards and no PR event.
         val event = checkNotNull(
             PrCelebration.withAwards(set.prEvent, lines, awards.scoreBefore, awards.scoreAfter, set.lifterName, set.accentHex, set.setId)
