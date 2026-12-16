@@ -281,6 +281,8 @@ class AssistedRepTrackerTest {
     @Test
     fun `signals already reading lighter when the weight engages disable that engagement`() {
         val s = Sim()
+        // The target and mode were set a while before the engagement: no settle time left
+        s.settle()
         s.weightOn = true
         // A base that reads low at rest: a stuck or misread field
         repeat(SETTLE_FRAMES) { s.frame(base = 50.0) }
@@ -291,6 +293,21 @@ class AssistedRepTrackerTest {
         s.release()
         s.engage()
         s.lighterReps(2, base = 50.0)
+        assertEquals(2, s.lighter)
+    }
+
+    @Test
+    fun `a base still catching up with a new target as the weight engages leaves the engagement judged`() {
+        val s = Sim()
+        s.settle()
+        // The weight goes up just as the weight engages (a step load that lands with the engage): the base lags
+        s.target = 120.0
+        s.weightOn = true
+        repeat(8) { s.frame(base = 100.0) }
+        repeat(SETTLE_FRAMES) { s.frame(base = 120.0) }
+        s.fullReps(1)
+        s.lighterReps(2, base = 80.0)
+        assertEquals(3, s.reps.setReps)
         assertEquals(2, s.lighter)
     }
 

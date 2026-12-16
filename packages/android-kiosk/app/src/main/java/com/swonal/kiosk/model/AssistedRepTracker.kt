@@ -13,8 +13,8 @@ import kotlin.math.min
  * - A rep is lighter after [DEBOUNCE_FRAMES] lighter frames in a row since the previous rep; it
  *   weighs the lowest frame of such runs (base, else target − spotted), within 0 and the target.
  * - Frames are not judged for [SETTLE_MS] after the target or mode changes (the base lags). An engagement's first
- *   frames (before [SETTLE_MS] and its first rep) are only checked: if they already read lighter [DEBOUNCE_FRAMES]
- *   times in a row, the fields can't be trusted and nothing more of that engagement is judged.
+ *   frames (before [SETTLE_MS] and its first rep) are only checked, outside the settle time: if they already read lighter
+ *   [DEBOUNCE_FRAMES] times in a row, the fields can't be trusted and nothing more of that engagement is judged.
  * - It follows [SetRepTracker]'s held count: a new set ([SetRepTracker.generation]), a new count
  *   ([SetRepTracker.countId]: latest engagement wins) or a board count that drops starts at 0. Readers cap it at the count
  *   ([shownLighter], [split]) and a −1 trims it ([trimTo]): it only moves reps from full to lighter, never adds a rep or
@@ -94,8 +94,8 @@ class AssistedRepTracker {
         // The frame's weight if it reads lighter, else NaN
         val lighterLb = if (!weightOn || linkLost || assist == null) Double.NaN else lighterWeightLb(targetLb, baseLb, spottedLb)
         if (weightOn && !engagementRepSeen && nowMs - engagedAtMs < SETTLE_MS) {
-            // The engagement's first frames: only checked for signals that already read lighter.
-            guardRun = if (lighterLb.isNaN()) 0 else guardRun + 1
+            // The engagement's first frames: only checked for signals that already read lighter, outside the settle time.
+            guardRun = if (lighterLb.isNaN() || nowMs < settleUntilMs) 0 else guardRun + 1
             if (guardRun >= DEBOUNCE_FRAMES) engagementUntrusted = true
             lighterRun = 0
         } else if (lighterLb.isNaN() || engagementUntrusted || nowMs < settleUntilMs) {

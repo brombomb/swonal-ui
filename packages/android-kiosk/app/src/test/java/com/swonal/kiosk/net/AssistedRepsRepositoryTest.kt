@@ -52,6 +52,7 @@ class AssistedRepsRepositoryTest {
     private lateinit var mockDaemon: NanoHTTPD
     private lateinit var localDaemon: LocalDaemonFailSafeClient
     private lateinit var repo: SwonalRepository
+    private lateinit var tempDir: java.io.File
     @Volatile private var clockMs = 1_000L
 
     @BeforeEach
@@ -66,7 +67,7 @@ class AssistedRepsRepositoryTest {
             scope = scope,
             uiAliveCheck = { true }
         )
-        val tempDir = Files.createTempDirectory("swonal-assisted-reps-test-").toFile()
+        tempDir = Files.createTempDirectory("swonal-assisted-reps-test-").toFile()
         val prefs = SwonalPreferences(testContext(tempDir))
         prefs.localDaemonUrl = "http://127.0.0.1:${mockDaemon.listeningPort}"
         repo = SwonalRepository(
@@ -94,9 +95,14 @@ class AssistedRepsRepositoryTest {
 
     @AfterEach
     fun tearDown() {
-        localDaemon.stop()
-        scope.cancel()
-        mockDaemon.stop()
+        try {
+            localDaemon.stop()
+            runCatching { repo.stop() }
+            scope.cancel()
+            mockDaemon.stop()
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 
     private fun frame(
