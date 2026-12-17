@@ -33,6 +33,22 @@ class SilentModeWiringTest {
         }
     }
 
+    /** [text] from [start] through the closing brace of the first block that follows it. */
+    private fun block(text: String, start: String): String {
+        val from = text.indexOf(start)
+        assertTrue(from >= 0, "missing: $start")
+        val open = text.indexOf('{', from)
+        assertTrue(open >= 0, "no block after: $start")
+        var depth = 0
+        for (i in open until text.length) {
+            when (text[i]) {
+                '{' -> depth++
+                '}' -> if (--depth == 0) return text.substring(from, i + 1)
+            }
+        }
+        throw AssertionError("unclosed block after: $start")
+    }
+
     /** [text] from [start] up to the next member at the same indent (or the end of the file). */
     private fun member(text: String, start: String): String {
         val from = text.indexOf(start)
@@ -125,7 +141,8 @@ class SilentModeWiringTest {
 
     @Test
     fun `tapping the speaker icon while held says where to turn it off and doesn't toggle`() {
-        val click = main.substring(main.indexOf("binding.btnDeviceMute.setOnClickListener"))
+        // Only the listener's own body (its Silent Mode branch included), so a toggle after its closing brace doesn't count.
+        val click = block(main, "binding.btnDeviceMute.setOnClickListener")
         val held = click.indexOf("if (app.deviceVolume.state.value.silentHold)")
         val notice = click.indexOf("SilentModeNotice.show(this)")
         val toggle = click.indexOf("app.deviceVolume.toggleMute()")

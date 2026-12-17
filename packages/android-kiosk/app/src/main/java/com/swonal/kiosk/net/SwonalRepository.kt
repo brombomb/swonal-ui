@@ -157,7 +157,13 @@ data class KioskUiState(
     /** Each lifter's workout-screen layout (kiosk-local), keyed by user id; absent = today's layout. */
     val workoutLayoutByUser: Map<String, com.swonal.kiosk.model.WorkoutLayout> = emptyMap(),
     /** Per-profile Silent Mode (kiosk-only, never synced), keyed by user id (missing = Off). */
-    val silentModeByUser: Map<String, Boolean> = emptyMap()
+    val silentModeByUser: Map<String, Boolean> = emptyMap(),
+    /**
+     * Moves on every Silent Mode setting change. A state update is accepted when the state still equals the one it
+     * started from, so without this a refresh that read the preferences before an Off-then-On pair of taps would find
+     * the state back where it began and publish its stale Off. Shown nowhere.
+     */
+    val silentModeRevision: Long = 0L
 ) {
     val activeUser: User?
         get() = users.firstOrNull { it.id == sessionState.activeUserId } ?: users.firstOrNull()
@@ -2269,6 +2275,8 @@ class SwonalRepository(
                     users = users,
                     // Published with the users and the session (as in the initial state), so no state shows a
                     // lifter or Work-In partner without their Silent Mode setting; a deleted profile leaves the map.
+                    // A setting change while this runs moves silentModeRevision, so this update is redone with a
+                    // fresh read instead of publishing an older one.
                     silentModeByUser = silentModeFor(users),
                     exercises = state.exercises,
                     exercisesLoaded = true,
@@ -8866,7 +8874,12 @@ class SwonalRepository(
         val uid = ui.activeUser?.id ?: return false
         if (forUserId != uid) return false
         prefs.setSilentMode(uid, enabled)
-        _uiStateFlow.update { it.copy(silentModeByUser = it.silentModeByUser + (uid to enabled)) }
+        _uiStateFlow.update {
+            it.copy(
+                silentModeByUser = it.silentModeByUser + (uid to enabled),
+                silentModeRevision = it.silentModeRevision + 1
+            )
+        }
         return true
     }
 

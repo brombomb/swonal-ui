@@ -24,6 +24,7 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.nio.file.Files
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** The per-profile Silent Mode setting: stored on this kiosk only, bound to the active lifter, and refreshed. */
 class SilentModeRepositoryTest {
@@ -35,6 +36,7 @@ class SilentModeRepositoryTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var mockDaemon: NanoHTTPD
     private lateinit var localDaemon: LocalDaemonFailSafeClient
+    private lateinit var store: InMemorySharedPreferences
     private lateinit var prefs: SwonalPreferences
     private lateinit var repo: SwonalRepository
 
@@ -51,7 +53,8 @@ class SilentModeRepositoryTest {
             scope = scope,
             uiAliveCheck = { true }
         )
-        prefs = SwonalPreferences(testContext(Files.createTempDirectory("swonal-silent-mode-test-").toFile()))
+        store = InMemorySharedPreferences()
+        prefs = SwonalPreferences(testContext(Files.createTempDirectory("swonal-silent-mode-test-").toFile(), store))
         prefs.localDaemonUrl = "http://127.0.0.1:${mockDaemon.listeningPort}"
         repo = SwonalRepository(
             prefs = prefs,
@@ -172,6 +175,33 @@ class SilentModeRepositoryTest {
         }
     }
 
+    @Test
+    fun `a refresh that read the setting before an Off-then-On pair of taps doesn't publish the stale Off`() {
+        assertTrue(repo.setSilentMode(true, forUserId = "u-alex"))
+        val key = "silent_mode:u-alex"
+        val armed = AtomicBoolean(true)
+        // The refresh has taken its starting state (On). The first tap's Off is stored before the refresh reads the
+        // preference; that tap's publication and a second tap (On) land after the read and before the refresh
+        // publishes, leaving the state equal to the refresh's starting state again.
+        store.beforeBooleanRead = { k -> if (armed.get() && k == key) prefs.setSilentMode("u-alex", false) }
+        store.afterBooleanRead = { k ->
+            if (k == key && armed.compareAndSet(true, false)) {
+                assertTrue(repo.setSilentMode(false, forUserId = "u-alex"), "first tap published")
+                assertTrue(repo.setSilentMode(true, forUserId = "u-alex"), "second tap")
+            }
+        }
+        try {
+            runBlocking { repo.refreshAppState() }
+        } finally {
+            store.beforeBooleanRead = null
+            store.afterBooleanRead = null
+        }
+        assertFalse(armed.get(), "the refresh read the setting between the taps")
+        assertTrue(prefs.isSilentMode("u-alex"), "stored On")
+        assertEquals(true, repo.uiStateFlow.value.silentModeByUser["u-alex"], "the last choice (On) is shown")
+        assertTrue(repo.uiStateFlow.value.silentModeActive, "and applies")
+    }
+
     /** Locks the kiosk (passcode required), as the startup lock check does. */
     private fun setLocked(locked: Boolean) = updateState { it.copy(authRequired = locked) }
 
@@ -195,13 +225,22 @@ class SilentModeRepositoryTest {
 
     private class InMemorySharedPreferences : SharedPreferences {
         private val data = mutableMapOf<String, Any?>()
+
+        /** Run around each boolean read, to place another thread's step between a read and its publication. */
+        @Volatile var beforeBooleanRead: ((String?) -> Unit)? = null
+        @Volatile var afterBooleanRead: ((String?) -> Unit)? = null
         override fun getAll(): MutableMap<String, *> = HashMap(data)
         override fun getString(key: String?, defValue: String?): String? = data[key] as? String ?: defValue
         override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? = defValues
         override fun getInt(key: String?, defValue: Int): Int = data[key] as? Int ?: defValue
         override fun getLong(key: String?, defValue: Long): Long = data[key] as? Long ?: defValue
         override fun getFloat(key: String?, defValue: Float): Float = data[key] as? Float ?: defValue
-        override fun getBoolean(key: String?, defValue: Boolean): Boolean = data[key] as? Boolean ?: defValue
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean {
+            beforeBooleanRead?.invoke(key)
+            val value = data[key] as? Boolean ?: defValue
+            afterBooleanRead?.invoke(key)
+            return value
+        }
         override fun contains(key: String?): Boolean = data.containsKey(key)
         override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
         override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
@@ -224,8 +263,7 @@ class SilentModeRepositoryTest {
         }
     }
 
-    private fun testContext(dir: java.io.File): Context {
-        val prefs = InMemorySharedPreferences()
+    private fun testContext(dir: java.io.File, prefs: SharedPreferences): Context {
         return object : android.content.ContextWrapper(null) {
             override fun getFilesDir(): java.io.File = dir
             override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefs
