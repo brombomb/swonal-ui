@@ -517,7 +517,9 @@ object AppUpdateManager {
 
     private suspend fun sendMaintenanceLockRequest(
         localDaemonUrl: String,
-        locked: Boolean
+        locked: Boolean,
+        callTimeoutMs: Long = maintenanceLockCallTimeoutMs,
+        baseClient: OkHttpClient = getDaemonHttpClient()
     ): com.swonal.kiosk.util.LockChannel.Sent {
         val base = SwonalPreferences.normalizeLoopbackDaemonUrl(localDaemonUrl).trimEnd('/')
         val body = """{"locked":$locked}""".toRequestBody(jsonMediaType)
@@ -529,13 +531,13 @@ object AppUpdateManager {
         // daemon may have dropped since. No pool either: the connection could never be reused.
         // No silent retry: it could send the request twice.
         val sockets = ReadDetectingSocketFactory()
-        val client = getDaemonHttpClient().newBuilder()
+        val client = baseClient.newBuilder()
             .socketFactory(sockets)
             .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
             .readTimeout(maintenanceLockReadTimeoutMs, TimeUnit.MILLISECONDS)
             // One total deadline per request: a deadline after reply bytes is an error (it refuses a
             // Restart), one with nothing back is no answer, abandoned (see onFailure).
-            .callTimeout(maintenanceLockCallTimeoutMs, TimeUnit.MILLISECONDS)
+            .callTimeout(callTimeoutMs, TimeUnit.MILLISECONDS)
             .retryOnConnectionFailure(false)
             .build()
         val call = client.newCall(req)
@@ -576,11 +578,12 @@ object AppUpdateManager {
     }
 
     /**
-     * [setDaemonMaintenanceLock] within [budgetMs] in all: the call (connect, request and reply) is
-     * closed when the budget runs out (OkHttp's call timeout, on top of the client's own connect and
-     * read timeouts), and at once if the caller is cancelled. For the daemon handoff, whose one
-     * deadline covers its lock requests ([PendingInstall.confirmDaemonHandoff]). False if the budget
-     * is already spent, or on no answer, an error answer, or a timeout.
+     * [setDaemonMaintenanceLock] within [budgetMs] in all, routed through [maintenanceLockChannel]
+     * so cancellation and timeout reconciliation cover requests that may have reached the daemon.
+     * The call is closed when [budgetMs] runs out, and at once if the caller is cancelled. For the
+     * daemon handoff, whose one deadline covers its lock requests
+     * ([PendingInstall.confirmDaemonHandoff]). False if [budgetMs] is already spent, or on no
+     * answer, an error answer, or a timeout.
      */
     internal suspend fun setDaemonMaintenanceLockWithin(
         localDaemonUrl: String,
@@ -589,34 +592,9 @@ object AppUpdateManager {
         client: OkHttpClient = getDaemonHttpClient()
     ): Boolean {
         if (budgetMs <= 0L) return false
-        val base = SwonalPreferences.normalizeLoopbackDaemonUrl(localDaemonUrl).trimEnd('/')
-        val body = """{"locked":$locked}""".toRequestBody(jsonMediaType)
-        val req = Request.Builder()
-            .url("$base/api/motor/maintenance")
-            .post(body)
-            .build()
-        // newBuilder() shares the client's connection pool and dispatcher.
-        val call = client.newBuilder().callTimeout(budgetMs, TimeUnit.MILLISECONDS).build().newCall(req)
-        return try {
-            suspendCancellableCoroutine { cont ->
-                // Cancelling the caller (the handoff's deadline) closes the call at once.
-                cont.invokeOnCancellation { call.cancel() }
-                call.enqueue(object : Callback {
-                    override fun onResponse(call: Call, response: Response) {
-                        val acknowledged = response.use { it.isSuccessful }
-                        cont.resume(acknowledged)
-                    }
-
-                    override fun onFailure(call: Call, e: IOException) {
-                        cont.resume(false)
-                    }
-                })
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            false
-        }
+        return maintenanceLockChannel.request(localDaemonUrl, locked) { url, wantLocked ->
+            sendMaintenanceLockRequest(url, wantLocked, callTimeoutMs = budgetMs, baseClient = client)
+        } == LockAnswer.ACKNOWLEDGED
     }
 
     /** The most one lock request of the handoff's lock keeper may take in all ([keeperLock]). */
@@ -1782,7 +1760,7 @@ object AppUpdateManager {
         }
         val repository = (context.applicationContext as? com.swonal.kiosk.SwonalApp)?.repository
         repository?.holdEngageBlockForPowerAction()
-        withContext(NonCancellable + Dispatchers.Main) { power.keepLockedUntilReboot(daemonUrl, repository?.localDaemon?.connected) }
+        withContext(NonCancellable + Dispatchers.Main) { power.keepLockedUntilReboot(daemonUrl) }
     }
 
     /**
@@ -1895,7 +1873,7 @@ object AppUpdateManager {
                 repository?.holdEngageBlockForPowerAction()
                 // Set before the keeper starts: it runs only while this is set (the marker sets it too).
                 power.lockedUntilReboot.set(true)
-                power.keepLockedUntilReboot(daemonUrl, repository?.localDaemon?.connected)
+                power.keepLockedUntilReboot(daemonUrl)
                 val marked = withContext(Dispatchers.IO) {
                     PendingInstall.handOverToRebootLock(store) { power.markLockedUntilReboot(context) }
                 }
@@ -1974,7 +1952,7 @@ object AppUpdateManager {
                         power.actionInProgress.set(true)
                         power.lockedUntilReboot.set(true)
                         // Both keepers lock; the handoff's stops below.
-                        power.keepLockedUntilReboot(daemonUrl, connected)
+                        power.keepLockedUntilReboot(daemonUrl)
                     },
                     // Marked handed over once the marker is on disk (a later process then clears it);
                     // left as it was otherwise, so a later process retries the handoff.
@@ -2009,7 +1987,7 @@ object AppUpdateManager {
                         power.actionInProgress.set(true)
                         repository?.holdEngageBlockForPowerAction()
                         power.lockedUntilReboot.set(true)
-                        power.keepLockedUntilReboot(daemonUrl, connected)
+                        power.keepLockedUntilReboot(daemonUrl)
                         val marked = withContext(Dispatchers.IO) {
                             PendingInstall.handOverToRebootLock(store) { power.markLockedUntilReboot(appContext) }
                         }

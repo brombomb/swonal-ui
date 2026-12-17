@@ -38,6 +38,7 @@ class MaintenanceLockWithinTest {
 
     @BeforeEach
     fun start() {
+        AppUpdateManager.maintenanceLockChannel.resetForTest()
         server = MockWebServer()
         server.start(InetAddress.getByName("127.0.0.1"), 0)
     }
@@ -45,6 +46,7 @@ class MaintenanceLockWithinTest {
     @AfterEach
     fun stop() {
         server.shutdown()
+        AppUpdateManager.maintenanceLockChannel.resetForTest()
     }
 
     @Test
@@ -151,5 +153,23 @@ class MaintenanceLockWithinTest {
         // The daemon client's read timeout is 10 s: stopping the keeper must not wait for it (slack for a slow host).
         assertTrue(tookMs < 5_000L, "the keeper stopped at once, not at the read timeout: $tookMs ms")
         assertEquals(1, server.requestCount, "one keeper request, cancelled")
+    }
+
+    @Test
+    fun `a cancelled or timed-out handoff acquisition is recorded on the lock channel and reconciled on unlock`() = runBlocking {
+        // First request (handoff acquisition) times out; subsequent unlock + reconciliation both succeed.
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("{}"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("{}"))
+
+        val mark = AppUpdateManager.maintenanceLockChannel.mark()
+        assertFalse(AppUpdateManager.setDaemonMaintenanceLockWithin(daemonUrl, locked = true, budgetMs = 400L))
+        assertTrue(AppUpdateManager.maintenanceLockChannel.acquisitionAbandonedSince(mark))
+        assertTrue(AppUpdateManager.maintenanceLockChannel.abandonedAcquisitionUnreleased())
+
+        assertTrue(AppUpdateManager.setDaemonMaintenanceLock(daemonUrl, locked = false))
+        assertFalse(AppUpdateManager.maintenanceLockChannel.abandonedAcquisitionUnreleased())
+        // 1 timed-out acquisition + 1 unlock + 1 reconciliation unlock.
+        assertEquals(3, server.requestCount)
     }
 }

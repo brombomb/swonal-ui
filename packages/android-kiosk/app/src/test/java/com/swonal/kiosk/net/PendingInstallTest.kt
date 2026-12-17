@@ -79,78 +79,56 @@ class PendingInstallTest {
         assertNull(PendingInstall.decode(null))
     }
 
-    /** SharedPreferences whose `commit()` reaches the "disk" ([disk]) only if [commitSucceeds]. */
-    /**
-     * [cachesFailedCommits]: like Android's, a failed `commit()` still updates the in-memory map
-     * ([memory], which the getters read), just not [disk].
-     */
-    private class DiskPrefs(var commitSucceeds: Boolean, val cachesFailedCommits: Boolean = false) : android.content.SharedPreferences {
-        val disk = mutableMapOf<String, Any?>()
-        val memory = mutableMapOf<String, Any?>()
-        override fun getAll(): MutableMap<String, *> = HashMap(memory)
-        override fun getString(key: String?, defValue: String?): String? = memory[key] as? String ?: defValue
-        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? = defValues
-        override fun getInt(key: String?, defValue: Int): Int = memory[key] as? Int ?: defValue
-        override fun getLong(key: String?, defValue: Long): Long = memory[key] as? Long ?: defValue
-        override fun getFloat(key: String?, defValue: Float): Float = memory[key] as? Float ?: defValue
-        override fun getBoolean(key: String?, defValue: Boolean): Boolean = memory[key] as? Boolean ?: defValue
-        override fun contains(key: String?): Boolean = memory.containsKey(key)
-        override fun registerOnSharedPreferenceChangeListener(listener: android.content.SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
-        override fun unregisterOnSharedPreferenceChangeListener(listener: android.content.SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
-        override fun edit(): android.content.SharedPreferences.Editor = object : android.content.SharedPreferences.Editor {
-            private val pending = mutableMapOf<String, Any?>()
-            override fun putString(key: String?, value: String?) = apply { if (key != null) pending[key] = value }
-            override fun putStringSet(key: String?, values: MutableSet<String>?) = apply { }
-            override fun putInt(key: String?, value: Int) = apply { if (key != null) pending[key] = value }
-            override fun putLong(key: String?, value: Long) = apply { if (key != null) pending[key] = value }
-            override fun putFloat(key: String?, value: Float) = apply { if (key != null) pending[key] = value }
-            override fun putBoolean(key: String?, value: Boolean) = apply { if (key != null) pending[key] = value }
-            override fun remove(key: String?) = apply { if (key != null) pending[key] = null }
-            override fun clear() = apply { }
-            override fun commit(): Boolean {
-                if (commitSucceeds || cachesFailedCommits) memory.putAll(pending)
-                if (!commitSucceeds) return false
-                disk.putAll(pending)
-                return true
-            }
-            override fun apply() { commit() }
+    private val lockedPhase = com.swonal.kiosk.util.PendingPowerRecord.Phase.DISPATCH_POSSIBLE
+
+    private class RecordStore(
+        var writeSucceeds: Boolean,
+        val bootId: String = "boot-a",
+        val elapsedMs: Long = 9_000L
+    ) : com.swonal.kiosk.util.PendingPowerRecord.Store {
+        var stored: com.swonal.kiosk.util.PendingPowerRecord.Stored? = null
+        override fun read(): com.swonal.kiosk.util.PendingPowerRecord.Stored? = stored
+        override fun write(phase: com.swonal.kiosk.util.PendingPowerRecord.Phase): Boolean {
+            if (!writeSucceeds) return false
+            stored = com.swonal.kiosk.util.PendingPowerRecord.Stored(bootId, elapsedMs, phase.name)
+            return true
+        }
+        override fun clear(): Boolean {
+            stored = null
+            return true
         }
     }
 
     @Test
     fun `the reboot marker reports whether its write reached the disk`() {
-        val failing = DiskPrefs(commitSucceeds = false)
-        assertFalse(com.swonal.kiosk.util.DevicePower.writeMarker(failing, "boot-a", 9_000L))
-        assertTrue(failing.disk.isEmpty())
+        val power = com.swonal.kiosk.util.DevicePower
+        val failing = RecordStore(writeSucceeds = false)
+        assertFalse(power.recordWrite(failing, lockedPhase))
+        assertNull(failing.stored)
 
-        val working = DiskPrefs(commitSucceeds = true)
-        assertTrue(com.swonal.kiosk.util.DevicePower.writeMarker(working, "boot-a", 9_000L))
-        assertEquals(setOf("boot-a", 9_000L), working.disk.values.toSet())
+        val working = RecordStore(writeSucceeds = true)
+        assertTrue(power.recordWrite(working, lockedPhase))
+        assertEquals(lockedPhase.name, working.stored?.phase)
     }
 
     @Test
-    fun `a reboot marker whose commit failed doesn't count as on disk, though Android keeps it in memory`() {
+    fun `a reboot marker whose write failed doesn't count as on disk`() {
         val power = com.swonal.kiosk.util.DevicePower
-        val prefs = DiskPrefs(commitSucceeds = false, cachesFailedCommits = true)
-        try {
-            assertFalse(power.recordMarker(prefs, "boot-a", 9_000L))
-            assertTrue(prefs.disk.isEmpty())
-            assertTrue(power.markedThisBoot(prefs, "boot-a", 9_500L), "the in-memory map has it")
-            assertFalse(power.markedOnDisk(prefs, "boot-a", 9_500L), "but the next process won't find it")
-            // So a committed install that wasn't handed over hands off; it isn't cleared on the cached marker.
-            val record = PendingInstall.Record("boot-a", 5_000L, "10/1000", restartDaemon = true)
-            assertEquals(
-                PendingInstall.Startup.HANDOFF,
-                PendingInstall.decideAtStartup(record, sameBoot = true, InstalledApk.NEW, rebootLocked = power.markedOnDisk(prefs, "boot-a", 9_500L))
-            )
+        val store = RecordStore(writeSucceeds = false)
+        assertFalse(power.recordWrite(store, lockedPhase))
+        assertNull(store.stored)
+        assertFalse(power.markedThisBoot(store, "boot-a", 9_500L))
+        // So a committed install that wasn't handed over hands off; it isn't cleared on a failed write.
+        val record = PendingInstall.Record("boot-a", 5_000L, "10/1000", restartDaemon = true)
+        assertEquals(
+            PendingInstall.Startup.HANDOFF,
+            PendingInstall.decideAtStartup(record, sameBoot = true, InstalledApk.NEW, rebootLocked = power.markedThisBoot(store, "boot-a", 9_500L))
+        )
 
-            // Once a write reaches the disk, it counts again.
-            prefs.commitSucceeds = true
-            assertTrue(power.recordMarker(prefs, "boot-a", 9_600L))
-            assertTrue(power.markedOnDisk(prefs, "boot-a", 9_700L))
-        } finally {
-            power.recordMarker(DiskPrefs(commitSucceeds = true), "boot-a", 0L)
-        }
+        // Once a write reaches the disk, it counts.
+        store.writeSucceeds = true
+        assertTrue(power.recordWrite(store, lockedPhase))
+        assertTrue(power.markedThisBoot(store, "boot-a", 9_700L))
     }
 
     @Test
@@ -273,12 +251,12 @@ class PendingInstallTest {
         assertTrue(PendingInstall.write(store, "10/1000", restartDaemon = true, bootId = "boot-a", elapsedMs = 5_000L))
         val recorded = store.value
 
-        // The marker's commit failed: the record stays, and the next process still locks the motor.
-        val marker = DiskPrefs(commitSucceeds = false)
-        val mark = { com.swonal.kiosk.util.DevicePower.writeMarker(marker, "boot-a", 9_000L) }
+        // The marker's write failed: the record stays, and the next process still locks the motor.
+        val marker = RecordStore(writeSucceeds = false)
+        val mark = { com.swonal.kiosk.util.DevicePower.recordWrite(marker, lockedPhase) }
         assertFalse(PendingInstall.handOverToRebootLock(store, mark))
         assertEquals(recorded, store.value)
-        assertTrue(marker.disk.isEmpty())
+        assertNull(marker.stored)
         assertEquals(PendingInstall.Startup.LOCK_UNTIL_REBOOT, startup(store, "boot-a", 9_500L, "10/1000"))
         // The same after a handoff that wasn't confirmed: the new APK runs, so the next process hands off again.
         assertEquals(PendingInstall.Startup.HANDOFF, startup(store, "boot-a", 9_500L, "11/2000"))
@@ -289,10 +267,10 @@ class PendingInstallTest {
 
         // Once the marker is on disk, the record is marked handed over and kept: the marker keeps the
         // motor locked from then on, and the record says the install may still commit.
-        marker.commitSucceeds = true
+        marker.writeSucceeds = true
         assertTrue(PendingInstall.handOverToRebootLock(store, mark))
         assertEquals(PendingInstall.decode(recorded)!!.copy(handedOver = true), PendingInstall.decode(store.value))
-        assertTrue(marker.disk.isNotEmpty())
+        assertTrue(marker.stored != null)
 
         // Nothing recorded: only the marker is written.
         assertTrue(PendingInstall.handOverToRebootLock(null) { true })
@@ -304,8 +282,8 @@ class PendingInstallTest {
         val store = MapStore()
         assertTrue(PendingInstall.write(store, "10/1000", restartDaemon = true, bootId = "boot-a", elapsedMs = 5_000L))
         // pm install's result was lost: the motor is locked until reboot, and the marker reached the disk.
-        val marker = DiskPrefs(commitSucceeds = true)
-        assertTrue(PendingInstall.handOverToRebootLock(store) { com.swonal.kiosk.util.DevicePower.writeMarker(marker, "boot-a", 9_000L) })
+        val marker = RecordStore(writeSucceeds = true)
+        assertTrue(PendingInstall.handOverToRebootLock(store) { com.swonal.kiosk.util.DevicePower.recordWrite(marker, lockedPhase) })
 
         // The old APK restarts in this boot (its process died): the install may still commit and
         // replace it, so it stays locked and a fresh start doesn't cancel the relaunch alarm.
@@ -1062,18 +1040,18 @@ class PendingInstallTest {
         // Decided on the marker as it is on disk. One whose commit failed (the in-memory flag was still
         // set) doesn't count: the record stays, and the handoff runs again rather than being cleared.
         val power = com.swonal.kiosk.util.DevicePower
-        fun decide(marker: android.content.SharedPreferences, bootId: String?, elapsedMs: Long) =
+        fun decide(marker: com.swonal.kiosk.util.PendingPowerRecord.Store, bootId: String?, elapsedMs: Long) =
             PendingInstall.decideAtStartup(record, sameBoot = true, InstalledApk.NEW, rebootLocked = power.markedThisBoot(marker, bootId, elapsedMs))
-        val notWritten = DiskPrefs(commitSucceeds = false)
-        assertFalse(power.writeMarker(notWritten, "boot-a", 9_000L))
+        val notWritten = RecordStore(writeSucceeds = false)
+        assertFalse(power.recordWrite(notWritten, lockedPhase))
         assertEquals(PendingInstall.Startup.HANDOFF, decide(notWritten, "boot-a", 9_500L))
-        val written = DiskPrefs(commitSucceeds = true)
-        assertTrue(power.writeMarker(written, "boot-a", 9_000L))
+        val written = RecordStore(writeSucceeds = true)
+        assertTrue(power.recordWrite(written, lockedPhase))
         assertEquals(PendingInstall.Startup.CLEAR, decide(written, "boot-a", 9_500L))
         // An earlier boot's marker isn't this boot's: by boot id, or without one by the lower uptime.
         assertEquals(PendingInstall.Startup.HANDOFF, decide(written, "boot-b", 9_500L))
-        val noBootId = DiskPrefs(commitSucceeds = true)
-        assertTrue(power.writeMarker(noBootId, null, 9_000L))
+        val noBootId = RecordStore(writeSucceeds = true, bootId = "", elapsedMs = 9_000L)
+        assertTrue(power.recordWrite(noBootId, lockedPhase))
         assertEquals(PendingInstall.Startup.CLEAR, decide(noBootId, null, 9_500L))
         assertEquals(PendingInstall.Startup.HANDOFF, decide(noBootId, null, 4_000L))
     }
