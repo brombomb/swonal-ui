@@ -165,18 +165,16 @@ object DaemonBundleInstaller {
     internal fun missingDigestRefusal(expectedSha256: String?): String? =
         if (expectedSha256.isNullOrBlank()) MISSING_DIGEST_MESSAGE else null
 
-    /** What the update screen says when the previous daemon tree needs restoring by hand. */
+    /** What the update screen says when the previous daemon tree needs restoring by hand ([AppUpdateManager.deployFailureMessage] adds what to do). */
     internal const val NEEDS_RESTORE_MESSAGE =
         "the previous tonal-daemon couldn't be put back, so the update stopped before installing the app; " +
-            "the motor stays locked until the Tonal restarts. Restore it first: its files are kept under " +
-            "/data/swonal/packages and /data/adb (see \"Recovering tonal-daemon after a failed update\" in the README)"
+            "its files are kept under /data/swonal/packages and /data/adb"
 
-    /** What the update screen says when the swap ended without a result that shows where the daemon trees are. */
+    /** What the update screen says when the swap ended without a result that shows where the daemon trees are ([AppUpdateManager.deployFailureMessage] adds what to do). */
     internal const val SWAP_UNKNOWN_MESSAGE =
         "the daemon swap ended without a clear result, so the kiosk can't tell whether the previous tonal-daemon " +
-            "is in place; the update stopped before installing the app, and the motor stays locked until the " +
-            "Tonal restarts. Check before updating again: the files are kept under /data/swonal/packages and " +
-            "/data/adb (see \"Recovering tonal-daemon after a failed update\" in the README)"
+            "is in place; the update stopped before installing the app, and the files are kept under " +
+            "/data/swonal/packages and /data/adb"
 
     /** Longest failure detail passed on to the update screen. */
     private const val MAX_FAILURE_DETAIL_CHARS = 200

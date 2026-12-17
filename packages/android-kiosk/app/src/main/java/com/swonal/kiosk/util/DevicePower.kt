@@ -393,7 +393,7 @@ object DevicePower {
      * reads it except on an I/O error (below), without changing anything. Not [lockedUntilReboot]:
      * that is set in memory before the record is written, also when writing it then fails.
      *
-     * A record that can't be read (an I/O error) reads as not marked. Its one caller is the startup
+     * A record that can't be read (an I/O error, or any other exception) reads as not marked. Its one caller is the startup
      * install recovery, where "marked" lets a committed install's record be cleared with no daemon
      * handoff, on the strength of this record. So "not marked" is the fail-closed answer there: the
      * recovery keeps the record and runs the handoff, which keeps the motor locked until the new
@@ -410,9 +410,10 @@ object DevicePower {
         currentBootId: String?,
         nowElapsedMs: Long
     ): Boolean {
+        // Not a suspend function, so nothing here can throw a CancellationException.
         val stored = try {
             store.read()
-        } catch (_: java.io.IOException) {
+        } catch (_: Exception) {
             return false
         } ?: return false
         val sameBoot = if (stored.bootId.isNotEmpty() && currentBootId != null) {

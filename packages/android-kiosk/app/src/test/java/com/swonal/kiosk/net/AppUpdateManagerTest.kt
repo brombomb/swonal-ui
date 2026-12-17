@@ -474,6 +474,84 @@ class AppUpdateManagerTest {
     }
 
     @Test
+    fun `an install exit other than pm's failure status under the old APK is settled, never rolled back at once`() = runVirtual {
+        val calls = mutableListOf<String>()
+        val poll = AppUpdateManager.INSTALL_SETTLE_POLL_MS
+        val gracePolls = AppUpdateManager.INSTALL_GONE_GRACE_MS / poll
+        // 137 and 143: the pm client (or su) killed by SIGKILL or SIGTERM; 2: any other status.
+        for (exit in listOf(137, 143, 2)) {
+            val killed = RootShell.CommandResult(exit, "", "Killed")
+
+            // pm stays gone and the APK the old one: put back only after the whole grace period.
+            calls.clear()
+            val start = testScheduler.currentTime
+            val rolledBack = AppUpdateManager.installStagedApk(
+                INSTALL_CMD, daemonSwapped = true, runRoot = { killed }, rollbackDaemon = { calls += "rollback"; true },
+                installedApk = { InstalledApk.OLD }, installRunning = { calls += "running?"; false }
+            )
+            assertEquals(StagedInstallOutcome.Failed(killed, daemonRestored = true), rolledBack, "exit $exit")
+            assertEquals(List(gracePolls.toInt() + 1) { "running?" } + "rollback", calls, "exit $exit: settled first")
+            assertEquals(gracePolls * poll, testScheduler.currentTime - start, "exit $exit")
+
+            // Android commits the APK a few polls later: the new daemon stays.
+            calls.clear()
+            var checks = 0
+            val late = AppUpdateManager.installStagedApk(
+                INSTALL_CMD, daemonSwapped = true, runRoot = { killed }, rollbackDaemon = { calls += "rollback"; true },
+                installedApk = { if (++checks >= 4) InstalledApk.NEW else InstalledApk.OLD }, installRunning = { false }
+            )
+            assertEquals(StagedInstallOutcome.Installed, late, "exit $exit")
+            assertEquals(emptyList<String>(), calls, "exit $exit: no rollback")
+        }
+
+        // pm's own failure status under the old APK is final: put back at once.
+        calls.clear()
+        val failed = RootShell.CommandResult(AppUpdateManager.PM_FAILED_EXIT, "", "Failure")
+        val start = testScheduler.currentTime
+        val outcome = AppUpdateManager.installStagedApk(
+            INSTALL_CMD, daemonSwapped = true, runRoot = { failed }, rollbackDaemon = { calls += "rollback"; true },
+            installedApk = { InstalledApk.OLD }, installRunning = { calls += "running?"; false }
+        )
+        assertEquals(StagedInstallOutcome.Failed(failed, daemonRestored = true), outcome)
+        assertEquals(listOf("rollback"), calls)
+        assertEquals(start, testScheduler.currentTime)
+    }
+
+    @Test
+    fun `every deploy failure that needs a restore says to recover before restarting`() {
+        val restoreMessages = listOf(DaemonBundleInstaller.NEEDS_RESTORE_MESSAGE, DaemonBundleInstaller.SWAP_UNKNOWN_MESSAGE)
+        for (message in restoreMessages) {
+            val text = AppUpdateManager.deployFailureMessage(
+                DaemonBundleInstaller.DeployResult.Failed(message, retryable = false, needsRestore = true)
+            )
+            assertTrue(text.startsWith("Could not update tonal-daemon: $message. "), text)
+            assertTrue(text.endsWith(AppUpdateManager.MANUAL_RESTORE_LOCKED_MESSAGE), text)
+            assertTrue(text.contains("don't restart it yet"), text)
+            assertTrue(text.contains("copy tonal-daemon.bak (if it exists) and every config.yaml aside"), text)
+            assertEquals(1, Regex("until the Tonal restarts").findAll(text).count(), text)
+            assertFalse(text.contains("Tap Restart"), text)
+            assertFalse(text.contains("Please retry"), text)
+        }
+        // Other deploy failures say nothing about a restore.
+        val retryable = AppUpdateManager.deployFailureMessage(DaemonBundleInstaller.DeployResult.Failed("timed out", retryable = true))
+        assertEquals("Could not update tonal-daemon: timed out. Please retry.", retryable)
+        val final = AppUpdateManager.deployFailureMessage(DaemonBundleInstaller.DeployResult.Failed("bad bundle", retryable = false))
+        assertEquals("Could not update tonal-daemon: bad bundle.", final)
+
+        // Every needs-restore result the installer returns carries one of those messages, and the
+        // update screen's text comes from deployFailureMessage.
+        val installer = File("src/main/java/com/swonal/kiosk/net/DaemonBundleInstaller.kt").readText().replace("\r\n", "\n")
+        val restoreResults = installer.lines().filter { it.contains("needsRestore = true") }
+        assertEquals(2, restoreResults.size, restoreResults.joinToString("\n"))
+        assertTrue(restoreResults.any { it.contains("Failed(NEEDS_RESTORE_MESSAGE, retryable = false, needsRestore = true)") }, restoreResults.joinToString("\n"))
+        assertTrue(restoreResults.any { it.contains("Failed(message, retryable = false, needsRestore = true)") }, restoreResults.joinToString("\n"))
+        assertTrue(installer.contains("val message = if (restoreFailed) NEEDS_RESTORE_MESSAGE else SWAP_UNKNOWN_MESSAGE"))
+        val manager = File("src/main/java/com/swonal/kiosk/net/AppUpdateManager.kt").readText().replace("\r\n", "\n")
+        assertTrue(manager.contains("UpdateInstallResult.Failed(\n                                    deployFailureMessage(deployRes),"))
+        assertFalse(manager.contains("\"Could not update tonal-daemon: \${deployRes.message}"))
+    }
+
+    @Test
     fun `a lost install result that doesn't settle in time keeps the new daemon`() = runVirtual {
         val calls = mutableListOf<String>()
         val lostResults = listOf<suspend (String) -> RootShell.CommandResult?>(

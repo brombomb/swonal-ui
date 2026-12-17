@@ -135,11 +135,33 @@ class PendingInstallTest {
     private class ScriptedReads(vararg reads: Any?) : com.swonal.kiosk.util.PendingPowerRecord.Store {
         private val left = ArrayDeque(reads.toList())
         override fun read(): com.swonal.kiosk.util.PendingPowerRecord.Stored? = when (val next = left.removeFirst()) {
-            is java.io.IOException -> throw next
+            is Throwable -> throw next
             else -> next as com.swonal.kiosk.util.PendingPowerRecord.Stored?
         }
         override fun write(phase: com.swonal.kiosk.util.PendingPowerRecord.Phase): Boolean = false
         override fun clear(): Boolean = true
+    }
+
+    @Test
+    fun `a reboot marker whose read throws anything reads as not marked, so a committed install hands off`() {
+        val power = com.swonal.kiosk.util.DevicePower
+        val record = PendingInstall.Record("boot-a", 5_000L, "10/1000", restartDaemon = true)
+        val failures = listOf(
+            java.io.IOException("can't be opened"),
+            ClassCastException("a legacy preference of another type"),
+            SecurityException("no access"),
+            IllegalStateException("anything else")
+        )
+        for (failure in failures) {
+            assertFalse(power.markedThisBoot(ScriptedReads(failure), "boot-a", 9_500L), "$failure")
+            assertEquals(
+                PendingInstall.Startup.HANDOFF,
+                PendingInstall.decideAtStartup(
+                    record, sameBoot = true, InstalledApk.NEW, rebootLocked = power.markedThisBoot(ScriptedReads(failure), "boot-a", 9_500L)
+                ),
+                "$failure"
+            )
+        }
     }
 
     @Test

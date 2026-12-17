@@ -598,9 +598,11 @@ object AppUpdateManager {
     }
 
     /**
-     * [setDaemonMaintenanceLock] within [budgetMs] in all, routed through [maintenanceLockChannel]
+     * [setDaemonMaintenanceLock] with a call timeout of [budgetMs], routed through [maintenanceLockChannel]
      * so cancellation and timeout reconciliation cover requests that may have reached the daemon.
-     * The call is closed when [budgetMs] runs out, and at once if the caller is cancelled. For the
+     * The call is closed when [budgetMs] runs out, and at once if the caller is cancelled. Waiting
+     * for an earlier request on the wire, and the channel's reconciliation, aren't counted in
+     * [budgetMs]: the caller's own deadline bounds those ([PendingInstall.confirmDaemonHandoff]). For the
      * daemon handoff, whose one deadline covers its lock requests
      * ([PendingInstall.confirmDaemonHandoff]). False if [budgetMs] is already spent, or on no
      * answer, an error answer, or a timeout.
@@ -617,7 +619,7 @@ object AppUpdateManager {
         } == LockAnswer.ACKNOWLEDGED
     }
 
-    /** The most one lock request of the handoff's lock keeper may take in all ([keeperLock]). */
+    /** The call timeout of one lock request of the handoff's lock keeper ([keeperLock]); its cancellation bounds the rest. */
     internal const val KEEPER_LOCK_CALL_TIMEOUT_MS = 10_000L
 
     /**
@@ -846,9 +848,13 @@ object AppUpdateManager {
      * Runs [installCmd] ([buildInstallCommand]) as root and settles what it did:
      * - Success: [StagedInstallOutcome.Installed] (the command restarts the daemon and relaunches the app).
      * - `su` couldn't start it ([RootShell.EXEC_FAILED]): nothing ran, so the daemon swap is undone.
-     * - `pm install` failed: if [installedApk] (PackageManager) shows the new APK, Android committed
-     *   it anyway, so the matching new daemon is kept and [relaunchCmd] is run; if it shows the old
-     *   one, the daemon swap is undone; if it can't tell, the outcome is settled as below.
+     * - `pm install` failed ([PM_FAILED_EXIT], `pm`'s own failure status): if [installedApk]
+     *   (PackageManager) shows the new APK, Android committed it anyway, so the matching new daemon
+     *   is kept and [relaunchCmd] is run; if it shows the old one, the daemon swap is undone; if it
+     *   can't tell, the outcome is settled as below.
+     * - Any other exit status (e.g. 137 or 143: the `pm` client or `su` killed by a signal, while
+     *   Android may still be committing): a new APK counts as committed as above; otherwise it is
+     *   settled as below, never undone at once.
      * - Its result was lost ([RootShell.OUTCOME_UNKNOWN], an exception, or no answer within
      *   [INSTALL_TIMEOUT_MS]): for up to [settleWindowMs] (counted both in polls and in real time),
      *   [installedApk] and [installRunning] (a `pm install` of the staged APK, or `dex2oat`, still
@@ -1014,7 +1020,9 @@ object AppUpdateManager {
             res != null && res.exitCode == RootShell.EXEC_FAILED -> notInstalled(res)
             res != null && res.exitCode != RootShell.OUTCOME_UNKNOWN -> when (apk()) {
                 InstalledApk.NEW -> committed(res)
-                InstalledApk.OLD -> notInstalled(res)
+                // Only pm's own failure status proves nothing more will commit; any other status
+                // (a killed client) waits for the same checks as a lost result.
+                InstalledApk.OLD -> if (res.exitCode == PM_FAILED_EXIT) notInstalled(res) else settle(res)
                 InstalledApk.UNKNOWN -> settle(res)
             }
             else -> settle(
@@ -1026,6 +1034,22 @@ object AppUpdateManager {
             )
         }
     }
+
+    /** `pm install`'s exit status when Android reported the install failed (API 23's `Pm.runInstall`). */
+    internal const val PM_FAILED_EXIT = 1
+
+    /**
+     * What the update screen says when the daemon deploy failed ([DaemonBundleInstaller.DeployResult.Failed]).
+     * One that needs the previous tree restored by hand ([DaemonBundleInstaller.DeployResult.Failed.needsRestore])
+     * also says to recover before any restart ([MANUAL_RESTORE_LOCKED_MESSAGE]): a restart can run the
+     * boot deploy, which can delete `tonal-daemon.bak`.
+     */
+    internal fun deployFailureMessage(failed: DaemonBundleInstaller.DeployResult.Failed): String =
+        when {
+            failed.needsRestore -> "Could not update tonal-daemon: ${failed.message}. $MANUAL_RESTORE_LOCKED_MESSAGE"
+            failed.retryable -> "Could not update tonal-daemon: ${failed.message}. Please retry."
+            else -> "Could not update tonal-daemon: ${failed.message}."
+        }
 
     private fun describeRootFailure(res: RootShell.CommandResult): String =
         res.stderr.ifBlank { res.stdout }.ifBlank { "exit ${res.exitCode}" }
@@ -1566,9 +1590,8 @@ object AppUpdateManager {
                                     blockUpdatesUntilRestart("the previous tonal-daemon needs checking or restoring first (see the README)")
                                     keepLockedForManualRestore()
                                 }
-                                val retry = if (deployRes.retryable) " Please retry." else ""
                                 return@withContext UpdateInstallResult.Failed(
-                                    "Could not update tonal-daemon: ${deployRes.message}.$retry",
+                                    deployFailureMessage(deployRes),
                                     retryable = deployRes.retryable
                                 )
                             }
@@ -1588,7 +1611,8 @@ object AppUpdateManager {
 
                 if (!shouldRestartDaemon) {
                     // No new daemon tree: a kiosk that comes back has no daemon to restart. If this
-                    // write fails, the record still says restart, which only restarts the same daemon.
+                    // write fails, the record still says restart: the handoff then restarts the same daemon,
+                    // or, with none installed, can't confirm one, so the motor stays locked until reboot.
                     PendingInstall.write(
                         pendingStore, stampBefore, restartDaemon = false, PendingInstall.currentBootId(), PendingInstall.currentElapsedMs()
                     )
@@ -1907,7 +1931,7 @@ object AppUpdateManager {
                 if (PendingInstall.runsHandoffAtStartup(com.swonal.kiosk.util.DevicePower.lockedUntilReboot.get())) {
                     startDaemonHandoff(context, daemonUrl, record?.restartDaemon ?: true)
                 } else {
-                    // The startup restore holds a lock until reboot: no handoff, and the record is kept for a
+                    // This process holds a lock until reboot: no handoff, and the record is kept for a
                     // later process of this boot that doesn't hold it ([PendingInstall.runsHandoffAtStartup]).
                     Log.w(TAG, "The motor is locked until reboot; leaving the daemon handoff to a later kiosk start")
                 }
