@@ -1,5 +1,6 @@
 package com.swonal.kiosk.net
 
+import com.swonal.kiosk.achievements.AwardCatalog
 import com.swonal.kiosk.achievements.AwardIcons
 import com.swonal.kiosk.achievements.AwardText
 import com.swonal.kiosk.achievements.EarnedAward
@@ -27,7 +28,7 @@ import java.util.TimeZone
  * released, and it reads ([awardsEarnedBySet]) on [Dispatchers.IO]. The set's own PR or first-time
  * celebration is not waited for either: it is emitted at once, keyed by the set's id ([emitForSet];
  * [emitForSavedSet] for another client's set, skipped if a newer set's celebration went out first).
- * The award then arrives with the same key: an award line on the PR card still playing, or the award
+ * The award then arrives with the same key: a gold tray on the PR card still playing, or the award
  * card ([PrCelebration.withAwards], [PrCelebration.updateAction]).
  *
  * [AWARD_CHECK_BUDGET_MS] bounds how long the celebration waits for the read. Past it the read is
@@ -83,7 +84,7 @@ internal class AwardCelebrations(
          * reported another lifter or workout.
          */
         NONE,
-        /** The award line or card was emitted. */
+        /** The award was emitted: a PR card's tray, or the award card. */
         SHOWN,
         /**
          * Not shown: a newer set was logged (before the check started or before its result), the
@@ -276,7 +277,15 @@ internal class AwardCelebrations(
     private fun show(set: SetToCheck, awards: SetAwards?): Outcome {
         if (awards == null || awards.userId != set.lifterId || awards.sessionId != set.sessionId) return Outcome.NONE
         if (awards.earned.isEmpty()) return Outcome.NONE
-        val lines = awards.earned.map { PrCelebration.AwardLine(awardTitle(it, set.unit), it.points, AwardIcons.of(it.id)) }
+        val lines = awards.earned.map { earned ->
+            // A ladder's tier of its listed tiers picks the medal's metal, as in the trophy case; a badge has none.
+            val ladder = AwardCatalog.LADDERS.firstOrNull { it.id == earned.id }
+            PrCelebration.AwardLine(
+                awardTitle(earned, set.unit), earned.points, AwardIcons.of(earned.id),
+                tier = if (ladder != null) earned.tier else 0,
+                tierCount = ladder?.tierCount ?: 0
+            )
+        }
         // Non-null: withAwards returns null only for no awards and no PR event.
         val event = checkNotNull(
             PrCelebration.withAwards(set.prEvent, lines, awards.scoreBefore, awards.scoreAfter, set.lifterName, set.accentHex, set.setId)

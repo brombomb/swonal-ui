@@ -5,6 +5,7 @@ import androidx.sqlite.SQLiteStatement
 import com.swonal.kiosk.db.history.HistoryEditSync
 import com.swonal.kiosk.db.history.PrLog
 import com.swonal.kiosk.db.history.PulledHistoryChanges
+import com.swonal.kiosk.db.history.reconcileStoredRecordsUnlocked
 import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.ExerciseFields
 import com.swonal.kiosk.model.SetPlan
@@ -1124,6 +1125,8 @@ suspend fun SwonalDatabase.applyPulledSync(
         HistoryEditSync.applyPulledSetEditUnlocked(c, sl, inProgressIds, historyChanges)
         historyChanges.sessions += sl.sessionId
     }
+    // (lifter, exercise) pairs whose sets the pull changed; their stored records are checked after step 5.
+    val changedPairs = LinkedHashSet(historyChanges.prPairs)
     if (rebuildWholePrLog) {
         PrLog.rebuildUnlocked(c)
     } else {
@@ -1136,6 +1139,7 @@ suspend fun SwonalDatabase.applyPulledSync(
             }
         }
         for ((userId, exerciseId) in prPairs) PrLog.rebuildUnlocked(c, userId, exerciseId)
+        changedPairs += prPairs
     }
     HistoryEditSync.recomputeVolumesUnlocked(c, historyChanges.sessions)
 
@@ -1160,6 +1164,17 @@ suspend fun SwonalDatabase.applyPulledSync(
             s.step()
         }
     }
+    // A stored record whose counted sets are all deleted here (a pulled deletion, or a pulled record
+    // for such an exercise, e.g. from a server that kept it) is removed, as History's own deletes and
+    // the server do; a restore checks every record. Nothing is raised: the server keeps its own rows.
+    val recordPairs = LinkedHashSet(changedPairs)
+    for (pr in pull.personalRecords) recordPairs += pr.userId to pr.exerciseId
+    if (rebuildWholePrLog) {
+        c.prepare("SELECT user_id, exercise_id FROM personal_records").useStmt { s ->
+            while (s.step()) recordPairs += s.getText(0) to s.getText(1)
+        }
+    }
+    reconcileStoredRecordsUnlocked(c, recordPairs, raise = false)
 
     // 6. Friends
     for (f in pull.friends) {

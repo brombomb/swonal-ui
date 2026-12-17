@@ -2626,7 +2626,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                   return (
                     <div
                       key={tpl.id}
-                      className="elevated-pill rounded-2xl p-3.5 flex items-center justify-between gap-3"
+                      className="elevated-pill rounded-2xl p-3 sm:p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-3"
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
@@ -2634,13 +2634,13 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                             className="w-2.5 h-2.5 rounded-full shrink-0"
                             style={{ backgroundColor: owner?.accentColor ?? 'var(--accent-primary)' }}
                           />
-                          <p className="font-extrabold text-sm truncate">{tpl.name}</p>
+                          <p className="font-extrabold text-sm break-words sm:truncate">{tpl.name}</p>
                         </div>
                         <p className="text-xs opacity-70 truncate mt-0.5">
                           {owner?.name} • {tpl.blocks.length} blocks
                         </p>
                       </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                         <button
                           type="button"
                           onClick={() => loadTemplateIntoBuilder(tpl)}
@@ -2683,7 +2683,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
             </section>
 
             {/* Workout Builder Composer */}
-            <section className="surface-card rounded-3xl p-5 space-y-4">
+            <section className="surface-card rounded-3xl p-3.5 sm:p-5 space-y-4">
               <h2 className="text-lg font-black">
                 {editingTemplateId ? 'Edit Routine' : 'Workout Builder'}
               </h2>
@@ -2821,10 +2821,10 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                         return (
                           <div
                             key={iIdx}
-                            className="surface-card rounded-xl p-3 space-y-2"
+                            className="surface-card rounded-xl p-2.5 sm:p-3 space-y-2.5"
                           >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="font-bold text-sm">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-bold text-sm leading-snug min-w-0 flex-1">
                                 {ex?.name ?? 'Exercise'}
                               </span>
                               <div className="flex items-center gap-1.5 shrink-0">
@@ -2859,7 +2859,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                                 </button>
                               </div>
                             </div>
-                            <div className="grid grid-cols-4 gap-2 text-xs">
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
                               <label className="flex flex-col gap-1">
                                 <span className="opacity-65">Sets</span>
                                 <input
@@ -3056,22 +3056,22 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                 <span>Add Block (Warmup / Superset / Circuit)</span>
               </button>
 
-              <div className="grid grid-cols-2 gap-3 pt-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3 pt-2">
                 <button
                   type="button"
                   onClick={() => void saveRoutine(false)}
-                  className="elevated-pill py-3.5 rounded-2xl font-extrabold text-sm"
+                  className="elevated-pill py-3 rounded-2xl font-extrabold text-sm"
                 >
                   Save Routine
                 </button>
                 <button
                   type="button"
                   onClick={() => void saveRoutine(true)}
-                  className="py-3.5 rounded-2xl font-extrabold text-sm text-slate-950 flex items-center justify-center gap-1.5"
+                  className="py-3 rounded-2xl font-extrabold text-sm text-slate-950 flex items-center justify-center gap-1.5"
                   style={{ backgroundColor: 'var(--accent-primary)' }}
                 >
                   <Send size={15} />
-                  <span>Save & Send to Tonal</span>
+                  <span>{isSyncHub ? 'Save & Queue for Kiosk' : 'Save & Send to Tonal'}</span>
                 </button>
               </div>
             </section>
@@ -3510,16 +3510,16 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
         className="companion-bottom-nav lg:hidden relative z-20 shrink-0 border-t"
         style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-solid)' }}
       >
-        <div className={`max-w-lg mx-auto grid ${isSyncHub ? 'grid-cols-3' : 'grid-cols-4'} h-[4.25rem]`}>
+        <div className={`max-w-lg mx-auto grid ${isSyncHub ? 'grid-cols-3' : 'grid-cols-4'} h-[3.25rem]`}>
           {!isSyncHub && (
             <button
               type="button"
               onClick={() => selectTab('remote')}
               aria-current={tab === 'remote' ? 'page' : undefined}
-              className="flex flex-col items-center justify-center gap-1 text-xs font-bold"
+              className="flex flex-col items-center justify-center gap-0.5 text-[11px] font-bold leading-tight"
               style={{ color: tab === 'remote' ? 'var(--accent-primary)' : 'var(--text-muted)' }}
             >
-              <Radio size={20} />
+              <Radio size={18} />
               <span>Remote</span>
             </button>
           )}
@@ -3527,30 +3527,30 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
             type="button"
             onClick={() => selectTab('history')}
             aria-current={tab === 'history' ? 'page' : undefined}
-            className="flex flex-col items-center justify-center gap-1 text-xs font-bold"
+            className="flex flex-col items-center justify-center gap-0.5 text-[11px] font-bold leading-tight"
             style={{ color: tab === 'history' ? 'var(--accent-primary)' : 'var(--text-muted)' }}
           >
-            <Sliders size={20} />
+            <Sliders size={18} />
             <span>History</span>
           </button>
           <button
             type="button"
             onClick={() => selectTab('friends')}
             aria-current={tab === 'friends' ? 'page' : undefined}
-            className="flex flex-col items-center justify-center gap-1 text-xs font-bold"
+            className="flex flex-col items-center justify-center gap-0.5 text-[11px] font-bold leading-tight"
             style={{ color: tab === 'friends' ? 'var(--accent-primary)' : 'var(--text-muted)' }}
           >
-            <Users size={20} />
+            <Users size={18} />
             <span>Swocial</span>
           </button>
           <button
             type="button"
             onClick={() => selectTab('builder')}
             aria-current={tab === 'builder' ? 'page' : undefined}
-            className="flex flex-col items-center justify-center gap-1 text-xs font-bold"
+            className="flex flex-col items-center justify-center gap-0.5 text-[11px] font-bold leading-tight"
             style={{ color: tab === 'builder' ? 'var(--accent-primary)' : 'var(--text-muted)' }}
           >
-            <Dumbbell size={20} />
+            <Dumbbell size={18} />
             <span>{isSyncHub ? 'Workouts' : 'Builder'}</span>
           </button>
         </div>

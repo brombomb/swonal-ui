@@ -151,7 +151,7 @@ fun LiftScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Pick your auto-discovered Swonal Kiosk or enter its LAN URL in the Watch & Health tab to control weights, modes, routines, and history natively.",
+                        text = "Pick your auto-discovered Swonal Kiosk in the Watch & Health tab to control weights, modes, routines, and history natively.",
                         color = SwonalMobileColors.TextMuted,
                         fontSize = 13.sp,
                         lineHeight = 19.sp
@@ -227,17 +227,21 @@ fun LiftScreen(
                 ) {
                     liveState.users.forEach { user ->
                         val active = user.id == liveState.activeUserId
+                        val profileColor = runCatching {
+                            val raw = user.accentColor?.takeIf { it.isNotBlank() } ?: user.avatarColor
+                            Color(android.graphics.Color.parseColor(raw))
+                        }.getOrDefault(SwonalMobileColors.Magenta)
                         val shape = RoundedCornerShape(999.dp)
                         Row(
                             modifier = Modifier
                                 .clip(shape)
                                 .background(
-                                    if (active) SwonalMobileColors.Magenta.copy(alpha = 0.22f)
+                                    if (active) profileColor.copy(alpha = 0.22f)
                                     else SwonalMobileColors.FieldBg
                                 )
                                 .border(
                                     1.dp,
-                                    if (active) SwonalMobileColors.Magenta else SwonalMobileColors.Border,
+                                    if (active) profileColor else SwonalMobileColors.Border,
                                     shape
                                 )
                                 .clickable(enabled = !liveState.weightEnabled) { onSwitchUser(user.id) }
@@ -248,7 +252,7 @@ fun LiftScreen(
                                 modifier = Modifier
                                     .size(7.dp)
                                     .clip(CircleShape)
-                                    .background(if (active) SwonalMobileColors.Magenta else SwonalMobileColors.TextMuted)
+                                    .background(if (active) profileColor else profileColor.copy(alpha = 0.65f))
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(

@@ -3,6 +3,7 @@ package com.swonal.kiosk.ui.history
 import com.swonal.kiosk.model.Accessories
 import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.model.Units
+import com.swonal.kiosk.theme.AwardColors
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -44,7 +45,7 @@ object PrCelebration {
         val headline: String,
         val detail: String,
         override val accentHex: String?,
-        /** The award the same set also earned, shown as an extra card line ([awardLine]). */
+        /** The award the same set also earned, shown in a gold tray under the card (announced as [awardLine]). */
         val award: AwardSummary? = null,
         override val key: String? = null,
         val card: PrCard? = null
@@ -87,8 +88,6 @@ object PrCelebration {
                 Counts.REPS -> reps * TENTHS
                 Counts.WEIGHT, Counts.NOTHING -> weightTenths ?: (reps * TENTHS)
             }
-        /** "NEW PR", or "NEW PR · " before [eyebrowName] in partner mode. */
-        val eyebrowLead: String get() = if (lifterName == null) PR_EYEBROW else PR_EYEBROW + SEPARATOR
         /** The partner's name in capitals ("" when not in partner mode). */
         val eyebrowName: String get() = lifterName?.uppercase(Locale.US) ?: ""
     }
@@ -104,10 +103,12 @@ object PrCelebration {
     }
 
     /**
-     * A set earned one or more awards (and no PR): medal, gold confetti and "Award unlocked" with the
-     * top award, its points, "+K more" and the score counting up from [scoreFrom] to [scoreTo].
-     * [big] (the top award is worth [AWARD_BIG_POINTS] or more) plays the full ~3 s show; otherwise a
-     * small card for [AWARD_SMALL_DURATION_MS]. [lifterName] is set only in partner mode.
+     * A set earned one or more awards (and no PR): the top award's medal in its metal ([AwardSummary.metal]), gold
+     * confetti and an "AWARD UNLOCKED" card with its title, points, "+K more", tier pips and the score
+     * counting up from [scoreFrom] to [scoreTo]. [big] (the top award is worth [AWARD_BIG_POINTS] or
+     * more) plays the full ~3 s show; otherwise a compact toast for [AWARD_SMALL_DURATION_MS] with the
+     * top award's icon, title and points only (the rest are in its announcement).
+     * [lifterName] is set only in partner mode.
      */
     data class Award(
         val title: String,
@@ -120,12 +121,19 @@ object PrCelebration {
         override val accentHex: String?,
         override val key: String? = null,
         /** The top award's icon ([com.swonal.kiosk.achievements.AwardIcons]), drawn only; "" for none. */
-        val icon: String = ""
+        val icon: String = "",
+        /** The top award's tier, and its ladder's tier count (both 0 for a badge): see [AwardSummary]. */
+        val tier: Int = 0,
+        val tierCount: Int = 0,
+        /** The next award's icon, drawn in the "+K more" mini badge; "" for none. */
+        val moreIcon: String = ""
     ) : Event {
         private val lifter: String? get() = lifterName?.trim()?.takeIf { it.isNotEmpty() }
         val headline: String get() = lifter?.let { "$it: $AWARD_UNLOCKED" } ?: AWARD_UNLOCKED
-        /** The detail line in parts: the title (the overlay shortens only this) and its suffix. */
-        val summary: AwardSummary get() = AwardSummary(title, points, moreCount, icon)
+        /** The top award in parts: the title (the overlay shortens only this), points, tier and icons. */
+        val summary: AwardSummary get() = AwardSummary(title, points, moreCount, icon, tier, tierCount, moreIcon)
+        /** The card's eyebrow after "AWARD UNLOCKED · " in partner mode: the name in capitals ("" otherwise). */
+        val eyebrowName: String get() = lifter?.uppercase(Locale.US) ?: ""
         /** "Big day · +5 pts · +2 more" */
         val detail: String get() = summary.text
         override val announcement: String
@@ -137,32 +145,53 @@ object PrCelebration {
     }
 
     /**
-     * The top award as a card line shows it, in parts: [title] (which the overlay ellipsizes to fit)
-     * and [suffix] (points and "+K more", always shown whole). [icon] is the award's emoji
-     * ([com.swonal.kiosk.achievements.AwardIcons]), which the overlay draws before the title ("" for
-     * none); it is decorative, so neither [text] nor any announcement contains it.
+     * The top award as the cards show it, in parts: [title] (the only part the overlay ellipsizes),
+     * [points] and "+K more" ([moreCount]). [icon] is the award's emoji
+     * ([com.swonal.kiosk.achievements.AwardIcons]) and [moreIcon] the next award's ("" for none); both
+     * are decorative, so neither [text] nor any announcement contains them. [tier] is the tier the set
+     * reached on a ladder of [tierCount] listed tiers (both 0 for a badge): it picks the medal's
+     * [metal] and the card's tier pips.
      */
-    data class AwardSummary(val title: String, val points: Int, val moreCount: Int, val icon: String = "") {
+    data class AwardSummary(
+        val title: String,
+        val points: Int,
+        val moreCount: Int,
+        val icon: String = "",
+        val tier: Int = 0,
+        val tierCount: Int = 0,
+        val moreIcon: String = ""
+    ) {
         /** " · +25 pts · +2 more" */
         val suffix: String
             get() = SEPARATOR + pointsText(points) + (if (moreCount > 0) "$SEPARATOR+$moreCount more" else "")
         /** "Big day · +25 pts · +2 more" */
         val text: String get() = title + suffix
-
-        /** What the overlay draws before [title]: the icon and a space ("" without an icon). */
-        val iconPrefix: String get() = if (icon.isEmpty()) "" else "$icon "
+        /** "+2 more", or "" when this is the only award. */
+        val moreText: String get() = if (moreCount > 0) "+$moreCount more" else ""
+        /** The medal's metal, by the trophy case's rule ([AwardBadges.metalOf]); a badge's is gold. */
+        internal val metal: AwardMetal
+            get() = if (tierCount > 0 && tier > 0) AwardBadges.metalOf(tierCount, tier) else AwardMetal.GOLD
+        /** "Tier 4 of 6 · Silver", "Top tier · Gold" past the listed tiers, or null for a badge. */
+        val tierText: String?
+            get() = when {
+                tierCount <= 0 || tier <= 0 -> null
+                tier > tierCount -> TOP_TIER + SEPARATOR + metalName(metal)
+                else -> "Tier $tier of $tierCount" + SEPARATOR + metalName(metal)
+            }
     }
 
     /**
      * One award a set earned, as the awards check reports it ([title] already in the lifter's unit), with
-     * its [icon] ([com.swonal.kiosk.achievements.AwardIcons]; "" for none).
+     * its [icon] ([com.swonal.kiosk.achievements.AwardIcons]; "" for none) and, for a ladder, the [tier]
+     * it reached of its [tierCount] listed tiers (both 0 for a badge).
      */
-    data class AwardLine(val title: String, val points: Int, val icon: String = "")
+    data class AwardLine(val title: String, val points: Int, val icon: String = "", val tier: Int = 0, val tierCount: Int = 0)
 
     /**
      * The celebration for a set that earned [awards] on top of what the PR log decided ([pr]):
      *  - no awards: [pr] unchanged;
-     *  - a PR: the same PR card with an award line for the biggest award ("+K more" for the rest).
+     *  - a PR: the same PR card with a gold tray for the biggest award (its icon, title and points; the
+     *    rest are only in the announcement, [Celebrate.awardLine]).
      *    The PR card has no score line and already names the lifter, so [scoreFrom], [scoreTo] and
      *    [lifterName] are not used;
      *  - otherwise (an ordinary or first-time set): the award card. A first-time note gives way to it.
@@ -183,9 +212,10 @@ object PrCelebration {
         val ordered = awards.sortedWith(compareByDescending<AwardLine> { it.points })
         val top = ordered.first()
         val more = ordered.size - 1
+        val moreIcon = ordered.getOrNull(1)?.icon.orEmpty()
         return when (pr) {
             is Celebrate -> pr.copy(
-                award = AwardSummary(top.title, top.points, more, top.icon),
+                award = AwardSummary(top.title, top.points, more, top.icon, top.tier, top.tierCount, moreIcon),
                 key = pr.key ?: key
             )
             is FirstTime, is Award, null -> Award(
@@ -198,7 +228,10 @@ object PrCelebration {
                 lifterName = lifterName?.trim()?.takeIf { it.isNotEmpty() },
                 accentHex = accentHex ?: pr?.accentHex,
                 key = pr?.key ?: key,
-                icon = top.icon
+                icon = top.icon,
+                tier = top.tier,
+                tierCount = top.tierCount,
+                moreIcon = moreIcon
             )
         }
     }
@@ -305,13 +338,27 @@ object PrCelebration {
         return String(buf, start, buf.size - start)
     }
 
-    /**
-     * Writes "Score 1,250" right-aligned into [buf] and returns where it starts. Allocation-free, so
-     * the overlay can redraw the counting score every frame from one preallocated buffer.
-     */
+    /** "1,250": [value] with grouping commas, as [writeGrouped] writes it. */
+    fun groupedText(value: Int): String {
+        val buf = CharArray(SCORE_BUFFER_CHARS)
+        val start = writeGrouped(value, buf)
+        return String(buf, start, buf.size - start)
+    }
+
+    /** Writes "Score 1,250" right-aligned into [buf] and returns where it starts, like [writeGrouped]. */
     fun writeScore(score: Int, buf: CharArray): Int {
+        var i = writeGrouped(score, buf)
+        for (k in SCORE_PREFIX.length - 1 downTo 0) buf[--i] = SCORE_PREFIX[k]
+        return i
+    }
+
+    /**
+     * Writes [value] with grouping commas ("1,250") right-aligned into [buf] and returns where it starts.
+     * Allocation-free, so the overlay can redraw the counting score every frame from one preallocated buffer.
+     */
+    fun writeGrouped(value: Int, buf: CharArray): Int {
         var i = buf.size
-        var n = abs(score.toLong())
+        var n = abs(value.toLong())
         var digits = 0
         do {
             if (digits > 0 && digits % 3 == 0) buf[--i] = ','
@@ -319,8 +366,7 @@ object PrCelebration {
             n /= 10
             digits++
         } while (n > 0)
-        if (score < 0) buf[--i] = '-'
-        for (k in SCORE_PREFIX.length - 1 downTo 0) buf[--i] = SCORE_PREFIX[k]
+        if (value < 0) buf[--i] = '-'
         return i
     }
 
@@ -384,6 +430,14 @@ object PrCelebration {
     fun easeOut(x: Float): Float {
         val p = x.coerceIn(0f, 1f)
         return 1f - (1f - p) * (1f - p) * (1f - p)
+    }
+
+    /** Cubic ease-in-out, 0..1: the block gliding to its new place when an award joins a PR card. */
+    fun easeInOut(x: Float): Float {
+        val p = x.coerceIn(0f, 1f)
+        if (p < HALF) return 4f * p * p * p
+        val q = -2f * p + 2f
+        return 1f - q * q * q / 2f
     }
 
     /** Ease-out with a small overshoot ([BACK_OUT] tension): a card rising in, a chip popping. */
@@ -475,6 +529,46 @@ object PrCelebration {
             onAccent = betterInk(accent, DARK_ON_ACCENT, LIGHT_ON_ACCENT),
             trophy = readableInk(ink, canvas or OPAQUE, cardText, MIN_GRAPHIC_CONTRAST)
         )
+    }
+
+    /**
+     * The award pop-ups' colours, chosen once per show, each checked against what it is drawn on in
+     * either theme. [gold] is the award gold for text and strokes on the card (eyebrow, "+N", the card's
+     * stroke and ring); [chip] the points chip's text on its gold fill; [badgeFill] an icon badge's fill
+     * (the theme's raised surface over the card) and [ring] its gold ring; [pip] the medal's metal for the
+     * tier pips on the card.
+     */
+    data class AwardInks(val gold: Int, val chip: Int, val badgeFill: Int, val ring: Int, val pip: Int)
+
+    /**
+     * [AwardInks] for a medal of [metal] on a theme ([isDark]) whose card is [cardFill] (drawn as if
+     * opaque), card text [cardText] and raised surface [elevated]. The small gold text (12–18 dp) needs
+     * [MIN_SMALL_TEXT_CONTRAST]; rings and pips, as graphics, [MIN_GRAPHIC_CONTRAST].
+     */
+    internal fun awardInks(metal: AwardMetal, isDark: Boolean, cardFill: Int, cardText: Int, elevated: Int): AwardInks {
+        val card = cardFill or OPAQUE
+        val gold = AwardColors.goldInk(isDark)
+        val badge = over(elevated, ((elevated ushr 24) and 0xFF) / 255f, card)
+        return AwardInks(
+            gold = readableInk(gold, card, cardText, MIN_SMALL_TEXT_CONTRAST),
+            chip = readableInk(gold, over(AwardColors.GOLD, AWARD_CHIP_FILL_ALPHA, card), cardText, MIN_SMALL_TEXT_CONTRAST),
+            badgeFill = badge,
+            ring = readableInk(gold, badge, cardText, MIN_GRAPHIC_CONTRAST),
+            pip = readableInk(AwardColors.metalInk(metalColor(metal), isDark), card, cardText, MIN_GRAPHIC_CONTRAST)
+        )
+    }
+
+    /** [metal]'s colour: the fill its medal is tinted with ([AwardColors]). */
+    internal fun metalColor(metal: AwardMetal): Int = when (metal) {
+        AwardMetal.BRONZE -> AwardColors.BRONZE
+        AwardMetal.SILVER -> AwardColors.SILVER
+        AwardMetal.GOLD -> AwardColors.GOLD
+    }
+
+    private fun metalName(metal: AwardMetal): String = when (metal) {
+        AwardMetal.BRONZE -> "Bronze"
+        AwardMetal.SILVER -> "Silver"
+        AwardMetal.GOLD -> "Gold"
     }
 
     /**
@@ -623,13 +717,16 @@ object PrCelebration {
     /** Timings shared by the overlay; ~3 s for a PR, shorter for the "first time" note. */
     const val CELEBRATE_DURATION_MS = 3000L
     const val FIRST_TIME_DURATION_MS = 1800L
-    /** Awards: as long as a PR for one worth [AWARD_BIG_POINTS] or more, a short card below that. */
+    /** Awards: as long as a PR for one worth [AWARD_BIG_POINTS] or more, a short toast below that. */
     const val AWARD_BIG_DURATION_MS = CELEBRATE_DURATION_MS
     const val AWARD_SMALL_DURATION_MS = FIRST_TIME_DURATION_MS
     const val AWARD_BIG_POINTS = 25
 
     const val AWARD_UNLOCKED = "Award unlocked"
-    /** Starts a PR card's award line. */
+    /** The award cards' eyebrow. */
+    const val AWARD_EYEBROW = "AWARD UNLOCKED"
+    private const val TOP_TIER = "Top tier"
+    /** Starts the announcement of an award joining a PR card ([Celebrate.awardLine]). */
     const val AWARD_LINE_PREFIX = "$AWARD_UNLOCKED: "
     private const val SCORE_PREFIX = "Score "
     /** Fits "Score " and any Int with grouping commas and a sign. */
@@ -644,6 +741,7 @@ object PrCelebration {
     const val PR_EYEBROW = "NEW PR"
     /** [backOut]'s overshoot. */
     private const val BACK_OUT = 1.6f
+    private const val HALF = 0.5f
     /**
      * The least contrast the PR card's accent text needs: WCAG AA for large text, which all of it is
      * (the 64 dp hero, the 28 dp unit, and the 18 dp ExtraBold gain chip, about the large-bold size).
@@ -653,6 +751,10 @@ object PrCelebration {
     const val MIN_GRAPHIC_CONTRAST = 3.0
     /** The PR card's gain chip: the accent at this alpha over the card. */
     const val PR_CHIP_FILL_ALPHA = 0.16f
+    /** The award cards' points chip: gold at this alpha over the card. */
+    const val AWARD_CHIP_FILL_ALPHA = 0.16f
+    /** The least contrast the award cards' small gold text needs (WCAG AA for normal text). */
+    const val MIN_SMALL_TEXT_CONTRAST = 4.5
     private const val OPAQUE = 0xFF shl 24
     /** [readableInk] lifts an accent toward the theme ink in this many steps. */
     private const val INK_LIFT_STEPS = 10

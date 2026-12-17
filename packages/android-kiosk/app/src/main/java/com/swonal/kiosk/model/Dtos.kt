@@ -571,7 +571,9 @@ data class DaemonHealth(
     @SerialName("maximum_resistance_lb") val maximumResistanceLb: Double? = null,
     // Whether the daemon holds button engages for a step load now (hold_button_engage); null from
     // daemons without the command, which ignore it.
-    @SerialName("step_load_hold") val stepLoadHold: Boolean? = null
+    @SerialName("step_load_hold") val stepLoadHold: Boolean? = null,
+    // Whether the daemon runs a combined mode ("chains+burnout"); null from daemons older than combined modes.
+    @SerialName("composite_modes") val compositeModes: Boolean? = null
 )
 
 @Serializable
