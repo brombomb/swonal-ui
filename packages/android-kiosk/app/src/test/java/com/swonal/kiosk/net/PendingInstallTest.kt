@@ -143,7 +143,7 @@ class PendingInstallTest {
     }
 
     @Test
-    fun `an unreadable reboot marker sends a committed install to the handoff, whose release leaves an owned lock alone`() = runVirtual {
+    fun `an unreadable reboot marker never clears a committed install, and a held lock defers its handoff to a later process`() = runVirtual {
         val power = com.swonal.kiosk.util.DevicePower
         val record = PendingInstall.Record("boot-a", 5_000L, "10/1000", restartDaemon = true)
         val thisBootsLock = com.swonal.kiosk.util.PendingPowerRecord.Stored("boot-a", 9_000L, lockedPhase.name)
@@ -152,31 +152,42 @@ class PendingInstallTest {
             record, sameBoot = true, InstalledApk.NEW, rebootLocked = power.markedThisBoot(store, "boot-a", 9_500L)
         )
 
-        // (b) The restore found no record, then the recovery's read fails: the install isn't cleared,
-        // it gets the handoff, which keeps the motor locked until the new daemon is confirmed.
-        val noneThenUnreadable = ScriptedReads(null, unreadable)
-        assertFalse(com.swonal.kiosk.util.PendingPowerRecord.restore(noneThenUnreadable, "boot-a", 9_500L))
-        assertEquals(PendingInstall.Startup.HANDOFF, decide(noneThenUnreadable))
-
-        // (a) The restore found this boot's lock (or couldn't read the record, which holds it too),
-        // then the recovery's read fails. The handoff runs. In the app the restore sets actionInProgress
-        // and the handoff passes it as powerActionOwns; this models that wiring (DevicePower.restoreOnce,
-        // startDaemonHandoff) rather than running it: a release whose lock is owned sends no unlock.
+        // (a) The restore holds a lock until reboot (it read this boot's marker, or couldn't read the
+        // record), then the recovery's own read fails. The decision is HANDOFF, not CLEAR, but with the
+        // lock held no handoff runs: no restart, no "confirmed", no release, and the record is kept.
         for (store in listOf(ScriptedReads(thisBootsLock, unreadable), ScriptedReads(unreadable, unreadable))) {
             val held = com.swonal.kiosk.util.PendingPowerRecord.restore(store, "boot-a", 9_500L)
             assertTrue(held)
             assertEquals(PendingInstall.Startup.HANDOFF, decide(store))
-            val installRebootLock = java.util.concurrent.atomic.AtomicBoolean(false)
-            var unlocks = 0
-            val outcome = PendingInstall.ReleaseGate(installRebootLock).release(
-                prepare = { },
-                powerActionOwns = { held },
-                unlock = { unlocks++; true },
-                finished = { }
-            ) { }
-            assertEquals(PendingInstall.Release.LEFT_TO_POWER_ACTION, outcome)
-            assertEquals(0, unlocks, "no unlock under a restored lock")
+            assertFalse(PendingInstall.runsHandoffAtStartup(lockedUntilReboot = held))
         }
+
+        // (b) A later process of the same boot reads no marker (cleanly absent), so it doesn't hold the
+        // lock: it runs the full handoff, which restarts the daemon and is confirmed only once the
+        // daemon runs from the new tree and holds the lock. Before that it isn't, so nothing unlocks.
+        val absent = ScriptedReads(null, null)
+        val held = com.swonal.kiosk.util.PendingPowerRecord.restore(absent, "boot-a", 9_500L)
+        assertFalse(held)
+        assertEquals(PendingInstall.Startup.HANDOFF, decide(absent))
+        assertTrue(PendingInstall.runsHandoffAtStartup(lockedUntilReboot = held))
+        var restarts = 0
+        val oldDaemonStillRuns = PendingInstall.confirmDaemonHandoff(
+            restartDaemon = record.restartDaemon,
+            requestRestart = { restarts++ },
+            daemonTree = { DaemonTree.OTHER },
+            daemonLocked = { true },
+            nowMs = { testScheduler.currentTime }
+        )
+        assertFalse(oldDaemonStillRuns, "not confirmed while the daemon runs from another tree")
+        assertEquals(1, restarts, "the full handoff asks for the daemon restart")
+        val newDaemonRuns = PendingInstall.confirmDaemonHandoff(
+            restartDaemon = record.restartDaemon,
+            requestRestart = { },
+            daemonTree = { DaemonTree.CURRENT },
+            daemonLocked = { true },
+            nowMs = { testScheduler.currentTime }
+        )
+        assertTrue(newDaemonRuns)
     }
 
     @Test
@@ -669,6 +680,19 @@ class PendingInstallTest {
         val lockBranch = recovery.substringAfter("PendingInstall.Startup.LOCK_UNTIL_REBOOT -> {")
             .substringBefore("PendingInstall.Startup.HANDOFF ->")
         assertFalse(lockBranch.contains("installRebootLock.set(true)"), lockBranch)
+        // A HANDOFF runs only when this process doesn't already hold a lock until reboot; otherwise the
+        // branch only logs (it neither clears the record nor releases anything).
+        val handoffBranch = recovery.substringAfter("PendingInstall.Startup.HANDOFF ->", "")
+        assertTrue(
+            handoffBranch.trimStart().startsWith(
+                "if (PendingInstall.runsHandoffAtStartup(com.swonal.kiosk.util.DevicePower.lockedUntilReboot.get())) {\n" +
+                    "                    startDaemonHandoff("
+            ),
+            handoffBranch
+        )
+        val heldBranch = handoffBranch.substringAfter("} else {", "").substringBefore("\n                }", "")
+        assertTrue(heldBranch.contains("Log.w("), handoffBranch)
+        assertFalse(Regex("clear|unlock|locked = false|startDaemonHandoff").containsMatchIn(heldBranch), heldBranch)
     }
 
     @Test

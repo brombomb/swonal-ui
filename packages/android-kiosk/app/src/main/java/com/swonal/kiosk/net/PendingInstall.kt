@@ -174,6 +174,17 @@ internal object PendingInstall {
     }
 
     /**
+     * Whether the startup recovery runs a [Startup.HANDOFF] now. Not while this process already holds a
+     * lock until reboot ([lockedUntilReboot]: the startup restore read this boot's marker, which the
+     * recovery's own read then couldn't, or couldn't read the record at all). That lock, its keeper and
+     * the engage block hold in this process until reboot; the record is kept, untouched, so a later
+     * kiosk process of this boot that doesn't hold the lock runs the full handoff (restart, tree check,
+     * lock), and the next boot clears it. A handoff run under the held lock could only end in a release
+     * that clears the record, which would leave a later process nothing to check.
+     */
+    fun runsHandoffAtStartup(lockedUntilReboot: Boolean): Boolean = !lockedUntilReboot
+
+    /**
      * Settles an install whose result was lost: [handOver] moves the motor lock to the reboot lock,
      * then [keepArmed] starts re-arming the relaunch fallback. Both run to the end even if the caller
      * is cancelled meanwhile (the update screen can cancel during `pm install`): a hand-over that

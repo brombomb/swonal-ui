@@ -28,7 +28,7 @@ private const val INSTALL_CMD = "pm install -r \"/data/local/tmp/swonal-update.a
 class AppUpdateManagerTest {
 
     @Test
-    fun `a refusal under the reboot lock says to recover before restarting while a manual daemon restore is pending`() {
+    fun `lockedUntilRebootMessage says to recover before restarting while a manual daemon restore is pending`() {
         try {
             AppUpdateManager.manualDaemonRestorePending.set(false)
             assertEquals(com.swonal.kiosk.util.DevicePower.LOCKED_UNTIL_REBOOT_MESSAGE, AppUpdateManager.lockedUntilRebootMessage())

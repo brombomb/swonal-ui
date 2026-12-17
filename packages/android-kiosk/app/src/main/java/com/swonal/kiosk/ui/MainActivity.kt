@@ -3584,7 +3584,8 @@ class MainActivity : AppCompatActivity() {
                     // may still be pending): keep the motor locked until a reboot.
                     Toast.makeText(
                         ctx,
-                        "Tonal didn't ${action.failureVerb}. " + power.LOCKED_UNTIL_REBOOT_MESSAGE,
+                        // Recover-first while an update's manual daemon restore is pending.
+                        "Tonal didn't ${action.failureVerb}. " + com.swonal.kiosk.net.AppUpdateManager.lockedUntilRebootMessage(),
                         Toast.LENGTH_LONG
                     ).show()
                 }

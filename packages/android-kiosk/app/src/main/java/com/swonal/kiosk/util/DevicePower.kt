@@ -390,15 +390,16 @@ object DevicePower {
 
     /**
      * Whether this boot's locked-until-reboot record is on disk, read as [restoreLockedUntilReboot]
-     * reads it except on an I/O error (below), without changing anything. Not [lockedUntilReboot]: that is set in memory before the
-     * record is written, also when writing it then fails.
+     * reads it except on an I/O error (below), without changing anything. Not [lockedUntilReboot]:
+     * that is set in memory before the record is written, also when writing it then fails.
      *
      * A record that can't be read (an I/O error) reads as not marked. Its one caller is the startup
      * install recovery, where "marked" lets a committed install's record be cleared with no daemon
      * handoff, on the strength of this record. So "not marked" is the fail-closed answer there: the
-     * recovery then runs the handoff, which keeps the motor locked until the new daemon is confirmed,
-     * or until reboot. A lock the startup restore already holds stays held either way: it sets
-     * [actionInProgress], so the handoff's release leaves the lock to it and sends no unlock.
+     * recovery keeps the record and runs the handoff, which keeps the motor locked until the new
+     * daemon is confirmed (or until reboot). If the startup restore already holds a lock until reboot,
+     * the recovery runs no handoff and keeps the record for a later process
+     * ([com.swonal.kiosk.net.PendingInstall.runsHandoffAtStartup]).
      */
     fun markedLockedUntilReboot(context: Context): Boolean =
         markedThisBoot(recordStore(context), bootId(), SystemClock.elapsedRealtime())
