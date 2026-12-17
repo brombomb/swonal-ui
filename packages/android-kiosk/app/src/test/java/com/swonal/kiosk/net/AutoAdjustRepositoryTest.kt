@@ -501,12 +501,20 @@ class AutoAdjustRepositoryTest {
         val ui = repo.uiStateFlow.value
         val sessionId = ui.sessionState.activeSessionId!!
         val setNumber = ui.currentStep!!.setNumber
-        // After the phone's log, before its Work-In rotation's switch to Alex: Sam's setting is read (as a retry's
-        // read or the log's refresh would), with the set's reps reset and the weight off. His step held at the lowest
-        // is logged, so his 33 lb AUTO weight never goes out for it, nor stays on the dial for Alex.
+        // After the phone's log, before its Work-In rotation's switch to Alex: Sam's hold is already gone from the log
+        // (before the refresh's fallback or the read below), and Sam's setting is then read (as a retry's read or the
+        // log's refresh would), with the set's reps reset and the weight off. His step held at the lowest is logged,
+        // so his 33 lb AUTO weight never goes out for it, nor stays on the dial for Alex.
+        val logEndedHold = AtomicBoolean(false)
+        repo.afterRemoteLogResetForTest = {
+            repo.afterRemoteLogResetForTest = null
+            assertFalse(repo.autoWeightHeldForTest("u-sam"), "the phone log itself drops Sam's hold before refresh")
+            logEndedHold.set(true)
+        }
         val hookRan = AtomicBoolean(false)
         repo.beforeRemoteRotationForTest = {
             repo.beforeRemoteRotationForTest = null
+            assertFalse(repo.autoWeightHeldForTest("u-sam"), "Sam's hold is already absent before releasing the setting read")
             samReadFails.set(false)
             repo.readAutoAdjustForTest("u-sam")
             hookRan.set(true)
@@ -520,6 +528,7 @@ class AutoAdjustRepositoryTest {
                 )
             }.getOrThrow()
         }.partnerRotation
+        assertTrue(logEndedHold.get(), "the phone log reached its reset hook")
         assertTrue(hookRan.get(), "the phone's log reached its Work-In rotation")
         assertEquals("u-alex", rotation?.rotatedToUserId)
         assertEquals(25.0, rotation?.targetWeightLb)
