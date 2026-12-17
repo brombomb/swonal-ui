@@ -30,6 +30,7 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 
 /**
  * Auto-Adjust "First Set Only" as SwonalRepository runs it: in a routine, only an exercise's first logged
@@ -153,18 +154,32 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
     }
 
     /**
-     * Lifts [reps] at [lb], logs them and waits for step [nextIdx]. A release at the rep goal or above
-     * auto-logs the set, so the log may be that one (the tap is then quiet). The motor reads [markLb] just
-     * before the step advances, so a wait for the next step's weight sees the weight that step loads, not
-     * one left on from before.
+     * [lift], then the set is logged as a lifter's would be. With the Auto-Complete timer off, a release at
+     * the rep goal of the routine step shown or above auto-logs the set, so there is no tap then: one would
+     * race that log, and once the log has counted the set, the tap is for the next step (see
+     * [SwonalRepository.logCompletedSet]) and would log these reps there too. Below the goal, with the timer
+     * on, or with no routine step (Free Lift), nothing logs the set on its release: "Complete & Log Set" is
+     * tapped. [reps] is the set's whole count (one lift per set). A release while a workout is still
+     * finishing isn't auto-logged: callers wait for the finish first (see T4).
+     */
+    private fun liftAndTap(reps: Int, lb: Double, cutout: Boolean = false) {
+        val ui = repo.uiStateFlow.value
+        val autoLogs = ui.autoCompleteTimerSec == 0 && ui.currentStep?.let { reps >= it.targetReps } == true
+        lift(reps, lb, cutout)
+        if (!autoLogs) repo.logCompletedSet(reps)
+    }
+
+    /**
+     * [liftAndTap]s [reps] at [lb] and waits for step [nextIdx]. The motor reads [markLb] just before the
+     * step advances, so a wait for the next step's weight sees the weight that step loads, not one left on
+     * from before.
      */
     private fun liftAndLog(reps: Int, lb: Double, nextIdx: Int, markLb: Double = 99.0) {
         repo.beforeLogSetAdvanceForTest = {
             repo.beforeLogSetAdvanceForTest = null
             frame(on = false, lb = markLb)
         }
-        lift(reps, lb)
-        repo.logCompletedSet(reps)
+        liftAndTap(reps, lb)
         awaitTrue("step $nextIdx") { step() == nextIdx }
         assertNull(repo.beforeLogSetAdvanceForTest)
     }
@@ -192,6 +207,35 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
     }
 
     @Test
+    fun `set 1 logged by its tap adjusts once too (T1, Auto-Complete on)`() {
+        autoAdjust(true)
+        firstSetOnly(true)
+        // With an Auto-Complete timer set, a release at the rep goal doesn't log the set (on the Tonal its
+        // countdown would), so "Complete & Log Set" logs it. No countdown runs here: the harness shows no
+        // hardware link
+        repo.setAutoCompleteTimerSec(60)
+        awaitTrue("Auto-Complete saved") { runBlocking { repo.localEngine.getAutoCompleteTimerSec("u-alex") } == 60 }
+        frame(on = false, lb = 50.0)
+        startBench(sets = 3)
+        awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
+        // The screen's timer is what liftAndTap reads: with it set, both sets below are tapped
+        assertEquals(60, repo.uiStateFlow.value.autoCompleteTimerSec)
+        liftAndLog(reps = 12, lb = 20.0, nextIdx = 1)
+        awaitTrue("adjusted weight loaded") { telemetry().targetWeightLb == 22.0 }
+        awaitTrue("adjusted weight saved") { autoRow()?.weightLb == 22.0 }
+        assertEquals(60, repo.uiStateFlow.value.autoCompleteTimerSec)
+        // Set 2 beats the goal by 4, also tapped: plain Auto-Adjust would load 24 lb for set 3
+        liftAndLog(reps = 14, lb = 22.0, nextIdx = 2)
+        awaitTrue("set 3 loads set 1's weight") { telemetry().targetWeightLb == 22.0 }
+        awaitLiftsSaved(4)
+        assertEquals(22.0, autoRow()?.weightLb)
+        assertEquals(12, autoRow()?.lastReps)
+        awaitTrue("change told") { changeMessages().isNotEmpty() }
+        assertEquals(1, changeMessages().size)
+        assertTrue("22 lb" in changeMessages().single())
+    }
+
+    @Test
     fun `set 1 lifted twice adjusts once, from the logged reps (T2)`() {
         autoAdjust(true)
         firstSetOnly(true)
@@ -202,7 +246,7 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
         lift(reps = 5, lb = 20.0)
         awaitLiftsSaved(1)
         assertNull(autoRow())
-        // Its release at the rep goal auto-logs the set (the tap below is then quiet)
+        // Its release at the rep goal auto-logs the set: no tap (see liftAndTap)
         repo.beforeLogSetAdvanceForTest = {
             repo.beforeLogSetAdvanceForTest = null
             frame(on = false, lb = 99.0)
@@ -210,7 +254,6 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
         frame(on = true, reps = 5, lb = 20.0)
         frame(on = true, reps = 12, lb = 20.0)
         frame(on = false, lb = 20.0)
-        repo.logCompletedSet(12)
         awaitTrue("step 1") { step() == 1 }
         awaitTrue("adjusted weight loaded") { telemetry().targetWeightLb == 22.0 }
         awaitTrue("adjusted weight saved") { autoRow()?.weightLb == 22.0 }
@@ -231,15 +274,21 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
         // Set 2 misses the goal by 4: plain Auto-Adjust would lower set 3 to 19 lb
         liftAndLog(reps = 6, lb = 22.0, nextIdx = 2)
         awaitTrue("set 3 loads set 1's weight") { telemetry().targetWeightLb == 22.0 }
-        // Set 3 beats it by 4: plain Auto-Adjust would remember 24 lb
-        lift(reps = 14, lb = 22.0)
-        repo.logCompletedSet(14)
+        // Set 3 beats it by 4: plain Auto-Adjust would remember 24 lb. Its log finishes the workout
+        val finished = CountDownLatch(1)
+        repo.beforeLogSetFinishForTest = {
+            if (repo.localEngine.getSessionState().activeSessionId == null) finished.countDown()
+        }
+        liftAndTap(reps = 14, lb = 22.0)
         awaitLiftsSaved(6)
         assertEquals(22.0, autoRow()?.weightLb)
         assertEquals(12, autoRow()?.lastReps)
         assertTrue(saved.none { it.scope == ExercisePref.routineScope(10) && it.weightLb != 22.0 })
 
-        // The next workout starts at set 1's weight, and its first set adjusts again
+        // The next workout starts at set 1's weight, and its first set adjusts again. It starts once the
+        // last log has finished the workout: until then a release isn't auto-logged (see liftAndTap)
+        awaitTrue("workout finished") { finished.count == 0L }
+        repo.beforeLogSetFinishForTest = null
         frame(on = false, lb = 99.0)
         startBench(sets = 3)
         awaitTrue("next workout loads 22 lb") { telemetry().targetWeightLb == 22.0 }
@@ -259,8 +308,7 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
         frame(on = false, lb = 50.0)
         startBench()
         awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
-        lift(reps = 4, lb = 20.0, cutout = true)
-        repo.logCompletedSet(4)
+        liftAndTap(reps = 4, lb = 20.0, cutout = true)
         awaitTrue("advanced") { step() == 1 }
         // Remembered as lifted, never adjusted
         awaitTrue("cutout set saved") { autoRow()?.lastReps == 4 }
@@ -300,8 +348,7 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
         liftAndLog(reps = 6, lb = 22.0, nextIdx = 2)
         awaitTrue("set 3 loads 19 lb") { telemetry().targetWeightLb == 19.0 }
         firstSetOnly(true)
-        lift(reps = 14, lb = 19.0)
-        repo.logCompletedSet(14)
+        liftAndTap(reps = 14, lb = 19.0)
         awaitLiftsSaved(6)
         assertEquals(19.0, autoRow()?.weightLb)
         assertEquals(6, autoRow()?.lastReps)
@@ -353,8 +400,7 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
         awaitTrue("set 3 loads 22 lb") { telemetry().targetWeightLb == 22.0 }
         awaitTrue("adjusted weight saved") { autoRow()?.weightLb == 22.0 }
         // Set 3 misses: nothing changes
-        lift(reps = 6, lb = 22.0)
-        repo.logCompletedSet(6)
+        liftAndTap(reps = 6, lb = 22.0)
         awaitLiftsSaved(5)
         assertEquals(22.0, autoRow()?.weightLb)
         assertEquals(12, autoRow()?.lastReps)
@@ -377,8 +423,7 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
         awaitTrue("set 2 loaded") { telemetry().targetWeightLb != 99.0 }
         // Set 2 beats the goal: it isn't the first logged set, so nothing adjusts
         val lb = telemetry().targetWeightLb
-        lift(reps = 12, lb = lb)
-        repo.logCompletedSet(12)
+        liftAndTap(reps = 12, lb = lb)
         awaitTrue("set 3") { step() == 2 }
         awaitLiftsSaved(2)
         assertNull(autoRow())
@@ -408,8 +453,7 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
         awaitTrue("set 2 loaded") { telemetry().targetWeightLb != 99.0 }
         // Set 2 beats the goal on the kiosk: not the first logged set, so nothing adjusts
         val lb = telemetry().targetWeightLb
-        lift(reps = 12, lb = lb)
-        repo.logCompletedSet(12)
+        liftAndTap(reps = 12, lb = lb)
         awaitTrue("set 3") { step() == 2 }
         awaitLiftsSaved(2)
         assertNull(autoRow())
@@ -433,8 +477,7 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
         // The 6-rep block: whatever it loads, beating its goal adjusts nothing
         awaitTrue("block 2 loaded") { telemetry().targetWeightLb != 99.0 }
         val loaded = telemetry().targetWeightLb
-        lift(reps = 10, lb = loaded)
-        repo.logCompletedSet(10)
+        liftAndTap(reps = 10, lb = loaded)
         awaitLiftsSaved(4)
         assertNull(autoRow(reps = 6))
         assertEquals(22.0, autoRow()?.weightLb)
@@ -452,27 +495,30 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
         startBench(sets = 3)
         awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
         // Alex's set 1 beats the goal
-        lift(reps = 12, lb = 20.0)
-        repo.logCompletedSet(12)
-        awaitTurn("u-sam")
+        liftAndTap(reps = 12, lb = 20.0)
+        awaitTurn("u-sam", stepIdx = 1)
         awaitTrue("Alex adjusted") { autoRow("u-alex")?.weightLb == 22.0 }
         // Sam's first set also adjusts (Sam's own first set)
         val samLb = telemetry().targetWeightLb
-        lift(reps = 12, lb = samLb)
-        repo.logCompletedSet(12)
-        awaitTurn("u-alex")
+        liftAndTap(reps = 12, lb = samLb)
+        awaitTurn("u-alex", stepIdx = 2)
         awaitTrue("Sam adjusted") { autoRow("u-sam")?.lastReps == 12 }
         assertTrue(autoRow("u-sam")!!.weightLb > samLb)
         // Alex's next set misses the goal: Alex's weight stays
-        lift(reps = 6, lb = telemetry().targetWeightLb)
-        repo.logCompletedSet(6)
+        liftAndTap(reps = 6, lb = telemetry().targetWeightLb)
         awaitLiftsSaved(6)
         assertEquals(22.0, autoRow("u-alex")?.weightLb)
         assertEquals(12, autoRow("u-alex")?.lastReps)
     }
 
-    /** A Work-In log rotates the engine to [userId]; the screen follows on the next refresh. */
-    private fun awaitTurn(userId: String) {
+    /**
+     * A Work-In log rotates the engine to [userId]; the screen follows on the next refresh. Their turn is
+     * step [stepIdx]: the engine rotates as the set is saved, before the log has advanced the step, and a
+     * lift while the logged step is still shown is not for any set (that step was logged, and its advance
+     * ends the count).
+     */
+    private fun awaitTurn(userId: String, stepIdx: Int) {
+        awaitTrue("step $stepIdx") { step() == stepIdx }
         awaitTrue("$userId's turn") { repo.localEngine.getSessionState().activeUserId == userId }
         runBlocking { repo.refreshAppState() }
         awaitTrue("$userId shown") { repo.uiStateFlow.value.activeUser?.id == userId }
@@ -489,8 +535,7 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
         awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
         liftAndLog(reps = 12, lb = 20.0, nextIdx = 1)
         awaitTrue("adjusted weight saved") { autoRow()?.weightLb == 22.0 }
-        lift(reps = 6, lb = 22.0)
-        repo.logCompletedSet(6)
+        liftAndTap(reps = 6, lb = 22.0)
         awaitLiftsSaved(4)
         assertEquals(22.0, autoRow()?.weightLb)
         // A new workout: its first set (a miss) adjusts
@@ -522,11 +567,9 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
     fun `Free Lift remembers each set as lifted with First Set Only on (I3)`() {
         firstSetOnly(true)
         frame(on = false, lb = 50.0)
-        lift(reps = 8, lb = 50.0)
-        repo.logCompletedSet(8)
+        liftAndTap(reps = 8, lb = 50.0)
         awaitTrue("first set remembered") { savedPref("u-alex", BENCH)?.weightLb == 50.0 }
-        lift(reps = 8, lb = 55.0)
-        repo.logCompletedSet(8)
+        liftAndTap(reps = 8, lb = 55.0)
         awaitTrue("second set remembered") { savedPref("u-alex", BENCH)?.weightLb == 55.0 }
         assertTrue(saved.none { it.scope.startsWith("routine") })
     }
@@ -573,13 +616,20 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
         (field.get(repo) as MutableStateFlow<KioskUiState>).update { it.copy(authRequired = locked) }
     }
 
+    /**
+     * Waits up to 15 s for [condition]. A timeout's error starts at the caller's line, not this one's (a
+     * helper's line, for a wait inside a helper such as [awaitTurn]): the CI log shows a failure as its
+     * exception and the line it was thrown at, without the message, so it then names the wait that timed out.
+     */
     private fun awaitTrue(what: String, condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + 15_000L
         while (System.currentTimeMillis() < deadline) {
             if (condition()) return
             Thread.sleep(20)
         }
-        throw AssertionError("Timed out waiting for $what")
+        throw AssertionError("Timed out waiting for $what").apply {
+            stackTrace = stackTrace.dropWhile { "awaitTrue" in it.methodName }.toTypedArray()
+        }
     }
 
     private class InMemorySharedPreferences : SharedPreferences {

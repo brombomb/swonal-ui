@@ -14,9 +14,6 @@ androidx-lifecycle-runtime-ktx = "2.8.7"
 androidx-media3 = "1.4.1"
 androidx-sqlite = "2.5.1"
 
-# Embedded WebView
-geckoview = "140.0.20250707120347"
-
 # Networking, Serialization & Coroutines
 okhttp = "4.12.0"
 kotlinx-serialization-json = "1.7.3"
@@ -45,9 +42,6 @@ androidx-recyclerview = { module = "androidx.recyclerview:recyclerview", version
 androidx-activity-ktx = { module = "androidx.activity:activity-ktx", version.ref = "androidx-activity-ktx" }
 androidx-fragment-ktx = { module = "androidx.fragment:fragment-ktx", version.ref = "androidx-fragment-ktx" }
 androidx-lifecycle-runtime-ktx = { module = "androidx.lifecycle:lifecycle-runtime-ktx", version.ref = "androidx-lifecycle-runtime-ktx" }
-
-# Embedded modern WebView engine (Mozilla GeckoView 140 ESR for arm64-v8a, minSdk 21+)
-geckoview-arm64 = { module = "org.mozilla.geckoview:geckoview-arm64-v8a", version.ref = "geckoview" }
 
 # Networking, Serialization & Coroutines
 okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }

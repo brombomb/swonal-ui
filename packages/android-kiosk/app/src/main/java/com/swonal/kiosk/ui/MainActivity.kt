@@ -94,6 +94,7 @@ import com.swonal.kiosk.ui.dialogs.PostWorkoutSummaryDialog
 import com.swonal.kiosk.ui.dialogs.RepCountDialog
 import com.swonal.kiosk.ui.dialogs.showRepPromptClosedNotice
 import com.swonal.kiosk.ui.dialogs.SafetyDisclaimerDialog
+import com.swonal.kiosk.ui.dialogs.SpotifyPairDialog
 import com.swonal.kiosk.ui.dialogs.SwocialDialog
 import com.swonal.kiosk.ui.dialogs.WeightKeypadDialog
 import com.swonal.kiosk.ui.dialogs.WorkoutLibraryDialog
@@ -1090,7 +1091,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         // PR & Progressive Overload
-        binding.prBadgePill.setOnClickListener { openServerWebPath("/history", "History & PRs") }
+        binding.prBadgePill.setOnClickListener {
+            com.swonal.kiosk.ui.history.HistoryEntry.show(supportFragmentManager, app)
+        }
         // Only while it raises the dial (never lowers it): checked again at the tap
         binding.overloadReadyPill.setOnClickListener { repo.applyOverloadSuggestion() }
 
@@ -1233,7 +1236,8 @@ class MainActivity : AppCompatActivity() {
                 palette = currentPalette,
                 onSelectDevice = { devId -> repo.transferMusicDevice(devId) },
                 onRefresh = { repo.refreshMusicNow() },
-                onOpenMusicLibrary = { showDialogOnce("music_picker") { MusicPickerDialog() } }
+                onOpenMusicLibrary = { showDialogOnce("music_picker") { MusicPickerDialog() } },
+                onPairTonalSpeakers = { openSpotifyPairDialog(repo.uiStateFlow.value.activeUser?.id) }
             )
         }
         binding.btnDeviceMute.setOnClickListener {
@@ -3172,11 +3176,6 @@ class MainActivity : AppCompatActivity() {
         exoPlayer = null
     }
 
-    private fun openServerWebPath(path: String, title: String = "Swonal") {
-        val url = "${app.repository.uiStateFlow.value.serverUrl.trimEnd('/')}$path"
-        InAppWebLauncher.open(this, url, title, currentPalette)
-    }
-
     /**
      * Hardware-safe handoff to Stock Tonal UI from Quick Preferences:
      * refuses while locked, while weight is engaged, or during boot motor takeover, confirms
@@ -3640,6 +3639,14 @@ class MainActivity : AppCompatActivity() {
                 binding.btnHeartRatePill.setTextColor(p.textMuted)
             }
         }
+    }
+
+    fun openSpotifyPairDialog(userId: String? = null) {
+        if (app.repository.isWeightCurrentlyEngaged()) {
+            Toast.makeText(this, "Turn weight OFF before pairing Spotify", Toast.LENGTH_SHORT).show()
+            return
+        }
+        showDialogOnce(SpotifyPairDialog.TAG) { SpotifyPairDialog.newInstance(userId) }
     }
 
     private fun showDialogOnce(tag: String, factory: () -> androidx.fragment.app.DialogFragment) {
