@@ -2,6 +2,18 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.40.0](https://github.com/brombomb/swonal-ui/compare/v2.39.0...v2.40.0) (2026-12-17)
+
+
+### New Features
+
+* **kiosk:** replace GeckoView Spotify login with QR code pairing and remove GeckoView ([#172](https://github.com/brombomb/swonal-ui/issues/172)) ([431584f](https://github.com/brombomb/swonal-ui/commit/431584f044b519f46ba6e7a94793db19fcc8abbe))
+
+
+### Bug Fixes
+
+* **kiosk:** weight-path fixes after the merges (First Set Only, Work-In partner AUTO hold, DECISIONS restore) ([#325](https://github.com/brombomb/swonal-ui/issues/325)) ([6c1c37d](https://github.com/brombomb/swonal-ui/commit/6c1c37dc213669b77a63f54f7607c0b6397c4010))
+
 ## [2.39.0](https://github.com/brombomb/swonal-ui/compare/v2.38.0...v2.39.0) (2026-12-17)
 
 
