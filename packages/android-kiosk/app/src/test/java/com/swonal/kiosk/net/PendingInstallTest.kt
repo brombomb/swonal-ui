@@ -630,7 +630,7 @@ class PendingInstallTest {
                 }
                 launch {
                     delay(100)
-                    val admission = claim.admitUpdate { updateRunning.compareAndSet(false, true) }
+                    val admission = claim.admitUpdate(recoveryRunning = { false }) { updateRunning.compareAndSet(false, true) }
                     events += "update $admission at ${testScheduler.currentTime - start}"
                 }
             }
@@ -647,13 +647,48 @@ class PendingInstallTest {
         val updateRunning = AtomicBoolean(false)
         val admit = { updateRunning.compareAndSet(false, true) }
 
-        assertEquals(PendingInstall.UpdateAdmission.ADMITTED, claim.admitUpdate(admit))
-        assertEquals(PendingInstall.UpdateAdmission.ALREADY_RUNNING, claim.admitUpdate(admit))
+        val idle = { false }
+
+        assertEquals(PendingInstall.UpdateAdmission.ADMITTED, claim.admitUpdate(idle, admit))
+        assertEquals(PendingInstall.UpdateAdmission.ALREADY_RUNNING, claim.admitUpdate(idle, admit))
         claim.finishUpdate(unlock = {}, finished = { updateRunning.set(false) })
 
         assertEquals(true, claim.recover(busy = { updateRunning.get() }))
-        assertEquals(PendingInstall.UpdateAdmission.LOCKED_UNTIL_REBOOT, claim.admitUpdate(admit))
+        assertEquals(PendingInstall.UpdateAdmission.LOCKED_UNTIL_REBOOT, claim.admitUpdate(idle, admit))
         assertFalse(updateRunning.get(), "a refused update never set its in-progress flag")
+    }
+
+    @Test
+    fun `an update admitted while a startup recovery runs is refused, and admitted once it has finished`() = runVirtual {
+        val claim = PendingInstall.RebootLockClaim(AtomicBoolean(false))
+        val updateRunning = AtomicBoolean(false)
+        val flight = PendingInstall.SingleFlight()
+        val handoffClaimed = AtomicBoolean(false)
+        val admit = { updateRunning.compareAndSet(false, true) }
+        val recoveryRunning = { flight.current?.isActive == true }
+        coroutineScope {
+            // A recovery (of a recreated activity) that decided HANDOFF under the gate and hasn't yet
+            // claimed the handoff when the update takes the gate.
+            val gateOpened = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val proceed = kotlinx.coroutines.CompletableDeferred<Unit>()
+            flight.start {
+                launch {
+                    claim.recover(busy = { updateRunning.get() }, locks = false, read = { })
+                    gateOpened.complete(Unit)
+                    proceed.await()
+                    handoffClaimed.set(true)
+                }
+            }
+            gateOpened.await()
+            assertEquals(PendingInstall.UpdateAdmission.RECOVERY_RUNNING, claim.admitUpdate(recoveryRunning, admit))
+            assertFalse(updateRunning.get(), "a refused update never set its in-progress flag")
+            assertFalse(handoffClaimed.get())
+
+            proceed.complete(Unit)
+            flight.current!!.join()
+            assertTrue(handoffClaimed.get())
+            assertEquals(PendingInstall.UpdateAdmission.ADMITTED, claim.admitUpdate(recoveryRunning, admit))
+        }
     }
 
     @Test
@@ -663,7 +698,12 @@ class PendingInstallTest {
 
         // The only admission of an update is under the gate.
         assertEquals(1, Regex(Regex.escape("isUpdateInProgress.compareAndSet(false, true)")).findAll(manager).count())
-        assertTrue(manager.contains("rebootLockClaim.admitUpdate { isUpdateInProgress.compareAndSet(false, true) }"))
+        assertTrue(
+            manager.contains(
+                "rebootLockClaim.admitUpdate(recoveryRunning = { pendingInstallRecovery.current?.isActive == true }) {\n" +
+                    "                isUpdateInProgress.compareAndSet(false, true)\n            }"
+            )
+        )
 
         // downloadAndInstall's final unlock is sent, and the update marked finished, only from inside finishUpdate.
         val finallyStart = manager.indexOf("            // Settled (failed, refused before pm install, or handed to the reboot lock)")

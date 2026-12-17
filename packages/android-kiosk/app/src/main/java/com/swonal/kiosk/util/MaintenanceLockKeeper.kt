@@ -9,9 +9,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Keeps re-taking tonal-daemon's motor maintenance lock while the kiosk must hold it. The daemon
- * holds that lock in memory only: a daemon that restarts (or one started from a new tree after an
- * update) comes up without it, and isn't locked until the kiosk takes the lock again.
+ * Keeps re-taking tonal-daemon's motor maintenance lock while the kiosk must hold it. A daemon from
+ * before its lock file (#254) holds that lock in memory only: one that restarts (or one started from
+ * a new tree after an update) may come up without it, and isn't locked until the kiosk takes it again.
  */
 object MaintenanceLockKeeper {
     /** How long after the daemon acknowledged the lock it is taken again, if nothing changed. */

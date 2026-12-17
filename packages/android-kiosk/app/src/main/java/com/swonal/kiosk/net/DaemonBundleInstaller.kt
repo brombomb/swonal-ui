@@ -403,7 +403,8 @@ object DaemonBundleInstaller {
         data object SkippedNotInstalled : DeployResult()
         /**
          * [retryable] is false when trying the same update again can't help: the bundle itself failed
-         * its start check, or the device can't run the check in a session of its own. [needsRestore]:
+         * its start check or lacks required files, the device can't run the check in a session of its
+         * own, or the previous tree needs restoring ([needsRestore]). [needsRestore]:
          * the previous daemon tree couldn't be put back ([RESTORE_FAILED_EXIT_STATUS], or found missing
          * with its backup present), or the swap ended with a status other than 0,
          * [SWAP_FAILED_CLEANLY_EXIT_STATUS] or [RESTORE_FAILED_EXIT_STATUS], so it doesn't show where

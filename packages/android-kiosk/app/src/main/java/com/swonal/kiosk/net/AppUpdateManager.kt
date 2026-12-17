@@ -292,6 +292,9 @@ object AppUpdateManager {
     /** True until [recoverPendingInstall] has settled an earlier process's install. Main thread. */
     fun pendingInstallRecoveryRunning(): Boolean = pendingInstallRecovery.current?.isActive == true
 
+    /** What an update says if a startup recovery started again while it waited ([PendingInstall.RebootLockClaim.admitUpdate]). */
+    const val RECOVERY_RUNNING_UPDATE_MESSAGE = "Finishing the startup update check. Please retry in a moment."
+
     /** What a kiosk engage says while [pendingInstallRecoveryRunning]. */
     const val PENDING_INSTALL_RECOVERY_MESSAGE = "Finishing the startup update check, so weight stays off. Try again in a moment."
 
@@ -848,13 +851,13 @@ object AppUpdateManager {
      * Runs [installCmd] ([buildInstallCommand]) as root and settles what it did:
      * - Success: [StagedInstallOutcome.Installed] (the command restarts the daemon and relaunches the app).
      * - `su` couldn't start it ([RootShell.EXEC_FAILED]): nothing ran, so the daemon swap is undone.
-     * - `pm install` failed ([PM_FAILED_EXIT], `pm`'s own failure status): if [installedApk]
+     * - `pm install` failed ([pmReportedFailure]: `pm`'s own failure status and report): if [installedApk]
      *   (PackageManager) shows the new APK, Android committed it anyway, so the matching new daemon
      *   is kept and [relaunchCmd] is run; if it shows the old one, the daemon swap is undone; if it
      *   can't tell, the outcome is settled as below.
-     * - Any other exit status (e.g. 137 or 143: the `pm` client or `su` killed by a signal, while
-     *   Android may still be committing): a new APK counts as committed as above; otherwise it is
-     *   settled as below, never undone at once.
+     * - Any other result (e.g. 137 or 143: the `pm` client killed by a signal; 9, 15 or 1 with no
+     *   `Failure` report: `su` killed, while Android may still be committing): a new APK counts as
+     *   committed as above; otherwise it is settled as below, never undone at once.
      * - Its result was lost ([RootShell.OUTCOME_UNKNOWN], an exception, or no answer within
      *   [INSTALL_TIMEOUT_MS]): for up to [settleWindowMs] (counted both in polls and in real time),
      *   [installedApk] and [installRunning] (a `pm install` of the staged APK, or `dex2oat`, still
@@ -1020,9 +1023,9 @@ object AppUpdateManager {
             res != null && res.exitCode == RootShell.EXEC_FAILED -> notInstalled(res)
             res != null && res.exitCode != RootShell.OUTCOME_UNKNOWN -> when (apk()) {
                 InstalledApk.NEW -> committed(res)
-                // Only pm's own failure status proves nothing more will commit; any other status
-                // (a killed client) waits for the same checks as a lost result.
-                InstalledApk.OLD -> if (res.exitCode == PM_FAILED_EXIT) notInstalled(res) else settle(res)
+                // Only pm's own failure report proves nothing more will commit; anything else (a killed
+                // client) waits for the same checks as a lost result.
+                InstalledApk.OLD -> if (pmReportedFailure(res)) notInstalled(res) else settle(res)
                 InstalledApk.UNKNOWN -> settle(res)
             }
             else -> settle(
@@ -1037,6 +1040,14 @@ object AppUpdateManager {
 
     /** `pm install`'s exit status when Android reported the install failed (API 23's `Pm.runInstall`). */
     internal const val PM_FAILED_EXIT = 1
+
+    /**
+     * Whether [res] is `pm`'s own report of a failed install: [PM_FAILED_EXIT] and its `Failure [...]`
+     * line. Android 6 may report a `su` killed by a signal as that signal's number (SIGHUP is 1), so
+     * the exit status alone doesn't prove it.
+     */
+    internal fun pmReportedFailure(res: RootShell.CommandResult): Boolean =
+        res.exitCode == PM_FAILED_EXIT && (res.stdout.contains("Failure") || res.stderr.contains("Failure"))
 
     /**
      * What the update screen says when the daemon deploy failed ([DaemonBundleInstaller.DeployResult.Failed]).
@@ -1306,8 +1317,14 @@ object AppUpdateManager {
         awaitPendingInstallRecovery()
         // Admitted under the gate the startup recovery decides under ([rebootLockClaim]): never while
         // the motor is locked until reboot by an install.
-        when (rebootLockClaim.admitUpdate { isUpdateInProgress.compareAndSet(false, true) }) {
+        when (
+            rebootLockClaim.admitUpdate(recoveryRunning = { pendingInstallRecovery.current?.isActive == true }) {
+                isUpdateInProgress.compareAndSet(false, true)
+            }
+        ) {
             PendingInstall.UpdateAdmission.ADMITTED -> Unit
+            PendingInstall.UpdateAdmission.RECOVERY_RUNNING ->
+                return@withContext UpdateInstallResult.Failed(RECOVERY_RUNNING_UPDATE_MESSAGE)
             PendingInstall.UpdateAdmission.ALREADY_RUNNING ->
                 return@withContext UpdateInstallResult.Failed("An update is already in progress")
             PendingInstall.UpdateAdmission.LOCKED_UNTIL_REBOOT -> return@withContext UpdateInstallResult.Failed(
@@ -1350,7 +1367,8 @@ object AppUpdateManager {
         var pendingRecorded = false
         // Leave the pending-install record for the kiosk that comes back from a committed APK.
         var keepPendingInstall = false
-        // Keep the maintenance lock, but not the update's ownership, until the Tonal restarts.
+        // Keep the maintenance lock, but not the update's ownership: until the Tonal restarts, or, for a
+        // committed install whose relaunch didn't run, until the handoff confirms the new daemon.
         var keepLockUntilRestart = false
         // The previous daemon tree couldn't be put back: the motor stays locked until reboot, and the
         // pending-install record stays too (marked handed over once the marker is on disk), so a kiosk
@@ -1852,6 +1870,28 @@ object AppUpdateManager {
         }
     }
 
+    /**
+     * Sets [manualDaemonRestorePending] (the refusals then say to recover before restarting) unless a
+     * root [probe] ([PendingInstall.buildManualRestoreProbeCommand], within
+     * [PendingInstall.MANUAL_RESTORE_PROBE_TIMEOUT_MS], on [Dispatchers.IO]) clearly shows no tree to
+     * recover ([PendingInstall.manualRestoreLikely]). Never clears it. An error counts as yes.
+     */
+    internal suspend fun flagManualRestoreIfLikely(
+        probe: suspend () -> RootShell.CommandResult? = {
+            RootShell.runWithTimeout(PendingInstall.buildManualRestoreProbeCommand(), PendingInstall.MANUAL_RESTORE_PROBE_TIMEOUT_MS)
+        }
+    ) {
+        val answer = try {
+            withContext(Dispatchers.IO) { probe() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logWarning("Couldn't check the daemon trees (${e.message}); saying to recover before restarting")
+            null
+        }
+        if (PendingInstall.manualRestoreLikely(answer)) manualDaemonRestorePending.set(true)
+    }
+
     private suspend fun restorePendingInstall(context: Context, daemonUrl: String, freshStart: Boolean) {
         // After the Restart / Shut Down restore (one per process, shared with MainActivity): it reads
         // and may clear the record an install's reboot lock writes too, and sets `actionInProgress`
@@ -1926,6 +1966,9 @@ object AppUpdateManager {
                     PendingInstall.handOverToRebootLock(store) { power.markLockedUntilReboot(context) }
                 }
                 if (!marked) Log.e(TAG, "Couldn't save the locked-until-reboot marker; keeping the pending-install record")
+                // After the lock, and off this path: an earlier process may have died while its swap or
+                // rollback ran, leaving the previous tree to recover by hand, which it can't say anymore.
+                backgroundScope.launch { flagManualRestoreIfLikely() }
             }
             PendingInstall.Startup.HANDOFF ->
                 if (PendingInstall.runsHandoffAtStartup(com.swonal.kiosk.util.DevicePower.lockedUntilReboot.get())) {
@@ -1943,8 +1986,8 @@ object AppUpdateManager {
      * the daemon reconnects) and kiosk engaging blocked, requests the daemon restart the root
      * relaunch would have made (once per install), and waits for the daemon to run from the new
      * tree ([PendingInstall.confirmDaemonHandoff], one 2-minute deadline). Runs once per process.
-     * The lock is not held continuously on the daemon side: the daemon keeps it in memory only, so
-     * the daemon it restarts runs without it until it is taken again. What holds throughout is kiosk
+     * The lock is not held continuously on the daemon side: a daemon from before its lock file (#254)
+     * keeps it in memory only, so the daemon it restarts may run without it until it is taken again. What holds throughout is kiosk
      * engaging blocked, plus taking the lock again as soon as the daemon answers.
      *
      * The handoff owns the lock ([daemonHandoffInProgress]) until its release is settled:

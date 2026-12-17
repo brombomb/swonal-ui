@@ -258,10 +258,11 @@ class AppUpdateManagerTest {
         assertEquals(listOf("relaunch"), calls, "no rollback under the new APK; the skipped restart and relaunch are run")
         calls.clear()
 
+        val pmFailed = RootShell.CommandResult(1, "", "Failure [INSTALL_FAILED_INTERNAL_ERROR]")
         val notInstalled = AppUpdateManager.installStagedApk(
-            INSTALL_CMD, daemonSwapped = true, { failed }, rollback, installedApk = { InstalledApk.OLD }, installRunning = { false }
+            INSTALL_CMD, daemonSwapped = true, { pmFailed }, rollback, installedApk = { InstalledApk.OLD }, installRunning = { false }
         )
-        assertEquals(StagedInstallOutcome.Failed(failed, daemonRestored = true), notInstalled)
+        assertEquals(StagedInstallOutcome.Failed(pmFailed, daemonRestored = true), notInstalled)
         assertEquals(listOf("rollback"), calls)
         assertEquals(0L, testScheduler.currentTime, "the old APK is confirmed, so nothing is waited for")
     }
@@ -474,12 +475,13 @@ class AppUpdateManagerTest {
     }
 
     @Test
-    fun `an install exit other than pm's failure status under the old APK is settled, never rolled back at once`() = runVirtual {
+    fun `an install result other than pm's failure report under the old APK is settled, never rolled back at once`() = runVirtual {
         val calls = mutableListOf<String>()
         val poll = AppUpdateManager.INSTALL_SETTLE_POLL_MS
         val gracePolls = AppUpdateManager.INSTALL_GONE_GRACE_MS / poll
-        // 137 and 143: the pm client (or su) killed by SIGKILL or SIGTERM; 2: any other status.
-        for (exit in listOf(137, 143, 2)) {
+        // 137 and 143: the pm client killed by SIGKILL or SIGTERM; 9, 15 and 1: su killed by SIGKILL,
+        // SIGTERM or SIGHUP as Android 6 may report it (1 with no "Failure" report); 2: any other status.
+        for (exit in listOf(137, 143, 9, 15, 1, 2)) {
             val killed = RootShell.CommandResult(exit, "", "Killed")
 
             // pm stays gone and the APK the old one: put back only after the whole grace period.
@@ -504,9 +506,12 @@ class AppUpdateManagerTest {
             assertEquals(emptyList<String>(), calls, "exit $exit: no rollback")
         }
 
-        // pm's own failure status under the old APK is final: put back at once.
+        // pm's own failure report under the old APK is final: put back at once.
+        assertTrue(AppUpdateManager.pmReportedFailure(RootShell.CommandResult(1, "Failure [INSTALL_FAILED_INVALID_APK]", "")))
+        assertFalse(AppUpdateManager.pmReportedFailure(RootShell.CommandResult(1, "", "")))
+        assertFalse(AppUpdateManager.pmReportedFailure(RootShell.CommandResult(9, "", "Failure")))
         calls.clear()
-        val failed = RootShell.CommandResult(AppUpdateManager.PM_FAILED_EXIT, "", "Failure")
+        val failed = RootShell.CommandResult(AppUpdateManager.PM_FAILED_EXIT, "", "Failure [INSTALL_FAILED_INVALID_APK]")
         val start = testScheduler.currentTime
         val outcome = AppUpdateManager.installStagedApk(
             INSTALL_CMD, daemonSwapped = true, runRoot = { failed }, rollbackDaemon = { calls += "rollback"; true },
@@ -515,6 +520,72 @@ class AppUpdateManagerTest {
         assertEquals(StagedInstallOutcome.Failed(failed, daemonRestored = true), outcome)
         assertEquals(listOf("rollback"), calls)
         assertEquals(start, testScheduler.currentTime)
+    }
+
+    @Test
+    fun `the startup probe says to recover first unless it clearly finds nothing to recover`() {
+        fun probe(code: Int, out: String) = RootShell.CommandResult(code, out, "")
+        assertFalse(PendingInstall.manualRestoreLikely(probe(0, "present")), "the live tree is there")
+        assertFalse(PendingInstall.manualRestoreLikely(probe(0, "none\n")), "no tree and no backup")
+        assertTrue(PendingInstall.manualRestoreLikely(probe(0, "missing")), "tree missing, backup there")
+        assertTrue(PendingInstall.manualRestoreLikely(null), "no answer in time")
+        assertTrue(PendingInstall.manualRestoreLikely(probe(RootShell.EXEC_FAILED, "")), "su couldn't start")
+        assertTrue(PendingInstall.manualRestoreLikely(probe(RootShell.OUTCOME_UNKNOWN, "")), "lost result")
+        assertTrue(PendingInstall.manualRestoreLikely(probe(1, "present")), "a failed probe")
+        assertTrue(PendingInstall.manualRestoreLikely(probe(0, "")), "no output")
+
+        // The command checks the live tree first, then its backup.
+        val command = PendingInstall.buildManualRestoreProbeCommand()
+        val live = command.indexOf("[ -d \"${DaemonBundleInstaller.DAEMON_DIR}\" ]")
+        val backup = command.indexOf("[ -d \"${DaemonBundleInstaller.DAEMON_BACKUP_DIR}\" ]")
+        assertTrue(live in 0 until backup, command)
+
+        fun flagAfter(probe: suspend () -> RootShell.CommandResult?): Boolean {
+            AppUpdateManager.manualDaemonRestorePending.set(false)
+            return try {
+                runBlocking { AppUpdateManager.flagManualRestoreIfLikely(probe) }
+                AppUpdateManager.manualDaemonRestorePending.get()
+            } finally {
+                AppUpdateManager.manualDaemonRestorePending.set(false)
+            }
+        }
+        assertTrue(flagAfter { probe(0, "missing") }, "tree missing with its backup there")
+        assertTrue(flagAfter { null }, "timed out")
+        assertTrue(flagAfter { throw IllegalStateException("su crashed") }, "an error")
+        assertFalse(flagAfter { probe(0, "present") }, "tree present")
+        // It never clears a flag set earlier in this process.
+        AppUpdateManager.manualDaemonRestorePending.set(true)
+        try {
+            runBlocking { AppUpdateManager.flagManualRestoreIfLikely { probe(0, "present") } }
+            assertTrue(AppUpdateManager.manualDaemonRestorePending.get())
+        } finally {
+            AppUpdateManager.manualDaemonRestorePending.set(false)
+        }
+    }
+
+    @Test
+    fun `the startup lock until reboot is in place before the tree probe, which runs off that path`() {
+        val manager = File("src/main/java/com/swonal/kiosk/net/AppUpdateManager.kt").readText().replace("\r\n", "\n")
+        val branch = manager.substringAfter("PendingInstall.Startup.LOCK_UNTIL_REBOOT -> {", "")
+            .substringBefore("PendingInstall.Startup.HANDOFF ->", "")
+        assertTrue(branch.isNotEmpty())
+        val probe = branch.indexOf("backgroundScope.launch { flagManualRestoreIfLikely() }")
+        assertTrue(probe >= 0, branch)
+        assertEquals(1, Regex(Regex.escape("flagManualRestoreIfLikely(")).findAll(branch).count(), branch)
+        for (lockStep in listOf(
+            "power.actionInProgress.set(true)",
+            "repository?.holdEngageBlockForPowerAction()",
+            "power.lockedUntilReboot.set(true)",
+            "power.keepLockedUntilReboot(daemonUrl)",
+            "PendingInstall.handOverToRebootLock(store)"
+        )) {
+            val at = branch.indexOf(lockStep)
+            assertTrue(at in 0 until probe, "$lockStep comes before the probe: $branch")
+        }
+        // The probe itself runs on IO, within its timeout.
+        val fn = manager.substringAfter("internal suspend fun flagManualRestoreIfLikely(", "").substringBefore("\n    }\n", "")
+        assertTrue(fn.contains("RootShell.runWithTimeout(PendingInstall.buildManualRestoreProbeCommand(), PendingInstall.MANUAL_RESTORE_PROBE_TIMEOUT_MS)"), fn)
+        assertTrue(fn.contains("withContext(Dispatchers.IO) { probe() }"), fn)
     }
 
     @Test

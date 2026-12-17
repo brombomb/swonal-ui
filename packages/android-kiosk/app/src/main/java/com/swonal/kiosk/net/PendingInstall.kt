@@ -86,7 +86,11 @@ internal object PendingInstall {
         /** No record: nothing pending. */
         NONE,
 
-        /** From an earlier boot: no `pm install` survives a reboot, and the boot started the daemon on disk. */
+        /**
+         * Nothing left to settle: a record from an earlier boot (no `pm install` survives a reboot, and
+         * the boot started the daemon on disk), or the new APK runs and the record was already handed
+         * over to the reboot lock, or this boot's reboot marker is on disk (it keeps the motor locked).
+         */
         CLEAR,
 
         /** The new APK runs: finish the daemon handoff ([confirmDaemonHandoff]) before releasing the lock. */
@@ -468,9 +472,12 @@ internal object PendingInstall {
             }
 
         /** An update's admission: [tryAdmit] (its in-progress flag) runs only if the motor isn't locked until reboot. */
-        suspend fun admitUpdate(tryAdmit: () -> Boolean): UpdateAdmission = gate.withLock {
+        suspend fun admitUpdate(recoveryRunning: () -> Boolean, tryAdmit: () -> Boolean): UpdateAdmission = gate.withLock {
             when {
                 installRebootLock.get() -> UpdateAdmission.LOCKED_UNTIL_REBOOT
+                // A startup recovery that decided under this gate may still be about to start its
+                // handoff (it claims the lock only after the gate opens): never two owners.
+                recoveryRunning() -> UpdateAdmission.RECOVERY_RUNNING
                 tryAdmit() -> UpdateAdmission.ADMITTED
                 else -> UpdateAdmission.ALREADY_RUNNING
             }
@@ -489,7 +496,7 @@ internal object PendingInstall {
     }
 
     /** What [RebootLockClaim.admitUpdate] decided. */
-    enum class UpdateAdmission { ADMITTED, ALREADY_RUNNING, LOCKED_UNTIL_REBOOT }
+    enum class UpdateAdmission { ADMITTED, ALREADY_RUNNING, LOCKED_UNTIL_REBOOT, RECOVERY_RUNNING }
 
     /** What a Restart / Shut Down that didn't take the device down does with the lock and the engage block. */
     enum class PowerCleanup {
@@ -544,6 +551,24 @@ internal object PendingInstall {
             return launch().also { current = it }
         }
     }
+
+    /**
+     * Whether the startup recovery should say to recover before restarting ([AppUpdateManager.manualDaemonRestorePending])
+     * after [buildManualRestoreProbeCommand] answered [probe] (null: no answer in time). Only a clear
+     * "present" (the live tree is there) or "none" (neither the live tree nor its backup) says no;
+     * "missing" (the live tree gone, its backup there, as a swap or rollback cut off between its
+     * renames leaves it), no answer, an error, or anything else says yes: recover-first is the safe wording.
+     */
+    fun manualRestoreLikely(probe: com.swonal.kiosk.util.RootShell.CommandResult?): Boolean =
+        !(probe != null && probe.isSuccess && probe.stdout.trim() in setOf("present", "none"))
+
+    /** Root command for [manualRestoreLikely]: prints `present`, `missing` or `none`. */
+    fun buildManualRestoreProbeCommand(): String =
+        "if [ -d \"${DaemonBundleInstaller.DAEMON_DIR}\" ]; then echo present; " +
+            "elif [ -d \"${DaemonBundleInstaller.DAEMON_BACKUP_DIR}\" ]; then echo missing; else echo none; fi"
+
+    /** Longest wait for [buildManualRestoreProbeCommand]. */
+    const val MANUAL_RESTORE_PROBE_TIMEOUT_MS = 10_000L
 
     /**
      * Clears the record only if it is still [inspected] (the raw record the caller read), so a stale
