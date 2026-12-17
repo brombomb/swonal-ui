@@ -58,7 +58,7 @@ On the page you can:
 - **Preview**: a mock of the workout screen drawn from the theme, in dark and light, with any accent swatch. It's an approximation; the Tonal is the real thing. The parts a theme can't change are drawn with their fixed colors and outlined.
 - **Save to library**: stores the theme. The household library holds up to 24 themes.
 - **Copy JSON** and **Download .json** for any theme, built-ins included.
-- **Duplicate**: opens a copy in the editor as a new theme, with a new id, version 1 and no author. Built-ins make good starting points.
+- **Duplicate**: asks for the copy's name (and, optionally, your name as its author), then opens the copy in the editor as a new theme: version 1, with an id made from the name. Built-ins make good starting points.
 - **Delete** (your own themes only).
 
 Then pick the theme on the Tonal: **Settings → Profiles**, under the built-ins. Each lifter picks for themselves.

@@ -6,7 +6,7 @@
  * Everything here is plain functions over a fetch, so tests can run the page's flows (validate,
  * save, version conflict and bump, delete) against a mocked fetch without a browser.
  */
-import { BUILT_IN_IDS, CORNERS, FONT_FAMILIES, MAX_NAME_LENGTH } from '../../../server/themes/themePackConstants';
+import { BUILT_IN_IDS, CORNERS, FONT_FAMILIES, MAX_AUTHOR_LENGTH, MAX_NAME_LENGTH } from '../../../server/themes/themePackConstants';
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -290,24 +290,69 @@ export function nextVersion(stored: number | null): number | null {
 const ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,39}$/;
 
 /**
- * A copy of the pack [text] to start a new theme from: a new id (not in [takenIds] or a built-in's),
- * the name with " copy", version 1 and no author; colors, font and corners kept.
+ * A theme id made from a [name] the person typed: lowercase letters and digits joined by "-", at most 40
+ * characters, not a built-in's and not in [takenIds] (a "-2", "-3"… is added when it is). "my-theme" when the
+ * name has no letters or digits.
  */
-export function duplicateAsNew(text: string, takenIds: Iterable<string>): string {
+export function idFromName(name: string, takenIds: Iterable<string>): string {
+  const taken = new Set<string>([...BUILT_IN_IDS, ...takenIds]);
+  const slug =
+    name
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 40)
+      .replace(/-+$/g, '') || 'my-theme';
+  if (!taken.has(slug)) return slug;
+  for (let n = 2; ; n++) {
+    const suffix = `-${n}`;
+    const id = slug.slice(0, 40 - suffix.length).replace(/-+$/g, '') + suffix;
+    if (!taken.has(id)) return id;
+  }
+}
+
+/** The name a duplicate of [source] starts with: its name plus " copy", within the length limit. */
+export function defaultCopyName(sourceName: string): string {
+  const baseName = sourceName.trim() || 'Theme';
+  return `${baseName.slice(0, MAX_NAME_LENGTH - ' copy'.length).trim()} copy`;
+}
+
+/**
+ * A copy of the pack [text] to start a new theme from, version 1; colors, font and corners kept. With
+ * [options].name (what the person typed when duplicating) the copy takes that name, an id made from it
+ * ([idFromName]) and [options].author; without it, the source's id and name with "copy" and no author. The
+ * id is never a built-in's or one in [takenIds].
+ */
+export function duplicateAsNew(
+  text: string,
+  takenIds: Iterable<string>,
+  options?: { name?: string; author?: string }
+): string {
   const source = JSON.parse(text) as Record<string, unknown>;
   if (!source || typeof source !== 'object' || Array.isArray(source)) throw new Error('not a JSON object');
-  const taken = new Set<string>([...BUILT_IN_IDS, ...takenIds]);
-  const baseId = typeof source.id === 'string' && ID_PATTERN.test(source.id) ? source.id : 'my-theme';
+  const takenList = [...takenIds];
+  const taken = new Set<string>([...BUILT_IN_IDS, ...takenList]);
+  const sourceName = typeof source.name === 'string' ? source.name : '';
+  const chosenName = options?.name?.trim().slice(0, MAX_NAME_LENGTH).trim();
   let id = '';
-  for (let n = 1; ; n++) {
-    const suffix = n === 1 ? '-copy' : `-copy-${n}`;
-    id = baseId.slice(0, 40 - suffix.length) + suffix;
-    if (!taken.has(id)) break;
+  let name: string;
+  if (chosenName) {
+    name = chosenName;
+    id = idFromName(chosenName, takenList);
+  } else {
+    const baseId = typeof source.id === 'string' && ID_PATTERN.test(source.id) ? source.id : 'my-theme';
+    for (let n = 1; ; n++) {
+      const suffix = n === 1 ? '-copy' : `-copy-${n}`;
+      id = baseId.slice(0, 40 - suffix.length) + suffix;
+      if (!taken.has(id)) break;
+    }
+    name = defaultCopyName(sourceName);
   }
-  const baseName = typeof source.name === 'string' && source.name.trim() ? source.name.trim() : 'Theme';
-  const name = `${baseName.slice(0, MAX_NAME_LENGTH - ' copy'.length).trim()} copy`;
+  const author = options?.author?.trim().slice(0, MAX_AUTHOR_LENGTH).trim() ?? '';
   const { id: _id, name: _name, version: _version, author: _author, format, schemaVersion, ...rest } = source;
-  const copy = { format: format ?? 'swonal-theme', schemaVersion: schemaVersion ?? 1, id, name, version: 1, author: '', ...rest };
+  const copy = { format: format ?? 'swonal-theme', schemaVersion: schemaVersion ?? 1, id, name, version: 1, author, ...rest };
   return JSON.stringify(copy, null, 4);
 }
 
@@ -490,7 +535,7 @@ export function saveOutcomeMessage(outcome: Exclude<SaveOutcome, { kind: 'saved'
         ? `This theme was deleted at version ${outcome.storedVersion ?? '?'}. To add it back, save it with a higher version.`
         : outcome.storedVersion !== null && nextVersion(outcome.storedVersion) === null
           ? `The library already has "${outcome.id}" at the highest version there is (${MAX_VERSION}). Change its id to save it as a new theme.`
-          : `The library already has "${outcome.id}" at version ${outcome.storedVersion ?? '?'}, with different content. Save it as a new version to replace it, or change its id to keep both.`;
+          : `This theme is already saved at version ${outcome.storedVersion ?? '?'}. To replace it with your changes, save it as version ${nextVersion(outcome.storedVersion) ?? '?'} (the button below). To keep both instead, give this one a new id.`;
     case 'full':
       return 'The theme library is full. Delete a theme you don\'t use, then save again.';
     case 'server_managed':

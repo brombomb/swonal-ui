@@ -7,6 +7,7 @@ import {
   bumpVersionText,
   deleteTheme,
   duplicateAsNew,
+  idFromName,
   FetchLike,
   listThemes,
   MAX_VERSION,
@@ -151,7 +152,10 @@ describe('save', () => {
     const edited = SUNRISE.replace('#A8A29E', '#B8B2AE');
     const first = await saveThemeText(edited, fetchImpl);
     expect(first).toEqual({ kind: 'conflict', id: 'sunrise', message, storedVersion: 3, deleted: false });
-    expect(saveOutcomeMessage(first as Exclude<typeof first, { kind: 'saved' }>)).toMatch(/already has "sunrise" at version 3/);
+    // Leads with the version, not the id (Kevin, 12-17: the old wording read like an id clash).
+    expect(saveOutcomeMessage(first as Exclude<typeof first, { kind: 'saved' }>)).toMatch(
+      /^This theme is already saved at version 3\. To replace it with your changes, save it as version 4/
+    );
 
     const bumped = bumpVersionText(edited, 3 + 1);
     expect(bumped).toBe(edited.replace('"version": 3,', '"version": 4,'));
@@ -269,6 +273,34 @@ describe('export and duplicate', () => {
     expect(copy.typography).toEqual(source.typography);
     expect(copy.shape).toEqual(source.shape);
     expect(parseThemePack(duplicateAsNew(text, [])).ok).toBe(true);
+  });
+
+  it('a duplicate with a chosen name takes that name, an id made from it and the author', () => {
+    const copy = JSON.parse(duplicateAsNew(SUNRISE, [], { name: '  Kevin Test ', author: ' Kevin ' }));
+    expect(copy.name).toBe('Kevin Test');
+    expect(copy.id).toBe('kevin-test');
+    expect(copy.author).toBe('Kevin');
+    expect(copy.version).toBe(1);
+    expect(parseThemePack(JSON.stringify(copy)).ok).toBe(true);
+    // A taken id (or a built-in's) gets a number; a blank name falls back to "<name> copy".
+    expect(JSON.parse(duplicateAsNew(SUNRISE, ['kevin-test'], { name: 'Kevin Test' })).id).toBe('kevin-test-2');
+    expect(JSON.parse(duplicateAsNew(SUNRISE, [], { name: 'Midnight' })).id).toBe('midnight-2');
+    const blank = JSON.parse(duplicateAsNew(SUNRISE, [], { name: '   ' }));
+    expect(blank.id).toBe('sunrise-copy');
+    expect(blank.name).toBe('Sunrise copy');
+    expect(blank.author).toBe('');
+  });
+
+  it('idFromName makes a valid, unused id from any name', () => {
+    expect(idFromName('Forest Night', [])).toBe('forest-night');
+    expect(idFromName('Café  Crème!!', [])).toBe('cafe-creme');
+    expect(idFromName('🔥🔥', [])).toBe('my-theme');
+    expect(idFromName('Classic', [])).toBe('classic-2');
+    expect(idFromName('x', ['x', 'x-2'])).toBe('x-3');
+    const long = idFromName('A'.repeat(60), ['a'.repeat(40)]);
+    expect(long).toBe(`${'a'.repeat(38)}-2`);
+    for (const id of [long, idFromName('-- weird -- name --', [])]) expect(id).toMatch(/^[a-z0-9][a-z0-9-]{0,39}$/);
+    expect(idFromName('-- weird -- name --', [])).toBe('weird-name');
   });
 
   it('a duplicate avoids taken ids (tombstones included) and keeps the name within 40 characters', () => {

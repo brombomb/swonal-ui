@@ -23,10 +23,12 @@ import { ACCENT_SWATCHES } from '../../../server/themes/themePackConstants';
 import {
   bumpVersionText,
   cornersLabel,
+  defaultCopyName,
   deleteTheme,
   duplicateAsNew,
   errorHint,
   fontLabel,
+  idFromName,
   listThemes,
   nextVersion,
   readableFailures,
@@ -74,6 +76,25 @@ function downloadText(fileName: string, text: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+const AUTHOR_STORAGE_KEY = 'swonal.themeAuthor';
+
+/** The author typed the last time a theme was duplicated on this device, or ''. */
+function readSavedAuthor(): string {
+  try {
+    return window.localStorage?.getItem(AUTHOR_STORAGE_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function saveAuthor(author: string) {
+  try {
+    window.localStorage?.setItem(AUTHOR_STORAGE_KEY, author);
+  } catch {
+    // private browsing or storage off: nothing to remember
+  }
+}
+
 const pill = 'elevated-pill px-3 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 hover:opacity-90 disabled:opacity-50';
 const smallPill = 'elevated-pill px-2.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 hover:opacity-90 disabled:opacity-50';
 
@@ -101,6 +122,11 @@ export const ThemesPanel: React.FC<ThemesPanelProps> = ({ themesRevision, accent
   const [notice, setNotice] = useState<{ text: string; tone: 'ok' | 'error' } | null>(null);
   const [manualCopy, setManualCopy] = useState<{ label: string; text: string } | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  // Duplicate asks for the copy's name (and, optionally, who made it) before opening the editor.
+  const [dupFrom, setDupFrom] = useState<ThemeEntry | null>(null);
+  const [dupName, setDupName] = useState('');
+  const [dupAuthor, setDupAuthor] = useState('');
+  const dupNameRef = useRef<HTMLInputElement>(null);
 
   const editorRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -259,11 +285,33 @@ export const ThemesPanel: React.FC<ThemesPanelProps> = ({ themesRevision, accent
   };
 
   const duplicate = (entry: ThemeEntry) => {
+    setDupFrom(entry);
+    setDupName(defaultCopyName(entry.name));
+    setDupAuthor(readSavedAuthor());
+    setTimeout(() => {
+      dupNameRef.current?.focus();
+      dupNameRef.current?.select();
+      dupNameRef.current?.scrollIntoView?.({ block: 'center' });
+    }, 0);
+  };
+
+  const createDuplicate = () => {
+    if (!dupFrom) return;
+    const name = dupName.trim();
+    if (!name) {
+      dupNameRef.current?.focus();
+      return;
+    }
     try {
-      openEditor(duplicateAsNew(entry.text, takenIds(listing)));
-      say(`Copied "${entry.name}" into the editor as a new theme. Change its name and colors, then save.`);
+      const copyText = duplicateAsNew(dupFrom.text, takenIds(listing), { name, author: dupAuthor });
+      const author = dupAuthor.trim();
+      if (author) saveAuthor(author);
+      openEditor(copyText);
+      say(`"${name}" is in the editor as a new theme, copied from "${dupFrom.name}". Change its colors, then Save.`);
+      setDupFrom(null);
     } catch {
-      say(`"${entry.name}" isn't readable JSON, so it can't be copied.`, 'error');
+      say(`"${dupFrom.name}" isn't readable JSON, so it can't be copied.`, 'error');
+      setDupFrom(null);
     }
   };
 
@@ -346,6 +394,61 @@ export const ThemesPanel: React.FC<ThemesPanelProps> = ({ themesRevision, accent
             <p className={`text-xs font-bold ${notice.tone === 'ok' ? 'text-emerald-400 theme-status-ok' : 'text-rose-400 theme-status-error'}`}>{notice.text}</p>
           )}
         </div>
+
+        {dupFrom && (
+          <form
+            className="elevated-pill rounded-2xl p-3 space-y-2"
+            aria-labelledby="dup-heading"
+            onSubmit={(e) => {
+              e.preventDefault();
+              createDuplicate();
+            }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 id="dup-heading" className="text-xs font-bold">
+                Duplicate &ldquo;{dupFrom.name}&rdquo; as a new theme
+              </h3>
+              <button type="button" className={smallPill} onClick={() => setDupFrom(null)} aria-label="Cancel duplicating">
+                <X size={12} />
+              </button>
+            </div>
+            <label htmlFor="dup-name" className="block text-[11px] font-bold opacity-80">
+              Name for the copy
+            </label>
+            <input
+              id="dup-name"
+              ref={dupNameRef}
+              value={dupName}
+              maxLength={40}
+              onChange={(e) => setDupName(e.target.value)}
+              className="w-full rounded-xl px-3 py-2 text-sm bg-transparent border border-[var(--border-subtle)]"
+              autoComplete="off"
+            />
+            <label htmlFor="dup-author" className="block text-[11px] font-bold opacity-80">
+              Your name (optional, shown as &ldquo;by &hellip;&rdquo; on the Tonal)
+            </label>
+            <input
+              id="dup-author"
+              value={dupAuthor}
+              maxLength={60}
+              onChange={(e) => setDupAuthor(e.target.value)}
+              className="w-full rounded-xl px-3 py-2 text-sm bg-transparent border border-[var(--border-subtle)]"
+              autoComplete="name"
+            />
+            <p className="text-[11px] opacity-65">
+              {dupName.trim() ? <>Its id will be <code>{idFromName(dupName, takenIds(listing))}</code>.</> : 'Type a name for the copy.'}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <button type="submit" className={pill} disabled={!dupName.trim()}>
+                <CopyPlus size={14} />
+                <span>Create copy</span>
+              </button>
+              <button type="button" className={pill} onClick={() => setDupFrom(null)}>
+                <span>Cancel</span>
+              </button>
+            </div>
+          </form>
+        )}
 
         {manualCopy && (
           <div className="elevated-pill rounded-2xl p-3 space-y-2">
