@@ -4206,7 +4206,7 @@ class SwonalRepository(
         val pendingInstallRecoveryRunning = AppUpdateManager.pendingInstallRecoveryRunning()
         if (isEngageBlockedForPowerAction()) {
             val message = when {
-                com.swonal.kiosk.util.DevicePower.lockedUntilReboot.get() -> com.swonal.kiosk.util.DevicePower.LOCKED_UNTIL_REBOOT_MESSAGE
+                com.swonal.kiosk.util.DevicePower.lockedUntilReboot.get() -> AppUpdateManager.lockedUntilRebootMessage()
                 com.swonal.kiosk.util.MotorAdmission.startupGateInstalled() -> com.swonal.kiosk.util.ENGAGE_BEFORE_RESTORE_MESSAGE
                 AppUpdateManager.daemonHandoffInProgress.get() ->
                     "Finishing the update: weight stays off until the new tonal-daemon is running."

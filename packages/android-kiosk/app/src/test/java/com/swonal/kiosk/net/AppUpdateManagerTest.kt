@@ -28,6 +28,20 @@ private const val INSTALL_CMD = "pm install -r \"/data/local/tmp/swonal-update.a
 class AppUpdateManagerTest {
 
     @Test
+    fun `a refusal under the reboot lock says to recover before restarting while a manual daemon restore is pending`() {
+        try {
+            AppUpdateManager.manualDaemonRestorePending.set(false)
+            assertEquals(com.swonal.kiosk.util.DevicePower.LOCKED_UNTIL_REBOOT_MESSAGE, AppUpdateManager.lockedUntilRebootMessage())
+            AppUpdateManager.manualDaemonRestorePending.set(true)
+            val message = AppUpdateManager.lockedUntilRebootMessage()
+            assertTrue(message.contains("don't restart it yet") && message.contains("tonal-daemon.bak (if it exists)"), message)
+            assertFalse(message.contains("Tap Restart"), message)
+        } finally {
+            AppUpdateManager.manualDaemonRestorePending.set(false)
+        }
+    }
+
+    @Test
     fun `an update cancelled during a failing pm install still puts the previous daemon back`() {
         val run = runInstallCancelledMidway(
             installResult = RootShell.CommandResult(1, "", "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE]")
@@ -211,8 +225,8 @@ class AppUpdateManagerTest {
 
         val pmFails = runSh(tmpDir, "pm() { return 7; }; rm() { command rm \"\$@\"; }; $am$command")
         assertEquals(7, pmFails.first, "pm's own status")
-        // The relaunch runs in a background subshell that the fixture's `wait` doesn't join, so this
-        // only checks that none arrives within a second; a much slower one would be missed.
+        // On a failed install the command never enters its relaunch branch; this checks only that no
+        // relaunch shows up within a second.
         Thread.sleep(1000)
         assertFalse(relaunched.exists(), "no relaunch within a second of a failed install")
 

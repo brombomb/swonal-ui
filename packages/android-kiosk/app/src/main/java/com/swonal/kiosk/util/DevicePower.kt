@@ -226,11 +226,11 @@ object DevicePower {
     private val lockKeeper = LockKeeper(scope, locked = { lockedUntilReboot.get() })
 
     /**
-     * While locked until reboot, keeps re-asserting the daemon maintenance lock (idempotent): the
-     * daemon holds it in memory only, so it is lost if the daemon restarts, or not yet taken if the
-     * daemon wasn't reachable when the kiosk restored this state. Retries every second until the
-     * daemon acknowledges, then every 5 s, and at once whenever [daemonConnected] (the kiosk's link
-     * to the local daemon) changes. Stops by itself once [lockedUntilReboot] is cleared.
+     * While locked until reboot, keeps re-asserting the daemon maintenance lock (idempotent): a daemon
+     * from before its lock file (#254) holds it in memory only, so it is lost if that daemon restarts,
+     * and it isn't taken yet if the daemon wasn't reachable when the kiosk restored this state.
+     * Retries 1 s after a request that wasn't acknowledged, and 5 s after one that was (not at once on
+     * a reconnect). Stops by itself once [lockedUntilReboot] is cleared.
      * Does nothing while a Restart / Shut Down attempt is live ([LockKeeper]): the attempt is the
      * only lock writer then, even if the activity is recreated, and restarts the keeper when it ends.
      * Main thread only.
@@ -390,7 +390,7 @@ object DevicePower {
 
     /**
      * Whether this boot's locked-until-reboot record is on disk, read as [restoreLockedUntilReboot]
-     * reads it, without changing anything. Not [lockedUntilReboot]: that is set in memory before the
+     * reads it except on an I/O error (below), without changing anything. Not [lockedUntilReboot]: that is set in memory before the
      * record is written, also when writing it then fails.
      *
      * A record that can't be read (an I/O error) reads as not marked. Its one caller is the startup

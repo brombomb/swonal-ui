@@ -331,6 +331,26 @@ object AppUpdateManager {
         updatesBlockedReason.set(null)
     }
 
+    /**
+     * Set once an update keeps the motor locked because the previous tonal-daemon needs checking or
+     * restoring by hand ([lockedUntilRebootMessage]). Kept in memory, like [updatesBlockedReason].
+     */
+    internal val manualDaemonRestorePending = AtomicBoolean(false)
+
+    /**
+     * What a refusal under the lock until reboot says: recover first while a manual daemon restore is
+     * pending (a restart can run the boot deploy, which can delete `tonal-daemon.bak`), otherwise
+     * [com.swonal.kiosk.util.DevicePower.LOCKED_UNTIL_REBOOT_MESSAGE].
+     */
+    fun lockedUntilRebootMessage(): String =
+        if (manualDaemonRestorePending.get()) MANUAL_RESTORE_LOCKED_MESSAGE
+        else com.swonal.kiosk.util.DevicePower.LOCKED_UNTIL_REBOOT_MESSAGE
+
+    internal const val MANUAL_RESTORE_LOCKED_MESSAGE =
+        "The motor stays locked until the Tonal restarts, but don't restart it yet: a restart can delete " +
+            "tonal-daemon.bak. First copy tonal-daemon.bak (if it exists) and every config.yaml aside and " +
+            "recover the previous tonal-daemon (see \"Recovering tonal-daemon after a failed update\" in the README)."
+
     private const val ROLLBACK_FAILED_BLOCK_REASON =
         "an earlier update couldn't put the previous tonal-daemon back; its files are kept under /data/swonal/packages " +
             "and /data/adb for manual recovery (see the README)"
@@ -1267,7 +1287,7 @@ object AppUpdateManager {
             PendingInstall.UpdateAdmission.ALREADY_RUNNING ->
                 return@withContext UpdateInstallResult.Failed("An update is already in progress")
             PendingInstall.UpdateAdmission.LOCKED_UNTIL_REBOOT -> return@withContext UpdateInstallResult.Failed(
-                com.swonal.kiosk.util.DevicePower.LOCKED_UNTIL_REBOOT_MESSAGE, retryable = false
+                lockedUntilRebootMessage(), retryable = false
             )
         }
         // A Restart / Shut Down owns the motor maintenance lock while it runs, or may be pending until
@@ -1312,6 +1332,8 @@ object AppUpdateManager {
         // pending-install record stays too (marked handed over once the marker is on disk), so a kiosk
         // that starts again in this boot still locks it if the marker couldn't be saved.
         suspend fun keepLockedForManualRestore() {
+            // Before the lock: every refusal under it then says to recover before restarting.
+            manualDaemonRestorePending.set(true)
             keepLockUntilRestart = true
             keepPendingInstall = true
             withContext(NonCancellable) { keepMotorLockedUntilReboot(context, localDaemonUrl, pendingStore.takeIf { pendingRecorded }) }
@@ -1661,10 +1683,7 @@ object AppUpdateManager {
                             keepLockedForManualRestore()
                             // Recover first: a restart can run the boot deploy, which can delete tonal-daemon.bak.
                             " (putting the previous tonal-daemon back failed too; its files are kept under " +
-                                "/data/swonal/packages and /data/adb). Weight is locked until Tonal restarts, but don't " +
-                                "restart it yet: a restart can delete tonal-daemon.bak. First copy tonal-daemon.bak and " +
-                                "every config.yaml aside and recover the previous tonal-daemon (see \"Recovering " +
-                                "tonal-daemon after a failed update\" in the README)."
+                                "/data/swonal/packages and /data/adb). $MANUAL_RESTORE_LOCKED_MESSAGE"
                         }
                         return@withContext UpdateInstallResult.Failed(
                             "Install failed: $errDetail$restoreNote",
@@ -1883,7 +1902,13 @@ object AppUpdateManager {
                 }
                 if (!marked) Log.e(TAG, "Couldn't save the locked-until-reboot marker; keeping the pending-install record")
             }
-            PendingInstall.Startup.HANDOFF -> startDaemonHandoff(context, daemonUrl, record?.restartDaemon ?: true)
+            // Under a lock until reboot the startup restore holds (a marker it read, which the recovery's own
+            // read then couldn't), the handoff only checks the daemon: it never restarts it under that lock.
+            PendingInstall.Startup.HANDOFF -> startDaemonHandoff(
+                context,
+                daemonUrl,
+                (record?.restartDaemon ?: true) && !com.swonal.kiosk.util.DevicePower.lockedUntilReboot.get()
+            )
         }
     }
 

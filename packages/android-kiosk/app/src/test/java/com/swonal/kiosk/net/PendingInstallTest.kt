@@ -143,7 +143,7 @@ class PendingInstallTest {
     }
 
     @Test
-    fun `an unreadable reboot marker sends a committed install to the handoff, which leaves a restored lock held`() = runVirtual {
+    fun `an unreadable reboot marker sends a committed install to the handoff, whose release leaves an owned lock alone`() = runVirtual {
         val power = com.swonal.kiosk.util.DevicePower
         val record = PendingInstall.Record("boot-a", 5_000L, "10/1000", restartDaemon = true)
         val thisBootsLock = com.swonal.kiosk.util.PendingPowerRecord.Stored("boot-a", 9_000L, lockedPhase.name)
@@ -159,8 +159,9 @@ class PendingInstallTest {
         assertEquals(PendingInstall.Startup.HANDOFF, decide(noneThenUnreadable))
 
         // (a) The restore found this boot's lock (or couldn't read the record, which holds it too),
-        // then the recovery's read fails. The handoff runs, and its release leaves the lock to the
-        // restored one (the restore sets actionInProgress, read as powerActionOwns): no unlock is sent.
+        // then the recovery's read fails. The handoff runs. In the app the restore sets actionInProgress
+        // and the handoff passes it as powerActionOwns; this models that wiring (DevicePower.restoreOnce,
+        // startDaemonHandoff) rather than running it: a release whose lock is owned sends no unlock.
         for (store in listOf(ScriptedReads(thisBootsLock, unreadable), ScriptedReads(unreadable, unreadable))) {
             val held = com.swonal.kiosk.util.PendingPowerRecord.restore(store, "boot-a", 9_500L)
             assertTrue(held)
