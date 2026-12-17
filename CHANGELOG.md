@@ -2,6 +2,21 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.38.0](https://github.com/brombomb/swonal-ui/compare/v2.37.1...v2.38.0) (2026-12-17)
+
+
+### New Features
+
+* **kiosk:** add native Media3 ExoPlayer stage with pluggable MediaSource adapters ([#352](https://github.com/brombomb/swonal-ui/issues/352)) ([31d20c0](https://github.com/brombomb/swonal-ui/commit/31d20c0e2eaa97b35ff30aaad7edefdf3abffdb7))
+* **server-app:** align Server Settings tabs 1:1 with Kiosk Application Settings ([#350](https://github.com/brombomb/swonal-ui/issues/350)) ([b5c174e](https://github.com/brombomb/swonal-ui/commit/b5c174e4ab0ec87c36c10a2a5eddf4cf46befa7d))
+* **wear-companion:** add Swocial tab and /api/friends client to Android Mobile Companion ([#347](https://github.com/brombomb/swonal-ui/issues/347)) ([30f6716](https://github.com/brombomb/swonal-ui/commit/30f67165f425eb1d851ba9542c26e8504cc1d43c))
+
+
+### Bug Fixes
+
+* **server-app:** tighten Companion Web mobile footer height and improve Builder mobile readability ([#348](https://github.com/brombomb/swonal-ui/issues/348)) ([8e10c32](https://github.com/brombomb/swonal-ui/commit/8e10c32f2c16f106f48ee76fbd91aec1ef91cab0))
+* **wear-companion:** fix Watch APK push channel close at 3% and add adaptive launcher icons ([#345](https://github.com/brombomb/swonal-ui/issues/345)) ([3ac0ceb](https://github.com/brombomb/swonal-ui/commit/3ac0ceb32e18e6b6269b9d8659cf643536dd49ab))
+
 ## [2.37.1](https://github.com/brombomb/swonal-ui/compare/v2.37.0...v2.37.1) (2026-12-16)
 
 
