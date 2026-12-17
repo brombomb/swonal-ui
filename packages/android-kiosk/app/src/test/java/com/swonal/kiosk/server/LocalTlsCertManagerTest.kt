@@ -1,5 +1,6 @@
 package com.swonal.kiosk.server
 
+import com.swonal.kiosk.util.requireHostCapability
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -355,8 +356,9 @@ class LocalTlsCertManagerTest {
         val caFile = File(tlsDir, "swonal-local-ca.p12")
         val before = caFile.readBytes()
         val pem = caPem(tlsDir)
-        assertTrue(caFile.setReadable(false))
         try {
+            // Windows can't make a file unreadable (setReadable(false) fails), and root still reads it.
+            requireHostCapability(caFile.setReadable(false) && !caFile.canRead(), "needs a file setReadable(false) makes unreadable")
             assertThrows(java.io.IOException::class.java) { manager.ensureKeystore(listOf("10.0.0.7")) }
         } finally {
             caFile.setReadable(true)

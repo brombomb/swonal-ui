@@ -14,6 +14,7 @@ const fileDb = path.join(tempDir, path.basename(seededDb));
 fs.copyFileSync(seededDb, fileDb);
 process.env.DATABASE_URL = `file:${fileDb}`;
 process.env.SWONAL_SKIP_DOTENV = '1';
-afterAll(() => {
+afterAll(async () => {
+  await (globalThis as { prisma?: { $disconnect(): Promise<void> } }).prisma?.$disconnect();
   fs.rmSync(tempDir, { recursive: true, force: true });
 });
