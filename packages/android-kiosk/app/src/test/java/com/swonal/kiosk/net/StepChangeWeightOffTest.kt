@@ -9523,7 +9523,7 @@ class StepChangeWeightOffTest {
 
     // --- The button-engage hold for what the kiosk itself owes: a Work-In partner's weight, an AUTO step it couldn't load ---
 
-    /** The daemon tells the kiosk it held a Smart Handle press for a step load (hold_button_engage). */
+    /** The daemon tells the kiosk it held a Smart Handle press for a held load (safety_event STEP_LOAD_PENDING). */
     private fun Harness.daemonHeldAPress() =
         daemonSends("""{"type":"safety_event","reason":"STEP_LOAD_PENDING","source":"button","message":"Refused","timestamp":1.0}""")
 
@@ -9653,6 +9653,7 @@ class StepChangeWeightOffTest {
                 awaitButtonHolds(true)
                 assertEquals(listOf(AUTO_STEP_WEIGHT_NOT_LOADED_MESSAGE), messagesFrom(1) { daemonHeldAPress() })
                 delay(300)
+                awaitKioskSocketFlushed()
                 assertEquals(listOf<Boolean?>(true), buttonHolds(), "held while nothing newer came")
                 assertEquals(emptyList<JsonObject>(), motorChanges())
 
@@ -9733,5 +9734,35 @@ class StepChangeWeightOffTest {
             }
             ws.close(1000, null)
         }
+    }
+
+    @Test
+    fun `a Work-In partner's weight the daemon refuses after it is sent stays held until it goes out again and shows`() = withRepo {
+        startRepo()
+        repo.heldWeightLandMsForTest = 60_000L // the test's own pauses never start a resend
+        val sessionId = workInFreeLift()
+        whileDaemonStreams(weightOn = false) {
+            clearCommands()
+            // The daemon refuses every load (as when a press engaged just before the send ran).
+            refuseLoads.set(LOAD_REFUSED_ENGAGED)
+            withEmbeddedServer { port ->
+                val (code, body) = postSet(port, sessionId, userId("Alex"), shownExerciseId(), weightLb = 50.0)
+                assertEquals(201, code, "$body")
+            }
+            withTimeout(5_000) { while (repo.uiStateFlow.value.activeUser?.id != userId("Bea")) delay(20) }
+            // Sent, refused, owed again: still held.
+            awaitOwedWeight(50.0)
+            awaitButtonHolds(true)
+            refuseLoads.set(null)
+            // Taken again once a refusal's backoff is over: it goes out on a weight-off frame.
+            val refused = commands("set_weight").size
+            withTimeout(35_000) { while (commands("set_weight").size <= refused) delay(20) }
+        }
+        framesAtOldLoad()
+        awaitKioskSocketFlushed()
+        assertEquals(listOf<Boolean?>(true), buttonHolds(), "released before a frame showed Bea's weight")
+        whileDaemonStreams(weightOn = false, targetLb = 50.0) { awaitButtonHolds(true, false) }
+        assertEquals(listOf("set_weight:50.0!"), motorLog().filter { it.startsWith("set_weight") }.distinct())
+        assertNull(repo.owedWeightForTest())
     }
 }
