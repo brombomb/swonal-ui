@@ -2016,7 +2016,9 @@ class MotorBridge:
         self._loop_task: Optional[asyncio.Task] = None
         self._loop_stall = LoopStallWatchdog(self)  # ticked by _hardware_telemetry_loop()
         self._controller = controller
-        self._frame_callback_ctrl: Any = None  # the controller _on_swolectl_frame is registered on
+        # The controller the frame callbacks (_on_swolectl_frame and the profile-echo partial)
+        # are registered on.
+        self._frame_callback_ctrl: Any = None
         self._arm_cache_path = Path(
             config.get("daemon", {}).get(
                 "arm_cache_path", "/data/local/swonal-arm-positions.json"
@@ -3003,7 +3005,7 @@ class MotorBridge:
         return "Motor firmware not verified: the board %s; %s" % (what, FIRMWARE_POWER_CYCLE_HINT)
 
     async def _bring_up_finish(self, publish_idle: bool = True, write_profile: bool = True) -> None:
-        """Frame callback, arm-sensor queries, firmware check (the board's announcement, or the
+        """Frame callbacks, arm-sensor queries, firmware check (the board's announcement, or the
         record of an earlier cold start on a warm link: see _verify_link_firmware()),
         minimum-weight profile (see _write_bring_up_profile()), telemetry loop.
 

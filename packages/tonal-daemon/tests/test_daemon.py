@@ -11176,8 +11176,8 @@ def _frame_callbacks_by_kind(ctrl, bridge) -> dict:
 
 
 async def test_reinit_registers_the_frame_callback_once_per_controller(monkeypatch):
-    """Re-init on the same live controller must not add _on_swolectl_frame (or the disengage's
-    latch tap) again: each copy would run once more per frame. A new controller after a
+    """Re-init on the same live controller must not add _on_swolectl_frame (or its profile
+    echo callback, or the disengage's latch tap) again: each copy would run once more per frame. A new controller after a
     reconnect gets its own."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 0.05)
 
