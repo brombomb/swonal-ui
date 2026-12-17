@@ -10,6 +10,8 @@ import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.FileProvider
+import com.google.android.gms.wearable.CapabilityClient
+import com.google.android.gms.wearable.ChannelClient
 import com.google.android.gms.wearable.Wearable
 import com.swonal.wear.companion.BuildConfig
 import com.swonal.wear.shared.ApkDeltaPatcher
@@ -18,8 +20,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -796,9 +802,11 @@ object MobileAppUpdateManager {
     }
 
     /**
-     * Stream a downloaded Wear OS APK directly to paired Pixel Watch(es) over Play Services
-     * Wearable `ChannelClient` (`/swonal/apk/install`). Requires Swonal Wear to be installed on
-     * the watch; for first-time installs, use [createShareWearApkIntent] with Wear Installer 2 / ADB.
+     * Transfer a downloaded Wear OS APK directly to paired Pixel Watch(es) over Play Services
+     * Wearable `ChannelClient.sendFile` (`/swonal/apk/install`), waiting for Play Services to
+     * confirm the output stream closed cleanly (`CLOSE_REASON_NORMAL`) before closing the channel.
+     * Requires Swonal Wear to be installed on the watch; for first-time installs, use
+     * [createShareWearApkIntent] with Wear Installer 2 / ADB.
      */
     suspend fun pushWearApkToWatch(
         context: Context,
@@ -809,36 +817,85 @@ object MobileAppUpdateManager {
             if (!isValidApkFile(apkFile)) {
                 throw IllegalStateException("Wear APK file is missing or invalid")
             }
-            val nodes = Wearable.getNodeClient(context.applicationContext).connectedNodes.await()
+            val appCtx = context.applicationContext
+            val capableNodes = runCatching {
+                Wearable.getCapabilityClient(appCtx)
+                    .getCapability("swonal_wear_app", CapabilityClient.FILTER_REACHABLE)
+                    .await()
+                    .nodes
+                    .toList()
+            }.getOrDefault(emptyList())
+            val nodes = if (capableNodes.isNotEmpty()) {
+                capableNodes
+            } else {
+                Wearable.getNodeClient(appCtx).connectedNodes.await()
+            }
             if (nodes.isEmpty()) {
                 throw IllegalStateException("No connected Pixel Watch found. Pair via Bluetooth or use Share / Sideload.")
             }
-            val channelClient = Wearable.getChannelClient(context.applicationContext)
-            val totalBytes = apkFile.length().coerceAtLeast(1L)
+            val channelClient = Wearable.getChannelClient(appCtx)
+            val fileUri = Uri.fromFile(apkFile)
             var pushedCount = 0
 
             for ((index, node) in nodes.withIndex()) {
-                onProgress(0, "Streaming Wear APK to ${node.displayName}…")
+                onProgress(10, "Transferring Wear APK to ${node.displayName}…")
                 val channel = channelClient.openChannel(node.id, WearDataPaths.APK_INSTALL_CHANNEL_PATH).await()
                 try {
-                    channelClient.getOutputStream(channel).await().use { out ->
-                        FileInputStream(apkFile).use { input ->
-                            val buf = ByteArray(16 * 1024)
-                            var sent = 0L
-                            var lastPct = -1
-                            while (true) {
-                                coroutineContext.ensureActive()
-                                val n = input.read(buf)
-                                if (n < 0) break
-                                out.write(buf, 0, n)
-                                sent += n
-                                val pct = ((sent * 100L) / totalBytes).toInt().coerceIn(0, 100)
-                                if (pct != lastPct) {
-                                    lastPct = pct
-                                    onProgress(pct, "Sending to ${node.displayName} ($pct%)…")
+                    withTimeout(180_000L) {
+                        suspendCancellableCoroutine<Unit> { cont ->
+                            val callback = object : ChannelClient.ChannelCallback() {
+                                override fun onOutputClosed(
+                                    ch: ChannelClient.Channel,
+                                    closeReason: Int,
+                                    appSpecificErrorCode: Int
+                                ) {
+                                    if (ch != channel) return
+                                    channelClient.unregisterChannelCallback(channel, this)
+                                    if (!cont.isActive) return
+                                    if (closeReason == CLOSE_REASON_NORMAL) {
+                                        cont.resume(Unit)
+                                    } else {
+                                        cont.resumeWithException(
+                                            IOException(
+                                                "Watch closed transfer channel (reason=$closeReason). " +
+                                                    "Make sure Swonal Wear is already installed on the watch, or use Share / Sideload for first-time install."
+                                            )
+                                        )
+                                    }
+                                }
+
+                                override fun onChannelClosed(
+                                    ch: ChannelClient.Channel,
+                                    closeReason: Int,
+                                    appSpecificErrorCode: Int
+                                ) {
+                                    if (ch != channel) return
+                                    channelClient.unregisterChannelCallback(channel, this)
+                                    if (!cont.isActive) return
+                                    if (closeReason == CLOSE_REASON_NORMAL) {
+                                        cont.resume(Unit)
+                                    } else {
+                                        cont.resumeWithException(
+                                            IOException(
+                                                "Channel closed before transfer finished (reason=$closeReason). " +
+                                                    "Make sure Swonal Wear is installed on the watch, or use Share / Sideload."
+                                            )
+                                        )
+                                    }
                                 }
                             }
-                            out.flush()
+                            channelClient.registerChannelCallback(channel, callback)
+                            cont.invokeOnCancellation {
+                                channelClient.unregisterChannelCallback(channel, callback)
+                            }
+                            channelClient.sendFile(channel, fileUri)
+                                .addOnSuccessListener {
+                                    onProgress(50, "Streaming to ${node.displayName}…")
+                                }
+                                .addOnFailureListener { err ->
+                                    channelClient.unregisterChannelCallback(channel, callback)
+                                    if (cont.isActive) cont.resumeWithException(err)
+                                }
                         }
                     }
                     pushedCount++
@@ -846,7 +903,7 @@ object MobileAppUpdateManager {
                     runCatching { channelClient.close(channel).await() }
                 }
                 if (index + 1 == nodes.size) {
-                    onProgress(100, "Sent to $pushedCount watch(es) — check watch screen to confirm install")
+                    onProgress(100, "Sent to $pushedCount watch(es) — tap the notification on your watch to install")
                 }
             }
             pushedCount

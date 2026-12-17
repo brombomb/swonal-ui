@@ -16,7 +16,8 @@ import com.swonal.kiosk.model.Units
 //    existing workout active checks that History hasn't deleted it (activateSessionIfLive);
 //  - deletions are marks (deleted_at_ms), never row deletes, and undo clears only its own mark;
 //  - every change rebuilds the PR log of each affected (lifter, exercise), so deleting a PR set
-//    restores the earlier record;
+//    restores the earlier record, and brings its stored personal_records row in line (removed once
+//    all its counted sets are deleted, put back by an undo);
 //  - changed rows are marked dirty; sync carries the edits and marks with each row's revision
 //    (updated_at_ms), applied update-if-newer on the server and other kiosks (HistoryEditSync.kt).
 
@@ -165,8 +166,13 @@ private fun touchSessionUnlocked(c: SQLiteConnection, sessionId: String, nowMs: 
     )
 }
 
-private fun rebuildPairsUnlocked(c: SQLiteConnection, pairs: Collection<Pair<String, String>>) {
+/**
+ * Rebuilds the PR log of each pair and brings its stored personal_records row in line (raised for
+ * sync, or removed once every counted set is deleted; [reconcileStoredRecordsUnlocked]).
+ */
+private fun SwonalDatabase.rebuildPairsUnlocked(c: SQLiteConnection, pairs: Collection<Pair<String, String>>) {
     for ((lifter, exercise) in pairs) PrLog.rebuildUnlocked(c, lifter, exercise)
+    reconcileStoredRecordsUnlocked(c, pairs, raise = true)
 }
 
 private fun sessionStateUnlocked(c: SQLiteConnection, sessionId: String): Boolean? =

@@ -80,7 +80,7 @@ Both the **On-Device Vosk** mic and the **Phone Companion HTTPS** mic route thro
 |---|---|
 | **Weight Adjustment** | *"Add 5 pounds"*, *"Increase weight by ten"*, *"Drop 5 pounds"*, *"Set weight to 45 pounds"* |
 | **Weight Engage / Safety** | *"Weight on"*, *"Engage weight"*, *"Weight off"*, *"Rack weight"* |
-| **Dynamic Modes** | *"Switch to chains mode"*, *"Eccentric mode"*, *"Spotter mode"*, *"Burnout mode"*, *"Standard mode"* |
+| **Dynamic Modes** | *"Switch to chains mode"*, *"Eccentric mode"*, *"Spotter mode"*, *"Burnout mode"*, *"Standard mode"* (Companion and web kiosk mic: where combining is available (below), *"Spotter mode"* / *"Burnout mode"* turns it on beside the weight mode (in place of the other one) and never off, and a weight mode, *"Standard mode"* included, keeps Spotter or Burnout on, and the reply then says to tap its button to turn it off. Spotter or Burnout with Eccentric, Chains or Smart Flex needs a daemon whose `composite_modes: true` reaches the page through its server (a page served by the Kiosk app gets it only from a Kiosk release that passes it on) or one already in a combined mode; otherwise, and in an experimental mode, every mode command switches to the mode asked for alone, as before) |
 | **Workout Navigation** | *"Next exercise"*, *"Previous exercise"*, *"Switch to Barbell Bicep Curl"*, *"Skip rest"*, *"Complete set"* |
 | **Coaching Questions** | *"How did my last set look?"*, *"Suggest a weight for bench press"* *(uses local heuristics or your configured BYOK LLM)* |
 

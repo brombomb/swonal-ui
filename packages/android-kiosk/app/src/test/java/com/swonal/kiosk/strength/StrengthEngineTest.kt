@@ -66,7 +66,7 @@ class StrengthEngineTest {
         // 90 lb × 10 reps → Epley 120 = HORIZONTAL_PRESS baseline.
         val r = report(row("w1", 1, BENCH, 10, 90.0))
         assertEquals(StrengthScore(500, mapOf(StrengthRegion.UPPER to 500), mapOf(StrengthGroup.CHEST to 500)), r.current)
-        assertEquals(listOf(StrengthPoint("w1", DAY_MS, r.current!!)), r.history)
+        assertEquals(listOf(StrengthPoint("w1", DAY_MS, r.current!!, setOf(StrengthGroup.CHEST))), r.history)
         assertEquals(listOf(StrengthMoveScore("bench", "Bench Press", StrengthGroup.CHEST, null, 500, 120.0, 1)), r.moves)
     }
 
@@ -250,6 +250,25 @@ class StrengthEngineTest {
         assertEquals(listOf("w3"), r.history.map { it.sessionId })
         assertEquals(500, r.current?.overall)
         assertEquals(1, r.moves.first { it.exerciseId == "bench" }.workouts)
+    }
+
+    @Test
+    fun `a point names only the groups its workout had a counted row of`() {
+        val r = report(
+            row("w1", 1, BENCH, 1, 120.0),
+            row("w1", 1, ROW, 1, 100.0),
+            row("w2", 2, CHOP, 1, 50.0),
+            // Not counted: a 0 lb row of a scored move and a not-scored move.
+            row("w2", 2, CURL, 10, 0.0),
+            row("w2", 2, PUSH_UP, 20, 0.0),
+            row("w3", 3, FLY, 1, 55.0)
+        )
+        assertEquals(
+            listOf(setOf(StrengthGroup.CHEST, StrengthGroup.BACK), setOf(StrengthGroup.CORE), setOf(StrengthGroup.CHEST)),
+            r.history.map { it.trained }
+        )
+        // The score still holds every part trained so far.
+        assertEquals(setOf(StrengthGroup.CHEST, StrengthGroup.BACK, StrengthGroup.CORE), r.current!!.groups.keys)
     }
 
     @Test

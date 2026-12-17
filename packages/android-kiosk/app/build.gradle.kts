@@ -130,7 +130,7 @@ android {
             "FragmentLiveDataObserve",
             "FragmentBackPressedCallback",
             "FragmentAddMenuProvider",
-            // Pre-existing non-API-23 issues: GeckoView transitive NotificationUtil (Android 13+),
+            // Pre-existing non-API-23 issues:
             // StockOverlayService foregroundServiceType (Android 14+, kiosk runs API 23), and
             // obtainStyledAttributes(intArrayOf(...)) literal index in RoutineBuilderDialog.
             "NotificationPermission",
@@ -174,10 +174,6 @@ dependencies {
     implementation(libs.androidx.fragment.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
 
-    // Embedded modern WebView engine (Mozilla GeckoView 140 ESR for arm64-v8a, minSdk 21+)
-    // Replaces Android 6.0's obsolete System WebView v44 so /history, /settings, /admin render 100% in-app.
-    implementation(libs.geckoview.arm64)
-
     // Networking & Serialization
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
@@ -187,6 +183,8 @@ dependencies {
     implementation(libs.coil)
     implementation(libs.coil.svg)
     implementation(libs.androidx.media3.exoplayer)
+    implementation(libs.androidx.media3.exoplayer.hls)
+    implementation(libs.androidx.media3.datasource.okhttp)
     implementation(libs.androidx.media3.ui)
 
     // Native QR Code generation

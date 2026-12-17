@@ -1,3 +1,5 @@
+import { weightPart } from '../modeCombos';
+
 export type WeightUnit = 'LB' | 'KG';
 
 export const LB_TO_KG = 0.45359237;
@@ -58,8 +60,19 @@ export function toCanonicalLb(value: number, unit: WeightUnit, clamp: boolean = 
  */
 export function estimateOneRepMaxLb(weightLb: number, reps: number): number {
   if (reps < 1) return 0;
-  if (reps === 1) return Math.round(weightLb * 10) / 10;
-  return Math.round(weightLb * (1 + reps / 30) * 10) / 10;
+  const raw = reps === 1 ? weightLb : weightLb * (1 + reps / 30);
+  return roundHalfEven(raw * 10) / 10;
+}
+
+/**
+ * Nearest integer, an exact .5 to the even one, as the kiosk rounds the same estimate (Kotlin's
+ * `round`, and its SQL in DerivedRecords.kt), so both sides store and show the same 1RM.
+ */
+function roundHalfEven(x: number): number {
+  const floor = Math.floor(x);
+  const frac = x - floor;
+  if (frac === 0.5) return floor % 2 === 0 ? floor : floor + 1;
+  return frac < 0.5 ? floor : floor + 1;
 }
 
 /** Modes whose modifier % adds load on top of the base weight (the daemon counts it toward the 200 lb max). */
@@ -94,12 +107,14 @@ export function isExperimentalSetMode(mode: unknown): boolean {
 
 /**
  * The modifier % a mode actually uses: 0-100 for Chains, 0-60 for the other load-adding modes, 0 for the rest.
- * Same as the web client's effectiveModifierPct and the kiosk's Units.effectiveModifierPct.
+ * A combined mode uses its weight mode's (chains+burnout: as Chains). Same as the web client's effectiveModifierPct
+ * and the kiosk's Units.effectiveModifierPct.
  */
 export function effectiveModifierPct(mode: string, modifierPct: number): number {
   const pct = Number.isFinite(modifierPct) ? Math.round(modifierPct) : 0;
-  if (mode === 'chains') return Math.min(100, Math.max(0, pct));
-  if (LOAD_ADDING_MODES.includes(mode)) return Math.min(60, Math.max(0, pct));
+  const weight = weightPart(mode);
+  if (weight === 'chains') return Math.min(100, Math.max(0, pct));
+  if (LOAD_ADDING_MODES.includes(weight)) return Math.min(60, Math.max(0, pct));
   return 0;
 }
 

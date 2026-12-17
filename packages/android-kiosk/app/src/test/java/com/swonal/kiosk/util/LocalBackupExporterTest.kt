@@ -1,5 +1,7 @@
 package com.swonal.kiosk.util
 
+import java.io.File
+
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.engine.LocalWorkoutEngine
 import kotlinx.coroutines.runBlocking
@@ -181,6 +183,43 @@ class LocalBackupExporterTest {
             }
         } finally {
             db.close()
+        }
+    }
+
+    @Test
+    fun `restoreFromBackupFile restores both staged sqlite db and json restore bundles`(@TempDir tmpDir: File) = runBlocking {
+        val sourceDbFile = File(tmpDir, "source.db")
+        val targetDbFile = File(tmpDir, "target.db")
+        val stagingDir = File(tmpDir, "cache")
+        val exportDir = File(tmpDir, "exports")
+        val sourceDb = SwonalDatabase(sourceDbFile.absolutePath)
+        val targetDb = SwonalDatabase(targetDbFile.absolutePath)
+        try {
+            val sourceEngine = LocalWorkoutEngine(sourceDb)
+            val targetEngine = LocalWorkoutEngine(targetDb)
+            val lifter = sourceEngine.createUser("Restored Lifter", "#FF007A", "LB")
+
+            val dbBackup = LocalBackupExporter.saveBackupDbToDir(
+                exportDir = exportDir,
+                engine = sourceEngine,
+                stagingDir = stagingDir
+            ).getOrThrow()
+
+            val summary = LocalBackupExporter.restoreFromBackupFile(
+                cacheDir = stagingDir,
+                file = dbBackup,
+                db = targetDb,
+                engine = targetEngine
+            ).getOrThrow()
+            assertEquals(1, summary.users)
+            assertEquals("Restored Lifter", targetDb.getUserById(lifter.id)?.name)
+
+            val listed = LocalBackupExporter.listBackupsInDirs(listOf(exportDir))
+            assertEquals(1, listed.size)
+            assertEquals(dbBackup.name, listed.first().name)
+        } finally {
+            sourceDb.close()
+            targetDb.close()
         }
     }
 }

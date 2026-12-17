@@ -9201,17 +9201,21 @@ class StepChangeWeightOffTest {
             repo.logCompletedSet(8)
             assertTrue(logFinished.await(15, TimeUnit.SECONDS), "the log finished")
             val held = setLoggedPartnerNextStepUnknown("Bea")
-            withTimeout(5_000) { while (held !in messages) delay(20) }
+            withTimeout(15_000) { while (held !in messages) delay(20) }
             // The bench stays, with Bea's load for it: never the row shown over the bench's load
             assertOnStep(0, "Bench Press")
             assertEquals("u-bea", repo.localEngine.getSessionState().activeUserId)
+            // Bea's bench load as the daemon received it (the kiosk only queues a send, and the daemon may read it
+            // later), then room for a late send
+            withTimeoutOrNull(5_000) { while (weightsSent().isEmpty()) delay(20) }
             delay(300) // room for a late send
             assertEquals(listOf("120.0/chains/25"), weightsSent(), "${motorLog()}")
             assertTrue("disable_weight" !in commandTypes(), "${motorLog()}")
             // Next loads the row step's own weight for Bea (its typed 60 lb), as for any held step
             repo.stepRoutine(1)
-            withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+            withTimeout(15_000) { while (repo.uiStateFlow.value.currentStepIdx != 1 || weightsSent().size < 2) delay(20) }
             assertOnStep(1, "Seated Row")
+            withTimeoutOrNull(5_000) { while (weightsSent().size < 2) delay(20) }
             assertEquals(listOf("120.0/chains/25", "60.0/standard/0"), weightsSent(), "${motorLog()}")
             assertTrue(commands("set_weight").all { it.requiresDisengaged() }, "${motorLog()}")
         }

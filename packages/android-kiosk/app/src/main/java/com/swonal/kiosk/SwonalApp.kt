@@ -38,12 +38,14 @@ class SwonalApp : Application(), ImageLoaderFactory {
         private set
     lateinit var bleHeartRateMonitor: com.swonal.kiosk.heartrate.BleHeartRateMonitor
         private set
+    lateinit var mediaStageController: com.swonal.kiosk.media.NativeMediaStageController
+        private set
 
     override fun onCreate() {
         super.onCreate()
         if (!isMainProcess()) {
-            // Child processes (e.g. GeckoView :gpu or :tab* services) must NOT run
-            // app-level singletons, sounds, repository loops, or GeckoRuntime.
+            // Non-main helper processes must NOT initialize app-level singletons,
+            // sounds, or repository loops.
             return
         }
         // Before anything can take input (the embedded API included): a Restart / Shut Down from an
@@ -109,6 +111,24 @@ class SwonalApp : Application(), ImageLoaderFactory {
                 }
             }
         )
+        val mediaConfigStore = com.swonal.kiosk.media.MediaSourceConfigStore(
+            db = repository.localDb,
+            cipher = prefs.secretCipher
+        )
+        val mediaRegistry = com.swonal.kiosk.media.MediaSourceRegistry(
+            listOf(
+                com.swonal.kiosk.media.YouTubeMediaSource(mediaConfigStore, tlsConfig),
+                com.swonal.kiosk.media.PlexMediaSource(mediaConfigStore, tlsConfig),
+                com.swonal.kiosk.media.JellyfinMediaSource(mediaConfigStore, tlsConfig),
+                com.swonal.kiosk.media.DirectStreamMediaSource(mediaConfigStore)
+            )
+        )
+        mediaStageController = com.swonal.kiosk.media.NativeMediaStageController(
+            registry = mediaRegistry,
+            configStore = mediaConfigStore,
+            backend = com.swonal.kiosk.media.ExoPlayerMediaBackend(this, tlsConfig),
+            isWeightEngaged = { repository.isWeightCurrentlyEngaged() }
+        )
         startEmbeddedCompanionServer()
     }
 
@@ -141,6 +161,28 @@ class SwonalApp : Application(), ImageLoaderFactory {
             .components {
                 add(SvgDecoder.Factory())
             }
+            .crossfade(150)
+            .build()
+    }
+
+    /**
+     * Hardened, cookie-less Coil [ImageLoader] for untrusted external media artwork URLs
+     * (YouTube extractors, Plex, Jellyfin): enforces [com.swonal.kiosk.util.UrlSecurity.createSafeDns]
+     * (`allowLoopback = false`, permitting RFC1918 LAN) and disables HTTP redirects so crafted
+     * extractor thumbnails can never probe loopback services like `:8765`.
+     */
+    val mediaArtworkImageLoader: ImageLoader by lazy {
+        val safeClient = OkHttpClient.Builder()
+            .sslSocketFactory(tlsConfig.sslSocketFactory, tlsConfig.trustManager)
+            .dns(com.swonal.kiosk.util.UrlSecurity.createSafeDns(allowLoopback = false))
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .cookieJar(okhttp3.CookieJar.NO_COOKIES)
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .build()
+        ImageLoader.Builder(this)
+            .okHttpClient(safeClient)
             .crossfade(150)
             .build()
     }

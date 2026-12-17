@@ -111,6 +111,9 @@ class LocalWorkoutEngine(
     private var sessionState = SharedSessionState()
     // Stopping and re-enabling even the same roster revokes the old pair's pending loads.
     private var pairRevision = 0L
+    // Bumped by every change of the active lifter (under stateLock): a state seen before tells a lifter it had then from
+    // one it came back to since.
+    private var lifterRevision = 0L
     internal fun workInRevision(): Long? = synchronized(stateLock) {
         pairRevision.takeIf { sessionState.partnerModeEnabled }
     }
@@ -152,6 +155,10 @@ class LocalWorkoutEngine(
     }
 
     fun getSessionState(): SharedSessionState = synchronized(stateLock) { sessionState }
+
+    /** The session state and its [lifterRevision], read together. */
+    internal fun sessionStateWithLifterRevision(): Pair<SharedSessionState, Long> =
+        synchronized(stateLock) { sessionState to lifterRevision }
 
     /** Tests only: runs after [createSession] inserts its workout, before it activates it. */
     @Volatile
@@ -199,6 +206,7 @@ class LocalWorkoutEngine(
             if (next.partnerModeEnabled != sessionState.partnerModeEnabled || next.partnerUserIds != sessionState.partnerUserIds) {
                 pairRevision++
             }
+            if (next.activeUserId != sessionState.activeUserId) lifterRevision++
             sessionState = next
             beforeSessionStatePublishForTest?.invoke()
             _sessionStateFlow.value = sessionState

@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import { prisma } from '../db';
 import { effectiveSides } from '../utils/exerciseFields';
+import { clampAssistedReps } from '../setVolume';
 import { estimateOneRepMaxLb, formatWeight, WeightUnit } from '../utils/units';
+import { exercisesWithChangedSets, LIVE_SESSION, LIVE_SET } from './historyEdits';
 import {
   computeOverloadSuggestion,
   OVERLOAD_RECENT_SET_COUNT,
@@ -84,11 +86,11 @@ export const WorkoutHistoryArgsSchema = z.object({
 
 export const WORKOUT_HISTORY_TOOL_DESCRIPTION =
   "A lifter's recent workouts, newest first (default 5, max 20), for planning the next one. Each has the " +
-  'routine name, start/finish, duration, volume, every set (weight, reps, mode, target reps/weight from ' +
-  'the routine), new personal records set in that workout (old vs new), the app\'s simple next-weight ' +
-  'rule per exercise, extra reps on the last set (the lifter does extra reps when a weight is too easy), ' +
-  'and a plain-English effortSummary. Effort is inferred from the data; the lifter does not rate it. ' +
-  'Only workouts with at least one logged set are listed. Weights are in `unit` (the lifter\'s by default).';
+  'routine name, start/finish, duration, volume, every set (weight, reps, lighter reps as assistedReps, mode, ' +
+  'target reps/weight from the routine), new personal records set in that workout (old vs new), the app\'s ' +
+  'simple next-weight rule per exercise, extra reps on the last set (the lifter does extra reps when a weight ' +
+  'is too easy), and a plain-English effortSummary. Effort is inferred from the data; the lifter does not rate ' +
+  'it. Only workouts with at least one logged set are listed. Weights are in `unit` (the lifter\'s by default).';
 
 const NOTES = {
   effort:
@@ -100,7 +102,8 @@ const NOTES = {
   records:
     'A new record = a set (1+ reps) that beat every earlier set of that exercise by estimated 1RM ' +
     '(Epley: weight x (1 + reps/30)) and/or by weight; ties don\'t count. "before" includes a stored record ' +
-    'older than the workout (e.g. seeded). firstTime = first logged sets of that exercise, not compared with anything.',
+    'older than the workout (e.g. seeded) unless the lifter deleted or edited a set of that exercise. firstTime = first logged ' +
+    'sets of that exercise, not compared with anything. Workouts and sets deleted in History are left out everywhere.',
   nextWeight: `appRule is the app's simple rule (same as the kiosk "+5 lb ready" hint and GET /api/overload), as of right after that workout: ${OVERLOAD_RULE_TEXT} It is a hint, not a coaching verdict. current=false means the exercise was done again later, so the hint has moved on.`,
   targets:
     'targetReps/targetWeight come from the routine. planSource says how sure that is: set (stored with the set), ' +
@@ -118,6 +121,10 @@ const NOTES = {
     'target (1.8x or more) likely covers both sides in one step: it carries likelyBothSides: true, its ' +
     'lastSetSignal.reading says so, and it is left out of the too-easy signals (extraReps, repsVsTarget.over and ' +
     'the effortSummary\'s extra-rep notes). Don\'t read it as too easy.',
+  lighterReps:
+    'reps are full-weight reps. assistedReps (only when above 0; counted within the set\'s 500-rep cap, as volume ' +
+    'counts them) are more reps in that set that Spotter or Burnout lightened; records, extra reps and reps vs ' +
+    'target count full-weight reps only, and zeroRepSets does not count a set with only lighter reps.',
 };
 
 type PlanSource = 'set' | 'routine' | 'routine-edited-later' | 'routine-deleted' | 'routine-unreadable' | 'none';
@@ -365,26 +372,33 @@ export async function getWorkoutHistory(params: {
   const since = params.sinceDate !== undefined ? parseSinceDate(params.sinceDate) : null;
   if (params.sinceDate !== undefined && !since) throw new Error(`Invalid sinceDate "${params.sinceDate}": ${SINCE_DATE_FORMS}`);
 
+  // Workouts and sets deleted in a kiosk's History stay stored for sync; they never count here. A
+  // workout is listed only with a live set of this lifter's (a set without a lifter is the owner's,
+  // as in isLifters): a partner's sets alone would leave it with none to show.
   const sessions = await prisma.workoutSession.findMany({
     where: {
       userId: user.id,
-      setLogs: { some: {} },
+      ...LIVE_SESSION,
+      setLogs: { some: { deletedAtMs: null, OR: [{ userId: user.id }, { userId: null }] } },
       ...(since ? { startedAt: { gte: since } } : {}),
     },
     orderBy: { startedAt: 'desc' },
     take: limit,
     include: {
       template: true,
-      setLogs: { include: { exercise: { select: { name: true, sides: true, unilateral: true } } } },
+      setLogs: {
+        where: { deletedAtMs: null },
+        include: { exercise: { select: { name: true, sides: true, unilateral: true } } },
+      },
     },
   });
 
   const exerciseIds = Array.from(new Set(sessions.flatMap((s) => s.setLogs.map((l) => l.exerciseId))));
-  // Every earlier set of these exercises: records need "best before", the next-weight rule the latest sets.
+  // Every earlier live set of these exercises: records need "best before", the next-weight rule the latest sets.
   const history = exerciseIds.length
     ? (
         await prisma.setLog.findMany({
-          where: { exerciseId: { in: exerciseIds }, session: { userId: user.id } },
+          where: { exerciseId: { in: exerciseIds }, ...LIVE_SET, session: { userId: user.id, ...LIVE_SESSION } },
         })
       ).filter((r) => isLifters(r, user.id))
     : [];
@@ -394,10 +408,13 @@ export async function getWorkoutHistory(params: {
     list.push(row);
     historyByExercise.set(row.exerciseId, list);
   }
+  // The stored record only goes up (sync keeps the higher of two), so one a deleted or edited set
+  // may have raised can't stand for "best before": it is left out for an exercise with such a set.
+  const changed = await exercisesWithChangedSets(prisma, user.id, exerciseIds);
   const storedRecords = new Map(
     (
       await prisma.personalRecord.findMany({
-        where: { userId: user.id, exerciseId: { in: exerciseIds } },
+        where: { userId: user.id, exerciseId: { in: exerciseIds.filter((id) => !changed.has(id)) } },
       })
     ).map((pr) => [pr.exerciseId, pr])
   );
@@ -438,6 +455,7 @@ export async function getWorkoutHistory(params: {
       set: number;
       weight: number;
       reps: number;
+      assistedReps?: number;
       mode: string;
       modifierPct?: number;
       targetReps?: number;
@@ -454,6 +472,9 @@ export async function getWorkoutHistory(params: {
       else if (step) planSources.add(routinePlanSource);
       const rir = estimateRepsInReserve(s);
       const o: SetOut = { set: s.setNumber, weight: w(s.weightLb), reps: s.repsCompleted, mode: s.mode };
+      // The lighter reps the 500-rep cap leaves after the full reps, as volume and exports count them.
+      const assistedReps = clampAssistedReps(s.assistedReps, s.repsCompleted);
+      if (assistedReps) o.assistedReps = assistedReps;
       if (s.modifierPct) o.modifierPct = s.modifierPct;
       if (targetReps !== null) o.targetReps = targetReps;
       if (targetWeightLb !== null) o.targetWeight = w(targetWeightLb);
@@ -593,7 +614,7 @@ export async function getWorkoutHistory(params: {
     const lighter = weighed.filter((p) => p.row.weightLb < (p.targetWeightLb as number) - 0.25);
     const heavier = weighed.filter((p) => p.row.weightLb > (p.targetWeightLb as number) + 0.25);
     const unplanned = perSet.filter((p) => p.out.planned === false).length;
-    const zeroRep = sets.filter((s) => s.repsCompleted < 1).length;
+    const zeroRep = sets.filter((s) => s.repsCompleted + (clampAssistedReps(s.assistedReps, s.repsCompleted) ?? 0) < 1).length;
     const rpes = sets.map((s) => s.rpe).filter((r): r is number => r !== null);
 
     const lastSetTs = sets[sets.length - 1].timestamp.getTime();

@@ -1,11 +1,18 @@
 package com.swonal.kiosk.util
 
 import android.content.Context
+import com.swonal.kiosk.db.RestoreBundleDto
+import com.swonal.kiosk.db.SwonalDatabase
+import com.swonal.kiosk.db.SyncPullResponse
+import com.swonal.kiosk.db.applyPulledSync
+import com.swonal.kiosk.db.exportRestoreBundle
 import com.swonal.kiosk.engine.LocalWorkoutEngine
+import com.swonal.kiosk.model.SwonalJson
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
@@ -161,35 +168,227 @@ object LocalBackupExporter {
         return null
     }
 
+    data class RestoreSummary(
+        val users: Int,
+        val templates: Int,
+        val sessions: Int,
+        val prs: Int
+    )
+
+    private val SQLITE_MAGIC = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
+
+    private fun isValidSqliteFile(file: File): Boolean {
+        if (!file.isFile || file.length() < SQLITE_MAGIC.size) return false
+        return runCatching {
+            val header = ByteArray(SQLITE_MAGIC.size)
+            FileInputStream(file).use { fis ->
+                if (fis.read(header) != SQLITE_MAGIC.size) return@runCatching false
+            }
+            header.contentEquals(SQLITE_MAGIC)
+        }.getOrDefault(false)
+    }
+
     /**
-     * Exports a consistent SQLite snapshot via `VACUUM INTO` on [Dispatchers.IO]
-     * and validates that the resulting file exists and is non-empty.
+     * Exports a consistent SQLite snapshot via `VACUUM INTO` staged on internal ext4 storage
+     * (avoiding Android 6.0 FUSE file-locking failures), validates the SQLite header, and copies
+     * atomically into the export directory (falling back to internal `filesDir/backups`).
      */
     suspend fun saveBackupDb(
         context: Context,
         engine: LocalWorkoutEngine
-    ): Result<File> = saveBackupDbToDir(resolveExportDir(context), engine)
+    ): Result<File> = saveBackupDbToDir(
+        exportDir = resolveExportDir(context),
+        engine = engine,
+        stagingDir = context.cacheDir,
+        fallbackDir = File(context.filesDir, BACKUPS_DIR_NAME)
+    )
 
     internal suspend fun saveBackupDbToDir(
         exportDir: File,
         engine: LocalWorkoutEngine,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        stagingDir: File? = null,
+        fallbackDir: File? = null
     ): Result<File> = withContext(Dispatchers.IO) {
+        var vacuumStageFile: File? = null
+        var copyTmpFile: File? = null
         try {
-            if (!exportDir.exists() && !exportDir.mkdirs()) {
-                return@withContext Result.failure(IOException("Cannot create backup directory: ${exportDir.absolutePath}"))
+            val stageParent = stagingDir?.takeIf { it.exists() || it.mkdirs() } ?: exportDir
+            if (!stageParent.exists() && !stageParent.mkdirs()) {
+                return@withContext Result.failure(IOException("Cannot create staging directory: ${stageParent.absolutePath}"))
             }
-            val destFile = resolveUniqueFile(exportDir, timestampedFilename("swonal-backup", "db", nowMs))
-            engine.exportSqliteBackup(destFile)
-            if (!destFile.exists() || destFile.length() <= 0L) {
-                runCatching { destFile.delete() }
-                return@withContext Result.failure(IOException("Backup file was empty after export"))
+            vacuumStageFile = File(stageParent, ".swonal-vacuum-${System.nanoTime()}.db")
+            engine.exportSqliteBackup(vacuumStageFile)
+            if (!isValidSqliteFile(vacuumStageFile)) {
+                return@withContext Result.failure(IOException("Backup file was empty or invalid SQLite after export"))
             }
-            Result.success(destFile)
+
+            val filename = timestampedFilename("swonal-backup", "db", nowMs)
+            val targetDir = when {
+                ensureWritableDir(exportDir) -> exportDir
+                fallbackDir != null && ensureWritableDir(fallbackDir) -> fallbackDir
+                else -> return@withContext Result.failure(IOException("Cannot write to backup directory: ${exportDir.absolutePath}"))
+            }
+
+            fun copyInto(dir: File): File {
+                val dest = resolveUniqueFile(dir, filename)
+                val tmp = File.createTempFile(".swonal-db-", ".tmp", dir)
+                copyTmpFile = tmp
+                FileInputStream(vacuumStageFile).use { fis ->
+                    FileOutputStream(tmp).use { fos ->
+                        fis.copyTo(fos, bufferSize = 64 * 1024)
+                        fos.flush()
+                    }
+                }
+                moveAtomically(tmp, dest)
+                copyTmpFile = null
+                return dest
+            }
+
+            val finalFile = try {
+                copyInto(targetDir)
+            } catch (primaryErr: IOException) {
+                copyTmpFile?.let { runCatching { it.delete() } }
+                copyTmpFile = null
+                if (fallbackDir != null && fallbackDir.canonicalPath != targetDir.canonicalPath && ensureWritableDir(fallbackDir)) {
+                    copyInto(fallbackDir)
+                } else {
+                    throw primaryErr
+                }
+            }
+            Result.success(finalFile)
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
             Result.failure(t)
+        } finally {
+            copyTmpFile?.let { runCatching { it.delete() } }
+            vacuumStageFile?.let { runCatching { it.delete() } }
+        }
+    }
+
+    /**
+     * Exports a complete, restorable [RestoreBundleDto] JSON snapshot (`swonal-backup-*.json`).
+     */
+    suspend fun saveFullJsonBackup(
+        context: Context,
+        db: SwonalDatabase
+    ): Result<File> = withContext(Dispatchers.IO) {
+        try {
+            val bundle = db.exportRestoreBundle()
+            val json = SwonalJson.encodeToString(RestoreBundleDto.serializer(), bundle)
+            saveTextExportToDir(resolveExportDir(context), "swonal-backup", "json", json)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    /**
+     * Lists local `.db` and `.json` backup files from both external and internal backup directories,
+     * deduplicated and sorted newest-first.
+     */
+    fun listLocalBackups(context: Context): List<File> {
+        val dirs = linkedSetOf<File>()
+        runCatching { context.getExternalFilesDir(BACKUPS_DIR_NAME) }.getOrNull()?.let { dirs += it }
+        dirs += File(context.filesDir, BACKUPS_DIR_NAME)
+        return listBackupsInDirs(dirs)
+    }
+
+    internal fun listBackupsInDirs(dirs: Collection<File>): List<File> {
+        val seen = HashSet<String>()
+        val out = mutableListOf<File>()
+        for (dir in dirs) {
+            if (!dir.isDirectory) continue
+            dir.listFiles()?.forEach { f ->
+                if (!f.isFile || f.name.startsWith(".")) return@forEach
+                val lower = f.name.lowercase(Locale.US)
+                if (!lower.endsWith(".db") && !lower.endsWith(".json")) return@forEach
+                val key = runCatching { f.canonicalPath }.getOrDefault(f.absolutePath)
+                if (seen.add(key)) out += f
+            }
+        }
+        return out.sortedByDescending { it.lastModified() }
+    }
+
+    /**
+     * Restores a local `.json` ([RestoreBundleDto]) or `.db` (SQLite) backup into [db] via
+     * [SwonalDatabase.applyPulledSync] with `rebuildWholePrLog = true`.
+     *
+     * Never swaps or closes the live database connection; `.db` files are staged to a temporary
+     * copy in [cacheDir], read via a temporary [SwonalDatabase], and merged cleanly.
+     */
+    suspend fun restoreFromBackupFile(
+        cacheDir: File,
+        file: File,
+        db: SwonalDatabase,
+        engine: LocalWorkoutEngine
+    ): Result<RestoreSummary> = withContext(Dispatchers.IO) {
+        var stagedDbFile: File? = null
+        try {
+            if (!file.isFile || file.length() <= 0L) {
+                return@withContext Result.failure(IOException("Backup file is missing or empty"))
+            }
+            val lower = file.name.lowercase(Locale.US)
+            val bundle: RestoreBundleDto = when {
+                lower.endsWith(".json") -> {
+                    val raw = file.readText(Charsets.UTF_8).trim()
+                    runCatching { SwonalJson.decodeFromString(RestoreBundleDto.serializer(), raw) }
+                        .getOrElse { err ->
+                            return@withContext Result.failure(
+                                IllegalArgumentException("Not a restorable Swonal backup JSON (${err.message})")
+                            )
+                        }
+                }
+                lower.endsWith(".db") -> {
+                    if (!isValidSqliteFile(file)) {
+                        return@withContext Result.failure(IllegalArgumentException("File is not a valid SQLite database"))
+                    }
+                    cacheDir.mkdirs()
+                    val tmp = File(cacheDir, ".swonal-restore-${System.nanoTime()}.db")
+                    stagedDbFile = tmp
+                    FileInputStream(file).use { fis ->
+                        FileOutputStream(tmp).use { fos ->
+                            fis.copyTo(fos, bufferSize = 64 * 1024)
+                            fos.flush()
+                        }
+                    }
+                    val sourceDb = SwonalDatabase(tmp.absolutePath, db.cipher)
+                    try {
+                        sourceDb.exportRestoreBundle()
+                    } finally {
+                        runCatching { sourceDb.close() }
+                    }
+                }
+                else -> return@withContext Result.failure(IllegalArgumentException("Unsupported backup format: ${file.name}"))
+            }
+
+            val pull = SyncPullResponse(
+                serverTimeMs = System.currentTimeMillis(),
+                users = bundle.users,
+                exercises = bundle.exercises,
+                templates = bundle.templates,
+                sessions = bundle.sessions,
+                setLogs = bundle.setLogs,
+                personalRecords = bundle.personalRecords,
+                friends = bundle.friends
+            )
+            db.applyPulledSync(pull, rebuildWholePrLog = true) { engine.inProgressSessionIds() }
+            Result.success(
+                RestoreSummary(
+                    users = bundle.users.count { it.deletedAtMs == null },
+                    templates = bundle.templates.count { it.deletedAtMs == null },
+                    sessions = bundle.sessions.count { it.deletedAtMs == null },
+                    prs = bundle.personalRecords.size
+                )
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
+        } finally {
+            stagedDbFile?.let { runCatching { it.delete() } }
         }
     }
 

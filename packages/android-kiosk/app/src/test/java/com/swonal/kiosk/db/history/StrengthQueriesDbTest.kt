@@ -322,8 +322,14 @@ class StrengthQueriesDbTest {
         // After w1 only the bench counted: 500 × 100/120 = 416.67.
         assertEquals(
             listOf(
-                StrengthPoint("w1", ms(nov2), StrengthScore(417, mapOf(upper to 417), mapOf(StrengthGroup.CHEST to 417))),
-                StrengthPoint("w2", ms("2026-11-04T14:00:00.000Z"), report.current!!)
+                StrengthPoint(
+                    "w1", ms(nov2), StrengthScore(417, mapOf(upper to 417), mapOf(StrengthGroup.CHEST to 417)),
+                    setOf(StrengthGroup.CHEST)
+                ),
+                StrengthPoint(
+                    "w2", ms("2026-11-04T14:00:00.000Z"), report.current!!,
+                    setOf(StrengthGroup.CHEST, StrengthGroup.BACK, StrengthGroup.CORE)
+                )
             ),
             report.history
         )

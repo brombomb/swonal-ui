@@ -1,12 +1,10 @@
 package com.swonal.kiosk.ui.dialogs
 
-import android.text.TextUtils
 import android.view.View
-import android.view.ViewGroup
 import android.widget.LinearLayout
-import android.widget.TextView
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
+import com.swonal.kiosk.R
 import com.swonal.kiosk.achievements.AwardText
 import com.swonal.kiosk.db.achievements.LifterAwards
 import com.swonal.kiosk.db.achievements.awardsEarnedInWorkout
@@ -14,20 +12,22 @@ import com.swonal.kiosk.model.User
 import com.swonal.kiosk.model.WorkoutSession
 import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.theme.SwonalFonts
-import com.swonal.kiosk.theme.SwonalPalette
+import com.swonal.kiosk.ui.dialogs.summary.SummaryMotion
+import com.swonal.kiosk.ui.dialogs.summary.SummaryViews
+import com.swonal.kiosk.ui.dialogs.summary.groupedWhole
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.util.Locale
 import java.util.TimeZone
 
 /**
- * The post-workout summary's "AWARDS EARNED" card: the awards each lifter earned in the finished
- * workout, with their points, score and weekly streak as of that workout. Computed when the summary
- * shows ([awardsEarnedInWorkout]); nothing is stored or added to the dialog's arguments, so a summary
- * shown again reads them again.
+ * The post-workout summary's "AWARDS EARNED" section: the awards each lifter earned in the finished
+ * workout as chips, with their points and score as of that workout. The same read gives the owner's
+ * weekly streak, which the summary shows in its header. Computed when the summary shows
+ * ([awardsEarnedInWorkout]); nothing is stored or added to the dialog's arguments, so a summary shown
+ * again reads them again.
  */
 internal object AwardsSummaryCard {
 
@@ -45,24 +45,20 @@ internal object AwardsSummaryCard {
 
     private const val LOG_TAG = "SwonalAwards"
 
-    private const val CARD_RADIUS_DP = 14f
-    private const val CARD_PADDING_H_DP = 14
-    private const val CARD_PADDING_V_DP = 12
-    private const val CARD_MARGIN_TOP_DP = 6
-    private const val CARD_MARGIN_BOTTOM_DP = 10
-    private const val LINE_GAP_DP = 5
-    private const val SECTION_GAP_DP = 10
-    private const val POINTS_GAP_DP = 8
-    private const val HEADER_SP = 11.5f
-    private const val NAME_SP = 12f
-    private const val AWARD_SP = 12.5f
-    private const val DETAIL_SP = 11.5f
+    private const val CHIP_COLUMNS = 3
+    private const val CHIP_GAP_DP = 8
+    private const val NAME_GAP_DP = 12
+    private const val CHIPS_GAP_DP = 10
+    private const val LINE_GAP_DP = 8
+    private const val NAME_SP = 13f
+    private const val DETAIL_SP = 12f
 
     /** The totals line may wrap once on a narrow dialog rather than cut its score. */
     private const val TOTALS_MAX_LINES = 2
 
     /**
-     * Adds the card to [content], hidden, and fills it in when the awards of [session] arrive. It stays
+     * Adds the card to [content], hidden, and fills it in when the awards of [session] arrive; the owner's
+     * streak, when they have one, goes to [onOwnerStreak] (once, from the same read). The card stays
      * hidden when the read fails, takes longer than [LOAD_TIMEOUT_MS] or finds nothing earned. The load
      * runs in the dialog's view scope, so a result that arrives after the view is gone is dropped.
      *
@@ -71,7 +67,15 @@ internal object AwardsSummaryCard {
      * that finishes before `withContext` suspends would carry on inline too, reaching the `fragment.view`
      * check while it is still null and leaving the card hidden.
      */
-    fun attach(fragment: Fragment, content: LinearLayout, session: WorkoutSession, repo: SwonalRepository, palette: SwonalPalette) {
+    fun attach(
+        fragment: Fragment,
+        content: LinearLayout,
+        session: WorkoutSession,
+        repo: SwonalRepository,
+        views: SummaryViews,
+        motion: SummaryMotion,
+        onOwnerStreak: (String) -> Unit
+    ) {
         val card = LinearLayout(content.context).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -81,6 +85,7 @@ internal object AwardsSummaryCard {
         // Main, not Main.immediate: start only after onCreateView has returned and the view is set (see KDoc).
         fragment.viewLifecycleOwner.lifecycleScope.launch(Dispatchers.Main) {
             try {
+                var ownerStreak: String? = null
                 val sections = awardsCardContent(
                     LOAD_TIMEOUT_MS,
                     // The query switches threads itself; IO here keeps the call site off Main by construction.
@@ -92,10 +97,12 @@ internal object AwardsSummaryCard {
                     stillWanted = { fragment.isAdded && fragment.view != null }
                 ) { lifters ->
                     val ui = repo.uiStateFlow.value
+                    ownerStreak = ownerStreakText(lifters, session.userId)
                     awardsCardSections(lifters, session.userId, ui.users, ui.activeUnit)
                 }
+                ownerStreak?.let(onOwnerStreak)
                 if (sections.isEmpty()) return@launch
-                fill(card, sections, palette)
+                fill(card, sections, views, motion)
                 card.visibility = View.VISIBLE
             } catch (e: CancellationException) {
                 throw e
@@ -106,48 +113,22 @@ internal object AwardsSummaryCard {
         }
     }
 
-    private fun fill(card: LinearLayout, sections: List<AwardsCardSection>, p: SwonalPalette) {
+    private fun fill(card: LinearLayout, sections: List<AwardsCardSection>, v: SummaryViews, motion: SummaryMotion) {
         val ctx = card.context
-        val d = ctx.resources.displayMetrics.density
-        fun dp(v: Int) = (v * d).toInt()
-        card.background = p.elevatedPillDrawable(d, CARD_RADIUS_DP, interactive = false)
-        card.setPadding(dp(CARD_PADDING_H_DP), dp(CARD_PADDING_V_DP), dp(CARD_PADDING_H_DP), dp(CARD_PADDING_V_DP))
-        card.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            .apply { topMargin = dp(CARD_MARGIN_TOP_DP); bottomMargin = dp(CARD_MARGIN_BOTTOM_DP) }
-        fun label(value: String, sp: Float, color: Int, heading: Boolean, topDp: Int): TextView = TextView(ctx).apply {
-            text = value
-            textSize = sp
-            typeface = if (heading) SwonalFonts.interExtraBold(ctx) else SwonalFonts.monoBold(ctx)
-            setTextColor(color)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                .apply { topMargin = dp(topDp) }
-        }
-        card.addView(label(AWARDS_CARD_HEADER, HEADER_SP, p.accentInk, heading = true, topDp = 0))
+        val p = v.p
+        card.layoutParams = v.matchWidth(SummaryViews.SECTION_GAP_DP)
+        card.addView(v.heading(AWARDS_CARD_HEADER, p.textMuted, R.drawable.ic_award_medal))
+        var popped = 0
         sections.forEach { section ->
-            section.name?.let { card.addView(label(it, NAME_SP, p.textPrimary, heading = true, topDp = SECTION_GAP_DP)) }
-            section.awards.forEach { award ->
-                // Only the title ellipsizes: the points always show in full.
-                card.addView(LinearLayout(ctx).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    contentDescription = award.spoken
-                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                        .apply { topMargin = dp(LINE_GAP_DP) }
-                    addView(label(award.title, AWARD_SP, p.textPrimary, heading = false, topDp = 0).apply {
-                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                    })
-                    addView(label(award.points, AWARD_SP, p.accentInk, heading = false, topDp = 0).apply {
-                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                        ellipsize = null
-                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                            .apply { marginStart = dp(POINTS_GAP_DP) }
-                    })
-                })
+            section.name?.let { card.addView(v.text(it, NAME_SP, SwonalFonts.interExtraBold(ctx), p.textPrimary), v.matchWidth(NAME_GAP_DP)) }
+            // Titles may wrap to two lines inside a chip; the points always show in full.
+            val chips = section.awards.map { award -> v.awardChip(award.title, award.points, award.spoken).also { motion.pop(it, popped++) } }
+            card.addView(v.grid(chips, CHIP_COLUMNS, CHIP_GAP_DP), v.matchWidth(CHIPS_GAP_DP))
+            card.addView(v.text(section.totals, DETAIL_SP, SwonalFonts.monoBold(ctx), p.textMuted, lines = TOTALS_MAX_LINES), v.matchWidth(LINE_GAP_DP))
+            // The owner's streak is in the summary's header; a partner's stays with their awards.
+            if (!section.isOwner) {
+                section.streak?.let { card.addView(v.text(it, DETAIL_SP, SwonalFonts.monoBold(ctx), p.textMuted), v.matchWidth()) }
             }
-            card.addView(label(section.totals, DETAIL_SP, p.textMuted, heading = false, topDp = LINE_GAP_DP).apply { maxLines = TOTALS_MAX_LINES })
-            section.streak?.let { card.addView(label(it, DETAIL_SP, p.textMuted, heading = false, topDp = 0)) }
         }
     }
 }
@@ -170,7 +151,9 @@ internal data class AwardsCardSection(
     /** "+N points · Score S after this workout". */
     val totals: String,
     /** "N-week streak" as of this workout; null when there is none. */
-    val streak: String?
+    val streak: String?,
+    /** Whether this is the workout's owner (the lifter the sections were built for). */
+    val isOwner: Boolean
 )
 
 /**
@@ -230,12 +213,24 @@ internal fun awardsCardSections(
                 AwardsCardLine(title, AwardText.pointsText(award.points), "$title, ${pointsWord(award.points)}")
             },
             totals = "+${pointsWord(lifter.pointsGained)} · Score ${grouped(lifter.scoreAfter)} after this workout",
-            streak = lifter.streak.current.takeIf { it > 0 }?.let { "${grouped(it)}-week streak" }
+            streak = streakText(lifter.streak.current),
+            isOwner = lifter.userId == ownerId
         )
     }
 }
 
+/**
+ * The weekly streak of [ownerId] as of this workout, for the summary's header ("4-week streak"): from the
+ * same read as the card, whether or not they earned anything. Null when they have no streak or no live set
+ * in the workout (then they are not among [lifters]).
+ */
+internal fun ownerStreakText(lifters: List<LifterAwards>, ownerId: String): String? =
+    lifters.firstOrNull { it.userId == ownerId }?.let { streakText(it.streak.current) }
+
+/** "N-week streak", or null for no streak. */
+private fun streakText(weeks: Int): String? = weeks.takeIf { it > 0 }?.let { "${grouped(it)}-week streak" }
+
 /** "1 point", "1,250 points". */
 private fun pointsWord(n: Int): String = "${grouped(n)} ${if (n == 1) "point" else "points"}"
 
-private fun grouped(n: Int): String = String.format(Locale.US, "%,d", n)
+private fun grouped(n: Int): String = groupedWhole(n.toLong())

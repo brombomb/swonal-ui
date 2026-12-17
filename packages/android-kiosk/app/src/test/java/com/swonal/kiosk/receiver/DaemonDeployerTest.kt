@@ -214,6 +214,30 @@ class DaemonDeployerTest {
     }
 
     @Test
+    fun `force deploy upgrades a foreign install while preserving config`(@TempDir dir: File) {
+        val tonal = FakeTonal(dir)
+        val existingMain = File(tonal.daemonDir, "src/main.py")
+        existingMain.parentFile.mkdirs()
+        existingMain.writeText("# installed by install-device.sh\n")
+        File(tonal.daemonDir, "config.yaml").writeText("server:\n  host: \"127.0.0.1\"\n# keep-me\n")
+        val cmd = DaemonDeployer.deployCommand(
+            tonal.stage.absolutePath,
+            hash,
+            takeOverMotor = false,
+            root = tonal.root.absolutePath,
+            force = true
+        )
+        val proc = ProcessBuilder("/bin/sh", "-c", cmd).apply {
+            environment()["PATH"] = "${tonal.bin.absolutePath}:/usr/bin:/bin"
+        }.start()
+        val stdout = proc.inputStream.bufferedReader().readText()
+        val exitCode = proc.waitFor()
+        assertEquals(DaemonDeployer.Outcome.DEPLOYED, DaemonDeployer.parseOutcome(exitCode, stdout))
+        assertEquals("# daemon 1\n", File(tonal.daemonDir, "src/main.py").readText())
+        assertEquals("server:\n  host: \"127.0.0.1\"\n# keep-me\n", File(tonal.daemonDir, "config.yaml").readText())
+    }
+
+    @Test
     fun `an install this path wrote is replaced whole when the bundle changes`(@TempDir dir: File) {
         val tonal = FakeTonal(dir)
         tonal.stageBundle("1", extraFile = "src/dropped_module.py")
