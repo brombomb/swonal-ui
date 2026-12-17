@@ -1,6 +1,7 @@
 """Unit and integration tests for packages/tonal-daemon."""
 
 import asyncio
+import functools
 import struct
 import subprocess
 import time
@@ -11154,11 +11155,18 @@ async def test_reinit_from_fault_with_weight_off_still_disengages_first(monkeypa
 
 
 def _frame_callbacks_by_kind(ctrl, bridge) -> dict:
-    """Frame callbacks on a controller: the bridge's own handler, and the reconnect's latch tap."""
+    """Frame callbacks on a controller: the bridge's own handler, its profile echo callback for
+    that controller, and the reconnect's latch tap."""
     kinds: dict = {}
     for cb in ctrl.callbacks:
         if cb == bridge._on_swolectl_frame:
             kind = "bridge"
+        elif (
+            isinstance(cb, functools.partial)
+            and cb.func == bridge._on_profile_echo_frame
+            and cb.args == (ctrl,)
+        ):
+            kind = "profile echo"
         elif isinstance(getattr(cb, "__self__", None), motor_bridge_mod._LatchSampleTap):
             kind = "latch tap"
         else:
@@ -11195,7 +11203,11 @@ async def test_reinit_registers_the_frame_callback_once_per_controller(monkeypat
     try:
         await bridge.initialize()
         await bridge.initialize()
-        assert _frame_callbacks_by_kind(first, bridge) == {"bridge": 1, "latch tap": 1}
+        assert _frame_callbacks_by_kind(first, bridge) == {
+            "bridge": 1,
+            "profile echo": 1,
+            "latch tap": 1,
+        }
 
         first.break_link()
         assert await _wait_for(
@@ -11203,7 +11215,11 @@ async def test_reinit_registers_the_frame_callback_once_per_controller(monkeypat
         )
         assert bridge._controller is second
         await bridge.initialize()
-        assert _frame_callbacks_by_kind(second, bridge) == {"bridge": 1, "latch tap": 1}
+        assert _frame_callbacks_by_kind(second, bridge) == {
+            "bridge": 1,
+            "profile echo": 1,
+            "latch tap": 1,
+        }
     finally:
         await _stop_loop(bridge)
 

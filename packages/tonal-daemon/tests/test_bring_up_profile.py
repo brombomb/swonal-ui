@@ -10,6 +10,7 @@ announcement; the firmware is then checked against the record of an earlier cold
 """
 
 import asyncio
+import functools
 import json
 import os
 import subprocess
@@ -2748,7 +2749,7 @@ def test_profile_echo_tracker_compares_the_echo_with_the_latest_write():
     snapshot = tracker.snapshot()
     assert snapshot["state"] == "unknown"
     assert snapshot["echo_hex"] is None  # the echo shown is always one since the latest write
-    assert tracker.note_echo(_basic(20.0)) == (False, _basic(50.0))  # a late echo of 20 lb
+    assert tracker.note_echo(_basic(20.0)) == (False, None)  # a late echo of 20 lb: ignored
     assert tracker.state == "unknown" and tracker.snapshot()["echo_hex"] is None
     tracker.note_echo(_basic(50.0))
     assert tracker.state == "confirmed"
@@ -2809,7 +2810,7 @@ def test_profile_echo_history_keeps_each_earlier_profile_once():
     for _ in range(motor_bridge_mod.PROFILE_ECHO_HISTORY + 2):
         tracker.note_sent(_basic(50.0))
         tracker.note_sent(_basic(60.0))
-    assert tracker.note_echo(_basic(100.0)) == (False, _basic(60.0))  # a late echo: ignored
+    assert tracker.note_echo(_basic(100.0)) == (False, None)  # a late echo: ignored
     assert tracker.state == "unknown"
     tracker.note_echo(_basic(60.0))
     assert tracker.state == "confirmed"
@@ -2828,6 +2829,7 @@ async def test_the_echo_of_the_weight_sent_confirms_it(monkeypatch):
     """Every profile write (the bring-up's minimum, then the lifter's weight) is compared with
     the board's echo: unknown until the echo of that write comes, confirmed by it."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    monkeypatch.setattr(motor_bridge_mod, "PROFILE_ECHO_LATE_SEC", 60.0)  # however slow the run
     board = ProfileBoard("board", [])
     bridge = MotorBridge(_config(), controller=board)
     await bridge.initialize()
@@ -2887,6 +2889,8 @@ async def test_a_new_link_forgets_the_writes_of_the_old_one(monkeypatch):
     """After Stock (a new link), an echo of a profile the daemon sent on the old link is not
     taken for a late echo: on the new link the board was sent only the bring-up's minimum."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    # However slow the run: only a reset can make the old link's 100 lb echo a mismatch.
+    monkeypatch.setattr(motor_bridge_mod, "PROFILE_ECHO_LATE_SEC", 60.0)
     first = ProfileBoard("first", [], held_lb=MIN_LB)
     after_stock = ProfileBoard("after_stock", [], held_lb=80.0)
     bridge = MotorBridge(_config(), controller=first, controller_factory=lambda port: after_stock)
@@ -2896,6 +2900,9 @@ async def test_a_new_link_forgets_the_writes_of_the_old_one(monkeypatch):
         _echo(bridge, _basic(100.0))
         assert bridge.profile_echo_status()["state"] == "confirmed"
         await bridge.release_port()
+        status = bridge.profile_echo_status()  # Stock mode owns the motor: nothing known
+        assert status["state"] == "unknown"
+        assert status["sent_hex"] is None and status["echo_hex"] is None
         await bridge.initialize()
         status = bridge.profile_echo_status()
         assert status["state"] == "unknown"
@@ -2970,7 +2977,11 @@ async def test_a_write_whose_profile_bytes_are_unknown_leaves_nothing_to_compare
         def encode(self):
             raise RuntimeError("cannot encode")
 
-    for written in (12.5, None, _Unencodable()):
+    class _NotAProfile:
+        def encode(self):
+            return b"\x00" * 10
+
+    for written in (12.5, None, "standard", _Unencodable(), _NotAProfile()):
         bridge._note_profile_sent(ResistanceProfile.for_mode(40.0, ResistanceMode.BASIC))
         _echo(bridge, _basic(40.0))
         assert bridge.profile_echo_status()["state"] == "confirmed"
@@ -2997,22 +3008,38 @@ class _CallbackBoard(ProfileBoard):
             callback(_echo_frame(payload))
 
 
+def _echo_callbacks(board: "_CallbackBoard", bridge: MotorBridge) -> int:
+    """How many profile echo callbacks for ``board`` the bridge registered on it."""
+    return sum(
+        1
+        for cb in board.callbacks
+        if isinstance(cb, functools.partial)
+        and cb.func == bridge._on_profile_echo_frame
+        and cb.args == (board,)
+    )
+
+
 async def test_a_re_init_on_the_same_link_keeps_its_earlier_writes(monkeypatch):
     """Switch to Custom Mode on the live link writes the minimum again; a late echo of the
     lifter's weight sent before it is an earlier write's echo there, not a mismatch."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     monkeypatch.setattr(motor_bridge_mod, "PROFILE_ECHO_LATE_SEC", 60.0)  # however slow the re-init
     board = _CallbackBoard("board", [])
+    board.on_configure = lambda: board.echo(_basic(MIN_LB))  # echoed during the write
     bridge = MotorBridge(_config(), controller=board)
     await bridge.initialize()
     try:
         assert board.callbacks.count(bridge._on_swolectl_frame) == 1
+        assert _echo_callbacks(board, bridge) == 1
+        # The echo callback was registered before the bring-up's profile write: its echo counts.
+        assert bridge.profile_echo_status()["state"] == "confirmed"
+        board.on_configure = None
         await bridge.set_target_weight(100.0)
         board.echo(_basic(100.0))
         assert bridge.profile_echo_status()["state"] == "confirmed"
         await bridge.initialize()
         assert board.callbacks.count(bridge._on_swolectl_frame) == 1  # registered once
-        assert len(board.callbacks) == 3  # with the latch tap and the echo callback, once each
+        assert _echo_callbacks(board, bridge) == 1
         status = bridge.profile_echo_status()
         assert status["state"] == "unknown" and status["sent_hex"] == _basic(MIN_LB).hex()
         board.echo(_basic(100.0))  # the late echo of the lifter's weight
@@ -3066,7 +3093,7 @@ async def test_only_the_current_controllers_echo_counts_and_a_bad_one_never_rais
     assert bridge.profile_echo_status()["state"] == "unknown"
     assert bridge.profile_echo_status()["echo_hex"] is None
 
-    def broken(payload):
+    def broken(payload, owner=None):
         raise RuntimeError("tracker broke")
 
     bridge._profile_echo.note_echo = broken
