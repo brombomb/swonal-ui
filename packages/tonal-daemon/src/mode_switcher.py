@@ -343,6 +343,17 @@ class ModeSwitcher:
         # refusal's wording only.
         off_failed: Optional[Exception] = None
 
+        def _writable_live_controller_with_sample() -> bool:
+            if getattr(self.motor_bridge, "mock_mode", False):
+                return False
+            read_only = getattr(self.motor_bridge, "_read_only_link", None)
+            if callable(read_only) and read_only():
+                return False
+            ctrl = getattr(self.motor_bridge, "_controller", None)
+            if ctrl is None:
+                return False
+            return getattr(ctrl, "telemetry", None) is not None
+
         async def zero_load() -> None:
             # Safely zero load and disable power stage.
             # If the serial FD is already stale/disconnected (Errno 5 I/O error) and weight is
@@ -351,16 +362,29 @@ class ModeSwitcher:
             # WEIGHT OFF that failed on a link that could send it counts the weight possibly on
             # (see MotorBridge._disable_resistance_unlocked()), this one included, so after one
             # the switch is refused until a re-init or reconnect confirms the board off.
-            nonlocal off_failed
+            nonlocal off_failed, off_confirmed
+            confirm = getattr(self.motor_bridge, "disengage_and_confirm", None)
+            needs_confirm = not off_confirmed and _writable_live_controller_with_sample()
             try:
-                await self.motor_bridge.disable_resistance()
-                off_failed = None
+                if needs_confirm and callable(confirm):
+                    off_confirmed = await confirm()
+                    off_failed = None
+                    if not off_confirmed:
+                        raise RuntimeError(
+                            "the motor board's latch still reads on: not handing the motor to "
+                            "Stock. Turn the weight off and try again; if it stays on, Switch to Custom "
+                            "Mode re-checks the board, or use the power switch"
+                        )
+                else:
+                    await self.motor_bridge.disable_resistance()
+                    off_failed = None
             except MotorPortReleasedError as released:
                 # Already in Stock mode (the port is with the Stock app): nothing can be sent and
                 # nothing changes, so the Stock app is relaunched. The weight stays counted as
                 # possibly on until Switch to Custom Mode confirms it off.
                 off_failed = None
                 logger.warning("Switch to Stock while already in Stock mode: %s", released)
+                return
             except Exception as disable_exc:
                 if self._weight_possibly_on():
                     raise
@@ -371,7 +395,6 @@ class ModeSwitcher:
                 )
             else:
                 read_only = getattr(self.motor_bridge, "_read_only_link", None)
-                confirm = getattr(self.motor_bridge, "disengage_and_confirm", None)
                 if (
                     self._weight_possibly_on()
                     and callable(confirm)
@@ -382,7 +405,8 @@ class ModeSwitcher:
                     # before it. Let the board confirm the weight off (settle window) before
                     # deciding; if it doesn't, the bridge counts the weight as possibly on (FAULT)
                     # and the check below refuses. A failed write raises, as above.
-                    if not await confirm():
+                    off_confirmed = await confirm()
+                    if not off_confirmed:
                         logger.warning(
                             "Switch to Stock: the board did not confirm resistance off after "
                             "the weight off"
@@ -435,6 +459,23 @@ class ModeSwitcher:
 
             # 2. Shut down BLE observers
             await self.ble_manager.disconnect_all()
+
+            # Revalidate after BLE cleanup: do not release the port if the board latched on or
+            # a failed confirmation left us without a settled off result on a live link.
+            # (If already in STOCK_MODE with no controller, the port is already released.)
+            already_stock = (
+                getattr(self.motor_bridge, "state", None) == "STOCK_MODE"
+                and getattr(self.motor_bridge, "_controller", None) is None
+            )
+            if not already_stock and (
+                self._weight_possibly_on()
+                or (not off_confirmed and _writable_live_controller_with_sample())
+            ):
+                raise RuntimeError(
+                    "the motor board's latch still reads on: not handing the motor to "
+                    "Stock. Turn the weight off and try again; if it stays on, Switch to Custom "
+                    "Mode re-checks the board, or use the power switch"
+                )
 
             # 3. Release serial lock
             await self.motor_bridge.release_port()

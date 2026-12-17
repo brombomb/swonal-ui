@@ -4326,6 +4326,7 @@ class MotorBridge:
         if self._link_lost and not self.mock_mode:  # refuse now, don't queue behind a reconnect
             raise RuntimeError("Cannot enable resistance: motor board link lost (reconnecting)")
         self._refuse_engage_while_lock_unread()  # at once, not after waiting for the lock
+        self._check_engage_block()
         epoch = self._off_epoch
         async with self._cmd_lock:
             self._refuse_enable_after_weight_off(epoch)
@@ -5080,17 +5081,16 @@ class MotorBridge:
             # bring-up, where it would find the weight already off and engage it instead.
             await self._disengage_during_bring_up()
             return self.weight_enabled
-        if from_button and not self._toggle_turns_off():
-        if from_button and not self._toggle_turns_off():
+        if not self._toggle_turns_off():
             # A mode switch's refusal first: its reason is the one that holds the engage.
             self._check_engage_block()
-            try:
-                self._check_button_engage_allowed()
-            except ButtonEngageHeld:
-                async with self._cmd_lock:
-                    await self._disengage_after_held_press_unlocked()
-                raise
-        if not self._toggle_turns_off():
+            if from_button:
+                try:
+                    self._check_button_engage_allowed()
+                except ButtonEngageHeld:
+                    async with self._cmd_lock:
+                        await self._disengage_after_held_press_unlocked()
+                    raise
             self._refuse_engage_while_lock_unread()  # an engage; turning off is never refused
         epoch = self._off_epoch
         async with self._cmd_lock_or_weight_off_bypass(self._toggle_turns_off) as bypass:
@@ -5579,17 +5579,21 @@ class MotorBridge:
         """
         async with self._cmd_lock:
             ctrl = None if self.mock_mode else self._controller
-            await self._disable_resistance_unlocked()
             if ctrl is None:
+                await self._disable_resistance_unlocked()
                 return True
+            was_fault = self.state == "FAULT"
+            await self._disable_resistance_unlocked(hold_on=True)
+            self.state = "FAULT"
+            self.weight_enabled = True
+            fault_events = self._fault_events
             tap = self._latch_tap_for(ctrl)
             # Only samples received after the write say anything about it.
-            after_write = getattr(ctrl, "telemetry", None)
+            after_write = _rx_mark(ctrl)
             if tap is not None:
                 tap.start()
         try:
             await self._wait_for_board_resistance_off(ctrl, after_write, tap)
-            return True
         except RuntimeError:
             # The write returned but the board didn't confirm: don't report the weight off. As in a
             # bring-up that can't confirm it, FAULT with the weight counted as possibly on, so
@@ -5600,12 +5604,24 @@ class MotorBridge:
                 "FAULT with the weight counted as possibly on until the board confirms it off "
                 "(Switch to Custom re-checks it)."
             )
-            self.state = "FAULT"
-            self.weight_enabled = True
+            if self._controller is ctrl:
+                self.state = "FAULT"
+                self.weight_enabled = True
             return False
         finally:
             if tap is not None:
                 tap.stop()
+        async with self._cmd_lock:
+            if (
+                self._controller is ctrl
+                and self._fault_events == fault_events
+                and self._latest_disengage_write_confirmed()
+            ):
+                self.weight_enabled = False
+                if not was_fault and self.state not in ("STOCK_MODE", "DISCONNECTED"):
+                    self.state = "IDLE_WEIGHT_OFF"
+                return True
+            return False
 
     async def set_expected_accessory(
         self, accessory: Optional[str], owner: Optional[str] = None
