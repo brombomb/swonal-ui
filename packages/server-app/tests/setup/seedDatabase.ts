@@ -4,15 +4,13 @@ import path from 'path';
 import { PrismaClient } from '@prisma/client';
 import type { TestProject } from 'vitest/node';
 import { seedDatabase } from '../../prisma/seed';
-import { runPrisma } from './prismaCli';
+import { packageRoot, runPrisma } from './prismaCli';
 
 declare module 'vitest' {
   export interface ProvidedContext {
     seededDatabasePath: string;
   }
 }
-
-const packageRoot = path.resolve(__dirname, '../..');
 
 /** The SQLite file a `file:` DATABASE_URL names (relative paths resolve from prisma/, like Prisma). */
 export function sqlitePathFromUrl(url: string | undefined): string | null {

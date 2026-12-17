@@ -7,7 +7,7 @@ import org.junit.jupiter.api.Assumptions.assumeTrue
 import java.io.File
 import java.net.InetAddress
 
-/** True where the host can run the real shell commands under a POSIX `/bin/sh` (not on Windows). */
+/** True where `/bin/sh` exists and is executable: a POSIX host (not Windows), which the real-shell tests need. */
 internal fun hasPosixSh(): Boolean = File("/bin/sh").canExecute()
 
 /**
