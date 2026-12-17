@@ -248,18 +248,20 @@ class AutoAdjustRepositoryTest {
         frame(on = false, lb = 50.0)
         startBench(auto = true)
         awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
-        // Alex hits the goal: Alex's next set would stay at 20 lb
-        lift(reps = 10, lb = 20.0)
+        // Alex hits the goal: Alex's next set would stay at 20 lb. Its 10 reps meet the goal with the Auto-Complete
+        // timer off, so the release logs the set: the hook is in place before it (a tap as well would race that log).
         repo.beforeLogSetAdvanceForTest = {
             repo.beforeLogSetAdvanceForTest = null
             repo.switchUser("u-sam")
-            awaitTrue("Sam active") { repo.uiStateFlow.value.activeUser?.id == "u-sam" }
+            awaitTrue("Sam active", SWITCH_STEP_TIMEOUT_MS) { repo.uiStateFlow.value.activeUser?.id == "u-sam" }
             // Sam is shown before Sam's Auto-Adjust setting is read (the switch's user-scoped refresh reads it):
             // this test is about the remembered weight, so the advance waits for the setting to be known.
-            awaitTrue("Sam's Auto-Adjust read") { repo.autoAdjustKnownForTest("u-sam") == true }
+            awaitTrue("Sam's Auto-Adjust read", SWITCH_STEP_TIMEOUT_MS) { repo.autoAdjustKnownForTest("u-sam") == true }
         }
-        repo.logCompletedSet(10)
-        awaitTrue("advanced") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        assertEquals(0, repo.uiStateFlow.value.autoCompleteTimerSec)
+        lift(reps = 10, lb = 20.0)
+        awaitTrue("advanced", 2 * SWITCH_STEP_TIMEOUT_MS) { repo.uiStateFlow.value.currentStepIdx == 1 }
+        assertNull(repo.beforeLogSetAdvanceForTest)
         // Sam lifts the next step: Sam's remembered AUTO weight, not Alex's
         awaitTrue("Sam's AUTO weight") { telemetry().targetWeightLb == 33.0 }
     }
@@ -373,10 +375,12 @@ class AutoAdjustRepositoryTest {
         awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
         repo.setPartnerMode(true, "u-sam")
         awaitTrue("Work In") { repo.uiStateFlow.value.sessionState.partnerModeEnabled }
-        lift(reps = 10, lb = 20.0)
-        // The records shown are Sam's by the advance (the rotation publishes them once Sam is shown): not Alex's
+        // The records shown are Sam's by the advance (the rotation publishes them once Sam is shown): not Alex's.
+        // Its 10 reps meet the goal with the Auto-Complete timer off, so the release logs the set (a tap as well
+        // would race that log).
         setShownRecordsOwner("u-sam")
-        repo.logCompletedSet(10)
+        assertEquals(0, repo.uiStateFlow.value.autoCompleteTimerSec)
+        lift(reps = 10, lb = 20.0)
         awaitTrue("rotated") { rotationWeights.isNotEmpty() }
         awaitTrue("advanced") { repo.uiStateFlow.value.currentStepIdx == 1 }
         Thread.sleep(300)
@@ -946,16 +950,17 @@ class AutoAdjustRepositoryTest {
         frame(on = false, lb = 50.0)
         startBench(auto = true, weightLb = 45.0)
         awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
-        lift(reps = 10, lb = 20.0)
         val prsMayLoad = CompletableDeferred<Unit>()
         repo.beforeLogSetAdvanceForTest = {
             repo.beforeLogSetAdvanceForTest = null
             repo.beforePrsReadForTest = { prsMayLoad.await() }
             repo.switchUser("u-sam")
-            awaitTrue("Sam active") { repo.uiStateFlow.value.activeUser?.id == "u-sam" }
+            awaitTrue("Sam active", SWITCH_STEP_TIMEOUT_MS) { repo.uiStateFlow.value.activeUser?.id == "u-sam" }
         }
-        repo.logCompletedSet(10)
-        awaitTrue("advanced") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        assertEquals(0, repo.uiStateFlow.value.autoCompleteTimerSec)
+        lift(reps = 10, lb = 20.0)
+        awaitTrue("advanced", 2 * SWITCH_STEP_TIMEOUT_MS) { repo.uiStateFlow.value.currentStepIdx == 1 }
+        assertNull(repo.beforeLogSetAdvanceForTest)
         awaitTrue("lowest weight") { telemetry().targetWeightLb == lowestLb() }
         // Sam has no records: the read lands empty, and that is known, so the step resolves (no wait to the end)
         repo.beforePrsReadForTest = null
@@ -1382,9 +1387,9 @@ class AutoAdjustRepositoryTest {
         // Nothing held for Alex, so no retry run is going yet: Sam's reads below are all one run's
         assertTrue(repo.rememberedReadForTest())
         assertTrue(AUTO_WEIGHT_STILL_READING !in messages, "$messages")
-        lift(reps = 10, lb = AutoAdjust.AUTO_FIRST_TIME_WEIGHT_LB)
         // Sam's setting reads all fail but the retry's last, and their records (none) can't be read until it lands:
-        // nothing is remembered for Sam, so the step waits on both
+        // nothing is remembered for Sam, so the step waits on both. Its 10 reps meet the goal with the Auto-Complete
+        // timer off, so the release logs the set (a tap as well would race that log).
         val retryField =
             SwonalRepository::class.java.getDeclaredField("rememberedReadRetry").apply { isAccessible = true }
         val retryReads = java.util.concurrent.atomic.AtomicInteger(0)
@@ -1400,10 +1405,12 @@ class AutoAdjustRepositoryTest {
         repo.beforeLogSetAdvanceForTest = {
             repo.beforeLogSetAdvanceForTest = null
             repo.switchUser("u-sam")
-            awaitTrue("Sam active") { repo.uiStateFlow.value.activeUser?.id == "u-sam" }
+            awaitTrue("Sam active", SWITCH_STEP_TIMEOUT_MS) { repo.uiStateFlow.value.activeUser?.id == "u-sam" }
         }
-        repo.logCompletedSet(10)
-        awaitTrue("advanced") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        assertEquals(0, repo.uiStateFlow.value.autoCompleteTimerSec)
+        lift(reps = 10, lb = AutoAdjust.AUTO_FIRST_TIME_WEIGHT_LB)
+        awaitTrue("advanced", 2 * SWITCH_STEP_TIMEOUT_MS) { repo.uiStateFlow.value.currentStepIdx == 1 }
+        assertNull(repo.beforeLogSetAdvanceForTest)
         awaitTrue("lowest weight") { telemetry().targetWeightLb == lowestLb() }
         // The last attempt reads the setting (ON): a run then reads Sam's records, and their first-time weight loads
         awaitTrue("Sam's first-time weight", timeoutMs = 15_000) {
@@ -1579,8 +1586,8 @@ class AutoAdjustRepositoryTest {
         repo.beforeRememberedReadForTest = { if (readsFail.get()) throw java.io.IOException("read failed") }
         runBlocking { repo.refreshAppState() }
         startsAtTheLowestWeight()
+        assertEquals(0, repo.uiStateFlow.value.autoCompleteTimerSec)
         lift(reps = 10, lb = lowestLb())
-        repo.logCompletedSet(10)
         awaitTrue("advanced") { repo.uiStateFlow.value.currentStepIdx == 1 }
         // The next set waits too; once a read lands it gets the saved weight, not one adjusted from the lowest.
         readsFail.set(false)
