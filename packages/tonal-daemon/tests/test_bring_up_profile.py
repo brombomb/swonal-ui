@@ -2720,7 +2720,9 @@ def test_a_startup_refused_for_other_firmware_drains_the_record_deletion(
 
 
 def _echo_frame(payload: bytes) -> SimpleNamespace:
-    return SimpleNamespace(message_type=motor_bridge_mod.MSG_PROFILE_ECHO, payload=payload, source=1)
+    return SimpleNamespace(
+        message_type=motor_bridge_mod.MSG_PROFILE_ECHO, payload=payload, source=1
+    )
 
 
 def _echo(bridge: MotorBridge, payload: bytes) -> None:

@@ -1018,15 +1018,17 @@ class _ProfileEchoTracker:
       bytes aren't known (note_unknown_write()), or an echo that doesn't decode (not 24 bytes).
 
     An echo equal to one of the PROFILE_ECHO_HISTORY earlier different profiles written on the
-    link, within PROFILE_ECHO_LATE_SEC of the latest write starting, is taken for a late echo of that
-    earlier write: it is ignored (not the "newest echo" above). After that it is a mismatch: the
-    board still holds the earlier profile.
+    link, within PROFILE_ECHO_LATE_SEC of the latest write starting, is taken for a late echo of
+    that earlier write: it is ignored (not the "newest echo" above). After that it is a mismatch:
+    the board still holds the earlier profile.
 
     Report only: nothing is refused for any state, because the echo format has never been
     checked on a Tonal by this project (DECISIONS.md section 13). What it can't tell: a write the
     board dropped without echoing stays ``unknown``, not ``mismatch``; and with no proof of order
     for the echo (see _RxOrder), a late echo of an earlier write with the same bytes as the
-    latest one confirms the latest.
+    latest one confirms the latest. A write whose bytes aren't known isn't kept as an earlier
+    write, so a late echo of it after the next write would be a mismatch (such writes only come
+    from a controller other than swolectl's, or carry a profile swolectl's write refuses too).
 
     note_sent() runs on the event loop, note_echo() on swolectl's reader thread: both under
     one lock. Reset for each new controller (a new link), which becomes its ``owner``: an echo
@@ -1135,7 +1137,7 @@ def _profile_echo_report(
     echo_ts: Optional[float] = None,
     now: float = 0.0,
 ) -> dict:
-    """The /health ``profile_echo`` object (with no arguments: nothing known)."""
+    """The /health ``profile_echo`` object (with only a state: no write and no echo)."""
     return {
         "state": state,
         # Report only: no state refuses an engage (see _ProfileEchoTracker).
@@ -2143,9 +2145,10 @@ class MotorBridge:
         """Reader thread, for every frame of ``ctrl``: compare a 0x1023 profile echo with the
         latest profile write (report only, see _ProfileEchoTracker). Only the echoes of the
         controller the tracker was last reset for count: a retired one's reader can still
-        deliver a frame after the tracker was reset for a new link. A mismatch is logged as a warning once per write.
-        Never raises: an exception here would end swolectl's reader. (The frame is also
-        recorded and logged as an aux frame by _on_swolectl_frame(), as before.)"""
+        deliver a frame after the tracker was reset for a new link. A mismatch is logged as a
+        warning once per write. Never raises: an exception here would end swolectl's reader.
+        (The frame is also recorded and logged as an aux frame by _on_swolectl_frame(), as
+        before.)"""
         try:
             if getattr(frame, "message_type", None) != MSG_PROFILE_ECHO:
                 return
@@ -3022,7 +3025,7 @@ class MotorBridge:
             and hasattr(self._controller, "add_frame_callback")
             and callable(self._controller.add_frame_callback)
         ):
-            # Once per controller: re-init on the same live controller must not add it again.
+            # Once per controller: re-init on the same live controller must not add them again.
             self._controller.add_frame_callback(self._on_swolectl_frame)
             self._controller.add_frame_callback(
                 functools.partial(self._on_profile_echo_frame, self._controller)
