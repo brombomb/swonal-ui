@@ -2,6 +2,19 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.41.0](https://github.com/brombomb/swonal-ui/compare/v2.40.0...v2.41.0) (2026-12-17)
+
+
+### New Features
+
+* **server-app:** add custom exercises from the Admin page and MCP, including off-Tonal and timed moves ([#323](https://github.com/brombomb/swonal-ui/issues/323)) ([a2570f6](https://github.com/brombomb/swonal-ui/commit/a2570f60c27ee9f3a4a8b01b146a0ce7d5ae6ad1))
+
+
+### Bug Fixes
+
+* **server-app,wear-companion:** surface daemon profile refusals in companion UIs ([#305](https://github.com/brombomb/swonal-ui/issues/305)) ([5f6cf71](https://github.com/brombomb/swonal-ui/commit/5f6cf71cd323d8e226e2cf561a7429253225ada8))
+* **sync,server-app,kiosk:** push local data first on initial cloud sync and drop dummy users ([#329](https://github.com/brombomb/swonal-ui/issues/329)) ([9cda7db](https://github.com/brombomb/swonal-ui/commit/9cda7db191b1eed00e90ece4910bd05e782879d1))
+
 ## [2.40.0](https://github.com/brombomb/swonal-ui/compare/v2.39.0...v2.40.0) (2026-12-17)
 
 
