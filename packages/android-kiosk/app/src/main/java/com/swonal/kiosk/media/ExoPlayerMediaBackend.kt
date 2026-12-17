@@ -14,7 +14,46 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import com.swonal.kiosk.net.SwonalTlsConfig
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import okhttp3.Response
+import java.io.IOException
+import java.util.Locale
+
+/**
+ * Per-stream OkHttp interceptor that enforces HTTPS and origin pinning on every credential-bearing
+ * playback request (including HLS child playlists, media segments, and encryption keys).
+ */
+internal class CredentialedPlaybackInterceptor(
+    private val allowedOriginUrl: String,
+    credentialHeaderNames: Set<String>
+) : Interceptor {
+    private val watchedHeaders: Set<String> =
+        (credentialHeaderNames.map { it.lowercase(Locale.US) } + STANDARD_CREDENTIAL_HEADERS).toSet()
+
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val req = chain.request()
+        val hasCredential = req.headers.names().any { it.lowercase(Locale.US) in watchedHeaders }
+        if (hasCredential) {
+            if (!req.url.isHttps) {
+                throw IOException("Refusing to send media credentials over cleartext HTTP")
+            }
+            if (!MediaSourceConfigStore.isSameOrigin(req.url.toString(), allowedOriginUrl)) {
+                throw IOException("Refusing to send media credentials to a different origin")
+            }
+        }
+        return chain.proceed(req)
+    }
+
+    companion object {
+        private val STANDARD_CREDENTIAL_HEADERS = setOf(
+            "authorization",
+            "x-plex-token",
+            "x-emby-token",
+            "cookie"
+        )
+    }
+}
 
 /**
  * Abstraction over Media3 [ExoPlayer] so [NativeMediaStageController] can be unit-tested
@@ -113,8 +152,16 @@ class ExoPlayerMediaBackend(
             .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, stream.audioOnly)
             .build()
 
-        // Scope request headers per stream (never mutate a shared factory read by previous loaders)
-        val perStreamDataSourceFactory = OkHttpDataSource.Factory(okHttpClient).apply {
+        // Scope request headers per stream (never mutate a shared factory read by previous loaders),
+        // and enforce HTTPS + same-origin on every credential-bearing request including HLS subrequests.
+        val perStreamClient = if (stream.headers.isNotEmpty()) {
+            okHttpClient.newBuilder()
+                .addInterceptor(CredentialedPlaybackInterceptor(stream.streamUrl, stream.headers.keys))
+                .build()
+        } else {
+            okHttpClient
+        }
+        val perStreamDataSourceFactory = OkHttpDataSource.Factory(perStreamClient).apply {
             if (stream.headers.isNotEmpty()) {
                 setDefaultRequestProperties(stream.headers)
             }

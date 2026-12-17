@@ -241,4 +241,70 @@ class MediaSourcesTest {
         assertEquals("https://jellyfin.example.com:8920/Videos/vid-7/stream?static=true", resolved.streamUrl)
         assertEquals("jf-key-999", resolved.headers["X-Emby-Token"])
     }
+
+    @Test
+    fun `credentialed playback interceptor blocks HTTP and cross-origin HLS subrequests while allowing HTTPS same-origin`() {
+        var networkCalls = 0
+        val baseClient = OkHttpClient.Builder()
+            .addInterceptor(
+                CredentialedPlaybackInterceptor(
+                    allowedOriginUrl = "https://plex.example.com:32400/video/:/transcode/universal/start.m3u8",
+                    credentialHeaderNames = setOf("X-Plex-Token")
+                )
+            )
+            .addInterceptor(Interceptor { chain ->
+                networkCalls++
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body("segment-bytes".toResponseBody("video/MP2T".toMediaType()))
+                    .build()
+            })
+            .build()
+
+        // 1. Cleartext HTTP HLS segment subrequest carrying X-Plex-Token MUST be rejected before hitting network
+        assertThrows(java.io.IOException::class.java) {
+            val httpSeg = okhttp3.Request.Builder()
+                .url("http://plex.example.com:32400/video/seg0.ts")
+                .header("X-Plex-Token", "plex-secret")
+                .get()
+                .build()
+            baseClient.newCall(httpSeg).execute().close()
+        }
+        assertEquals(0, networkCalls)
+
+        // 2. Cross-origin HTTPS HLS segment subrequest carrying X-Plex-Token MUST be rejected
+        assertThrows(java.io.IOException::class.java) {
+            val crossOriginSeg = okhttp3.Request.Builder()
+                .url("https://other-host.example.com/video/seg0.ts")
+                .header("X-Plex-Token", "plex-secret")
+                .get()
+                .build()
+            baseClient.newCall(crossOriginSeg).execute().close()
+        }
+        assertEquals(0, networkCalls)
+
+        // 3. Same-origin HTTPS HLS segment subrequest carrying X-Plex-Token succeeds
+        val safeSeg = okhttp3.Request.Builder()
+            .url("https://plex.example.com:32400/video/seg0.ts")
+            .header("X-Plex-Token", "plex-secret")
+            .get()
+            .build()
+        baseClient.newCall(safeSeg).execute().use { resp ->
+            assertEquals(200, resp.code)
+        }
+        assertEquals(1, networkCalls)
+
+        // 4. Unauthenticated HTTP segment (no credential header) remains permitted
+        val unauthHttp = okhttp3.Request.Builder()
+            .url("http://cdn.example.com/public/seg0.ts")
+            .get()
+            .build()
+        baseClient.newCall(unauthHttp).execute().use { resp ->
+            assertEquals(200, resp.code)
+        }
+        assertEquals(2, networkCalls)
+    }
 }
