@@ -131,6 +131,53 @@ class PendingInstallTest {
         assertTrue(power.markedThisBoot(store, "boot-a", 9_700L))
     }
 
+    /** A record store whose reads follow [reads] in turn: a record, null (none), or an I/O error. */
+    private class ScriptedReads(vararg reads: Any?) : com.swonal.kiosk.util.PendingPowerRecord.Store {
+        private val left = ArrayDeque(reads.toList())
+        override fun read(): com.swonal.kiosk.util.PendingPowerRecord.Stored? = when (val next = left.removeFirst()) {
+            is java.io.IOException -> throw next
+            else -> next as com.swonal.kiosk.util.PendingPowerRecord.Stored?
+        }
+        override fun write(phase: com.swonal.kiosk.util.PendingPowerRecord.Phase): Boolean = false
+        override fun clear(): Boolean = true
+    }
+
+    @Test
+    fun `an unreadable reboot marker sends a committed install to the handoff, which leaves a restored lock held`() = runVirtual {
+        val power = com.swonal.kiosk.util.DevicePower
+        val record = PendingInstall.Record("boot-a", 5_000L, "10/1000", restartDaemon = true)
+        val thisBootsLock = com.swonal.kiosk.util.PendingPowerRecord.Stored("boot-a", 9_000L, lockedPhase.name)
+        val unreadable = java.io.IOException("can't be opened")
+        fun decide(store: com.swonal.kiosk.util.PendingPowerRecord.Store) = PendingInstall.decideAtStartup(
+            record, sameBoot = true, InstalledApk.NEW, rebootLocked = power.markedThisBoot(store, "boot-a", 9_500L)
+        )
+
+        // (b) The restore found no record, then the recovery's read fails: the install isn't cleared,
+        // it gets the handoff, which keeps the motor locked until the new daemon is confirmed.
+        val noneThenUnreadable = ScriptedReads(null, unreadable)
+        assertFalse(com.swonal.kiosk.util.PendingPowerRecord.restore(noneThenUnreadable, "boot-a", 9_500L))
+        assertEquals(PendingInstall.Startup.HANDOFF, decide(noneThenUnreadable))
+
+        // (a) The restore found this boot's lock (or couldn't read the record, which holds it too),
+        // then the recovery's read fails. The handoff runs, and its release leaves the lock to the
+        // restored one (the restore sets actionInProgress, read as powerActionOwns): no unlock is sent.
+        for (store in listOf(ScriptedReads(thisBootsLock, unreadable), ScriptedReads(unreadable, unreadable))) {
+            val held = com.swonal.kiosk.util.PendingPowerRecord.restore(store, "boot-a", 9_500L)
+            assertTrue(held)
+            assertEquals(PendingInstall.Startup.HANDOFF, decide(store))
+            val installRebootLock = java.util.concurrent.atomic.AtomicBoolean(false)
+            var unlocks = 0
+            val outcome = PendingInstall.ReleaseGate(installRebootLock).release(
+                prepare = { },
+                powerActionOwns = { held },
+                unlock = { unlocks++; true },
+                finished = { }
+            ) { }
+            assertEquals(PendingInstall.Release.LEFT_TO_POWER_ACTION, outcome)
+            assertEquals(0, unlocks, "no unlock under a restored lock")
+        }
+    }
+
     @Test
     fun `a Restart never writes an install's reboot lock down to preparing`() {
         val power = com.swonal.kiosk.util.DevicePower
@@ -712,12 +759,15 @@ class PendingInstallTest {
     }
 
     @Test
-    fun `the daemon tree check tells a daemon on the current tree from one on another, and from none`(@TempDir tmpDir: Path) {
+    fun `the daemon tree check tells a daemon on the current tree from one on another, and from none (needs proc)`(@TempDir tmpDir: Path) {
         val current = File(tmpDir.toFile(), "tonal-daemon").apply { mkdirs() }
         val other = File(tmpDir.toFile(), "tonal-daemon.bak").apply { mkdirs() }
         val started = File(tmpDir.toFile(), "started")
         val readlinkDir = TestShell.run(tmpDir.toFile(), "cd '${unix(current)}' && readlink \"/proc/\$\$/cwd\"", waitSec = 30).second.trim()
-        assertTrue(readlinkDir.isNotEmpty(), "readlink of /proc/<pid>/cwd works here")
+        // Only checks that the probe printed something. TestShell merges stderr into the output, so on
+        // a host without /proc (macOS) this is readlink's error text: the test then fails later instead
+        // of skipping. It is meant for hosts with /proc (Linux CI, Termux, Git Bash on Windows).
+        assertTrue(readlinkDir.isNotEmpty(), "the /proc/<pid>/cwd probe printed something")
         val check = PendingInstall.buildDaemonTreeCommand(readlinkDir)
         assertFalse(check.contains("src.main"), "the check's own arguments never match")
 

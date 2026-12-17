@@ -188,7 +188,7 @@ class AppUpdateManagerTest {
     }
 
     @Test
-    fun `the install command fails only when pm install does, and relaunches only after it succeeds`(@TempDir tmpDir: Path) {
+    fun `the install command fails only when pm install does, relaunches after it succeeds, and not within a second of a failure`(@TempDir tmpDir: Path) {
         val built = AppUpdateManager.buildInstallCommand("/data/local/tmp/swonal-update.apk", restartDaemon = false)
         assertFalse(Regex("pm install[^;]* -d ").containsMatchIn(built), "no downgrades: apkInstallRefusal assumes pm's rule without -d")
         assertTrue(built.contains("; pm install -r \"/data/local/tmp/swonal-update.apk\"; st=\$?; "), built)
@@ -211,8 +211,10 @@ class AppUpdateManagerTest {
 
         val pmFails = runSh(tmpDir, "pm() { return 7; }; rm() { command rm \"\$@\"; }; $am$command")
         assertEquals(7, pmFails.first, "pm's own status")
+        // The relaunch runs in a background subshell that the fixture's `wait` doesn't join, so this
+        // only checks that none arrives within a second; a much slower one would be missed.
         Thread.sleep(1000)
-        assertFalse(relaunched.exists(), "nothing is relaunched after a failed install")
+        assertFalse(relaunched.exists(), "no relaunch within a second of a failed install")
 
         val withRestart = AppUpdateManager.buildInstallCommand("/x.apk", restartDaemon = true)
         assertTrue(
@@ -569,7 +571,7 @@ class AppUpdateManagerTest {
     }
 
     @Test
-    fun `the relaunch after an install runs once`(@TempDir tmpDir: Path) {
+    fun `a second relaunch call adds no dispatch seen within half a second of the first`(@TempDir tmpDir: Path) {
         val dir = tmpDir.toFile().absolutePath.replace('\\', '/')
         val once = "$dir/relaunch.once"
         val count = "$dir/relaunched"
@@ -580,8 +582,10 @@ class AppUpdateManagerTest {
         assertEquals(0, first.first, first.second)
         val waited = System.nanoTime()
         while (!File(count).exists() && System.nanoTime() - waited < TimeUnit.SECONDS.toNanos(30)) Thread.sleep(100)
+        // The dispatches run in background subshells that aren't joined: a second one arriving later
+        // than this half second would be missed.
         Thread.sleep(500)
-        assertEquals(1, File(count).readLines().size, "a second relaunch (installStagedApk's) does nothing")
+        assertEquals(1, File(count).readLines().size, "a second relaunch (installStagedApk's) adds no dispatch seen within 0.5 s")
 
         // Each install removes the marker first, so the next install relaunches again.
         val install = AppUpdateManager.buildInstallCommand("$dir/x.apk", restartDaemon = false).replace(AppUpdateManager.RELAUNCH_ONCE_DIR, once)

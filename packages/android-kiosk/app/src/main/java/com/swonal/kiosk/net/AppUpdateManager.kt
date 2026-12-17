@@ -1659,9 +1659,12 @@ object AppUpdateManager {
                         } else {
                             blockUpdatesUntilRestart(ROLLBACK_FAILED_BLOCK_REASON)
                             keepLockedForManualRestore()
+                            // Recover first: a restart can run the boot deploy, which can delete tonal-daemon.bak.
                             " (putting the previous tonal-daemon back failed too; its files are kept under " +
-                                "/data/swonal/packages and /data/adb for manual recovery: see the README). " +
-                                com.swonal.kiosk.util.DevicePower.LOCKED_UNTIL_REBOOT_MESSAGE
+                                "/data/swonal/packages and /data/adb). Weight is locked until Tonal restarts, but don't " +
+                                "restart it yet: a restart can delete tonal-daemon.bak. First copy tonal-daemon.bak and " +
+                                "every config.yaml aside and recover the previous tonal-daemon (see \"Recovering " +
+                                "tonal-daemon after a failed update\" in the README)."
                         }
                         return@withContext UpdateInstallResult.Failed(
                             "Install failed: $errDetail$restoreNote",
@@ -1839,6 +1842,7 @@ object AppUpdateManager {
                 PendingInstall.sameBoot(record, PendingInstall.currentBootId(), PendingInstall.currentElapsedMs())
             val installed = record?.let { compareApkStamps(it.stampBefore, installedApkStamp(context)) } ?: InstalledApk.UNKNOWN
             // This boot's reboot marker as it is on disk (not the in-memory flag, set also when writing it failed).
+            // One that can't be read counts as not marked: a committed install then gets the handoff, not a clear.
             val rebootLocked = com.swonal.kiosk.util.DevicePower.markedLockedUntilReboot(context)
             Triple(store, raw, PendingInstall.decideAtStartup(record, sameBoot, installed, rebootLocked))
         } } ?: return

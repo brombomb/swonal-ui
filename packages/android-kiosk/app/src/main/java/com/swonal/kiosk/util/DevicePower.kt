@@ -390,9 +390,15 @@ object DevicePower {
 
     /**
      * Whether this boot's locked-until-reboot record is on disk, read as [restoreLockedUntilReboot]
-     * reads it (and failing closed on an I/O error) without changing anything. Not
-     * [lockedUntilReboot]: that is set in memory before the record is written, also when writing
-     * it then fails.
+     * reads it, without changing anything. Not [lockedUntilReboot]: that is set in memory before the
+     * record is written, also when writing it then fails.
+     *
+     * A record that can't be read (an I/O error) reads as not marked. Its one caller is the startup
+     * install recovery, where "marked" lets a committed install's record be cleared with no daemon
+     * handoff, on the strength of this record. So "not marked" is the fail-closed answer there: the
+     * recovery then runs the handoff, which keeps the motor locked until the new daemon is confirmed,
+     * or until reboot. A lock the startup restore already holds stays held either way: it sets
+     * [actionInProgress], so the handoff's release leaves the lock to it and sends no unlock.
      */
     fun markedLockedUntilReboot(context: Context): Boolean =
         markedThisBoot(recordStore(context), bootId(), SystemClock.elapsedRealtime())
@@ -406,7 +412,7 @@ object DevicePower {
         val stored = try {
             store.read()
         } catch (_: java.io.IOException) {
-            return true
+            return false
         } ?: return false
         val sameBoot = if (stored.bootId.isNotEmpty() && currentBootId != null) {
             stored.bootId == currentBootId
