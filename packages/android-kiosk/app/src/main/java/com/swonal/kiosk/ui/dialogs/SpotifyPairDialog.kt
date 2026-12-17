@@ -24,8 +24,6 @@ import com.swonal.kiosk.server.EmbeddedSwonalServer
 import com.swonal.kiosk.theme.SwonalFonts
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -48,14 +46,40 @@ class SpotifyPairDialog : BaseSwonalDialog() {
     private var qrJob: Job? = null
     private var pairingCompleted = false
     private var submitting = false
-    private var openedPairedAtMs = 0L
-    private var initiallyConnected = false
+    private var openedPairingRevision = 0L
+    private var retainedAuthUrl: String? = null
 
     private lateinit var qrImage: ImageView
     private lateinit var step1Label: TextView
     private lateinit var statusLabel: TextView
     private lateinit var codeInput: EditText
     private lateinit var submitBtn: TextView
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val sameEpoch = savedInstanceState?.getString(STATE_SESSION_EPOCH) == repo.localSpotify.sessionEpochId
+        openedPairingRevision = if (sameEpoch) {
+            savedInstanceState!!.getLong(STATE_OPENED_REVISION, repo.localSpotify.speakerPairingRevision.value)
+        } else {
+            repo.localSpotify.speakerPairingRevision.value
+        }
+        if (sameEpoch) {
+            retainedAuthUrl = savedInstanceState?.getString(STATE_AUTH_URL)
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_SESSION_EPOCH, repo.localSpotify.sessionEpochId)
+        outState.putLong(STATE_OPENED_REVISION, openedPairingRevision)
+        retainedAuthUrl?.let { outState.putString(STATE_AUTH_URL, it) }
+        if (::codeInput.isInitialized) {
+            val entered = codeInput.text?.toString().orEmpty()
+            if (entered.isNotEmpty()) {
+                outState.putString(STATE_CODE_INPUT, entered)
+            }
+        }
+    }
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -64,9 +88,6 @@ class SpotifyPairDialog : BaseSwonalDialog() {
     ): View {
         val p = palette
         val d = resources.displayMetrics.density
-
-        openedPairedAtMs = repo.localSpotify.lastSpeakerPairedAtMs.value
-        initiallyConnected = repo.uiStateFlow.value.musicState.isConnected
 
         val root = createCardRoot(20)
         root.addView(createDialogHeader("Pair Tonal Speakers with Spotify"))
@@ -141,6 +162,7 @@ class SpotifyPairDialog : BaseSwonalDialog() {
             minHeight = dp(48)
             typeface = SwonalFonts.monoBold(requireContext())
             textSize = 12.5f
+            savedInstanceState?.getString(STATE_CODE_INPUT)?.let { setText(it) }
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -199,24 +221,13 @@ class SpotifyPairDialog : BaseSwonalDialog() {
                         }
                     }
                 }
-                // Auto-detect pairing completed from Phone Companion (works for initial pair and re-pair)
+                // Auto-detect speaker pairing completion (monotonic revision handles clock jumps and re-pairing)
                 launch {
-                    repo.localSpotify.lastSpeakerPairedAtMs.collect { pairedAtMs ->
-                        if (pairedAtMs > openedPairedAtMs) {
+                    repo.localSpotify.speakerPairingRevision.collect { revision ->
+                        if (revision > openedPairingRevision) {
                             onPairingSucceeded("Tonal Speakers paired with Spotify!")
                         }
                     }
-                }
-                // Also observe connection state transition in case pairing completed via remote sync server
-                launch {
-                    repo.uiStateFlow
-                        .map { it.musicState.isConnected }
-                        .distinctUntilChanged()
-                        .collect { connected ->
-                            if (!initiallyConnected && connected) {
-                                onPairingSucceeded("Tonal Speakers paired with Spotify!")
-                            }
-                        }
                 }
             }
         }
@@ -227,17 +238,26 @@ class SpotifyPairDialog : BaseSwonalDialog() {
         dismissIfWeightEngaged()
     }
 
-    private fun generatePkceQr() {
-        val userId = arguments?.getString(ARG_USER_ID)?.takeIf { it.isNotBlank() }
+    private fun resolvePairingUserId(): String =
+        arguments?.getString(ARG_USER_ID)?.takeIf { it.isNotBlank() }
             ?: repo.uiStateFlow.value.activeUser?.id.orEmpty()
+
+    private fun generatePkceQr() {
+        val userId = resolvePairingUserId()
+        val existingUrl = retainedAuthUrl
         qrJob?.cancel()
         qrJob = viewLifecycleOwner.lifecycleScope.launch {
             val (authUrl, lanIp) = withContext(Dispatchers.IO) {
-                val url = repo.buildSpeakerPairingUrl(userId)
+                val url = if (!existingUrl.isNullOrBlank() && repo.hasActiveSpeakerPairingSession(userId, existingUrl)) {
+                    existingUrl
+                } else {
+                    repo.buildSpeakerPairingUrl(userId)
+                }
                 val ip = EmbeddedSwonalServer.discoverLanIpv4s()
                     .firstOrNull { it != "127.0.0.1" && it != "localhost" }
                 url to ip
             }
+            retainedAuthUrl = authUrl
             val bmp = withContext(Dispatchers.Default) {
                 encodeQr(authUrl, 512)
             }
@@ -267,7 +287,8 @@ class SpotifyPairDialog : BaseSwonalDialog() {
         statusLabel.text = "Exchanging Spotify authorization code..."
         statusLabel.setTextColor(palette.textMuted)
 
-        repo.completeSpotifySpeakerAuth(raw) { ok, msg ->
+        val userId = resolvePairingUserId()
+        repo.completeSpotifySpeakerAuth(raw, userId = userId) { ok, msg ->
             activity?.runOnUiThread {
                 if (!isAdded) return@runOnUiThread
                 if (ok) {
@@ -279,7 +300,22 @@ class SpotifyPairDialog : BaseSwonalDialog() {
                     submitBtn.text = "Complete Pairing"
                     statusLabel.text = msg
                     statusLabel.setTextColor(palette.criticalText)
+                    refreshQrIfSessionConsumed(userId)
                 }
+            }
+        }
+    }
+
+    private fun refreshQrIfSessionConsumed(userId: String) {
+        val activeUrl = retainedAuthUrl ?: return
+        viewLifecycleOwner.lifecycleScope.launch {
+            val stillActive = withContext(Dispatchers.IO) {
+                repo.hasActiveSpeakerPairingSession(userId, activeUrl)
+            }
+            if (isAdded && !stillActive) {
+                retainedAuthUrl = null
+                codeInput.setText("")
+                generatePkceQr()
             }
         }
     }
@@ -323,6 +359,10 @@ class SpotifyPairDialog : BaseSwonalDialog() {
     companion object {
         const val TAG = "spotify_pair"
         private const val ARG_USER_ID = "user_id"
+        private const val STATE_SESSION_EPOCH = "spotify_pair.session_epoch"
+        private const val STATE_OPENED_REVISION = "spotify_pair.opened_revision"
+        private const val STATE_AUTH_URL = "spotify_pair.auth_url"
+        private const val STATE_CODE_INPUT = "spotify_pair.code_input"
 
         fun newInstance(userId: String?): SpotifyPairDialog {
             return SpotifyPairDialog().apply {

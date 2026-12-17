@@ -1091,7 +1091,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         // PR & Progressive Overload
-        binding.prBadgePill.setOnClickListener { openServerWebPath("/history", "History & PRs") }
+        binding.prBadgePill.setOnClickListener {
+            com.swonal.kiosk.ui.history.HistoryEntry.show(supportFragmentManager, app)
+        }
         // Only while it raises the dial (never lowers it): checked again at the tap
         binding.overloadReadyPill.setOnClickListener { repo.applyOverloadSuggestion() }
 
@@ -3172,11 +3174,6 @@ class MainActivity : AppCompatActivity() {
         binding.pvFormDemo.player = null
         exoPlayer?.release()
         exoPlayer = null
-    }
-
-    private fun openServerWebPath(path: String, title: String = "Swonal") {
-        val url = "${app.repository.uiStateFlow.value.serverUrl.trimEnd('/')}$path"
-        InAppWebLauncher.open(this, url, title, currentPalette)
     }
 
     /**

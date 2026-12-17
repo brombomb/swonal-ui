@@ -1022,6 +1022,9 @@ class SwonalRepository(
 
     fun buildSpeakerPairingUrl(userId: String): String = localSpotify.buildSpeakerPkceUrl(userId)
 
+    fun hasActiveSpeakerPairingSession(userId: String, authUrl: String): Boolean =
+        localSpotify.hasActiveSpeakerPkceSession(userId, authUrl)
+
     @Volatile
     var embeddedServerPort: Int = 53013
         private set
@@ -11453,8 +11456,12 @@ class SwonalRepository(
         return librespot?.id ?: ui.musicDevices.firstOrNull()?.id
     }
 
-    fun completeSpotifySpeakerAuth(codeOrUrl: String, onDone: (Boolean, String) -> Unit = { _, _ -> }) {
-        val uid = _uiStateFlow.value.activeUser?.id
+    fun completeSpotifySpeakerAuth(
+        codeOrUrl: String,
+        userId: String? = null,
+        onDone: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        val uid = userId?.takeIf { it.isNotBlank() } ?: _uiStateFlow.value.activeUser?.id
         val fallbackUid = uid ?: _uiStateFlow.value.users.firstOrNull()?.id ?: "11111111-1111-4111-8111-111111111111"
         scope.launch {
             runCatching { localSpotify.exchangeKeymasterPkceCode(fallbackUid, codeOrUrl) }
