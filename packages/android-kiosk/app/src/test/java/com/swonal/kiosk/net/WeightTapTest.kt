@@ -50,6 +50,8 @@ class WeightTapTest {
     @Test
     fun `two quick -5 taps from 50 lb send 45 then 40, though a frame built before the first shows 50 between them`() =
         withCoachRepo {
+            // However slow this runner is, the frame below counts as one built before the tap went out.
+            repo.tapBaseSettleMs = STALE_FOR_THIS_TEST_MS
             startAt(50.0)
             repo.stepWeight(-5.0)
             awaitSentWeights(45.0)
@@ -62,25 +64,31 @@ class WeightTapTest {
         }
 
     @Test
-    fun `a tap steps from the motor's load again once a frame shows the last tap, or comes in a second after it`() =
+    fun `a tap steps from the motor's load once a frame settles the last tap, and never from a heavier one than shown`() =
         withCoachRepo {
+            repo.tapBaseSettleMs = STALE_FOR_THIS_TEST_MS
             startAt(50.0)
-            repo.stepWeight(5.0)
-            awaitSentWeights(55.0)
+            repo.stepWeight(-5.0)
+            awaitSentWeights(45.0)
             frame(50.0)
-            repo.stepWeight(5.0)
-            awaitSentWeights(55.0, 60.0)
+            repo.stepWeight(-5.0)
+            awaitSentWeights(45.0, 40.0)
             // A frame shows the last tap gone in, then another client's 80 lb: the next tap steps from 80.
-            frame(60.0)
+            frame(40.0)
             frame(80.0)
             repo.stepWeight(5.0)
-            awaitSentWeights(55.0, 60.0, 85.0)
-            // Another client's 30 lb, in a frame that never showed the tap's 85 but came in a second after it:
-            // built after the daemon had the tap, so 30 lb is the motor's load.
-            delay(1_100)
+            awaitSentWeights(45.0, 40.0, 85.0)
+            // Another client's lighter 30 lb right after that tap, in a frame that never showed its 85: the next
+            // tap steps from 30, never from the heavier 85 the kiosk sent.
             frame(30.0)
             repo.stepWeight(5.0)
-            awaitSentWeights(55.0, 60.0, 85.0, 35.0)
+            awaitSentWeights(45.0, 40.0, 85.0, 35.0)
+            // A frame that came in long enough after the tap (here: any) was built after the daemon had it: another
+            // client's heavier 60 lb is the motor's load then, and the next tap steps from it.
+            repo.tapBaseSettleMs = 0L
+            frame(60.0)
+            repo.stepWeight(5.0)
+            awaitSentWeights(45.0, 40.0, 85.0, 35.0, 65.0)
         }
 
     @Test
@@ -98,9 +106,10 @@ class WeightTapTest {
         // Nothing took effect: it isn't the lifter's change (a launch restore or a switch's load may still come).
         assertEquals(changesBefore, repo.lifterWeightChangesForTest())
 
-        // Back: the tap isn't owed, and the next one steps from the motor's load.
+        // Back, with a frame reading the weight off: the tap isn't owed, and the next one steps from the motor's load.
         repo.localDaemon.start()
         withTimeoutUntil { repo.localDaemon.connected.value }
+        frame(50.0)
         settle()
         assertEquals(emptyList<Double>(), sentWeights())
         repo.stepWeight(5.0)
@@ -125,5 +134,15 @@ class WeightTapTest {
         repo.stepWeight(5.0)
         awaitSentWeights(160.0, 160.0, 160.0, 155.0, 160.0, 160.0)
         assertEquals(listOf(capped, capped), messages())
+        // Another weight sent since (the keypad's 160 lb), then + at the cap: told again.
+        repo.setWeight(160.0)
+        repo.stepWeight(5.0)
+        awaitSentWeights(160.0, 160.0, 160.0, 155.0, 160.0, 160.0, 160.0, 160.0)
+        assertEquals(listOf(capped, capped, capped), messages())
+    }
+
+    private companion object {
+        /** Longer than any test step takes: no frame settles a tap by its arrival time alone. */
+        const val STALE_FOR_THIS_TEST_MS = 60_000L
     }
 }

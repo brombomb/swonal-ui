@@ -5859,7 +5859,7 @@ class SwonalRepository(
         }
 
         // Optimistic target update: the dial shows the weight as it goes out (a +/- tap steps from the send
-        // itself until a frame shows it: tapBaseLocked).
+        // itself until a frame settles it: tapBaseLocked).
         _telemetryFlow.update {
             it.copy(
                 targetWeightLb = command.weightLb,
@@ -5917,17 +5917,25 @@ class SwonalRepository(
     }
 
     /**
-     * The cap a +/- tap was last told about ([dynamicModeCapMessage]), or null since a tap that wasn't
-     * capped: a lifter tapping + at the cap is told once, not on every tap. Guarded by [telemetryLock].
+     * The weight a +/- tap was last told the mode capped ([dynamicModeCapMessage]), or null since a
+     * tap that wasn't capped, and the [weightIntentSeq] that capped tap left ([tapCapNoticedSeq]): a
+     * lifter tapping + at the cap is told once, not on every tap, and told again once any other weight
+     * went out or was asked for since. Guarded by [telemetryLock].
      */
     private var tapCapNoticedLb: Double? = null
 
+    /** See [tapCapNoticedLb]. Guarded by [telemetryLock]. */
+    private var tapCapNoticedSeq = -1L
+
     /**
      * The lifter's +/- tap, [deltaDisplay] in the unit shown, allowed while the weight is on. It steps
-     * from the newest weight sent to the motor until a frame shows it ([tapBaseLocked]), else from the
-     * load shown: a frame built before the last tap went out would otherwise undo that tap, and the next
-     * one would send from the older weight (two quick -5 taps from 50 lb both sending 45). Its mode and
-     * modifier come from the same load.
+     * from the last weight sent to the motor while that is still the newest weight asked for and no
+     * frame has settled it ([tapBaseLocked]), else from the load shown: a frame built before the last
+     * tap went out would otherwise undo that tap, and the next one would send from the older weight (two
+     * quick -5 taps from 50 lb both sending 45). Never from a heavier load than the one shown (by total,
+     * [totalLoadLb]): a frame showing a lighter one can be another client's pick since the send, so a
+     * tap never sends more than the lighter of the load shown and the last weight sent, stepped. Its mode
+     * and modifier come from the same load.
      *
      * No link took it while a motor is expected ([sentUnlessMotorExpected]): the dial goes back to the
      * load it showed before the tap, nothing is owed, and the lifter is told the motor can't be reached
@@ -5944,16 +5952,20 @@ class SwonalRepository(
         // restore, say) goes out first, and the tap after it.
         val ui = _uiStateFlow.value
         val tappedOn = _telemetryFlow.value
-        val base = synchronized(weightSendLock) { tapBaseLocked() }
+        val base = synchronized(weightSendLock) { tapBaseLocked() }?.takeIf {
+            totalLoadLb(it.weightLb, it.mode, it.modifierPct) <=
+                totalLoadLb(tappedOn.targetWeightLb, tappedOn.profileMode, tappedOn.modifierPct)
+        }
         val mode = base?.mode ?: tappedOn.profileMode
         val modifierPct = base?.modifierPct ?: tappedOn.modifierPct
         val nextLb = Units.stepWeightLb(base?.weightLb ?: tappedOn.targetWeightLb, deltaDisplay, ui.activeUnit, ui.weightLimits)
         synchronized(telemetryLock) {
             // The dial as it is now, put back below, still under the lock, if no link took the tap.
             val shown = _telemetryFlow.value
+            val intentAtTap = weightIntentSeq.get()
             val sentLb = weightCommandFor(nextLb, mode, modifierPct).weightLb
-            val result = setWeightTracked(nextLb, mode, modifierPct, allowWhileEngaged = true, byLifter = false).result
-            when (sentUnlessMotorExpected(result)) {
+            val tracked = setWeightTracked(nextLb, mode, modifierPct, allowWhileEngaged = true, byLifter = false)
+            when (sentUnlessMotorExpected(tracked.result)) {
                 MotorSend.NO_LINK -> {
                     _telemetryFlow.update {
                         it.copy(targetWeightLb = shown.targetWeightLb, profileMode = shown.profileMode, modifierPct = shown.modifierPct)
@@ -5965,9 +5977,14 @@ class SwonalRepository(
                     noteLifterWeightChange()
                     if (sentLb >= nextLb) {
                         tapCapNoticedLb = null
-                    } else if (tapCapNoticedLb != sentLb) {
+                    } else {
+                        // Not again for a tap at the same cap with nothing else sent or asked for since.
+                        if (tapCapNoticedLb != sentLb || tapCapNoticedSeq != intentAtTap) {
+                            _effectsFlow.tryEmit(KioskEffect.ShowMessage(dynamicModeCapMessage(sentLb, ui.activeUnit, ui.weightLimits)))
+                        }
                         tapCapNoticedLb = sentLb
-                        _effectsFlow.tryEmit(KioskEffect.ShowMessage(dynamicModeCapMessage(sentLb, ui.activeUnit, ui.weightLimits)))
+                        // With no motor expected nothing went out, and the intent is still the one tapped on.
+                        tapCapNoticedSeq = tracked.seq ?: intentAtTap
                     }
                 }
                 MotorSend.REFUSED -> Unit
@@ -5975,25 +5992,40 @@ class SwonalRepository(
         }
     }
 
+    /** [weightLb] with what [mode] at [modifierPct] adds on top ([Units.calculateDynamicAddedWeightLb]). */
+    private fun totalLoadLb(weightLb: Double, mode: String, modifierPct: Int): Double =
+        weightLb + Units.calculateDynamicAddedWeightLb(weightLb, mode, modifierPct)
+
     /**
-     * Under [weightSendLock]: the load a +/- tap steps from in place of the one shown ([stepWeight]):
+     * Under [weightSendLock]: the load a +/- tap may step from in place of the one shown ([stepWeight]):
      * the last `set_weight` that went out ([lastWeightSend]) while it is still the newest weight asked
-     * for ([weightIntentSeq]: no step change, owed weight, Finish or other intent since) and no live
-     * frame has settled it ([lastWeightSendSettled]). Null otherwise: the frame shown is the motor's
-     * own load then (a refusal of it also clears [lastWeightSend]).
+     * for ([weightIntentSeq]: no step change, owed weight, Finish or other intent since), went out on a
+     * link that is still the current one (one that dropped since may never have carried it), and no live
+     * frame has settled it ([lastWeightSendSettled]). Null otherwise: the frame shown is the motor's own
+     * load then. A refusal the kiosk matched to it ([takeUnflaggedWeightRefusal], [oweRefusedWeight])
+     * clears [lastWeightSend] too.
      */
     private fun tapBaseLocked(): WeightCommand? {
         val sent = lastWeightSend ?: return null
         if (lastWeightSendSettled || sent.seq != weightIntentSeq.get()) return null
+        if (sent.via !== localDaemon.currentSocket() && sent.via !== serverWs) return null
         return sent.command
     }
+
+    /**
+     * How long after a `set_weight` went out a frame that came in can still have been built before the
+     * daemon had it, for [settleTapBase]: [WEIGHT_SHOWN_AFTER_SEND_MS]; unit tests change it rather than
+     * wait out, or race, the real one.
+     */
+    @Volatile
+    internal var tapBaseSettleMs = WEIGHT_SHOWN_AFTER_SEND_MS
 
     /**
      * Called by [handleTelemetryFrame], under [telemetryLock], for a live [frame] already made the
      * current one, on any link: settles [lastWeightSend] for [tapBaseLocked] once a frame that came in
      * after it ([arrivedAtMs], read before the locks) shows its load, or once one came in
-     * [WEIGHT_SHOWN_AFTER_SEND_MS] or more after it, so was built after the daemon had it
-     * ([retireShownWeightSend]): what that frame shows (another client's pick since, or a load the
+     * [tapBaseSettleMs] or more after it, so was built after the daemon had it (as
+     * [retireShownWeightSend] reasons): what that frame shows (another client's pick since, or a load the
      * daemon kept) is the motor's. Takes [weightSendLock]; allocation-free, for the 30 Hz path.
      */
     private fun settleTapBase(frame: TelemetryFrame, arrivedAtMs: Long) {
@@ -6001,7 +6033,7 @@ class SwonalRepository(
             val sent = lastWeightSend ?: return
             if (lastWeightSendSettled) return
             val sinceSendMs = arrivedAtMs - sent.atMs
-            if (sinceSendMs >= WEIGHT_SHOWN_AFTER_SEND_MS || (sinceSendMs >= 0L && sent.command.isShownBy(frame))) {
+            if (sinceSendMs >= tapBaseSettleMs || (sinceSendMs >= 0L && sent.command.isShownBy(frame))) {
                 lastWeightSendSettled = true
             }
         }
@@ -7110,7 +7142,8 @@ class SwonalRepository(
      */
     /**
      * Bumped under [telemetryLock] by every weight, mode or modifier the lifter sets by hand
-     * ([setWeight] with `byLifter`), before it is sent. Unlike [weightIntentSeq], nothing the kiosk
+     * ([setWeight] with `byLifter`, before it is sent; a +/- tap once it took effect, still under that
+     * lock: [stepWeight]). Unlike [weightIntentSeq], nothing the kiosk
      * sends by itself moves it (an owed weight delivered, a step's load). A load the kiosk makes after
      * a lifter switch ([switchUser]) checks it and sends under that lock: a hand change either came
      * before (and the load doesn't replace it) or goes out after the load.
@@ -12550,9 +12583,9 @@ class SwonalRepository(
         private const val MOTOR_LINK_GRACE_MS = 15_000L
 
         /**
-         * How long after a flagged `set_weight` went out a frame showing its load can still have
-         * been built before the daemon had it (retireShownWeightSend): a frame interval (30 Hz) and
-         * the link's latency, with room for a slow link.
+         * How long after a `set_weight` went out a frame that came in can still have been built before
+         * the daemon had it: a flagged one's for retireShownWeightSend, any for a +/- tap's base
+         * (settleTapBase). A frame interval (30 Hz) and the link's latency, with room for a slow link.
          */
         private const val WEIGHT_SHOWN_AFTER_SEND_MS = 1_000L
 
