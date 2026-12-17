@@ -291,17 +291,20 @@ export interface LastLoadWasApp {
 /**
  * What to tell the lifter about an error frame refusing one of this client's loads, or null. The server marks a
  * refusal that answers someone else's command (its own rotation load, another client's load) with an `origin`, so
- * only an unmarked one with a motor code (ENGAGED, LINK_LOST, LOCKED) is reported. [appLoad]: the last load this
- * client sent was an app-made one (a step's), so a weight-on or link-lost refusal says the step's load was not loaded;
- * per command ([LastLoadWasApp]), the last load of the refused command's kind. An unmarked set_weight refusal with no
- * code is a kiosk's own, not the motor's (experimental modes turned off on the kiosk), and its message, the reason, is
- * shown as it came.
+ * only an unmarked one is reported. [appLoad]: the last load this client sent was an app-made one (a step's), so a
+ * weight-on or link-lost refusal says the step's load was not loaded; per command ([LastLoadWasApp]), the last load
+ * of the refused command's kind. An unmarked set_weight refusal with no code (from the kiosk/server) or an unmarked
+ * command-less daemon error with no code (e.g., an older daemon refusing a combined or disabled mode) shows its
+ * message as a passing notice.
  */
 export function refusalNotice(
   msg: { type?: unknown; command?: unknown; code?: unknown; origin?: unknown; message?: unknown },
   lastLoadWasApp: boolean | LastLoadWasApp = false
 ): string | null {
   if (msg.type !== 'error' || msg.origin !== undefined) return null;
+  if (msg.command === undefined && msg.code === undefined) {
+    return typeof msg.message === 'string' && msg.message ? msg.message : null;
+  }
   if (msg.command !== 'set_weight' && msg.command !== 'set_accessory') return null;
   const appLoad = typeof lastLoadWasApp === 'boolean' ? lastLoadWasApp : lastLoadWasApp[msg.command];
   if (msg.code === 'ENGAGED') {

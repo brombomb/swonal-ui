@@ -908,7 +908,9 @@ export async function createSwonalServer(
             }
             const w = Number(msg.weight_lb);
             if (!Number.isFinite(w) || w < 5 || w > 200) {
-              client.send(JSON.stringify({ type: 'error', message: `Invalid weight_lb: ${msg.weight_lb}` }));
+              client.send(
+                JSON.stringify({ type: 'error', command: 'set_weight', message: `Invalid weight_lb: ${msg.weight_lb}` })
+              );
               return;
             }
             if (msg.profile !== undefined) {
@@ -933,13 +935,20 @@ export async function createSwonalServer(
                 'ECCENTRIC_REDUCTION',
               ];
               if (!standardProfiles.includes(p) && !experimentalProfiles.includes(p)) {
-                client.send(JSON.stringify({ type: 'error', message: `Invalid weight profile: ${msg.profile}` }));
+                client.send(
+                  JSON.stringify({
+                    type: 'error',
+                    command: 'set_weight',
+                    message: `Invalid weight profile: ${msg.profile}`,
+                  })
+                );
                 return;
               }
               if (experimentalProfiles.includes(p) && !getExperimentalModesEnabled()) {
                 client.send(
                   JSON.stringify({
                     type: 'error',
+                    command: 'set_weight',
                     message: 'Experimental resistance modes are disabled; opt in from Admin settings first',
                   })
                 );
