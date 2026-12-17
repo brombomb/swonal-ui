@@ -2,6 +2,18 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.39.0](https://github.com/brombomb/swonal-ui/compare/v2.38.0...v2.39.0) (2026-12-17)
+
+
+### New Features
+
+* **kiosk:** turn Spotter or Burnout on alongside Eccentric, Chains or Smart Flex ([#313](https://github.com/brombomb/swonal-ui/issues/313)) ([49c0e19](https://github.com/brombomb/swonal-ui/commit/49c0e19f993aba87113953e757c74f6fb70f5d0f))
+
+
+### Bug Fixes
+
+* **wear-companion,kiosk,server-app:** fix PR 0-rep/0-lb display and guards, share user profile colors, and drop manual Kiosk/API inputs ([#346](https://github.com/brombomb/swonal-ui/issues/346)) ([c89052b](https://github.com/brombomb/swonal-ui/commit/c89052be652804e49ea8ac8d0e9a4890acdbafd1))
+
 ## [2.38.0](https://github.com/brombomb/swonal-ui/compare/v2.37.1...v2.38.0) (2026-12-17)
 
 
