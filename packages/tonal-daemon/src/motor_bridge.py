@@ -72,6 +72,20 @@ THERMAL_LOG_INTERVAL_SEC = 600.0
 # samples for further locations are ignored, so bad data can't grow the table.
 THERMAL_MAX_LOCATIONS = 4
 
+# The board's echo of the resistance profile it was sent (swolectl's PROFILE_ECHO). Upstream
+# swolectl's protocol notes describe it as the 24-byte 0x0013 profile, echoed back, validated on
+# board rev004 with firmware 5.2.18.0 only; it has not been checked on a Tonal by this project, so
+# the comparison below only reports and warns (see _ProfileEchoTracker).
+MSG_PROFILE_ECHO = 0x1023
+PROFILE_ECHO_LEN = 24
+# Earlier profile writes on the link that an echo may still be answering: its bytes can wait in
+# the receive path after the next write went out (see _RxOrder), so an echo of one of them says
+# nothing about the latest write.
+PROFILE_ECHO_HISTORY = 8
+PROFILE_ECHO_CONFIRMED = "confirmed"
+PROFILE_ECHO_MISMATCH = "mismatch"
+PROFILE_ECHO_UNKNOWN = "unknown"
+
 # Physical Tonal V1 rotation degree thresholds (0x1025 rotation_position: ~37° -> R1, ~88° -> R2, ~138° -> R3)
 ROTATION_NOTCH_BOUNDARIES = (62, 112)
 ROTATION_HYSTERESIS_DEG = 8
@@ -976,6 +990,110 @@ def _rx_transport_factory(rx: _RxOrder, base: Callable[[str], Any]) -> Callable[
     return factory
 
 
+def _profile_echo_fields(payload: Optional[bytes]) -> Optional[dict]:
+    """Base and peak (lb) of a 24-byte resistance profile, as swolectl encodes it (twelve
+    little-endian uint16: base, eccentric and ROM modifiers first, all in 0.1 lb), or None."""
+    if payload is None or len(payload) != PROFILE_ECHO_LEN:
+        return None
+    base, eccentric, rom = struct.unpack_from("<3H", payload)
+    return {"base_lb": base / 10.0, "peak_lb": (base + eccentric + rom) / 10.0}
+
+
+class _ProfileEchoTracker:
+    """Compares the board's profile echo (0x1023) with the profile the daemon sent last.
+
+    The profile write (0x0013) has no acknowledgement: swolectl's configure_resistance records
+    the profile as configured once its bytes are written. Upstream swolectl's protocol notes say
+    the board answers each write with an echo of the 24-byte profile; this compares that echo,
+    byte for byte, with the latest write on the link:
+
+    - ``confirmed``: the newest echo equals the latest write.
+    - ``mismatch``: the newest echo decodes (24 bytes) but equals neither the latest write nor
+      any of the PROFILE_ECHO_HISTORY writes before it on this link. Logged as a warning.
+    - ``unknown``: no echo since the latest write, no write on this link yet, or an echo that
+      doesn't decode (not 24 bytes). An echo equal to an earlier write (one still on its way
+      when the latest went out) leaves the state as it was.
+
+    Report only: nothing is refused for any state, because the echo format has never been
+    checked on a Tonal by this project (DECISIONS.md section 13). What it can't tell: a write the
+    board dropped without echoing stays ``unknown``, not ``mismatch``; and with no proof of order
+    for the echo (see _RxOrder), a late echo of an earlier write with the same bytes as the
+    latest one confirms the latest.
+
+    note_sent() runs on the event loop, note_echo() on swolectl's reader thread: both under
+    one lock. Reset for each new controller (a new link).
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._sent: Optional[bytes] = None
+        self._earlier: collections.deque = collections.deque(maxlen=PROFILE_ECHO_HISTORY)
+        self._state = PROFILE_ECHO_UNKNOWN
+        self._echo: Optional[bytes] = None
+        self._echo_ts: Optional[float] = None  # monotonic
+
+    def reset(self) -> None:
+        with self._lock:
+            self._sent = None
+            self._earlier.clear()
+            self._state = PROFILE_ECHO_UNKNOWN
+            self._echo = None
+            self._echo_ts = None
+
+    def note_sent(self, payload: bytes) -> None:
+        """A profile write is about to go out: until its echo comes, the state is unknown.
+        Called before the write, so an echo decoded before the write call returns still counts."""
+        with self._lock:
+            if self._sent is not None and self._sent != payload:
+                self._earlier.append(self._sent)
+            self._sent = bytes(payload)
+            self._state = PROFILE_ECHO_UNKNOWN
+
+    def note_echo(self, payload: bytes) -> Tuple[bool, Optional[bytes]]:
+        """Record an echo. Returns whether it newly reports a mismatch and the write it was
+        compared with, so the caller logs outside the lock."""
+        echo = bytes(payload)
+        with self._lock:
+            previous_state, previous_echo = self._state, self._echo
+            self._echo = echo
+            self._echo_ts = time.monotonic()
+            sent = self._sent
+            if len(echo) != PROFILE_ECHO_LEN or sent is None:
+                self._state = PROFILE_ECHO_UNKNOWN
+            elif echo == sent:
+                self._state = PROFILE_ECHO_CONFIRMED
+            elif echo in self._earlier:
+                pass  # an echo of an earlier write, still on its way: says nothing of the latest
+            else:
+                self._state = PROFILE_ECHO_MISMATCH
+            new_mismatch = self._state == PROFILE_ECHO_MISMATCH and (
+                previous_state != PROFILE_ECHO_MISMATCH or previous_echo != echo
+            )
+            return new_mismatch, sent
+
+    @property
+    def state(self) -> str:
+        with self._lock:
+            return self._state
+
+    def snapshot(self) -> dict:
+        """The /health ``profile_echo`` object."""
+        with self._lock:
+            sent, echo, echo_ts, state = self._sent, self._echo, self._echo_ts, self._state
+        return {
+            "state": state,
+            # Report only: no state refuses an engage (see _ProfileEchoTracker).
+            "enforced": False,
+            "sent_hex": sent.hex() if sent is not None else None,
+            "sent": _profile_echo_fields(sent),
+            "echo_hex": echo.hex() if echo is not None else None,
+            "echo": _profile_echo_fields(echo),
+            "echo_age_sec": (
+                round(time.monotonic() - echo_ts, 1) if echo_ts is not None else None
+            ),
+        }
+
+
 class _LatchSampleTap:
     """Collects the board's enable latch from every motor telemetry frame while capturing.
 
@@ -1863,6 +1981,8 @@ class MotorBridge:
         self._last_uncommanded_alert_ts: float = 0.0
         self._connected_ble_accessories: dict[int, dict[str, Any]] = {}
         self._recent_aux_frames: list[dict[str, Any]] = []
+        # The board's profile echo (0x1023) against the latest profile write: report only.
+        self._profile_echo = _ProfileEchoTracker()
         # Latest 0x1018 thermal sample per location, with when it arrived (monotonic). The reader
         # thread replaces the whole dict on each sample (never changes it in place), /health reads it.
         self._thermal_samples: dict[int, tuple[dict[str, Any], float]] = {}
@@ -1892,6 +2012,10 @@ class MotorBridge:
         if msg_type == MSG_THERMAL_SAMPLE:
             self._record_thermal_sample(payload)
             return
+
+        if msg_type == MSG_PROFILE_ECHO:
+            # Also recorded and logged below as an aux frame, as before.
+            self._record_profile_echo(bytes(payload))
 
         if msg_type == MSG_COLUMN_ROTATION and len(payload) == 4:
             raw_bytes = bytes(payload)
@@ -1964,6 +2088,43 @@ class MotorBridge:
                     cb(event)
                 except Exception as exc:
                     logger.error("BLE button callback error: %s", exc)
+
+    def _record_profile_echo(self, payload: bytes) -> None:
+        """Reader thread: compare a 0x1023 profile echo with the latest profile write (report
+        only, see _ProfileEchoTracker). A mismatch is logged as a warning once per echo that
+        differs from the last one."""
+        new_mismatch, sent = self._profile_echo.note_echo(payload)
+        if new_mismatch:
+            echo_fields = _profile_echo_fields(payload) or {}
+            sent_fields = _profile_echo_fields(sent) or {}
+            logger.warning(
+                "Motor board profile echo (0x1023) does not match the profile sent: echo %s "
+                "(base %s lb, peak %s lb), sent %s (base %s lb, peak %s lb). Report only: "
+                "engages are not refused for it.",
+                payload.hex(),
+                echo_fields.get("base_lb"),
+                echo_fields.get("peak_lb"),
+                sent.hex() if sent is not None else None,
+                sent_fields.get("base_lb"),
+                sent_fields.get("peak_lb"),
+            )
+
+    def _note_profile_sent(self, profile: Any) -> None:
+        """A swolectl ResistanceProfile is about to be written: its echo is compared with it."""
+        encode = getattr(profile, "encode", None)
+        if not callable(encode):
+            return
+        try:
+            payload = encode()
+        except ValueError:
+            return  # values that don't fit: swolectl's write raises the same, so nothing goes out
+        if isinstance(payload, (bytes, bytearray)):
+            self._profile_echo.note_sent(bytes(payload))
+
+    def profile_echo_status(self) -> dict:
+        """/health ``profile_echo``: the board's last profile echo against the latest profile
+        write on this link (``state`` confirmed, mismatch or unknown). Report only."""
+        return self._profile_echo.snapshot()
 
     def _record_thermal_sample(self, payload: bytes) -> None:
         """Keep the latest 0x1018 thermal sample per location for /health (see get_thermal_status()).
@@ -2774,14 +2935,16 @@ class MotorBridge:
         write was unconfirmed, before or after the profile write and a re-sent disengage wasn't
         confirmed, that DisengageNotConfirmedError is raised instead."""
         expected_fw = self.config.get("serial", {}).get("expected_firmware", "5.2.18.0")
-        if (
-            self._frame_callback_ctrl is not self._controller
-            and hasattr(self._controller, "add_frame_callback")
-            and callable(self._controller.add_frame_callback)
-        ):
-            # Once per controller: re-init on the same live controller must not add it again.
-            self._controller.add_frame_callback(self._on_swolectl_frame)
-            self._frame_callback_ctrl = self._controller
+        if self._frame_callback_ctrl is not self._controller:
+            # A new link: what the old one's writes and echoes were says nothing of this one.
+            # Before the bring-up's profile write below, the first write on the link.
+            self._profile_echo.reset()
+            if hasattr(self._controller, "add_frame_callback") and callable(
+                self._controller.add_frame_callback
+            ):
+                # Once per controller: re-init on the same live controller must not add it again.
+                self._controller.add_frame_callback(self._on_swolectl_frame)
+                self._frame_callback_ctrl = self._controller
         await self.poll_arm_sensors()
 
         announcement = getattr(self._controller, "last_announcement", None)
@@ -3324,6 +3487,7 @@ class MotorBridge:
                 full_profile = False  # a weight only, no mode: the board's profile stays
             else:
                 profile = ResistanceProfile.for_mode(weight_lb, ResistanceMode.BASIC)
+                self._note_profile_sent(profile)
                 await _finish_even_if_cancelled(_invoke_controller(configure, profile))
         else:
             await _finish_even_if_cancelled(
@@ -3544,6 +3708,7 @@ class MotorBridge:
                             allow_experimental=self.experimental_modes_enabled,
                             **assist_kwargs,
                         )
+                        self._note_profile_sent(profile_obj)
                         await _finish_even_if_cancelled(
                             _invoke_controller(self._controller.configure_resistance, profile_obj)
                         )
@@ -3871,6 +4036,12 @@ class MotorBridge:
             # _cmd_lock too.
             if self.state == "FAULT":
                 raise RuntimeError("Cannot enable resistance: Motor controller in FAULT state")
+            if self._profile_echo.state == PROFILE_ECHO_MISMATCH:
+                # Report only (see _ProfileEchoTracker): the engage goes ahead.
+                logger.warning(
+                    "Engaging while the motor board's last profile echo (0x1023) does not match "
+                    "the profile sent (see /health profile_echo)"
+                )
             try:
                 if hasattr(self._controller, "enable_resistance") and callable(
                     self._controller.enable_resistance

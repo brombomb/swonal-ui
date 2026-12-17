@@ -394,6 +394,9 @@ async def get_health():
         # How the motor firmware on the current link was verified (announcement, last_cold_start
         # or none), its version, and why it couldn't be (the bridge is then in FAULT).
         **motor.firmware_status(),
+        # The board's last resistance-profile echo (0x1023) against the latest profile write on
+        # this link: state confirmed, mismatch or unknown. Report only: no state refuses an engage.
+        "profile_echo": motor.profile_echo_status(),
         # set_weight takes Spotter or Burnout on Eccentric, Chains or Smart Flex ("chains+burnout").
         "composite_modes": True,
         # Answers a flagged set_weight / set_accessory with load_applied once it went to the motor.
