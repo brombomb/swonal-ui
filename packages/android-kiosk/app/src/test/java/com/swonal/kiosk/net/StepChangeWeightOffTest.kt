@@ -1967,7 +1967,10 @@ class StepChangeWeightOffTest {
         repo.stepRoutine(1)
         repo.stepRoutine(1)
         assertOnStep(2, "Rope Pushdown")
-        withTimeout(5_000) { while (accessoriesSent() != listOf("BAR", "ROPE")) delay(20) }
+        // Each step change's set_accessory, set_weight and reset_reps are recorded in order on the daemon's
+        // thread: the rope's set_weight is recorded before its reset_reps, so once both resets are in it can't come
+        // after clearCommands.
+        withTimeout(5_000) { while (accessoriesSent() != listOf("BAR", "ROPE") || resetsSent() < 2) delay(20) }
         // The daemon's telemetry shows the rope step's attachment and load when a refusal comes in
         // (a reply names no request: it can only be an earlier load's).
         daemonSends("""{"type":"telemetry","weight_enabled":false,"accessory":"ROPE","target_weight_lb":30.0,"profile_mode":"standard","modifier_pct":0}""")

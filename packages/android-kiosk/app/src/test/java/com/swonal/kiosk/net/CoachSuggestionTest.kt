@@ -9,6 +9,7 @@ import com.swonal.kiosk.model.WeightLimits
 import com.swonal.kiosk.model.WsInboundMessage
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.double
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -375,8 +376,15 @@ class CoachSuggestionTest {
         repo.askCoach("set weight to 50 pounds")
         awaitCoachReply()
         val action = repo.uiStateFlow.value.coachAction!!
-        reportBoardLinkLost()
-        withTimeoutUntil { repo.telemetryFlow.value.linkLost }
+        // start() subscribes to the daemon's frames on the IO pool, and a frame sent before that is
+        // dropped: sent again until it's shown, as a real daemon streams them.
+        withTimeoutOrNull(CoachRepoHarness.AWAIT_MS) {
+            while (!repo.telemetryFlow.value.linkLost) {
+                reportBoardLinkLost()
+                delay(30)
+            }
+        }
+        assertTrue(repo.telemetryFlow.value.linkLost, "the kiosk never showed the board link down")
         // The daemon goes away on that frame, and with it any motor the kiosk still expects.
         repo.localDaemon.stop()
         withTimeoutUntil { !repo.localDaemon.connected.value }

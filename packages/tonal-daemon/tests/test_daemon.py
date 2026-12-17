@@ -5257,6 +5257,9 @@ async def test_ble_buttons_during_link_loss_are_broadcast_and_reconnect_disengag
         await bridge.enable_resistance()
         first.break_link()
         assert await _wait_for(lambda: any(e.get("reason") == "MOTOR_LINK_LOST" for e in events))
+        # The first reconnect attempt closes the dead controller at once, in a worker thread: wait
+        # for that (close() logs before it sets closed), so only what the presses do is checked below.
+        assert await _wait_for(lambda: first.closed)
         writes_before = len(log)
 
         for action in ("emergency_stop", "toggle_weight"):

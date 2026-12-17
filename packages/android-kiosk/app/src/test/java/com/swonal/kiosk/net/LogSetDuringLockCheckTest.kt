@@ -30,6 +30,7 @@ import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * "Complete & Log Set" and the "No reps counted" prompt's confirm while the kiosk is still checking
@@ -45,6 +46,12 @@ class LogSetDuringLockCheckTest {
     private val effects = CopyOnWriteArrayList<KioskEffect>()
     private val loggedReps = CopyOnWriteArrayList<Int>()
     private val healthGate = CountDownLatch(1)
+
+    // How many `/health` requests reached the mock daemon, when the first came in and when the first answer went
+    // out (0 until then).
+    private val healthRequests = AtomicInteger(0)
+    @Volatile private var healthArrivedAtMs = 0L
+    @Volatile private var healthReleasedAtMs = 0L
     private lateinit var tempDir: File
     private lateinit var mockDaemon: NanoWSD
     private lateinit var localDaemon: LocalDaemonFailSafeClient
@@ -54,7 +61,13 @@ class LogSetDuringLockCheckTest {
     fun setUp() {
         mockDaemon = object : NanoWSD("127.0.0.1", 0) {
             override fun serveHttp(session: IHTTPSession): Response {
-                if (session.uri == "/health") healthGate.await(10, TimeUnit.SECONDS)
+                if (session.uri == "/health") {
+                    if (healthRequests.getAndIncrement() == 0) healthArrivedAtMs = System.currentTimeMillis()
+                    // Held until the test (or tearDown) opens the gate: a 10 s bound ended the check while a
+                    // slow run was still tapping. The client's 30 s read timeout (below) outlasts the test's waits.
+                    healthGate.await(60, TimeUnit.SECONDS)
+                    if (healthReleasedAtMs == 0L) healthReleasedAtMs = System.currentTimeMillis()
+                }
                 return newFixedLengthResponse(Response.Status.OK, "application/json", """{"ok":true}""")
             }
 
@@ -126,6 +139,7 @@ class LogSetDuringLockCheckTest {
 
     @Test
     fun `a tap while the lock is being checked opens the prompt, and its confirm logs the set`() {
+        val startedAtMs = System.currentTimeMillis()
         repo.start()
         awaitTrue("startup lock check running") { repo.uiStateFlow.value.authChecking }
         awaitTrue("live weight-off telemetry") { localDaemon.connected.value && localDaemon.lastLocalTelemetry.value != null }
@@ -135,7 +149,13 @@ class LogSetDuringLockCheckTest {
         repo.confirmRepCount(8)
         awaitTrue("set logged") { loggedReps.isNotEmpty() }
         assertEquals(listOf(8), loggedReps)
-        assertTrue(repo.uiStateFlow.value.authChecking, "the lock check ended before the taps ran")
+        val sinceStart = { at: Long -> if (at == 0L) "never" else "+${at - startedAtMs} ms" }
+        assertTrue(
+            repo.uiStateFlow.value.authChecking,
+            "the lock check ended before the taps ran (now ${sinceStart(System.currentTimeMillis())}; " +
+                "${healthRequests.get()} /health request(s), the first arrived ${sinceStart(healthArrivedAtMs)} and was " +
+                "answered ${sinceStart(healthReleasedAtMs)})"
+        )
 
         healthGate.countDown()
         awaitTrue("startup lock check done") { !repo.uiStateFlow.value.authChecking }
