@@ -62,7 +62,7 @@ internal fun DeviceVolumeController.undoHeldVolumeChange(streamType: Int, index:
 
 /**
  * Puts Silent Mode's 0 back whenever something raises the Tonal's volume while it holds: a volume key in a
- * window the kiosk doesn't intercept (a popup, a plain alert dialog, the web view, the stock Tonal UI) or
+ * window the kiosk doesn't intercept (a popup, a plain alert dialog, the stock Tonal UI) or
  * another app. The kiosk screen and Swonal dialogs consume the keys first; this covers everything else.
  *
  * Exported on purpose: the sender is the system's audio service, and a forged broadcast can only make
