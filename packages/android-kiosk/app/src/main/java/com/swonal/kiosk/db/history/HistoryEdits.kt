@@ -3,6 +3,7 @@ package com.swonal.kiosk.db.history
 import androidx.sqlite.SQLiteConnection
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.useStmt
+import com.swonal.kiosk.model.SetVolume
 import com.swonal.kiosk.model.Units
 
 // Editing and deleting history (docs/history-design.md §13), kiosk data side (PR 14a).
@@ -15,7 +16,8 @@ import com.swonal.kiosk.model.Units
 //    existing workout active checks that History hasn't deleted it (activateSessionIfLive);
 //  - deletions are marks (deleted_at_ms), never row deletes, and undo clears only its own mark;
 //  - every change rebuilds the PR log of each affected (lifter, exercise), so deleting a PR set
-//    restores the earlier record;
+//    restores the earlier record, and brings its stored personal_records row in line (removed once
+//    all its counted sets are deleted, put back by an undo);
 //  - changed rows are marked dirty; sync carries the edits and marks with each row's revision
 //    (updated_at_ms), applied update-if-newer on the server and other kiosks (HistoryEditSync.kt).
 
@@ -87,7 +89,9 @@ private class LiveSet(
     val volumeLb: Double,
     val updatedAtMs: Long,
     val mode: String,
-    val modifierPct: Int
+    val modifierPct: Int,
+    val assistedReps: Int?,
+    val assistedVolumeLb: Double?
 )
 
 /**
@@ -100,13 +104,18 @@ private fun stampAfter(lastChangeMs: Long): Long = maxOf(System.currentTimeMilli
 private fun liveSetUnlocked(c: SQLiteConnection, setLogId: String): LiveSet? = c.prepare(
     """
     SELECT sl.session_id, COALESCE(sl.user_id, ws.user_id), sl.exercise_id, sl.weight_lb, sl.reps_completed, sl.volume_lb, sl.updated_at_ms,
-           sl.mode, sl.modifier_pct
+           sl.mode, sl.modifier_pct, sl.assisted_reps, sl.assisted_volume_lb
     FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id
     WHERE sl.id = ? AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL
     """.trimIndent()
 ).useStmt { s ->
     s.bindText(1, setLogId)
-    if (s.step()) LiveSet(s.getText(0), s.getText(1), s.getText(2), s.getDouble(3), s.getInt(4), s.getDouble(5), s.getLong(6), s.getText(7), s.getInt(8)) else null
+    if (s.step()) {
+        LiveSet(
+            s.getText(0), s.getText(1), s.getText(2), s.getDouble(3), s.getInt(4), s.getDouble(5), s.getLong(6), s.getText(7), s.getInt(8),
+            if (s.isNull(9)) null else s.getInt(9), if (s.isNull(10)) null else s.getDouble(10)
+        )
+    } else null
 }
 
 private fun SQLiteConnection.update(sql: String, vararg args: Any?): Int {
@@ -157,8 +166,13 @@ private fun touchSessionUnlocked(c: SQLiteConnection, sessionId: String, nowMs: 
     )
 }
 
-private fun rebuildPairsUnlocked(c: SQLiteConnection, pairs: Collection<Pair<String, String>>) {
+/**
+ * Rebuilds the PR log of each pair and brings its stored personal_records row in line (raised for
+ * sync, or removed once every counted set is deleted; [reconcileStoredRecordsUnlocked]).
+ */
+private fun SwonalDatabase.rebuildPairsUnlocked(c: SQLiteConnection, pairs: Collection<Pair<String, String>>) {
     for ((lifter, exercise) in pairs) PrLog.rebuildUnlocked(c, lifter, exercise)
+    reconcileStoredRecordsUnlocked(c, pairs, raise = true)
 }
 
 private fun sessionStateUnlocked(c: SQLiteConnection, sessionId: String): Boolean? =
@@ -168,9 +182,11 @@ private fun sessionStateUnlocked(c: SQLiteConnection, sessionId: String): Boolea
     }
 
 /**
- * Changes a set's weight and/or reps (null keeps it) and recomputes its volume. Weight is the base
+ * Changes a set's weight and/or reps (null keeps it) and recomputes its volume, keeping its lighter
+ * reps' stored volume (at most their count x the new weight, [SetVolume]). Weight is the base
  * weight the lifter set: 0–200 lb (0 = bodyweight), less in a mode that adds load, so base plus the
- * mode's extra stays within 200 lb. Reps are 1–[MAX_EDIT_REPS]; to remove a set, delete it.
+ * mode's extra stays within 200 lb. Reps are 1–[MAX_EDIT_REPS], and raising them can't take full plus
+ * lighter reps past it; to remove a set, delete it.
  */
 suspend fun SwonalDatabase.editHistorySet(
     setLogId: String,
@@ -185,6 +201,9 @@ suspend fun SwonalDatabase.editHistorySet(
     if (reps != null && reps !in 1..MAX_EDIT_REPS) return@heldTx HistoryEditResult(HistoryEditStatus.INVALID)
     val set = liveSetUnlocked(c, setLogId) ?: return@heldTx HistoryEditResult(HistoryEditStatus.NOT_FOUND)
     if (set.sessionId in active) return@heldTx HistoryEditResult(HistoryEditStatus.IN_PROGRESS)
+    if (reps != null && reps > set.reps && reps + (set.assistedReps ?: 0).coerceAtLeast(0) > MAX_EDIT_REPS) {
+        return@heldTx HistoryEditResult(HistoryEditStatus.INVALID)
+    }
     // A mode that adds load (eccentric, chains, ...) caps the base weight as logging does: base
     // weight plus the mode's extra can't exceed 200 lb.
     if (weightLb != null && weightLb * (1.0 + Units.effectiveModifierPct(set.mode, set.modifierPct) / 100.0) > Units.MAX_WEIGHT_LB + 1e-6) {
@@ -196,7 +215,7 @@ suspend fun SwonalDatabase.editHistorySet(
     val nowMs = stampAfter(set.updatedAtMs)
     c.update(
         "UPDATE set_logs SET weight_lb = ?, reps_completed = ?, volume_lb = ?, updated_at_ms = ?, dirty_sync = 1 WHERE id = ?",
-        newWeight, newReps, volumeOf(newWeight, newReps), nowMs, setLogId
+        newWeight, newReps, SetVolume.volumeLb(newWeight, newReps, set.assistedReps, set.assistedVolumeLb), nowMs, setLogId
     )
     touchSessionUnlocked(c, set.sessionId, nowMs)
     rebuildPairsUnlocked(c, listOf(set.lifterId to set.exerciseId))
@@ -336,6 +355,3 @@ suspend fun SwonalDatabase.undoHistoryEdit(undo: HistoryUndo, activeSessionId: S
 
 /** Whether [sessionId] is a workout History hasn't deleted (false when there is no such workout). */
 internal fun isLiveWorkoutUnlocked(c: SQLiteConnection, sessionId: String): Boolean = sessionStateUnlocked(c, sessionId) == true
-
-/** Same rounding as logging a set. */
-private fun volumeOf(weightLb: Double, reps: Int): Double = kotlin.math.round(weightLb * reps * 10.0) / 10.0

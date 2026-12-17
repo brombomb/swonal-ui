@@ -22,8 +22,8 @@ import org.junit.jupiter.api.Test
 import java.util.Locale
 
 /**
- * The summary's awards card: its text ([awardsCardSections]), its time-limited load ([loadAwards]) and
- * what it shows once loaded ([awardsCardContent]).
+ * The summary's awards card: its text ([awardsCardSections]), the owner's streak for the header
+ * ([ownerStreakText]), its time-limited load ([loadAwards]) and what it shows once loaded ([awardsCardContent]).
  */
 class AwardsSummaryTextTest {
 
@@ -144,6 +144,40 @@ class AwardsSummaryTextTest {
             val s = awardsCardSections(listOf(big), owner.id, listOf(owner), "LB").single()
             assertEquals("+1,250 points · Score 12,345 after this workout", s.totals)
             assertEquals("1,000-week streak", s.streak)
+        } finally {
+            Locale.setDefault(saved)
+        }
+    }
+
+    @Test
+    fun `only the owner's section is marked as the owner's`() {
+        val sections = awardsCardSections(
+            listOf(lifter(owner.id, listOf(totalWeight)), lifter(partner.id, listOf(heavyHitter))),
+            owner.id, listOf(owner, partner), "LB"
+        )
+        assertEquals(listOf(true, false), sections.map { it.isOwner })
+    }
+
+    @Test
+    fun `the header's streak is the owner's, from the same read, even with nothing earned`() {
+        val lifters = listOf(lifter(owner.id, emptyList(), streak = 4), lifter(partner.id, listOf(heavyHitter), streak = 9))
+        assertEquals("4-week streak", ownerStreakText(lifters, owner.id))
+        assertEquals("9-week streak", ownerStreakText(lifters, partner.id))
+    }
+
+    @Test
+    fun `no streak, or an owner with no set in the workout, gives no header streak`() {
+        assertNull(ownerStreakText(listOf(lifter(owner.id, listOf(totalWeight), streak = 0)), owner.id))
+        assertNull(ownerStreakText(listOf(lifter(partner.id, listOf(heavyHitter), streak = 5)), owner.id))
+        assertNull(ownerStreakText(emptyList(), owner.id))
+        assertEquals("1,000-week streak", inArabicLocale { ownerStreakText(listOf(lifter(owner.id, emptyList(), streak = 1_000)), owner.id) })
+    }
+
+    private fun <T> inArabicLocale(block: () -> T): T {
+        val saved = Locale.getDefault()
+        return try {
+            Locale.setDefault(Locale.forLanguageTag("ar-EG"))
+            block()
         } finally {
             Locale.setDefault(saved)
         }

@@ -354,6 +354,9 @@ data class SetLog(
     val repsCompleted: Int = 0,
     val volumeLb: Double? = null,
     val rpe: Double? = null,
+    /** Lighter reps an assist gave the set, apart from [repsCompleted] ([SetVolume]); null = not measured. */
+    val assistedReps: Int? = null,
+    val assistedVolumeLb: Double? = null,
     /** The routine's plan for this set ([SetPlan]); null for a free lift or an older set. */
     val targetReps: Int? = null,
     val targetWeightLb: Double? = null,
@@ -568,7 +571,9 @@ data class DaemonHealth(
     @SerialName("maximum_resistance_lb") val maximumResistanceLb: Double? = null,
     // Whether the daemon holds button engages for a step load now (hold_button_engage); null from
     // daemons without the command, which ignore it.
-    @SerialName("step_load_hold") val stepLoadHold: Boolean? = null
+    @SerialName("step_load_hold") val stepLoadHold: Boolean? = null,
+    // Whether the daemon runs a combined mode ("chains+burnout"); null from daemons older than combined modes.
+    @SerialName("composite_modes") val compositeModes: Boolean? = null
 )
 
 @Serializable

@@ -46,6 +46,40 @@ describe('set_weight profile from the companion', () => {
     expect(msg.profile_mode).toBe('eccentric');
   });
 
+  it('accepts each combined mode in any case and forwards it in canonical lower case', async () => {
+    const sends: Array<[number, string, string]> = [
+      [31, 'eccentric+spotter', 'eccentric+spotter'],
+      [32, 'ECCENTRIC+BURNOUT', 'eccentric+burnout'],
+      [33, 'chains+spotter', 'chains+spotter'],
+      [34, ' Chains+Burnout ', 'chains+burnout'],
+      [35, 'smart_flex+spotter', 'smart_flex+spotter'],
+      [36, 'Smart_Flex+Burnout', 'smart_flex+burnout'],
+    ];
+    for (const [weightLb, profile, forwarded] of sends) {
+      const msg = await sendSetWeight(weightLb, profile);
+      expect(msg.type, profile).toBe('telemetry');
+      expect(msg.profile_mode, profile).toBe(forwarded);
+    }
+  });
+
+  it('refuses anything but the six exact combined modes', async () => {
+    const nearMisses = [
+      'standard+spotter',
+      'burnout+chains',
+      'spotter+burnout',
+      'chains+eccentric',
+      'bell_eccentric+spotter',
+      'chains+burnout+spotter',
+      'chains + burnout',
+      'chains+',
+    ];
+    for (const [i, profile] of nearMisses.entries()) {
+      const msg = await sendSetWeight(41 + i, profile);
+      expect(msg.type, profile).toBe('error');
+      expect(String(msg.message), profile).toContain('Invalid weight profile');
+    }
+  });
+
   it('refuses an unknown profile', async () => {
     const msg = await sendSetWeight(23, 'bogus');
     expect(msg.type).toBe('error');

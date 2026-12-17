@@ -35,7 +35,13 @@ async function makeUser(name: string, weightUnit: 'LB' | 'KG' = 'LB') {
   return user.id;
 }
 
-type SetSpec = [exercise: string, setNumber: number, weightLb: number, reps: number, opts?: { mode?: string; rpe?: number }];
+type SetSpec = [
+  exercise: string,
+  setNumber: number,
+  weightLb: number,
+  reps: number,
+  opts?: { mode?: string; rpe?: number; assistedReps?: number },
+];
 
 /** A session whose sets are logged 2 minutes apart, starting 3 minutes after `start`. */
 async function makeSession(
@@ -61,6 +67,7 @@ async function makeSession(
           volumeLb: weightLb * repsCompleted,
           mode: o?.mode ?? 'standard',
           rpe: o?.rpe ?? null,
+          assistedReps: o?.assistedReps ?? null,
           timestamp: new Date(start + (3 + i * 2) * 60_000),
         })),
       },
@@ -419,6 +426,37 @@ describe('MCP workout history (get_workout_history)', () => {
     expect(since.sessions).toHaveLength(2);
     const limited = await getWorkoutHistory({ userId: u, limit: 1 });
     expect(limited.sessions.map((s) => s.id)).toEqual([brokenS.id]);
+  });
+
+  it('lists the reps Spotter or Burnout lightened apart from full-weight reps', async () => {
+    const u = await makeUser('History Lighter Reps');
+    await makeSession(u, T0, [
+      ['bench', 1, 50, 8, { mode: 'chains+burnout', assistedReps: 12 }],
+      ['bench', 2, 50, 0, { mode: 'chains+burnout', assistedReps: 5 }],
+      ['bench', 3, 50, 10],
+      // Only the lighter reps the 500-rep cap leaves after the full reps count (setVolume clampAssistedReps).
+      ['bench', 4, 50, 495, { mode: 'burnout', assistedReps: 12 }],
+      ['bench', 5, 50, 500, { mode: 'burnout', assistedReps: 3 }],
+    ]);
+    const [s] = (await getWorkoutHistory({ userId: u })).sessions;
+    const sets = exerciseOf(s, 'Bench Press').sets;
+    expect(sets.map((x) => [x.reps, x.assistedReps])).toEqual([
+      [8, 12],
+      [0, 5],
+      [10, undefined],
+      [495, 5],
+      [500, undefined],
+    ]);
+    expect('assistedReps' in sets[2]).toBe(false);
+    // A set of lighter reps only still has reps: it isn't a 0-rep set.
+    expect(s.effort.zeroRepSets).toBe(0);
+    expect(s.effortSummary).not.toContain('logged with 0 reps');
+  });
+
+  it('explains lighter reps in its notes', async () => {
+    const u = await makeUser('History Lighter Reps Notes');
+    await makeSession(u, T0, [['bench', 1, 50, 8]]);
+    expect((await getWorkoutHistory({ userId: u })).notes.lighterReps).toContain('assistedReps');
   });
 
   it('shows weights in kg for a kg lifter (or when asked), and works over MCP', async () => {

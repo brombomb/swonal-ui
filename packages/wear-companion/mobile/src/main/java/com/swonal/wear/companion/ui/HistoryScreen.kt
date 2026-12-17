@@ -196,7 +196,10 @@ fun HistoryScreen(
                     }
                 }
             } else {
-                if (prs.isEmpty()) {
+                val validPrs = prs
+                    .filter { it.maxWeightLb > 0.0 && it.resolved1Rm > 0.0 }
+                    .sortedByDescending { it.resolved1Rm }
+                if (validPrs.isEmpty()) {
                     SwonalGlassCard {
                         Text(
                             text = "No personal records yet",
@@ -215,10 +218,15 @@ fun HistoryScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        items(prs, key = { it.id.ifBlank { it.exerciseId } }) { pr ->
-                            val title = pr.exerciseName?.takeIf { it.isNotBlank() }
+                        items(validPrs, key = { it.id.ifBlank { it.exerciseId } }) { pr ->
+                            val title = pr.resolvedExerciseName
                                 ?: exerciseNamesById[pr.exerciseId]
                                 ?: pr.exerciseId
+                            val subtitle = if (pr.maxReps > 0) {
+                                "${pr.maxWeightLb.toInt()} lb × ${pr.maxReps} reps"
+                            } else {
+                                "Max ${pr.maxWeightLb.toInt()} lb"
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -239,13 +247,13 @@ fun HistoryScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "${pr.maxWeightLb.toInt()} lb × ${pr.maxReps} reps",
+                                        text = subtitle,
                                         color = SwonalMobileColors.TextMuted,
                                         fontSize = 12.sp
                                     )
                                 }
                                 StatusPill(
-                                    text = "1RM ${pr.estimated1Rm.toInt()} LB",
+                                    text = "1RM ${pr.resolved1Rm.toInt()} LB",
                                     color = SwonalMobileColors.Emerald
                                 )
                             }

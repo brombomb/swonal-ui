@@ -1,4 +1,6 @@
 import { CoachSuggestedAction, DynamicMode, Exercise } from '../types';
+import { assistPart, label } from './modeCombos';
+import { isWeightMode, liveModeLabel, type ModePick } from './modePicks';
 import { dynamicModeDefaultPct, formatDisplayWeight, KG_TO_LB, safeBaseWeightLb, WeightUnit } from './units';
 import type { LogSetResult } from './setReps';
 
@@ -132,7 +134,7 @@ export function voiceActionLabel(action: CoachSuggestedAction, unit: WeightUnit)
   return action.label;
 }
 
-/** A voice mode as a tap sends it, with the modifier % it gets ([dynamicModeDefaultPct]). */
+/** A voice mode as heard, at its default % ([dynamicModeDefaultPct]): loads as the tap's pick (an assist adds none). */
 function voiceMode(voiceModeName: string | undefined): { mode: DynamicMode; modifierPct: number } {
   const mode = (voiceModeName ?? 'STANDARD').toLowerCase() as DynamicMode;
   return { mode, modifierPct: dynamicModeDefaultPct(mode) };
@@ -578,7 +580,9 @@ export interface VoiceActionHandlers {
   setTargetWeight: (weightLb: number, mode?: DynamicMode, modifierPct?: number) => boolean | void;
   setWeightEnabled: (enabled: boolean) => boolean | void;
   toggleWeight: () => boolean | void;
-  setWeightMode: (mode: DynamicMode, modifierPct?: number) => boolean | void;
+  // The coach pick from the shown mode (coachModePick): where modes combine, a weight mode (Standard included) keeps
+  // Spotter or Burnout and either turns on beside it. Returns the pick it sent, or false when nothing was sent.
+  setWeightMode: (mode: DynamicMode) => ModePick | false;
   stepRoutine: (delta: number) => StepRoutineResult | void;
   selectExercise: (exercise: Exercise) => boolean | void;
   skipRest: () => boolean | void;
@@ -695,10 +699,13 @@ export function executeCoachSuggestedAction(
       return `Target set to ${dispTarget} ${unitLabel}.`;
     }
     case 'set_mode': {
-      const { mode: rawMode, modifierPct } = voiceMode(action.mode);
-      if (handlers.setWeightMode(rawMode, modifierPct) === false) return VOICE_NOT_SENT_REPLY;
-      const modeName = rawMode.charAt(0).toUpperCase() + rawMode.slice(1);
-      return `Now in ${modeName}.`;
+      const rawMode = voiceMode(action.mode).mode;
+      const pick = handlers.setWeightMode(rawMode);
+      if (pick === false) return VOICE_NOT_SENT_REPLY;
+      // A weight mode that kept Spotter or Burnout on (where combining is available): say how to turn it off.
+      const kept = isWeightMode(rawMode) ? assistPart(pick.mode) : null;
+      if (kept) return `Now in ${label(pick.mode)}; tap the ${label(kept)} button to turn ${label(kept)} off.`;
+      return `Now in ${liveModeLabel(pick.mode)}.`;
     }
     case 'next_exercise': {
       return stepReply(handlers.stepRoutine(1), 'Moving on.');

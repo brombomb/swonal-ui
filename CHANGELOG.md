@@ -2,6 +2,91 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.39.0](https://github.com/brombomb/swonal-ui/compare/v2.38.0...v2.39.0) (2026-12-17)
+
+
+### New Features
+
+* **kiosk:** turn Spotter or Burnout on alongside Eccentric, Chains or Smart Flex ([#313](https://github.com/brombomb/swonal-ui/issues/313)) ([49c0e19](https://github.com/brombomb/swonal-ui/commit/49c0e19f993aba87113953e757c74f6fb70f5d0f))
+
+
+### Bug Fixes
+
+* **wear-companion,kiosk,server-app:** fix PR 0-rep/0-lb display and guards, share user profile colors, and drop manual Kiosk/API inputs ([#346](https://github.com/brombomb/swonal-ui/issues/346)) ([c89052b](https://github.com/brombomb/swonal-ui/commit/c89052be652804e49ea8ac8d0e9a4890acdbafd1))
+
+## [2.38.0](https://github.com/brombomb/swonal-ui/compare/v2.37.1...v2.38.0) (2026-12-17)
+
+
+### New Features
+
+* **kiosk:** add native Media3 ExoPlayer stage with pluggable MediaSource adapters ([#352](https://github.com/brombomb/swonal-ui/issues/352)) ([31d20c0](https://github.com/brombomb/swonal-ui/commit/31d20c0e2eaa97b35ff30aaad7edefdf3abffdb7))
+* **server-app:** align Server Settings tabs 1:1 with Kiosk Application Settings ([#350](https://github.com/brombomb/swonal-ui/issues/350)) ([b5c174e](https://github.com/brombomb/swonal-ui/commit/b5c174e4ab0ec87c36c10a2a5eddf4cf46befa7d))
+* **wear-companion:** add Swocial tab and /api/friends client to Android Mobile Companion ([#347](https://github.com/brombomb/swonal-ui/issues/347)) ([30f6716](https://github.com/brombomb/swonal-ui/commit/30f67165f425eb1d851ba9542c26e8504cc1d43c))
+
+
+### Bug Fixes
+
+* **server-app:** tighten Companion Web mobile footer height and improve Builder mobile readability ([#348](https://github.com/brombomb/swonal-ui/issues/348)) ([8e10c32](https://github.com/brombomb/swonal-ui/commit/8e10c32f2c16f106f48ee76fbd91aec1ef91cab0))
+* **wear-companion:** fix Watch APK push channel close at 3% and add adaptive launcher icons ([#345](https://github.com/brombomb/swonal-ui/issues/345)) ([3ac0ceb](https://github.com/brombomb/swonal-ui/commit/3ac0ceb32e18e6b6269b9d8659cf643536dd49ab))
+
+## [2.37.1](https://github.com/brombomb/swonal-ui/compare/v2.37.0...v2.37.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* deleted workouts stay out of MCP history, records and the exercise delete guard ([#340](https://github.com/brombomb/swonal-ui/issues/340)) ([fda1ec5](https://github.com/brombomb/swonal-ui/commit/fda1ec55d2d680671afa18915f82105997c0d374))
+* **kiosk:** use compact single-line lifting mode labels under weight dial to prevent UI jump ([#331](https://github.com/brombomb/swonal-ui/issues/331)) ([d996a94](https://github.com/brombomb/swonal-ui/commit/d996a945819906ca604ef3feef945465039e16fd))
+
+## [2.37.0](https://github.com/brombomb/swonal-ui/compare/v2.36.0...v2.37.0) (2026-12-16)
+
+
+### New Features
+
+* **daemon:** report the motor board's temperatures and fan in /health (read only) ([#337](https://github.com/brombomb/swonal-ui/issues/337)) ([efdce82](https://github.com/brombomb/swonal-ui/commit/efdce8297dfb4e8d36b38d2117541467f988efea))
+* **kiosk:** a clearer, livelier PR pop-up ([#336](https://github.com/brombomb/swonal-ui/issues/336)) ([c46f083](https://github.com/brombomb/swonal-ui/commit/c46f08323cf457f86f52642c8262c9cf0a47b292))
+* **kiosk:** an award pop-up that shows the medal you earned ([#342](https://github.com/brombomb/swonal-ui/issues/342)) ([7169027](https://github.com/brombomb/swonal-ui/commit/7169027850b9804c0947967942c84b7abd5f7573))
+* **kiosk:** new pop-up sounds, and pop-ups step aside when you lift ([#335](https://github.com/brombomb/swonal-ui/issues/335)) ([d12a09c](https://github.com/brombomb/swonal-ui/commit/d12a09cdff5e503c8e122f57da3a9d9ed4694cf4))
+* **kiosk:** polish the post-workout summary ([#333](https://github.com/brombomb/swonal-ui/issues/333)) ([2aa8016](https://github.com/brombomb/swonal-ui/commit/2aa80165d805c92774775f18b412b5418d601cbb))
+* **kiosk:** set an assistive mode on routine steps ([#309](https://github.com/brombomb/swonal-ui/issues/309)) ([b6141ab](https://github.com/brombomb/swonal-ui/commit/b6141ab24ea1d6363caf92656566696c2bebc0aa))
+* **kiosk:** Strength chart timeframes, one dot per day and a quieter selection ([#324](https://github.com/brombomb/swonal-ui/issues/324)) ([9cdb22c](https://github.com/brombomb/swonal-ui/commit/9cdb22cb02b5a2c1389aa3386287b998746b48ec))
+
+
+### Bug Fixes
+
+* **daemon:** a second handle press while a held press confirms its disengage no longer faults ([#338](https://github.com/brombomb/swonal-ui/issues/338)) ([e8bf93f](https://github.com/brombomb/swonal-ui/commit/e8bf93f6708e22ddbd925a7e7927c1472c315b99))
+* **daemon:** shield the supervisor and daemon from the low-memory killer and rotate daemon.log while the daemon runs ([#255](https://github.com/brombomb/swonal-ui/issues/255)) ([38fa895](https://github.com/brombomb/swonal-ui/commit/38fa8958083ce89b26f6f4f4b303324525b62a99))
+* **kiosk,scripts:** add on-demand daemon sync, boot root retries, and Magisk SU persistence ([#328](https://github.com/brombomb/swonal-ui/issues/328)) ([eca6eda](https://github.com/brombomb/swonal-ui/commit/eca6eda5a680cfac6767da9f0ecc037491410e2d))
+* **kiosk:** stage SQLite backups off FUSE, move export to Admin, and add on-device restore ([#330](https://github.com/brombomb/swonal-ui/issues/330)) ([e530983](https://github.com/brombomb/swonal-ui/commit/e530983c3b1da0b455bd100e6457fe1a62cd8abc))
+
+## [2.36.0](https://github.com/brombomb/swonal-ui/compare/v2.35.0...v2.36.0) (2026-12-15)
+
+
+### New Features
+
+* **server-app:** Spotter or Burnout with a weight mode on the web kiosk and Companion ([#311](https://github.com/brombomb/swonal-ui/issues/311)) ([61fb393](https://github.com/brombomb/swonal-ui/commit/61fb393b1894f0baf259c77deceb734c765f1680))
+
+
+### Bug Fixes
+
+* **daemon:** write a safe profile at bring-up and check firmware on a warm restart ([#272](https://github.com/brombomb/swonal-ui/issues/272)) ([952f72f](https://github.com/brombomb/swonal-ui/commit/952f72f0778402d088125dc8270e76afccb39d26))
+
+## [2.35.0](https://github.com/brombomb/swonal-ui/compare/v2.34.2...v2.35.0) (2026-12-15)
+
+
+### New Features
+
+* **companion:** move muscle readiness into History ([#283](https://github.com/brombomb/swonal-ui/issues/283)) ([529bc85](https://github.com/brombomb/swonal-ui/commit/529bc8588aad449a986112f3f3500ccd814e44f5))
+* **daemon:** combine Spotter or Burnout with Eccentric, Chains or Smart Flex ([#306](https://github.com/brombomb/swonal-ui/issues/306)) ([c1cb7bd](https://github.com/brombomb/swonal-ui/commit/c1cb7bd638e8da2c11ceea716b28573e81d5ae8b))
+* **daemon:** hold handle-button engages while an app says a step load is pending ([#238](https://github.com/brombomb/swonal-ui/issues/238)) ([6138b76](https://github.com/brombomb/swonal-ui/commit/6138b760dad3145d9868e73a870db42e7b2dcfae))
+* **kiosk:** tap the speaker icon to mute, and keep the volume you set ([#291](https://github.com/brombomb/swonal-ui/issues/291)) ([00f5704](https://github.com/brombomb/swonal-ui/commit/00f5704f0918187bb014ba2ec2d83418ef919307))
+* **kiosk:** understand combined Spotter/Burnout modes ([#307](https://github.com/brombomb/swonal-ui/issues/307)) ([b2f6493](https://github.com/brombomb/swonal-ui/commit/b2f6493d37438ed51f91d9a904b4345e76502799))
+
+
+### Bug Fixes
+
+* **kiosk:** leave Stock Tonal's motor service to the mode switch when re-enabling Stock Tonal ([#245](https://github.com/brombomb/swonal-ui/issues/245)) ([eecffb2](https://github.com/brombomb/swonal-ui/commit/eecffb2dde73e39fac1674e43ae41dc21e5ff2e8))
+* **server-app:** send a refused step load once the weight is off in home-server mode ([#279](https://github.com/brombomb/swonal-ui/issues/279)) ([8810ee7](https://github.com/brombomb/swonal-ui/commit/8810ee7a1f923545881916319211380dd3333442))
+
 ## [2.34.2](https://github.com/brombomb/swonal-ui/compare/v2.34.1...v2.34.2) (2026-12-14)
 
 

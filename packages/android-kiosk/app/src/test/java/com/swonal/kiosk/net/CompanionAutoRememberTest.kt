@@ -96,6 +96,11 @@ class CompanionAutoRememberTest {
         awaitTrue("Auto-Adjust saved") { runBlocking { repo.localEngine.getAutoAdjustWeights("u-alex") } == on }
     }
 
+    private fun firstSetOnly(on: Boolean) {
+        assertEquals(true, repo.setAutoAdjustFirstSetOnly(on, "u-alex"))
+        assertEquals(on, repo.isAutoAdjustFirstSetOnly("u-alex"))
+    }
+
     /**
      * A session for Alex, the kiosk showing the seated row in Free Lift (what it shows while a Companion runs a
      * routine on it), and one lift of [reps] at 50 lb in standard, released: the session's id.
@@ -164,6 +169,50 @@ class CompanionAutoRememberTest {
         settleSaves()
         // Adjusted once (50 -> 45), not again from that (-> 40.5): no newer lift was seen on the kiosk
         assertEquals(45.0, savedPref("u-alex", ROW, ExercisePref.routineScope(10))?.weightLb)
+    }
+
+    @Test
+    fun `with First Set Only, a Companion's first AUTO set adjusts and a later one doesn't`() {
+        autoAdjust(true)
+        firstSetOnly(true)
+        val sessionId = companionRowLifted(reps = 8)
+        val auto = """{"targetReps":10,"mode":"standard","modifierPct":0}"""
+        assertEquals(201, postSet(sessionId, reps = 8, autoStep = auto))
+        awaitTrue("AUTO weight saved") { savedPref("u-alex", ROW, ExercisePref.routineScope(10))?.weightLb == 45.0 }
+        // Set 2 lifted on the kiosk, 12 of 10: not the exercise's first logged set, so no adjustment from it
+        frame(on = true)
+        frame(on = true, reps = 12)
+        frame(on = false)
+        assertEquals(201, postSet(sessionId, reps = 12, autoStep = auto, setNumber = 2))
+        settleSaves()
+        // Set 2's lift was seen: it is their Free Lift weight on the row now
+        assertEquals(12, savedPref("u-alex", ROW, ExercisePref.SCOPE_FREE_LIFT)?.lastReps)
+        assertEquals(45.0, savedPref("u-alex", ROW, ExercisePref.routineScope(10))?.weightLb)
+        assertEquals(8, savedPref("u-alex", ROW, ExercisePref.routineScope(10))?.lastReps)
+    }
+
+    @Test
+    fun `with First Set Only, a Companion's first AUTO set logged with no lift on the kiosk uses up the adjustment`() {
+        autoAdjust(true)
+        firstSetOnly(true)
+        val sessionId = runBlocking {
+            val session = repo.localEngine.createSession("u-alex", null)
+            repo.refreshAppState()
+            session.id
+        }
+        frame(on = false)
+        val auto = """{"targetReps":10,"mode":"standard","modifierPct":0}"""
+        // Set 1: reps entered on the phone, nothing lifted on the kiosk
+        assertEquals(201, postSet(sessionId, reps = 8, autoStep = auto))
+        // Set 2 lifted on the kiosk, 12 of 10: not the exercise's first logged set, so its AUTO weight stays unset
+        frame(on = true)
+        frame(on = true, reps = 12)
+        frame(on = false)
+        assertEquals(201, postSet(sessionId, reps = 12, autoStep = auto, setNumber = 2))
+        settleSaves()
+        // Set 2's lift was seen: it is their Free Lift weight on the row now
+        assertEquals(12, savedPref("u-alex", ROW, ExercisePref.SCOPE_FREE_LIFT)?.lastReps)
+        assertNull(savedPref("u-alex", ROW, ExercisePref.routineScope(10)))
     }
 
     @Test

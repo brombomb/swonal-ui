@@ -2,6 +2,7 @@ package com.swonal.wear.companion.net
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class MobileCompanionClientTest {
@@ -17,6 +18,18 @@ class MobileCompanionClientTest {
             assertFalse(client.switchUser(""))
         } finally {
             client.close()
+        }
+    }
+
+    @Test
+    fun `VALID_PROFILES lists the six combined modes and no other combination`() {
+        val combined = listOf(
+            "eccentric+spotter", "eccentric+burnout", "chains+spotter", "chains+burnout",
+            "smart_flex+spotter", "smart_flex+burnout",
+        )
+        for (mode in combined) assertTrue(mode in MobileCompanionClient.VALID_PROFILES, mode)
+        for (mode in listOf("standard+spotter", "spotter+burnout", "chains+eccentric", "bell_eccentric+spotter")) {
+            assertFalse(mode in MobileCompanionClient.VALID_PROFILES, mode)
         }
     }
 
