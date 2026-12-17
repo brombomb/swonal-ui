@@ -990,7 +990,7 @@ def _rx_transport_factory(rx: _RxOrder, base: Callable[[str], Any]) -> Callable[
     return factory
 
 
-def _profile_echo_fields(payload: Optional[bytes]) -> Optional[dict]:
+def _profile_fields(payload: Optional[bytes]) -> Optional[dict]:
     """Base and peak (lb) of a 24-byte resistance profile, as swolectl encodes it (twelve
     little-endian uint16: base, eccentric and ROM modifiers first, all in 0.1 lb), or None."""
     if payload is None or len(payload) != PROFILE_ECHO_LEN:
@@ -1005,14 +1005,19 @@ class _ProfileEchoTracker:
     The profile write (0x0013) has no acknowledgement: swolectl's configure_resistance records
     the profile as configured once its bytes are written. Upstream swolectl's protocol notes say
     the board answers each write with an echo of the 24-byte profile; this compares that echo,
-    byte for byte, with the latest write on the link:
+    byte for byte, with the latest write on the link, recorded as that write starts (so a write
+    that then fails stays the latest write attempted):
 
     - ``confirmed``: the newest echo equals the latest write.
     - ``mismatch``: the newest echo decodes (24 bytes) but equals neither the latest write nor
-      any of the PROFILE_ECHO_HISTORY writes before it on this link. Logged as a warning.
-    - ``unknown``: no echo since the latest write, no write on this link yet, or an echo that
-      doesn't decode (not 24 bytes). An echo equal to an earlier write (one still on its way
-      when the latest went out) leaves the state as it was.
+      any of the PROFILE_ECHO_HISTORY earlier different profiles written on this link (a
+      re-sent profile counts once). Logged as a warning once
+      per write; a later echo that equals the write confirms it.
+    - ``unknown``: no echo since the latest write, no write on this link yet, a write whose
+      bytes aren't known (note_unknown_write()), or an echo that doesn't decode (not 24 bytes).
+
+    An echo equal to one of the earlier writes (still on its way when the latest went out) says
+    nothing of the latest: it is ignored, and isn't the "newest echo" above.
 
     Report only: nothing is refused for any state, because the echo format has never been
     checked on a Tonal by this project (DECISIONS.md section 13). What it can't tell: a write the
@@ -1021,7 +1026,8 @@ class _ProfileEchoTracker:
     latest one confirms the latest.
 
     note_sent() runs on the event loop, note_echo() on swolectl's reader thread: both under
-    one lock. Reset for each new controller (a new link).
+    one lock. Reset when the link is retired (lost, or released to Stock mode), so a new link
+    starts from nothing; a re-init on the same live link keeps its earlier writes.
     """
 
     def __init__(self) -> None:
@@ -1031,6 +1037,7 @@ class _ProfileEchoTracker:
         self._state = PROFILE_ECHO_UNKNOWN
         self._echo: Optional[bytes] = None
         self._echo_ts: Optional[float] = None  # monotonic
+        self._mismatch_warned = False  # a mismatch was reported for the latest write
 
     def reset(self) -> None:
         with self._lock:
@@ -1039,36 +1046,47 @@ class _ProfileEchoTracker:
             self._state = PROFILE_ECHO_UNKNOWN
             self._echo = None
             self._echo_ts = None
+            self._mismatch_warned = False
+
+    def _new_write_locked(self, payload: Optional[bytes]) -> None:
+        if self._sent is not None and self._sent != payload:
+            self._earlier.append(self._sent)
+        self._sent = payload
+        self._state = PROFILE_ECHO_UNKNOWN
+        self._mismatch_warned = False
 
     def note_sent(self, payload: bytes) -> None:
-        """A profile write is about to go out: until its echo comes, the state is unknown.
-        Called before the write, so an echo decoded before the write call returns still counts."""
+        """A profile write is about to go out: until its echo comes, the state is unknown (an
+        earlier write's confirmation or mismatch never carries over to it). Called before the
+        write, so an echo decoded before the write call returns still counts."""
         with self._lock:
-            if self._sent is not None and self._sent != payload:
-                self._earlier.append(self._sent)
-            self._sent = bytes(payload)
-            self._state = PROFILE_ECHO_UNKNOWN
+            self._new_write_locked(bytes(payload))
+
+    def note_unknown_write(self) -> None:
+        """A write whose profile bytes aren't known (a weight-only or mode-name controller call)
+        is about to go out: nothing can be compared until the next known write."""
+        with self._lock:
+            self._new_write_locked(None)
 
     def note_echo(self, payload: bytes) -> Tuple[bool, Optional[bytes]]:
-        """Record an echo. Returns whether it newly reports a mismatch and the write it was
-        compared with, so the caller logs outside the lock."""
+        """Record an echo. Returns whether it is the first mismatch for the latest write and the
+        write it was compared with, so the caller logs outside the lock."""
         echo = bytes(payload)
         with self._lock:
-            previous_state, previous_echo = self._state, self._echo
+            sent = self._sent
+            if len(echo) == PROFILE_ECHO_LEN and echo != sent and echo in self._earlier:
+                return False, sent  # an echo of an earlier write: says nothing of the latest
             self._echo = echo
             self._echo_ts = time.monotonic()
-            sent = self._sent
             if len(echo) != PROFILE_ECHO_LEN or sent is None:
                 self._state = PROFILE_ECHO_UNKNOWN
             elif echo == sent:
                 self._state = PROFILE_ECHO_CONFIRMED
-            elif echo in self._earlier:
-                pass  # an echo of an earlier write, still on its way: says nothing of the latest
             else:
                 self._state = PROFILE_ECHO_MISMATCH
-            new_mismatch = self._state == PROFILE_ECHO_MISMATCH and (
-                previous_state != PROFILE_ECHO_MISMATCH or previous_echo != echo
-            )
+            new_mismatch = self._state == PROFILE_ECHO_MISMATCH and not self._mismatch_warned
+            if new_mismatch:
+                self._mismatch_warned = True
             return new_mismatch, sent
 
     @property
@@ -1085,10 +1103,10 @@ class _ProfileEchoTracker:
             # Report only: no state refuses an engage (see _ProfileEchoTracker).
             "enforced": False,
             "sent_hex": sent.hex() if sent is not None else None,
-            "sent": _profile_echo_fields(sent),
+            "sent": _profile_fields(sent),
             "echo_hex": echo.hex() if echo is not None else None,
-            "echo": _profile_echo_fields(echo),
-            "echo_age_sec": (
+            "echo": _profile_fields(echo),
+            "echo_age_s": (
                 round(time.monotonic() - echo_ts, 1) if echo_ts is not None else None
             ),
         }
@@ -2091,12 +2109,18 @@ class MotorBridge:
 
     def _record_profile_echo(self, payload: bytes) -> None:
         """Reader thread: compare a 0x1023 profile echo with the latest profile write (report
-        only, see _ProfileEchoTracker). A mismatch is logged as a warning once per echo that
-        differs from the last one."""
+        only, see _ProfileEchoTracker). A mismatch is logged as a warning once per write. Never
+        raises: an exception here would end swolectl's reader."""
+        try:
+            self._record_profile_echo_unguarded(payload)
+        except Exception as exc:
+            logger.error("Motor board profile echo (0x1023) not recorded: %s", exc)
+
+    def _record_profile_echo_unguarded(self, payload: bytes) -> None:
         new_mismatch, sent = self._profile_echo.note_echo(payload)
         if new_mismatch:
-            echo_fields = _profile_echo_fields(payload) or {}
-            sent_fields = _profile_echo_fields(sent) or {}
+            echo_fields = _profile_fields(payload) or {}
+            sent_fields = _profile_fields(sent) or {}
             logger.warning(
                 "Motor board profile echo (0x1023) does not match the profile sent: echo %s "
                 "(base %s lb, peak %s lb), sent %s (base %s lb, peak %s lb). Report only: "
@@ -2110,16 +2134,23 @@ class MotorBridge:
             )
 
     def _note_profile_sent(self, profile: Any) -> None:
-        """A swolectl ResistanceProfile is about to be written: its echo is compared with it."""
-        encode = getattr(profile, "encode", None)
-        if not callable(encode):
+        """A profile write is about to go out: a swolectl ResistanceProfile's echo is compared
+        with its bytes. Anything else (a weight only, a mode-name call) leaves nothing to compare
+        until the next profile write. Never raises: it must not stop the write. On a read-only
+        link swolectl refuses every profile write before it is sent, so nothing is recorded."""
+        if not self._motor_commands_allowed():
             return
-        try:
-            payload = encode()
-        except ValueError:
-            return  # values that don't fit: swolectl's write raises the same, so nothing goes out
+        payload = None
+        encode = getattr(profile, "encode", None)
+        if callable(encode):
+            try:
+                payload = encode()
+            except Exception:  # e.g. values that don't fit: swolectl's write raises it too
+                payload = None
         if isinstance(payload, (bytes, bytearray)):
             self._profile_echo.note_sent(bytes(payload))
+        else:
+            self._profile_echo.note_unknown_write()
 
     def profile_echo_status(self) -> dict:
         """/health ``profile_echo``: the board's last profile echo against the latest profile
@@ -2935,16 +2966,14 @@ class MotorBridge:
         write was unconfirmed, before or after the profile write and a re-sent disengage wasn't
         confirmed, that DisengageNotConfirmedError is raised instead."""
         expected_fw = self.config.get("serial", {}).get("expected_firmware", "5.2.18.0")
-        if self._frame_callback_ctrl is not self._controller:
-            # A new link: what the old one's writes and echoes were says nothing of this one.
-            # Before the bring-up's profile write below, the first write on the link.
-            self._profile_echo.reset()
-            if hasattr(self._controller, "add_frame_callback") and callable(
-                self._controller.add_frame_callback
-            ):
-                # Once per controller: re-init on the same live controller must not add it again.
-                self._controller.add_frame_callback(self._on_swolectl_frame)
-                self._frame_callback_ctrl = self._controller
+        if (
+            self._frame_callback_ctrl is not self._controller
+            and hasattr(self._controller, "add_frame_callback")
+            and callable(self._controller.add_frame_callback)
+        ):
+            # Once per controller: re-init on the same live controller must not add it again.
+            self._controller.add_frame_callback(self._on_swolectl_frame)
+            self._frame_callback_ctrl = self._controller
         await self.poll_arm_sensors()
 
         announcement = getattr(self._controller, "last_announcement", None)
@@ -3483,6 +3512,7 @@ class MotorBridge:
                 from swolectl.messages import ResistanceMode, ResistanceProfile
             except ImportError:
                 # As set_weight does: a controller without swolectl's messages takes the weight.
+                self._note_profile_sent(weight_lb)
                 await _finish_even_if_cancelled(_invoke_controller(configure, weight_lb))
                 full_profile = False  # a weight only, no mode: the board's profile stays
             else:
@@ -3490,6 +3520,7 @@ class MotorBridge:
                 self._note_profile_sent(profile)
                 await _finish_even_if_cancelled(_invoke_controller(configure, profile))
         else:
+            self._note_profile_sent(None)
             await _finish_even_if_cancelled(
                 _invoke_controller(set_profile, weight_lb=weight_lb, mode="standard", modifier_pct=0)
             )
@@ -3717,12 +3748,14 @@ class MotorBridge:
                         if assist is not None:  # never half a combined mode
                             raise ValueError(f"Unsupported resistance profile: {profile}") from None
                         # A weight only, no mode: it doesn't replace the board's profile.
+                        self._note_profile_sent(self.target_weight_lb)
                         await _finish_even_if_cancelled(
                             _invoke_controller(
                                 self._controller.configure_resistance, self.target_weight_lb
                             )
                         )
                 elif hasattr(self._controller, "set_profile") and callable(self._controller.set_profile):
+                    self._note_profile_sent(None)
                     await _finish_even_if_cancelled(
                         _invoke_controller(
                             self._controller.set_profile,
@@ -6131,8 +6164,11 @@ class MotorBridge:
 
     def _retire_link_stops(self, why: str) -> bool:
         """The controller is being retired (link loss, release_port()): results of loop stops
-        sent on it no longer count, and one still in flight is cancelled. True if one was."""
+        sent on it no longer count, and one still in flight is cancelled. True if one was. The
+        board's profile echo is no longer known either (/health reports unknown until the next
+        bring-up writes a profile on a new link)."""
         self._link_gen += 1
+        self._profile_echo.reset()
         self._loop_stop_failures = 0
         cancelled = self._abandon_loop_stop()
         if cancelled:

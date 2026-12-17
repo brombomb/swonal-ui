@@ -2749,8 +2749,26 @@ def test_profile_echo_tracker_compares_the_echo_with_the_latest_write():
 
     assert tracker.note_echo(_basic(150.0)) == (True, _basic(50.0))
     assert tracker.state == "mismatch"
-    assert tracker.note_echo(_basic(150.0)) == (False, _basic(50.0))  # warned once per echo
+    assert tracker.note_echo(_basic(150.0)) == (False, _basic(50.0))  # warned once per write
+    assert tracker.note_echo(_basic(160.0)) == (False, _basic(50.0))  # even for another echo
     assert tracker.state == "mismatch"
+    tracker.note_echo(_basic(50.0))  # a later echo of the write confirms it
+    assert tracker.state == "confirmed"
+
+    tracker.note_sent(_basic(60.0))
+    assert tracker.state == "unknown"  # the earlier write's state doesn't carry over
+    assert tracker.note_echo(_basic(150.0)) == (True, _basic(60.0))  # a new write warns again
+    assert tracker.state == "mismatch"
+    assert tracker.note_echo(_basic(20.0)) == (False, _basic(60.0))  # earlier: no new warning
+    assert tracker.state == "mismatch"
+    assert tracker.snapshot()["echo_hex"] == _basic(150.0).hex()  # an earlier write's is ignored
+    tracker.note_sent(_basic(50.0))  # back to a weight sent before
+    assert tracker.state == "unknown"
+    tracker.note_echo(_basic(50.0))
+    assert tracker.state == "confirmed"
+    tracker.note_echo(_basic(60.0))  # a late echo of an earlier write after the confirmation
+    assert tracker.state == "confirmed"
+    assert tracker.snapshot()["echo_hex"] == _basic(50.0).hex()  # still the confirming echo
 
     tracker.note_echo(b"\x01\x02\x03")  # doesn't decode as a profile
     assert tracker.state == "unknown"
@@ -2760,22 +2778,28 @@ def test_profile_echo_tracker_compares_the_echo_with_the_latest_write():
     assert snapshot["sent_hex"] == _basic(50.0).hex()
     assert snapshot["sent"] == {"base_lb": 50.0, "peak_lb": 50.0}
     assert snapshot["echo_hex"] == "010203" and snapshot["echo"] is None
-    assert isinstance(snapshot["echo_age_sec"], float)
+    assert isinstance(snapshot["echo_age_s"], float)
+
+    tracker.note_unknown_write()  # a write whose bytes aren't known
+    assert tracker.state == "unknown"
+    assert tracker.note_echo(_basic(50.0)) == (False, None)  # nothing to compare it with
+    assert tracker.state == "unknown"
+    assert tracker.snapshot()["sent_hex"] is None
 
     tracker.reset()
     snapshot = tracker.snapshot()
     assert snapshot["state"] == "unknown"
     assert snapshot["sent_hex"] is None and snapshot["echo_hex"] is None
-    assert snapshot["echo_age_sec"] is None
+    assert snapshot["echo_age_s"] is None
 
 
-def test_profile_echo_fields_include_the_modifiers_in_the_peak():
+def test_profile_fields_include_the_modifiers_in_the_peak():
     chains = ResistanceProfile.for_mode(40.0, ResistanceMode.CHAINS, intensity_percent=50.0)
-    assert motor_bridge_mod._profile_echo_fields(chains.encode()) == {
+    assert motor_bridge_mod._profile_fields(chains.encode()) == {
         "base_lb": 40.0,
         "peak_lb": 60.0,
     }
-    assert motor_bridge_mod._profile_echo_fields(b"\x00" * 23) is None
+    assert motor_bridge_mod._profile_fields(b"\x00" * 23) is None
 
 
 async def test_the_echo_of_the_weight_sent_confirms_it(monkeypatch):
@@ -2887,8 +2911,120 @@ def test_health_reports_the_profile_echo(monkeypatch):
         echo = client.get("/health").json()["profile_echo"]
         assert echo["state"] == "unknown" and echo["enforced"] is False
         assert echo["sent"] == {"base_lb": MIN_LB, "peak_lb": MIN_LB}
-        assert echo["echo"] is None and echo["echo_age_sec"] is None
+        assert echo["echo"] is None and echo["echo_age_s"] is None
         _echo(made[0], _basic(MIN_LB))
         echo = client.get("/health").json()["profile_echo"]
         assert echo["state"] == "confirmed"
         assert echo["echo_hex"] == _basic(MIN_LB).hex()
+
+
+async def test_an_echo_that_comes_before_the_write_call_returns_confirms_it(monkeypatch, caplog):
+    """swolectl's reader thread can decode the echo while the write call is still returning: it
+    still answers that write. With the echo confirmed, an engage logs no echo warning."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    board = ProfileBoard("board", [])
+    bridge = MotorBridge(_config(), controller=board)
+    await bridge.initialize()
+    try:
+        board.on_configure = lambda: _echo(bridge, _basic(70.0))  # before the write applies
+        await bridge.set_target_weight(70.0)
+        assert bridge.profile_echo_status()["state"] == "confirmed"
+        with caplog.at_level("WARNING", logger="tonal-daemon"):
+            await bridge.enable_resistance()
+            assert bridge.weight_enabled is True
+            assert "profile echo" not in caplog.text
+        await bridge.disable_resistance()
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_a_write_whose_profile_bytes_are_unknown_leaves_nothing_to_compare():
+    """A weight-only or mode-name controller call (no swolectl profile), or a profile that can't
+    be encoded: the echo state is unknown until the next profile write, never a stale one."""
+    board = ProfileBoard("board", [])
+    bridge = MotorBridge(_config(), controller=board)
+
+    class _Unencodable:
+        def encode(self):
+            raise RuntimeError("cannot encode")
+
+    for written in (12.5, None, _Unencodable()):
+        bridge._note_profile_sent(ResistanceProfile.for_mode(40.0, ResistanceMode.BASIC))
+        _echo(bridge, _basic(40.0))
+        assert bridge.profile_echo_status()["state"] == "confirmed"
+        bridge._note_profile_sent(written)
+        status = bridge.profile_echo_status()
+        assert status["state"] == "unknown" and status["sent_hex"] is None
+        _echo(bridge, _basic(12.5))
+        assert bridge.profile_echo_status()["state"] == "unknown"
+
+
+class _CallbackBoard(ProfileBoard):
+    """A ProfileBoard that, like swolectl, takes frame callbacks: its echoes reach the bridge
+    only through the callback the bring-up registered."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.callbacks: list = []
+
+    def add_frame_callback(self, callback):
+        self.callbacks.append(callback)
+
+    def echo(self, payload: bytes) -> None:
+        frame = SimpleNamespace(
+            message_type=motor_bridge_mod.MSG_PROFILE_ECHO, payload=payload, source=1
+        )
+        for callback in list(self.callbacks):
+            callback(frame)
+
+
+async def test_a_re_init_on_the_same_link_keeps_its_earlier_writes(monkeypatch):
+    """Switch to Custom Mode on the live link writes the minimum again; a late echo of the
+    lifter's weight sent before it is an earlier write's echo there, not a mismatch."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    board = _CallbackBoard("board", [])
+    bridge = MotorBridge(_config(), controller=board)
+    await bridge.initialize()
+    try:
+        assert board.callbacks.count(bridge._on_swolectl_frame) == 1
+        await bridge.set_target_weight(100.0)
+        board.echo(_basic(100.0))
+        assert bridge.profile_echo_status()["state"] == "confirmed"
+        await bridge.initialize()
+        assert board.callbacks.count(bridge._on_swolectl_frame) == 1  # registered once
+        status = bridge.profile_echo_status()
+        assert status["state"] == "unknown" and status["sent_hex"] == _basic(MIN_LB).hex()
+        board.echo(_basic(100.0))  # the late echo of the lifter's weight
+        assert bridge.profile_echo_status()["state"] == "unknown"
+        board.echo(_basic(MIN_LB))
+        assert bridge.profile_echo_status()["state"] == "confirmed"
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_a_lost_link_reports_the_profile_echo_unknown(monkeypatch):
+    """While the link is down (and in Stock mode) the board's profile is not known: /health
+    reports no write and no echo instead of the old link's confirmation."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    board = _CallbackBoard("board", [])
+    bridge = MotorBridge(_config(), controller=board)
+    await bridge.initialize()
+    try:
+        board.echo(_basic(MIN_LB))
+        assert bridge.profile_echo_status()["state"] == "confirmed"
+        board.break_link()
+        assert await _wait_for(lambda: bridge._link_lost), "link loss not detected"
+        status = bridge.profile_echo_status()
+        assert status["state"] == "unknown"
+        assert status["sent_hex"] is None and status["echo_hex"] is None
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_a_read_only_link_records_no_profile_write():
+    """swolectl refuses every profile write on a read-only link before it is sent: /health must
+    not report one as the latest write."""
+    board = ProfileBoard("board", [])
+    bridge = MotorBridge(_config(allow_motor_commands=False), controller=board)
+    bridge._note_profile_sent(ResistanceProfile.for_mode(50.0, ResistanceMode.BASIC))
+    assert bridge.profile_echo_status()["sent_hex"] is None
