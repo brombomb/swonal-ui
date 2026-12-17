@@ -527,6 +527,47 @@ class ModePillsRepositoryTest {
     }
 
     @Test
+    fun `a frame arriving during a pick is serialized with modeShownUnsent`() = withRepo {
+        readHealth(COMPOSITE_HEALTH) { it.compositeModesSupported }
+        socketRefused.set(true)
+        daemonSocket.getAndSet(null)!!.close(1001, "daemon restarting")
+        withTimeout(AWAIT_MS) { while (repo.localDaemon.connected.value) delay(10) }
+        daemonShows("chains", 40)
+
+        val frameStarted = java.util.concurrent.CountDownLatch(1)
+        val frameFinished = AtomicBoolean(false)
+        val frameThreadRef = AtomicReference<Thread?>(null)
+        repo.beforeSetWeightForTest = {
+            repo.beforeSetWeightForTest = null
+            val t = Thread {
+                frameStarted.countDown()
+                repo.handleLocalTelemetryFrame(
+                    TelemetryFrame(weightEnabled = false, targetWeightLb = 50.0, profileMode = "chains", modifierPct = 40)
+                )
+                frameFinished.set(true)
+            }
+            frameThreadRef.set(t)
+            t.start()
+            frameStarted.await()
+            // Because changeMode holds telemetryLock, the frame cannot overtake it and clear modeShownUnsent mid-pick.
+            Thread.sleep(50)
+            assertFalse(frameFinished.get())
+        }
+
+        repo.setAssist("spotter")
+        frameThreadRef.get()!!.join(AWAIT_MS)
+        assertTrue(frameFinished.get())
+        // The frame ran after changeMode finished, so the daemon's real mode is shown.
+        assertEquals("chains", repo.telemetryFlow.value.profileMode)
+
+        socketRefused.set(false)
+        withTimeout(CONNECT_MS) { while (!repo.localDaemon.connected.value || daemonSocket.get() == null) delay(20) }
+        repo.setAssist("spotter")
+        awaitWeightSends(1)
+        assertEquals(listOf("chains+spotter 40%"), weightSends())
+    }
+
+    @Test
     fun `while the kiosk is locked no pill or Enable Spotter sends anything`() = withRepo {
         readHealth(COMPOSITE_HEALTH) { it.compositeModesSupported }
         daemonShows("chains", 40)

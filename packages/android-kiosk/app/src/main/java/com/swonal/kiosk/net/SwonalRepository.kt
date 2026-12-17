@@ -5986,14 +5986,12 @@ class SwonalRepository(
      * shown, but never sent. A repeat [setAssist] of that mode sends it again instead of taking it as on already.
      * A pick a link carried clears it, and so does any telemetry frame (the daemon's own mode is shown then); a
      * refused pick, which shows nothing, leaves it. Other weight sends don't touch it: at worst one more send of
-     * the mode shown, as every tap was before combined modes.
+     * the mode shown, as every tap was before combined modes. Guarded by [telemetryLock].
      */
-    @Volatile
     private var modeShownUnsent: String? = null
 
     private fun changeMode(mode: String, toggle: Boolean) {
         if (_uiStateFlow.value.authRequired) return
-        val current = _telemetryFlow.value
         val norm = mode.lowercase(Locale.US)
         if (Units.isExperimentalMode(norm) && !prefs.experimentalModesEnabled) {
             _effectsFlow.tryEmit(
@@ -6001,28 +5999,36 @@ class SwonalRepository(
             )
             return
         }
-        val shown = current.profileMode.lowercase(Locale.US)
-        val combined = ModePills.next(shown, norm, toggle)
-        // A combined mode shown (normally one the daemon took, though its /health didn't say so; for a frame, one
-        // just sent and not yet answered) lets the picks combine too.
-        val canCombine = _uiStateFlow.value.compositeModesSupported || ModeCombos.isComposite(shown)
-        // Not confirmed (perhaps a read failed just after a restart): read /health again so a later pick can combine.
-        if (!canCombine && combined != null && ModeCombos.isComposite(combined)) scope.launch { refreshDaemonHealth() }
-        // Can't combine (not confirmed, or an experimental mode shown): the picked mode alone, exactly as on main.
-        val next = if (canCombine && combined != null) combined else norm
-        // setAssist with that assist on already: nothing to change, unless no link carried the pick that shows it.
-        if (!toggle && next == shown && shown != modeShownUnsent) return
-        val targetPct = if (canCombine && combined != null) {
-            ModePills.modifierPct(shown, current.modifierPct, next, norm)
-        } else {
-            ModePills.alonePct(shown, current.modifierPct, next)
+        // Serialized with telemetry frame publication/clearing under [telemetryLock] so an older frame
+        // cannot clear a newer NO_LINK pick's [modeShownUnsent] marker while the optimistic mode is shown.
+        var shouldRefreshHealth = false
+        synchronized(telemetryLock) {
+            if (_uiStateFlow.value.authRequired) return@synchronized
+            val current = _telemetryFlow.value
+            val shown = current.profileMode.lowercase(Locale.US)
+            val combined = ModePills.next(shown, norm, toggle)
+            // A combined mode shown (normally one the daemon took, though its /health didn't say so; for a frame, one
+            // just sent and not yet answered) lets the picks combine too.
+            val canCombine = _uiStateFlow.value.compositeModesSupported || ModeCombos.isComposite(shown)
+            // Can't combine (not confirmed, or an experimental mode shown): the picked mode alone, exactly as on main.
+            val next = if (canCombine && combined != null) combined else norm
+            // setAssist with that assist on already: nothing to change, unless no link carried the pick that shows it.
+            if (!toggle && next == shown && shown != modeShownUnsent) return@synchronized
+            // Not confirmed (perhaps a read failed just after a restart): read /health again so a later pick can combine.
+            if (!canCombine && combined != null && ModeCombos.isComposite(combined)) shouldRefreshHealth = true
+            val targetPct = if (canCombine && combined != null) {
+                ModePills.modifierPct(shown, current.modifierPct, next, norm)
+            } else {
+                ModePills.alonePct(shown, current.modifierPct, next)
+            }
+            val sent = setWeight(current.targetWeightLb, next, targetPct, allowWhileEngaged = true)
+            when (sent) {
+                MotorSend.NO_LINK -> modeShownUnsent = next
+                MotorSend.SENT -> modeShownUnsent = null
+                else -> Unit
+            }
         }
-        val sent = setWeight(current.targetWeightLb, next, targetPct, allowWhileEngaged = true)
-        when (sent) {
-            MotorSend.NO_LINK -> modeShownUnsent = next
-            MotorSend.SENT -> modeShownUnsent = null
-            else -> Unit
-        }
+        if (shouldRefreshHealth) scope.launch { refreshDaemonHealth() }
     }
 
     fun stepModifierPct(deltaPct: Int) {
