@@ -1,9 +1,18 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import fs from 'fs';
+import http from 'http';
+import os from 'os';
+import path from 'path';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { prisma } from '../src/server/db';
 import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
+import { createSwonalMcpServer } from '../src/server/mcp/mcpServer';
+import { hashPasscode } from '../src/server/services/authService';
+import { invalidateRuntimeSettingsCache, updateRuntimeSettings } from '../src/server/services/runtimeSettings';
 
 // Custom exercises over MCP, including ones done away from the Tonal (place off-tonal) and timed ones (tracking
 // time): create_exercise / update_exercise share REST's validation (services/exerciseWrites.ts).
@@ -230,5 +239,225 @@ describe('custom exercises over MCP', () => {
     expect(taken.isError).toBe(true);
     expect(taken.text).toContain('An exercise named "Bench Press" already exists');
     expect((await prisma.exercise.findUniqueOrThrow({ where: { id: created.id } })).name).toBe(`${PREFIX}cable crunch`);
+  });
+});
+
+describe('stdio MCP exercise refresh notification', () => {
+  const STDIO_PREFIX = 'MCP Stdio Ex ';
+  const received: Array<Record<string, unknown>> = [];
+  const syncReceived: Array<Record<string, unknown>> = [];
+  let srv: SwonalServerHandle;
+  let baseUrl: string;
+  let browser: WebSocket;
+  let syncClient: WebSocket;
+  let tmpDir: string;
+  let settingsFile: string;
+  let prevSettingsFile: string | undefined;
+  let prevServerUrl: string | undefined;
+  let prevPort: string | undefined;
+
+  async function until(what: string, condition: () => boolean, timeoutMs = 4000) {
+    const deadline = Date.now() + timeoutMs;
+    while (!condition()) {
+      if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  }
+
+  const updatesSeen = () => received.filter((m) => m.type === 'exercises_updated').length;
+  const syncPokesSeen = () => syncReceived.filter((m) => m.type === 'sync_poke').length;
+
+  beforeAll(async () => {
+    prevSettingsFile = process.env.SWONAL_SETTINGS_FILE;
+    prevServerUrl = process.env.SWONAL_SERVER_URL;
+    prevPort = process.env.PORT;
+
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swonal-mcp-stdio-'));
+    settingsFile = path.join(tmpDir, 'swonal-settings.json');
+    process.env.SWONAL_SETTINGS_FILE = settingsFile;
+    invalidateRuntimeSettingsCache();
+
+    srv = await createSwonalServer({ port: 0, connectDaemonWs: false });
+    baseUrl = `http://127.0.0.1:${srv.port}`;
+
+    browser = new WebSocket(`ws://127.0.0.1:${srv.port}/ws`);
+    browser.on('message', (data) => received.push(JSON.parse(data.toString()) as Record<string, unknown>));
+    await new Promise<void>((resolve) => browser.on('open', () => resolve()));
+
+    syncClient = new WebSocket(`ws://127.0.0.1:${srv.port}/ws/sync`);
+    syncClient.on('message', (data) => syncReceived.push(JSON.parse(data.toString()) as Record<string, unknown>));
+    await new Promise<void>((resolve) => syncClient.on('open', () => resolve()));
+  });
+
+  beforeEach(() => {
+    // Reset runtime settings to unauthenticated defaults before each test.
+    fs.writeFileSync(settingsFile, JSON.stringify({}), 'utf8');
+    invalidateRuntimeSettingsCache();
+    delete process.env.SWONAL_SERVER_URL;
+    delete process.env.PORT;
+  });
+
+  afterAll(async () => {
+    syncClient.close();
+    browser.close();
+    await prisma.exercise.deleteMany({ where: { name: { startsWith: STDIO_PREFIX } } });
+    await srv.close();
+    await prisma.$disconnect();
+
+    if (prevSettingsFile === undefined) delete process.env.SWONAL_SETTINGS_FILE;
+    else process.env.SWONAL_SETTINGS_FILE = prevSettingsFile;
+    if (prevServerUrl === undefined) delete process.env.SWONAL_SERVER_URL;
+    else process.env.SWONAL_SERVER_URL = prevServerUrl;
+    if (prevPort === undefined) delete process.env.PORT;
+    else process.env.PORT = prevPort;
+    invalidateRuntimeSettingsCache();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('notifies the running server from the stdio entrypoint on create_exercise and update_exercise', async () => {
+    const tsxCli = path.resolve(__dirname, '../node_modules/tsx/dist/cli.mjs');
+    const stdioEntry = path.resolve(__dirname, '../src/server/mcp/stdio.ts');
+    const childEnv: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      if (v !== undefined) childEnv[k] = v;
+    }
+    childEnv.SWONAL_SKIP_DOTENV = '1';
+    childEnv.SWONAL_SERVER_URL = baseUrl;
+    childEnv.SWONAL_SETTINGS_FILE = settingsFile;
+
+    const client = new Client({ name: 'mcp-stdio-e2e-test', version: '1.0.0' });
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [tsxCli, stdioEntry],
+      cwd: path.resolve(__dirname, '..'),
+      env: childEnv,
+      stderr: 'pipe',
+    });
+    await client.connect(transport);
+    try {
+      const beforeCreate = updatesSeen();
+      const beforePoke = syncPokesSeen();
+      const createdRes = await client.callTool({
+        name: 'create_exercise',
+        arguments: {
+          name: `${STDIO_PREFIX}band pull-apart`,
+          muscleGroup: 'Back',
+          place: 'off-tonal',
+        },
+      });
+      expect(createdRes.isError).toBeFalsy();
+      const created = JSON.parse((createdRes.content as Array<{ text: string }>)[0].text) as {
+        status: string;
+        exercise: ApiExercise;
+      };
+      expect(created.status).toBe('created');
+      await until('exercises_updated after stdio create', () => updatesSeen() > beforeCreate);
+      await until('sync_poke after stdio create', () => syncPokesSeen() > beforePoke);
+
+      const beforeUpdate = updatesSeen();
+      const updatedRes = await client.callTool({
+        name: 'update_exercise',
+        arguments: {
+          exerciseId: created.exercise.id,
+          tracking: 'time',
+        },
+      });
+      expect(updatedRes.isError).toBeFalsy();
+      await until('exercises_updated after stdio update', () => updatesSeen() > beforeUpdate);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('notifies via PORT fallback and authenticates with apiToken when localhost trust is disabled', async () => {
+    process.env.PORT = String(srv.port);
+
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const mcp = createSwonalMcpServer();
+    const client = new Client({ name: 'mcp-no-options-test', version: '1.0.0' });
+    await Promise.all([mcp.connect(serverTransport), client.connect(clientTransport)]);
+
+    try {
+      const beforePortFallback = updatesSeen();
+      const createdRes = await client.callTool({
+        name: 'create_exercise',
+        arguments: {
+          name: `${STDIO_PREFIX}port fallback`,
+          muscleGroup: 'Core',
+          place: 'off-tonal',
+        },
+      });
+      expect(createdRes.isError).toBeFalsy();
+      const created = JSON.parse((createdRes.content as Array<{ text: string }>)[0].text) as {
+        exercise: ApiExercise;
+      };
+      await until('exercises_updated via PORT fallback', () => updatesSeen() > beforePortFallback);
+
+      // Lock the server with passcode + disable localhost trust so only Bearer apiToken works.
+      updateRuntimeSettings({
+        authPasscodeHash: hashPasscode('2468'),
+        authTrustLocalhost: false,
+        apiToken: 'stdio-notify-secret',
+      });
+      const unauthRes = await fetch(`${baseUrl}/api/exercises/notify-updated`, { method: 'POST' });
+      expect(unauthRes.status).toBe(401);
+
+      const beforeAuthedUpdate = updatesSeen();
+      const updatedRes = await client.callTool({
+        name: 'update_exercise',
+        arguments: {
+          exerciseId: created.exercise.id,
+          notes: 'Hold 2s',
+        },
+      });
+      expect(updatedRes.isError).toBeFalsy();
+      await until('exercises_updated with apiToken', () => updatesSeen() > beforeAuthedUpdate);
+    } finally {
+      await client.close();
+      await mcp.close();
+    }
+  });
+
+  it('still persists exercise writes when no HTTP server is reachable', async () => {
+    const unusedServer = http.createServer();
+    await new Promise<void>((resolve) => unusedServer.listen(0, '127.0.0.1', () => resolve()));
+    const closedPort = (unusedServer.address() as { port: number }).port;
+    await new Promise<void>((resolve) => unusedServer.close(() => resolve()));
+
+    process.env.SWONAL_SERVER_URL = `http://127.0.0.1:${closedPort}`;
+
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const mcp = createSwonalMcpServer();
+    const client = new Client({ name: 'mcp-offline-stdio-test', version: '1.0.0' });
+    await Promise.all([mcp.connect(serverTransport), client.connect(clientTransport)]);
+
+    try {
+      const createdRes = await client.callTool({
+        name: 'create_exercise',
+        arguments: {
+          name: `${STDIO_PREFIX}offline write`,
+          muscleGroup: 'Legs',
+          place: 'off-tonal',
+        },
+      });
+      expect(createdRes.isError).toBeFalsy();
+      const created = JSON.parse((createdRes.content as Array<{ text: string }>)[0].text) as {
+        exercise: ApiExercise;
+      };
+
+      const updatedRes = await client.callTool({
+        name: 'update_exercise',
+        arguments: {
+          exerciseId: created.exercise.id,
+          tracking: 'time',
+        },
+      });
+      expect(updatedRes.isError).toBeFalsy();
+      const stored = await prisma.exercise.findUniqueOrThrow({ where: { id: created.exercise.id } });
+      expect(stored.tracking).toBe('time');
+    } finally {
+      await client.close();
+      await mcp.close();
+    }
   });
 });

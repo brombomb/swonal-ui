@@ -556,6 +556,12 @@ const PUBLIC_USER_SELECT = {
     return true;
   };
 
+  // Cross-process notification for local MCP stdio writes when sharing the SQLite database.
+  router.post('/exercises/notify-updated', (_req, res) => {
+    bridge.broadcastToClients({ type: 'exercises_updated' });
+    res.json({ ok: true });
+  });
+
   // A POST for a name that exists replaces that row (as before); see createExercise.
   router.post('/exercises', async (req, res, next) => {
     try {
