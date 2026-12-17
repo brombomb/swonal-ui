@@ -2007,6 +2007,7 @@ class MotorBridge:
         # True while a refused button press waits for the board to confirm its disengage: then
         # only that confirmation clears weight_enabled, not a WEIGHT OFF sent past the lock.
         self._held_press_confirming = False
+        self._switch_confirming_ctrl: Any = None
         # Meanwhile, True while that press's FAULT is only provisional (it began outside FAULT):
         # the telemetry-loop fail-safe's own FAULT then still counts as a fault event (see
         # _telemetry_loop_failsafe()).
@@ -4425,10 +4426,13 @@ class MotorBridge:
             # decided before them doesn't undo them. (A cutoff's stop decided after them is held
             # anyway; a client's WEIGHT OFF sent after them reports off, D2.)
             return
-        # While a refused button press waits for the board to confirm its disengage, a WEIGHT OFF
-        # that went past the lock leaves the weight counted possibly on: its write returning is
-        # no latch reading, and that confirmation clears it (_disengage_after_held_press_unlocked).
-        if not self._held_press_confirming:
+        # While a refused button press or mode-switch disengage waits for the board to confirm its
+        # disengage, a WEIGHT OFF that went past the lock leaves the weight counted possibly on: its
+        # write returning is no latch reading, and that confirmation clears it.
+        if not self._held_press_confirming and (
+            self._switch_confirming_ctrl is None
+            or self._switch_confirming_ctrl is not self._controller
+        ):
             self.weight_enabled = False
         if self.state not in ("FAULT", "STOCK_MODE"):
             self.state = "IDLE_WEIGHT_OFF"
@@ -5586,6 +5590,7 @@ class MotorBridge:
             await self._disable_resistance_unlocked(hold_on=True)
             self.state = "FAULT"
             self.weight_enabled = True
+            self._switch_confirming_ctrl = ctrl
             fault_events = self._fault_events
             tap = self._latch_tap_for(ctrl)
             # Only samples received after the write say anything about it.
@@ -5594,6 +5599,11 @@ class MotorBridge:
                 tap.start()
         try:
             await self._wait_for_board_resistance_off(ctrl, after_write, tap)
+        except asyncio.CancelledError:
+            if self._controller is ctrl:
+                self.state = "FAULT"
+                self.weight_enabled = True
+            raise
         except RuntimeError:
             # The write returned but the board didn't confirm: don't report the weight off. As in a
             # bring-up that can't confirm it, FAULT with the weight counted as possibly on, so
@@ -5609,6 +5619,8 @@ class MotorBridge:
                 self.weight_enabled = True
             return False
         finally:
+            if self._switch_confirming_ctrl is ctrl:
+                self._switch_confirming_ctrl = None
             if tap is not None:
                 tap.stop()
         async with self._cmd_lock:

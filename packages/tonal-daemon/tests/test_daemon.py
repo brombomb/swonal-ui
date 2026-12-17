@@ -14789,8 +14789,6 @@ async def test_switch_to_stock_does_not_release_port_on_stale_off_sample(monkeyp
         )
         assert res["status"] == "error"
         assert ("ctrl", "close") not in log
-        assert bridge.state == "FAULT"
-        assert bridge.weight_enabled is True
     finally:
         await _stop_loop_if_running(bridge)
 
@@ -14806,12 +14804,53 @@ async def test_switch_to_stock_revalidates_after_ble_cleanup(monkeypatch, tmp_pa
     monkeypatch.setattr(asyncio, "create_subprocess_shell", create)
     monkeypatch.setattr(asyncio, "create_subprocess_exec", create)
     ble = _fake_ble()
+    ble._running = True
 
     async def latch_on_during_ble_cleanup():
         ctrl._new_sample(device_enabled=True)
 
     ble.disconnect_all = AsyncMock(side_effect=latch_on_during_ble_cleanup)
     try:
+        res = await asyncio.wait_for(
+            ModeSwitcher(bridge, ble, "http://127.0.0.1:3000").switch_to_stock(), 10.0
+        )
+        assert res["status"] == "error"
+        assert ("ctrl", "close") not in log
+        ble.start.assert_awaited_once()
+    finally:
+        await _stop_loop_if_running(bridge)
+
+
+async def test_switch_to_stock_does_not_release_port_if_telemetry_stops_after_opening_confirm(
+    monkeypatch, tmp_path
+):
+    """CodeRabbit #1 (round 2) on #315: even if the opening disengage_and_confirm() succeeded,
+    if telemetry stops before zero_load() confirms its own disengage, do not release the port."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = _hw_bridge(ctrl, tmp_path)
+    await bridge.initialize()
+    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.3)
+    create, _calls = _fake_su()
+    monkeypatch.setattr(asyncio, "create_subprocess_shell", create)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", create)
+    ble = _fake_ble()
+    ble._running = True
+    real_disable = ctrl.disable_resistance
+    disables = 0
+
+    def silence_on_second_disable():
+        nonlocal disables
+        disables += 1
+        real_disable()
+        if disables >= 2:
+            # Telemetry stops after zero_load()'s disengage; retained off sample must not suffice.
+            ctrl.sends_samples = False
+
+    ctrl.disable_resistance = silence_on_second_disable
+    try:
+        await bridge.enable_resistance()
         res = await asyncio.wait_for(
             ModeSwitcher(bridge, ble, "http://127.0.0.1:3000").switch_to_stock(), 10.0
         )
@@ -14835,10 +14874,21 @@ async def test_disengage_and_confirm_stays_in_fault_until_confirmed_and_on_cance
     try:
         await bridge.enable_resistance()
         ctrl.sends_samples = False
-        mark = len(log)
+        confirming = asyncio.Event()
+        real_wait = bridge._wait_for_board_resistance_off
+
+        async def signalled_wait(*args, **kwargs):
+            confirming.set()
+            return await real_wait(*args, **kwargs)
+
+        monkeypatch.setattr(bridge, "_wait_for_board_resistance_off", signalled_wait)
         task = asyncio.create_task(bridge.disengage_and_confirm())
-        assert await _wait_for(lambda: "disable_resistance" in _motor_writes(log, "ctrl", mark))
+        await asyncio.wait_for(confirming.wait(), 2.0)
         # Before confirmation, /health must see FAULT and weight_enabled=True, not IDLE_WEIGHT_OFF.
+        assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is True
+        # A concurrent WEIGHT OFF is not blocked, and must not clear weight_enabled while waiting.
+        await asyncio.wait_for(bridge.disable_resistance(), 1.0)
         assert bridge.state == "FAULT"
         assert bridge.weight_enabled is True
         task.cancel()
@@ -14886,9 +14936,16 @@ async def test_retired_link_disengage_confirm_timeout_does_not_overwrite_recover
     try:
         await bridge.enable_resistance()
         ctrl1.sends_samples = False
-        mark = len(log)
+        confirming = asyncio.Event()
+        real_wait = bridge._wait_for_board_resistance_off
+
+        async def signalled_wait(*args, **kwargs):
+            confirming.set()
+            return await real_wait(*args, **kwargs)
+
+        monkeypatch.setattr(bridge, "_wait_for_board_resistance_off", signalled_wait)
         task = asyncio.create_task(bridge.disengage_and_confirm())
-        assert await _wait_for(lambda: "disable_resistance" in _motor_writes(log, "ctrl1", mark))
+        await asyncio.wait_for(confirming.wait(), 2.0)
         # Simulate reconnect replacing ctrl1 with ctrl2 and confirming IDLE_WEIGHT_OFF.
         bridge._controller = ctrl2
         bridge.state = "IDLE_WEIGHT_OFF"

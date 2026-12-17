@@ -7,6 +7,7 @@ import logging
 import os
 import shlex
 import subprocess
+import time
 from urllib.parse import urlparse
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -395,6 +396,7 @@ class ModeSwitcher:
                 )
             else:
                 read_only = getattr(self.motor_bridge, "_read_only_link", None)
+                board_confirmed = getattr(self.motor_bridge, "_board_disengage_confirmed", None)
                 if (
                     self._weight_possibly_on()
                     and callable(confirm)
@@ -410,6 +412,28 @@ class ModeSwitcher:
                         logger.warning(
                             "Switch to Stock: the board did not confirm resistance off after "
                             "the weight off"
+                        )
+                elif (
+                    not needs_confirm
+                    and _writable_live_controller_with_sample()
+                    and callable(board_confirmed)
+                ):
+                    # disable_resistance() sent a new disengage write: wait for a sample sent after
+                    # that write to confirm it instead of relying on the opening confirmation.
+                    from src import motor_bridge as _motor_bridge_mod
+
+                    deadline = time.monotonic() + float(
+                        getattr(_motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 5.0)
+                    )
+                    while not board_confirmed() and time.monotonic() < deadline:
+                        await asyncio.sleep(0.02)
+                    off_confirmed = bool(board_confirmed())
+                    if not off_confirmed:
+                        raise RuntimeError(
+                            "the motor board did not confirm resistance off after the weight off: "
+                            "not handing the motor to Stock. Turn the weight off and try again; "
+                            "if it stays on, Switch to Custom Mode re-checks the board, or use "
+                            "the power switch"
                         )
             # Releasing the port hands the motor to Stock and stops the daemon's guard,
             # watchdog and cutoffs: not while the weight may still be on (the board's latch
@@ -458,19 +482,30 @@ class ModeSwitcher:
                 )
 
             # 2. Shut down BLE observers
+            ble_was_running = bool(getattr(self.ble_manager, "_running", False))
             await self.ble_manager.disconnect_all()
 
             # Revalidate after BLE cleanup: do not release the port if the board latched on or
-            # a failed confirmation left us without a settled off result on a live link.
+            # the current controller / disengage is not confirmed off on a live link.
             # (If already in STOCK_MODE with no controller, the port is already released.)
             already_stock = (
                 getattr(self.motor_bridge, "state", None) == "STOCK_MODE"
                 and getattr(self.motor_bridge, "_controller", None) is None
             )
-            if not already_stock and (
-                self._weight_possibly_on()
-                or (not off_confirmed and _writable_live_controller_with_sample())
-            ):
+            board_confirmed = getattr(self.motor_bridge, "_board_disengage_confirmed", None)
+            live_unconfirmed = _writable_live_controller_with_sample() and (
+                not off_confirmed
+                or (callable(board_confirmed) and board_confirmed() is False)
+            )
+            if not already_stock and (self._weight_possibly_on() or live_unconfirmed):
+                if ble_was_running:
+                    try:
+                        await self.ble_manager.start()
+                    except Exception as ble_exc:
+                        logger.warning(
+                            "Switch to Stock refused handoff; failed restoring BLE listeners: %s",
+                            ble_exc,
+                        )
                 raise RuntimeError(
                     "the motor board's latch still reads on: not handing the motor to "
                     "Stock. Turn the weight off and try again; if it stays on, Switch to Custom "
