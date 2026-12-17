@@ -2275,8 +2275,8 @@ class SwonalRepository(
                     users = users,
                     // Published with the users and the session (as in the initial state), so no state shows a
                     // lifter or Work-In partner without their Silent Mode setting; a deleted profile leaves the map.
-                    // A setting change while this runs moves silentModeRevision, so this update is redone with a
-                    // fresh read instead of publishing an older one.
+                    // A setting change published before this update applies moves silentModeRevision, so the update
+                    // is redone with a fresh read; one published after it overwrites this update's value anyway.
                     silentModeByUser = silentModeFor(users),
                     exercises = state.exercises,
                     exercisesLoaded = true,

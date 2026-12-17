@@ -146,7 +146,10 @@ class SilentModeWiringTest {
         val held = click.indexOf("if (app.deviceVolume.state.value.silentHold)")
         val notice = click.indexOf("SilentModeNotice.show(this)")
         val toggle = click.indexOf("app.deviceVolume.toggleMute()")
-        assertTrue(held in 0 until notice && notice < toggle, "the notice returns before the toggle")
+        assertTrue(held in 0 until notice && notice < toggle, "the held check and its notice come before the toggle")
+        // And the held branch returns there, so a held tap never reaches the toggle.
+        val returns = click.indexOf("return@setOnClickListener", notice)
+        assertTrue(returns in notice until toggle, "the notice returns before the toggle")
     }
 
     @Test

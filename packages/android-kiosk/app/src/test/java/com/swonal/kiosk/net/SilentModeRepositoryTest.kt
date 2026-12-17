@@ -180,14 +180,17 @@ class SilentModeRepositoryTest {
         assertTrue(repo.setSilentMode(true, forUserId = "u-alex"))
         val key = "silent_mode:u-alex"
         val armed = AtomicBoolean(true)
+        // What each tap returned, asserted after the refresh: a failure inside the hook would be caught by the
+        // refresh's own error handling and never reach the test.
+        val tapsAccepted = Collections.synchronizedList(mutableListOf<Boolean>())
         // The refresh has taken its starting state (On). The first tap's Off is stored before the refresh reads the
         // preference; that tap's publication and a second tap (On) land after the read and before the refresh
         // publishes, leaving the state equal to the refresh's starting state again.
         store.beforeBooleanRead = { k -> if (armed.get() && k == key) prefs.setSilentMode("u-alex", false) }
         store.afterBooleanRead = { k ->
             if (k == key && armed.compareAndSet(true, false)) {
-                assertTrue(repo.setSilentMode(false, forUserId = "u-alex"), "first tap published")
-                assertTrue(repo.setSilentMode(true, forUserId = "u-alex"), "second tap")
+                tapsAccepted += repo.setSilentMode(false, forUserId = "u-alex")
+                tapsAccepted += repo.setSilentMode(true, forUserId = "u-alex")
             }
         }
         try {
@@ -197,6 +200,7 @@ class SilentModeRepositoryTest {
             store.afterBooleanRead = null
         }
         assertFalse(armed.get(), "the refresh read the setting between the taps")
+        assertEquals(listOf(true, true), synchronized(tapsAccepted) { tapsAccepted.toList() }, "both taps were accepted")
         assertTrue(prefs.isSilentMode("u-alex"), "stored On")
         assertEquals(true, repo.uiStateFlow.value.silentModeByUser["u-alex"], "the last choice (On) is shown")
         assertTrue(repo.uiStateFlow.value.silentModeActive, "and applies")
