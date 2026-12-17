@@ -437,6 +437,19 @@ const val MODE_SWITCH_IN_PROGRESS_MESSAGE = "Mode switch in progress. Weight On 
  */
 const val STEP_LOAD_SENDING_MESSAGE = "The next step's weight is still on its way to the motor. Press the button again in a moment."
 /**
+ * The daemon held a handle / bar button engage: the Work-In partner's weight the kiosk sent or owes isn't known to be
+ * on the motor yet (owed, it goes out once the weight reads off, or ahead of the kiosk's Weight On), so a press could
+ * start their set at the load the motor had before.
+ */
+const val PARTNER_WEIGHT_PENDING_MESSAGE =
+    "This lifter's weight isn't on the motor yet. Press the button again in a moment, or tap Weight On."
+/**
+ * The daemon held a handle / bar button engage: a Companion shows an AUTO step whose weight the kiosk couldn't work
+ * out yet, so nothing was loaded and a press would start the set at the previous step's load.
+ */
+const val AUTO_STEP_WEIGHT_NOT_LOADED_MESSAGE =
+    "This step's AUTO weight wasn't loaded. Go to the step again in a moment, or set the weight yourself before lifting."
+/**
  * The daemon refused the attachment or weight of what is shown (require_disengaged, ENGAGED): the
  * weight was on when it ran. Owed, and sent once the weight reads off.
  */
@@ -3897,30 +3910,37 @@ class SwonalRepository(
     @Volatile
     private var heldPressShownAtMs = 0L
 
-    /** The safety_event reason [heldPressShownAtMs] was for: another reason's message is never swallowed by it. */
+    /**
+     * The message [heldPressShownAtMs] was for: another message is never swallowed by it (also one for the same reason,
+     * such as a step load's after the kiosk's own hold for a Work-In partner's weight).
+     */
     @Volatile
-    private var heldPressShownReason: String? = null
+    private var heldPressShownMessage: String? = null
 
     /** Marks the server link's handle events for presses the daemon held, as the local link does, per server socket. */
     private val serverHeldPresses = HeldButtonPressMatcher()
 
     private fun handleSafetyEvent(event: SafetyEvent) {
-        // With no reps counted, the set the step load waited for is already logged: it is still on its way out.
-        val heldMessage = if (event.reason == STEP_LOAD_PENDING && setRepTracker.countedReps == 0) {
-            STEP_LOAD_SENDING_MESSAGE
-        } else {
-            HeldButtonPressMatcher.heldPressMessage(event.reason)
+        // The step load holding it now (a lock-free read): one the kiosk keeps for itself says what it waits for.
+        val holder = remoteStepLoad
+        val heldMessage = when {
+            event.reason != STEP_LOAD_PENDING -> HeldButtonPressMatcher.heldPressMessage(event.reason)
+            holder?.weightUnknown == true -> AUTO_STEP_WEIGHT_NOT_LOADED_MESSAGE
+            holder?.kioskWeight == true -> PARTNER_WEIGHT_PENDING_MESSAGE
+            // With no reps counted, the set the step load waited for is already logged: it is still on its way out.
+            setRepTracker.countedReps == 0 -> STEP_LOAD_SENDING_MESSAGE
+            else -> HeldButtonPressMatcher.heldPressMessage(event.reason)
         }
         if (heldMessage != null) {
             // The daemon refused a handle / bar button engage (the attachment declared for the step shown
-            // hasn't reached it yet, a Companion's step load waits for the set shown to be logged, or a mode
-            // switch is under way): the engage was held, not cut (the daemon answers the press with a weight
-            // off, best effort). Not a cutout (no banner to acknowledge, no cutout cue, the countdown keeps
-            // running); just say so.
+            // hasn't reached it yet, a weight for what is shown isn't on the motor yet, or a mode switch is
+            // under way): the engage was held, not cut (the daemon answers the press with a weight off, best
+            // effort). Not a cutout (no banner to acknowledge, no cutout cue, the countdown keeps running);
+            // just say so.
             val now = System.currentTimeMillis()
-            if (now - heldPressShownAtMs > 1_000L || event.reason != heldPressShownReason) {
+            if (now - heldPressShownAtMs > 1_000L || heldMessage != heldPressShownMessage) {
                 heldPressShownAtMs = now
-                heldPressShownReason = event.reason
+                heldPressShownMessage = heldMessage
                 _effectsFlow.tryEmit(KioskEffect.ShowMessage(heldMessage))
             }
             return
@@ -4720,12 +4740,15 @@ class SwonalRepository(
      * ([deliverOwedWeight]), as a refused weight is; for [userId] only ([lifterWeightSeq]). If the
      * latest frame already shows it, nothing is sent, but a weight owed before it is dropped. Owed
      * and the lifter told while the daemon reports its board link down, as with the kiosk's own
-     * rotation ([oweWeightUntilLinkBack]); owed quietly under load.
-     * Nothing if a newer switch was asked for since, or the kiosk is locked.
+     * rotation ([oweWeightUntilLinkBack]); owed quietly under load. Sent or owed, Smart Handle / Bar button engages
+     * are held until the motor has it ([holdButtonForPartnerWeightLocked]): until then it may still have the previous
+     * lifter's load. Nothing if a newer switch was asked for since, or the kiosk is locked.
      */
     private fun applyWorkInWeight(seq: Long, userId: String, load: () -> WeightCommand?) {
         var message: String? = null
         synchronized(telemetryLock) {
+            // The weight the button is held for, sent or owed, at its intent.
+            var held: Triple<Long, WeightCommand, Boolean>? = null
             synchronized(weightSendLock) {
                 if (switchUserSeq.get() != seq || _uiStateFlow.value.authRequired) return
                 if (localEngine.getSessionState().activeUserId != userId) return
@@ -4739,15 +4762,57 @@ class SwonalRepository(
                 } else {
                     val result = if (isWeightCurrentlyEngaged()) MotorSend.REFUSED
                     else setWeight(c.weightLb, c.mode, c.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false)
-                    if (result != MotorSend.SENT) owedWeight = OwedWeight(weightIntentSeq.incrementAndGet(), c)
+                    held = if (result != MotorSend.SENT) {
+                        val owed = OwedWeight(weightIntentSeq.incrementAndGet(), c).also { owedWeight = it }
+                        Triple(owed.seq, c, true)
+                    } else {
+                        // What went out (setWeight's own send, at the intent it took).
+                        val sentSeq = weightIntentSeq.get()
+                        Triple(sentSeq, lastWeightSend?.takeIf { it.seq == sentSeq }?.command ?: c, false)
+                    }
                     if (result == MotorSend.NO_LINK && motorBoardLinkLost()) {
                         message = loadRefusedMessage(LOAD_REFUSED_LINK_LOST, monotonicNowMs())
                     }
                 }
                 recordLifterWeightLocked(weightIntentSeq.get(), userId, revision)
             }
+            held?.let { (heldSeq, command, owed) -> holdButtonForPartnerWeightLocked(userId, heldSeq, command, owed) }
         }
         message?.let { _effectsFlow.tryEmit(KioskEffect.ShowMessage(it)) }
+    }
+
+    /**
+     * Under [telemetryLock], not [weightSendLock], as the kiosk sends or owes ([owed]) [command], a Work-In partner's
+     * weight for [userId], at intent [seq] ([applyWorkInWeight], [oweShownPartnerLoadLocked]): until the motor has it
+     * (owed, it goes out on a weight-off frame, [deliverOwedWeight], or ahead of the kiosk's own Weight On,
+     * [carryOwedWeight]; sent, it may still be on its way, through server-app say) the motor may keep the previous
+     * load, so a Smart Handle / Bar press would start [userId]'s set at it. Button engages are held as for a
+     * Companion's step load, through a silent one that only waits for that weight ([RemoteStepLoad.kioskWeight]), with
+     * the same release ([updateButtonEngageHoldLocked]): it follows the weight as it goes out ([followRemoteStepLoad]),
+     * holds again if the daemon refuses it (owed again at its intent), and releases once a frame after the daemon
+     * acknowledged its send on the direct socket open now shows it, or, on the next frame's settle, once it is no
+     * longer the newest weight asked for (a newer weight, Finish, the owed weight dropped), or as [userId] stops
+     * lifting. It takes the place of any step load before it, superseded ([supersedeRemoteStepLoadLocked]), as the
+     * newer weight would supersede it on the next frame. Nothing new if [seq] is no longer the newest intent (or, for
+     * [owed], no longer the weight owed).
+     */
+    private fun holdButtonForPartnerWeightLocked(userId: String, seq: Long, command: WeightCommand, owed: Boolean) {
+        supersedeRemoteStepLoadLocked()
+        val current = synchronized(weightSendLock) {
+            weightIntentSeq.get() == seq && (!owed || owedWeight?.seq == seq)
+        }
+        if (current) {
+            remoteStepLoad = RemoteStepLoad(id = "", reply = {}, userId = userId, kioskWeight = true).also {
+                it.seq = seq
+                it.weight = command
+                it.owing = owed
+                // Sent: it went out just now (a resend waits HELD_WEIGHT_LAND_MS from here, the next frame asks the
+                // daemon to acknowledge it).
+                if (!owed) it.weightOutAtMs = monotonicNowMs()
+                it.holdsButton = true
+            }
+        }
+        updateButtonEngageHoldLocked()
     }
 
     /**
@@ -4760,8 +4825,20 @@ class SwonalRepository(
     /** The kiosk's lifter now, empty if it has none: whose a Companion's step load is ([RemoteStepLoad.userId]). */
     private fun activeLifterKey(): String = localEngine.getSessionState().activeUserId.takeIf { it.isNotBlank() }.orEmpty()
 
-    /** [userId] is the lifter it was taken for, empty if the kiosk had none: it is theirs alone ([activeLifterKey]). */
-    private class RemoteStepLoad(val id: String, val reply: (StepLoadStatus) -> Unit, val userId: String) {
+    /**
+     * [userId] is the lifter it was taken for, empty if the kiosk had none: it is theirs alone ([activeLifterKey]).
+     * [kioskWeight] and [weightUnknown] mark a silent one the kiosk keeps for itself, with no Companion to answer, only
+     * to hold button engages ([updateButtonEngageHoldLocked]): [kioskWeight], for a Work-In partner's weight the kiosk
+     * sent or owes at its [seq] ([holdButtonForPartnerWeightLocked]); [weightUnknown], for an AUTO step a Companion
+     * shows whose weight the kiosk couldn't work out, owed until a newer weight intent ([refuseRemoteStepLoad]).
+     */
+    private class RemoteStepLoad(
+        val id: String,
+        val reply: (StepLoadStatus) -> Unit,
+        val userId: String,
+        val kioskWeight: Boolean = false,
+        val weightUnknown: Boolean = false
+    ) {
         @Volatile var seq = 0L
         @Volatile var accessory: String? = null
         /**
@@ -4789,13 +4866,16 @@ class SwonalRepository(
         var resendBefore: PendingAttachment? = null
         /** Whether it owed something when last settled: only then is a drop or a supersede worth telling. */
         var owing = false
-        /** Whether it owed something while reps were counted, so it holds button engages ([updateButtonEngageHoldLocked]). */
+        /**
+         * Whether it holds button engages ([updateButtonEngageHoldLocked]): a Companion's once it owed something while
+         * reps were counted; the kiosk's own silent ones ([kioskWeight], [weightUnknown]) from the start.
+         */
         var holdsButton = false
         /**
          * The weight a hold it keeps waits for on the motor ([weightShown]): the one it asked for
          * ([weightCommandFor], set as it comes in, whether sent, owed or already on the motor); for one with none,
-         * that of the held step load it superseded with that weight still on its way ([applyRemoteStepLoad]); else
-         * null. Replaced by what went out when an owed one is delivered ([followRemoteStepLoad]: in standard if
+         * that of the held step load it superseded with that weight still on its way ([applyRemoteStepLoad]); for the
+         * kiosk's own [kioskWeight] one, the Work-In partner's weight it sent or owes; else null. Replaced by what went out when an owed one is delivered ([followRemoteStepLoad]: in standard if
          * experimental modes were turned off meanwhile) or sent again ([resendHeldStepWeightLocked]).
          */
         var weight: WeightCommand? = null
@@ -4828,7 +4908,10 @@ class SwonalRepository(
         var lastAnswer: String? = null
     }
 
-    /** The one Companion step load still followed (the newest wins). Guarded by [telemetryLock]. */
+    /**
+     * The one Companion step load still followed (the newest wins), or a silent one the kiosk keeps for itself to hold
+     * button engages ([RemoteStepLoad.kioskWeight], [RemoteStepLoad.weightUnknown]). Guarded by [telemetryLock].
+     */
     @Volatile
     private var remoteStepLoad: RemoteStepLoad? = null
 
@@ -4983,17 +5066,43 @@ class SwonalRepository(
      * accepted one would supersede it. Except one that owes nothing and holds the button for a weight the motor isn't
      * known to have yet ([heldStepWeightShown]): that weight is still the newest asked for and may be on its way, so it
      * stays, holding, until the motor has it (a release now could reach the daemon first); the next step load
-     * supersedes it. Takes [telemetryLock]
-     * itself.
+     * supersedes it. So do the holds the kiosk keeps for itself: one for a Work-In partner's weight
+     * ([RemoteStepLoad.kioskWeight]) while it holds (that weight is still owed or on its way, whatever the Companion
+     * shows), and one for an AUTO step whose weight wasn't known ([RemoteStepLoad.weightUnknown]): the motor still has
+     * the load from before that step, and a refused step load moves nothing.
+     *
+     * Refused [StepLoadStatus.REASON_AUTO_UNKNOWN] (an AUTO step whose weight the kiosk couldn't work out yet), nothing
+     * goes out and the motor keeps the previous step's load while the Companion shows the AUTO step: button engages are
+     * held ([RemoteStepLoad.weightUnknown]) until a newer weight intent (the step sent again once its weight is known,
+     * which then holds until the motor has that weight; another step's; the lifter's own weight; Finish) or a lifter
+     * switch (a Companion that disconnects doesn't end it). The weight a hold it replaces still waits for is a weight
+     * intent too, so it doesn't end it: the new hold follows that weight as it goes out ([followRemoteStepLoad]). A
+     * newer step load carries the hold on ([applyRemoteStepLoad]) until the motor has its weight; one with no weight of
+     * its own (an attachment alone) releases it once that attachment is out. Takes [telemetryLock] itself.
      */
     fun refuseRemoteStepLoad(status: StepLoadStatus, reply: (StepLoadStatus) -> Unit) {
         synchronized(telemetryLock) {
             val previous = remoteStepLoad
             if (previous != null) settleRemoteStepLoadAnswer(_telemetryFlow.value, live = false)
-            val stillHolding = remoteStepLoad?.let {
-                it === previous && it.holdsButton && !it.owing && !it.weightShown && it.weight != null
+            val weightUnknown = status.reason == StepLoadStatus.REASON_AUTO_UNKNOWN
+            val stillHolding = !weightUnknown && remoteStepLoad?.let {
+                it === previous && (
+                    it.weightUnknown || (it.kioskWeight && (it.owing || !it.weightShown)) ||
+                        (it.holdsButton && !it.owing && !it.weightShown && it.weight != null)
+                    )
             } == true
             if (!stillHolding) supersedeRemoteStepLoadLocked()
+            if (weightUnknown) {
+                // For the lifter shown (applyRemoteAutoStepLoad refuses it only for them), at the newest weight intent
+                // now, read after the supersede (which moves it on if it dropped the replaced step load's own owed
+                // weight): a weight the kiosk still owes is followed as it goes out, and one already on its way
+                // doesn't end the hold.
+                remoteStepLoad = RemoteStepLoad(id = "", reply = {}, userId = activeLifterKey(), weightUnknown = true).also {
+                    it.seq = synchronized(weightSendLock) { weightIntentSeq.get() }
+                    it.owing = true
+                    it.holdsButton = true
+                }
+            }
             updateButtonEngageHoldLocked()
         }
         reply(status)
@@ -5021,6 +5130,10 @@ class SwonalRepository(
      * end it at once. The kiosk's Weight On is not held and still continues the set shown
      * ([remoteAttachmentHoldsEngageLocked]). Sent only on the kiosk's direct daemon link (server-app doesn't relay
      * it), and only when the value changes.
+     *
+     * The kiosk holds through the same step load, a silent one, for what it owes itself: a Work-In partner's weight,
+     * held from the moment it is sent or owed until the motor has it ([holdButtonForPartnerWeightLocked]), and an AUTO step a Companion shows whose
+     * weight it couldn't work out, held until a newer weight intent ([refuseRemoteStepLoad]). The same release applies.
      */
     private fun updateButtonEngageHoldLocked() {
         val step = remoteStepLoad
@@ -5270,8 +5383,11 @@ class SwonalRepository(
     private fun settleRemoteStepLoadAnswer(frame: TelemetryFrame, live: Boolean) {
         val step = remoteStepLoad ?: return
         val current = followRemoteStepLoad(step)
-        val weightOwed = current && step.hasWeight && synchronized(weightSendLock) { owedWeight?.seq == step.seq }
-        val owingNow = step.accessory != null || weightOwed || (current && stepAttachmentReowed(step, frame))
+        val weightOwed = current && (step.hasWeight || step.kioskWeight) &&
+            synchronized(weightSendLock) { owedWeight?.seq == step.seq }
+        // One whose weight isn't known stays owed while it is current: nothing it waits for can go out.
+        val owingNow = step.accessory != null || weightOwed || (current && stepAttachmentReowed(step, frame)) ||
+            (current && step.weightUnknown)
         when {
             step.userId != activeLifterKey() -> {
                 remoteStepLoad = null
@@ -5449,7 +5565,8 @@ class SwonalRepository(
      * change asked for meanwhile superseded it): the partner's load for the step still shown ([load]),
      * owed for [lifterId] only, so the next weight-off frame ([deliverOwedWeight]) or the kiosk's own
      * engage ([carryOwedWeight]) puts it back. Until then the motor holds the next-step load: with both
-     * steps on the same attachment, a Smart Handle press before that frame engages at it. Nothing if
+     * steps on the same attachment, a Smart Handle press before that frame would engage at it, so button
+     * engages are held until it is back ([holdButtonForPartnerWeightLocked]). Nothing if
      * another weight came after that send (a newer load is the motor's to keep), [lifterId] no longer
      * lifts, or Work-In is off. Owed for [lifterId] alone, not for the Work-In pair: it is their own
      * load for the step still shown, so a Work-In stop (or a stop and restart) before it goes out keeps
@@ -5459,14 +5576,16 @@ class SwonalRepository(
      */
     private fun oweShownPartnerLoadLocked(lifterId: String, load: WeightCommand, sentSeq: Long): Boolean {
         if (localEngine.workInRevision() == null) return false
-        synchronized(weightSendLock) {
+        val owed = synchronized(weightSendLock) {
             if (weightIntentSeq.get() != sentSeq || localEngine.getSessionState().activeUserId != lifterId) return false
             val seq = weightIntentSeq.incrementAndGet()
-            owedWeight = OwedWeight(seq, load)
             // No pair revision: a Work-In stop must not drop the active lifter's own restore.
             recordLifterWeightLocked(seq, lifterId, pairRevision = null)
+            OwedWeight(seq, load).also { owedWeight = it }
         }
         changeWeightSeqAtStart = null
+        // Held until it is back on the motor: a press would otherwise start the set shown at the next step's load.
+        holdButtonForPartnerWeightLocked(lifterId, owed.seq, owed.command, owed = true)
         return true
     }
 
