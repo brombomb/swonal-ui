@@ -6,8 +6,9 @@ import org.junit.jupiter.api.Test
 import java.io.File
 
 /**
- * Unit tests can't show the routine builder, so these guard its source: the % button, the mode
- * button and the save all go through the Units helpers that RoutineModifierPctTest covers.
+ * Unit tests can't show the routine builder, so these guard its source: the % button, the
+ * weight-mode button and the save go through the Units helpers that RoutineModifierPctTest covers;
+ * the assist button changes only the mode string (RoutineStepModesTest covers its rules).
  */
 class RoutineBuilderModifierPctSourceTest {
 
@@ -27,7 +28,31 @@ class RoutineBuilderModifierPctSourceTest {
     }
 
     @Test
+    fun `assist button changes only the mode, so the percent stays`() {
+        assertTrue(source.contains(ASSIST_BUTTON))
+        val assistClick = source.substringAfter(ASSIST_BUTTON).substringBefore("}.apply {")
+        assertTrue(assistClick.contains("item.mode = RoutineStepModes.nextAssistMode(item.mode)"))
+        assertFalse(assistClick.contains("modifierPct"))
+    }
+
+    @Test
+    fun `assist button is dimmed, not hidden, when the mode takes no assist`() {
+        // Added whatever the mode, so the row keeps its layout.
+        assertTrue(source.contains("paramsRow.addView($ASSIST_BUTTON"))
+        assertFalse(source.substringAfter("val takesAssist").substringBefore(ASSIST_BUTTON).contains("if ("))
+        val assistButton = source.substringAfter(ASSIST_BUTTON).substringBefore("paramsRow.addView")
+        assertTrue(
+            Regex("""if \(!takesAssist\) \{\s*isEnabled = false\s*alpha = DISABLED_STEPPER_ALPHA\s*}""")
+                .containsMatchIn(assistButton)
+        )
+    }
+
+    @Test
     fun `save keeps the percent with routineItemModifierPct`() {
         assertTrue(source.contains("modifierPct = Units.routineItemModifierPct(item.mode, item.modifierPct),"))
+    }
+
+    private companion object {
+        const val ASSIST_BUTTON = "makeStepperButton(assistLabel, RoutineStepModes.assistDescription(item.mode)) {"
     }
 }

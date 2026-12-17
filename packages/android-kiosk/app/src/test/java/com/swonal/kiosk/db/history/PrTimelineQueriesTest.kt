@@ -215,6 +215,18 @@ class PrTimelineQueriesTest {
     }
 
     @Test
+    fun `mode tag names both parts of a combined mode and keeps every existing mode's tag`() {
+        assertEquals("Chains + Burnout", PrTimelineRules.modeTag("CHAINS+BURNOUT"))
+        assertEquals("Smart Flex + Spotter", PrTimelineRules.modeTag("smart_flex+spotter"))
+        assertEquals("standard+spotter", PrTimelineRules.modeTag("standard+spotter"))
+        val existing = mapOf(
+            "standard" to null, "eccentric" to "Eccentric", "chains" to "Chains", "spotter" to "Spotter",
+            "burnout" to "Burnout", "smart_flex" to "Smart Flex", "perturbation" to "perturbation"
+        )
+        for ((mode, tag) in existing) assertEquals(tag, PrTimelineRules.modeTag(mode), mode)
+    }
+
+    @Test
     fun `months group in local time, newest first`() {
         val ny = TimeZone.getTimeZone("America/New_York")
         // 2026-03-01T03:00Z is still Feb 28 in New York.

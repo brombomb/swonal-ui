@@ -175,6 +175,29 @@ class RoutineArchiveDbTest {
     }
 
     @Test
+    fun `a workout deleted in History isn't a routine's last finish`() = runBlocking {
+        val db = SwonalDatabase(":memory:")
+        try {
+            val user = db.createUser("Lifter")
+            val tpl = db.createTemplate(user.id, "Routine", null, emptyList())
+            exec(
+                db,
+                "INSERT INTO workout_sessions(id, user_id, template_id, started_at, completed_at, updated_at_ms) " +
+                    "VALUES ('kept', '${user.id}', '${tpl.id}', '2026-12-03T09:00:00.000Z', '2026-12-03T10:00:00.000Z', 1)"
+            )
+            exec(
+                db,
+                "INSERT INTO workout_sessions(id, user_id, template_id, started_at, completed_at, updated_at_ms, deleted_at_ms) " +
+                    "VALUES ('gone', '${user.id}', '${tpl.id}', '2026-12-04T09:00:00.000Z', '2026-12-04T10:00:00.000Z', 2, 2)"
+            )
+            assertEquals("2026-12-03T10:00:00.000Z", db.listTemplates(user.id).single().lastCompletedAt)
+            assertEquals("2026-12-03T10:00:00.000Z", db.getTemplateById(tpl.id)?.lastCompletedAt)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
     fun `edit and archive results keep lastCompletedAt, so a list entry replaced with one stays Recently done`() = runBlocking {
         val db = SwonalDatabase(":memory:")
         try {

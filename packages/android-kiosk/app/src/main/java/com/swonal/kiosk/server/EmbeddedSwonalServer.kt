@@ -2,6 +2,7 @@ package com.swonal.kiosk.server
 
 import com.swonal.kiosk.model.AccessoryCatalog
 import com.swonal.kiosk.model.LOAD_REFUSED_ENGAGED
+import com.swonal.kiosk.model.ModeCombos
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.UnknownExerciseException
@@ -1001,8 +1002,11 @@ class EmbeddedSwonalServer(
         const val EXPERIMENTAL_MODES_OFF =
             "Experimental resistance modes are off on the kiosk: pick another mode, or turn them on under Settings > Admin & System"
 
-        /** The weight profiles a client may name, in upper case (the daemon takes them in lower case). */
-        internal val VALID_WEIGHT_PROFILES = setOf(
+        /**
+         * The weight profiles a client may name, in upper case (the daemon takes them in lower case), the
+         * combined modes ([ModeCombos.COMPOSITE_MODES]) included.
+         */
+        internal val VALID_WEIGHT_PROFILES: Set<String> = setOf(
             "STANDARD",
             "ECCENTRIC",
             "CHAINS",
@@ -1016,7 +1020,7 @@ class EmbeddedSwonalServer(
             "PERTURBATION",
             "REVERSE_CHAINS",
             "ECCENTRIC_REDUCTION"
-        )
+        ) + ModeCombos.COMPOSITE_MODES.map { it.uppercase(Locale.US) }
 
         private val SAFE_SINGLE_FILE = Regex("^[A-Za-z0-9._-]+$")
         private val LAN_V4_10 = Regex("^10\\.\\d+\\.\\d+\\.\\d+$")

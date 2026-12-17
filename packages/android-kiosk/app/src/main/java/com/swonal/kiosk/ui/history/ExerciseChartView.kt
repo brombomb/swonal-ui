@@ -3,6 +3,7 @@ package com.swonal.kiosk.ui.history
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.os.Bundle
@@ -18,6 +19,7 @@ import android.widget.TextView
 import com.swonal.kiosk.db.history.ExerciseChartPoint
 import com.swonal.kiosk.db.history.ExerciseChartRules
 import com.swonal.kiosk.db.history.ExerciseHistoryRules
+import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalPalette
@@ -206,13 +208,23 @@ internal class ChartGesture(private val touchSlop: Float) {
 }
 
 /**
- * The exercise progress chart: one dot per workout on a time axis, joined by a line; PR workouts get a
- * larger ringed dot. Drawn by hand on a Canvas (minSdk 23 rules out chart libraries). Every Paint and
- * the Path are allocated once; [setData] does the per-point math, so onDraw allocates nothing.
+ * The progress chart: one dot per point on a time axis (a workout on the exercise page, a day on the Strength
+ * tab), joined by a line; PR points get a larger ringed dot. Drawn by hand on a Canvas (minSdk 23 rules out
+ * chart libraries). Every Paint and Path is allocated once; [setData] does the per-point math, so onDraw allocates nothing.
  * Tapping picks the nearest workout and reports it through [onSelect].
+ *
+ * The selected point gets a full-height line and a ring; with [quietSelection] (the Strength chart) the line
+ * is a faint dashed one drawn behind the data, and the ring sits outside a PR dot's ring. That ring reaches
+ * further than the plot's usual margins, so the plot then keeps [QUIET_ROOM_DP] more from the top and from the
+ * date labels, and the points sit [QUIET_INSET_X_DP] inside its left and right edges: the ring stays inside
+ * the view and clear of the labels.
  */
 @SuppressLint("ViewConstructor")
-class ExerciseChartView(context: Context, private val palette: SwonalPalette) : View(context) {
+class ExerciseChartView(
+    context: Context,
+    private val palette: SwonalPalette,
+    private val quietSelection: Boolean = false
+) : View(context) {
     private val density = resources.displayMetrics.density
     private fun px(dp: Float) = dp * density
 
@@ -247,7 +259,27 @@ class ExerciseChartView(context: Context, private val palette: SwonalPalette) : 
         strokeWidth = px(1.5f)
         style = Paint.Style.STROKE
     }
+    private val quietLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = ColorMath.withAlpha(palette.textMuted, QUIET_LINE_ALPHA)
+        strokeWidth = px(1f)
+        style = Paint.Style.STROKE
+        pathEffect = DashPathEffect(floatArrayOf(px(QUIET_DASH_DP), px(QUIET_GAP_DP)), 0f)
+    }
+    private val quietRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = ColorMath.withAlpha(palette.textPrimary, QUIET_RING_ALPHA)
+        strokeWidth = px(1.5f)
+        style = Paint.Style.STROKE
+    }
     private val path = Path()
+
+    /** The quiet selection line, drawn as a path: before API 28 a hardware canvas ignores dashes on drawLine. */
+    private val quietLinePath = Path()
+
+    /** Extra room above the plot and between it and the date labels for the quiet ring; 0 without it. */
+    private val quietRoom = if (quietSelection) px(QUIET_ROOM_DP) else 0f
+
+    /** How far the points sit inside the plot's left and right edges for the quiet ring; 0 without it. */
+    private val quietInsetX = if (quietSelection) px(QUIET_INSET_X_DP) else 0f
 
     // Data in chart units (set by setData), and the pixel positions derived from it (set by layoutPoints).
     private var times = LongArray(0)
@@ -326,8 +358,8 @@ class ExerciseChartView(context: Context, private val palette: SwonalPalette) : 
 
     private val left get() = paddingLeft + labelWidth + px(8f)
     private val right get() = width - paddingRight - px(10f)
-    private val top get() = paddingTop + px(10f)
-    private val bottom get() = height - paddingBottom - px(26f)
+    private val top get() = paddingTop + px(10f) + quietRoom
+    private val bottom get() = height - paddingBottom - px(26f) - quietRoom
 
     private fun layoutPoints() {
         if (width == 0 || height == 0) return
@@ -339,7 +371,7 @@ class ExerciseChartView(context: Context, private val palette: SwonalPalette) : 
         for (i in tickYs.indices) tickYs[i] = b - ExerciseChartMath.yFraction(ticks[i], scale) * (b - t)
         path.rewind()
         for (i in 0 until count) {
-            xs[i] = l + ExerciseChartMath.xFraction(times[i], startMs, endMs) * (r - l)
+            xs[i] = l + quietInsetX + ExerciseChartMath.xFraction(times[i], startMs, endMs) * (r - l - 2 * quietInsetX)
             ys[i] = b - ExerciseChartMath.yFraction(values[i], scale) * (b - t)
             if (i == 0) path.moveTo(xs[i], ys[i]) else path.lineTo(xs[i], ys[i])
         }
@@ -366,10 +398,17 @@ class ExerciseChartView(context: Context, private val palette: SwonalPalette) : 
             val label = tickLabels[i]
             canvas.drawText(label, l - px(8f) - labelPaint.measureText(label), tickYs[i] + textOffset, labelPaint)
         }
-        val dateY = b + px(20f)
+        val dateY = b + px(20f) + quietRoom
         canvas.drawText(startLabel, l, dateY, labelPaint)
         canvas.drawText(endLabel, r - labelPaint.measureText(endLabel), dateY, labelPaint)
 
+        val hasSelection = selected in 0 until count
+        if (quietSelection && hasSelection) {
+            quietLinePath.rewind()
+            quietLinePath.moveTo(xs[selected], top)
+            quietLinePath.lineTo(xs[selected], b)
+            canvas.drawPath(quietLinePath, quietLinePaint)
+        }
         if (count > 1) canvas.drawPath(path, linePaint)
         val dot = px(4.5f)
         val prDot = px(7f)
@@ -381,9 +420,13 @@ class ExerciseChartView(context: Context, private val palette: SwonalPalette) : 
                 canvas.drawCircle(xs[i], ys[i], dot, dotPaint)
             }
         }
-        if (selected in 0 until count) {
-            canvas.drawLine(xs[selected], top, xs[selected], b, selectedPaint)
-            canvas.drawCircle(xs[selected], ys[selected], px(11f), selectedPaint)
+        if (hasSelection) {
+            if (quietSelection) {
+                canvas.drawCircle(xs[selected], ys[selected], px(QUIET_RING_DP), quietRingPaint)
+            } else {
+                canvas.drawLine(xs[selected], top, xs[selected], b, selectedPaint)
+                canvas.drawCircle(xs[selected], ys[selected], px(11f), selectedPaint)
+            }
         }
     }
 
@@ -486,6 +529,23 @@ class ExerciseChartView(context: Context, private val palette: SwonalPalette) : 
     private companion object {
         /** The narrowest the value-label column gets, so the plot doesn't shift between short axes. */
         const val MIN_LABEL_TEXT = "0000.0"
+
+        /** The quiet selection's dashes and gaps along its line (dp), and the line's opacity. */
+        const val QUIET_DASH_DP = 3f
+        const val QUIET_GAP_DP = 4f
+        const val QUIET_LINE_ALPHA = 0.55f
+
+        /** The quiet selection's ring (dp from the point's center): outside a PR dot's ring. And its opacity. */
+        const val QUIET_RING_DP = 14f
+        const val QUIET_RING_ALPHA = 0.85f
+
+        /**
+         * The room the quiet ring needs (dp). It reaches 14.75dp from its point (radius plus half its 1.5dp stroke):
+         * 5dp more than the 10dp top margin, and past the date labels' tops; and the points sit 15dp in from the
+         * plot's sides, so a ring on the first or last point clears the value labels and the view's edge.
+         */
+        const val QUIET_ROOM_DP = 5f
+        const val QUIET_INSET_X_DP = 15f
     }
 }
 

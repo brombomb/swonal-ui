@@ -327,7 +327,9 @@ class SwonalDatabase(
                 target_reps INTEGER,
                 target_weight_lb REAL,
                 block_index INTEGER,
-                step_index INTEGER
+                step_index INTEGER,
+                assisted_reps INTEGER,
+                assisted_volume_lb REAL
             );
             """.trimIndent()
         )
@@ -336,6 +338,9 @@ class SwonalDatabase(
         ensureColumnUnlocked(c, "set_logs", "target_weight_lb", "REAL")
         ensureColumnUnlocked(c, "set_logs", "block_index", "INTEGER")
         ensureColumnUnlocked(c, "set_logs", "step_index", "INTEGER")
+        // Existing installs: lighter reps an assist gave a set (SetVolume); older rows stay NULL = not measured.
+        ensureColumnUnlocked(c, "set_logs", "assisted_reps", "INTEGER")
+        ensureColumnUnlocked(c, "set_logs", "assisted_volume_lb", "REAL")
         c.execSQL(
             """
             CREATE TABLE IF NOT EXISTS personal_records (
@@ -1214,7 +1219,12 @@ class SwonalDatabase(
         exerciseId: String,
         queuedWorkout: () -> QueuedWorkoutPayload? = { null }
     ): Result<Unit> = withTx { c ->
-        val usage = c.prepare("SELECT COUNT(*) FROM set_logs WHERE exercise_id = ?").useStmt { s ->
+        // Only live sets block it. A deleted set (or one in a deleted workout) stays stored so sync
+        // tells every device, and keeps pointing at the exercise row, which a delete only marks.
+        val usage = c.prepare(
+            "SELECT COUNT(*) FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id " +
+                "WHERE sl.exercise_id = ? AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL"
+        ).useStmt { s ->
             s.bindText(1, exerciseId)
             if (s.step()) s.getLong(0) else 0L
         }
@@ -1709,7 +1719,8 @@ class SwonalDatabase(
             SELECT sl.id, sl.session_id, COALESCE(sl.user_id, ws.user_id), sl.exercise_id, sl.set_number, sl.mode, sl.modifier_pct,
                    sl.weight_lb, sl.reps_completed, sl.volume_lb, sl.rpe, sl.timestamp,
                    ex.name, ex.muscle_group, ex.accessory,
-                   sl.target_reps, sl.target_weight_lb, sl.block_index, sl.step_index
+                   sl.target_reps, sl.target_weight_lb, sl.block_index, sl.step_index,
+                   sl.assisted_reps, sl.assisted_volume_lb
             FROM set_logs sl
             JOIN workout_sessions ws ON ws.id = sl.session_id
             LEFT JOIN exercises ex ON ex.id = sl.exercise_id
@@ -1736,6 +1747,8 @@ class SwonalDatabase(
                     repsCompleted = s.getInt(8),
                     volumeLb = s.getDouble(9),
                     rpe = if (s.isNull(10)) null else s.getDouble(10),
+                    assistedReps = getNullableInt(s, 19),
+                    assistedVolumeLb = getNullableDouble(s, 20),
                     targetReps = plan.targetReps,
                     targetWeightLb = plan.targetWeightLb,
                     blockIndex = plan.blockIndex,
@@ -1780,7 +1793,10 @@ class SwonalDatabase(
         volumeLb: Double,
         rpe: Double?,
         oneRepMaxEst: Double,
-        plan: SetPlan = SetPlan.NONE
+        plan: SetPlan = SetPlan.NONE,
+        /** Lighter reps and their volume, already clamped ([com.swonal.kiosk.model.SetVolume]); null = not measured. */
+        assistedReps: Int? = null,
+        assistedVolumeLb: Double? = null
     ): DbLoggedSetOutcome? = withTx { c ->
         // A deleted workout takes no new sets (a stale session id), so it can't log a PR either.
         val sessionOwner = c.prepare("SELECT user_id FROM workout_sessions WHERE id = ? AND deleted_at_ms IS NULL").useStmt { s ->
@@ -1798,8 +1814,8 @@ class SwonalDatabase(
             INSERT INTO set_logs(
                 id, session_id, exercise_id, set_number, mode, modifier_pct, weight_lb,
                 reps_completed, volume_lb, rpe, timestamp, updated_at_ms, dirty_sync, user_id,
-                target_reps, target_weight_lb, block_index, step_index
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
+                target_reps, target_weight_lb, block_index, step_index, assisted_reps, assisted_volume_lb
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, setId)
@@ -1816,6 +1832,8 @@ class SwonalDatabase(
             s.bindLong(12, nowMs)
             s.bindText(13, effectiveUserId)
             bindSetPlan(s, 14, plan)
+            if (assistedReps != null) s.bindInt(18, assistedReps) else s.bindNull(18)
+            if (assistedVolumeLb != null) s.bindDouble(19, assistedVolumeLb) else s.bindNull(19)
             s.step()
         }
 
@@ -1839,9 +1857,9 @@ class SwonalDatabase(
         )
 
         // The synced single-best record (overload hint, partner start weight, server) keeps its own
-        // rule. A set with no completed reps can't set a record.
+        // rule. A set with no completed reps or zero resistance can't set a record.
         val existingPr = getPrForExerciseUnlocked(c, effectiveUserId, exerciseId)
-        val raisesRecord = repsCompleted >= 1 && (
+        val raisesRecord = repsCompleted >= 1 && weightLb > 0.0 && oneRepMaxEst > 0.0 && (
             existingPr == null ||
                 weightLb > existingPr.maxWeightLb ||
                 oneRepMaxEst > existingPr.oneRepMaxEst
@@ -1886,6 +1904,8 @@ class SwonalDatabase(
             repsCompleted = repsCompleted,
             volumeLb = volumeLb,
             rpe = rpe,
+            assistedReps = assistedReps,
+            assistedVolumeLb = assistedVolumeLb,
             targetReps = plan.targetReps,
             targetWeightLb = plan.targetWeightLb,
             blockIndex = plan.blockIndex,
@@ -1991,7 +2011,7 @@ class SwonalDatabase(
         // Only while it is unfinished: once another finish (a phone's) completed it, it is no longer
         // in progress for a pull (LocalWorkoutEngine.completeSession), so a newer deletion a pull took
         // since stands. Brought back here, it would sync back over that deletion.
-        if (keepLive && isUnfinishedUnlocked(c, sessionId)) HistoryEditSync.keepWorkoutLiveUnlocked(c, sessionId)
+        if (keepLive && isUnfinishedUnlocked(c, sessionId)) HistoryEditSync.keepWorkoutLiveUnlocked(c, sessionId, this)
         val nowMs = System.currentTimeMillis()
         val nowIso = IsoTime.formatUtc(nowMs)
         // A deleted workout isn't finished: it isn't stamped, and it's returned as missing (null), so
@@ -2206,7 +2226,8 @@ class SwonalDatabase(
             """
             SELECT sl.id, sl.session_id, COALESCE(sl.user_id, ws.user_id), sl.exercise_id, sl.set_number, sl.mode, sl.modifier_pct,
                    sl.weight_lb, sl.reps_completed, sl.volume_lb, sl.rpe, sl.timestamp,
-                   sl.target_reps, sl.target_weight_lb, sl.block_index, sl.step_index
+                   sl.target_reps, sl.target_weight_lb, sl.block_index, sl.step_index,
+                   sl.assisted_reps, sl.assisted_volume_lb
             FROM set_logs sl
             JOIN workout_sessions ws ON ws.id = sl.session_id
             WHERE COALESCE(sl.user_id, ws.user_id) = ? AND sl.exercise_id = ?
@@ -2233,6 +2254,8 @@ class SwonalDatabase(
                     repsCompleted = s.getInt(8),
                     volumeLb = s.getDouble(9),
                     rpe = if (s.isNull(10)) null else s.getDouble(10),
+                    assistedReps = getNullableInt(s, 16),
+                    assistedVolumeLb = getNullableDouble(s, 17),
                     targetReps = plan.targetReps,
                     targetWeightLb = plan.targetWeightLb,
                     blockIndex = plan.blockIndex,
@@ -2415,9 +2438,13 @@ class SwonalDatabase(
         const val TEMPLATE_COLUMNS =
             "wt.id, wt.user_id, wt.name, wt.description, wt.blocks_json, wt.schedule_days_json, " +
                 "wt.created_at, wt.updated_at, wt.archived_at_ms"
-        /** The latest completed_at of a finished session that used the routine `wt` (null: never done). */
+        /**
+         * The latest completed_at of a finished session that used the routine `wt` (null: never done).
+         * A workout deleted in History doesn't count.
+         */
         private const val LAST_COMPLETED_COLUMN =
-            "(SELECT MAX(ws.completed_at) FROM workout_sessions ws WHERE ws.template_id = wt.id AND ws.completed_at IS NOT NULL)"
+            "(SELECT MAX(ws.completed_at) FROM workout_sessions ws WHERE ws.template_id = wt.id AND ws.completed_at IS NOT NULL " +
+                "AND ws.deleted_at_ms IS NULL)"
 
         /** Number of columns in [TEMPLATE_COLUMNS]. */
         const val TEMPLATE_COLUMN_COUNT = 9

@@ -12,8 +12,10 @@ import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.LayerDrawable
 import android.media.AudioManager
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
@@ -40,7 +42,10 @@ import coil.load
 import com.swonal.kiosk.BuildConfig
 import com.swonal.kiosk.R
 import com.swonal.kiosk.SwonalApp
+import com.swonal.kiosk.audio.DeviceVolumePolicy
+import com.swonal.kiosk.audio.DeviceVolumeState
 import com.swonal.kiosk.audio.SwonalSoundEngine
+import com.swonal.kiosk.audio.VolumeKeyAdoption
 import com.swonal.kiosk.databinding.ActivityKioskBinding
 import com.swonal.kiosk.model.AccessoryCatalog
 import com.swonal.kiosk.model.ArmAlignmentHelper
@@ -52,6 +57,7 @@ import com.swonal.kiosk.model.ArmSetupDiagram
 import com.swonal.kiosk.model.ArmSetupDiagramState
 import com.swonal.kiosk.model.CoachSuggestedAction
 import com.swonal.kiosk.model.ColorMath
+import com.swonal.kiosk.model.ModeCombos
 import com.swonal.kiosk.model.SymmetryStatus
 import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.Units
@@ -81,14 +87,19 @@ import com.swonal.kiosk.ui.dialogs.AuthLockDialog
 import com.swonal.kiosk.ui.dialogs.CoachPromptDialog
 import com.swonal.kiosk.ui.dialogs.CompanionQrDialog
 import com.swonal.kiosk.ui.dialogs.DiagnosticsDialog
+import com.swonal.kiosk.media.MediaPlaybackSnapshot
+import com.swonal.kiosk.ui.dialogs.MediaBrowserDialog
 import com.swonal.kiosk.ui.dialogs.MusicPickerDialog
 import com.swonal.kiosk.ui.dialogs.PostWorkoutSummaryDialog
 import com.swonal.kiosk.ui.dialogs.RepCountDialog
 import com.swonal.kiosk.ui.dialogs.showRepPromptClosedNotice
 import com.swonal.kiosk.ui.dialogs.SafetyDisclaimerDialog
+import com.swonal.kiosk.ui.dialogs.SpotifyPairDialog
 import com.swonal.kiosk.ui.dialogs.SwocialDialog
 import com.swonal.kiosk.ui.dialogs.WeightKeypadDialog
 import com.swonal.kiosk.ui.dialogs.WorkoutLibraryDialog
+import com.swonal.kiosk.ui.history.CelebrationGuard
+import com.swonal.kiosk.ui.history.PrCelebration
 import com.swonal.kiosk.ui.history.PrCelebrationOverlay
 import com.swonal.kiosk.ui.history.SummaryQueue
 import kotlinx.coroutines.delay
@@ -110,6 +121,14 @@ class MainActivity : AppCompatActivity() {
 
     private var currentPalette: SwonalPalette = SwonalThemeTokens.resolve("dark", "#00F0FF")
     private var prCelebration: PrCelebrationOverlay? = null
+    /** Hides [prCelebration] and stops its sound when the lifter starts lifting. */
+    private val celebrationGuard = CelebrationGuard()
+    /**
+     * The key and style of the last celebration handed to the overlay: a mid-rep event with both
+     * updates the pop-up still up in place (its award line); any other is a new pop-up.
+     */
+    private var celebrationKey: String? = null
+    private var celebrationStyle: PrCelebration.Style? = null
     /**
      * Workout summaries waiting to show (locked, weight on, or another summary still up) and the one
      * on screen, so a lock can take it back. Saved state.
@@ -123,7 +142,14 @@ class MainActivity : AppCompatActivity() {
     private var exoPlayer: ExoPlayer? = null
     private var seekingVolume: Boolean = false
     private var seekingDeviceVolume: Boolean = false
-    private lateinit var audioManager: AudioManager
+    /** The speaker icon's last drawn state (null = not drawn yet), so a render only swaps the image on change. */
+    private var deviceVolumeIconSilent: Boolean? = null
+    /** The speaker icon's current 48dp touch area in [deviceMuteTouchHost] coordinates, so a layout pass only rebuilds it on change. */
+    private var deviceMuteTouchBounds: HitBounds? = null
+    /** The view holding the speaker icon's widened touch area: musicDock, or the speaker-button popup while the row is in it. */
+    private var deviceMuteTouchHost: ViewGroup? = null
+    private val deviceMuteTouchListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateDeviceMuteTouchTarget() }
+    private val volumeKeys by lazy { VolumeKeyAdoption(app.deviceVolume) }
     private var statusDotAnimator: ObjectAnimator? = null
     private var inlineVoiceActive: Boolean = false
     private var inlineVoiceLoading: Boolean = false
@@ -228,7 +254,6 @@ class MainActivity : AppCompatActivity() {
 
         app = application as SwonalApp
         screenSleepController = ScreenSleepController(this).also { it.attach() }
-        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         binding = ActivityKioskBinding.inflate(layoutInflater)
         setContentView(binding.root)
         audioPopup = AudioControlsPopup(
@@ -253,7 +278,7 @@ class MainActivity : AppCompatActivity() {
         binding.rightCableBar.label = "RIGHT"
         applyTypographyAndClipping()
         wireClickListeners()
-        syncDeviceVolumeSlider()
+        installDeviceMuteTouchTarget()
 
         app.repository.start()
         supportFragmentManager.setFragmentResultListener(
@@ -262,6 +287,21 @@ class MainActivity : AppCompatActivity() {
         ) { _, _ ->
             maybeShowPendingAutoUpdate()
         }
+        onBackPressedDispatcher.addCallback(
+            this,
+            object : androidx.activity.OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    val media = app.mediaStageController.stateFlow.value
+                    if (media.isActive && media.isExpanded) {
+                        app.mediaStageController.minimize()
+                    } else {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                        isEnabled = true
+                    }
+                }
+            }
+        )
         observeStateFlows()
         renderBootMotorNotice()
         // The boot hook records its result after its root commands finish, which can be long after
@@ -321,7 +361,9 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         applyImmersiveFullscreen()
         com.swonal.kiosk.util.ScreenBrightnessControl.applyToWindow(window, app.prefs.screenBrightnessPct)
-        syncDeviceVolumeSlider()
+        // Put the lifter's DEVICE volume (and mute) back: something outside Swonal (stock Tonal, the
+        // system) may have changed it while the kiosk was away.
+        app.deviceVolume.restore()
         renderBootMotorNotice()
         // If the user returned after cancelling or dismissing the fallback system installer,
         // release the maintenance lock and clear update ownership.
@@ -387,10 +429,25 @@ class MainActivity : AppCompatActivity() {
         com.swonal.kiosk.util.IdleActivityTracker.noteActivity()
     }
 
+    /**
+     * Any tap while a PR or award pop-up shows hides it and stops its sound. The touch is always passed
+     * on unchanged, to whatever is under it.
+     */
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN && prCelebration?.visibility == View.VISIBLE) {
+            runCatching { stepCelebrationAside() }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val volumeKey = event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+        if (volumeKey) volumeKeys.beforeKey(pressStart = event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0)
         val handled = super.dispatchKeyEvent(event)
-        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
-            binding.root.post { syncDeviceVolumeSlider() }
+        if (volumeKey) {
+            // A key that changed the stream itself: keep that level as the lifter's choice.
+            val pressEnded = event.action == KeyEvent.ACTION_UP
+            binding.root.post { volumeKeys.afterKey(pressEnded) }
         }
         return handled
     }
@@ -422,6 +479,84 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         handleLaunchIntent(intent)
         renderBootMotorNotice()
+    }
+
+    private fun openMediaBrowserDialog() {
+        if (app.repository.uiStateFlow.value.authRequired || app.repository.isWeightCurrentlyEngaged()) return
+        showDialogOnce(MediaBrowserDialog.TAG) {
+            MediaBrowserDialog.newInstance(app.mediaStageController.stateFlow.value.sourceId)
+        }
+    }
+
+    private fun updateNativeMediaButtonStyle() {
+        val p = currentPalette
+        val d = resources.displayMetrics.density
+        val snap = app.mediaStageController.stateFlow.value
+        binding.btnNativeMedia.background = when {
+            snap.isActive && snap.isPlaying -> p.accentPillDrawable(d, 10f)
+            snap.isActive -> p.accentMutedDrawable(d, 10f, 1.2f)
+            else -> p.elevatedPillDrawable(d, 10f)
+        }
+        val fg = when {
+            snap.isActive && snap.isPlaying -> p.accentTextColor
+            snap.isActive -> p.accentInk
+            else -> p.textPrimary
+        }
+        binding.ivNativeMedia.setColorFilter(if (snap.isActive && snap.isPlaying) p.accentTextColor else p.accentInk)
+        binding.tvNativeMedia.setTextColor(fg)
+        binding.tvNativeMedia.text = when {
+            snap.isActive && snap.hasVideo -> if (snap.isPlaying) "Video" else "Paused"
+            snap.isActive && snap.isPlaying -> "Playing"
+            snap.isActive -> "Media"
+            else -> "Media"
+        }
+    }
+
+    private fun renderNativeMediaStage(snap: MediaPlaybackSnapshot) {
+        updateNativeMediaButtonStyle()
+        val overlay = binding.mediaStageOverlay
+        val canExpand = snap.isActive &&
+            snap.isExpanded &&
+            !app.repository.isWeightCurrentlyEngaged() &&
+            !app.repository.uiStateFlow.value.authRequired
+        if (canExpand) {
+            if (overlay.visibility != View.VISIBLE) {
+                overlay.visibility = View.VISIBLE
+            }
+            val item = snap.currentItem
+            binding.tvMediaStageSource.text = snap.sourceName.uppercase().ifBlank { "MEDIA STAGE" }
+            binding.tvMediaStageTitle.text = item?.title?.ifBlank { snap.sourceName } ?: snap.sourceName
+            if (snap.hasVideo) {
+                binding.mediaStageAudioCard.visibility = View.GONE
+                binding.mediaStagePlayerView.visibility = View.VISIBLE
+                app.mediaStageController.attachPlayerView(binding.mediaStagePlayerView)
+            } else {
+                app.mediaStageController.detachPlayerView(binding.mediaStagePlayerView)
+                binding.mediaStagePlayerView.visibility = View.GONE
+                binding.mediaStageAudioCard.visibility = View.VISIBLE
+                binding.tvMediaStageAudioTitle.text = item?.title?.ifBlank { "Audio Playing" } ?: "Audio Playing"
+                binding.tvMediaStageAudioSubtitle.text = item?.subtitle.orEmpty()
+                val artUrl = com.swonal.kiosk.media.MediaSourceConfigStore.sanitizeArtworkUrl(item?.artworkUrl)
+                if (artUrl != null) {
+                    binding.ivMediaStageArt.load(artUrl, app.mediaArtworkImageLoader) {
+                        crossfade(true)
+                        placeholder(R.drawable.ic_music)
+                        error(R.drawable.ic_music)
+                        for ((k, v) in item?.headers.orEmpty()) {
+                            addHeader(k, v)
+                        }
+                    }
+                } else {
+                    binding.ivMediaStageArt.setImageResource(R.drawable.ic_music)
+                }
+            }
+        } else {
+            app.mediaStageController.detachPlayerView(binding.mediaStagePlayerView)
+            if (overlay.visibility != View.GONE) {
+                overlay.visibility = View.GONE
+            }
+        }
+        renderMusicDock(app.repository.uiStateFlow.value)
     }
 
     /**
@@ -637,6 +772,7 @@ class MainActivity : AppCompatActivity() {
         stopInlineVoiceControl()
         runCatching { offlineVoiceRecognizer?.close() }
         offlineVoiceRecognizer = null
+        app.mediaStageController.detachPlayerView(binding.mediaStagePlayerView)
         super.onDestroy()
         statusDotAnimator?.cancel()
         releaseFormDemoVideo()
@@ -857,7 +993,8 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            syncDeviceVolumeSlider()
+            // The bar already follows the controller; render once more so the popup opens on the current level.
+            renderDeviceVolume(app.deviceVolume.state.value)
             if (audioPopup?.toggle(anchor, currentPalette) == AudioControlsPopup.ShowResult.NO_ROOM) {
                 Toast.makeText(this, "No room for the volume popup while a banner is showing", Toast.LENGTH_SHORT).show()
             }
@@ -954,12 +1091,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         // PR & Progressive Overload
-        binding.prBadgePill.setOnClickListener { openServerWebPath("/history", "History & PRs") }
+        binding.prBadgePill.setOnClickListener {
+            com.swonal.kiosk.ui.history.HistoryEntry.show(supportFragmentManager, app)
+        }
         // Only while it raises the dial (never lowers it): checked again at the tap
         binding.overloadReadyPill.setOnClickListener { repo.applyOverloadSuggestion() }
 
         // VBT Fatigue Spotter Alert
-        binding.btnEnableSpotterAlert.setOnClickListener { repo.setDynamicMode("spotter") }
+        binding.btnEnableSpotterAlert.setOnClickListener { repo.setAssist("spotter") }
 
         // Set Control Deck
         binding.btnCompleteSet.setOnClickListener { repo.logCompletedSet() }
@@ -1012,11 +1151,75 @@ class MainActivity : AppCompatActivity() {
             repo.executeCoachAction(act)
         }
 
-        // Music Dock
-        binding.btnDismissMusicError.setOnClickListener { repo.clearMusicError() }
-        binding.btnMusicPrev.setOnClickListener { repo.musicPrevious() }
-        binding.btnMusicPlayPause.setOnClickListener { repo.toggleMusicPlayPause() }
-        binding.btnMusicNext.setOnClickListener { repo.musicNext() }
+        // Music Dock + Native Media Stage
+        binding.btnDismissMusicError.setOnClickListener {
+            if (app.mediaStageController.stateFlow.value.error != null) {
+                app.mediaStageController.clearError()
+            }
+            repo.clearMusicError()
+        }
+        binding.btnMusicPrev.setOnClickListener {
+            if (repo.uiStateFlow.value.authRequired) return@setOnClickListener
+            if (app.mediaStageController.stateFlow.value.isActive) {
+                app.mediaStageController.previous(allowExpand = !repo.isWeightCurrentlyEngaged())
+            } else {
+                repo.musicPrevious()
+            }
+        }
+        binding.btnMusicPlayPause.setOnClickListener {
+            if (repo.uiStateFlow.value.authRequired) return@setOnClickListener
+            if (app.mediaStageController.stateFlow.value.isActive) {
+                app.mediaStageController.togglePlayPause()
+            } else {
+                repo.toggleMusicPlayPause()
+            }
+        }
+        binding.btnMusicNext.setOnClickListener {
+            if (repo.uiStateFlow.value.authRequired) return@setOnClickListener
+            if (app.mediaStageController.stateFlow.value.isActive) {
+                app.mediaStageController.next(allowExpand = !repo.isWeightCurrentlyEngaged())
+            } else {
+                repo.musicNext()
+            }
+        }
+        binding.btnNativeMedia.setOnClickListener {
+            if (repo.uiStateFlow.value.authRequired) return@setOnClickListener
+            if (repo.isWeightCurrentlyEngaged()) {
+                Toast.makeText(
+                    this,
+                    "Disengage weight before opening Media Stage (long-press Media to stop)",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@setOnClickListener
+            }
+            val snap = app.mediaStageController.stateFlow.value
+            if (snap.isActive && snap.hasVideo && !snap.isExpanded) {
+                app.mediaStageController.expand(allowExpand = true)
+            } else {
+                openMediaBrowserDialog()
+            }
+        }
+        binding.btnNativeMedia.setOnLongClickListener {
+            if (repo.uiStateFlow.value.authRequired) return@setOnLongClickListener true
+            if (app.mediaStageController.stateFlow.value.isActive) {
+                app.mediaStageController.stopAndRelease()
+                Toast.makeText(this, "Media stopped and player released", Toast.LENGTH_SHORT).show()
+            }
+            true
+        }
+        binding.btnMediaStageBrowse.setOnClickListener {
+            if (repo.uiStateFlow.value.authRequired) return@setOnClickListener
+            app.mediaStageController.minimize()
+            if (!repo.isWeightCurrentlyEngaged()) {
+                openMediaBrowserDialog()
+            }
+        }
+        binding.btnMediaStageMinimize.setOnClickListener {
+            app.mediaStageController.minimize()
+        }
+        binding.btnMediaStageStop.setOnClickListener {
+            app.mediaStageController.stopAndRelease()
+        }
         binding.btnMuteChimes.setOnClickListener {
             repo.toggleSoundMuted()
             app.soundEngine.muted = repo.uiStateFlow.value.soundMuted
@@ -1033,19 +1236,25 @@ class MainActivity : AppCompatActivity() {
                 palette = currentPalette,
                 onSelectDevice = { devId -> repo.transferMusicDevice(devId) },
                 onRefresh = { repo.refreshMusicNow() },
-                onOpenMusicLibrary = { showDialogOnce("music_picker") { MusicPickerDialog() } }
+                onOpenMusicLibrary = { showDialogOnce("music_picker") { MusicPickerDialog() } },
+                onPairTonalSpeakers = { openSpotifyPairDialog(repo.uiStateFlow.value.activeUser?.id) }
             )
         }
+        binding.btnDeviceMute.setOnClickListener {
+            if (repo.uiStateFlow.value.authRequired) return@setOnClickListener
+            app.deviceVolume.toggleMute()
+        }
+        // The DEVICE volume bar goes through the controller, which saves the level and unmutes. A drag is
+        // saved once, on release; a change without a drag (an accessibility action) is saved at once.
         binding.deviceVolumeSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (fromUser) {
                     binding.tvDeviceVolumePct.text = "$progress%"
-                    val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                    val target = ((progress / 100f) * maxVol).roundToInt().coerceIn(0, maxVol)
-                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
-                    val sysMax = audioManager.getStreamMaxVolume(AudioManager.STREAM_SYSTEM).coerceAtLeast(1)
-                    val sysTarget = ((progress / 100f) * sysMax).roundToInt().coerceIn(0, sysMax)
-                    audioManager.setStreamVolume(AudioManager.STREAM_SYSTEM, sysTarget, 0)
+                    val max = app.deviceVolume.state.value.maxIndex
+                    app.deviceVolume.setLevel(
+                        DeviceVolumePolicy.indexForPercent(progress, max),
+                        persist = !seekingDeviceVolume
+                    )
                 }
             }
 
@@ -1055,14 +1264,14 @@ class MainActivity : AppCompatActivity() {
 
             override fun onStopTrackingTouch(seekBar: SeekBar?) {
                 seekingDeviceVolume = false
-                val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                val target = ((binding.deviceVolumeSeek.progress / 100f) * maxVol).roundToInt().coerceIn(0, maxVol)
-                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
-                val sysMax = audioManager.getStreamMaxVolume(AudioManager.STREAM_SYSTEM).coerceAtLeast(1)
-                val sysTarget = ((binding.deviceVolumeSeek.progress / 100f) * sysMax).roundToInt().coerceIn(0, sysMax)
-                audioManager.setStreamVolume(AudioManager.STREAM_SYSTEM, sysTarget, 0)
+                val max = app.deviceVolume.state.value.maxIndex
+                app.deviceVolume.setLevel(
+                    DeviceVolumePolicy.indexForPercent(binding.deviceVolumeSeek.progress, max),
+                    persist = true
+                )
                 app.soundEngine.play(SwonalSoundEngine.Cue.COUNTDOWN_TICK)
-                syncDeviceVolumeSlider()
+                // Snap the bar to the stream step the level landed on.
+                renderDeviceVolume(app.deviceVolume.state.value)
             }
         })
         binding.musicVolumeSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -1138,17 +1347,153 @@ class MainActivity : AppCompatActivity() {
             binding.btnMuteChimes,
             binding.btnMusicPicker,
             binding.btnSelectSpeaker,
-            binding.btnCallAgent
+            binding.btnCallAgent,
+            binding.btnDeviceMute
         )
     }
 
-    private fun syncDeviceVolumeSlider() {
-        if (seekingDeviceVolume || !::audioManager.isInitialized) return
-        val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-        val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-        val pct = ((curVol.toFloat() / maxVol.toFloat()) * 100f).roundToInt().coerceIn(0, 100)
-        binding.deviceVolumeSeek.progress = pct
-        binding.tvDeviceVolumePct.text = "$pct%"
+    /** Draws the DEVICE volume bar, percent and speaker icon from the controller's state. */
+    private fun renderDeviceVolume(state: DeviceVolumeState) {
+        if (!seekingDeviceVolume) {
+            val pct = state.effectivePercent
+            binding.deviceVolumeSeek.progress = pct
+            binding.tvDeviceVolumePct.text = "$pct%"
+        }
+        renderDeviceVolumeIcon(state.isSilent, currentPalette)
+    }
+
+    /** Crossed-out, muted-colour speaker while the Tonal is silent; the accent speaker otherwise. */
+    private fun renderDeviceVolumeIcon(silent: Boolean, p: SwonalPalette) {
+        if (deviceVolumeIconSilent != silent) {
+            deviceVolumeIconSilent = silent
+            binding.ivDeviceVolume.setImageResource(if (silent) R.drawable.ic_volume_x else R.drawable.ic_volume)
+            binding.btnDeviceMute.contentDescription = if (silent) "Unmute" else "Mute"
+        }
+        binding.ivDeviceVolume.setColorFilter(if (silent) p.textMuted else p.accentInk)
+    }
+
+    /**
+     * The speaker icon is 34dp tall. A TouchDelegate on the view holding the DEVICE row (musicDock, or the
+     * speaker-button popup while [AudioControlsPopup] has moved the row there) makes its touch area at
+     * least 48dp each way without moving anything. Rebuilt only when the row moves or a layout changes.
+     */
+    private fun installDeviceMuteTouchTarget() {
+        binding.btnDeviceMute.addOnLayoutChangeListener(deviceMuteTouchListener)
+        binding.deviceVolumeRow.addOnLayoutChangeListener(deviceMuteTouchListener)
+        // The popup moves the row to another window and back: follow it to its new holder.
+        binding.deviceVolumeRow.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) = updateDeviceMuteTouchTarget()
+            override fun onViewDetachedFromWindow(v: View) = Unit
+        })
+        updateDeviceMuteTouchTarget()
+    }
+
+    private fun updateDeviceMuteTouchTarget() {
+        val button = binding.btnDeviceMute
+        val host = binding.deviceVolumeRow.parent as? ViewGroup
+        if (host !== deviceMuteTouchHost) {
+            // The row moved (dock to popup or back): no stale delegate left behind pointing at it.
+            deviceMuteTouchHost?.let { old ->
+                old.removeOnLayoutChangeListener(deviceMuteTouchListener)
+                if (deviceMuteTouchBounds != null) old.touchDelegate = null
+            }
+            deviceMuteTouchBounds = null
+            deviceMuteTouchHost = host
+            host?.addOnLayoutChangeListener(deviceMuteTouchListener)
+        }
+        if (host == null || !isDescendantOf(button, host) || button.width == 0 || button.height == 0 ||
+            host.width == 0 || host.height == 0
+        ) {
+            // Not laid out yet (its layout calls this again), or the row has no holder: no delegate.
+            if (host != null && deviceMuteTouchBounds != null) {
+                deviceMuteTouchBounds = null
+                host.touchDelegate = null
+            }
+            return
+        }
+        val rect = android.graphics.Rect(0, 0, button.width, button.height)
+        host.offsetDescendantRectToMyCoords(button, rect)
+        val bounds = TouchTargets.expandToMinimum(
+            left = rect.left,
+            top = rect.top,
+            right = rect.right,
+            bottom = rect.bottom,
+            minSizePx = (MIN_TOUCH_TARGET_DP * resources.displayMetrics.density).roundToInt(),
+            containerWidth = host.width,
+            containerHeight = host.height
+        )
+        if (bounds == deviceMuteTouchBounds) return
+        deviceMuteTouchBounds = bounds
+        rect.set(bounds.left, bounds.top, bounds.right, bounds.bottom)
+        // Only while the icon is on screen: a GONE row isn't laid out again and keeps its old bounds, and an
+        // INVISIBLE one (or a hidden parent) keeps its space with nothing to see, so a tap on space where the
+        // icon was would otherwise toggle mute unseen.
+        host.touchDelegate = object : android.view.TouchDelegate(rect, button) {
+            override fun onTouchEvent(event: MotionEvent): Boolean {
+                if (button.isShown) return super.onTouchEvent(event)
+                // Hidden: deliver nothing, and the holder handles the tap as if there were no delegate. A
+                // gesture this delegate sent to the icon (hidden after its DOWN) gets a cancel instead, so it
+                // ends without a click; a cancel to an idle icon is harmless.
+                val cancel = MotionEvent.obtain(event)
+                cancel.action = MotionEvent.ACTION_CANCEL
+                try {
+                    super.onTouchEvent(cancel)
+                } finally {
+                    cancel.recycle()
+                }
+                return false
+            }
+        }
+    }
+
+    /**
+     * Plays a cue the repository asked for. The safety cutout goes to the alarm stream while the music
+     * stream is silent (the speaker-icon mute, or a level of 0), so it is still heard; every other cue
+     * stays on the music stream and is silent with it. The beeps-only Sound Mute silences both routes.
+     */
+    private fun playRepositoryCue(cue: SwonalSoundEngine.Cue) {
+        val engine = app.soundEngine
+        if (app.deviceVolume.cueNeedsAlarmStream(cue)) {
+            if (!engine.muted) app.deviceVolume.ensureAlarmAudible()
+            engine.playOnAlarm(cue)
+        } else {
+            engine.play(cue)
+        }
+    }
+
+    /**
+     * Notes the cables' motion ([CelebrationGuard.noteMotion]), and the PR or award pop-up steps aside
+     * (hides, and its sound stops) once the lifter starts lifting ([CelebrationGuard.onFrame]).
+     * [weightOn]: the weight is engaged by any telemetry ([SwonalRepository.isWeightCurrentlyEngaged]).
+     * O(1) and allocation-free: runs on every telemetry frame.
+     */
+    private fun stepCelebrationAsideIfLifting(frame: TelemetryFrame, weightOn: Boolean) {
+        val replayed = frame.snapshot || frame.linkLost
+        val l = frame.leftCable
+        val r = frame.rightCable
+        celebrationGuard.noteMotion(weightOn, l.velocity, r.velocity, replayed, SystemClock.elapsedRealtime())
+        if (prCelebration?.visibility != View.VISIBLE) return
+        if (celebrationGuard.onFrame(weightOn, l.position, r.position, replayed)) {
+            stepCelebrationAside()
+        }
+    }
+
+    /**
+     * Hides the PR or award pop-up and stops its sound. An award sound still waiting then never plays
+     * (it needs the pop-up); a PR fanfare still waiting for the weight-off cue does.
+     */
+    private fun stepCelebrationAside() {
+        prCelebration?.dismiss()
+        app.soundEngine.stopCelebrationCues()
+    }
+
+    private fun isDescendantOf(view: View, ancestor: View): Boolean {
+        var parent = view.parent
+        while (parent is View) {
+            if (parent === ancestor) return true
+            parent = parent.parent
+        }
+        return false
     }
 
     private fun observeStateFlows() {
@@ -1163,6 +1508,18 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
+                // 0a. DEVICE volume bar and speaker icon (own flow: never rendered from telemetry frames)
+                launch {
+                    app.deviceVolume.state.collect { renderDeviceVolume(it) }
+                }
+
+                // 0b. Native ExoPlayer Media Stage state
+                launch {
+                    app.mediaStageController.stateFlow.collect { snap ->
+                        renderNativeMediaStage(snap)
+                    }
+                }
+
                 // 1. High-Frequency 30Hz Telemetry Hot Path (Canvas + strictly diffed discrete labels)
                 launch {
                     repo.telemetryFlow.collect { frame ->
@@ -1172,6 +1529,7 @@ class MainActivity : AppCompatActivity() {
                         if (engagedNow) {
                             profileMenu?.dismiss()
                             dismissWorkoutSummaryForWeight()
+                            app.mediaStageController.minimizeForSafety()
                         } else if (lastObservedWeightEngaged) {
                             if (!app.prefs.hasAcceptedSafetyDisclaimer) {
                                 maybeShowSafetyDisclaimer()
@@ -1180,6 +1538,8 @@ class MainActivity : AppCompatActivity() {
                             maybeShowPendingWorkoutSummary()
                         }
                         lastObservedWeightEngaged = engagedNow
+                        // After the weight's own dismissals above, so nothing here can hold them up.
+                        stepCelebrationAsideIfLifting(frame, engagedNow)
                     }
                 }
 
@@ -1191,6 +1551,7 @@ class MainActivity : AppCompatActivity() {
                         if (engagedNow) {
                             profileMenu?.dismiss()
                             dismissWorkoutSummaryForWeight()
+                            app.mediaStageController.minimizeForSafety()
                         } else if (lastObservedWeightEngaged) {
                             if (!app.prefs.hasAcceptedSafetyDisclaimer) {
                                 maybeShowSafetyDisclaimer()
@@ -1303,7 +1664,10 @@ class MainActivity : AppCompatActivity() {
                         when (effect) {
                             is KioskEffect.PlayCue -> {
                                 app.soundEngine.muted = repo.uiStateFlow.value.soundMuted
-                                app.soundEngine.play(effect.cue)
+                                // An award's sound only while its pop-up still shows (a tap, a lift or the lock hid it).
+                                val awardHidden = effect.cue in SwonalSoundEngine.AWARD_CUES &&
+                                    (prCelebration?.visibility != View.VISIBLE || repo.uiStateFlow.value.authRequired)
+                                if (!awardHidden) playRepositoryCue(effect.cue)
                             }
                             is KioskEffect.ShowWorkoutSummary -> {
                                 // Queued, then shown at once if it can be. Locked: its own window would
@@ -1331,11 +1695,34 @@ class MainActivity : AppCompatActivity() {
                                 }
                             }
                             // Locked: nothing shown or announced (the scrim hides PRs; announcements would not be).
+                            // Mid-rep: no new pop-up (it would only get in the way); still in the summary.
                             is KioskEffect.CelebratePr -> if (!repo.uiStateFlow.value.authRequired) {
-                                val accent = effect.event.accentHex
-                                    ?.let { ColorMath.parseHexColor(it, currentPalette.accentPrimary) }
-                                    ?: currentPalette.accentPrimary
-                                prCelebration?.show(effect.event, currentPalette, accent)
+                                val frame = repo.telemetryFlow.value
+                                val weightOn = frame.weightEnabled || repo.isWeightCurrentlyEngaged()
+                                val replayed = frame.snapshot || frame.linkLost
+                                val l = frame.leftCable
+                                val r = frame.rightCable
+                                val now = SystemClock.elapsedRealtime()
+                                val visible = prCelebration?.visibility == View.VISIBLE
+                                val style = PrCelebration.styleOf(effect.event)
+                                // The award line for the pop-up still up: shown even mid-rep (a real lift hides it).
+                                // Same key but a new style (a first-time note turning into an award card) is a new pop-up.
+                                val update = visible && effect.event.key != null && effect.event.key == celebrationKey &&
+                                    style == celebrationStyle
+                                if (!update && celebrationGuard.liftingNow(weightOn, now)) {
+                                    // An older pop-up still up goes too. The set's own sound plays as it
+                                    // would with no pop-up; its award sound needs the pop-up, so none plays.
+                                    if (visible) prCelebration?.dismiss()
+                                } else {
+                                    val accent = effect.event.accentHex
+                                        ?.let { ColorMath.parseHexColor(it, currentPalette.accentPrimary) }
+                                        ?: currentPalette.accentPrimary
+                                    // A pop-up already up (an update, or a newer card) keeps watching from when it showed.
+                                    prCelebration?.show(effect.event, currentPalette, accent)
+                                    celebrationKey = effect.event.key
+                                    celebrationStyle = style
+                                    if (!visible) celebrationGuard.onShown(weightOn, l.position, r.position, replayed)
+                                }
                             }
                             is KioskEffect.DismissRepPrompt -> {
                                 // Its set ended elsewhere (a phone's log, the workout's end), or the
@@ -1523,7 +1910,7 @@ class MainActivity : AppCompatActivity() {
         val pr1Rm = ui.activeExercisePr?.oneRepMaxEst
         val centerInfo = when {
             pr1Rm != null && pr1Rm > 0 -> "${((frame.targetWeightLb / pr1Rm) * 100.0).roundToInt()}% 1RM"
-            frame.modifierPct > 0 -> "+${frame.modifierPct}% ${frame.profileMode.uppercase(Locale.US)}"
+            frame.modifierPct > 0 -> ModeWording.dialBadge(frame.profileMode, frame.modifierPct)
             else -> ui.weightLimits.rangeLabel(unit)
         }
         if (centerInfo != lastWeightCenterInfo) {
@@ -1700,7 +2087,9 @@ class MainActivity : AppCompatActivity() {
         binding.authLockScrim.visibility = if (ui.authRequired) View.VISIBLE else View.GONE
         if (ui.authRequired) {
             profileMenu?.dismiss()
-            prCelebration?.dismiss()
+            app.mediaStageController.minimize()
+            // The lock also stops the sound of a pop-up it hides (once: this runs on every state change).
+            if (prCelebration?.visibility == View.VISIBLE) stepCelebrationAside()
             audioPopup?.dismiss()
             hideWorkoutSummaryForLock()
         } else {
@@ -2026,16 +2415,68 @@ class MainActivity : AppCompatActivity() {
         binding.btnAudioControls.visibility = if (showAudioButton) View.VISIBLE else View.GONE
         if (!showAudioButton) audioPopup?.dismiss()
         val showRow = audioMode == CardMode.SHOWN
-        val hasError = ui.musicConfigured && !ui.musicError.isNullOrBlank()
-        binding.musicDock.visibility = if (showRow || hasError) View.VISIBLE else View.GONE
+        val nativeMedia = app.mediaStageController.stateFlow.value
+        val hasNativeMedia = nativeMedia.isActive || !nativeMedia.error.isNullOrBlank()
+        val hasError = (ui.musicConfigured && !ui.musicError.isNullOrBlank()) || !nativeMedia.error.isNullOrBlank()
+        binding.musicDock.visibility = if (showRow || hasError || nativeMedia.isActive) View.VISIBLE else View.GONE
         if (audioPopup?.isShowing != true) {
             binding.deviceVolumeRow.visibility = if (showRow) View.VISIBLE else View.GONE
         }
+        app.mediaStageController.setDucked(ui.musicState.isDucked)
+        if (hasNativeMedia) {
+            binding.musicPlayerRow.visibility = if (nativeMedia.isActive) View.VISIBLE else View.GONE
+            if (!nativeMedia.error.isNullOrBlank()) {
+                binding.musicErrorRow.visibility = View.VISIBLE
+                binding.tvMusicError.text = nativeMedia.error
+            } else {
+                binding.musicErrorRow.visibility = View.GONE
+            }
+            if (nativeMedia.isActive) {
+                val item = nativeMedia.currentItem
+                binding.tvTrackTitle.text = item?.title?.ifBlank { nativeMedia.sourceName } ?: nativeMedia.sourceName
+                val sub = listOfNotNull(
+                    item?.subtitle?.takeIf { it.isNotBlank() },
+                    nativeMedia.sourceName.takeIf { it.isNotBlank() },
+                    if (nativeMedia.isBuffering) "Buffering..." else null
+                ).joinToString(" • ")
+                binding.tvTrackSubtitle.text = sub.ifBlank { "Native Media Stage" }
+                binding.tvDuckedBadge.visibility = if (ui.musicState.isDucked) View.VISIBLE else View.GONE
+                val pct = if (nativeMedia.durationMs > 0L) {
+                    ((nativeMedia.positionMs * 1000L) / nativeMedia.durationMs).toInt().coerceIn(0, 1000)
+                } else 0
+                binding.musicProgressBar.progress = pct
+                val artUrl = com.swonal.kiosk.media.MediaSourceConfigStore.sanitizeArtworkUrl(item?.artworkUrl)
+                if (artUrl != lastAlbumArtUrl) {
+                    lastAlbumArtUrl = artUrl
+                    if (artUrl != null) {
+                        binding.ivAlbumArt.visibility = View.VISIBLE
+                        binding.ivAlbumArt.load(artUrl, app.mediaArtworkImageLoader) {
+                            crossfade(true)
+                            for ((k, v) in item?.headers.orEmpty()) {
+                                addHeader(k, v)
+                            }
+                        }
+                    } else {
+                        binding.ivAlbumArt.visibility = View.GONE
+                    }
+                }
+                binding.ivMusicPlayPause.setImageResource(if (nativeMedia.isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
+                binding.btnMusicPrev.alpha = if (nativeMedia.canSkipPrevious) 1.0f else 0.40f
+                binding.btnMusicPrev.isEnabled = nativeMedia.canSkipPrevious
+                binding.btnMusicPlayPause.alpha = 1.0f
+                binding.btnMusicPlayPause.isEnabled = true
+                binding.btnMusicNext.alpha = if (nativeMedia.canSkipNext) 1.0f else 0.40f
+                binding.btnMusicNext.isEnabled = nativeMedia.canSkipNext
+            }
+            binding.ivMuteChimes.setImageResource(if (ui.soundMuted) R.drawable.ic_volume_x else R.drawable.ic_activity)
+            binding.ivMuteChimes.setColorFilter(if (ui.soundMuted) currentPalette.textMuted else currentPalette.accentInk)
+            return
+        }
+        binding.musicPlayerRow.visibility = View.GONE
         if (!ui.musicConfigured) {
             binding.musicErrorRow.visibility = View.GONE
             binding.ivMuteChimes.setImageResource(if (ui.soundMuted) R.drawable.ic_volume_x else R.drawable.ic_activity)
             binding.ivMuteChimes.setColorFilter(if (ui.soundMuted) currentPalette.textMuted else currentPalette.accentInk)
-            syncDeviceVolumeSlider()
             return
         }
         val ms = ui.musicState
@@ -2094,7 +2535,6 @@ class MainActivity : AppCompatActivity() {
             binding.musicVolumeSeek.progress = vol
             binding.tvVolumePct.text = "$vol%"
         }
-        syncDeviceVolumeSlider()
 
         binding.ivMuteChimes.setImageResource(if (ui.soundMuted) R.drawable.ic_volume_x else R.drawable.ic_activity)
         binding.ivMuteChimes.setColorFilter(if (ui.soundMuted) currentPalette.textMuted else currentPalette.accentInk)
@@ -2227,17 +2667,21 @@ class MainActivity : AppCompatActivity() {
 
         val p = currentPalette
         val d = resources.displayMetrics.density
+        // A weight pill lights for the weight part, an assist pill for the assist: "chains+burnout" lights both.
+        val weightPart = ModeCombos.weightPart(norm)
+        val assistPart = ModeCombos.assistPart(norm)
         val modes = listOf(
             Triple("standard", "Standard", binding.btnModeStandard),
-            Triple("spotter", "Spotter", binding.btnModeSpotter),
-            Triple("burnout", "Burnout", binding.btnModeBurnout),
             Triple("eccentric", "Eccentric", binding.btnModeEccentric),
             Triple("chains", "Chains", binding.btnModeChains),
-            Triple("smart_flex", "Smart Flex", binding.btnModeSmartFlex)
+            Triple("smart_flex", "Smart Flex", binding.btnModeSmartFlex),
+            Triple("spotter", "Spotter", binding.btnModeSpotter),
+            Triple("burnout", "Burnout", binding.btnModeBurnout)
         )
         modes.forEach { (id, label, view) ->
-            val selected = norm == id
+            val selected = id == weightPart || id == assistPart
             view.text = label
+            view.isSelected = selected
             view.background = if (selected) p.accentPillDrawable(d, 12f) else p.elevatedPillDrawable(d, 12f)
             view.setTextColor(if (selected) p.accentTextColor else p.textPrimary)
         }
@@ -2263,6 +2707,7 @@ class MainActivity : AppCompatActivity() {
             expModes.forEach { (id, label, view) ->
                 val selected = norm == id
                 view.text = label
+                view.isSelected = selected
                 view.background = if (selected) p.accentPillDrawable(d, 10f) else p.elevatedPillDrawable(d, 10f)
                 view.setTextColor(if (selected) p.accentTextColor else p.textPrimary)
             }
@@ -2618,7 +3063,7 @@ class MainActivity : AppCompatActivity() {
         binding.tvSpeakerChevron.setTextColor(p.accentInk)
 
         binding.deviceVolumePill.background = p.elevatedPillDrawable(d, 10f, interactive = false)
-        binding.ivDeviceVolume.setColorFilter(p.accentInk)
+        renderDeviceVolumeIcon(app.deviceVolume.state.value.isSilent, p)
         binding.tvDeviceVolLabel.setTextColor(p.textMuted)
         binding.tvDeviceVolumePct.setTextColor(p.textPrimary)
 
@@ -2626,6 +3071,19 @@ class MainActivity : AppCompatActivity() {
         binding.btnCallAgent.background = p.accentMutedDrawable(d, 10f, 1.2f)
         binding.ivCallAgent.setColorFilter(p.accentInk)
         binding.tvCallAgent.setTextColor(p.textPrimary)
+        updateNativeMediaButtonStyle()
+        binding.mediaStageOverlay.setBackgroundColor(p.bgCanvas)
+        binding.mediaStageTopBar.setBackgroundColor(p.bgDialog)
+        binding.tvMediaStageSource.setTextColor(p.accentInk)
+        binding.tvMediaStageTitle.setTextColor(p.textPrimary)
+        binding.btnMediaStageBrowse.background = p.elevatedPillDrawable(d, 10f)
+        binding.btnMediaStageBrowse.setTextColor(p.textPrimary)
+        binding.btnMediaStageMinimize.background = p.accentMutedDrawable(d, 10f, 1.2f)
+        binding.btnMediaStageMinimize.setTextColor(p.accentInk)
+        binding.btnMediaStageStop.background = p.elevatedPillDrawable(d, 10f)
+        binding.btnMediaStageStop.setTextColor(p.textPrimary)
+        binding.tvMediaStageAudioTitle.setTextColor(p.textPrimary)
+        binding.tvMediaStageAudioSubtitle.setTextColor(p.textMuted)
 
         binding.volumePill.background = p.elevatedPillDrawable(d, 10f, interactive = false)
         binding.ivVolume.setColorFilter(p.accentInk)
@@ -2716,11 +3174,6 @@ class MainActivity : AppCompatActivity() {
         binding.pvFormDemo.player = null
         exoPlayer?.release()
         exoPlayer = null
-    }
-
-    private fun openServerWebPath(path: String, title: String = "Swonal") {
-        val url = "${app.repository.uiStateFlow.value.serverUrl.trimEnd('/')}$path"
-        InAppWebLauncher.open(this, url, title, currentPalette)
     }
 
     /**
@@ -3188,6 +3641,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    fun openSpotifyPairDialog(userId: String? = null) {
+        if (app.repository.isWeightCurrentlyEngaged()) {
+            Toast.makeText(this, "Turn weight OFF before pairing Spotify", Toast.LENGTH_SHORT).show()
+            return
+        }
+        showDialogOnce(SpotifyPairDialog.TAG) { SpotifyPairDialog.newInstance(userId) }
+    }
+
     private fun showDialogOnce(tag: String, factory: () -> androidx.fragment.app.DialogFragment) {
         if (supportFragmentManager.isStateSaved) return
         if (supportFragmentManager.findFragmentByTag(tag) != null) return
@@ -3196,6 +3657,8 @@ class MainActivity : AppCompatActivity() {
 
     private companion object {
         const val SUMMARY_TAG = "summary"
+        /** Smallest touch area for a control on the wall screen (AGENTS.md: >= 48dp). */
+        const val MIN_TOUCH_TARGET_DP = 48f
         const val STATE_PENDING_SUMMARY = "pr13.pendingSummary"
         const val STATE_SHOWN_SUMMARY = "pr13.shownSummary"
         const val COMPLETE_SET_LABEL = "Complete & Log Set"

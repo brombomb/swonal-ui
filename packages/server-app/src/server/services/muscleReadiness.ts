@@ -1,6 +1,7 @@
 import type { PrismaClient } from '@prisma/client';
 import { CATALOG_EXERCISES } from './exerciseCatalog.js';
 import { cleanMuscleGroups, effectiveMuscleGroups, effectiveTracking } from '../utils/exerciseFields.js';
+import { clampAssistedReps } from '../setVolume.js';
 
 const MODEL_VERSION = 3;
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
@@ -67,11 +68,14 @@ export async function loadMuscleReadiness(prisma: PrismaClient, userId: string, 
       timestamp: true,
       userId: true,
       repsCompleted: true,
+      assistedReps: true,
       volumeLb: true,
       exercise: { select: { muscleGroup: true, muscleGroups: true, tracking: true, catalogKey: true } },
     },
   });
-  const completed = sets.filter(set => set.repsCompleted > 0 || effectiveTracking(set.exercise) === 'time');
+  // A set counts with a full-weight or lighter (Spotter, Burnout) rep, or as a timed set.
+  const reps = (set: (typeof sets)[number]) => set.repsCompleted + (clampAssistedReps(set.assistedReps, set.repsCompleted) ?? 0);
+  const completed = sets.filter(set => reps(set) > 0 || effectiveTracking(set.exercise) === 'time');
   const estimate = estimateMuscleReadiness(completed.map(set => {
     const profile = readinessMuscleProfile(set.exercise.catalogKey, effectiveMuscleGroups(set.exercise));
     return {

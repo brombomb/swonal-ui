@@ -38,7 +38,7 @@ import {
 import { QueuedWorkoutPayload, sessionCoordinator } from '../services/sessionState';
 import { getRuntimeSettings, invalidateRuntimeSettingsCache } from '../services/runtimeSettings';
 import { assertExercisesExist } from '../services/exerciseValidation';
-import { LIVE_SESSION, LIVE_SET } from '../services/historyEdits';
+import { LIVE_SESSION, LIVE_SET, liveRecords } from '../services/historyEdits';
 import {
   ITEM_ACCESSORY_DESCRIPTION,
   MODE_FIELD_DESCRIPTION,
@@ -50,12 +50,13 @@ import {
   TARGET_WEIGHT_DESCRIPTION,
   WEIGHT_UNIT_DESCRIPTION,
 } from './resistanceModes';
+import { COMPOSITE_MODES } from '../modeCombos';
 
 export const WorkoutItemSchema = z.object({
   exerciseId: z.string().uuid(),
   sets: z.number().int().min(1).max(20),
   targetReps: z.number().int().min(1).max(100).describe(TARGET_REPS_DESCRIPTION),
-  mode: z.enum(RESISTANCE_MODES).default('standard').describe(MODE_FIELD_DESCRIPTION),
+  mode: z.enum([...RESISTANCE_MODES, ...COMPOSITE_MODES]).default('standard').describe(MODE_FIELD_DESCRIPTION),
   modifierPct: z.number().int().min(0).max(100).default(0).describe(MODIFIER_PCT_DESCRIPTION),
   targetWeightLb: z.number().positive().describe(TARGET_WEIGHT_DESCRIPTION),
   // Per-item attachment; null/absent = the lifter's default, else the exercise's own. Case and
@@ -83,7 +84,7 @@ export type WorkoutBlockInput = z.infer<typeof WorkoutBlockSchema>;
 const WORKOUT_ITEM_TOOL_NOTE =
   'Each item: targetWeightLb is the base weight on the Tonal dial (not per arm), in the call\'s unit (left out: the lifter\'s own setting, so send unit LB for pounds). mode defaults to standard (constant weight); ' +
   'eccentric adds modifierPct % on the lowering half, chains adds up to modifierPct % by full extension, smart_flex adds up to modifierPct % at the strongest point; ' +
-  'spotter and burnout are motor-firmware assists that ignore modifierPct. Set modifierPct (e.g. 20-25) for eccentric/chains/smart_flex, since 0 adds nothing; ' +
+  'spotter and burnout are motor-firmware assists that ignore modifierPct; one of them can be added to eccentric, chains or smart_flex (e.g. chains+burnout, modifierPct as for chains). Set modifierPct (e.g. 20-25) for eccentric/chains/smart_flex, since 0 adds nothing; ' +
   'effective max 60 for eccentric/smart_flex, 100 for chains. The heaviest point is targetWeightLb x (1 + modifierPct/100) and must fit under the Tonal\'s maximum. ' +
   'Read resource swonal://modes for details.';
 
@@ -184,10 +185,6 @@ export async function getUserProfileAndPrs(userId: string) {
   const user = await prisma.user.findFirst({
     where: { id: userId, deletedAt: null },
     include: {
-      personalRecords: {
-        include: { exercise: true },
-        orderBy: { updatedAt: 'desc' },
-      },
       sessions: {
         where: LIVE_SESSION,
         orderBy: { startedAt: 'desc' },
@@ -200,6 +197,8 @@ export async function getUserProfileAndPrs(userId: string) {
   }
   const unit = (user.weightUnit === 'KG' ? 'KG' : 'LB') as WeightUnit;
   const recentTotalVolumeLb = user.sessions.reduce((acc, s) => acc + s.totalVolume, 0);
+  // From live sets, so a set or workout deleted in History stops counting (the stored record only goes up).
+  const personalRecords = await liveRecords(prisma, user.id);
 
   return {
     user: {
@@ -210,7 +209,7 @@ export async function getUserProfileAndPrs(userId: string) {
       accentColor: user.accentColor,
       preferredMusicProvider: user.preferredMusicProvider,
     },
-    personalRecords: user.personalRecords.map((pr) => ({
+    personalRecords: personalRecords.map((pr) => ({
       exerciseId: pr.exerciseId,
       exerciseName: pr.exercise.name,
       muscleGroup: pr.exercise.muscleGroup,
@@ -274,14 +273,18 @@ export async function getUserStrengthHistory(params: {
   const effectiveUnit: WeightUnit =
     params.unit ?? (user.weightUnit === 'KG' ? 'KG' : 'LB');
 
-  const pr = await prisma.personalRecord.findUnique({
-    where: {
-      userId_exerciseId: {
-        userId: params.userId,
-        exerciseId: params.exerciseId,
-      },
-    },
-  });
+  // From live sets, like the recent logs (the stored record only goes up, so it can't follow a delete).
+  const [live] = await liveRecords(prisma, params.userId, [params.exerciseId]);
+  const pr = live
+    ? {
+        id: live.id,
+        userId: live.userId,
+        exerciseId: live.exerciseId,
+        oneRepMaxEst: live.oneRepMaxEst,
+        maxWeightLb: live.maxWeightLb,
+        updatedAt: live.updatedAt,
+      }
+    : null;
 
   const setLogs = await prisma.setLog.findMany({
     where: {
@@ -670,7 +673,7 @@ export function createSwonalMcpServer(options: SwonalMcpServerOptions = {}): Mcp
     {
       title: 'Resistance Modes Guide',
       description:
-        'What each workout item mode (standard, eccentric, chains, spotter, burnout, smart_flex) really does on the Tonal, ' +
+        'What each workout item mode (standard, eccentric, chains, spotter, burnout, smart_flex) really does on the Tonal, how to combine one with spotter or burnout, ' +
         'what modifierPct means for it, when to use it, safety notes, and rules for programming them. Read before using any mode but standard.',
       mimeType: 'application/json',
     },

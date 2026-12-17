@@ -4,6 +4,8 @@ import android.app.Application
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.decode.SvgDecoder
+import com.swonal.kiosk.audio.AndroidStreamVolumes
+import com.swonal.kiosk.audio.DeviceVolumeController
 import com.swonal.kiosk.audio.LibrespotAudioBridge
 import com.swonal.kiosk.audio.SwonalSoundEngine
 import com.swonal.kiosk.net.SwonalPreferences
@@ -23,6 +25,8 @@ class SwonalApp : Application(), ImageLoaderFactory {
         private set
     lateinit var soundEngine: SwonalSoundEngine
         private set
+    lateinit var deviceVolume: DeviceVolumeController
+        private set
     lateinit var librespotAudioBridge: LibrespotAudioBridge
         private set
     var embeddedServer: com.swonal.kiosk.server.EmbeddedSwonalServer? = null
@@ -34,12 +38,14 @@ class SwonalApp : Application(), ImageLoaderFactory {
         private set
     lateinit var bleHeartRateMonitor: com.swonal.kiosk.heartrate.BleHeartRateMonitor
         private set
+    lateinit var mediaStageController: com.swonal.kiosk.media.NativeMediaStageController
+        private set
 
     override fun onCreate() {
         super.onCreate()
         if (!isMainProcess()) {
-            // Child processes (e.g. GeckoView :gpu or :tab* services) must NOT run
-            // app-level singletons, sounds, repository loops, or GeckoRuntime.
+            // Non-main helper processes must NOT initialize app-level singletons,
+            // sounds, or repository loops.
             return
         }
         // Before anything can take input (the embedded API included): a Restart / Shut Down from an
@@ -57,6 +63,12 @@ class SwonalApp : Application(), ImageLoaderFactory {
         // daemon's answer counts ownership as uncertain, and later checks use memory only.
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch { ownership.load() }
         prefs = SwonalPreferences(this)
+        // Put back the DEVICE volume (and speaker-icon mute) the lifter set; also keeps STREAM_SYSTEM
+        // in step with it so system clicks follow the music level.
+        deviceVolume = DeviceVolumeController(
+            AndroidStreamVolumes(getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager),
+            prefs
+        ).apply { restore() }
         tlsConfig = SwonalTlsFactory.create(this)
         com.swonal.kiosk.net.AppUpdateManager.configureTls(tlsConfig)
         soundEngine = SwonalSoundEngine(this).apply {
@@ -99,19 +111,25 @@ class SwonalApp : Application(), ImageLoaderFactory {
                 }
             }
         )
+        val mediaConfigStore = com.swonal.kiosk.media.MediaSourceConfigStore(
+            db = repository.localDb,
+            cipher = prefs.secretCipher
+        )
+        val mediaRegistry = com.swonal.kiosk.media.MediaSourceRegistry(
+            listOf(
+                com.swonal.kiosk.media.YouTubeMediaSource(mediaConfigStore, tlsConfig),
+                com.swonal.kiosk.media.PlexMediaSource(mediaConfigStore, tlsConfig),
+                com.swonal.kiosk.media.JellyfinMediaSource(mediaConfigStore, tlsConfig),
+                com.swonal.kiosk.media.DirectStreamMediaSource(mediaConfigStore)
+            )
+        )
+        mediaStageController = com.swonal.kiosk.media.NativeMediaStageController(
+            registry = mediaRegistry,
+            configStore = mediaConfigStore,
+            backend = com.swonal.kiosk.media.ExoPlayerMediaBackend(this, tlsConfig),
+            isWeightEngaged = { repository.isWeightCurrentlyEngaged() }
+        )
         startEmbeddedCompanionServer()
-
-        // Synchronize STREAM_SYSTEM to media volume so system UI doesn't blast deafening clicks
-        runCatching {
-            val audioMgr = getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
-            if (audioMgr != null) {
-                val musicMax = audioMgr.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                val musicCur = audioMgr.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
-                val systemMax = audioMgr.getStreamMaxVolume(android.media.AudioManager.STREAM_SYSTEM).coerceAtLeast(1)
-                val systemTarget = ((musicCur.toFloat() / musicMax.toFloat()) * systemMax.toFloat()).toInt()
-                audioMgr.setStreamVolume(android.media.AudioManager.STREAM_SYSTEM, systemTarget, 0)
-            }
-        }
     }
 
     private fun isMainProcess(): Boolean {
@@ -143,6 +161,28 @@ class SwonalApp : Application(), ImageLoaderFactory {
             .components {
                 add(SvgDecoder.Factory())
             }
+            .crossfade(150)
+            .build()
+    }
+
+    /**
+     * Hardened, cookie-less Coil [ImageLoader] for untrusted external media artwork URLs
+     * (YouTube extractors, Plex, Jellyfin): enforces [com.swonal.kiosk.util.UrlSecurity.createSafeDns]
+     * (`allowLoopback = false`, permitting RFC1918 LAN) and disables HTTP redirects so crafted
+     * extractor thumbnails can never probe loopback services like `:8765`.
+     */
+    val mediaArtworkImageLoader: ImageLoader by lazy {
+        val safeClient = OkHttpClient.Builder()
+            .sslSocketFactory(tlsConfig.sslSocketFactory, tlsConfig.trustManager)
+            .dns(com.swonal.kiosk.util.UrlSecurity.createSafeDns(allowLoopback = false))
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .cookieJar(okhttp3.CookieJar.NO_COOKIES)
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .build()
+        ImageLoader.Builder(this)
+            .okHttpClient(safeClient)
             .crossfade(150)
             .build()
     }

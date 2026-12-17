@@ -1,6 +1,6 @@
 import { WorkInControl } from './WorkInControl';
 import { ProfileSwitcher } from './ProfileSwitcher';
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   AlertTriangle,
@@ -49,7 +49,16 @@ import { RepCountDialog } from './RepCountDialog';
 import { RoutineListControls, useRoutineSort } from './RoutineListControls';
 import { shouldShowBootstrapScreen } from '../utils/bootstrapState';
 import { isArchived, setRoutineArchived, visibleRoutines } from '../utils/routineList';
-import { experimentalRoutineModeOptions } from '../utils/routineModes';
+import { ASSISTS, assistPart, isComposite, label as modeLabel, WEIGHT_MODES } from '../utils/modeCombos';
+import { isPillLit, liveModeLabel, MODE_PILLS } from '../utils/modePicks';
+import {
+  experimentalRoutineModeOptions,
+  savesCombinedModes,
+  stepModeForAssistPick,
+  stepModeForModePick,
+  stepTakesAssist,
+  stepWeightModeShown,
+} from '../utils/routineModes';
 import {
   BlockType,
   CoachSuggestedAction,
@@ -67,6 +76,7 @@ import {
   formatDisplayWeight,
   getContrastTextColor,
   KG_TO_LB,
+  liveModifierPctStep,
   lowerRoutineModifierPct,
   raiseRoutineModifierPct,
   routineModifierPctForModeChange,
@@ -105,20 +115,16 @@ import {
   type VoiceHeardAt,
 } from '../utils/voiceCommands';
 
+const MuscleRecoveryMap = lazy(() =>
+  import('./MuscleRecoveryMap').then(({ MuscleRecoveryMap }) => ({ default: MuscleRecoveryMap }))
+);
+
 type SwonalHookReturn = ReturnType<typeof useSwonalState>;
 type CompanionTab = 'remote' | 'builder' | 'history' | 'friends';
 
 const BLOCK_TYPES: BlockType[] = ['WARMUP', 'STRAIGHT_SET', 'SUPERSET', 'CIRCUIT'];
 /** The Voice reply line before anything is heard, and again once another lifter is active. */
 const VOICE_IDLE_REPLY = 'Tap the mic icon to toggle hands-free voice control.';
-const DYNAMIC_MODES: Array<{ id: DynamicMode; label: string; defaultPct: number }> = [
-  { id: 'standard', label: 'Standard', defaultPct: 0 },
-  { id: 'spotter', label: 'Spotter', defaultPct: 0 },
-  { id: 'burnout', label: 'Burnout', defaultPct: 0 },
-  { id: 'eccentric', label: 'Eccentric', defaultPct: 25 },
-  { id: 'chains', label: 'Chains', defaultPct: 25 },
-  { id: 'smart_flex', label: 'Smart Flex', defaultPct: 25 },
-];
 
 /**
  * A routine step's modifier % in the builder: the step's saved % (0 included, as the kiosk builder shows it), and
@@ -203,6 +209,9 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     setCoachWeight,
     toggleWeight,
     setWeightEnabled,
+    setWeightMode,
+    tapModePill,
+    setDaemonCompositeModes,
     switchUser,
     updateUserPreferences,
     togglePartnerMode,
@@ -234,7 +243,10 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     tonalSyncConnected,
   } = swonal;
 
-  const [tab, setTab] = useState<CompanionTab>(() => (isSyncHub ? 'history' : 'remote'));
+  const [tab, setTab] = useState<CompanionTab>(() => {
+    const requestedTab = new URLSearchParams(window.location.search).get('tab');
+    return isSyncHub || requestedTab === 'history' ? 'history' : 'remote';
+  });
   const [showSyncHubMenu, setShowSyncHubMenu] = useState(false);
   const syncHubMenuRef = useRef<HTMLDivElement>(null);
 
@@ -498,17 +510,18 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     const checkHealth = () => {
       void fetch('/api/daemon/health')
         .then((r) => (r.ok ? r.json() : null))
-        .then((d: { mock_mode?: boolean; mock?: boolean } | null) => {
+        .then((d: { mock_mode?: boolean; mock?: boolean; composite_modes?: unknown } | null) => {
           if (d && (d.mock_mode !== undefined || d.mock !== undefined)) {
             setIsMockMode(Boolean(d.mock_mode ?? d.mock));
           }
+          setDaemonCompositeModes(d?.composite_modes === true);
         })
         .catch(() => {});
     };
     checkHealth();
     const interval = setInterval(checkHealth, 5000);
     return () => clearInterval(interval);
-  }, []);
+  }, [setDaemonCompositeModes]);
 
   const beginHoldEngage = () => {
     if (telemetry.weight_enabled) return;
@@ -641,8 +654,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
         setTargetWeight: setCoachWeight,
         setWeightEnabled,
         toggleWeight,
-        setWeightMode: (mode, modifierPct) =>
-          setCoachWeight(telemetry.target_weight_lb, mode, modifierPct),
+        setWeightMode: (mode) => setWeightMode(mode, setCoachWeight),
         stepRoutine,
         selectExercise,
         skipRest,
@@ -658,6 +670,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
       exercises,
       setCoachWeight,
       setWeightEnabled,
+      setWeightMode,
       toggleWeight,
       stepRoutine,
       selectExercise,
@@ -1105,6 +1118,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
   };
 
   const allGroupedExercises = useMemo(() => groupByBodyArea(exercises), [exercises]);
+  // A server that saves combined modes: the builder's Mode select holds the weight part, beside an Assist select.
+  const combinedModes = savesCombinedModes(routineModes);
 
   const searchedGroupedExercises = useMemo(() => {
     const q = exerciseSearch.trim().toLowerCase();
@@ -2121,25 +2136,26 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                 </div>
               </div>
 
-              {/* Dynamic Mode Pills */}
+              {/* Dynamic Mode Pills: a weight mode, then Spotter or Burnout beside it where combining is available. */}
               <div className="flex flex-wrap gap-2">
-                {DYNAMIC_MODES.map((m) => {
-                  const active = telemetry.profile_mode === m.id;
+                {MODE_PILLS.map((id) => {
+                  const active = isPillLit(telemetry.profile_mode, id);
                   return (
                     <button
-                      key={m.id}
+                      key={id}
                       type="button"
-                      onClick={() => setWeight(telemetry.target_weight_lb, m.id, m.defaultPct)}
+                      aria-pressed={active}
+                      onClick={() => tapModePill(id)}
                       className={`px-3.5 py-2 rounded-xl text-xs font-bold ${
                         active ? '' : 'elevated-pill opacity-80'
-                      }`}
+                      }${id === 'spotter' ? ' ml-2' : ''}`}
                       style={
                         active
                           ? { backgroundColor: 'var(--accent-primary)', color: accentTextColor }
                           : undefined
                       }
                     >
-                      {m.label}
+                      {modeLabel(id)}
                     </button>
                   );
                 })}
@@ -2183,16 +2199,14 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
               {modeSupportsModifier(telemetry.profile_mode) && (
                 <div className="elevated-pill rounded-xl px-3 py-2 flex items-center justify-between text-xs">
                   <span className="font-bold uppercase tracking-wider opacity-75">
-                    {telemetry.profile_mode.replace('_', ' ')} Extra Load
+                    {liveModeLabel(telemetry.profile_mode)} Extra Load
                   </span>
                   <div className="flex items-center gap-2 font-mono font-bold">
                     <button
                       type="button"
                       onClick={() => {
-                        const maxPct = telemetry.profile_mode === 'chains' ? 100 : 60;
-                        const cur = telemetry.modifier_pct;
-                        const nextPct = Math.max(5, Math.min(maxPct, cur - 5));
-                        if (nextPct >= cur) return;
+                        const nextPct = liveModifierPctStep(telemetry.profile_mode, telemetry.modifier_pct, -5);
+                        if (nextPct === null) return;
                         setWeight(telemetry.target_weight_lb, telemetry.profile_mode, nextPct);
                       }}
                       className="surface-card px-2.5 py-1 rounded-lg"
@@ -2203,10 +2217,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                     <button
                       type="button"
                       onClick={() => {
-                        const maxPct = telemetry.profile_mode === 'chains' ? 100 : 60;
-                        const cur = telemetry.modifier_pct;
-                        const nextPct = Math.max(5, Math.min(maxPct, cur + 5));
-                        if (nextPct <= cur) return;
+                        const nextPct = liveModifierPctStep(telemetry.profile_mode, telemetry.modifier_pct, 5);
+                        if (nextPct === null) return;
                         setWeight(telemetry.target_weight_lb, telemetry.profile_mode, nextPct);
                       }}
                       className="surface-card px-2.5 py-1 rounded-lg"
@@ -2614,7 +2626,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                   return (
                     <div
                       key={tpl.id}
-                      className="elevated-pill rounded-2xl p-3.5 flex items-center justify-between gap-3"
+                      className="elevated-pill rounded-2xl p-3 sm:p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-3"
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
@@ -2622,13 +2634,13 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                             className="w-2.5 h-2.5 rounded-full shrink-0"
                             style={{ backgroundColor: owner?.accentColor ?? 'var(--accent-primary)' }}
                           />
-                          <p className="font-extrabold text-sm truncate">{tpl.name}</p>
+                          <p className="font-extrabold text-sm break-words sm:truncate">{tpl.name}</p>
                         </div>
                         <p className="text-xs opacity-70 truncate mt-0.5">
                           {owner?.name} • {tpl.blocks.length} blocks
                         </p>
                       </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                         <button
                           type="button"
                           onClick={() => loadTemplateIntoBuilder(tpl)}
@@ -2671,7 +2683,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
             </section>
 
             {/* Workout Builder Composer */}
-            <section className="surface-card rounded-3xl p-5 space-y-4">
+            <section className="surface-card rounded-3xl p-3.5 sm:p-5 space-y-4">
               <h2 className="text-lg font-black">
                 {editingTemplateId ? 'Edit Routine' : 'Workout Builder'}
               </h2>
@@ -2809,10 +2821,10 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                         return (
                           <div
                             key={iIdx}
-                            className="surface-card rounded-xl p-3 space-y-2"
+                            className="surface-card rounded-xl p-2.5 sm:p-3 space-y-2.5"
                           >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="font-bold text-sm">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-bold text-sm leading-snug min-w-0 flex-1">
                                 {ex?.name ?? 'Exercise'}
                               </span>
                               <div className="flex items-center gap-1.5 shrink-0">
@@ -2847,7 +2859,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                                 </button>
                               </div>
                             </div>
-                            <div className="grid grid-cols-4 gap-2 text-xs">
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
                               <label className="flex flex-col gap-1">
                                 <span className="opacity-65">Sets</span>
                                 <input
@@ -2914,9 +2926,9 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                               <label className="flex flex-col gap-1">
                                 <span className="opacity-65">Mode</span>
                                 <select
-                                  value={item.mode}
+                                  value={stepWeightModeShown(item.mode, combinedModes)}
                                   onChange={(e) => {
-                                    const m = e.target.value as DynamicMode;
+                                    const m = stepModeForModePick(item.mode, e.target.value, combinedModes) as DynamicMode;
                                     updateBlockItem(bIdx, iIdx, {
                                       mode: m,
                                       modifierPct: routineModifierPctForModeChange(m, item.modifierPct),
@@ -2924,11 +2936,15 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                                   }}
                                   className="elevated-pill px-1.5 py-1.5 rounded-lg"
                                 >
-                                  {DYNAMIC_MODES.map((m) => (
-                                    <option key={m.id} value={m.id}>
-                                      {m.label}
+                                  {(combinedModes ? WEIGHT_MODES : MODE_PILLS).map((id) => (
+                                    <option key={id} value={id}>
+                                      {modeLabel(id)}
                                     </option>
                                   ))}
+                                  {/* A combined step made elsewhere shows its own mode (no Assist select on this server). */}
+                                  {!combinedModes && isComposite(item.mode) && (
+                                    <option value={item.mode}>{modeLabel(item.mode)}</option>
+                                  )}
                                   {experimentalOptions.length > 0 && (
                                     <optgroup label="Experimental (Firmware ROM)">
                                       {experimentalOptions.map((m) => (
@@ -2942,6 +2958,28 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                                 </select>
                               </label>
                             </div>
+                            {combinedModes && (
+                              <label className="flex items-center justify-between gap-2 text-xs">
+                                <span className="opacity-65">Assist</span>
+                                <select
+                                  value={assistPart(item.mode) ?? ''}
+                                  disabled={!stepTakesAssist(item.mode)}
+                                  onChange={(e) =>
+                                    updateBlockItem(bIdx, iIdx, {
+                                      mode: stepModeForAssistPick(item.mode, e.target.value) as DynamicMode,
+                                    })
+                                  }
+                                  className="elevated-pill px-1.5 py-1.5 rounded-lg disabled:opacity-50"
+                                >
+                                  <option value="">Off</option>
+                                  {ASSISTS.map((id) => (
+                                    <option key={id} value={id}>
+                                      {modeLabel(id)}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                            )}
                             {modeSupportsModifier(item.mode) && (
                               <RoutineModifierPctRow
                                 mode={item.mode}
@@ -3018,22 +3056,22 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                 <span>Add Block (Warmup / Superset / Circuit)</span>
               </button>
 
-              <div className="grid grid-cols-2 gap-3 pt-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3 pt-2">
                 <button
                   type="button"
                   onClick={() => void saveRoutine(false)}
-                  className="elevated-pill py-3.5 rounded-2xl font-extrabold text-sm"
+                  className="elevated-pill py-3 rounded-2xl font-extrabold text-sm"
                 >
                   Save Routine
                 </button>
                 <button
                   type="button"
                   onClick={() => void saveRoutine(true)}
-                  className="py-3.5 rounded-2xl font-extrabold text-sm text-slate-950 flex items-center justify-center gap-1.5"
+                  className="py-3 rounded-2xl font-extrabold text-sm text-slate-950 flex items-center justify-center gap-1.5"
                   style={{ backgroundColor: 'var(--accent-primary)' }}
                 >
                   <Send size={15} />
-                  <span>Save & Send to Tonal</span>
+                  <span>{isSyncHub ? 'Save & Queue for Kiosk' : 'Save & Send to Tonal'}</span>
                 </button>
               </div>
             </section>
@@ -3042,6 +3080,16 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
 
         {!showInitialBootstrapState && tab === 'history' && (
           <div className="space-y-4">
+            {activeUser && (
+              <Suspense fallback={<p role="status">Loading muscle recovery…</p>}>
+                <MuscleRecoveryMap
+                  key={activeUser.id}
+                  userId={activeUser.id}
+                  history={sessions}
+                  unit={activeUnit}
+                />
+              </Suspense>
+            )}
             <ProgressionAnalytics
               sessions={sessions}
               personalRecords={personalRecords}
@@ -3462,16 +3510,16 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
         className="companion-bottom-nav lg:hidden relative z-20 shrink-0 border-t"
         style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-solid)' }}
       >
-        <div className={`max-w-lg mx-auto grid ${isSyncHub ? 'grid-cols-3' : 'grid-cols-4'} h-[4.25rem]`}>
+        <div className={`max-w-lg mx-auto grid ${isSyncHub ? 'grid-cols-3' : 'grid-cols-4'} h-[3.25rem]`}>
           {!isSyncHub && (
             <button
               type="button"
               onClick={() => selectTab('remote')}
               aria-current={tab === 'remote' ? 'page' : undefined}
-              className="flex flex-col items-center justify-center gap-1 text-xs font-bold"
+              className="flex flex-col items-center justify-center gap-0.5 text-[11px] font-bold leading-tight"
               style={{ color: tab === 'remote' ? 'var(--accent-primary)' : 'var(--text-muted)' }}
             >
-              <Radio size={20} />
+              <Radio size={18} />
               <span>Remote</span>
             </button>
           )}
@@ -3479,30 +3527,30 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
             type="button"
             onClick={() => selectTab('history')}
             aria-current={tab === 'history' ? 'page' : undefined}
-            className="flex flex-col items-center justify-center gap-1 text-xs font-bold"
+            className="flex flex-col items-center justify-center gap-0.5 text-[11px] font-bold leading-tight"
             style={{ color: tab === 'history' ? 'var(--accent-primary)' : 'var(--text-muted)' }}
           >
-            <Sliders size={20} />
+            <Sliders size={18} />
             <span>History</span>
           </button>
           <button
             type="button"
             onClick={() => selectTab('friends')}
             aria-current={tab === 'friends' ? 'page' : undefined}
-            className="flex flex-col items-center justify-center gap-1 text-xs font-bold"
+            className="flex flex-col items-center justify-center gap-0.5 text-[11px] font-bold leading-tight"
             style={{ color: tab === 'friends' ? 'var(--accent-primary)' : 'var(--text-muted)' }}
           >
-            <Users size={20} />
+            <Users size={18} />
             <span>Swocial</span>
           </button>
           <button
             type="button"
             onClick={() => selectTab('builder')}
             aria-current={tab === 'builder' ? 'page' : undefined}
-            className="flex flex-col items-center justify-center gap-1 text-xs font-bold"
+            className="flex flex-col items-center justify-center gap-0.5 text-[11px] font-bold leading-tight"
             style={{ color: tab === 'builder' ? 'var(--accent-primary)' : 'var(--text-muted)' }}
           >
-            <Dumbbell size={20} />
+            <Dumbbell size={18} />
             <span>{isSyncHub ? 'Workouts' : 'Builder'}</span>
           </button>
         </div>
