@@ -2818,6 +2818,20 @@ def test_profile_echo_history_keeps_each_earlier_profile_once():
     assert tracker.state == "confirmed"
 
 
+def test_going_back_to_an_earlier_profile_keeps_the_full_history():
+    """With the history full, going back to one of its profiles must not push out the oldest:
+    a late echo of that oldest write, within the window, is still ignored."""
+    tracker = motor_bridge_mod._ProfileEchoTracker(clock=lambda: 0.0)
+    weights = [10.0 * (i + 1) for i in range(motor_bridge_mod.PROFILE_ECHO_HISTORY + 1)]
+    for lb in weights:  # the history is now full: every weight but the last
+        tracker.note_sent(_basic(lb))
+    tracker.note_sent(_basic(weights[-2]))  # back to the newest profile in the history
+    assert tracker.note_echo(_basic(weights[0])) == (False, None)  # a late echo: ignored
+    assert tracker.state == "unknown"
+    tracker.note_echo(_basic(weights[-2]))
+    assert tracker.state == "confirmed"
+
+
 def test_profile_fields_include_the_modifiers_in_the_peak():
     chains = ResistanceProfile.for_mode(40.0, ResistanceMode.CHAINS, intensity_percent=50.0)
     assert motor_bridge_mod._profile_fields(chains.encode()) == {

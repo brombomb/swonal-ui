@@ -1061,10 +1061,12 @@ class _ProfileEchoTracker:
 
     def _new_write_locked(self, payload: Optional[bytes]) -> None:
         # Each profile is kept once, most recent last: the latest write is never in the history.
-        if self._sent is not None and self._sent != payload:
-            self._earlier.append(self._sent)
+        # The new write leaves the history before the previous one goes in, so going back to an
+        # earlier profile with a full history doesn't push out the oldest one too.
         if payload is not None and payload in self._earlier:
             self._earlier.remove(payload)
+        if self._sent is not None and self._sent != payload:
+            self._earlier.append(self._sent)
         self._sent = payload
         self._sent_ts = self._clock()
         self._state = PROFILE_ECHO_UNKNOWN
