@@ -15,7 +15,19 @@ object Units {
     const val LB_TO_KG = 0.45359237
     const val KG_TO_LB = 1.0 / LB_TO_KG
     const val MIN_WEIGHT_LB = 5.0
+
+    /**
+     * The heaviest weight a logged set, template or remembered weight can hold. Not what the motor is asked for:
+     * that is the machine's per-cable limit ([WeightLimits], [DEFAULT_MAX_PER_CABLE_LB] / [MAX_PER_CABLE_LB]), and a
+     * heavier stored weight is lowered, with a message, when it loads.
+     */
     const val MAX_WEIGHT_LB = 200.0
+
+    /** A Tonal 1's limit per cable (stock: 5-100 lb): the kiosk's own until the daemon reports the machine's. */
+    const val DEFAULT_MAX_PER_CABLE_LB = 100.0
+
+    /** The most any Tonal is asked for per cable (a Tonal 2's 125 lb), whatever the daemon reports. */
+    const val MAX_PER_CABLE_LB = 125.0
     const val CM_PER_INCH = 2.54
     const val MAX_CABLE_POSITION = 200.0
 

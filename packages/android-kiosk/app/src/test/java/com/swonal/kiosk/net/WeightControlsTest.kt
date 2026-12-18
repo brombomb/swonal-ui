@@ -118,7 +118,7 @@ class WeightControlsTest {
     fun `a mode pill or modifier button the mode lowers says so once, as a tap does`() = withCoachRepo {
         startAt(190.0)
         val changesBefore = repo.lifterWeightChangesForTest()
-        val cappedAt160 = "This mode adds load on top, so the weight stops at 160 LB to keep the total within 200 LB."
+        val cappedAt160 = "This mode adds load on top, so the weight stops at 160 LB to keep the total within 200 LB per cable."
         // Eccentric's 25% on 190 lb would be over 200 lb: 160 is the most the base can be.
         repo.setDynamicMode("eccentric")
         awaitWeightSends(1)
@@ -133,7 +133,7 @@ class WeightControlsTest {
         awaitWeightSends(3)
         assertEquals(listOf("160.0 eccentric 25", "160.0 eccentric 25", "153.5 eccentric 30"), sentLoads())
         val cappedAt153 = "This mode adds load on top, so the weight stops at ${Units.formatCompactWeight(153.5, "LB")} LB " +
-            "to keep the total within 200 LB."
+            "to keep the total within 200 LB per cable."
         assertEquals(listOf(cappedAt160, cappedAt153), messages())
         // Each took effect, so each is the lifter's change.
         assertEquals(changesBefore + 3, repo.lifterWeightChangesForTest())
@@ -485,7 +485,7 @@ class WeightControlsTest {
             }
             repo.setDynamicMode("eccentric")
             awaitWeightSends(1)
-            val cappedAt120 = "This mode adds load on top, so the weight stops at 120 LB to keep the total within 150 LB."
+            val cappedAt120 = "This mode adds load on top, so the weight stops at 120 LB to keep the total within 150 LB per cable."
             assertEquals(listOf("120.0 eccentric 25"), sentLoads())
             assertEquals(listOf(cappedAt120), messages())
 
@@ -531,7 +531,7 @@ class WeightControlsTest {
             assertTrue(repo.enterWeight(190.0))
             awaitWeightSends(1)
             assertEquals(listOf(160.0), sentWeights())
-            val cappedAt160 = "This mode adds load on top, so the weight stops at 160 LB to keep the total within 200 LB."
+            val cappedAt160 = "This mode adds load on top, so the weight stops at 160 LB to keep the total within 200 LB per cable."
             assertEquals(listOf(cappedAt160), messages())
         }
 

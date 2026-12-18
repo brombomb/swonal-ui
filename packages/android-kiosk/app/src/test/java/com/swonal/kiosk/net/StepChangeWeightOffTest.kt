@@ -337,6 +337,7 @@ class StepChangeWeightOffTest {
             seedCatalogJson = seed,
             secretCipherOverride = PlaintextTestCipher
         )
+        repo.useLegacyWeightRangeForTest()
         repoRef.set(repo)
         val messages = Collections.synchronizedList(mutableListOf<String>())
         scope.launch(start = CoroutineStart.UNDISPATCHED) {

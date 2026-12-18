@@ -574,6 +574,11 @@ data class DaemonHealth(
     // The daemon's configured safety range; null from daemons that don't report it.
     @SerialName("minimum_resistance_lb") val minimumResistanceLb: Double? = null,
     @SerialName("maximum_resistance_lb") val maximumResistanceLb: Double? = null,
+    // The Tonal model's own per-cable limit (100 Tonal 1, 125 Tonal 2), its name and where the daemon got it
+    // (serial, config, default); null from daemons older than per-model limits.
+    @SerialName("model_max_per_cable_lb") val modelMaxPerCableLb: Double? = null,
+    @SerialName("machine_model") val machineModel: String? = null,
+    @SerialName("machine_model_source") val machineModelSource: String? = null,
     // Whether the daemon holds button engages for a step load now (hold_button_engage); null from
     // daemons without the command, which ignore it.
     @SerialName("step_load_hold") val stepLoadHold: Boolean? = null,

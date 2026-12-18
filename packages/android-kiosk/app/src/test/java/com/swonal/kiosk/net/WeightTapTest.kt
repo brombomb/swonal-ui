@@ -156,7 +156,7 @@ class WeightTapTest {
     fun `a tap a load-adding mode lowers says so once, and again after a tap it didn't lower or another weight`() = withCoachRepo {
         // Eccentric +25%: 160 lb is the most the base can be within 200 lb.
         startAt(155.0, mode = "eccentric", pct = 25)
-        val capped = "This mode adds load on top, so the weight stops at 160 LB to keep the total within 200 LB."
+        val capped = "This mode adds load on top, so the weight stops at 160 LB to keep the total within 200 LB per cable."
         repo.stepWeight(5.0)
         awaitSentWeights(160.0)
         assertEquals(emptyList<String>(), messages())
@@ -246,7 +246,7 @@ class WeightTapTest {
             }
             repo.stepWeight(5.0)
             awaitSentWeights(80.0)
-            val expected = "This mode adds load on top, so the weight stops at 80 LB to keep the total within 100 LB."
+            val expected = "This mode adds load on top, so the weight stops at 80 LB to keep the total within 100 LB per cable."
             assertEquals(listOf(expected), messages())
             // Tapping +5 again at the same 80 LB cap suppresses the repeat notice.
             repo.stepWeight(5.0)

@@ -1,5 +1,6 @@
 package com.swonal.kiosk.server
 
+import com.swonal.kiosk.net.useLegacyWeightRangeForTest
 import com.swonal.kiosk.db.history.deleteHistoryWorkout
 import com.swonal.kiosk.engine.LocalWorkoutEngine
 import android.content.Context
@@ -123,6 +124,7 @@ class EmbeddedSwonalServerTest {
             localDbPath = ":memory:",
             secretCipherOverride = PlaintextTestCipher
         )
+        repo.useLegacyWeightRangeForTest()
         val server = EmbeddedSwonalServer(
             repo = repo,
             port = 0,
@@ -243,6 +245,7 @@ class EmbeddedSwonalServerTest {
             seedCatalogJson = seedJson,
             secretCipherOverride = PlaintextTestCipher
         )
+        repo.useLegacyWeightRangeForTest()
 
         runBlocking {
             repo.localEngine.initialize(seedJson, includeDemoUsersAndRoutines = true)

@@ -90,7 +90,8 @@ data class KioskUiState(
     val localFailSafeConnected: Boolean = false,
     val isMockMode: Boolean = false,
     /** Resistance range to offer: the daemon's configured one once /health reports it, else 5–200 lb. */
-    val weightLimits: WeightLimits = WeightLimits.DEFAULT,
+    // The daemon's motor range, per cable; a Tonal 1's 5-100 lb until its /health says (WeightLimits.fromDaemon).
+    val weightLimits: WeightLimits = WeightLimits.MACHINE_DEFAULT,
     val authRequired: Boolean = false,
     val authChecking: Boolean = false,
     val authError: String? = null,
@@ -2401,8 +2402,15 @@ class SwonalRepository(
         }
     }
 
+    /**
+     * Unit tests only: the motor range a `/health` reply gives, instead of [WeightLimits.fromDaemon]. Tests written
+     * for the 5-200 lb range before per-model limits keep that range with it (their scenarios are about other things).
+     */
+    @Volatile
+    internal var weightLimitsFromHealthForTest: ((DaemonHealth) -> WeightLimits)? = null
+
     private fun applyDaemonHealth(health: DaemonHealth) {
-        val limits = WeightLimits.fromDaemon(health)
+        val limits = weightLimitsFromHealthForTest?.invoke(health) ?: WeightLimits.fromDaemon(health)
         val previous = _uiStateFlow.value.weightLimits
         _uiStateFlow.update {
             it.copy(isMockMode = health.mockMode, weightLimits = limits, compositeModesSupported = health.compositeModes == true)
@@ -6149,6 +6157,9 @@ class SwonalRepository(
         if (maxPeakLb != null && totalLoadLb(command) > maxPeakLb) {
             return WeightSendResult(MotorSend.REFUSED, null)
         }
+        // A load lowered by the range or the mode is said, not done silently (the lifter's own dial changes say it
+        // themselves: sendHandChangeLocked).
+        if (!handChange) noteLoweredLoad(weightLb, command, limits)
         // It becomes the newest weight once a socket takes it, or it is owed (weightIntentSeq): one
         // an earlier refusal left owed no longer applies then. Until then that one still does.
         val requireDisengaged = !allowWhileEngaged
@@ -6645,12 +6656,38 @@ class SwonalRepository(
 
     /**
      * What the lifter is told of a change of their own ([sendHandChangeLocked]) when the mode adds load on top and the weight sent stops at
-     * [capLb] so the total stays within the range's top ([WeightLimits.maxLb]), in [unit].
+     * [capLb] so the total stays within the range's top ([WeightLimits.maxLb], per cable), in [unit].
      */
     private fun dynamicModeCapMessage(capLb: Double, unit: String, limits: WeightLimits): String {
         val suffix = if (Units.isKg(unit)) "KG" else "LB"
         return "This mode adds load on top, so the weight stops at ${Units.formatCompactWeight(capLb, unit)} $suffix " +
-            "to keep the total within ${Units.formatCompactWeight(limits.maxLb, unit)} $suffix."
+            "to keep the total within ${Units.formatCompactWeight(limits.maxLb, unit)} $suffix per cable."
+    }
+
+    /**
+     * The asked weight and the command the lifter was last told went out lighter ([noteLoweredLoad]), or null since
+     * one that wasn't lowered: a step or a remembered weight loading again at the same cap isn't said again.
+     */
+    @Volatile
+    private var loweredLoadNoticed: Triple<Double, Double, String>? = null
+
+    /**
+     * Tells the lifter, once, when a load that isn't their own dial change goes out lighter than [askedLb] because of
+     * [limits] ([WeightLimits.loweredLoadMessage]: over the machine's per-cable limit, or a mode's extra load): a
+     * step, a remembered weight, a template, a coach or remote weight.
+     */
+    private fun noteLoweredLoad(askedLb: Double, command: WeightCommand, limits: WeightLimits) {
+        val message = limits.loweredLoadMessage(
+            askedLb, command.weightLb, command.mode, command.modifierPct, _uiStateFlow.value.activeUnit
+        )
+        if (message == null) {
+            loweredLoadNoticed = null
+            return
+        }
+        val key = Triple(askedLb, command.weightLb, "${command.mode}/${command.modifierPct}")
+        if (loweredLoadNoticed == key) return
+        loweredLoadNoticed = key
+        _effectsFlow.tryEmit(KioskEffect.ShowMessage(message))
     }
 
     private val experimentalStateLock = Any()

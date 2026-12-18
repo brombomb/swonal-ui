@@ -203,7 +203,11 @@ private class MemoryPrefs : SharedPreferences {
  * Runs [body] against a fresh [CoachRepoHarness] whose lifter, Alex, is active and lifts in [unit].
  * Nothing sent while connecting counts.
  */
-internal fun withCoachRepo(unit: String = "LB", body: suspend CoachRepoHarness.() -> Unit) {
+/**
+ * @param legacyWeightRange the 5-200 lb motor range these tests were written for ([useLegacyWeightRangeForTest]);
+ *   false: the real per-model rule (a Tonal 1's 100 lb until the fake daemon's /health says otherwise).
+ */
+internal fun withCoachRepo(unit: String = "LB", legacyWeightRange: Boolean = true, body: suspend CoachRepoHarness.() -> Unit) {
     val seedJson = CoachRepoHarness.seedJson(unit)
     val tempDir = Files.createTempDirectory("swonal-coach-test-").toFile()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -270,6 +274,7 @@ internal fun withCoachRepo(unit: String = "LB", body: suspend CoachRepoHarness.(
         seedCatalogJson = seedJson,
         secretCipherOverride = PlaintextTestCipher
     )
+    if (legacyWeightRange) repo.useLegacyWeightRangeForTest()
     val messages = Collections.synchronizedList(mutableListOf<String>())
     scope.launch(start = CoroutineStart.UNDISPATCHED) {
         repo.effectsFlow.collect { if (it is KioskEffect.ShowMessage) messages += it.message }
