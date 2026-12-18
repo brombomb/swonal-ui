@@ -97,6 +97,15 @@ export function formatDisplayWeight(weightLb: number, unit: WeightUnit, exact = 
   return Math.round(weightLb * 10) / 10;
 }
 
+/**
+ * The line under the kiosk dial's number: "Target LB per side" / "Applied LB per side" (shown uppercase). The weight
+ * is what each cable pulls (the motor board's base weight is per cable), on two-handed and one-arm moves alike; the
+ * LEFT/RIGHT cable bars show no weight of their own.
+ */
+export function dialUnitLabel(weightEnabled: boolean, unit: WeightUnit): string {
+  return `${weightEnabled ? 'Applied' : 'Target'} ${unit} per side`;
+}
+
 export function stepDisplayWeight(
   currentWeightLb: number,
   deltaInUnit: number,

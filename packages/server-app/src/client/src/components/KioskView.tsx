@@ -106,6 +106,7 @@ import { ATTACHMENT_BUTTONS, accessoryLabel } from '../utils/accessoryLabels';
 import { label as modeLabel } from '../utils/modeCombos';
 import { isAssistMode, isPillLit, liveModeLabel, MODE_PILLS } from '../utils/modePicks';
 import {
+  dialUnitLabel,
   formatDisplayWeight,
   getContrastTextColor,
   KG_TO_LB,
@@ -1891,7 +1892,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                     : Math.round(displayWeight)}
                 </span>
                 <span className="text-xl uppercase tracking-[0.22em] font-extrabold opacity-80 mt-2">
-                  {telemetry.weight_enabled ? `Applied ${activeUnit}` : `Target ${activeUnit}`}
+                  {dialUnitLabel(telemetry.weight_enabled, activeUnit)}
                 </span>
                 <div
                   className={`mt-6 px-10 py-4 rounded-full font-black text-lg tracking-widest uppercase border-2 shadow-lg transition ${
