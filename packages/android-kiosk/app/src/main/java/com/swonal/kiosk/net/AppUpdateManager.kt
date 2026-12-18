@@ -560,9 +560,10 @@ object AppUpdateManager {
     /**
      * Runs the automatic boot deploy, [deploy], then ends [beginBootDeploy] (in a finally). [deploy]
      * returns whether its root command timed out; that result isn't used here, since every deploy that
-     * ran forgets the tree (below). Skipped, and logged, when a Settings sync or an
-     * update already runs (one started before [beginBootDeploy]): it deploys anyway, and the next boot
-     * deploys again. Returns whether it ran.
+     * ran forgets the tree (below). Skipped, and logged, when a Settings sync or an update already runs
+     * (one started before [beginBootDeploy]): that sync or update deploys anyway, and the next boot
+     * deploys again.
+     * Returns whether it ran.
      *
      * Every boot deploy that ran forgets [daemonTreeConfirmed]: it may have moved the trees, and one whose
      * `su` timed out (Magisk can take over a minute to answer the first one after boot) may still run
@@ -2167,10 +2168,11 @@ object AppUpdateManager {
      * its records on [Dispatchers.IO], then acting on the main thread:
      * - none, or one from an earlier boot (forgotten): nothing pending;
      * - the new APK runs: [startDaemonHandoff], which keeps the lock until the daemon runs from the
-     *   new tree; or, if this boot's reboot marker is on disk, or the record was already handed over
-     *   to the reboot lock and the marker reads as absent, the record is cleared (the install
-     *   committed, and the persisted marker keeps the motor locked); a handed-over record whose
-     *   marker can't be read is locked until reboot as below, which writes the marker again;
+     *   new tree; or, if this boot's reboot marker is on disk (it keeps the motor locked), or the
+     *   record was already handed over to the reboot lock and the marker reads as not marked for this
+     *   boot (then nothing here locks the motor), the record is cleared: the install committed. A
+     *   handed-over record whose marker can't be read is locked until reboot as below, which tries to
+     *   write the marker again;
      * - the old APK (or an unreadable one) runs, in the same boot: `pm install` may still be
      *   running, so the motor is locked until reboot here (unless an update or handoff is
      *   already running when the recovery decides, under [rebootLockClaim]: then the record is
@@ -2250,14 +2252,16 @@ object AppUpdateManager {
             PendingInstall.Startup.CLEAR -> withContext(Dispatchers.IO) { PendingInstall.clearIfUnchanged(store, raw) }
             PendingInstall.Startup.LOCK_UNTIL_REBOOT -> {
                 // installRebootLock is already set ([rebootLockClaim]'s decide): no update starts or unlocks now.
-                Log.e(TAG, "An earlier kiosk process didn't settle its update, or its reboot marker can't be read; keeping the motor locked until reboot")
+                Log.e(TAG, "An earlier kiosk process didn't settle its update, or this boot's reboot marker can't be read; keeping the motor locked until reboot")
                 val power = com.swonal.kiosk.util.DevicePower
                 power.actionInProgress.set(true)
                 // That install may still commit and replace this process: keep the relaunch armed
                 // (once per process, also if a recreated activity finds the record again). Armed at
                 // once: the alarm that opened this kiosk may be the one-shot fallback, already spent.
-                // For a committed install whose marker couldn't be read it isn't needed: the alarm
-                // only brings the kiosk to the front, for up to UNSETTLED_RELAUNCH_WINDOW_MS.
+                // Armed also for a committed install whose marker couldn't be read, where it isn't
+                // needed; harmless: it fires once, at most about UNSETTLED_RELAUNCH_WINDOW_MS +
+                // RELAUNCH_FALLBACK_LEAD_MS later (RELAUNCH_FALLBACK_LEAD_MS after its last re-arm),
+                // and only reopens or fronts the kiosk.
                 if (unsettledInstallMayCommit.compareAndSet(false, true)) {
                     runCatching { armRelaunchWithoutRoot(context, RELAUNCH_FALLBACK_LEAD_MS) }
                     backgroundScope.launch {

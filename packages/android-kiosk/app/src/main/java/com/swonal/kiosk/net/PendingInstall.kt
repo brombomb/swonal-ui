@@ -90,8 +90,8 @@ internal object PendingInstall {
          * Nothing left to settle: a record from an earlier boot (no `pm install` survives a reboot, and
          * the boot started the daemon on disk), or the new APK runs and either this boot's reboot marker
          * is on disk (it keeps the motor locked) or the record was already handed over to the reboot
-         * lock and the marker was read as absent. A handed-over record whose marker can't be read is
-         * [LOCK_UNTIL_REBOOT] instead.
+         * lock and the marker was read as not marked for this boot. A handed-over record whose marker
+         * can't be read is [LOCK_UNTIL_REBOOT] instead.
          */
         CLEAR,
 
@@ -102,7 +102,7 @@ internal object PendingInstall {
          * The old APK (or one that can't be read) runs, in the same boot: the update's process died
          * before its outcome was settled, and `pm install` may still be running. Lock until reboot.
          * Also the new APK with a handed-over record whose reboot marker can't be read: the install
-         * committed, and the lock until reboot it was handed over to is kept (its marker written again).
+         * committed, and the lock until reboot it was handed over to is kept (writing its marker is tried again).
          */
         LOCK_UNTIL_REBOOT
     }
