@@ -108,16 +108,31 @@ private fun SwonalDatabase.localWritesUnlocked(c: SQLiteConnection): Long =
         if (s.step()) s.getText(0).toLongOrNull() ?: 0L else 0L
     }
 
-/** How many times the library was written here (PUT/DELETE); a fetch replaces it only if unchanged. */
-suspend fun SwonalDatabase.themeLibraryLocalWrites(): Long = withDb { c -> localWritesUnlocked(c) }
+private fun nonEmptySettingUnlocked(c: SQLiteConnection, key: String): String? =
+    c.prepare("SELECT value_json FROM app_settings WHERE key = ?").useStmt { s ->
+        s.bindText(1, key)
+        if (s.step()) s.getText(0) else null
+    }?.takeIf { it.isNotEmpty() }
 
 /**
- * The server URL the library is a copy of and its ETag; both null once the library was written here
- * (standalone), since it no longer matches any server's.
+ * What a fetch starts from, read together so a local write can't land between the reads: the server
+ * URL the library is a copy of ([source]) and its [etag], both null once the library was written here
+ * (standalone), since it no longer matches any server's; and how many times the library was written
+ * here ([localWrites], PUT/DELETE), so a fetch replaces it only if that is unchanged.
  */
+data class ThemeLibrarySyncState(val source: String?, val etag: String?, val localWrites: Long)
+
+suspend fun SwonalDatabase.themeLibrarySyncState(): ThemeLibrarySyncState = withDb { c ->
+    ThemeLibrarySyncState(
+        nonEmptySettingUnlocked(c, THEME_LIBRARY_SOURCE_SETTING),
+        nonEmptySettingUnlocked(c, THEME_LIBRARY_ETAG_SETTING),
+        localWritesUnlocked(c)
+    )
+}
+
+/** [ThemeLibrarySyncState.source] and [ThemeLibrarySyncState.etag]. */
 suspend fun SwonalDatabase.themeLibrarySource(): Pair<String?, String?> =
-    getSetting(THEME_LIBRARY_SOURCE_SETTING)?.takeIf { it.isNotEmpty() } to
-        getSetting(THEME_LIBRARY_ETAG_SETTING)?.takeIf { it.isNotEmpty() }
+    themeLibrarySyncState().let { it.source to it.etag }
 
 /** A local write: the library is this kiosk's own now, not a copy of a server's (no source, no ETag). */
 private fun SwonalDatabase.forgetThemeSourceUnlocked(c: SQLiteConnection) {

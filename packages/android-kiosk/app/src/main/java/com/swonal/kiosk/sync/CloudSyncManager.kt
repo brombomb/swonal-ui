@@ -8,9 +8,8 @@ import com.swonal.kiosk.db.markAllLocalDataDirtyForInitialPush
 import com.swonal.kiosk.db.countDirtySyncRows
 import com.swonal.kiosk.db.markPushedClean
 import com.swonal.kiosk.db.replaceThemeLibrary
-import com.swonal.kiosk.db.themeLibraryLocalWrites
 import com.swonal.kiosk.db.themeLibrarySnapshot
-import com.swonal.kiosk.db.themeLibrarySource
+import com.swonal.kiosk.db.themeLibrarySyncState
 import com.swonal.kiosk.theme.LibraryThemeRecord
 import com.swonal.kiosk.db.history.noteServerHistoryEditSync
 import com.swonal.kiosk.engine.LocalWorkoutEngine
@@ -26,6 +25,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -42,6 +42,8 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -53,6 +55,7 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.resume
 
 /**
  * Optional Power-User Home / Cloud Server synchronization engine.
@@ -292,7 +295,8 @@ class CloudSyncManager(
         themeDebounceJob?.cancel()
         themeDebounceJob = scope.launch(Dispatchers.IO) {
             delay(themeDebounceMs)
-            requestThemeLibrarySync()
+            // Forced: the event shows this server has the library, even if it answered 404 lately.
+            requestThemeLibrarySync(force = true)
         }
     }
 
@@ -314,9 +318,9 @@ class CloudSyncManager(
      * A server without the endpoint (404, an older server-app) means no library to mirror: a copy of a
      * server's library is cleared, themes made on this kiosk (standalone, so no source) are kept, no
      * error is shown, and the server isn't asked again for [THEMES_UNSUPPORTED_RETRY_MS] unless [force]
-     * (a new sync socket: the server may have been updated). Any other failure keeps the library. The
-     * first 200 from a server replaces whatever the kiosk had, its own themes included (the kiosk
-     * never uploads themes).
+     * (a new sync socket, the server may have been updated; or a themes_updated event). Any other
+     * failure keeps the library. The first 200 from a server replaces whatever the kiosk had, its own
+     * themes included (the kiosk never uploads themes).
      */
     suspend fun syncThemeLibrary(force: Boolean = false): ThemeSyncOutcome = themesMutex.withLock {
         if (!isEnabled()) return ThemeSyncOutcome.SKIPPED
@@ -324,23 +328,37 @@ class CloudSyncManager(
         themesUnsupported?.let { (url, until) ->
             if (url == base && elapsedMs() < until && !force) return ThemeSyncOutcome.SKIPPED
         }
-        val (source, storedEtag) = db.themeLibrarySource()
-        val localWrites = db.themeLibraryLocalWrites()
+        val (source, storedEtag, localWrites) = db.themeLibrarySyncState()
         val req = buildAuthedRequest("$base/api/themes").get().apply {
             if (source == base && storedEtag != null) header("If-None-Match", storedEtag)
         }.build()
+        val call = client.newCall(req)
         val outcome = runCatching {
-            withContext(Dispatchers.IO) {
-                client.newCall(req).execute().use { resp ->
-                    when {
-                        resp.code == 304 -> ThemeFetch.NotModified
-                        resp.code == 404 -> ThemeFetch.Missing
-                        !resp.isSuccessful -> ThemeFetch.Failed
-                        else -> parseThemeLibrary(resp.body?.string().orEmpty())
-                            ?.let { ThemeFetch.Library(it.first, it.second, resp.header("ETag")) }
-                            ?: ThemeFetch.Failed
+            // Cancellable: stop() (a switch to another server, say) closes the connection at once, so
+            // this job doesn't hold themesMutex until a hanging server answers or times out.
+            suspendCancellableCoroutine<ThemeFetch> { cont ->
+                cont.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : Callback {
+                    override fun onResponse(call: Call, response: Response) {
+                        val fetch = runCatching {
+                            response.use { resp ->
+                                when {
+                                    resp.code == 304 -> ThemeFetch.NotModified
+                                    resp.code == 404 -> ThemeFetch.Missing
+                                    !resp.isSuccessful -> ThemeFetch.Failed
+                                    else -> parseThemeLibrary(resp.body?.string().orEmpty())
+                                        ?.let { ThemeFetch.Library(it.first, it.second, resp.header("ETag")) }
+                                        ?: ThemeFetch.Failed
+                                }
+                            }
+                        }.getOrElse { ThemeFetch.Failed }
+                        cont.resume(fetch)
                     }
-                }
+
+                    override fun onFailure(call: Call, e: IOException) {
+                        cont.resume(ThemeFetch.Failed)
+                    }
+                })
             }
         }.getOrElse { err ->
             if (err is kotlinx.coroutines.CancellationException) throw err

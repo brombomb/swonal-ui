@@ -443,6 +443,40 @@
         {
           "op": "put",
           "id": "dusk",
+          "rawBody": "{\"json\": \"{\\\"format\\\":\\\"swonal-theme\\\",\\\"schemaVersion\\\":1,\\\"id\\\":\\\"dusk\\\",\\\"name\\\":\\\"Dusk\\\",\\\"version\\\":1,\\\"dark\\\":{}}\", \"x\": abc}",
+          "expect": {
+            "status": 400,
+            "code": "bad_request"
+          }
+        },
+        {
+          "op": "validate",
+          "rawBody": "{\"json\": \"{\\\"format\\\":\\\"swonal-theme\\\",\\\"schemaVersion\\\":1,\\\"id\\\":\\\"dusk\\\",\\\"name\\\":\\\"Dusk\\\",\\\"version\\\":1,\\\"dark\\\":{}}\", \"x\": abc}",
+          "expect": {
+            "status": 400,
+            "code": "bad_request"
+          }
+        },
+        {
+          "op": "put",
+          "id": "dusk",
+          "rawBody": "{\"json\": \"{\n  \\\"format\\\": \\\"swonal-theme\\\",\n  \\\"schemaVersion\\\": 1,\n  \\\"id\\\": \\\"dusk\\\",\n  \\\"name\\\": \\\"Dusk\\\",\n  \\\"version\\\": 1,\n  \\\"dark\\\": {}\n}\"}",
+          "expect": {
+            "status": 400,
+            "code": "bad_request"
+          }
+        },
+        {
+          "op": "validate",
+          "rawBody": "{\"json\": \"{\n  \\\"format\\\": \\\"swonal-theme\\\",\n  \\\"schemaVersion\\\": 1,\n  \\\"id\\\": \\\"dusk\\\",\n  \\\"name\\\": \\\"Dusk\\\",\n  \\\"version\\\": 1,\n  \\\"dark\\\": {}\n}\"}",
+          "expect": {
+            "status": 400,
+            "code": "bad_request"
+          }
+        },
+        {
+          "op": "put",
+          "id": "dusk",
           "pack": "dusk",
           "contentType": "text/plain",
           "expect": {
@@ -462,6 +496,13 @@
             "reasons": [
               "Body exceeds max limit"
             ]
+          }
+        },
+        {
+          "op": "list",
+          "expect": {
+            "status": 200,
+            "ids": []
           }
         }
       ]

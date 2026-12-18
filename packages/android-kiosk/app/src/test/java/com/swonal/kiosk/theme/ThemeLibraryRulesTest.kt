@@ -8,11 +8,11 @@ import org.junit.jupiter.api.Test
 /** The library's PUT rules, canonical comparison, and what the picker lists and a profile shows. */
 class ThemeLibraryRulesTest {
 
-    private fun record(id: String, version: Int = 1, name: String = id, json: String? = pack(id, version), deleted: Boolean = false) =
+    private fun record(id: String, version: Int = 1, name: String = id, json: String? = pack(id, version, name), deleted: Boolean = false) =
         LibraryThemeRecord(id, version, name, "", json, deleted, "2026-12-12T00:00:00.000Z", 1L)
 
-    private fun pack(id: String, version: Int = 1) =
-        """{"format":"swonal-theme","schemaVersion":1,"id":"$id","name":"$id","version":$version,"dark":{}}"""
+    private fun pack(id: String, version: Int = 1, name: String = id) =
+        """{"format":"swonal-theme","schemaVersion":1,"id":"$id","name":"$name","version":$version,"dark":{}}"""
 
     @Test
     fun `decide follows the library rules`() {
@@ -58,6 +58,23 @@ class ThemeLibraryRulesTest {
         val broken = choices.last()
         assertNull(broken.pack)
         assertEquals("format must be \"swonal-theme\"", broken.error)
+    }
+
+    @Test
+    fun `the picker shows and sorts by the checked pack's name and author, not the record's`() {
+        // The record's own name and author can disagree with its pack (a hand-edited row, another server).
+        val right = LibraryThemeRecord(
+            "right", 1, "Wrong", "X",
+            """{"format":"swonal-theme","schemaVersion":1,"id":"right","name":"Right","author":"Y","version":1,"dark":{}}""",
+            false, "2026-12-12T00:00:00.000Z", 1L
+        )
+        val entries = listOf(right, record("sunny", name = "Sunny")).mapNotNull { ThemeLibraryEntry.of(it) }
+        val library = ThemeChoices.pickerChoices(entries).filter { !it.builtIn }
+        assertEquals(listOf("right", "sunny"), library.map { it.id })
+        assertEquals("Right" to "Y", library.first().name to library.first().author)
+        // One that couldn't load has no pack: the record's name is all there is.
+        val broken = ThemeChoices.pickerChoices(listOfNotNull(ThemeLibraryEntry.of(record("broken", name = "Broken", json = "{}")))).last()
+        assertEquals("Broken", broken.name)
     }
 
     @Test

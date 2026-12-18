@@ -4,7 +4,9 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.themeLibrarySnapshot
+import com.swonal.kiosk.db.ThemeLibrarySyncState
 import com.swonal.kiosk.db.themeLibrarySource
+import com.swonal.kiosk.db.themeLibrarySyncState
 import com.swonal.kiosk.engine.LocalWorkoutEngine
 import com.swonal.kiosk.net.SwonalPreferences
 import com.swonal.kiosk.net.SyncMode
@@ -19,6 +21,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
@@ -308,6 +311,55 @@ class ThemeLibrarySyncTest {
         Thread.sleep(1_500)
         assertTrue(library().themes.isEmpty())
         assertTrue(changes.isEmpty())
+    }
+
+    @Test
+    fun `stop closes a hanging fetch at once, so the next server's fetch doesn't wait for it`() {
+        fake.library(3, record("dawn", 1, 3))
+        fake.themesDelayMs = 10_000L
+        sync.requestThemeLibrarySync()
+        waitFor { fake.requests.isNotEmpty() }
+        sync.stop()
+        val other = FakeServer().also { it.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false) }
+        try {
+            other.library(4, record("other", 1, 4))
+            prefs.syncServerUrl = "http://127.0.0.1:${other.listeningPort}"
+            // The cancelled fetch released the lock without waiting for the first server's answer.
+            val outcome = runBlocking { withTimeout(2_000L) { sync.syncThemeLibrary() } }
+            assertEquals(ThemeSyncOutcome.UPDATED, outcome)
+            assertEquals(listOf("other"), library().themes.map { it.id })
+        } finally {
+            other.stop()
+        }
+    }
+
+    @Test
+    fun `a fetch reads the source, ETag and local write count together, and a local write changes all three`() = runBlocking {
+        fake.library(5, record("dawn", 1, 5))
+        assertEquals(ThemeSyncOutcome.UPDATED, sync.syncThemeLibrary())
+        val before = db.themeLibrarySyncState()
+        assertEquals(ThemeLibrarySyncState(prefs.syncServerUrl, "\"themes-5\"", before.localWrites), before)
+        val store = com.swonal.kiosk.db.DbThemeLibraryStore(db)
+        val mine = com.swonal.kiosk.theme.LibraryThemeRecord("mine", 1, "Mine", "", pack("mine", 1), false, "2026-12-12T11:00:00.000Z", 0L)
+        store.put(mine) { _, _ -> com.swonal.kiosk.theme.ThemePutDecision.Create }
+        assertEquals(ThemeLibrarySyncState(null, null, before.localWrites + 1), db.themeLibrarySyncState())
+    }
+
+    @Test
+    fun `a themes_updated event asks even a server that answered 404 lately`() {
+        fake.library(1, record("dawn", 1, 1))
+        assertEquals(ThemeSyncOutcome.UPDATED, runBlocking { sync.syncThemeLibrary() })
+        // A passing 404 (a proxy, say) clears the copy and starts the wait.
+        fake.status = NanoHTTPD.Response.Status.NOT_FOUND
+        assertEquals(ThemeSyncOutcome.UNSUPPORTED, runBlocking { sync.syncThemeLibrary() })
+        assertTrue(library().themes.isEmpty())
+        fake.status = NanoHTTPD.Response.Status.OK
+        fake.library(2, record("dawn", 1, 2))
+        assertEquals(ThemeSyncOutcome.SKIPPED, runBlocking { sync.syncThemeLibrary() })
+        // The event shows the server has a library: it is fetched despite the wait.
+        sync.onThemesUpdatedEvent()
+        waitFor { library().themes.isNotEmpty() }
+        assertEquals(listOf("dawn"), library().themes.map { it.id })
     }
 
     @Test

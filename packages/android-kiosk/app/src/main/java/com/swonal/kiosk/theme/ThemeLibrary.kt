@@ -234,8 +234,10 @@ object ThemeLibraryApi {
         put("json", if (r.deleted) JsonNull else JsonPrimitive(r.json))
     }
 
-    /** The `json` text of a `{"json": "..."}` body, or null for any other body. */
+    /** The `json` text of a `{"json": "..."}` body, or null for any other body (strict JSON only, as the server). */
     fun bodyJson(body: String): String? {
+        // kotlinx's reader is lenient (unquoted values, raw newlines in strings); the server's isn't.
+        if (!StrictJson.isValid(body)) return null
         val obj = runCatching { Json.parseToJsonElement(body) }.getOrNull() as? JsonObject ?: return null
         return (obj["json"] as? JsonPrimitive)?.takeIf { it.isString }?.content
     }
@@ -318,10 +320,13 @@ object ThemeChoices {
     fun isCurrentChoice(choiceId: String, storedId: String?): Boolean =
         choiceId == (storedId?.trim()?.takeIf { it.isNotEmpty() } ?: ThemePacks.CLASSIC_ID)
 
-    /** Built-ins first (in their order), then every live library theme by name (case-insensitive), then id. */
+    /**
+     * Built-ins first (in their order), then every live library theme by name (case-insensitive), then id.
+     * A usable theme shows its checked pack's name and author; one that couldn't load, the record's.
+     */
     fun pickerChoices(library: List<ThemeLibraryEntry>): List<ThemeChoice> =
         ThemePacks.BUILT_IN.map { ThemeChoice(it.id, it.name, it.author, builtIn = true, pack = it, error = null) } +
             library.filter { !it.record.deleted && it.id !in ThemePacks.BUILT_IN_IDS }
-                .sortedWith(compareBy<ThemeLibraryEntry>({ it.record.name.lowercase(java.util.Locale.ROOT) }, { it.id }))
-                .map { ThemeChoice(it.id, it.record.name, it.record.author, builtIn = false, pack = it.pack, error = it.error) }
+                .map { ThemeChoice(it.id, it.pack?.name ?: it.record.name, it.pack?.author ?: it.record.author, builtIn = false, pack = it.pack, error = it.error) }
+                .sortedWith(compareBy<ThemeChoice>({ it.name.lowercase(java.util.Locale.ROOT) }, { it.id }))
 }
