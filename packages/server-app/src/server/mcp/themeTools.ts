@@ -28,6 +28,7 @@ import {
 import { asThemePack, previewPackFromText } from '../../client/src/utils/themePreview';
 import { canonicalOf, decidePut, LIBRARY_FULL, notFoundMessage, ThemeLibrary, ThemeRecord } from '../themes/themeLibrary';
 import {
+  accentColors,
   Color,
   colorsFor,
   composite,
@@ -41,6 +42,7 @@ import {
   withAlpha,
 } from '../themes/themePackCodec';
 import {
+  ACCENT_SWATCHES,
   BUILT_IN_ID_SET,
   COLOR_KEY_SET,
   COLOR_KEYS,
@@ -337,11 +339,24 @@ function variantPreview(text: string, isDark: boolean): string[] {
     }
     lines.push(`  ${key} ${hexOf(get(key))}: lowest ${ratio(low)} (on ${where}); needs ${CONTRAST.minText.toFixed(1)}:1 everywhere.`);
   }
-  const disk = (['dialIdleCenter', 'dialIdleMid', 'dialIdleEdge'] as const).map((k) => drawn(k));
-  const diskLow = Math.min(...disk.map((d) => textRatio(get('textPrimary'), d)));
-  const unitLow = Math.min(...disk.map((d) => textRatio(withAlpha(get('textPrimary'), DIAL.unitLabelAlpha), d)));
+  const diskKeys = ['dialIdleCenter', 'dialIdleMid', 'dialIdleEdge'] as const;
+  const disk = diskKeys.map((k) => drawn(k));
+  // As the check measures it: each stop over the canvas and the center glow, alone and with each
+  // swatch's idle spotlight (accentGlow at the dial's idle paint alpha) under the disk.
+  const spotlightAlpha = Math.trunc(Math.fround(Math.fround(DIAL.spotlightIdleAlpha) * 255));
+  const underDisk = [opaqueCanvas, center].flatMap((backdrop) => [
+    backdrop,
+    ...ACCENT_SWATCHES.map(({ hex }) => {
+      const glow = accentColors(isDark, hex).accentGlow;
+      const a = Math.min(255, Math.max(0, Math.round((((glow >>> 24) & 0xff) * spotlightAlpha) / 255)));
+      return composite(((a << 24) | (glow & 0xffffff)) >>> 0, backdrop);
+    }),
+  ]);
+  const onDisk = diskKeys.flatMap((k) => underDisk.map((under) => composite(get(k), under)));
+  const diskLow = Math.min(...onDisk.map((d) => textRatio(get('textPrimary'), d)));
+  const unitLow = Math.min(...onDisk.map((d) => textRatio(withAlpha(get('textPrimary'), DIAL.unitLabelAlpha), d)));
   lines.push(
-    `  Idle dial disk (center, mid, edge as drawn): ${disk.map(hexOf).join(', ')}; weight number lowest ${ratio(diskLow)}, unit label ${ratio(unitLow)} (both need ${CONTRAST.minText.toFixed(1)}:1).`
+    `  Idle dial disk (center, mid, edge as drawn over canvas): ${disk.map(hexOf).join(', ')}; weight number lowest ${ratio(diskLow)}, unit label ${ratio(unitLow)}, over canvas or canvasCenter with or without an accent's idle glow (both need ${CONTRAST.minText.toFixed(1)}:1).`
   );
   const unset = COLOR_KEYS.filter((k) => !own?.has(k));
   lines.push(unset.length === 0 ? '  Every color key is set.' : `  Left at Classic: ${unset.join(', ')}.`);

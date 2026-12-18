@@ -463,6 +463,17 @@ describe('theme tools over MCP', () => {
     expect(glow.text).toMatch(/textMuted #[0-9A-F]{6}: lowest [\d.]+:1 \(on surface(Top|Bottom) over canvasCenter\)/);
     expect(glow.text).toMatch(/secondary text \(textMuted\) on the top of cards over the background glow \(surfaceTop over canvasCenter\)/);
 
+    // A half-see-through idle disk over a lit center glow: the preview's lowest dial ratios are the
+    // check's, over the glow and the accents' idle spotlight, not over the plain canvas alone.
+    const seeThroughDisk = pack({
+      dark: { ...MIDNIGHT_DARK, canvasCenter: '#1E2A40', dialIdleCenter: '#80FFFFFF', dialIdleMid: '#80FFFFFF', dialIdleEdge: '#80FFFFFF' },
+    });
+    const checked = parseThemePack(JSON.stringify(seeThroughDisk));
+    const weightLine = /^dark: dial weight on the idle disk center is ([\d.]+):1/m.exec(checked.ok ? '' : checked.failures.join('\n'));
+    expect(weightLine).not.toBeNull();
+    const idle = await call('preview_theme', { theme: seeThroughDisk });
+    expect(idle.text).toContain(`weight number lowest ${weightLine![1]}:1`);
+
     const bad = await call('preview_theme', { theme: unreadable({ id: 'BAD' }) });
     expect(bad.text).toMatch(/Checks: it can't be saved yet/);
     expect(bad.text).toMatch(/- id must be/);
