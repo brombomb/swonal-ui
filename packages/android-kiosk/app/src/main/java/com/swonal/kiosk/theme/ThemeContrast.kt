@@ -45,8 +45,9 @@ object ThemeContrast {
 
     /**
      * Steps per gradient segment the check measures at: a color between two stops can read worse
-     * than both stops (a gradient is a curve in luminance, and a translucent stop mixed unpremultiplied
-     * bulges toward the other stop's color), so each segment is measured at `k / GRADIENT_STEPS`.
+     * than both stops (a gradient is a curve in luminance, and mixed unpremultiplied, a translucent
+     * stop's own color shows between it and its neighbour), so each segment is measured at
+     * `k / GRADIENT_STEPS`.
      */
     const val GRADIENT_STEPS = 8
 
@@ -99,7 +100,7 @@ object ThemeContrast {
  * idle and engaged disks ([ThemeContrast.GRADIENT_STEPS]).
  *
  * - textPrimary and textMuted: 4.5:1 on the canvas (and its center glow), the card gradient, surface
- *   solid, elevated pills (on the canvas, on a solid card and on each end of the card gradient), the
+ *   solid, elevated pills (on the canvas, on a solid card and across the card gradient), the
  *   secondary bar and dialogs. The translucent cards, pills, bar and dialogs are measured over all of
  *   the backdrop's radial gradient: the plain canvas, the center glow and the gradient between them.
  * - The dial, at each idle disk color and between them: the weight number (textPrimary) and unit
@@ -109,13 +110,14 @@ object ThemeContrast {
  *   idle tick ring against the canvas, the center glow and the gradient between them: at least 90%
  *   of Classic's ratio there (it isn't text).
  * - The fixed warning / critical / success text on its own tint over every background textPrimary
- *   is checked on: 4.5:1. Award gold ink on a dialog: 3:1 (large text).
+ *   is checked on: 4.5:1. Award gold ink on a dialog (over all of the backdrop): 3:1 (large text).
  *
  * With each accent ("vs Classic" = at least the target, or 90% of Classic's ratio with the same
  * accent when Classic itself is below the target, so a pack is never much worse than Classic; a point
  * between two gradient stops is held to Classic's lowest ratio over that whole gradient):
- * - The weight number on the engaged disk's accent-tinted center over the backdrop alone (the start of
- *   engagement, before the glow comes up; all of the backdrop's gradient): 4.5:1.
+ * - The weight number on the engaged disk (its accent-tinted center, its edge and between them) over
+ *   the backdrop alone (the start of engagement, before the glow comes up; all of the backdrop's
+ *   gradient): 4.5:1.
  * - On the engaged disk (center, edge and between them), over what LoadDialView draws beneath it:
  *   the backdrop alone and with the accent spotlight and disk glow at full engagement, the backdrop
  *   taken across its whole gradient (the dial sits between the canvas and the center glow), the
@@ -212,7 +214,7 @@ object ThemePackValidator {
             need("textMuted on ${b.name}", b.colors.minOf { textRatio(p.textMuted, it) }, ThemeContrast.MIN_TEXT)
         }
 
-        idleDiskChecks(p, spotlights).forEach { (what, ratio) -> need(what, ratio, ThemeContrast.MIN_TEXT) }
+        idleDiskChecks(p, spotlights, bg).forEach { (what, ratio) -> need(what, ratio, ThemeContrast.MIN_TEXT) }
         // The tick ring sits outside the spotlight's colored part, on the backdrop: both ends of it and
         // the gradient between them.
         fun tickRing(q: SwonalPalette, backdrop: List<Int>) =
@@ -228,7 +230,9 @@ object ThemePackValidator {
             need("critical text on ${b.name}", onTint(p.criticalText, p.criticalBg), ThemeContrast.MIN_TEXT)
             need("success text on ${b.name}", onTint(p.successText, p.successBg), ThemeContrast.MIN_TEXT)
         }
-        need("award gold on a dialog", textRatio(AwardColors.goldInk(p.isDark), bg.dialog), ThemeContrast.MIN_LARGE)
+        // A dialog sits over the backdrop wherever it opens: over all of its gradient.
+        val gold = AwardColors.goldInk(p.isDark)
+        need("award gold on a dialog", bg.backdrop.minOf { textRatio(gold, ThemeContrast.composite(p.bgDialog, it)) }, ThemeContrast.MIN_LARGE)
         return out
     }
 
@@ -240,8 +244,7 @@ object ThemePackValidator {
      * [spotlights] (accentGlow colors). A translucent disk shows them through. All need
      * [ThemeContrast.MIN_TEXT].
      */
-    private fun idleDiskChecks(p: SwonalPalette, spotlights: List<Int>): List<Pair<String, Double>> {
-        val bg = Backgrounds(p)
+    private fun idleDiskChecks(p: SwonalPalette, spotlights: List<Int>, bg: Backgrounds = Backgrounds(p)): List<Pair<String, Double>> {
         val unitLabel = ColorMath.withAlpha(p.textPrimary, DialLook.UNIT_LABEL_ALPHA)
         val weightOffFill = DialLook.pillFill(p, engaged = false, statusUnknown = false, pulseAlpha = 1f)
         val weightOffText = DialLook.pillText(p, engaged = false, statusUnknown = false)
@@ -297,30 +300,8 @@ object ThemePackValidator {
         val out = mutableListOf<AccentCheck>()
         val bg = Backgrounds(p)
         val classicBg = Backgrounds(classic)
-        // The weight number on the bare accent tint (before the glow comes up), over the backdrop's
-        // gradient (its ends and between): 4.5:1 whatever Classic does (Classic is far above it).
-        fun engagedWeight(q: SwonalPalette) = Backgrounds(q).backdrop.minOf {
-            textRatio(q.textPrimary, ThemeContrast.composite(q.accentMuted, it))
-        }
-        out += AccentCheck("dial weight on the engaged disk", engagedWeight(p), engagedWeight(classic), ThemeContrast.MIN_TEXT, vsClassic = false)
-
-        // What sits on the engaged disk, measured at the disk's center and edge stops and between them
-        // (a two-stop gradient HWUI mixes premultiplied) over what LoadDialView draws beneath the disk:
-        // the backdrop alone (as engagement starts) and with the accent spotlight and disk glow at full
-        // engagement. The backdrop under the dial lies anywhere between the canvas and the center glow,
-        // so its whole gradient counts. The lowest ratio is the one checked.
-        fun onEngagedDisk(q: SwonalPalette, disk: List<Int>, measure: (disk: Int) -> Double): Double {
-            val unders = Backgrounds(q).backdrop.flatMap { backdrop -> listOf(backdrop, engagedUnderDisk(q, backdrop)) }
-            return disk.minOf { color -> unders.minOf { under -> measure(ThemeContrast.composite(color, under)) } }
-        }
-        fun weightOnDisk(q: SwonalPalette, disk: List<Int>) = onEngagedDisk(q, disk) { textRatio(q.textPrimary, it) }
-        fun weightOnPill(q: SwonalPalette, disk: List<Int>) = onEngagedDisk(q, disk) {
-            val fill = DialLook.pillFill(q, engaged = true, statusUnknown = false, pulseAlpha = DialLook.PILL_PULSE_MIN_ALPHA)
-            textRatio(DialLook.pillText(q, engaged = true, statusUnknown = false), ThemeContrast.composite(fill, it))
-        }
-        fun engagedUnitLabel(q: SwonalPalette, disk: List<Int>) = onEngagedDisk(q, disk) {
-            textRatio(ColorMath.withAlpha(q.textPrimary, DialLook.UNIT_LABEL_ALPHA), it)
-        }
+        // The engaged disk: the accent tint at its center blending into surface solid at its edge (a
+        // two-stop gradient HWUI mixes premultiplied), at its stops and between them.
         fun engagedDisk(q: SwonalPalette): List<Bg> {
             val (center, edge) = DialLook.engagedDiskColors(q).toList()
             fun at(ts: List<Double>) = ts.map { ThemeContrast.mixPremultiplied(center, edge, it) }
@@ -332,6 +313,41 @@ object ThemePackValidator {
         }
         val disk = engagedDisk(p)
         val classicDisk = engagedDisk(classic)
+
+        // The weight number on the bare engaged disk (before the glow comes up), anywhere on it, over
+        // the backdrop's gradient (its ends and between): 4.5:1 whatever Classic does (Classic is far
+        // above it).
+        fun engagedWeight(q: SwonalPalette, qBg: Backgrounds, qDisk: List<Bg>) = qDisk.flatMap { it.colors }.minOf { color ->
+            qBg.backdrop.minOf { textRatio(q.textPrimary, ThemeContrast.composite(color, it)) }
+        }
+        out += AccentCheck(
+            "dial weight on the engaged disk",
+            engagedWeight(p, bg, disk),
+            engagedWeight(classic, classicBg, classicDisk),
+            ThemeContrast.MIN_TEXT,
+            vsClassic = false
+        )
+
+        // What sits on the engaged disk, measured at the disk's center and edge stops and between them
+        // (a two-stop gradient HWUI mixes premultiplied) over what LoadDialView draws beneath the disk:
+        // the backdrop alone (as engagement starts) and with the accent spotlight and disk glow at full
+        // engagement. The backdrop under the dial lies anywhere between the canvas and the center glow,
+        // so its whole gradient counts. The lowest ratio is the one checked.
+        fun engagedUnders(q: SwonalPalette, qBg: Backgrounds) =
+            qBg.backdrop.flatMap { backdrop -> listOf(backdrop, engagedUnderDisk(q, backdrop)) }
+        val unders = engagedUnders(p, bg)
+        val classicUnders = engagedUnders(classic, classicBg)
+        fun onEngagedDisk(disk: List<Int>, unders: List<Int>, measure: (disk: Int) -> Double): Double =
+            disk.minOf { color -> unders.minOf { under -> measure(ThemeContrast.composite(color, under)) } }
+        fun weightOnDisk(q: SwonalPalette, disk: List<Int>, unders: List<Int>) =
+            onEngagedDisk(disk, unders) { textRatio(q.textPrimary, it) }
+        fun weightOnPill(q: SwonalPalette, disk: List<Int>, unders: List<Int>) = onEngagedDisk(disk, unders) {
+            val fill = DialLook.pillFill(q, engaged = true, statusUnknown = false, pulseAlpha = DialLook.PILL_PULSE_MIN_ALPHA)
+            textRatio(DialLook.pillText(q, engaged = true, statusUnknown = false), ThemeContrast.composite(fill, it))
+        }
+        fun engagedUnitLabel(q: SwonalPalette, disk: List<Int>, unders: List<Int>) = onEngagedDisk(disk, unders) {
+            textRatio(ColorMath.withAlpha(q.textPrimary, DialLook.UNIT_LABEL_ALPHA), it)
+        }
         listOf(
             "dial weight on the engaged disk" to ::weightOnDisk,
             "WEIGHT ON pill label on the engaged disk" to ::weightOnPill,
@@ -340,8 +356,8 @@ object ThemePackValidator {
             disk.zip(classicDisk).forEach { (mine, theirs) ->
                 out += AccentCheck(
                     "$what ${mine.name}",
-                    measure(p, mine.colors),
-                    measure(classic, theirs.span),
+                    measure(p, mine.colors, unders),
+                    measure(classic, theirs.span, classicUnders),
                     ThemeContrast.MIN_TEXT,
                     vsClassic = true
                 )
@@ -432,8 +448,6 @@ object ThemePackValidator {
 
         /** The whole backdrop, from the center glow to the canvas. */
         val backdrop: List<Int> = listOf(canvasCenter) + canvasBetween + canvas
-
-        val dialog = ThemeContrast.composite(p.bgDialog, canvas)
 
         /** The cards, pills, bar and dialogs drawn over [under] (part of the backdrop), named with [where]. */
         private class Over(private val p: SwonalPalette, under: Bg, where: String) {

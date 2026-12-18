@@ -320,6 +320,10 @@ class ThemeContrastTest {
         assertEquals(0xFF404040.toInt(), ThemeContrast.composite(mid, black))
         // Premultiplied (HWUI's two-stop gradient): a transparent stop adds no color.
         assertEquals(black, ThemeContrast.composite(ThemeContrast.mixPremultiplied(0x00FFFFFF, black, 0.5), black))
+        // A quarter-opaque white halfway to black: alpha 160 either way, but premultiplied the white
+        // counts only for its quarter (#333333), unpremultiplied in full (#808080).
+        assertEquals(0xA0333333.toInt(), ThemeContrast.mixPremultiplied(0x40FFFFFF, black, 0.5))
+        assertEquals(0xA0808080.toInt(), ThemeContrast.mixUnpremultiplied(0x40FFFFFF, black, 0.5))
         // Both give the stops themselves at the ends.
         val a = 0xF21C273C.toInt()
         val b = 0x80FFFFFF.toInt()
@@ -394,6 +398,23 @@ class ThemeContrastTest {
         assertTrue(card.any { it.startsWith("light: textPrimary on surface between top and bottom is") }, card.toString())
         assertTrue(card.none { it.startsWith("light: textPrimary on surface top is") }, card.toString())
         assertTrue(card.none { it.startsWith("light: textPrimary on surface bottom is") }, card.toString())
+        // Each in the space it is drawn in. The backdrop (Skia, unpremultiplied): a transparent white
+        // center glow shows as the canvas at both ends, but grey between them.
+        val canvas = ThemePacks.CLASSIC_DARK.getValue(ThemeColorKey.CANVAS)
+        val glow = ThemePackValidator.failures(ThemePack(id = "t", name = "T", dark = mapOf(ThemeColorKey.CANVAS_CENTER to 0x00FFFFFF)))
+        assertTrue(glow.any { it.startsWith("dark: textMuted on canvas between center and edge is") }, glow.toString())
+        assertTrue(glow.none { it.startsWith("dark: textMuted on canvas is") || it.startsWith("dark: textMuted on canvas center is") }, glow.toString())
+        // The card (HWUI two-stop, premultiplied): a transparent white top over an opaque dark bottom
+        // stays dark between them, so nothing fails there; blended unpremultiplied it would.
+        val top = 0x00FFFFFF
+        val bottom = ThemePacks.CLASSIC_DARK.getValue(ThemeColorKey.SURFACE_SOLID) or (0xFF shl 24)
+        val seeThroughTop = ThemePackValidator.failures(
+            ThemePack(id = "t", name = "T", dark = mapOf(ThemeColorKey.SURFACE_TOP to top, ThemeColorKey.SURFACE_BOTTOM to bottom))
+        )
+        assertTrue(seeThroughTop.none { "between top and bottom" in it }, seeThroughTop.toString())
+        val textMuted = ThemePacks.CLASSIC_DARK.getValue(ThemeColorKey.TEXT_MUTED)
+        val unpremultiplied = ThemeContrast.composite(ThemeContrast.mixUnpremultiplied(top, bottom, 0.5), canvas)
+        assertTrue(ThemeContrast.textRatio(textMuted, unpremultiplied) < ThemeContrast.MIN_TEXT)
         // Vs Classic, a point between the ends is held to Classic's lowest ratio over the whole
         // gradient. Midnight's dark card with Dark Blue ink on a selected chip climbs steadily from top
         // to bottom, just more slowly than Classic's; compared point for point it would fail between.
@@ -419,6 +440,37 @@ class ThemeContrastTest {
         val pink = failures.filter { it.startsWith("light, Hyper Pink: dial unit label on the engaged disk") }
         assertEquals(1, pink.size, failures.toString())
         assertTrue(pink.single().startsWith("light, Hyper Pink: dial unit label on the engaged disk between center and edge is"), pink.toString())
+    }
+
+    @Test
+    fun `award gold is measured on a dialog over all of the backdrop`() {
+        // Neon review of the fix: award gold was the one dialog check left on the plain canvas. A
+        // see-through dialog over a mid-grey center glow is too light for the gold ink there.
+        val failures = ThemePackValidator.failures(
+            ThemePack(id = "t", name = "T", dark = mapOf(ThemeColorKey.CANVAS_CENTER to 0xFF606060.toInt(), ThemeColorKey.DIALOG to 0x32FFFFFF))
+        )
+        assertTrue(failures.any { it.startsWith("dark: award gold on a dialog is") }, failures.toString())
+        val canvas = ThemePacks.CLASSIC_DARK.getValue(ThemeColorKey.CANVAS)
+        assertTrue(ThemeContrast.textRatio(AwardColors.goldInk(true), ThemeContrast.composite(0x32FFFFFF, canvas)) >= ThemeContrast.MIN_LARGE)
+    }
+
+    @Test
+    fun `the weight on the bare engaged disk is measured across the disk, not only at its center`() {
+        // Neon review of the fix: the 4.5:1 check before the glow comes up looked only at the accent
+        // tint in the middle. Over a magenta backdrop, Volt Lime's tint and a green surface solid each
+        // keep textPrimary above 4.5:1, but the disk blending from one to the other doesn't.
+        val magenta = 0xFFF300CD.toInt()
+        val green = 0xFF2D9A19.toInt()
+        val pack = ThemePack(
+            id = "t",
+            name = "T",
+            light = mapOf(ThemeColorKey.CANVAS to magenta, ThemeColorKey.CANVAS_CENTER to magenta, ThemeColorKey.SURFACE_SOLID to green)
+        )
+        val p = SwonalThemeTokens.resolveVariant(false, "#CCFF00", pack)
+        assertTrue(ThemeContrast.textRatio(p.textPrimary, ThemeContrast.composite(p.accentMuted, magenta)) >= ThemeContrast.MIN_TEXT)
+        assertTrue(ThemeContrast.textRatio(p.textPrimary, green) >= ThemeContrast.MIN_TEXT)
+        val failures = ThemePackValidator.failures(pack)
+        assertTrue(failures.any { it.startsWith("light, Volt Lime: dial weight on the engaged disk is") }, failures.toString())
     }
 
     @Test
