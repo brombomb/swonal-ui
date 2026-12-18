@@ -9508,7 +9508,7 @@ class StepChangeWeightOffTest {
         partnerWeightOwedFromAPhone()
         // The motor still has Alex's load: a Smart Handle press would start Bea's set at it.
         awaitButtonHolds(true)
-        assertEquals(listOf(PARTNER_WEIGHT_PENDING_MESSAGE), messagesFrom(1) { daemonHeldAPress() })
+        assertEquals(listOf(KIOSK_WEIGHT_PENDING_MESSAGE), messagesFrom(1) { daemonHeldAPress() })
 
         // Weight off: her weight goes out, and the button stays held until a frame after the daemon acknowledged it
         // shows it on the motor.
@@ -9823,4 +9823,151 @@ class StepChangeWeightOffTest {
                 ws.close(1000, null)
             }
         }
+
+    // --- The kiosk's own loads that hold button engages: a switch's, a coach's, a refused one's (BH2) ---
+
+    @Test
+    fun `a lifter switch's remembered weight holds the button until a frame shows it on the motor`() = withRepo {
+        startRepo()
+        repo.heldWeightLandMsForTest = 60_000L // the test's own pauses never start a resend
+        val bea = userId("Bea")
+        repo.localEngine.saveExercisePref(ExercisePref(bea, shownExerciseId(), 85.0))
+        repo.refreshAppState()
+        switchTo("Alex")
+        whileDaemonStreams(weightOn = false) {
+            clearCommands()
+            // Bea is shown and her remembered 85 lb goes out: until the motor has it, it still has Alex's load.
+            switchTo("Bea")
+            withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) }
+            awaitButtonHolds(true)
+        }
+        framesAtOldLoad()
+        awaitKioskSocketFlushed()
+        assertEquals(listOf<Boolean?>(true), buttonHolds(), "released before a frame showed Bea's weight")
+        whileDaemonStreams(weightOn = false, targetLb = 85.0) { awaitButtonHolds(true, false) }
+        assertEquals(listOf("set_weight:85.0!"), motorLog().filter { it.startsWith("set_weight") })
+    }
+
+    @Test
+    fun `a coach load holds the button until a frame shows it on the motor`() = withRepo {
+        startRepo()
+        repo.heldWeightLandMsForTest = 60_000L // the test's own pauses never start a resend
+        whileDaemonStreams(weightOn = false) {
+            clearCommands()
+            repo.executeCoachAction(
+                CoachSuggestedAction(type = "set_weight_target", weightLb = 60.0, label = "Set 60 LB")
+            )
+            withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) }
+            awaitButtonHolds(true)
+        }
+        framesAtOldLoad()
+        awaitKioskSocketFlushed()
+        assertEquals(listOf<Boolean?>(true), buttonHolds(), "released before a frame showed the coach's load")
+        whileDaemonStreams(weightOn = false, targetLb = 60.0) { awaitButtonHolds(true, false) }
+        assertEquals(listOf("set_weight:60.0!"), motorLog().filter { it.startsWith("set_weight") })
+    }
+
+    @Test
+    fun `a step load the daemon refuses holds the button until it goes out again and a frame shows it`() = withRepo {
+        startRepo()
+        repo.heldWeightLandMsForTest = 60_000L // the test's own pauses never start a resend
+        startRoutine()
+        // A press engaged just before the squat step's load ran: refused, the motor keeps the previous step's load,
+        // and the step's weight is owed.
+        refuseLoads.set(LOAD_REFUSED_ENGAGED)
+        repo.stepRoutine(1)
+        awaitOwedWeight(30.0)
+        awaitButtonHolds(true)
+        refuseLoads.set(null)
+        // The weight is off: it goes out again, and the button stays held until a frame shows it.
+        streamFrames(weightOn = false, forMs = 5_000) { commands("set_weight").size >= 2 }
+        framesAtOldLoad()
+        awaitKioskSocketFlushed()
+        assertEquals(listOf<Boolean?>(true), buttonHolds(), "released before a frame showed the step's weight")
+        whileDaemonStreams(weightOn = false, accessory = "BAR", targetLb = 30.0) { awaitButtonHolds(true, false) }
+        assertEquals(listOf("set_weight:30.0!", "set_weight:30.0!"), motorLog().filter { it.startsWith("set_weight") })
+    }
+
+    @Test
+    fun `a phone's Work-In log holds the button from the moment the kiosk shows the partner`() = withRepo {
+        startRepo()
+        repo.heldWeightLandMsForTest = 60_000L // the test's own pauses never start a resend
+        val sessionId = workInFreeLift()
+        whileDaemonStreams(weightOn = false) {
+            clearCommands()
+            // As Bea is shown, before her weight goes out (the switch's own save runs first): already held.
+            val atPublish = AtomicReference<Pair<List<Boolean?>, Int>?>(null)
+            repo.afterSwitchPublishedForTest = {
+                repo.afterSwitchPublishedForTest = null
+                val until = System.currentTimeMillis() + 2_000
+                while (true !in buttonHolds() && System.currentTimeMillis() < until) Thread.sleep(20)
+                atPublish.set(buttonHolds() to commands("set_weight").size)
+            }
+            try {
+                withEmbeddedServer { port ->
+                    val (code, body) = postSet(port, sessionId, userId("Alex"), shownExerciseId(), weightLb = 50.0)
+                    assertEquals(201, code, "$body")
+                }
+                withTimeout(5_000) { while (atPublish.get() == null) delay(20) }
+            } finally {
+                repo.afterSwitchPublishedForTest = null
+            }
+            assertEquals(listOf<Boolean?>(true) to 0, atPublish.get(), "not held as Bea was shown")
+            withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) }
+        }
+        // Her weight went out: still held, with no release between, until a frame shows it.
+        framesAtOldLoad()
+        awaitKioskSocketFlushed()
+        assertEquals(listOf<Boolean?>(true), buttonHolds(), "released before a frame showed Bea's weight")
+        whileDaemonStreams(weightOn = false, targetLb = 50.0) { awaitButtonHolds(true, false) }
+    }
+
+    @Test
+    fun `a phone's Work-In log whose partner weight the motor already has leaves the button free`() = withRepo {
+        startRepo()
+        val sessionId = workInFreeLift()
+        whileDaemonStreams(weightOn = false, targetLb = 50.0) {
+            clearCommands()
+            withEmbeddedServer { port ->
+                val (code, body) = postSet(port, sessionId, userId("Alex"), shownExerciseId(), weightLb = 50.0)
+                assertEquals(201, code, "$body")
+            }
+            withTimeout(5_000) { while (repo.uiStateFlow.value.activeUser?.id != userId("Bea")) delay(20) }
+            // Nothing to send (the motor has her 50 lb): whatever the switch held is let go.
+            withTimeout(5_000) { while (buttonHolds().lastOrNull() == true) delay(20) }
+            delay(300)
+            awaitKioskSocketFlushed()
+            assertTrue(buttonHolds().lastOrNull() != true, "${buttonHolds()}")
+            assertEquals(emptyList<String>(), motorLog().filter { it.startsWith("set_weight") })
+        }
+    }
+
+    @Test
+    fun `a phone's Work-In log whose partner weight no longer applies doesn't keep the button held`() = withRepo {
+        startRepo()
+        val sessionId = workInFreeLift()
+        repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false))
+        clearCommands()
+        // As Bea is shown, the dial moves (a load another client asked for): the rotation's weight no longer applies,
+        // and nothing else moves the weight intent on.
+        repo.afterSwitchPublishedForTest = {
+            repo.afterSwitchPublishedForTest = null
+            repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false, targetWeightLb = 40.0))
+        }
+        try {
+            withEmbeddedServer { port ->
+                val (code, body) = postSet(port, sessionId, userId("Alex"), shownExerciseId(), weightLb = 50.0)
+                assertEquals(201, code, "$body")
+            }
+            withTimeout(5_000) { while (repo.uiStateFlow.value.activeUser?.id != userId("Bea")) delay(20) }
+            withTimeoutOrNull(5_000) { while (buttonHolds() != listOf<Boolean?>(true, false)) delay(20) }
+        } finally {
+            repo.afterSwitchPublishedForTest = null
+        }
+        delay(300)
+        awaitKioskSocketFlushed()
+        // Held as she was shown, let go once her weight was decided: none.
+        assertEquals(listOf<Boolean?>(true, false), buttonHolds())
+        assertEquals(emptyList<String>(), motorLog().filter { it.startsWith("set_weight") })
+    }
 }
