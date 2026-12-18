@@ -114,5 +114,8 @@ class BarTotalHistoryTest {
         assertEquals("100 × 6", card.headline)
         assertEquals("lb total", card.unitLabel)
         assertEquals("est. 1RM 120", card.detail)
+        assertTrue(card.spoken.contains("100 lb total for 6 reps"), card.spoken) // TalkBack says "total" too
+        val bench = prCardText(PrHit("Bench Press", oneRepMaxEst = 50.0, weightLb = 40.0, reps = 8), sets, "LB", isBar)
+        assertTrue(bench.spoken.contains("40 lb for 8 reps") && !bench.spoken.contains("total"), bench.spoken)
     }
 }
