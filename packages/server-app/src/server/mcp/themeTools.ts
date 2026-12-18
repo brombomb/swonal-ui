@@ -315,8 +315,9 @@ function variantPreview(text: string, isDark: boolean): string[] {
   // bar and dialogs over the background's center glow and where it fades out. The background and the
   // card are gradients, measured between their ends too (as the check does, blended as the Tonal
   // draws them); each point between is its own entry under the same name, so the lowest names it.
-  // The gridLine grid is drawn over the whole background: text on a grid line is its own entry, and
-  // everything see-through over the background is measured with a grid line under it too.
+  // The gridLine grid is drawn over the whole background: text drawn directly on a grid line is its
+  // own entry. As in the check, the cards, buttons, bars, dialogs and the dial over the background
+  // aren't measured with a grid line under them.
   const center = drawn('canvasCenter');
   const fade = BETWEEN_STOPS.map((t) => composite(mixUnpremultiplied(get('canvasCenter'), opaqueCanvas, t), opaqueCanvas));
   const gridOver = (cols: Color[]) => cols.map((col) => composite(get('gridLine'), col));
@@ -326,15 +327,10 @@ function variantPreview(text: string, isDark: boolean): string[] {
     ...gridOver([center]).map((col): [string, Color] => ['a gridLine line on canvasCenter', col]),
     ...gridOver(fade).map((col): [string, Color] => ['a gridLine line on the canvasCenter to canvas gradient', col]),
   ];
-  // Each with a grid line under it too, named so (after the plain ones, so a transparent grid's tie
-  // keeps the plain name).
   const backdrops: Array<[string, Color[]]> = [
     ['', [opaqueCanvas]],
     [' over canvasCenter', [center]],
     [' over the canvasCenter to canvas gradient', fade],
-    [' over a gridLine line on canvas', gridOver([opaqueCanvas])],
-    [' over a gridLine line on canvasCenter', gridOver([center])],
-    [' over a gridLine line on the canvasCenter to canvas gradient', gridOver(fade)],
   ];
   for (const [where, unders] of backdrops) {
     for (const under of unders) {
@@ -375,8 +371,8 @@ function variantPreview(text: string, isDark: boolean): string[] {
   const diskKeys = ['dialIdleCenter', 'dialIdleMid', 'dialIdleEdge'] as const;
   const disk = diskKeys.map((k) => drawn(k));
   // As the check measures it: each stop and the points between them (the disk is one gradient,
-  // blended unpremultiplied) over the background (the canvas, the center glow and between them, a
-  // grid line or not), alone, with each swatch's idle spotlight (accentGlow at the dial's idle paint
+  // blended unpremultiplied) over the background (the canvas, the center glow and between them; not
+  // the grid), alone, with each swatch's idle spotlight (accentGlow at the dial's idle paint
   // alpha) under it, and with that swatch's engaged spotlight and disk glow at full strength (the
   // start of their fade as the weight goes off).
   const spotlightAlpha = Math.trunc(Math.fround(Math.fround(DIAL.spotlightIdleAlpha) * 255));
@@ -388,8 +384,7 @@ function variantPreview(text: string, isDark: boolean): string[] {
     const a = Math.min(255, Math.max(0, Math.round((((glow >>> 24) & 0xff) * paintAlpha) / 255)));
     return ((a << 24) | (glow & 0xffffff)) >>> 0;
   };
-  const gradientBackdrop = [center, ...fade, opaqueCanvas];
-  const underDisk = [...gradientBackdrop, ...gridOver(gradientBackdrop)].flatMap((backdrop) => [
+  const underDisk = [center, ...fade, opaqueCanvas].flatMap((backdrop) => [
     backdrop,
     ...ACCENT_SWATCHES.flatMap(({ hex }) => {
       const glow = accentColors(isDark, hex).accentGlow;
@@ -409,7 +404,7 @@ function variantPreview(text: string, isDark: boolean): string[] {
   const diskLow = Math.min(...onDisk.map((d) => textRatio(get('textPrimary'), d)));
   const unitLow = Math.min(...onDisk.map((d) => textRatio(withAlpha(get('textPrimary'), DIAL.unitLabelAlpha), d)));
   lines.push(
-    `  Idle dial disk (center, mid, edge as drawn over canvas): ${disk.map(hexOf).join(', ')}; weight number lowest ${ratio(diskLow)}, unit label ${ratio(unitLow)}, at and between the stops, over canvas, canvasCenter or between them (a gridLine line or not), alone, over an accent's idle glow, or over its full glow as the weight goes off (both need ${CONTRAST.minText.toFixed(1)}:1).`
+    `  Idle dial disk (center, mid, edge as drawn over canvas): ${disk.map(hexOf).join(', ')}; weight number lowest ${ratio(diskLow)}, unit label ${ratio(unitLow)}, at and between the stops, over canvas, canvasCenter or between them, alone, over an accent's idle glow, or over its full glow as the weight goes off (both need ${CONTRAST.minText.toFixed(1)}:1).`
   );
   const unset = COLOR_KEYS.filter((k) => !own?.has(k));
   lines.push(unset.length === 0 ? '  Every color key is set.' : `  Left at Classic: ${unset.join(', ')}.`);
