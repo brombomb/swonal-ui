@@ -79,7 +79,8 @@ data class WeightLimits(
         val parts = mutableListOf<String>()
         if (includeBase && askedLb.isFinite() && sentLb.isFinite()) {
             val askedOnDial = kotlin.math.round(askedLb * 2.0) / 2.0
-            if (sentLb < askedOnDial - 1e-9 &&
+            // Only a weight over this top (a top that rose since a load was owed doesn't explain a lower one).
+            if (sentLb < askedOnDial - 1e-9 && askedLb > maxLb + 1e-9 &&
                 Units.formatCompactWeight(askedLb, unit) != Units.formatCompactWeight(sentLb, unit)
             ) {
                 parts += "${Units.formatCompactWeight(askedLb, unit)} $suffix is over the $top limit. " +

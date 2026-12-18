@@ -160,19 +160,21 @@ class LoweredLoadNoticeTest {
         }
 
     @Test
-    fun `the % asked is still known for a load shown after three newer sends not echoed yet`() =
+    fun `the % asked is still known for a load shown after three newer sends not echoed yet (four kept)`() =
         withCoachRepo(legacyWeightRange = false) {
             start()
             repo.setWeight(100.0, profileMode = "eccentric", modifierPct = 60, allowWhileEngaged = false)
             repo.setWeight(95.0, allowWhileEngaged = false)
             repo.setWeight(90.0, allowWhileEngaged = false)
-            awaitSent(3)
-            assertEquals(Triple(90.0, "eccentric", 11), sent().last())
+            repo.setWeight(85.0, allowWhileEngaged = false)
+            awaitSent(4)
+            // 85 x 1.17 = 99.45
+            assertEquals(Triple(85.0, "eccentric", 17), sent().last())
             // Frames built before those sends still show 100 lb at 0%.
             repo.handleLocalTelemetryFrame(TelemetryFrame(targetWeightLb = 100.0, profileMode = "eccentric", modifierPct = 0))
             settle()
             repo.setWeight(80.0, allowWhileEngaged = false)
-            awaitSent(4)
+            awaitSent(5)
             assertEquals(Triple(80.0, "eccentric", 25), sent().last())
         }
 

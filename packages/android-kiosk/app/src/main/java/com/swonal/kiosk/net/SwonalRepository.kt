@@ -4812,6 +4812,7 @@ class SwonalRepository(
                     // Already the motor's load: nothing to send, but it is the newest weight, so one
                     // owed for the previous lifter no longer goes out for this one.
                     noteDialShows(c)
+                    noteLoweredLoad(c, _uiStateFlow.value.weightLimits, handChange = false)
                     owedWeight = null
                     weightIntentSeq.incrementAndGet()
                 } else {
@@ -5091,6 +5092,8 @@ class SwonalRepository(
                         // Already the motor's load: nothing to send, but it is the newest weight, so
                         // one owed before it no longer goes out. Its asked % is the one a weight change goes from.
                         noteDialShows(c)
+                        // Already on the motor as lowered (a 185 lb step on a 100 lb top): said, once.
+                        noteLoweredLoad(c, _uiStateFlow.value.weightLimits, handChange = false)
                         owedWeight = null
                         weightIntentSeq.incrementAndGet()
                         step.weightAlreadyOn = true
@@ -5676,6 +5679,8 @@ class SwonalRepository(
         ackHeldStepWeightLocked(step)
         _telemetryFlow.update { it.copy(targetWeightLb = c.weightLb, profileMode = c.mode, modifierPct = c.modifierPct) }
         noteDialShows(c)
+        // Said if it wasn't when it first went out ([noteLoweredLoad] says a load once).
+        noteLoweredLoad(c, _uiStateFlow.value.weightLimits, handChange = false)
         carried(true)
         afterHeldWeightResendForTest?.invoke()
     }
@@ -5944,7 +5949,7 @@ class SwonalRepository(
     ): WeightCommand =
         if (Units.isExperimentalMode(c.mode) && !experimentalOn) {
             // The profile first, then the clamp: an experimental mode's own (lower) cap must not cut the standard weight.
-            weightCommandFor(c.weightLb, STANDARD_PROFILE, 0, limits)
+            withAsked(weightCommandFor(c.weightLb, STANDARD_PROFILE, 0, limits), null, c.askedWeightLb)
         } else {
             // From the % it went out with (never heavier than when it was taken in), still telling what was asked.
             withAsked(weightCommandFor(c.weightLb, c.mode, c.modifierPct, limits), c.askedModifierPct, c.askedWeightLb)
@@ -6663,8 +6668,14 @@ class SwonalRepository(
      * the motor) calls it, so a later weight change starts from the % asked for it.
      */
     private fun noteDialShows(c: WeightCommand) {
-        askedLoadsShown = (listOf(c) + askedLoadsShown.filterNot { it.isSameLoadAs(c) }).take(ASKED_LOADS_KEPT)
+        // Its own lock (callers hold different ones, or none): two at once don't drop either.
+        synchronized(askedLoadsLock) {
+            askedLoadsShown = (listOf(c) + askedLoadsShown.filterNot { it.isSameLoadAs(c) }).take(ASKED_LOADS_KEPT)
+        }
     }
+
+    /** Guards [askedLoadsShown]'s read-modify-write ([noteDialShows]); innermost, never held while taking another. */
+    private val askedLoadsLock = Any()
 
     /**
      * The modifier asked for with the load [frame] shows: what was asked when the dial was set to it and its % was

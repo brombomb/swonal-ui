@@ -288,11 +288,12 @@ class WeightTapTest {
 
     @Test
     fun `a tap the range only rounds in Standard says nothing about a mode's added load`() = withCoachRepo {
-        // A range that tops out between half pounds: +5 from 60 lb steps to 60.2 lb, sent as 60.
+        // A range that tops out between half pounds: +5 from 60 lb steps to its 60.2 lb top, sent as that top (on the
+        // motor's 0.1 lb grid, so the daemon takes it).
         repo.setWeightLimitsForTest(WeightLimits(5.0, 60.2))
         startAt(60.0)
         repo.stepWeight(5.0)
-        awaitSentWeights(60.0)
+        awaitSentWeights(60.2)
         assertEquals(emptyList<String>(), messages())
     }
 

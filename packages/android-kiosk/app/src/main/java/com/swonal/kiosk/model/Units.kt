@@ -254,8 +254,10 @@ object Units {
     ): Double {
         // A fractional owner top (60.26 lb) is sent as its 0.1 lb step down (60.2): the daemon rounds a weight to 0.1 lb,
         // and 60.3 would peak over the top. Whole and one-decimal tops (60, 60.3, 100, 125) stay as they are.
-        val top = floor(limits.maxLb * 10.0 + 1e-6) / 10.0
-        return min(limits.clamp(round(weightLb * 2.0) / 2.0), max(top, limits.minLb))
+        val top = max(floor(limits.maxLb * 10.0 + 1e-6) / 10.0, limits.minLb)
+        // At or above the top: the top itself, so a base already capped (60.2) stays 60.2 when worked out again.
+        if (weightLb >= top - 1e-9) return top
+        return min(limits.clamp(round(weightLb * 2.0) / 2.0), top)
     }
 
     /**
