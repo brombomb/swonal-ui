@@ -459,6 +459,13 @@ describe('plain-language reasons', () => {
       'accent ink on dialog over the canvas center',
       'textMuted on elevated on a card bottom over the canvas center',
       'idle tick ring on canvas center',
+      // And those between gradient stops: the backdrop, the card gradient, the idle and engaged disks.
+      'idle tick ring on canvas between center and edge',
+      'textMuted on elevated on a card between top and bottom over the canvas between center and edge',
+      'accent ink on a selected chip on surface between top and bottom over the canvas center',
+      'dial weight on the idle disk between center and mid',
+      'dial unit label on the idle disk between mid and edge',
+      'dial weight on the engaged disk between center and edge',
     ]) {
       expect(whats.has(w), w).toBe(true);
     }

@@ -430,17 +430,55 @@ const SURFACES: Record<string, string> = {
     'raised buttons on the bottom of cards over the background glow (elevated over surfaceBottom over canvasCenter)',
   'secondary bar over the canvas center': 'secondary bars over the background glow (secondaryBar over canvasCenter)',
   'dialog over the canvas center': 'dialogs over the background glow (dialog over canvasCenter)',
+  // The check also measures each gradient between its ends: the background between its glow and its
+  // edge, the card between its top and bottom, the dial's disks between their stops.
+  'canvas between center and edge': 'the background where its glow fades out (between canvasCenter and canvas)',
+  'surface between top and bottom': 'the middle of cards (between surfaceTop and surfaceBottom)',
+  'elevated on a card between top and bottom':
+    'raised buttons on the middle of cards (elevated over the surfaceTop to surfaceBottom gradient)',
+  'surface between top and bottom over the canvas center':
+    'the middle of cards over the background glow (between surfaceTop and surfaceBottom, over canvasCenter)',
+  'elevated on a card between top and bottom over the canvas center':
+    'raised buttons on the middle of cards over the background glow (elevated over the card gradient over canvasCenter)',
+  'surface top over the canvas between center and edge':
+    'the top of cards where the background glow fades out (surfaceTop over the canvasCenter to canvas gradient)',
+  'surface bottom over the canvas between center and edge':
+    'the bottom of cards where the background glow fades out (surfaceBottom over the canvasCenter to canvas gradient)',
+  'surface solid over the canvas between center and edge':
+    'solid panels where the background glow fades out (surfaceSolid over the canvasCenter to canvas gradient)',
+  'elevated over the canvas between center and edge':
+    'raised buttons where the background glow fades out (elevated over the canvasCenter to canvas gradient)',
+  'elevated on a card over the canvas between center and edge':
+    'raised buttons on a panel where the background glow fades out (elevated over surfaceSolid over the canvasCenter to canvas gradient)',
+  'elevated on a card top over the canvas between center and edge':
+    'raised buttons on the top of cards where the background glow fades out (elevated over surfaceTop over the canvasCenter to canvas gradient)',
+  'elevated on a card bottom over the canvas between center and edge':
+    'raised buttons on the bottom of cards where the background glow fades out (elevated over surfaceBottom over the canvasCenter to canvas gradient)',
+  'secondary bar over the canvas between center and edge':
+    'secondary bars where the background glow fades out (secondaryBar over the canvasCenter to canvas gradient)',
+  'dialog over the canvas between center and edge':
+    'dialogs where the background glow fades out (dialog over the canvasCenter to canvas gradient)',
+  'surface between top and bottom over the canvas between center and edge':
+    'the middle of cards where the background glow fades out (the card gradient over the canvasCenter to canvas gradient)',
+  'elevated on a card between top and bottom over the canvas between center and edge':
+    'raised buttons on the middle of cards where the background glow fades out (elevated over the card gradient over the canvasCenter to canvas gradient)',
   'the idle disk center':
     "the idle dial's center (dialIdleCenter over canvas/canvasCenter, with and without each accent's faint glow behind it)",
   'the idle disk mid':
     "the idle dial's middle (dialIdleMid over canvas/canvasCenter, with and without each accent's faint glow behind it)",
   'the idle disk edge':
     "the idle dial's edge (dialIdleEdge over canvas/canvasCenter, with and without each accent's faint glow behind it)",
+  'the idle disk between center and mid':
+    "the idle dial between its center and middle (dialIdleCenter blending into dialIdleMid, over canvas/canvasCenter, with and without each accent's faint glow behind it)",
+  'the idle disk between mid and edge':
+    "the idle dial between its middle and edge (dialIdleMid blending into dialIdleEdge, over canvas/canvasCenter, with and without each accent's faint glow behind it)",
   'the engaged disk': 'the accent-tinted dial (accent tint over canvas/canvasCenter)',
   'the engaged disk center':
     "the accent-tinted dial's center (accent tint over canvas/canvasCenter, with and without the accent's glow behind it)",
   'the engaged disk edge':
     "the accent-tinted dial's edge (surfaceSolid over canvas/canvasCenter, with and without the accent's glow behind it)",
+  'the engaged disk between center and edge':
+    "the accent-tinted dial between its center and edge (the accent tint blending into surfaceSolid, over canvas/canvasCenter, with and without the accent's glow behind it)",
   'a selected chip': 'a selected chip (accent tint over surfaceSolid)',
   'a selected chip on surface top': 'a selected chip on the top of cards (accent tint over surfaceTop)',
   'a selected chip on surface bottom': 'a selected chip on the bottom of cards (accent tint over surfaceBottom)',
@@ -450,6 +488,18 @@ const SURFACES: Record<string, string> = {
     'a selected chip on the bottom of cards over the background glow (accent tint over surfaceBottom over canvasCenter)',
   'a selected chip on surface solid over the canvas center':
     'a selected chip on a panel over the background glow (accent tint over surfaceSolid over canvasCenter)',
+  'a selected chip on surface between top and bottom':
+    'a selected chip on the middle of cards (accent tint over the surfaceTop to surfaceBottom gradient)',
+  'a selected chip on surface between top and bottom over the canvas center':
+    'a selected chip on the middle of cards over the background glow (accent tint over the card gradient over canvasCenter)',
+  'a selected chip on surface top over the canvas between center and edge':
+    'a selected chip on the top of cards where the background glow fades out (accent tint over surfaceTop over the canvasCenter to canvas gradient)',
+  'a selected chip on surface bottom over the canvas between center and edge':
+    'a selected chip on the bottom of cards where the background glow fades out (accent tint over surfaceBottom over the canvasCenter to canvas gradient)',
+  'a selected chip on surface solid over the canvas between center and edge':
+    'a selected chip on a panel where the background glow fades out (accent tint over surfaceSolid over the canvasCenter to canvas gradient)',
+  'a selected chip on surface between top and bottom over the canvas between center and edge':
+    'a selected chip on the middle of cards where the background glow fades out (accent tint over the card gradient over the canvasCenter to canvas gradient)',
 };
 
 const SUBJECTS: Array<[string, string]> = [
