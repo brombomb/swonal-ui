@@ -258,9 +258,22 @@ class ModeSwitcher:
         return [what for what, _fut in kept if what in whats]
 
     async def clear_motor_fault(self) -> Dict[str, Any]:
-        """Recover from motor FAULT while serialized against Stock/Custom transitions."""
-        async with self._transition_lock:
-            return await self.motor_bridge.clear_fault()
+        """Recover from motor FAULT (Recover Motor), one transition at a time, engages held.
+
+        Runs under the transition lock, so it waits behind a Stock / Custom switch, and holds
+        engages from the request until it has finished, success or not, as a switch does
+        (_transition()). The hold begins before the lock is taken: no engage gets in between a
+        switch it waited for and the recovery. Unlike a switch there is no disengage here first:
+        clear_fault()'s own bring-up sends one and waits for the board to confirm it before it
+        leaves FAULT.
+        """
+        reason = "motor fault recovery"
+        self.motor_bridge.begin_engage_block(reason)
+        try:
+            async with self._transition_lock:
+                return await self.motor_bridge.clear_fault()
+        finally:
+            self.motor_bridge.end_engage_block(reason)
 
     async def switch_to_stock(self) -> Dict[str, Any]:
         """Switch to the Stock Tonal app, with the weight off and engages held throughout."""
