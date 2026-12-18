@@ -28,6 +28,7 @@ import java.util.concurrent.CopyOnWriteArrayList
  * (which can resize the load dial) apply: only on fresh frames reading the weight off, never while
  * a Weight On tap is unresolved, and never on a link that reconnected but hasn't sent a frame.
  * The mock daemon (as in RepCountPromptWeightOnTest) streams weight-off frames while [streamOff].
+ * The tests stop that stream with [stopOffFrames], so no off-frame is still being sent after it.
  */
 class ThemeStyleMayChangeTest {
 
@@ -43,6 +44,12 @@ class ThemeStyleMayChangeTest {
     private lateinit var repo: SwonalRepository
 
     @Volatile private var streamOff = true
+
+    /** Held by the sender around its check-and-send, and by [stopOffFrames]. */
+    private val sendLock = Any()
+
+    /** Stops the weight-off stream. Once it returns, no off-frame is in flight (TCP keeps the order). */
+    private fun stopOffFrames() = synchronized(sendLock) { streamOff = false }
 
     @BeforeEach
     fun setUp() {
@@ -67,7 +74,9 @@ class ThemeStyleMayChangeTest {
         mockDaemon.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
         scope.launch {
             while (true) {
-                if (streamOff) sockets.forEach { runCatching { it.send(telemetry(weightEnabled = false)) } }
+                synchronized(sendLock) {
+                    if (streamOff) sockets.forEach { runCatching { it.send(telemetry(weightEnabled = false)) } }
+                }
                 delay(100L)
             }
         }
@@ -102,14 +111,14 @@ class ThemeStyleMayChangeTest {
     @Test
     fun `before any frame it holds, and fresh frames reading off let a style change`() {
         assertFalse(repo.themeStyleMayChange(), "no telemetry yet")
-        streamOff = false
+        stopOffFrames()
         repo.start()
         awaitTrue("local daemon socket open") { localDaemon.connected.value && sockets.isNotEmpty() }
         assertFalse(repo.themeStyleMayChange(), "a link with no frame yet")
         streamOff = true
         awaitTrue("fresh weight-off frames let the style change") { repo.themeStyleMayChange() }
         // A frame reading the weight on holds it.
-        streamOff = false
+        stopOffFrames()
         sockets.forEach { it.send(telemetry(weightEnabled = true)) }
         awaitTrue("the weight reads on") { repo.isWeightCurrentlyEngaged() }
         assertFalse(repo.themeStyleMayChange())
@@ -132,7 +141,7 @@ class ThemeStyleMayChangeTest {
     fun `a local link that reconnected holds the style until its first frame`() {
         repo.start()
         awaitTrue("fresh weight-off frames") { repo.themeStyleMayChange() }
-        streamOff = false
+        stopOffFrames()
         val before = sockets.toList()
         localDaemon.reconnectNow()
         awaitTrue("a new socket, open, with no frame yet") {

@@ -25,13 +25,22 @@ class SafetySpineFontsTest {
     private val main = File("src/main/java/com/swonal/kiosk")
     private fun source(path: String): String = File(main, path).readText().replace("\r\n", "\n")
     private val sources by lazy {
-        main.walkTopDown().filter { it.isFile && it.extension == "kt" }.associate { it.relativeTo(main).path to it.readText().replace("\r\n", "\n") }
+        main.walkTopDown().filter { it.isFile && it.extension == "kt" }.associate { it.relativeTo(main).invariantSeparatorsPath to it.readText().replace("\r\n", "\n") }
     }
 
     private val bannerIds = listOf("queuedWorkoutBanner", "safetyCutoutBanner", "motorUnreachableBanner", "bootMotorNoticeBanner")
     private val weightOffLabel = Regex("(?i)(emergency )?weight off")
 
-    private val funDecl = Regex("""(?m)^( *)(?:(?:private|internal|override|protected|inline) )*fun (?:<[^>]*> )?(?:[\w.]+\.)?(\w+)\(""")
+    /**
+     * Annotations and modifiers that may start a declaration's line. A function or property the
+     * scanner can't see escapes every check below, so this lists them all (`suspend fun`,
+     * `protected open fun`, `operator fun`, `private const val`, `data class`, …).
+     */
+    private val mods = "(?:@\\w+(?:\\([^)\\n]*\\))? )*(?:(?:private|internal|public|protected|override|open|abstract|final|" +
+        "inline|suspend|operator|infix|tailrec|external|const|lateinit|data|enum|sealed|inner|companion|annotation|value) )*"
+
+    /** A function declaration: indent, then name. The receiver may be generic or nullable (`Map<K, V>?.x`). */
+    private val funDecl = Regex("""(?m)^( *)$mods""" + """fun (?:<[^>]*> )?(?:[\w.]+(?:<[^>\n]*>)?\??\.)?(\w+)\(""")
 
     /** Every function in [text]: its name and the range of its body. */
     private fun functionRanges(text: String): List<Pair<String, IntRange>> = funDecl.findAll(text).map { m ->
@@ -39,7 +48,7 @@ class SafetySpineFontsTest {
         // Ends at its closing brace, or at the next declaration at the same or a lower indent
         // (an expression body has no brace of its own).
         val close = Regex("""(?m)^$indent}$""").find(text, m.range.last)?.range?.last ?: text.length
-        val next = Regex("""(?m)^ {0,${indent.length}}(?:(?:private|internal|override|protected|inline) )*(?:fun|val|var|class|object) """)
+        val next = Regex("""(?m)^ {0,${indent.length}}$mods(?:fun|val|var|class|object|interface|typealias|init|constructor)\b""")
             .find(text, m.range.last)?.range?.first ?: text.length
         m.groupValues[2] to (m.range.first until minOf(close, next))
     }.toList()
@@ -51,6 +60,13 @@ class SafetySpineFontsTest {
     /** The innermost function around [offset] in [text], or "<top>" outside any. */
     private fun enclosing(text: String, offset: Int): String =
         functionRanges(text).filter { offset in it.second }.maxByOrNull { it.second.first }?.first ?: "<top>"
+
+    /**
+     * Where [text] calls or references applyUiFonts: the function around each call site, "<top>" for
+     * one outside any function (an `init` block, a property initializer).
+     */
+    private fun applyUiFontsCallers(text: String): Set<String> =
+        Regex("""(?<!fun )\bapplyUiFonts\(|::applyUiFonts\b""").findAll(text).map { enclosing(text, it.range.first) }.toSet()
 
     private fun body(text: String, name: String): String =
         functions(text).firstOrNull { it.first == name }?.second ?: error("no fun $name")
@@ -135,9 +151,9 @@ class SafetySpineFontsTest {
             if (id !in bannerIds) continue
             val inside = el.getElementsByTagName("*")
             spineIds += id
-            for (j in 0 until inside.length) {
-                val child = inside.item(j) as Element
-                for (attr in listOf("android:fontFamily", "android:textAppearance", "style")) {
+            // The banner itself and everything in it.
+            for (child in listOf(el) + (0 until inside.length).map { inside.item(it) as Element }) {
+                for (attr in listOf("android:fontFamily", "app:fontFamily", "android:textAppearance", "style", "android:theme")) {
                     assertEquals("", child.getAttribute(attr), "$attr on ${child.getAttribute("android:id")} in $id")
                 }
                 child.getAttribute("android:id").removePrefix("@+id/").takeIf { it.isNotEmpty() }?.let { spineIds += it }
@@ -161,16 +177,24 @@ class SafetySpineFontsTest {
                 assertFalse(walks && Regex("""typeface|setTypeface\(|setTextAppearance\(""").containsMatchIn(b), "$path $name")
             }
         }
-        // Banner backgrounds: a safety drawable or the palette with today's corners.
+        // Banner backgrounds, anywhere in MainActivity: a safety drawable, or (in applyPaletteToAllViews,
+        // where `banner` is checked below) the palette with today's corners. Nothing else sets or tints them.
         val paint = body(activity, "applyPaletteToAllViews")
         for (id in spineIds) {
-            Regex("""binding\.$id\.background = (\w+)\.(\w+)\(""").findAll(paint).forEach { m ->
-                val (receiver, drawable) = m.destructured
+            Regex("""binding\.$id\.background\s*=(.*)""").findAll(activity).forEach { m ->
+                val fn = enclosing(activity, m.range.first)
+                val call = Regex("""^ (\w+)\.(\w+)\(""").find(m.groupValues[1])
+                assertTrue(call != null, "$id background in $fn is${m.groupValues[1]}")
+                val (receiver, drawable) = call!!.destructured
                 assertTrue(
-                    receiver == "banner" || drawable == "criticalBannerDrawable" || drawable == "warningPillDrawable",
-                    "$id background is $receiver.$drawable"
+                    (receiver == "banner" && fn == "applyPaletteToAllViews") || drawable == "criticalBannerDrawable" || drawable == "warningPillDrawable",
+                    "$id background in $fn is $receiver.$drawable"
                 )
             }
+            assertFalse(
+                Regex("""binding\.$id\??\.(setBackground\w*|backgroundTint\w*|background\??\.)""").containsMatchIn(activity),
+                "$id background set or changed another way"
+            )
         }
         assertTrue(paint.contains("val banner = p.standardCorners()"))
         assertTrue(paint.contains("binding.queuedWorkoutBanner.background = banner."))
@@ -181,9 +205,7 @@ class SafetySpineFontsTest {
         val activity = source("ui/MainActivity.kt")
         assertFalse(activity.contains("recreate()"))
         // applyUiFonts runs at start and from renderThemePalette, nowhere else.
-        val callers = functions(activity).filter { (name, b) -> name != "applyUiFonts" && b.contains("applyUiFonts(") }
-            .map { it.first }.toSet()
-        assertEquals(setOf("applyTypographyAndClipping", "renderThemePalette"), callers)
+        assertEquals(setOf("applyTypographyAndClipping", "renderThemePalette"), applyUiFontsCallers(activity))
         assertTrue(body(activity, "applyTypographyAndClipping").contains("applyUiFonts(ThemeStyleGate.shown.fontFamily)"))
         // The main screen's palette takes the gate's style, decided with the confirmed-off signal.
         val render = body(activity, "renderThemePalette")
@@ -261,6 +283,37 @@ class SafetySpineFontsTest {
         val repo = source("net/SwonalRepository.kt")
         assertEquals(1, Regex("""SwonalThemeTokens\.resolve\(""").findAll(repo).count())
         assertEquals("palette", enclosing(repo, repo.indexOf("SwonalThemeTokens.resolve(")))
+    }
+
+    /** The scanner the checks above rely on sees every kind of function, and code outside any. */
+    @Test
+    fun `the function scanner sees suspend, open and receiver functions and code outside any`() {
+        val snippet = """
+            |class X {
+            |    init {
+            |        applyUiFonts(a)
+            |    }
+            |
+            |    private suspend fun sneaky() {
+            |        applyUiFonts(a)
+            |    }
+            |
+            |    override suspend fun quick() = applyUiFonts(b)
+            |    protected open fun later() {
+            |        val f = ::applyUiFonts
+            |    }
+            |    @Suppress("x") operator fun plus(o: X) = this
+            |    private suspend inline fun <T> T.ext() = Unit
+            |    private fun Map<String, String>?.withEntry(k: String) = this
+            |    val after = applyUiFonts(c)
+            |}
+        """.trimMargin()
+        assertEquals(listOf("sneaky", "quick", "later", "plus", "ext", "withEntry"), functions(snippet).map { it.first })
+        assertEquals("<top>", enclosing(snippet, snippet.indexOf("applyUiFonts(a)")))
+        assertEquals("sneaky", enclosing(snippet, snippet.lastIndexOf("applyUiFonts(a)")))
+        assertEquals("<top>", enclosing(snippet, snippet.indexOf("applyUiFonts(c)")), "an expression body ends at the next declaration")
+        // So the caller check above fails on each of them.
+        assertEquals(setOf("<top>", "sneaky", "quick", "later"), applyUiFontsCallers(snippet))
     }
 
     @Test
