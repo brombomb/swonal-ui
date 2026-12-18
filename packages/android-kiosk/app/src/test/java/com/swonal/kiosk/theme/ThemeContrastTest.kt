@@ -141,6 +141,37 @@ class ThemeContrastTest {
     }
 
     @Test
+    fun `the safety colors are checked on every surface body text is, the card bottom and secondary bar too`() {
+        // Amber only at the bottom of the card gradient (Neon review of #366, finding 2).
+        val bottom = ThemePackValidator.failures(
+            ThemePack(id = "t", name = "T", dark = mapOf(ThemeColorKey.SURFACE_BOTTOM to 0xFF7A5200.toInt(), ThemeColorKey.TEXT_PRIMARY to white))
+        )
+        assertTrue(bottom.any { it.contains("warning text on surface bottom") }, bottom.toString())
+        val bar = ThemePackValidator.failures(
+            ThemePack(id = "t", name = "T", dark = mapOf(ThemeColorKey.SECONDARY_BAR to 0xFF7A5200.toInt(), ThemeColorKey.TEXT_PRIMARY to white))
+        )
+        assertTrue(bar.any { it.contains("warning text on secondary bar") }, bar.toString())
+    }
+
+    @Test
+    fun `a custom accent unreadable even with Classic is flagged for every pack, and no swatch is`() {
+        // Near Classic dark's canvas: invisible with any pack (Neon review of #366, finding 1). Per pack
+        // it compares with Classic, which is just as bad, so only the every-pack check can catch it.
+        val nearCanvas = "#06090E"
+        assertEquals(emptyList<String>(), ThemePackValidator.accentFailures(ThemePacks.GRAPHITE, true, nearCanvas))
+        val everywhere = ThemePackValidator.accentFailuresInEveryPack(true, nearCanvas)
+        assertTrue(everywhere.any { it.contains("accent ink on canvas") }, everywhere.toString())
+        // Every swatch passes in both modes: an accent that reads like one is fine.
+        for (dark in listOf(true, false)) {
+            for (swatch in SwonalThemeTokens.ACCENT_SWATCHES) {
+                assertEquals(emptyList<String>(), ThemePackValidator.accentFailuresInEveryPack(dark, swatch.hex), "${swatch.name} dark=$dark")
+            }
+        }
+        // A bright custom accent reads fine in the dark variant.
+        assertEquals(emptyList<String>(), ThemePackValidator.accentFailuresInEveryPack(true, "#33E0A0"))
+    }
+
+    @Test
     fun `a surface that hides an accent swatch fails, with the swatch named`() {
         // A blue canvas: Dark Blue accent ink (icons, accent text) disappears on it.
         val failures = ThemePackValidator.failures(

@@ -606,7 +606,11 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         val customAccent = ui.activeAccentHex.takeIf { hex ->
             SwonalThemeTokens.ACCENT_SWATCHES.none { it.hex.equals(hex, ignoreCase = true) }
         }
-        val lowContrastPackIds = if (customAccent == null) {
+        // An accent that reads poorly with Classic too is hard to read in every pack: one note for
+        // that instead of marking packs (another pack wouldn't help).
+        val accentPoorEverywhere = customAccent != null &&
+            ThemePackValidator.accentFailuresInEveryPack(p.isDark, customAccent).isNotEmpty()
+        val lowContrastPackIds = if (customAccent == null || accentPoorEverywhere) {
             emptySet()
         } else {
             ThemePacks.BUILT_IN.filter { ThemePackValidator.accentFailures(it, p.isDark, customAccent).isNotEmpty() }
@@ -662,9 +666,13 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             })
         }
         prefsCard.addView(packRow)
-        if (activePackId in lowContrastPackIds) {
+        if (accentPoorEverywhere || activePackId in lowContrastPackIds) {
             prefsCard.addView(TextView(requireContext()).apply {
-                text = "Your custom accent is hard to read with this theme pack. Pick a swatch below, or another pack."
+                text = if (accentPoorEverywhere) {
+                    "Your custom accent is hard to read in every theme pack. Pick a swatch below."
+                } else {
+                    "Your custom accent is hard to read with this theme pack. Pick a swatch below, or another pack."
+                }
                 textSize = 12.5f
                 typeface = SwonalFonts.interBold(requireContext())
                 setTextColor(p.warningText)

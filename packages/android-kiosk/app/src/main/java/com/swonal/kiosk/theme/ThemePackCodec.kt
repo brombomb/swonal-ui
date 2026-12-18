@@ -78,6 +78,7 @@ object ThemePackCodec {
         val name = root.string("name")?.trim()
         if (name.isNullOrEmpty() || name.length > MAX_NAME_LENGTH) return rejected("name must be 1-$MAX_NAME_LENGTH characters")
         if (hasHiddenCharacters(name)) return rejected("name must not contain control or text-direction characters")
+        if (!hasVisibleCharacter(name)) return rejected("name must contain a visible character")
         val version = root.int("version")
         if (version == null || version < 1) return rejected("version must be a whole number of at least 1")
         val author = when (val a = root["author"]) {
@@ -87,6 +88,7 @@ object ThemePackCodec {
         }
         if (author.length > MAX_AUTHOR_LENGTH) return rejected("author must be at most $MAX_AUTHOR_LENGTH characters")
         if (hasHiddenCharacters(author)) return rejected("author must not contain control or text-direction characters")
+        if (author.isNotEmpty() && !hasVisibleCharacter(author)) return rejected("author must contain a visible character")
 
         val dark = when (val v = parseVariant(root["dark"], "dark")) {
             is VariantResult.Ok -> v.colors ?: return rejected("dark is required")
@@ -148,11 +150,23 @@ object ThemePackCodec {
         return VariantResult.Ok(colors)
     }
 
-    /** Control characters (newlines, tabs, ...) and the bidi marks, embeddings, overrides and isolates. */
+    /**
+     * Control characters (newlines, tabs, ...), the line and paragraph separators, and the invisible
+     * format characters: zero-width space, byte-order mark, soft hyphen, word joiners, the bidi marks,
+     * embeddings, overrides and isolates, and the other format characters of the Basic Multilingual
+     * Plane. An explicit list (not Unicode's category table, which changes between versions), the same
+     * as the server's. ZWNJ and ZWJ (U+200C, U+200D) are allowed: scripts and emoji need them.
+     */
     private fun hasHiddenCharacters(text: String): Boolean = text.any { c ->
-        Character.isISOControl(c) || c == '\u061C' || c == '\u200E' || c == '\u200F' ||
-            c in '\u202A'..'\u202E' || c in '\u2066'..'\u2069'
+        Character.isISOControl(c) || c == '\u00AD' || c in '\u0600'..'\u0605' || c == '\u061C' ||
+            c == '\u06DD' || c == '\u070F' || c in '\u0890'..'\u0891' || c == '\u08E2' || c == '\u180E' ||
+            c == '\u200B' || c in '\u200E'..'\u200F' || c in '\u2028'..'\u202E' || c in '\u2060'..'\u2064' ||
+            c in '\u2066'..'\u206F' || c == '\uFEFF' || c in '\uFFF9'..'\uFFFB'
     }
+
+    /** At least one character that draws something: not whitespace and not a joiner on its own. */
+    private fun hasVisibleCharacter(text: String): Boolean =
+        text.any { c -> !c.isWhitespace() && c != '\u200C' && c != '\u200D' }
 
     private fun JsonObject.string(key: String): String? =
         (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content

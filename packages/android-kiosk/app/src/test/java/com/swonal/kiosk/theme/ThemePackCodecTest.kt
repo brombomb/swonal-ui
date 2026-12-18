@@ -160,6 +160,26 @@ class ThemePackCodecTest {
     }
 
     @Test
+    fun `zero-width, separator and other invisible format characters are rejected inside a name or author`() {
+        for (bad in listOf("\\u200B", "\\uFEFF", "\\u00AD", "\\u2060", "\\u2028", "\\u2029", "\\u180E", "\\u0600", "\\uFFF9")) {
+            rejected(with("name", "\"Slate${bad}Studio\""), "name must not contain")
+            rejected(with("author", "\"ku${bad}dy\""), "author must not contain")
+        }
+        // ZWNJ and ZWJ stay allowed: Persian text and emoji sequences need them.
+        assertEquals("می\u200Cخواهم", ok(with("name", "\"می\\u200Cخواهم\"")).name)
+        assertEquals("👩\u200D💻 Night", ok(with("name", "\"👩\\u200D💻 Night\"")).name)
+    }
+
+    @Test
+    fun `a name or author with nothing visible is rejected`() {
+        rejected(with("name", "\"\\u200D\""), "name must contain a visible character")
+        rejected(with("name", "\"\\u200C \\u200D\""), "name must contain a visible character")
+        rejected(with("author", "\"\\u200D\""), "author must contain a visible character")
+        // Line separators at the edges are trimmed like other whitespace (as before); inside, rejected above.
+        assertEquals("Slate", ok(with("name", "\"\\u2028Slate\\u2029\"")).name)
+    }
+
+    @Test
     fun `the name and author are trimmed, so a padded name round-trips as the trimmed one`() {
         val pack = ok(with("name", "\"  Slate Studio  \"").replace("\"author\": \"kudy\"", "\"author\": \" kudy \""))
         assertEquals("Slate Studio", pack.name)

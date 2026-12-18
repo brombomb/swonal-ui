@@ -54,8 +54,8 @@ object ThemeContrast {
  * - The dial, at each idle disk color: the weight number (textPrimary) and unit label, the WEIGHT OFF
  *   pill label on its pill, and the motor-status-unknown warning pill: 4.5:1. The idle tick ring
  *   against the canvas: at least 90% of Classic's ratio (it isn't text).
- * - The fixed warning / critical / success text on its own tint over the pack's canvas, cards,
- *   elevated pills and dialogs: 4.5:1. Award gold ink on a dialog: 3:1 (large text).
+ * - The fixed warning / critical / success text on its own tint over every background textPrimary
+ *   is checked on: 4.5:1. Award gold ink on a dialog: 3:1 (large text).
  *
  * With each accent ("vs Classic" = at least the target, or 90% of Classic's ratio with the same
  * accent when Classic itself is below the target, so a pack is never much worse than Classic):
@@ -91,6 +91,23 @@ object ThemePackValidator {
         return accentFailures(if (isDark) "dark, $accentHex" else "light, $accentHex", p, classic)
     }
 
+    /**
+     * Why the accent [accentHex] is hard to read whatever the pack: measured with Classic in the dark
+     * ([isDark]) or light variant, where each check needs its target, or [CLASSIC_SHARE] of the lowest
+     * ratio any swatch reaches there when that is lower (so an accent that reads like a swatch passes).
+     * [accentFailures] compares a pack with Classic, so it can't flag an accent that Classic reads
+     * poorly too; this does. Empty when the accent reads well enough. Advice, never a rejection.
+     */
+    fun accentFailuresInEveryPack(isDark: Boolean, accentHex: String): List<String> {
+        val classic = SwonalThemeTokens.resolveVariant(isDark, accentHex, ThemePacks.CLASSIC)
+        val lows = swatchLows.getValue(isDark)
+        val label = if (isDark) "dark, $accentHex" else "light, $accentHex"
+        return accentChecks(classic, classic).mapNotNull { c ->
+            val floor = minOf(c.target, (lows[c.what] ?: c.target) * CLASSIC_SHARE)
+            if (c.ratio < floor) "$label: ${c.what} is ${fmt(c.ratio)}:1, needs ${fmt(floor)}:1" else null
+        }
+    }
+
     private fun variantFailures(pack: ThemePack, isDark: Boolean): List<String> {
         val variant = if (isDark) "dark" else "light"
         val out = mutableListOf<String>()
@@ -121,17 +138,7 @@ object ThemePackValidator {
             if (ratio < min) out += "$variant: $what is ${fmt(ratio)}:1, needs ${fmt(min)}:1"
         }
         val bg = Backgrounds(p)
-        listOf(
-            "canvas" to bg.canvas,
-            "canvas center" to bg.canvasCenter,
-            "surface top" to bg.surfaceTop,
-            "surface bottom" to bg.surfaceBottom,
-            "surface solid" to bg.surfaceSolid,
-            "elevated" to bg.elevated,
-            "elevated on a card" to bg.elevatedOnCard,
-            "secondary bar" to bg.secondaryBar,
-            "dialog" to bg.dialog
-        ).forEach { (name, color) ->
+        bg.all().forEach { (name, color) ->
             need("textPrimary on $name", textRatio(p.textPrimary, color), ThemeContrast.MIN_TEXT)
             need("textMuted on $name", textRatio(p.textMuted, color), ThemeContrast.MIN_TEXT)
         }
@@ -159,13 +166,7 @@ object ThemePackValidator {
         fun tickRing(q: SwonalPalette) = textRatio(ColorMath.withAlpha(q.textMuted, DialLook.IDLE_MAJOR_TICK_ALPHA), q.bgCanvas)
         need("idle tick ring on canvas", tickRing(p), tickRing(classic) * CLASSIC_SHARE)
 
-        listOf(
-            "canvas" to bg.canvas,
-            "surface top" to bg.surfaceTop,
-            "surface solid" to bg.surfaceSolid,
-            "elevated on a card" to bg.elevatedOnCard,
-            "dialog" to bg.dialog
-        ).forEach { (name, color) ->
+        bg.all().forEach { (name, color) ->
             need("warning text on $name", textRatio(p.warningText, ThemeContrast.composite(p.warningBg, color)), ThemeContrast.MIN_TEXT)
             need("critical text on $name", textRatio(p.criticalText, ThemeContrast.composite(p.criticalBg, color)), ThemeContrast.MIN_TEXT)
             need("success text on $name", textRatio(p.successText, ThemeContrast.composite(p.successBg, color)), ThemeContrast.MIN_TEXT)
@@ -174,23 +175,32 @@ object ThemePackValidator {
         return out
     }
 
-    /** The checks that depend on the accent. [classic] is Classic's palette with the same accent and mode. */
-    private fun accentFailures(label: String, p: SwonalPalette, classic: SwonalPalette): List<String> {
-        val out = mutableListOf<String>()
-        fun need(what: String, ratio: Double, min: Double) {
-            if (ratio < min) out += "$label: $what is ${fmt(ratio)}:1, needs ${fmt(min)}:1"
-        }
-        /** At least [target], or [CLASSIC_SHARE] of Classic's ratio where that is lower. */
-        fun needVsClassic(what: String, ratio: Double, classicRatio: Double, target: Double) =
-            need(what, ratio, minOf(target, classicRatio * CLASSIC_SHARE))
+    /**
+     * One accent check: [ratio] with the pack, [classicRatio] with Classic (same accent and mode), the
+     * [target], and whether the target may drop to [CLASSIC_SHARE] of Classic's ratio ([vsClassic]).
+     */
+    private class AccentCheck(
+        val what: String,
+        val ratio: Double,
+        val classicRatio: Double,
+        val target: Double,
+        val vsClassic: Boolean
+    ) {
+        val floor: Double get() = if (vsClassic) minOf(target, classicRatio * CLASSIC_SHARE) else target
+    }
 
+    /** The checks that depend on the accent. [classic] is Classic's palette with the same accent and mode. */
+    private fun accentFailures(label: String, p: SwonalPalette, classic: SwonalPalette): List<String> =
+        accentChecks(p, classic).filter { it.ratio < it.floor }
+            .map { "$label: ${it.what} is ${fmt(it.ratio)}:1, needs ${fmt(it.floor)}:1" }
+
+    private fun accentChecks(p: SwonalPalette, classic: SwonalPalette): List<AccentCheck> {
+        val out = mutableListOf<AccentCheck>()
         val bg = Backgrounds(p)
         val classicBg = Backgrounds(classic)
-        need(
-            "dial weight on the engaged disk",
-            textRatio(p.textPrimary, ThemeContrast.composite(p.accentMuted, bg.canvas)),
-            ThemeContrast.MIN_TEXT
-        )
+        fun engagedWeight(q: SwonalPalette) =
+            textRatio(q.textPrimary, ThemeContrast.composite(q.accentMuted, q.bgCanvas))
+        out += AccentCheck("dial weight on the engaged disk", engagedWeight(p), engagedWeight(classic), ThemeContrast.MIN_TEXT, vsClassic = false)
 
         fun weightOnPill(q: SwonalPalette, stop: Int): Double {
             val disk = ThemeContrast.composite(stop, q.bgCanvas)
@@ -200,11 +210,12 @@ object ThemePackValidator {
         val stops = DialLook.engagedDiskColors(p)
         val classicStops = DialLook.engagedDiskColors(classic)
         listOf("center", "edge").forEachIndexed { i, name ->
-            needVsClassic(
+            out += AccentCheck(
                 "WEIGHT ON pill label on the engaged disk $name",
                 weightOnPill(p, stops[i]),
                 weightOnPill(classic, classicStops[i]),
-                ThemeContrast.MIN_TEXT
+                ThemeContrast.MIN_TEXT,
+                vsClassic = true
             )
         }
 
@@ -213,20 +224,35 @@ object ThemePackValidator {
             Triple("surface solid", bg.surfaceSolid, classicBg.surfaceSolid),
             Triple("elevated on a card", bg.elevatedOnCard, classicBg.elevatedOnCard)
         ).forEach { (name, color, classicColor) ->
-            needVsClassic(
+            out += AccentCheck(
                 "accent ink on $name",
                 textRatio(p.accentInk, color),
                 textRatio(classic.accentInk, classicColor),
-                ThemeContrast.MIN_LARGE
+                ThemeContrast.MIN_LARGE,
+                vsClassic = true
             )
         }
-        needVsClassic(
+        out += AccentCheck(
             "accent ink on a selected chip",
             textRatio(p.accentInk, ThemeContrast.composite(p.accentMuted, bg.surfaceSolid)),
             textRatio(classic.accentInk, ThemeContrast.composite(classic.accentMuted, classicBg.surfaceSolid)),
-            ThemeContrast.MIN_TEXT
+            ThemeContrast.MIN_TEXT,
+            vsClassic = true
         )
         return out
+    }
+
+    /** Per mode (dark = true), each accent check's lowest ratio over the swatches, with Classic. */
+    private val swatchLows: Map<Boolean, Map<String, Double>> by lazy {
+        listOf(true, false).associateWith { isDark ->
+            SwonalThemeTokens.ACCENT_SWATCHES
+                .flatMap { s ->
+                    val q = SwonalThemeTokens.resolveVariant(isDark, s.hex, ThemePacks.CLASSIC)
+                    accentChecks(q, q)
+                }
+                .groupBy { it.what }
+                .mapValues { (_, checks) -> checks.minOf { it.ratio } }
+        }
     }
 
     /** The palette's backgrounds as drawn: each composited onto the (opaque) canvas. */
@@ -240,6 +266,19 @@ object ThemePackValidator {
         val elevatedOnCard = ThemeContrast.composite(p.bgElevated, surfaceSolid)
         val secondaryBar = ThemeContrast.composite(p.bgSecondaryBar, canvas)
         val dialog = ThemeContrast.composite(p.bgDialog, canvas)
+
+        /** Every background text can sit on, by name. */
+        fun all(): List<Pair<String, Int>> = listOf(
+            "canvas" to canvas,
+            "canvas center" to canvasCenter,
+            "surface top" to surfaceTop,
+            "surface bottom" to surfaceBottom,
+            "surface solid" to surfaceSolid,
+            "elevated" to elevated,
+            "elevated on a card" to elevatedOnCard,
+            "secondary bar" to secondaryBar,
+            "dialog" to dialog
+        )
     }
 
     private fun fmt(v: Double): String = String.format(java.util.Locale.US, "%.2f", v)
