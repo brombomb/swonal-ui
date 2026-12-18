@@ -2024,6 +2024,7 @@ class MotorBridge:
         # The latest refused press's disengage (disengage_after_refused_press()), which presses
         # refused before it is done wait for and, if a disengage write started after them, share.
         self._refused_press_off: Optional[asyncio.Future] = None
+        self._refused_press_off_seq = 0  # attempts created so far; the latest is the one above
         # True from the start of a bring-up that will send its own disengage to end an engagement
         # the daemon commanded (e.g. a re-init from ACTIVE_WEIGHT_ON) until that disengage has
         # been confirmed or has failed, or a WEIGHT OFF has been sent meanwhile: until then the
@@ -5270,18 +5271,23 @@ class MotorBridge:
         press that comes while an earlier refused press's disengage is not yet done waits for it;
         if a disengage write (that one, or any other) started after this press and has returned
         without failing, with none still in flight, the press is answered by it. Otherwise it
-        sends its own, which the presses arriving meanwhile share in turn. So at most one refused
-        press's write is in flight and one waits behind it, and each press is answered by a write
-        sent after it. (A press arriving while a write past a bring-up's lock is in flight waits
-        for that write to return before sending its own; it used to go out at once.)
+        sends its own, which the presses arriving meanwhile share in turn. A press that waited for
+        an attempt begun after it came takes that attempt's outcome, failed or skipped included,
+        as its one try (as each press used to have one), so presses never retry one after
+        another. So at most one refused press's write is in flight and one waits behind it, and
+        each press is answered by an attempt made after it. (A press arriving while a write past
+        a bring-up's lock is in flight waits for that write to return before sending its own; it
+        used to go out at once. An attempt parked on the lock still goes past a bring-up's lock
+        once the bypass opens, see _cmd_lock_or_weight_off_bypass().)
 
         Returns True if a disengage was sent (or one sent after the press answered it).
         """
         if self._refused_press_off_skipped():
             return False
         press_gen = self._off_write_gen  # disengage writes started before this press
+        press_seq = self._refused_press_off_seq  # attempts created before this press
         while True:
-            earlier = self._refused_press_off
+            earlier, earlier_seq = self._refused_press_off, self._refused_press_off_seq
             if earlier is None or earlier.done():
                 break
             # Waits without cancelling it if this press's handler is cancelled.
@@ -5292,8 +5298,13 @@ class MotorBridge:
                 and not self._off_write_failed
             ):
                 return True
+            if earlier_seq > press_seq and not earlier.cancelled():
+                # Begun after this press came, so its write (if any) went out after it: this
+                # press's one try, whatever its outcome (it logged why it failed or sent nothing).
+                return earlier.result()
         off = asyncio.ensure_future(self._send_refused_press_off())
         self._refused_press_off = off
+        self._refused_press_off_seq += 1
         return await asyncio.shield(off)
 
     def _refused_press_off_skipped(self) -> bool:
