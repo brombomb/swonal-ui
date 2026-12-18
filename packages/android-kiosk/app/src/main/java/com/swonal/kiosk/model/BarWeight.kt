@@ -80,8 +80,7 @@ object BarWeight {
     }
 
     /** The range to offer in shown numbers: twice the per-arm range on a bar move. */
-    fun shownLimits(limits: WeightLimits, bar: Boolean): WeightLimits =
-        if (bar) WeightLimits(limits.minLb * FACTOR, limits.maxLb * FACTOR) else limits
+    fun shownLimits(limits: WeightLimits, bar: Boolean): WeightLimits = if (bar) limits.barTotal else limits
 
     /** "LB" / "KG", with " TOTAL" on a bar move (dial and keypad headings). */
     fun unitLabel(unit: String, bar: Boolean): String {

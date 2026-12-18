@@ -49,6 +49,7 @@ import com.swonal.kiosk.audio.VolumeKeyAdoption
 import com.swonal.kiosk.databinding.ActivityKioskBinding
 import com.swonal.kiosk.model.AccessoryCatalog
 import com.swonal.kiosk.model.ArmAlignmentHelper
+import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.AutoCompleteSetTimer
 import com.swonal.kiosk.model.ArmAlignmentStatus
@@ -1655,7 +1656,8 @@ class MainActivity : AppCompatActivity() {
                             frame.modifierPct,
                             frame.targetWeightLb,
                             ui.activeUnit,
-                            ui.experimentalModesEnabled
+                            ui.experimentalModesEnabled,
+                            ui.activeBarMove
                         )
                         if (lastObservedAuthRequired && !ui.authRequired) {
                             if (!app.prefs.hasAcceptedSafetyDisclaimer) {
@@ -1949,12 +1951,14 @@ class MainActivity : AppCompatActivity() {
             renderSafetyAndFaultBanner(ui, frame)
         }
         val unit = ui.activeUnit
+        val bar = ui.activeBarMove
         binding.loadDialView.updateTelemetry(
             enabled = frame.weightEnabled,
             targetLb = frame.targetWeightLb,
             appliedLb = frame.appliedResistanceLb,
             unit = unit,
-            maxLb = ui.weightLimits.maxLb
+            maxLb = ui.weightLimits.maxLb,
+            barTotal = bar
         )
         binding.leftCableBar.updateCable(frame.leftCable, unit)
         binding.rightCableBar.updateCable(frame.rightCable, unit)
@@ -1963,7 +1967,7 @@ class MainActivity : AppCompatActivity() {
         val centerInfo = when {
             pr1Rm != null && pr1Rm > 0 -> "${((frame.targetWeightLb / pr1Rm) * 100.0).roundToInt()}% 1RM"
             frame.modifierPct > 0 -> ModeWording.dialBadge(frame.profileMode, frame.modifierPct)
-            else -> ui.weightLimits.rangeLabel(unit)
+            else -> if (bar) ui.weightLimits.barTotalRangeLabel(unit) else ui.weightLimits.rangeLabel(unit)
         }
         if (centerInfo != lastWeightCenterInfo) {
             lastWeightCenterInfo = centerInfo
@@ -1988,7 +1992,8 @@ class MainActivity : AppCompatActivity() {
             frame.modifierPct,
             frame.targetWeightLb,
             unit,
-            ui.experimentalModesEnabled
+            ui.experimentalModesEnabled,
+            bar
         )
         renderAutoCompleteCountdown(ui)
         renderOverloadPillVisibility(ui, frame)
@@ -2293,9 +2298,12 @@ class MainActivity : AppCompatActivity() {
         // 11. PR 1RM, PR Celebration & Progressive Overload Badges
         val pr = ui.activeExercisePr
         if (pr != null && pr.oneRepMaxEst > 0) {
-            val est = Units.formatCompactWeight(pr.oneRepMaxEst, ui.activeUnit)
-            val maxW = Units.formatCompactWeight(pr.maxWeightLb, ui.activeUnit)
-            binding.tvPrBadge.text = "PR 1RM: $est ${ui.activeUnit} (Max $maxW ${ui.activeUnit})"
+            // Records are per arm; a bar move shows them as bar totals, like its dial.
+            val bar = ui.activeBarMove
+            val est = BarWeight.compact(pr.oneRepMaxEst, ui.activeUnit, bar)
+            val maxW = BarWeight.compact(pr.maxWeightLb, ui.activeUnit, bar)
+            val u = BarWeight.unitLabel(ui.activeUnit, bar)
+            binding.tvPrBadge.text = "PR 1RM: $est $u (Max $maxW $u)"
             binding.tvPrBadge.setTextColor(p.accentInk)
             binding.ivPrTrophy.setColorFilter(p.accentInk)
         } else {
@@ -2313,8 +2321,9 @@ class MainActivity : AppCompatActivity() {
 
         val overload = ui.overloadSuggestion
         if (overload != null && overload.ready) {
-            val bump = Units.formatCompactWeight(overload.recommendedBumpLb, ui.activeUnit)
-            binding.tvOverloadReady.text = "+$bump ${ui.activeUnit} Ready"
+            val bar = ui.activeBarMove
+            val bump = BarWeight.compact(overload.recommendedBumpLb, ui.activeUnit, bar)
+            binding.tvOverloadReady.text = "+$bump ${BarWeight.unitLabel(ui.activeUnit, bar)} Ready"
         }
         // Its visibility follows the dial: renderTelemetryHotPath (also re-run below)
 
@@ -2701,11 +2710,12 @@ class MainActivity : AppCompatActivity() {
         modifierPct: Int,
         targetWeightLb: Double,
         unit: String,
-        experimentalEnabled: Boolean
+        experimentalEnabled: Boolean,
+        barTotal: Boolean
     ) {
         val norm = activeMode.lowercase(Locale.US)
         val effPct = Units.effectiveModifierPct(norm, modifierPct)
-        val key = "$norm|$effPct|$targetWeightLb|$unit|$experimentalEnabled"
+        val key = "$norm|$effPct|$targetWeightLb|$unit|$experimentalEnabled|$barTotal"
         if (key == lastModeKey) return
         lastModeKey = key
 
@@ -2762,7 +2772,8 @@ class MainActivity : AppCompatActivity() {
         if (showModifierRow) {
             // The load the modifier % adds (or, for Eccentric Reduction, takes off the lowering phase).
             val modifierLb = Units.calculateDynamicAddedWeightLb(targetWeightLb, norm, effPct)
-            val modifierDisp = Units.formatCompactWeight(modifierLb, unit)
+            // On a bar move the added load is shown on the bar too: twice the per-arm amount.
+            val modifierDisp = BarWeight.compact(modifierLb, unit, barTotal)
             binding.tvModifierModeLabel.text = ModeWording.modifierLabel(norm)
             binding.tvModifierValue.text = ModeWording.modifierValue(norm, effPct, modifierDisp, unit)
         }

@@ -1,0 +1,114 @@
+package com.swonal.kiosk.model
+
+import com.swonal.kiosk.db.history.LastTime
+import com.swonal.kiosk.db.history.LastTimeSet
+import com.swonal.kiosk.engine.LocalAiCoachEngine
+import com.swonal.kiosk.net.SwonalRepository
+import com.swonal.kiosk.ui.LastTimeFormat
+import com.swonal.kiosk.ui.history.PrCelebration
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.util.Locale
+import java.util.TimeZone
+
+/** Text the workout screen shows for a Smart Bar move: bar totals, labelled; handle moves as before. */
+class BarTotalTextTest {
+
+    private val lastTime = LastTime(
+        sessionId = "s", startedAt = "2026-11-28T17:00:00.000Z",
+        sets = listOf(LastTimeSet(20.0, 10), LastTimeSet(22.5, 8)), prWeightLb = 25.0, prReps = null
+    )
+
+    private fun lastLine(bar: Boolean) = LastTimeFormat.format(
+        lastTime, "LB", nowMs = 1_796_000_000_000L, timeZone = TimeZone.getTimeZone("UTC"), locale = Locale.US, barTotal = bar
+    )
+
+    @Test
+    fun `the Last time line shows bar totals on a bar move`() {
+        assertEquals("Last time (Nov 28): 40×10, 45×8 · PR 50 lb total", lastLine(bar = true))
+        assertEquals("Last time (Nov 28): 20×10, 22.5×8 · PR 25 lb", lastLine(bar = false))
+    }
+
+    @Test
+    fun `the AUTO next-set message shows the bar total`() {
+        val change = WeightChange.Adjusted(newWeightLb = 21.0, pctChange = 5, repDelta = 2)
+        assertTrue(ExerciseSettingsPolicy.changeMessage(change, "LB", null, true, barTotal = true).startsWith("Next set: 42 lb total ("))
+        assertTrue(ExerciseSettingsPolicy.changeMessage(change, "LB", null, true).startsWith("Next set: 21 lb ("))
+        assertEquals("Maximum weight reached (200 lb total)", ExerciseSettingsPolicy.changeMessage(WeightChange.AtMaximum(100.0), "LB", null, true, barTotal = true))
+    }
+
+    @Test
+    fun `a PR on a bar move celebrates the bar totals`() {
+        val set = PrCelebration.LoggedSet(
+            exerciseName = "Deadlift", weightLb = 50.0, reps = 6, unit = "LB",
+            newPr = true, firstTime = false, previousBestWeightLb = 45.0, previousBestReps = 6
+        )
+        val bar = PrCelebration.eventFor(set.copy(barTotal = true)) as PrCelebration.Celebrate
+        assertEquals("Deadlift · 100 lb × 6 · +10 lb", bar.detail)
+        val handles = PrCelebration.eventFor(set) as PrCelebration.Celebrate
+        assertEquals("Deadlift · 50 lb × 6 · +5 lb", handles.detail)
+    }
+
+    @Test
+    fun `SAFETY a spoken bar total is halved for the motor and labelled as the total`() {
+        val target = LocalAiCoachEngine.detectVoiceCommand("set weight to 81 pounds", "LB", barTotal = true)!!
+        val t = LocalAiCoachEngine.barTotalCommand(target, "LB")
+        assertEquals(40.5, t.targetLb, "81 total: 40.5 per arm")
+        assertEquals("Set Weight to 81 lb total", t.label)
+        val half = LocalAiCoachEngine.barTotalCommand(LocalAiCoachEngine.detectVoiceCommand("set weight to 81.5", "LB", barTotal = true)!!, "LB")
+        assertEquals(40.5, half.targetLb, "81.5 total rounds down to 81")
+
+        // Up to the bar total's range: 300 total is 150 per arm, not cut to 200 total first.
+        val big = LocalAiCoachEngine.barTotalCommand(LocalAiCoachEngine.detectVoiceCommand("set weight to 300", "LB", barTotal = true)!!, "LB")
+        assertEquals(150.0, big.targetLb)
+
+        val add = LocalAiCoachEngine.barTotalCommand(LocalAiCoachEngine.detectVoiceCommand("add 5 pounds", "LB", barTotal = true)!!, "LB")
+        assertEquals(2.5, add.deltaLb)
+        assertEquals("Add +5 lb total", add.label)
+        val drop = LocalAiCoachEngine.barTotalCommand(LocalAiCoachEngine.detectVoiceCommand("drop 3 pounds", "LB", barTotal = true)!!, "LB")
+        assertEquals(-1.5, drop.deltaLb)
+        assertEquals("Drop -3 lb total", drop.label)
+
+        // The coach's step cap applies to what was said: "add 30" is capped at 20 total, 10 per arm.
+        val capped = LocalAiCoachEngine.barTotalCommand(LocalAiCoachEngine.detectVoiceCommand("add 30 pounds", "LB", barTotal = true)!!, "LB")
+        assertEquals(10.0, capped.deltaLb)
+        assertTrue(capped.capped)
+    }
+
+    @Test
+    fun `SAFETY every spoken bar target sends at most half of it`() {
+        for (said in 10..400) {
+            val cmd = LocalAiCoachEngine.barTotalCommand(
+                LocalAiCoachEngine.detectVoiceCommand("set weight to $said", "LB", barTotal = true)!!, "LB"
+            )
+            assertTrue(cmd.targetLb!! * 2 <= said, "said $said, sent ${cmd.targetLb}")
+        }
+        for (said in listOf(5, 10, 20, 45, 90, 180)) {
+            val cmd = LocalAiCoachEngine.barTotalCommand(
+                LocalAiCoachEngine.detectVoiceCommand("set weight to $said kg", "KG", barTotal = true)!!, "KG"
+            )
+            assertTrue(cmd.targetLb!! * 2 <= said * Units.KG_TO_LB + 1e-6, "said $said kg, sent ${cmd.targetLb} lb")
+        }
+    }
+
+    @Test
+    fun `a handle move's spoken weight is unchanged`() {
+        val t = LocalAiCoachEngine.detectVoiceCommand("set weight to 80 pounds", "LB")!!
+        assertEquals(80.0, t.targetLb)
+        assertEquals("Set Weight to 80 lb", t.label)
+    }
+
+    @Test
+    fun `coach buttons on a bar move are labelled with the bar total`() {
+        val step = SwonalRepository.sanitizeCoachAction(CoachSuggestedAction("set_weight_delta", deltaLb = 2.5), "LB", barTotal = true)!!
+        assertEquals("Adjust +5 LB TOTAL", step.label)
+        assertEquals(2.5, step.deltaLb)
+        assertTrue(step.barTotal)
+        val target = SwonalRepository.sanitizeCoachAction(CoachSuggestedAction("set_weight_target", weightLb = 40.0), "LB", barTotal = true)!!
+        assertEquals("Set 80 LB TOTAL", target.label)
+        assertEquals(40.0, target.offeredLb)
+        val handles = SwonalRepository.sanitizeCoachAction(CoachSuggestedAction("set_weight_target", weightLb = 40.0), "LB")!!
+        assertEquals("Set 40 LB", handles.label)
+    }
+}

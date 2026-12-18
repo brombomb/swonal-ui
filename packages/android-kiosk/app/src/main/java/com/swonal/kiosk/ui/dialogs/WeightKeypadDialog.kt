@@ -5,6 +5,7 @@ import android.view.View
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.WeightLimits
@@ -17,6 +18,9 @@ import kotlinx.coroutines.launch
  * - Supports decimal `.` entry in KG mode (`0.5 kg` increments) and a range hint: the daemon's
  *   configured weight range ([WeightLimits]; `5–200 LB` / `2.5–90.5 KG` until it reports one)
  * - 6 unit-aware quick presets; those above the top of that range stay in the grid but can't be picked
+ * - On a Smart Bar move ([BarWeight]) the value is the bar total ("LB TOTAL", range twice the per-arm one) and
+ *   the motor gets half. The keypad reads the value the way it was opened: if the move becomes or stops being a
+ *   bar move while it is open, the value is not sent.
  */
 class WeightKeypadDialog : NumericKeypadDialog() {
 
@@ -25,13 +29,16 @@ class WeightKeypadDialog : NumericKeypadDialog() {
     private var limits: WeightLimits = WeightLimits.DEFAULT
     /** The lifter shown as the keypad opened: its unit is theirs, and its weight is set for them only. */
     private var openedFor: String? = null
+    /** The move was a bar move when the keypad opened: the value typed is the bar total. */
+    private var barTotal: Boolean = false
 
     override val headerTitle: String
-        get() = "Set Target Weight (${activeUnit.uppercase()})"
+        get() = "Set Target Weight (${BarWeight.unitLabel(activeUnit, barTotal)})"
     override val unitLabel: String
-        get() = activeUnit.uppercase()
+        get() = BarWeight.unitLabel(activeUnit, barTotal)
     override val rangeHint: String
-        get() = "Valid range: " + limits.rangeLabel(activeUnit, " – ") + if (isKg) " (0.5 KG steps)" else ""
+        get() = "Valid range: " + BarWeight.shownLimits(limits, barTotal).rangeLabel(activeUnit, " – ") +
+            (if (barTotal) " total, half on each arm" else "") + if (isKg) " (0.5 KG steps)" else ""
     override val submitLabel: String = "Set Weight"
     override val presets: List<Preset>
         get() = KeypadPresets.weights(activeUnit).map { Preset("$it", it.toDouble()) }
@@ -44,13 +51,15 @@ class WeightKeypadDialog : NumericKeypadDialog() {
         isKg = Units.isKg(activeUnit)
         limits = ui.weightLimits
         openedFor = ui.activeUser?.id
+        barTotal = ui.activeBarMove
     }
 
     override fun initialDraft(): String =
-        Units.formatDialWeightString(repo.telemetryFlow.value.targetWeightLb, activeUnit, exact = false)
+        Units.formatDialWeightString(BarWeight.shownLb(repo.telemetryFlow.value.targetWeightLb, barTotal), activeUnit, exact = false)
 
     /** Presets above the daemon's cap stay in the grid but can't be picked. */
-    override fun isPresetEnabled(preset: Preset): Boolean = preset.value <= limits.maxDisplay(activeUnit) + 1e-9
+    override fun isPresetEnabled(preset: Preset): Boolean =
+        preset.value <= BarWeight.shownLimits(limits, barTotal).maxDisplay(activeUnit) + 1e-9
 
     /**
      * Set for the lifter the keypad opened for only (`repo.enterWeight`'s forLifterId): with another lifter shown now
@@ -79,9 +88,12 @@ class WeightKeypadDialog : NumericKeypadDialog() {
 
     override fun onValueChosen(value: Double): Boolean {
         if (value <= 0.0) return false
+        // A bar total is halved here, as typed; [enterWeight] sends nothing if the move stopped (or started) being a
+        // bar move since the keypad opened ([barTotal]): the number would load twice or half what was meant.
         val set = repo.enterWeight(
-            Units.parseDisplayWeightToLb(value, activeUnit, repo.uiStateFlow.value.weightLimits),
-            forLifterId = openedFor
+            BarWeight.perArmFromShown(value, activeUnit, barTotal, repo.uiStateFlow.value.weightLimits),
+            forLifterId = openedFor,
+            typedAsBarTotal = barTotal
         )
         return closesOn(value, set, sameLifter = repo.uiStateFlow.value.activeUser?.id == openedFor)
     }

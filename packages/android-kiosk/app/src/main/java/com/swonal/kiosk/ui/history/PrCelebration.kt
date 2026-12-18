@@ -1,6 +1,7 @@
 package com.swonal.kiosk.ui.history
 
 import com.swonal.kiosk.model.Accessories
+import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.theme.AwardColors
@@ -587,11 +588,19 @@ object PrCelebration {
         val previousBestWeightLb: Double? = null,
         val previousBestReps: Int? = null,
         val lifterName: String? = null,
-        val accentHex: String? = null
+        val accentHex: String? = null,
+        /** A Smart Bar move: [weightLb] and [previousBestWeightLb] are per arm and show as bar totals ([BarWeight]). */
+        val barTotal: Boolean = false
     )
 
     /** Null: an ordinary set, nothing to show. A PR wins over "first" if both were ever reported. */
-    fun eventFor(set: LoggedSet): Event? {
+    fun eventFor(logged: LoggedSet): Event? {
+        // Everything below shows weights as given: on a bar move, the totals on the bar.
+        val set = if (!logged.barTotal) logged else logged.copy(
+            weightLb = BarWeight.shownLb(logged.weightLb, true),
+            previousBestWeightLb = logged.previousBestWeightLb?.let { BarWeight.shownLb(it, true) },
+            barTotal = false
+        )
         val lifter = set.lifterName?.trim()?.takeIf { it.isNotEmpty() }
         val exercise = set.exerciseName.trim().ifEmpty { "Exercise" }
         return when {

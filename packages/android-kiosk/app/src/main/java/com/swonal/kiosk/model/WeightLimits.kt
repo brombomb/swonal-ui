@@ -37,6 +37,18 @@ data class WeightLimits(
         return buildRangeLabel(unit, separator)
     }
 
+    /**
+     * This range as Smart Bar totals (twice each end, [BarWeight.shownLimits]); made once per range, so its
+     * cached labels serve the dial's 30 Hz path too.
+     */
+    val barTotal: WeightLimits by lazy(LazyThreadSafetyMode.PUBLICATION) { WeightLimits(minLb * BarWeight.FACTOR, maxLb * BarWeight.FACTOR) }
+
+    /** [rangeLabel] of [barTotal] plus " TOTAL": "10–400 LB TOTAL", made once per range and unit. */
+    fun barTotalRangeLabel(unit: String): String = if (Units.isKg(unit)) barKgLabel else barLbLabel
+
+    private val barLbLabel: String by lazy(LazyThreadSafetyMode.PUBLICATION) { barTotal.rangeLabel("LB") + " TOTAL" }
+    private val barKgLabel: String by lazy(LazyThreadSafetyMode.PUBLICATION) { barTotal.rangeLabel("KG") + " TOTAL" }
+
     // The dial shows the label on its 30 Hz telemetry path; format it once per range.
     private val lbLabel: String by lazy(LazyThreadSafetyMode.PUBLICATION) { buildRangeLabel("LB", "–") }
     private val kgLabel: String by lazy(LazyThreadSafetyMode.PUBLICATION) { buildRangeLabel("KG", "–") }

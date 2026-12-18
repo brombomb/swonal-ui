@@ -1116,7 +1116,10 @@ class EmbeddedApiRouter(
                     repCount = b["repCount"]?.jsonPrimitive?.intOrNull ?: telemetry.repCount,
                     meanVelocity = b["meanVelocity"]?.jsonPrimitive?.doubleOrNull,
                     velocityDropPct = b["velocityDropPct"]?.jsonPrimitive?.doubleOrNull,
-                    weightLimits = repo.coachWeightLimits()
+                    weightLimits = repo.coachWeightLimits(),
+                    // The asking screen shows a Smart Bar move's weights as bar totals: spoken weights are totals.
+                    // The returned deltaLb / targetLb stay per arm. Absent: per arm, as before.
+                    barTotal = b["barTotal"]?.jsonPrimitive?.booleanOrNull == true
                 )
                 // Clamp / sanitize HTTP-returned Coach actions against sudden load spikes or remote motor engagement
                 val rawAct = res["suggestedAction"] as? JsonObject

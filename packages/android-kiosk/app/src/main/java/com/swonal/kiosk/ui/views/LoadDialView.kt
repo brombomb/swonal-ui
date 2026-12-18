@@ -14,6 +14,7 @@ import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
 import android.view.animation.DecelerateInterpolator
+import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.theme.SwonalFonts
@@ -53,6 +54,8 @@ class LoadDialView @JvmOverloads constructor(
     private var targetWeightLb: Double = 25.0
     private var appliedResistanceLb: Double = 0.0
     private var activeUnit: String = "LB"
+    /** A Smart Bar move: the number is the bar total, twice the per-arm weight the motor gets ([BarWeight]). */
+    private var barTotal: Boolean = false
     /** The motor software isn't answering: the last frame's weight state is shown as unknown. */
     private var statusUnknown: Boolean = false
 
@@ -145,7 +148,8 @@ class LoadDialView @JvmOverloads constructor(
         targetLb: Double,
         appliedLb: Double,
         unit: String,
-        maxLb: Double = Units.MAX_WEIGHT_LB
+        maxLb: Double = Units.MAX_WEIGHT_LB,
+        barTotal: Boolean = false
     ) {
         val lookBefore = engagedLook
         weightEnabled = enabled
@@ -153,6 +157,7 @@ class LoadDialView @JvmOverloads constructor(
         appliedResistanceLb = appliedLb
         activeUnit = unit
         maxWeightLb = maxLb
+        this.barTotal = barTotal
 
         refreshLabels()
         if (engagedLook != lookBefore) animateEngagedLook()
@@ -186,7 +191,12 @@ class LoadDialView @JvmOverloads constructor(
             (shown / maxWeightLb.coerceAtLeast(1.0)).coerceIn(MIN_PROGRESS.toDouble(), 1.0).toFloat()
         }
 
-        val newWeightStr = if (statusUnknown) UNKNOWN_WEIGHT else Units.formatDialWeightString(shown, activeUnit, exact = enabled)
+        // The ring is a fraction of the per-arm range; the number is the bar total on a bar move.
+        val newWeightStr = if (statusUnknown) {
+            UNKNOWN_WEIGHT
+        } else {
+            Units.formatDialWeightString(BarWeight.shownLb(shown, barTotal), activeUnit, exact = enabled)
+        }
         // An action, not a state, while the status is unknown: "WEIGHT OFF" there would read as "the weight is off".
         val newPillLabel = when {
             statusUnknown -> UNKNOWN_STATUS_PILL
@@ -198,7 +208,12 @@ class LoadDialView @JvmOverloads constructor(
             cachedPillLabel = newPillLabel
             recomputeWeightTextMetrics()
         }
-        cachedUnitLabel = if (statusUnknown) UNKNOWN_STATUS_LABEL else "${if (enabled) "APPLIED" else "TARGET"} ${activeUnit.uppercase()}"
+        // "TARGET LB", or "TARGET LB TOTAL" on a bar move.
+        cachedUnitLabel = if (statusUnknown) {
+            UNKNOWN_STATUS_LABEL
+        } else {
+            "${if (enabled) "APPLIED" else "TARGET"} ${BarWeight.unitLabel(activeUnit, barTotal)}"
+        }
     }
 
     private fun animateEngagedLook() {
