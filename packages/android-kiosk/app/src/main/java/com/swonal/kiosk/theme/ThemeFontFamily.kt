@@ -18,8 +18,10 @@ enum class FontRole(val weight: Int) {
  * pack can only name one, never ship or download a font. [files] maps each bundled weight to its
  * `res/font` resource name.
  *
- * A family without a role's exact weight uses its nearest weight, the heavier one on a tie, so a
- * bold role never gets lighter than bold (the contrast check counts bold accent text as large text).
+ * A family without a role's exact weight uses its nearest weight, the heavier one on a tie. That
+ * rule alone wouldn't keep bold at bold (400/600/900 gives 600 for 700), but every family here has a
+ * 700, and ThemeFontsTest checks that no bold role resolves lighter than bold (the contrast check
+ * counts bold accent text as large text).
  * Every family here is no wider than Inter at the weight each role uses, so labels sized for Inter
  * still fit.
  */
