@@ -167,7 +167,8 @@ class ThemeContrastTest {
                     ThemeColorKey.CANVAS_CENTER to 0xFF393939.toInt(),
                     ThemeColorKey.SURFACE_TOP to 0x32FFFFFF,
                     ThemeColorKey.SURFACE_BOTTOM to 0x32FFFFFF,
-                    // No grid: a line of Classic's faint white grid under these cards fails them too.
+                    // No grid: on this grey glow, textMuted directly on a line of Classic's grid reads
+                    // 3.92:1, a failure of its own that this test isn't about.
                     ThemeColorKey.GRID_LINE to 0x00000000
                 )
             )
@@ -271,7 +272,7 @@ class ThemeContrastTest {
         // Neon review of the fix above: packs are checked with the swatches' spotlights, so a pack that
         // passes with all of them can still lose the motor-status pill under a brighter custom accent.
         val canvas = ThemePacks.CLASSIC_DARK.getValue(ThemeColorKey.CANVAS)
-        val disk = 0x80000000.toInt()
+        val disk = 0x78000000
         val pack = ThemePack(
             id = "t",
             name = "T",
@@ -524,10 +525,42 @@ class ThemeContrastTest {
         val failures = ThemePackValidator.failures(whiteGrid)
         assertTrue(failures.any { it.startsWith("dark: textPrimary on grid line on canvas is 1.00:1") }, failures.toString())
         assertTrue(failures.any { it.startsWith("dark: textPrimary on grid line on canvas center is") }, failures.toString())
-        // A see-through layer over a grid line shows it through too: here the engaged disk's accent tint.
-        assertTrue(failures.any { it.startsWith("dark, Electric Cyan: dial weight on the engaged disk is 1.08:1") }, failures.toString())
+        // Only text drawn directly on a grid line counts: the cards, dialogs and dial over it don't.
+        assertTrue(failures.all { " on grid line on canvas" in it }, failures.toString())
         assertTrue(failures.none { it.startsWith("light:") }, failures.toString())
         assertEquals(emptyList<String>(), ThemePackValidator.failures(ThemePacks.HIGH_CONTRAST))
+    }
+
+    @Test
+    fun `a see-through card isn't measured over a grid line under it`() {
+        // Kevin's call on the grid check (CodeRabbit on #366): the grid counts only for text drawn
+        // directly on a grid line. A 20% white card over Classic's dark canvas reads 4.51:1 for
+        // textMuted, and 3.88:1 where a line of Classic's own faint grid runs under it. A 1 px line
+        // under a see-through card isn't where its text is read, so that doesn't fail the pack.
+        val canvas = ThemePacks.CLASSIC_DARK.getValue(ThemeColorKey.CANVAS)
+        val card = 0x32FFFFFF
+        val pack = ThemePack(
+            id = "t",
+            name = "T",
+            dark = mapOf(
+                ThemeColorKey.CANVAS_CENTER to canvas,
+                ThemeColorKey.SURFACE_TOP to card,
+                ThemeColorKey.SURFACE_BOTTOM to card
+            )
+        )
+        val p = SwonalThemeTokens.resolveVariant(true, SwonalThemeTokens.ACCENT_SWATCHES.first().hex, pack)
+        assertEquals(ThemePacks.CLASSIC_DARK.getValue(ThemeColorKey.GRID_LINE), p.gridLineColor)
+        val onCard = ThemeContrast.textRatio(p.textMuted, ThemeContrast.composite(card, canvas))
+        val gridLine = ThemeContrast.composite(p.gridLineColor, canvas)
+        val onCardOverGrid = ThemeContrast.textRatio(p.textMuted, ThemeContrast.composite(card, gridLine))
+        assertEquals(4.51, onCard, 0.005)
+        assertEquals(3.88, onCardOverGrid, 0.005)
+        // Every check that doesn't name an accent passes: text, safety text and the dial on the cards,
+        // and text directly on the grid line. (Accent ink on so light a card fails with some swatches:
+        // those are the accent checks, and none of them is on the grid.)
+        val failures = ThemePackValidator.failures(pack)
+        assertTrue(failures.none { it.startsWith("dark:") }, failures.toString())
+        assertTrue(failures.none { "grid line" in it }, failures.toString())
     }
 
     @Test
@@ -552,7 +585,7 @@ class ThemeContrastTest {
         val settled = ThemeContrast.textRatio(p.textPrimary, ThemeContrast.composite(disk, idleSpot))
         assertTrue(settled >= ThemeContrast.MIN_TEXT, "over the idle spotlight: $settled")
         val failures = ThemePackValidator.failures(pack)
-        assertTrue(failures.any { it.startsWith("dark: dial weight on the idle disk center is 2.64:1") }, failures.toString())
+        assertTrue(failures.any { it.startsWith("dark: dial weight on the idle disk center is 2.78:1") }, failures.toString())
         // Classic's idle disk is nearly opaque: the glow doesn't show through it.
         assertEquals(emptyList<String>(), ThemePackValidator.failures(ThemePacks.CLASSIC))
     }

@@ -102,15 +102,16 @@ object ThemeContrast {
  * - textPrimary and textMuted: 4.5:1 on the canvas (and its center glow), on a grid line there, the
  *   card gradient, surface solid, elevated pills (on the canvas, on a solid card and across the card
  *   gradient), the secondary bar and dialogs. The translucent cards, pills, bar and dialogs are
- *   measured over all of the backdrop: its radial gradient (the plain canvas, the center glow and the
- *   gradient between them), with and without a line of the grid drawn over it.
+ *   measured over all of the backdrop's radial gradient: the plain canvas, the center glow and the
+ *   gradient between them. The grid counts only for text drawn directly on a grid line on the
+ *   backdrop: a see-through card, dialog or dial over a faint 1 px line isn't measured over it.
  * - The dial, at each idle disk color and between them: the weight number (textPrimary) and unit
  *   label, the WEIGHT OFF pill label on its pill, and the motor-status-unknown warning pill: 4.5:1.
- *   The disk is measured over what LoadDialView draws beneath it: the backdrop (all of it) alone, with
- *   the idle accent spotlight of each accent swatch, and with that accent's spotlight and disk glow at
- *   full engagement (the start of their fade as weight goes off), the lowest ratio counting. The
- *   idle tick ring against the canvas, the center glow and the gradient between them: at least 90%
- *   of Classic's ratio there (it isn't text).
+ *   The disk is measured over what LoadDialView draws beneath it: the backdrop (all of its gradient)
+ *   alone, with the idle accent spotlight of each accent swatch, and with that accent's spotlight and
+ *   disk glow at full engagement (the start of their fade as weight goes off), the lowest ratio
+ *   counting. The idle tick ring against the canvas, the center glow and the gradient between them:
+ *   at least 90% of Classic's ratio there (it isn't text).
  * - The fixed warning / critical / success text on its own tint over every background textPrimary
  *   is checked on: 4.5:1. Award gold ink on a dialog (over all of the backdrop): 3:1 (large text).
  *
@@ -459,8 +460,10 @@ object ThemePackValidator {
      * radial gradient from the canvas center glow to the canvas (Skia, unpremultiplied), and a card, a
      * gradient from surface top to surface bottom (HWUI, premultiplied). The backdrop also has the
      * pack's grid drawn over all of it (crosshairs in the dark variant, lines in the light one), so text
-     * on the canvas is also measured on a grid line, and the translucent cards, pills, bar and dialogs
-     * over all of the backdrop, a grid line under them or not.
+     * drawn directly on the backdrop is also measured on a grid line. Everything see-through over the
+     * backdrop (cards, pills, the secondary bar, dialogs and the dial) is measured over its gradient
+     * alone: the grid is a faint 1 px line, and counting it under them would fail reasonable see-through
+     * cards (a line of Classic's own grid takes a 20% white card's textMuted from 4.51 to 3.88:1).
      */
     private class Backgrounds(private val p: SwonalPalette) {
         private val canvas = p.bgCanvas
@@ -472,17 +475,14 @@ object ThemePackValidator {
         /** [colors] with a grid line drawn over each (AtmosphericBackdropView, opaque underneath). */
         private fun gridOver(colors: List<Int>) = colors.map { ThemeContrast.composite(p.gridLineColor, it) }
 
-        /** [b] and the same with a grid line over it, the lowest ratio counting. */
-        private fun withGrid(b: Bg) = Bg(b.name, b.colors + gridOver(b.colors), b.span + gridOver(b.span))
-
         /** The backdrop strictly between the center glow and the canvas. */
         private val canvasBetween = backdropAt(ThemeContrast.BETWEEN_STOPS)
 
-        /** The backdrop's gradient, from the center glow to the canvas. */
-        private val gradient: List<Int> = listOf(canvasCenter) + canvasBetween + canvas
-
-        /** The whole backdrop: its gradient, with and without a grid line over it. */
-        val backdrop: List<Int> = gradient + gridOver(gradient)
+        /**
+         * The backdrop's gradient, from the center glow to the canvas: what the dial and dialogs are
+         * measured over (not the grid; see [Backgrounds]).
+         */
+        val backdrop: List<Int> = listOf(canvasCenter) + canvasBetween + canvas
 
         /** The cards, pills, bar and dialogs drawn over [under] (part of the backdrop), named with [where]. */
         private class Over(private val p: SwonalPalette, under: Bg, where: String) {
@@ -527,16 +527,17 @@ object ThemePackValidator {
         private val parts = listOf(
             Bg("canvas", listOf(canvas)),
             Bg("canvas center", listOf(canvasCenter)),
-            Bg("canvas between center and edge", canvasBetween, gradient)
+            Bg("canvas between center and edge", canvasBetween, backdrop)
         )
+        /** Text drawn directly on a grid line on the backdrop (only there: see [Backgrounds]). */
         private val gridParts = listOf(
             Bg("grid line on canvas", gridOver(listOf(canvas))),
             Bg("grid line on canvas center", gridOver(listOf(canvasCenter))),
-            Bg("grid line on canvas between center and edge", gridOver(canvasBetween), gridOver(gradient))
+            Bg("grid line on canvas between center and edge", gridOver(canvasBetween), gridOver(backdrop))
         )
-        private val overCanvas = Over(p, withGrid(parts[0]), "")
-        private val overCenter = Over(p, withGrid(parts[1]), " over the canvas center")
-        private val overBetween = Over(p, withGrid(parts[2]), " over the canvas between center and edge")
+        private val overCanvas = Over(p, parts[0], "")
+        private val overCenter = Over(p, parts[1], " over the canvas center")
+        private val overBetween = Over(p, parts[2], " over the canvas between center and edge")
 
         /** The backdrop's gradient by name, without the grid: the canvas, the center glow, and between them. */
         fun backdropParts(): List<Bg> = parts
