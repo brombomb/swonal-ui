@@ -5935,11 +5935,12 @@ class SwonalRepository(
      * is still the one to step from ([tapBaseLocked]: the newest asked for, on a current link, and no
      * frame since came in late enough to show the motor's own load), the tap is stepped from both it and the load shown, and
      * the lighter step (by total, [totalLoadLb]) goes out: a lighter frame can be another client's pick
-     * since that send, never to be stepped up from, and a stale one only shows a load from before the
-     * send. So quick - taps are exact, and a quick + tap after a stale lighter frame can land lighter
-     * than tapped, never heavier. Otherwise it steps from the load shown. Both as the lifter tapped:
-     * a load the kiosk sends meanwhile under [telemetryLock] (a launch restore, say) goes out first, and
-     * the tap after it. Its mode and modifier come from the load it steps from.
+     * since that send (its mode too), never to be stepped up from, and a stale one only shows a load from
+     * before the send. So quick taps the same way down are exact, and a quick tap after a stale lighter
+     * frame can land lighter than tapped, never heavier. Otherwise it steps from the load shown. Both are
+     * worked out as the lifter tapped, as on main: a load the kiosk sends meanwhile under [telemetryLock]
+     * (a launch restore, or a lifter switch's load) goes out first, and the tap after it. Its mode and
+     * modifier come from the load it steps from.
      *
      * No link took it while a motor is expected ([sentUnlessMotorExpected]): the dial goes back to the
      * load it showed before the tap, nothing is owed, and the lifter is told the motor can't be reached
@@ -5956,14 +5957,12 @@ class SwonalRepository(
         val sent = synchronized(weightSendLock) { tapBaseLocked() }
         val fromShownLb = Units.stepWeightLb(tappedOn.targetWeightLb, deltaDisplay, ui.activeUnit, ui.weightLimits)
         val fromShown = weightCommandFor(fromShownLb, tappedOn.profileMode, tappedOn.modifierPct)
-        val fromSentLb = sent?.let { Units.stepWeightLb(it.weightLb, deltaDisplay, ui.activeUnit, ui.weightLimits) }
-        val fromSent = if (sent != null && fromSentLb != null) weightCommandFor(fromSentLb, sent.mode, sent.modifierPct) else null
-        // The step before the mode's cap ([nextLb]) and what goes out ([command]).
-        val (nextLb, command) = if (fromSentLb != null && fromSent != null && totalLoadLb(fromSent) <= totalLoadLb(fromShown)) {
-            fromSentLb to fromSent
-        } else {
-            fromShownLb to fromShown
+        val fromSent = sent?.let { s ->
+            val lb = Units.stepWeightLb(s.weightLb, deltaDisplay, ui.activeUnit, ui.weightLimits)
+            lb to weightCommandFor(lb, s.mode, s.modifierPct)
         }
+        // The step before the mode's cap ([nextLb]) and what goes out ([command]).
+        val (nextLb, command) = fromSent?.takeIf { totalLoadLb(it.second) <= totalLoadLb(fromShown) } ?: (fromShownLb to fromShown)
         synchronized(telemetryLock) {
             // The dial as it is now, put back below, still under the lock, if no link took the tap.
             val shown = _telemetryFlow.value
@@ -6006,7 +6005,7 @@ class SwonalRepository(
      * that went out ([lastWeightSend]) while it is still the newest weight asked for ([weightIntentSeq]:
      * no step change, owed weight, Finish or other intent since), went out on a link that can still
      * carry motor commands (one that dropped since may never have carried it), and no live frame has
-     * settled it ([lastWeightSendSettled]). Null otherwise: the frame shown is the motor's own load then.
+     * settled it ([lastWeightSendSettled]). Null otherwise: the tap steps from the load shown alone.
      * A refusal the kiosk matched to it ([takeUnflaggedWeightRefusal], [oweRefusedWeight]) clears
      * [lastWeightSend] too.
      */
@@ -7141,10 +7140,10 @@ class SwonalRepository(
     /**
      * Bumped under [telemetryLock] by every weight, mode or modifier the lifter sets by hand
      * ([setWeight] with `byLifter`, before it is sent; a +/- tap once it took effect, still under that
-     * lock: [stepWeight]). Unlike [weightIntentSeq], nothing the kiosk
-     * sends by itself moves it (an owed weight delivered, a step's load). A load the kiosk makes after
-     * a lifter switch ([switchUser]) checks it and sends under that lock: a hand change either came
-     * before (and the load doesn't replace it) or goes out after the load.
+     * lock: [stepWeight]). Unlike [weightIntentSeq], nothing the kiosk sends by itself moves it (an owed
+     * weight delivered, a step's load). A load the kiosk makes after a lifter switch ([switchUser]) checks
+     * it and sends under that lock: a hand change either came before (and the load doesn't replace it) or
+     * goes out after the load.
      */
     private val lifterWeightChangeSeq = AtomicLong(0L)
 

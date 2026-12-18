@@ -12,9 +12,11 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 
 /**
- * The lifter's +/- weight taps ([SwonalRepository.stepWeight]): each steps from the last weight sent until a
- * frame shows it, never from a frame built before it went out; a tap no link took leaves the dial on the
- * motor's load and says so; and a mode that adds load says once when it lowers the weight sent.
+ * The lifter's +/- weight taps ([SwonalRepository.stepWeight]): until a frame that came in long enough after the
+ * last weight sent settles it, a tap is stepped from both that weight and the load shown, and the lighter goes
+ * out, so a frame built before the send never undoes it and nothing steps up past a lighter load shown; a tap no
+ * link took leaves the dial on the motor's load and says so; and a mode that adds load says once when it lowers
+ * the weight sent.
  */
 class WeightTapTest {
 
@@ -82,12 +84,22 @@ class WeightTapTest {
             frame(30.0)
             repo.stepWeight(5.0)
             awaitSentWeights(45.0, 40.0, 35.0, 35.0)
+            // +5 then -5 (40, then 35), then a frame built before the 40 (showing 35, the last weight sent) and one
+            // built between them (40): the next +5 is 40 (35 + 5), not 45. Showing the last weight sent doesn't
+            // settle it: the motor still has 35 to take.
+            repo.stepWeight(5.0)
+            repo.stepWeight(-5.0)
+            awaitSentWeights(45.0, 40.0, 35.0, 35.0, 40.0, 35.0)
+            frame(35.0)
+            frame(40.0)
+            repo.stepWeight(5.0)
+            awaitSentWeights(45.0, 40.0, 35.0, 35.0, 40.0, 35.0, 40.0)
             // A frame late enough after the tap (here: any) was built after the daemon had it: another client's
             // heavier 60 lb is the motor's load then, and the next tap steps from it.
             repo.tapBaseSettleMs = 0L
             frame(60.0)
             repo.stepWeight(5.0)
-            awaitSentWeights(45.0, 40.0, 35.0, 35.0, 65.0)
+            awaitSentWeights(45.0, 40.0, 35.0, 35.0, 40.0, 35.0, 40.0, 65.0)
         }
 
     @Test
