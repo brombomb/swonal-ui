@@ -64,11 +64,11 @@ swonal rejects the whole theme if any check fails, so keep the contrast generous
 
 <!-- BEGIN GENERATED rules -->
 - Text: `textPrimary` and `textMuted` need at least 4.5:1 contrast on every surface: `canvas`, `canvasCenter`, `surfaceTop`, `surfaceBottom`, `surfaceSolid`, `elevated`, `secondaryBar` and `dialog`, and on `elevated` drawn over `surfaceSolid`. Translucent colors are measured as drawn over `canvas`. Raised buttons are also measured on each end of the card gradient (`elevated` over `surfaceTop` and over `surfaceBottom`). The background glows from `canvasCenter` out to `canvas`, so the cards, raised buttons, bars and dialogs (`surfaceTop`, `surfaceBottom`, `surfaceSolid`, `elevated`, `secondaryBar` and `dialog`) are also measured as drawn over `canvasCenter`, for this text and for the fixed safety colors below.
-- The dial: `textPrimary` (and `textPrimary` at 80% for the unit label) needs 4.5:1 on `dialIdleCenter`, `dialIdleMid` and `dialIdleEdge`. The fixed WEIGHT OFF pill and the amber motor-status pill sit on that disk too, so keep the idle disk about as dark (or light) as the canvas.
+- The dial: `textPrimary` (and `textPrimary` at 80% for the unit label) needs 4.5:1 on `dialIdleCenter`, `dialIdleMid` and `dialIdleEdge`. The fixed WEIGHT OFF pill and the amber motor-status pill sit on that disk too, so keep the idle disk about as dark (or light) as the canvas. A translucent idle disk is measured as drawn over `canvas` and over `canvasCenter`, with and without each accent's faint glow behind it.
 - Fixed safety colors: the amber warning, red error and green success colors can't be changed, and must stay at 4.5:1 on `canvas`, `surfaceTop`, `surfaceSolid`, `elevated` and `dialog`. The fixed award gold needs 3.0:1 on `dialog`. In practice: dark surfaces in the dark variant, light ones in the light variant.
 - `canvas` must be opaque, with a relative luminance of at most 0.18 in the dark variant and at least 0.18 in the light one.
-- The accent is each person's own color, one of: Electric Cyan #00F0FF, Hyper Pink #FF007A, Volt Lime #CCFF00, Blaze Orange #FF5500, Ultra Violet #8B5CF6, Emerald Green #10B981, Crimson Red #EF4444, Dark Blue #1D4ED8. With every one of them, accent-colored text needs 3.0:1 on `canvas`, `surfaceSolid` and `elevated` (4.5:1 on a selected chip), and on the accent-tinted dial (its center is the accent at 15%, its edge `surfaceSolid`) the weight, the unit label (`textPrimary` at 80%) and the WEIGHT ON pill's label need 4.5:1, measured over `canvas` and over `canvasCenter` (the dial sits between them), with and without the accent's glow behind the disk at full strength. So keep `textPrimary` near white in the dark variant and near black in the light one, and `surfaceSolid` close to opaque. Where Classic itself falls short of a target with some swatch, that target is 90% of Classic's contrast instead.
-- The dial's tick ring (`textMuted` at 34% on `canvas`) needs at least 90% of Classic's contrast.
+- The accent is each person's own color, one of: Electric Cyan #00F0FF, Hyper Pink #FF007A, Volt Lime #CCFF00, Blaze Orange #FF5500, Ultra Violet #8B5CF6, Emerald Green #10B981, Crimson Red #EF4444, Dark Blue #1D4ED8. With every one of them, accent-colored text needs 3.0:1 on every surface the text above is measured on (4.5:1 on a selected chip: the accent at 15% on `surfaceTop`, `surfaceBottom` or `surfaceSolid`, over `canvas` and over `canvasCenter`), and on the accent-tinted dial (its center is the accent at 15%, its edge `surfaceSolid`) the weight, the unit label (`textPrimary` at 80%) and the WEIGHT ON pill's label need 4.5:1, measured over `canvas` and over `canvasCenter` (the dial sits between them), with and without the accent's glow behind the disk at full strength. So keep `textPrimary` near white in the dark variant and near black in the light one, and `surfaceSolid` close to opaque. Where Classic itself falls short of a target with some swatch, that target is 90% of Classic's contrast instead.
+- The dial's tick ring (`textMuted` at 34% on `canvas`, and on `canvasCenter`) needs at least 90% of Classic's contrast.
 - Safe recipe: dark variant: an opaque near-black `canvas`, surfaces a little lighter, `textPrimary` near white, `textMuted` a light grey or tint. Light variant: the mirror image.
 <!-- END GENERATED rules -->
 
@@ -91,7 +91,7 @@ The built-in Midnight theme, under a new id. Use your own id, name and colors.
     "author": "",
     "dark": {
         "canvas": "#050C22",
-        "canvasCenter": "#0C1C44",
+        "canvasCenter": "#0A193E",
         "surfaceTop": "#E00E1E44",
         "surfaceBottom": "#EB091634",
         "surfaceSolid": "#F00B193B",

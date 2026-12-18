@@ -9,6 +9,7 @@ import {
   deleteTheme,
   duplicateAsNew,
   idFromName,
+  isKnownCheck,
   FetchLike,
   listThemes,
   MAX_VERSION,
@@ -430,8 +431,38 @@ describe('plain-language reasons', () => {
     for (const f of readableFailures(lines)) {
       // Recognised: rewritten, and no raw validator wording left.
       expect(f.text, f.lines[0]).toMatch(/^(Dark|Light) mode: /);
-      expect(f.text).not.toMatch(/ on (surface top|surface solid|canvas center|secondary bar(?!s)|the idle disk)|over the canvas center/);
+      expect(f.text).not.toMatch(
+        / on (surface top|surface bottom|surface solid|canvas center|secondary bar(?!s)|elevated on|a dialog|the idle disk|the engaged disk|a selected chip on surface)|over the canvas center/
+      );
     }
+  });
+
+  it('knows every check the validator can name, on every surface', () => {
+    // A pack that fails nearly everything (grey text on grey see-through surfaces, a see-through
+    // dial), so every surface name the validator uses comes up, plus every line the fixtures give.
+    const grey = '#80808080';
+    const keys = ['canvasCenter', 'surfaceTop', 'surfaceBottom', 'surfaceSolid', 'elevated', 'secondaryBar', 'dialog', 'dialIdleCenter', 'dialIdleMid', 'dialIdleEdge'];
+    const dark: Record<string, string> = { textPrimary: '#606060', textMuted: '#585858' };
+    for (const k of keys) dark[k] = grey;
+    const result = parseThemePack(JSON.stringify({ format: 'swonal-theme', schemaVersion: 1, id: 'grey', name: 'Grey', version: 1, dark }));
+    expect(result.ok).toBe(false);
+    const failures = result.ok ? [] : result.failures;
+    const results: Array<{ failures?: string[] }> = JSON.parse(read(path.join(SHARED, 'fixtures/results.json')));
+    const whats = new Set(
+      [...failures, ...results.flatMap((r) => r.failures ?? [])]
+        .map((line) => /^(?:dark|light)(?:, .+?)?: (.+) is [\d.]+:1, needs [\d.]+:1$/.exec(line)?.[1])
+        .filter((w): w is string => w !== undefined)
+    );
+    // The surfaces added for the centre glow, the card gradient and selected chips all come up.
+    for (const w of [
+      'accent ink on a selected chip on surface top over the canvas center',
+      'accent ink on dialog over the canvas center',
+      'textMuted on elevated on a card bottom over the canvas center',
+      'idle tick ring on canvas center',
+    ]) {
+      expect(whats.has(w), w).toBe(true);
+    }
+    expect([...whats].filter((w) => !isKnownCheck(w))).toEqual([]);
   });
 });
 

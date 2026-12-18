@@ -430,13 +430,26 @@ const SURFACES: Record<string, string> = {
     'raised buttons on the bottom of cards over the background glow (elevated over surfaceBottom over canvasCenter)',
   'secondary bar over the canvas center': 'secondary bars over the background glow (secondaryBar over canvasCenter)',
   'dialog over the canvas center': 'dialogs over the background glow (dialog over canvasCenter)',
-  'the idle disk center': "the idle dial's center (dialIdleCenter)",
-  'the idle disk mid': "the idle dial's middle (dialIdleMid)",
-  'the idle disk edge': "the idle dial's edge (dialIdleEdge)",
-  'the engaged disk': 'the accent-tinted dial (accent over canvas)',
-  'the engaged disk center': "the accent-tinted dial's center (accent tint, with and without the accent's glow behind it)",
-  'the engaged disk edge': "the accent-tinted dial's edge (surfaceSolid, with and without the accent's glow behind it)",
+  'the idle disk center':
+    "the idle dial's center (dialIdleCenter over canvas/canvasCenter, with and without each accent's faint glow behind it)",
+  'the idle disk mid':
+    "the idle dial's middle (dialIdleMid over canvas/canvasCenter, with and without each accent's faint glow behind it)",
+  'the idle disk edge':
+    "the idle dial's edge (dialIdleEdge over canvas/canvasCenter, with and without each accent's faint glow behind it)",
+  'the engaged disk': 'the accent-tinted dial (accent tint over canvas/canvasCenter)',
+  'the engaged disk center':
+    "the accent-tinted dial's center (accent tint over canvas/canvasCenter, with and without the accent's glow behind it)",
+  'the engaged disk edge':
+    "the accent-tinted dial's edge (surfaceSolid over canvas/canvasCenter, with and without the accent's glow behind it)",
   'a selected chip': 'a selected chip (accent tint over surfaceSolid)',
+  'a selected chip on surface top': 'a selected chip on the top of cards (accent tint over surfaceTop)',
+  'a selected chip on surface bottom': 'a selected chip on the bottom of cards (accent tint over surfaceBottom)',
+  'a selected chip on surface top over the canvas center':
+    'a selected chip on the top of cards over the background glow (accent tint over surfaceTop over canvasCenter)',
+  'a selected chip on surface bottom over the canvas center':
+    'a selected chip on the bottom of cards over the background glow (accent tint over surfaceBottom over canvasCenter)',
+  'a selected chip on surface solid over the canvas center':
+    'a selected chip on a panel over the background glow (accent tint over surfaceSolid over canvasCenter)',
 };
 
 const SUBJECTS: Array<[string, string]> = [
@@ -454,6 +467,15 @@ const SUBJECTS: Array<[string, string]> = [
   ['accent ink', 'Accent-colored text'],
   ['idle tick ring', "The dial's tick ring (textMuted at 34%)"],
 ];
+
+/**
+ * Whether the plain-language mapping knows both halves of a validator check name (`<subject> on
+ * <surface>`), so its sentence has no raw validator wording left.
+ */
+export function isKnownCheck(what: string): boolean {
+  const m = /^(.*?) on (.*)$/.exec(what);
+  return m !== null && SUBJECTS.some(([k]) => k === m[1]) && m[2] in SURFACES;
+}
 
 function plainWhat(what: string): string {
   const m = /^(.*?) on (.*)$/.exec(what);
