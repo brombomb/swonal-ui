@@ -33,7 +33,7 @@ class WeightTapTest {
     private fun CoachRepoHarness.lastSentMode(): Pair<String, Int> = commands()
         .map { SwonalJson.parseToJsonElement(it).jsonObject }
         .last { it["type"]?.jsonPrimitive?.content == "set_weight" }
-        .let { it["profile"]!!.jsonPrimitive.content to it["modifier_pct"]!!.jsonPrimitive.int }
+        .let { it["profile"]!!.jsonPrimitive.content to (it["modifier_pct"]?.jsonPrimitive?.int ?: 0) }
 
     /** Waits until the daemon received [expected] `set_weight`s, then checks they are exactly those. */
     private suspend fun CoachRepoHarness.awaitSentWeights(vararg expected: Double) {
@@ -239,7 +239,7 @@ class WeightTapTest {
     }
 
     @Test
-    fun `a send in an experimental mode turned off since is weighed by its own peak, never stepped up from`() =
+    fun `a send in an experimental mode turned off since is weighed as it would go out, in Standard`() =
         withCoachRepo {
             repo.tapBaseSettleMs = STALE_FOR_THIS_TEST_MS
             assertTrue(repo.setExperimentalModesEnabled(true))
@@ -247,14 +247,15 @@ class WeightTapTest {
             startAt(95.0, mode = "bell_eccentric", pct = 25)
             repo.stepWeight(5.0)
             awaitSentWeights(100.0)
-            // Another client's lighter pick by peak: 110 lb Standard against Bell Eccentric 100 lb +25% (125 lb).
+            // A 110 lb Standard frame (built before that send, or another client's), then experimental modes turned off.
             frame(110.0)
             assertTrue(repo.setExperimentalModesEnabled(false))
             settle()
             clear()
-            // +5: 115 lb Standard from the dial, not 105 lb Standard from the send (whose own peak is 131.3 lb).
+            // +5: 105 lb Standard from the send, as it would go out now, not 115 lb from the dial. Never heavier than
+            // the step from either.
             repo.stepWeight(5.0)
-            awaitSentWeights(115.0)
+            awaitSentWeights(105.0)
             assertEquals("standard" to 0, lastSentMode())
         }
 
@@ -262,20 +263,22 @@ class WeightTapTest {
     fun `a tap on a dial in an experimental mode turned off since is refused, however recent the last send`() =
         withCoachRepo {
             repo.tapBaseSettleMs = STALE_FOR_THIS_TEST_MS
-            assertTrue(repo.setExperimentalModesEnabled(true))
-            settle()
+            // The setting alone, both ways, with no sync to the daemon: as under load, where the daemon keeps the
+            // mode and nothing is resent.
+            repo.prefs.experimentalModesEnabled = true
             startAt(15.0, mode = "bell_eccentric", pct = 25)
             repo.stepWeight(5.0)
             awaitSentWeights(20.0)
-            // Turned off while the motor keeps Bell Eccentric (as the daemon does under load: nothing is resent).
             frame(20.0, mode = "bell_eccentric", pct = 25)
             repo.prefs.experimentalModesEnabled = false
             clear()
-            // Not 25 lb Standard from the send: that would change the motor's curve mid-lift.
+            // Not 25 lb Standard from the send: the dial's own mode is refused, as it always was.
             repo.stepWeight(5.0)
             settle()
             assertEquals(emptyList<Double>(), sentWeights())
             assertTrue(messages().any { it.startsWith("Experimental resistance modes are disabled") }, "${messages()}")
+            assertEquals(20.0, repo.latestTelemetryFrame().targetWeightLb)
+            assertEquals("bell_eccentric", repo.latestTelemetryFrame().profileMode)
         }
 
     private companion object {
