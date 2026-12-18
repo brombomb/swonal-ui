@@ -434,7 +434,6 @@ class Backgrounds {
   canvasCenter: Color;
   /** The whole backdrop, from the center glow to the canvas. */
   backdrop: Color[];
-  dialog: Color;
   private parts: Bg[];
   private overCanvas: Over;
   private overCenter: Over;
@@ -445,7 +444,6 @@ class Backgrounds {
     this.canvasCenter = composite(c('canvasCenter'), this.canvas);
     const canvasBetween = BETWEEN_STOPS.map((t) => composite(mixUnpremultiplied(c('canvasCenter'), this.canvas, t), this.canvas));
     this.backdrop = [this.canvasCenter, ...canvasBetween, this.canvas];
-    this.dialog = composite(c('dialog'), this.canvas);
     this.parts = [
       bgOf('canvas', [this.canvas]),
       bgOf('canvas center', [this.canvasCenter]),
@@ -490,8 +488,7 @@ function pillText(p: Palette, engaged: boolean, statusUnknown: boolean): Color {
  * backdrop (anywhere between the canvas and the center glow) alone and with the idle spotlight of each
  * of [spotlights] (accentGlow colors). A translucent disk shows them through. All need CONTRAST.minText.
  */
-function idleDiskChecks(p: Palette, spotlights: Color[]): Array<[string, number]> {
-  const bg = new Backgrounds(p);
+function idleDiskChecks(p: Palette, spotlights: Color[], bg: Backgrounds = new Backgrounds(p)): Array<[string, number]> {
   const textPrimary = p.c.get('textPrimary')!;
   const unitLabel = withAlpha(textPrimary, DIAL.unitLabelAlpha);
   const weightOffFill = pillFill(p, false, false, 1);
@@ -543,7 +540,7 @@ function surfaceFailures(variant: string, p: Palette, classic: Palette, spotligh
     need(`textMuted on ${b.name}`, lowest(b.colors, (col) => textRatio(textMuted, col)), CONTRAST.minText);
   }
 
-  for (const [what, ratio] of idleDiskChecks(p, spotlights)) need(what, ratio, CONTRAST.minText);
+  for (const [what, ratio] of idleDiskChecks(p, spotlights, bg)) need(what, ratio, CONTRAST.minText);
   // The tick ring sits outside the spotlight's colored part, on the backdrop: both ends of it and
   // the gradient between them.
   const tickRing = (q: Palette, backdrop: Color[]) =>
@@ -559,7 +556,12 @@ function surfaceFailures(variant: string, p: Palette, classic: Palette, spotligh
     need(`critical text on ${b.name}`, onTint(p.criticalText, p.criticalBg), CONTRAST.minText);
     need(`success text on ${b.name}`, onTint(p.successText, p.successBg), CONTRAST.minText);
   }
-  need('award gold on a dialog', textRatio(p.goldInk, bg.dialog), CONTRAST.minLarge);
+  // A dialog sits over the backdrop wherever it opens: over all of its gradient.
+  need(
+    'award gold on a dialog',
+    lowest(bg.backdrop, (b) => textRatio(p.goldInk, composite(p.c.get('dialog')!, b))),
+    CONTRAST.minLarge
+  );
   return out;
 }
 
@@ -574,31 +576,8 @@ function accentFailuresFor(label: string, p: Palette, classic: Palette): string[
   const bg = new Backgrounds(p);
   const classicBg = new Backgrounds(classic);
   const lowest = (colors: Color[], measure: (bg: Color) => number) => Math.min(...colors.map(measure));
-  // The weight number on the bare accent tint (before the glow comes up), over the backdrop's
-  // gradient (its ends and between): 4.5:1 whatever Classic does.
-  need(
-    'dial weight on the engaged disk',
-    lowest(bg.backdrop, (backdrop) => textRatio(p.c.get('textPrimary')!, composite(p.accentMuted, backdrop))),
-    CONTRAST.minText
-  );
-
-  // What sits on the engaged disk, measured at the disk's center and edge stops and between them (a
-  // two-stop gradient HWUI mixes premultiplied) over what LoadDialView draws beneath the disk: the
-  // backdrop alone (as engagement starts) and with the accent spotlight and disk glow at full
-  // engagement. The backdrop under the dial lies anywhere between the canvas and the center glow, so
-  // its whole gradient counts. The lowest ratio is the one checked.
-  const onEngagedDisk = (q: Palette, disk: Color[], measure: (disk: Color) => number) => {
-    const unders = new Backgrounds(q).backdrop.flatMap((backdrop) => [backdrop, engagedUnderDisk(q, backdrop)]);
-    return Math.min(...disk.flatMap((color) => unders.map((under) => measure(composite(color, under)))));
-  };
-  const weightOnDisk = (q: Palette, disk: Color[]) => onEngagedDisk(q, disk, (d) => textRatio(q.c.get('textPrimary')!, d));
-  const weightOnPill = (q: Palette, disk: Color[]) =>
-    onEngagedDisk(q, disk, (d) => {
-      const fill = pillFill(q, true, false, PILL_PULSE_MIN_ALPHA);
-      return textRatio(pillText(q, true, false), composite(fill, d));
-    });
-  const engagedUnitLabel = (q: Palette, disk: Color[]) =>
-    onEngagedDisk(q, disk, (d) => textRatio(withAlpha(q.c.get('textPrimary')!, DIAL.unitLabelAlpha), d));
+  // The engaged disk: the accent tint at its center blending into surface solid at its edge (a
+  // two-stop gradient HWUI mixes premultiplied), at its stops and between them.
   const engagedDisk = (q: Palette): Bg[] => {
     const center = q.accentMuted;
     const edge = q.c.get('surfaceSolid')!;
@@ -607,14 +586,50 @@ function accentFailuresFor(label: string, p: Palette, classic: Palette): string[
   };
   const disk = engagedDisk(p);
   const classicDisk = engagedDisk(classic);
-  const onDisk: Array<[string, (q: Palette, disk: Color[]) => number]> = [
+
+  // The weight number on the bare engaged disk (before the glow comes up), anywhere on it, over the
+  // backdrop's gradient (its ends and between): 4.5:1 whatever Classic does.
+  need(
+    'dial weight on the engaged disk',
+    Math.min(
+      ...disk.flatMap((d) => d.colors).flatMap((color) => bg.backdrop.map((b) => textRatio(p.c.get('textPrimary')!, composite(color, b))))
+    ),
+    CONTRAST.minText
+  );
+
+  // What sits on the engaged disk, measured at the disk's center and edge stops and between them (a
+  // two-stop gradient HWUI mixes premultiplied) over what LoadDialView draws beneath the disk: the
+  // backdrop alone (as engagement starts) and with the accent spotlight and disk glow at full
+  // engagement. The backdrop under the dial lies anywhere between the canvas and the center glow, so
+  // its whole gradient counts. The lowest ratio is the one checked.
+  const engagedUnders = (q: Palette, qBg: Backgrounds) =>
+    qBg.backdrop.flatMap((backdrop) => [backdrop, engagedUnderDisk(q, backdrop)]);
+  const unders = engagedUnders(p, bg);
+  const classicUnders = engagedUnders(classic, classicBg);
+  const onEngagedDisk = (diskColors: Color[], under: Color[], measure: (d: Color) => number) =>
+    Math.min(...diskColors.flatMap((color) => under.map((u) => measure(composite(color, u)))));
+  const weightOnDisk = (q: Palette, diskColors: Color[], under: Color[]) =>
+    onEngagedDisk(diskColors, under, (d) => textRatio(q.c.get('textPrimary')!, d));
+  const weightOnPill = (q: Palette, diskColors: Color[], under: Color[]) =>
+    onEngagedDisk(diskColors, under, (d) => {
+      const fill = pillFill(q, true, false, PILL_PULSE_MIN_ALPHA);
+      return textRatio(pillText(q, true, false), composite(fill, d));
+    });
+  const engagedUnitLabel = (q: Palette, diskColors: Color[], under: Color[]) =>
+    onEngagedDisk(diskColors, under, (d) => textRatio(withAlpha(q.c.get('textPrimary')!, DIAL.unitLabelAlpha), d));
+  const onDisk: Array<[string, (q: Palette, diskColors: Color[], under: Color[]) => number]> = [
     ['dial weight on the engaged disk', weightOnDisk],
     ['WEIGHT ON pill label on the engaged disk', weightOnPill],
     ['dial unit label on the engaged disk', engagedUnitLabel],
   ];
   for (const [what, measure] of onDisk) {
     disk.forEach((mine, i) => {
-      needVsClassic(`${what} ${mine.name}`, measure(p, mine.colors), measure(classic, classicDisk[i].span), CONTRAST.minText);
+      needVsClassic(
+        `${what} ${mine.name}`,
+        measure(p, mine.colors, unders),
+        measure(classic, classicDisk[i].span, classicUnders),
+        CONTRAST.minText
+      );
     });
   }
 

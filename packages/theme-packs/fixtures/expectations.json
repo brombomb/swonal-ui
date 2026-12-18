@@ -746,6 +746,30 @@
       "note": "with Hyper Pink the engaged unit label passes at the disk's center and edge and fails between them (in results.json)"
     },
     {
+      "file": "contrast-backdrop-unpremultiplied.json",
+      "ok": false,
+      "reason": "contrast check failed: dark: textMuted on canvas between center and edge is",
+      "note": "a transparent white center glow shows as the canvas at both ends; Skia blends it unpremultiplied, grey between them"
+    },
+    {
+      "file": "card-premultiplied-passes.json",
+      "ok": true,
+      "warnings": [],
+      "note": "a transparent white card top over an opaque dark bottom: HWUI blends the card premultiplied, so it stays dark between them"
+    },
+    {
+      "file": "contrast-award-gold-over-glow.json",
+      "ok": false,
+      "reason": "contrast check failed",
+      "note": "a see-through dialog over a mid-grey center glow: award gold fails there, not over the plain canvas (in results.json)"
+    },
+    {
+      "file": "contrast-engaged-weight-across-disk.json",
+      "ok": false,
+      "reason": "contrast check failed",
+      "note": "before the glow comes up, Volt Lime's tint and the green edge each keep the weight above 4.5:1; the disk between them doesn't (in results.json)"
+    },
+    {
       "file": "near-light-text-pass.json",
       "ok": true,
       "warnings": [],

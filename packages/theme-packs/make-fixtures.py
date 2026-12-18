@@ -226,6 +226,19 @@ add("contrast-engaged-disk-between",
     dump(base(light={"canvas": "#FEA901", "canvasCenter": "#FEA901", "surfaceSolid": "#0BE083"})), False,
     reason="contrast check failed",
     note="with Hyper Pink the engaged unit label passes at the disk's center and edge and fails between them (in results.json)")
+# Each gradient in the space Android 6 draws it in (Neon review of the fix).
+add("contrast-backdrop-unpremultiplied", dump(base(dark={"canvasCenter": "#00FFFFFF"})), False,
+    reason="contrast check failed: dark: textMuted on canvas between center and edge is",
+    note="a transparent white center glow shows as the canvas at both ends; Skia blends it unpremultiplied, grey between them")
+add("card-premultiplied-passes", dump(base(dark={"surfaceTop": "#00FFFFFF", "surfaceBottom": "#0C121E"})), True,
+    note="a transparent white card top over an opaque dark bottom: HWUI blends the card premultiplied, so it stays dark between them")
+add("contrast-award-gold-over-glow", dump(base(dark={"canvasCenter": "#606060", "dialog": "#32FFFFFF"})), False,
+    reason="contrast check failed",
+    note="a see-through dialog over a mid-grey center glow: award gold fails there, not over the plain canvas (in results.json)")
+add("contrast-engaged-weight-across-disk",
+    dump(base(light={"canvas": "#F300CD", "canvasCenter": "#F300CD", "surfaceSolid": "#2D9A19"})), False,
+    reason="contrast check failed",
+    note="before the glow comes up, Volt Lime's tint and the green edge each keep the weight above 4.5:1; the disk between them doesn't (in results.json)")
 
 # Near the 4.5:1 line, computed so both implementations must agree to the last digit of the colors.
 add("near-light-text-pass", dump(base(light={"textMuted": "#666687"})), True, note="textMuted on elevated is 4.506:1")
