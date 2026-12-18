@@ -87,7 +87,9 @@ data class WeightLimits(
             }
         }
         val asked = Units.effectiveModifierPct(mode, askedPct)
-        if (sentPct < asked) {
+        // Only a trim this range makes: one picked under another range (a send never goes heavier than its pick)
+        // isn't explained by this top, so it isn't said against it.
+        if (sentPct < asked && sentPct == Units.capModifierPct(sentLb, mode, askedPct, this)) {
             parts += "${ModeCombos.label(mode)} trimmed to $sentPct% to keep the peak within $top."
         }
         return parts.takeIf { it.isNotEmpty() }?.joinToString(" ")

@@ -6077,7 +6077,11 @@ class SwonalRepository(
     ): WeightCommand {
         val current = _telemetryFlow.value
         val mode = profileMode ?: current.profileMode
-        val effMod = Units.effectiveModifierPct(mode, modifierPct ?: current.modifierPct)
+        // No % given in the mode shown: the % asked for the load shown, not a trim of it ([askedPctShown]).
+        val effMod = Units.effectiveModifierPct(
+            mode,
+            modifierPct ?: if (mode.equals(current.profileMode, ignoreCase = true)) askedPctShown(current) else current.modifierPct
+        )
         // The lifter's base (within the range); a mode's extra is trimmed to fit, never the base (Tonal's own rule).
         val base = Units.clampWeightForDynamicMode(weightLb, mode, effMod, limits)
         return WeightCommand(base, mode, Units.capModifierPct(base, mode, effMod, limits), effMod)
@@ -6212,6 +6216,8 @@ class SwonalRepository(
                 modifierPct = command.modifierPct
             )
         }
+        // The one before stays matchable: a send put back or refused, or a frame built before this one, still shows it.
+        if (askedForShownLoad?.isSameLoadAs(command) != true) previousAskedForShownLoad = askedForShownLoad
         askedForShownLoad = command
 
         // Sent and recorded under one lock: a refusal (on the link's reader thread) can't be
@@ -6572,8 +6578,8 @@ class SwonalRepository(
             val sent = synchronized(weightSendLock) { tapBaseLocked() }
             val picked = lighterOfShownAndSent(_telemetryFlow.value, sent) { base ->
                 val cmd = weightCommandFor(weightLb, base.mode, base.askedModifierPct, limits)
-                val uncappedLb = Units.clampWeightForDynamicMode(weightLb, STANDARD_PROFILE, 0, limits)
-                if (cmd.isSameLoadAs(base) && cmd.weightLb >= uncappedLb) null else weightLb to cmd
+                // The load in effect, untrimmed: nothing to send. A trimmed one still goes, so its notice runs.
+                if (cmd.isSameLoadAs(base) && cmd.modifierPct >= cmd.askedModifierPct) null else weightLb to cmd
             } ?: return true
             sendHandChangeLocked(picked.first, picked.second, limits)
         }
@@ -6640,6 +6646,10 @@ class SwonalRepository(
     @Volatile
     private var askedForShownLoad: WeightCommand? = null
 
+    /** The load [askedForShownLoad] held before, for a dial that still shows it (see [askedPctShown]). */
+    @Volatile
+    private var previousAskedForShownLoad: WeightCommand? = null
+
     /**
      * The modifier asked for with the load [frame] shows: what was asked when the dial was set to it and its % was
      * trimmed to fit the range's top ([Units.capModifierPct]), else the frame's own. A weight change of the lifter's
@@ -6647,7 +6657,9 @@ class SwonalRepository(
      * lift keeps the frame's (what was lifted).
      */
     private fun askedPctShown(frame: TelemetryFrame): Int =
-        askedForShownLoad?.takeIf { it.isShownBy(frame) }?.askedModifierPct ?: frame.modifierPct
+        askedForShownLoad?.takeIf { it.isShownBy(frame) }?.askedModifierPct
+            ?: previousAskedForShownLoad?.takeIf { it.isShownBy(frame) }?.askedModifierPct
+            ?: frame.modifierPct
 
     private fun tapBaseLocked(): WeightCommand? {
         val sent = lastWeightSend ?: return null

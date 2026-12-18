@@ -115,6 +115,25 @@ class LoweredLoadNoticeTest {
     }
 
     @Test
+    fun `a weight-only change after a trim, a coach target say, gets the extra back, even with a stale frame shown`() =
+        withCoachRepo(legacyWeightRange = false) {
+            start()
+            repo.setWeight(100.0, profileMode = "eccentric", modifierPct = 60, allowWhileEngaged = false)
+            awaitSent(1)
+            assertEquals(Triple(100.0, "eccentric", 0), sent().last())
+            // No mode or % given (a coach target, the overload pill): the 60% asked for the load shown.
+            repo.setWeight(95.0, allowWhileEngaged = false)
+            awaitSent(2)
+            assertEquals(Triple(95.0, "eccentric", 5), sent().last())
+            // A frame built before that send shows 100 lb at 0% again: the % asked for it is still known.
+            repo.handleLocalTelemetryFrame(TelemetryFrame(targetWeightLb = 100.0, profileMode = "eccentric", modifierPct = 0))
+            settle()
+            repo.setWeight(80.0, allowWhileEngaged = false)
+            awaitSent(3)
+            assertEquals(Triple(80.0, "eccentric", 25), sent().last())
+        }
+
+    @Test
     fun `a weight over the limit in a mode says both`() = withCoachRepo(legacyWeightRange = false) {
         start()
         repo.setWeight(185.0, profileMode = "eccentric", modifierPct = 60, allowWhileEngaged = false)

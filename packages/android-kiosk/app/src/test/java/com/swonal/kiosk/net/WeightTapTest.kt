@@ -196,6 +196,8 @@ class WeightTapTest {
         // all, never the 125 x 1.25 the grown range would allow.
         awaitSentWeights(120.0, 125.0)
         assertEquals("eccentric" to 20, lastSentMode())
+        // Nothing said: the 200 lb range by the send doesn't explain a 20% trim.
+        assertEquals(emptyList<String>(), messages())
     }
 
     @Test

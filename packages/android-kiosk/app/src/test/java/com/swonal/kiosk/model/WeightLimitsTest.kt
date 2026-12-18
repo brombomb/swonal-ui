@@ -220,6 +220,8 @@ class WeightLimitsTest {
             "68 KG is over the 45.5 KG per cable limit. Set to 45.5 KG.",
             tonal1.loweredLoadMessage(150.0, 100.0, "standard", 0, 0, "KG")
         )
+        // A trim this range doesn't explain (picked under a smaller one) isn't said against it
+        assertNull(WeightLimits(5.0, 200.0).loweredLoadMessage(125.0, 125.0, "eccentric", 25, 20, "LB"))
         // A % above the mode's own maximum isn't a trim: Eccentric's 90 is 60, sent as 60
         assertNull(tonal1.loweredLoadMessage(30.0, 30.0, "eccentric", 90, 60, "LB"))
         // Nothing lowered: nothing said (as asked, the dial's half pounds, or raised to the minimum)
