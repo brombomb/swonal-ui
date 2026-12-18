@@ -96,6 +96,13 @@ data class WeightLimits(
         return parts.takeIf { it.isNotEmpty() }?.joinToString(" ")
     }
 
+    /**
+     * The range that explains a load sized under [sizedUnderMaxLb]: this one, or that lower top when the range rose
+     * since (an owed load still goes out as first sized, never heavier), so its notice names the top that lowered it.
+     */
+    fun explainingLowering(sizedUnderMaxLb: Double): WeightLimits =
+        if (sizedUnderMaxLb < maxLb) copy(maxLb = sizedUnderMaxLb) else this
+
     private fun format(value: Double): String =
         String.format(Locale.US, "%.1f", value).removeSuffix(".0")
 

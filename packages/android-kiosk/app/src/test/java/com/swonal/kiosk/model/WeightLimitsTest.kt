@@ -134,6 +134,8 @@ class WeightLimitsTest {
         }
         // Below the top nothing changes
         assertEquals(50.5, Units.clampWeightForDynamicMode(50.5, "standard", 0, WeightLimits(5.0, 60.26)), 1e-9)
+        // A top just under a step (an older daemon's 60.29999999): the step below, never over the top itself
+        assertEquals(60.2, Units.clampWeightForDynamicMode(70.0, "standard", 0, WeightLimits(5.0, 60.29999999)), 1e-9)
         // Worked out again, a capped base stays where it is (a step's stored command, a deliverable resend)
         for (top in listOf(60.11, 60.26, 60.66, 60.71, 60.0, 60.3)) {
             val limits = WeightLimits(5.0, top)
@@ -241,8 +243,20 @@ class WeightLimitsTest {
             "68 KG is over the 45.5 KG per cable limit. Set to 45.5 KG.",
             tonal1.loweredLoadMessage(150.0, 100.0, "standard", 0, 0, "KG")
         )
-        // A load lowered under an older, smaller top (owed before a Tonal 2's /health came in): 120 isn't over 125
+        // A load lowered under an older, smaller top (owed before a Tonal 2's /health came in): 120 isn't over 125, so
+        // the current range alone says nothing ...
         assertNull(WeightLimits(5.0, 125.0).loweredLoadMessage(120.0, 100.0, "standard", 0, 0, "LB"))
+        // ... and the top it was sized under explains it (what the kiosk says when it is delivered)
+        assertEquals(
+            "120 LB is over the 100 LB per cable limit. Set to 100 LB.",
+            WeightLimits(5.0, 125.0).explainingLowering(100.0).loweredLoadMessage(120.0, 100.0, "standard", 0, 0, "LB")
+        )
+        assertEquals(
+            "Eccentric trimmed to 25% to keep the peak within 100 LB per cable.",
+            WeightLimits(5.0, 125.0).explainingLowering(100.0).loweredLoadMessage(80.0, 80.0, "eccentric", 60, 25, "LB")
+        )
+        // A range that fell since: the current one explains it
+        assertEquals(WeightLimits(5.0, 60.0), WeightLimits(5.0, 60.0).explainingLowering(100.0))
         // A trim this range doesn't explain (picked under a smaller one) isn't said against it
         assertNull(WeightLimits(5.0, 200.0).loweredLoadMessage(125.0, 125.0, "eccentric", 25, 20, "LB"))
         // A % above the mode's own maximum isn't a trim: Eccentric's 90 is 60, sent as 60

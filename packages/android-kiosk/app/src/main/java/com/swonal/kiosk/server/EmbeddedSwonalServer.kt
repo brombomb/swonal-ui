@@ -882,7 +882,9 @@ class EmbeddedSwonalServer(
                     ((raw as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull ?: return invalid("Invalid modifier_pct"))
                         .coerceIn(0, 100)
                 }
-                weightLb = repo.uiStateFlow.value.weightLimits.clamp(w!!)
+                // Within what a step can hold (5-200 lb), not the motor's range: the repository caps it there and
+                // keeps the weight asked, so the lifter is told when it goes out lower.
+                weightLb = WeightLimits.DEFAULT.clamp(w!!)
             }
             // An AUTO routine step's weight ("auto": JSON true; anything else is no AUTO step, as before): weight_lb
             // is then the step's own weight (what Auto-Adjust OFF loads, and what a kiosk without this field loads),

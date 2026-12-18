@@ -7897,6 +7897,9 @@ class StepChangeWeightOffTest {
                 withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) }
             }
             assertEquals(listOf("set_accessory:BAR!", "set_weight:60.0!"), motorLog().take(2))
+            // The 150 asked reaches the repository (the embedded server no longer caps it first), so it is said.
+            withTimeout(5_000) { while (messages.none { "per cable" in it }) delay(20) }
+            assertEquals(listOf("150 LB is over the 60 LB per cable limit. Set to 60 LB."), messages.filter { "per cable" in it })
             ws.close(1000, null)
         }
     }

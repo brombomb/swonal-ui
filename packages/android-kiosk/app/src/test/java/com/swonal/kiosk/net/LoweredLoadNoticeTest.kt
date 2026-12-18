@@ -149,6 +149,31 @@ class LoweredLoadNoticeTest {
         }
 
     @Test
+    fun `a hand change put back for no link keeps the % asked for the load still shown`() =
+        withCoachRepo(legacyWeightRange = false) {
+            start()
+            repo.setWeight(80.0, profileMode = "eccentric", modifierPct = 60, allowWhileEngaged = false)
+            awaitSent(1)
+            assertEquals(Triple(80.0, "eccentric", 25), sent().last())
+            // The link drops while a motor is expected: a modifier change of 30% is put back (80 lb at 25% still shown).
+            repo.localDaemon.stop()
+            withTimeoutOrNull(CoachRepoHarness.AWAIT_MS) { while (repo.localDaemon.connected.value) delay(10) }
+            repo.motorLinkGraceMs = 60_000L
+            repo.noteMotorLinkSeenForTest()
+            repo.setModifierPct(30)
+            assertEquals(80.0, repo.latestTelemetryFrame().targetWeightLb)
+            assertEquals(25, repo.latestTelemetryFrame().modifierPct)
+            // Back: entering 60 lb starts from the 60% asked, not the 30% put back.
+            repo.localDaemon.start()
+            withTimeoutOrNull(15_000) { while (!repo.localDaemon.connected.value) delay(20) }
+            settle()
+            val before = sent().size
+            repo.enterWeight(60.0)
+            awaitSent(before + 1)
+            assertEquals(Triple(60.0, "eccentric", 60), sent().last())
+        }
+
+    @Test
     fun `a command worked out before (a Work-In partner's 170 lb) is said with the weight it asked`() =
         withCoachRepo(legacyWeightRange = false) {
             start()
