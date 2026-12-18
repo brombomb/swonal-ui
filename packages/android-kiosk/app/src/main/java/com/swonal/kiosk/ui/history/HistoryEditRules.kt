@@ -2,6 +2,7 @@ package com.swonal.kiosk.ui.history
 
 import com.swonal.kiosk.db.history.HistoryEditStatus
 import com.swonal.kiosk.db.history.MAX_EDIT_REPS
+import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.Units
 import java.util.Locale
 import kotlin.math.floor
@@ -32,20 +33,32 @@ internal object HistoryEditRules {
     /** The small and large weight steps in the lifter's unit. */
     fun weightSteps(unit: String): Pair<Double, Double> = if (isKg(unit)) 0.5 to 2.5 else 1.0 to 5.0
 
-    /** Highest weight in the lifter's unit (200 lb, or 90.7 kg: never above 200 lb once converted). */
-    fun maxWeight(unit: String): Double =
-        if (isKg(unit)) floor(Units.MAX_WEIGHT_LB * Units.LB_TO_KG * 10.0) / 10.0 else Units.MAX_WEIGHT_LB
+    /**
+     * Highest weight in the lifter's unit (200 lb, or 90.7 kg: never above 200 lb once converted); twice that on
+     * a Smart Bar move ([bar]), whose sets show and are edited as the bar total ([BarWeight]).
+     */
+    fun maxWeight(unit: String, bar: Boolean = false): Double {
+        val f = BarWeight.factor(bar)
+        return if (isKg(unit)) floor(Units.MAX_WEIGHT_LB * f * Units.LB_TO_KG * 10.0) / 10.0 else Units.MAX_WEIGHT_LB * f
+    }
 
-    /** A stored weight in the lifter's unit, to one decimal. */
-    fun toDisplay(weightLb: Double, unit: String): Double =
-        round1(if (isKg(unit)) weightLb * Units.LB_TO_KG else weightLb)
+    /** A stored (per-arm) weight in the lifter's unit, to one decimal: the bar total on a bar move. */
+    fun toDisplay(weightLb: Double, unit: String, bar: Boolean = false): Double {
+        val shown = BarWeight.shownLb(weightLb, bar)
+        return round1(if (isKg(unit)) shown * Units.LB_TO_KG else shown)
+    }
 
-    /** A weight in the lifter's unit back to lb, to one decimal, within 0–200 lb. */
-    fun toLb(display: Double, unit: String): Double =
-        round1(if (isKg(unit)) display * Units.KG_TO_LB else display).coerceIn(0.0, Units.MAX_WEIGHT_LB)
+    /**
+     * A weight in the lifter's unit back to per-arm lb within 0–200 lb: to one decimal, or on a bar move the
+     * total to one decimal, halved (so twice the weight stored is exactly the total shown).
+     */
+    fun toLb(display: Double, unit: String, bar: Boolean = false): Double {
+        val lb = round1(if (isKg(unit)) display * Units.KG_TO_LB else display)
+        return (lb / BarWeight.factor(bar)).coerceIn(0.0, Units.MAX_WEIGHT_LB)
+    }
 
-    fun stepWeight(display: Double, delta: Double, unit: String): Double =
-        round1(display + delta).coerceIn(0.0, maxWeight(unit))
+    fun stepWeight(display: Double, delta: Double, unit: String, bar: Boolean = false): Double =
+        round1(display + delta).coerceIn(0.0, maxWeight(unit, bar))
 
     fun stepReps(reps: Int, delta: Int): Int = (reps + delta).coerceIn(1, MAX_EDIT_REPS)
 
@@ -54,8 +67,15 @@ internal object HistoryEditRules {
      * as it was, so an unchanged weight is never rewritten through a unit round trip. Null when
      * nothing changed.
      */
-    fun change(origWeightLb: Double, draftDisplay: Double, origReps: Int, draftReps: Int, unit: String): Pair<Double?, Int?>? {
-        val weight = if (draftDisplay == toDisplay(origWeightLb, unit)) null else toLb(draftDisplay, unit)
+    fun change(
+        origWeightLb: Double,
+        draftDisplay: Double,
+        origReps: Int,
+        draftReps: Int,
+        unit: String,
+        bar: Boolean = false
+    ): Pair<Double?, Int?>? {
+        val weight = if (draftDisplay == toDisplay(origWeightLb, unit, bar)) null else toLb(draftDisplay, unit, bar)
         val reps = if (draftReps == origReps) null else draftReps
         return if (weight == null && reps == null) null else weight to reps
     }

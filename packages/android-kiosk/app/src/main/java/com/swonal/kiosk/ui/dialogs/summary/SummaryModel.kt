@@ -2,6 +2,7 @@ package com.swonal.kiosk.ui.dialogs.summary
 
 import com.swonal.kiosk.db.history.ExerciseHistoryRules
 import com.swonal.kiosk.db.history.PrRule
+import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.PrHit
 import com.swonal.kiosk.model.SetLog
 import com.swonal.kiosk.model.Units
@@ -178,8 +179,14 @@ internal data class ExerciseLine(val name: String, val sets: String, val best: S
  * [sets] grouped by exercise in first-appearance order: its name, set count and best set, chosen as the
  * PR log ranks sets ([PrRule]: heaviest, then most reps; a bodyweight exercise by reps alone). [pr] when
  * one of [prHits] names the exercise. A set with no counted rep is never the best ("—" when none counts).
+ * A Smart Bar move ([isBarMove] by exercise id) shows its best set as the bar total ([BarWeight]).
  */
-internal fun exerciseBreakdown(sets: List<SetLog>, prHits: List<PrHit>, unit: String): List<ExerciseLine> {
+internal fun exerciseBreakdown(
+    sets: List<SetLog>,
+    prHits: List<PrHit>,
+    unit: String,
+    isBarMove: (String) -> Boolean = { false }
+): List<ExerciseLine> {
     val groups = LinkedHashMap<String, MutableList<SetLog>>()
     sets.forEach { set -> groups.getOrPut(set.exerciseId.ifBlank { set.exercise?.name.orEmpty() }) { ArrayList() }.add(set) }
     val prNames = prHits.map { it.exerciseName }.toSet()
@@ -192,8 +199,9 @@ internal fun exerciseBreakdown(sets: List<SetLog>, prHits: List<PrHit>, unit: St
                 best = PrRule.Best(set.weightLb, set.repsCompleted)
             }
         }
-        val bestText = best?.let { setText(it.weightLb, it.reps, bodyweight, unit) } ?: NO_BEST_SET
-        val bestSpoken = best?.let { setSpoken(it.weightLb, it.reps, bodyweight, unit) } ?: "no counted set"
+        val bar = isBarMove(group.first().exerciseId)
+        val bestText = best?.let { setText(BarWeight.shownLb(it.weightLb, bar), it.reps, bodyweight, unit) } ?: NO_BEST_SET
+        val bestSpoken = best?.let { setSpoken(BarWeight.shownLb(it.weightLb, bar), it.reps, bodyweight, unit) } ?: "no counted set"
         val pr = name in prNames
         val setCount = plural(group.size, "set", "sets")
         ExerciseLine(name, setCount, bestText, pr, "$name, $setCount, best $bestSpoken" + if (pr) ", personal record" else "")
@@ -205,21 +213,25 @@ internal data class PrCardText(val name: String, val headline: String, val unitL
 
 /**
  * [hit] as a card: "155 × 6" lb with "est. 1RM 185.8", or "15" reps for a bodyweight exercise (one of
- * [sets] of that exercise has the bodyweight accessory), which has no 1RM.
+ * [sets] of that exercise has the bodyweight accessory), which has no 1RM. A Smart Bar move (one of [sets] of
+ * that exercise is one, [isBarMove] by exercise id) shows the bar totals ([BarWeight]).
  */
-internal fun prCardText(hit: PrHit, sets: List<SetLog>, unit: String): PrCardText {
+internal fun prCardText(hit: PrHit, sets: List<SetLog>, unit: String, isBarMove: (String) -> Boolean = { false }): PrCardText {
     val bodyweight = sets.any { it.exercise?.name == hit.exerciseName && ExerciseHistoryRules.isBodyweight(it.exercise?.accessory) }
-    val spoken = "${hit.exerciseName}, new personal record, ${setSpoken(hit.weightLb, hit.reps, bodyweight, unit)}"
+    val bar = sets.any { it.exercise?.name == hit.exerciseName && isBarMove(it.exerciseId) }
+    val weight = BarWeight.shownLb(hit.weightLb, bar)
+    val spoken = "${hit.exerciseName}, new personal record, ${setSpoken(weight, hit.reps, bodyweight, unit)}"
     if (bodyweight) {
         return PrCardText(hit.exerciseName, number(hit.reps), if (hit.reps == 1) "rep" else "reps", null, spoken)
     }
-    val oneRm = Units.formatCompactWeight(hit.oneRepMaxEst, unit)
+    val oneRm = BarWeight.compact(hit.oneRepMaxEst, unit, bar)
+    val word = if (bar) "${unitWord(unit)} ${BarWeight.TOTAL_WORD}" else unitWord(unit)
     return PrCardText(
         hit.exerciseName,
-        setText(hit.weightLb, hit.reps, bodyweight = false, unit = unit),
-        unitWord(unit),
+        setText(weight, hit.reps, bodyweight = false, unit = unit),
+        word,
         "est. 1RM $oneRm",
-        "$spoken, estimated one rep max $oneRm ${unitWord(unit)}"
+        "$spoken, estimated one rep max $oneRm $word"
     )
 }
 

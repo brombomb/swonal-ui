@@ -6,6 +6,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.strength.StrengthReport
 import com.swonal.kiosk.theme.SwonalFonts
 
@@ -26,7 +27,8 @@ internal object StrengthMovesSection {
 
     /** Adds the section's views to the end of [parent], the tab's body, for [report] shown in [unit]. */
     fun addTo(parent: LinearLayout, host: HistoryHost, report: StrengthReport, unit: String) {
-        val section = StrengthMovesModel.section(report.moves, unit)
+        val exercises = host.repo.uiStateFlow.value.exercises
+        val section = StrengthMovesModel.section(report.moves, unit) { BarWeight.isBarMove(it, exercises) }
         if (section.regions.isNotEmpty() || section.notScored.isNotEmpty()) {
             parent.addView(heading(host, StrengthMovesModel.TITLE))
         }
