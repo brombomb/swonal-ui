@@ -445,8 +445,9 @@ class ServerPathLoadHoldTest {
         waitUntil("the tap sent") { weights() == listOf(20.0) }
 
         // The server's daemon link drops and comes back to a daemon at 50 lb, behind the same socket.
-        fake.weightLb.set(50.0)
         fake.socket!!.send("""{"type":"daemon_status","connected":false}""")
+        waitUntil("the daemon link shown down") { !repo.uiStateFlow.value.daemonConnected }
+        fake.weightLb.set(50.0)
         fake.socket!!.send("""{"type":"daemon_status","connected":true}""")
         waitUntil("the new daemon's load shown") {
             repo.uiStateFlow.value.daemonConnected && repo.latestTelemetryFrame().targetWeightLb == 50.0

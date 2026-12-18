@@ -212,20 +212,22 @@ class WeightTapTest {
     }
 
     @Test
-    fun `a tap never steps from a send in an experimental mode turned off since`() = withCoachRepo {
+    fun `a tap steps from a send in an experimental mode turned off since in Standard, never refused`() = withCoachRepo {
         repo.tapBaseSettleMs = STALE_FOR_THIS_TEST_MS
         assertTrue(repo.setExperimentalModesEnabled(true))
         settle()
         startAt(15.0, mode = "bell_eccentric", pct = 25)
         repo.stepWeight(5.0)
         awaitSentWeights(20.0)
-        // Another client's 50 lb Standard, then experimental modes turned off: Standard is shown, so nothing is resent.
+        // A 50 lb Standard frame (built before that send, or another client's), then experimental modes turned off:
+        // Standard is shown, so nothing is resent. +5 goes from the 20 lb sent, in Standard: 25, not 55.
         frame(50.0)
         assertTrue(repo.setExperimentalModesEnabled(false))
         settle()
         clear()
         repo.stepWeight(5.0)
-        awaitSentWeights(55.0)
+        awaitSentWeights(25.0)
+        assertEquals("standard", repo.latestTelemetryFrame().profileMode)
         assertEquals(emptyList<String>(), messages())
     }
 
