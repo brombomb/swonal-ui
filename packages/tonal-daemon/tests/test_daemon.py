@@ -14905,6 +14905,143 @@ async def test_disengage_and_confirm_stays_in_fault_until_confirmed_and_on_cance
         await _stop_loop_if_running(bridge)
 
 
+async def test_disengage_and_confirm_keeps_the_weight_possibly_on_until_its_commit(
+    monkeypatch, tmp_path
+):
+    """CodeRabbit round 4 on #315: the board confirms off, but another command holds the command
+    lock, and a WEIGHT OFF queued for it ahead of the confirmation's commit runs first. Its write
+    returning is no latch reading, and no sample after it arrives: the confirmation reports
+    False, and the weight must still count as possibly on (FAULT, weight_enabled True), not off.
+    The WEIGHT OFF itself still goes out."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = _hw_bridge(ctrl, tmp_path)
+    await bridge.initialize()
+    weight_off = None
+    try:
+        await bridge.enable_resistance()
+        real_wait = bridge._wait_for_board_resistance_off
+
+        async def confirmed_then_weight_off_queued(*args, **kwargs):
+            nonlocal weight_off
+            await real_wait(*args, **kwargs)  # the board confirmed off
+            ctrl.sends_samples = False  # nothing confirms a newer write
+            await bridge._cmd_lock.acquire()  # another command (e.g. a profile write) holds it
+            weight_off = asyncio.ensure_future(bridge.disable_resistance())
+            for _ in range(5):
+                await asyncio.sleep(0)  # the WEIGHT OFF takes its place in the lock's queue
+            # The command ends once the confirmation has queued for the lock behind it.
+            asyncio.get_event_loop().call_soon(bridge._cmd_lock.release)
+
+        monkeypatch.setattr(
+            bridge, "_wait_for_board_resistance_off", confirmed_then_weight_off_queued
+        )
+        mark = len(log)
+        confirmed = await asyncio.wait_for(bridge.disengage_and_confirm(), 5.0)
+        await asyncio.wait_for(weight_off, 2.0)
+        assert _motor_writes(log, "ctrl", mark) == ["disable_resistance"] * 2
+        assert confirmed is False
+        assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is True
+    finally:
+        await _finish_task(weight_off)
+        await _stop_loop_if_running(bridge)
+
+
+async def test_disengage_and_confirm_cancelled_while_waiting_to_commit_stays_possibly_on(
+    monkeypatch, tmp_path
+):
+    """CodeRabbit round 4 on #315: cancelled after the board confirmed off, while the commit
+    waits for the command lock: FAULT with weight_enabled True, and the switch's marker is gone
+    (a later WEIGHT OFF reports as usual)."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = _hw_bridge(ctrl, tmp_path)
+    await bridge.initialize()
+    task = None
+    try:
+        await bridge.enable_resistance()
+        real_wait = bridge._wait_for_board_resistance_off
+        confirmed_off = asyncio.Event()
+
+        async def confirmed_then_lock_taken(*args, **kwargs):
+            await real_wait(*args, **kwargs)
+            await bridge._cmd_lock.acquire()  # another command holds it
+            confirmed_off.set()
+
+        monkeypatch.setattr(bridge, "_wait_for_board_resistance_off", confirmed_then_lock_taken)
+        task = asyncio.ensure_future(bridge.disengage_and_confirm())
+        await asyncio.wait_for(confirmed_off.wait(), 5.0)
+        for _ in range(5):
+            await asyncio.sleep(0)  # the commit queues for the lock
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is True
+        assert bridge._switch_confirming_ctrl is None
+    finally:
+        if bridge._cmd_lock.locked():
+            bridge._cmd_lock.release()
+        await _finish_task(task)
+        await _stop_loop_if_running(bridge)
+
+
+@pytest.mark.parametrize("before", ["recent_stop", "stop_in_flight"])
+async def test_failsafe_fault_during_a_switch_confirmation_counts_whether_or_not_it_dispatches(
+    monkeypatch, tmp_path, before
+):
+    """CodeRabbit round 4 on #315: the telemetry-loop fail-safe crosses its threshold while a mode
+    switch's disengage_and_confirm(), begun outside FAULT, holds its provisional FAULT. Its last
+    stop went out just before, inside the retry interval, which on its own held this tick's stop
+    back; or a loop stop is still in flight, so this tick dispatches none at all. That FAULT is
+    the fail-safe's own decision: the switch must not clear it when the board confirms off, so the
+    confirmation reports False and the bridge stays in FAULT with the weight possibly on, also
+    once the ticks recover. As for a held press's provisional FAULT, it is a new FAULT, not a
+    retry: with no stop in flight its stop goes out now."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = _hw_bridge(ctrl, tmp_path)
+    await bridge.initialize()
+    await _stop_loop(bridge)  # drive the fail-safe by hand
+    try:
+        await bridge.enable_resistance()
+        assert bridge.state == "ACTIVE_WEIGHT_ON"
+        real_wait = bridge._wait_for_board_resistance_off
+        dispatched: list = []
+
+        async def failsafe_then_wait(*args, **kwargs):
+            now = time.monotonic()
+            bridge._loop_errors_since = now - motor_bridge_mod.TELEMETRY_LOOP_FAULT_SEC - 1.0
+            bridge._loop_fault_disengage_at = now  # its last stop went out just now
+            in_flight = asyncio.get_event_loop().create_future()
+            if before == "stop_in_flight":
+                bridge._loop_stop_task = in_flight  # one loop stop at a time
+            try:
+                await bridge._telemetry_loop_failsafe(TypeError("frame build failed"), now)
+            finally:
+                if bridge._loop_stop_task is in_flight:
+                    bridge._loop_stop_task = None
+            dispatched.append(bridge._loop_stop_task is not None)
+            return await real_wait(*args, **kwargs)
+
+        monkeypatch.setattr(bridge, "_wait_for_board_resistance_off", failsafe_then_wait)
+        confirmed = await asyncio.wait_for(bridge.disengage_and_confirm(), 5.0)
+        assert dispatched == [before == "recent_stop"]
+        assert confirmed is False
+        assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is True
+        await asyncio.wait_for(bridge._settle_loop_stop(), 3.0)
+        bridge._end_loop_error_streak(recovered=True)  # the ticks recover
+        assert bridge.state == "FAULT"
+    finally:
+        bridge._loop_errors_since = None
+        await _stop_loop(bridge)
+
+
 async def test_held_engages_refused_before_waiting_for_cmd_lock(monkeypatch, tmp_path):
     """CodeRabbit #3 on #315: enable_resistance() and non-button toggle_resistance() refuse
     with ModeSwitchEngageRefused before waiting for _cmd_lock."""
