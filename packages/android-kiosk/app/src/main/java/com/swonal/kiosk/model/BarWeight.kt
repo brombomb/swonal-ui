@@ -79,6 +79,32 @@ object BarWeight {
         return next
     }
 
+    /**
+     * The per-arm lb a routine step saves from [displayWeight], the weight the builder shows (in [unit]; the bar
+     * total on a bar move). Not a bar move: exactly [Units.routineStepWeightLbToSave]. A bar move: [savedPerArmLb]
+     * (the step's saved weight, null for a new one) while the builder still shows it as it did when it opened,
+     * else [perArmFromShown] within the default range.
+     */
+    fun routineStepPerArmToSave(displayWeight: Double, unit: String, savedPerArmLb: Double?, bar: Boolean): Double {
+        if (!bar) return Units.routineStepWeightLbToSave(displayWeight, unit, savedPerArmLb)
+        return if (savedPerArmLb != null && Units.formatDisplayWeight(shownLb(savedPerArmLb, true), unit) == displayWeight) {
+            savedPerArmLb
+        } else {
+            perArmFromShown(displayWeight, unit, true)
+        }
+    }
+
+    /**
+     * What a routine builder shows after [displayWeight] (in [unit]) moves from a step that was ([fromBar]) or
+     * wasn't a bar move to one that is ([toBar]) or isn't: the same per-arm weight, shown the new way. A total
+     * typed for a bar move never becomes a handle move's per-arm number, which would save twice the load.
+     */
+    fun redisplayForMove(displayWeight: Double, unit: String, savedPerArmLb: Double?, fromBar: Boolean, toBar: Boolean): Double {
+        if (fromBar == toBar) return displayWeight
+        val perArm = routineStepPerArmToSave(displayWeight, unit, savedPerArmLb, fromBar)
+        return Units.formatDisplayWeight(shownLb(perArm, toBar), unit)
+    }
+
     /** The range to offer in shown numbers: twice the per-arm range on a bar move. */
     fun shownLimits(limits: WeightLimits, bar: Boolean): WeightLimits = if (bar) limits.barTotal else limits
 

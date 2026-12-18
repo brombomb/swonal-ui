@@ -149,6 +149,50 @@ class BarWeightTest {
         assertEquals(40.0, BarWeight.perArmFromShown(BarWeight.shownLb(asBar, false), "LB", false))
     }
 
+    // --- routine builder ----------------------------------------------------------------------
+
+    @Test
+    fun `a routine step on a bar move saves half the total shown, and keeps an unchanged saved weight`() {
+        assertEquals(40.0, BarWeight.routineStepPerArmToSave(80.0, "LB", null, bar = true))
+        assertEquals(40.5, BarWeight.routineStepPerArmToSave(81.0, "LB", null, bar = true))
+        // Shown as the builder opened it: kept exactly, even off the 0.5 grid.
+        assertEquals(20.25, BarWeight.routineStepPerArmToSave(40.5, "LB", 20.25, bar = true))
+        // kg: 0.5 kg display rounding never moves a weight nobody changed.
+        val saved = 22.5
+        val shownKg = Units.formatDisplayWeight(BarWeight.shownLb(saved, true), "KG")
+        assertEquals(saved, BarWeight.routineStepPerArmToSave(shownKg, "KG", saved, bar = true))
+    }
+
+    @Test
+    fun `SAFETY a non-bar routine step saves exactly as before`() {
+        for (v in halfSteps(5.0, 200.0)) {
+            for (saved in listOf(null, v, 20.25)) {
+                for (unit in listOf("LB", "KG")) {
+                    assertEquals(
+                        Units.routineStepWeightLbToSave(v, unit, saved),
+                        BarWeight.routineStepPerArmToSave(v, unit, saved, bar = false)
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `SAFETY changing a routine step's move keeps its per-arm weight, never doubling it`() {
+        // 80 lb total on a deadlift step, the step changed to a handle move: 40 per arm, shown 40 (not 80).
+        val toHandles = BarWeight.redisplayForMove(80.0, "LB", null, fromBar = true, toBar = false)
+        assertEquals(40.0, toHandles)
+        assertEquals(40.0, BarWeight.routineStepPerArmToSave(toHandles, "LB", null, bar = false))
+        // 40 per arm on a handle move, changed to a bar move: shown as 80 total, still 40 per arm.
+        val toBar = BarWeight.redisplayForMove(40.0, "LB", null, fromBar = false, toBar = true)
+        assertEquals(80.0, toBar)
+        assertEquals(40.0, BarWeight.routineStepPerArmToSave(toBar, "LB", null, bar = true))
+        // A saved weight survives the round trip.
+        val there = BarWeight.redisplayForMove(Units.formatDisplayWeight(20.25, "LB"), "LB", 20.25, fromBar = false, toBar = true)
+        assertEquals(20.25, BarWeight.routineStepPerArmToSave(there, "LB", 20.25, bar = true))
+        assertEquals(55.5, BarWeight.redisplayForMove(55.5, "LB", null, fromBar = true, toBar = true))
+    }
+
     // --- steps --------------------------------------------------------------------------------
 
     @Test

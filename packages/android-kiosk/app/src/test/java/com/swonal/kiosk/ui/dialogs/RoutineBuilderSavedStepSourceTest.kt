@@ -9,7 +9,8 @@ import java.io.File
 /**
  * Unit tests can't show the routine builder, so these guard its source: a saved step opens with
  * its saved lb and the % the motor command applies, and the save sends canonical lb through
- * [com.swonal.kiosk.model.Units.routineStepWeightLbToSave] (RoutineStepWeightTest covers it).
+ * [com.swonal.kiosk.model.BarWeight.routineStepPerArmToSave], which is
+ * [com.swonal.kiosk.model.Units.routineStepWeightLbToSave] off bar moves (RoutineStepWeightTest, BarWeightTest).
  */
 class RoutineBuilderSavedStepSourceTest {
 
@@ -31,7 +32,7 @@ class RoutineBuilderSavedStepSourceTest {
     fun `save sends each fixed weight in canonical lb`() {
         assertTrue(
             source.contains(
-                "Units.routineStepWeightLbToSave(item.targetWeightDisplay, unit, item.savedWeightLb)"
+                "BarWeight.routineStepPerArmToSave(item.targetWeightDisplay, unit, item.savedWeightLb, isBarMove(item.exerciseId))"
             )
         )
         assertTrue(source.contains("private const val CANONICAL_UNIT = \"LB\""))

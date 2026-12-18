@@ -18,6 +18,7 @@ import androidx.lifecycle.lifecycleScope
 import com.swonal.kiosk.R
 import com.swonal.kiosk.model.Accessories
 import com.swonal.kiosk.model.AutoAdjust
+import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.RestTimerSettings
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.Units
@@ -114,7 +115,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                             exerciseId = item.exerciseId,
                             sets = item.sets,
                             targetReps = item.targetReps,
-                            targetWeightDisplay = Units.formatDisplayWeight(item.targetWeightLb, unit),
+                            targetWeightDisplay = shownWeight(item.targetWeightLb, item.exerciseId, unit),
                             savedWeightLb = item.targetWeightLb,
                             mode = item.mode,
                             // What the motor command applies: a % saved above the mode's cap by
@@ -136,8 +137,8 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                     mutableListOf(
                         DraftItem(
                             exerciseId = firstEx,
-                            targetWeightDisplay = Units.formatDisplayWeight(
-                                repo.uiStateFlow.value.weightLimits.clamp(AutoAdjust.FIXED_DEFAULT_WEIGHT_LB), unit
+                            targetWeightDisplay = shownWeight(
+                                repo.uiStateFlow.value.weightLimits.clamp(AutoAdjust.FIXED_DEFAULT_WEIGHT_LB), firstEx, unit
                             ),
                             autoWeight = repo.uiStateFlow.value.autoAdjustWeights
                         )
@@ -203,8 +204,8 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                     mutableListOf(
                         DraftItem(
                             exerciseId = defaultEx,
-                            targetWeightDisplay = Units.formatDisplayWeight(
-                                repo.uiStateFlow.value.weightLimits.clamp(AutoAdjust.FIXED_DEFAULT_WEIGHT_LB), unit
+                            targetWeightDisplay = shownWeight(
+                                repo.uiStateFlow.value.weightLimits.clamp(AutoAdjust.FIXED_DEFAULT_WEIGHT_LB), defaultEx, unit
                             ),
                             autoWeight = repo.uiStateFlow.value.autoAdjustWeights
                         )
@@ -392,6 +393,11 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                 }
                 nameRow.addView(makePillButton(exName) {
                     pickExercise { chosenId ->
+                        // Same per-arm weight on the new move, shown as a bar total or not ([BarWeight]).
+                        item.targetWeightDisplay = BarWeight.redisplayForMove(
+                            item.targetWeightDisplay, draftUnit, item.savedWeightLb,
+                            fromBar = isBarMove(item.exerciseId), toBar = isBarMove(chosenId)
+                        )
                         item.exerciseId = chosenId
                         renderBlocks()
                     }
@@ -438,7 +444,8 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                     layoutParams = LinearLayout.LayoutParams(0, paramHeight, 1f).apply { marginEnd = dp(4) }
                 })
                 val weightLabel =
-                    if (item.autoWeight) "AUTO" else "${RoutineStepKeypad.formatDisplay(item.targetWeightDisplay)} $unit"
+                    if (item.autoWeight) "AUTO"
+                    else "${RoutineStepKeypad.formatDisplay(item.targetWeightDisplay)} ${BarWeight.unitLabel(unit, isBarMove(item.exerciseId))}"
                 paramsRow.addView(makeStepperButton(weightLabel, typeNumberDescription("Weight", weightLabel)) {
                     openKeypad(RoutineStepField.WEIGHT, bIdx, iIdx, item, exName)
                 }.apply {
@@ -489,8 +496,8 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                     pickExercise { chosenId ->
                         blk.items += DraftItem(
                             exerciseId = chosenId,
-                            targetWeightDisplay = Units.formatDisplayWeight(
-                                repo.uiStateFlow.value.weightLimits.clamp(AutoAdjust.FIXED_DEFAULT_WEIGHT_LB), unit
+                            targetWeightDisplay = shownWeight(
+                                repo.uiStateFlow.value.weightLimits.clamp(AutoAdjust.FIXED_DEFAULT_WEIGHT_LB), chosenId, unit
                             ),
                             autoWeight = repo.uiStateFlow.value.autoAdjustWeights
                         )
@@ -558,7 +565,8 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
             unit = draftUnit,
             value = value,
             auto = item?.autoWeight == true,
-            offerAuto = repo.uiStateFlow.value.autoAdjustWeights
+            offerAuto = repo.uiStateFlow.value.autoAdjustWeights,
+            barTotal = item != null && isBarMove(item.exerciseId)
         ).showNow(fm, RoutineStepKeypadDialog.TAG)
     }
 
@@ -597,7 +605,12 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                 RoutineStepField.WEIGHT -> {
                     // AUTO keeps the step's weight; a number makes the step fixed at it.
                     step.autoWeight = result.auto
-                    if (!result.auto) step.targetWeightDisplay = result.value
+                    // On a bar move the total typed shows as it saves: rounded down to the per-arm 0.5 lb grid.
+                    if (!result.auto) step.targetWeightDisplay = if (isBarMove(step.exerciseId)) {
+                        shownWeight(BarWeight.perArmFromShown(result.value, draftUnit, true), step.exerciseId, draftUnit)
+                    } else {
+                        result.value
+                    }
                 }
                 RoutineStepField.REST -> Unit // handled above
             }
@@ -646,6 +659,13 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
             contentDescription = "Accessory: $label. Tap to change."
         }
     }
+
+    /** Whether [exerciseId] is a Smart Bar move ([BarWeight]): its weights show and are typed as bar totals. */
+    private fun isBarMove(exerciseId: String): Boolean = BarWeight.isBarMove(exerciseId, repo.uiStateFlow.value.exercises)
+
+    /** [perArmLb] as the builder shows it for [exerciseId] in [unit]: the bar total on a bar move. */
+    private fun shownWeight(perArmLb: Double, exerciseId: String, unit: String): Double =
+        Units.formatDisplayWeight(BarWeight.shownLb(perArmLb, isBarMove(exerciseId)), unit)
 
     private fun pickExercise(onChosen: (String) -> Unit) {
         val exercises = repo.uiStateFlow.value.exercises
@@ -721,7 +741,8 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                     targetWeightLb = if (item.autoWeight) {
                         AutoAdjust.FIXED_DEFAULT_WEIGHT_LB
                     } else {
-                        Units.routineStepWeightLbToSave(item.targetWeightDisplay, unit, item.savedWeightLb)
+                        // Per arm: half the total shown on a bar move ([BarWeight]).
+                        BarWeight.routineStepPerArmToSave(item.targetWeightDisplay, unit, item.savedWeightLb, isBarMove(item.exerciseId))
                     },
                     accessory = Accessories.normalize(item.accessory),
                     autoWeight = item.autoWeight
