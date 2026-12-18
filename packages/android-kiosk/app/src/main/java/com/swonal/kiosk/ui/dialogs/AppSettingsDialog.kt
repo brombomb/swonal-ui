@@ -179,7 +179,8 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         tabBar.setBackgroundColor(p.bgDialog)
         tabDivider.setBackgroundColor(p.borderSubtle)
         renderTabs()
-        renderBody()
+        // A theme pack, theme or accent tap redraws the page: keep a half-typed new lifter.
+        renderBodyKeepingDrafts()
     }
 
     /** The Default Accessory row on screen: its profile, label, shown value and saves in flight. */
@@ -229,17 +230,22 @@ open class AppSettingsDialog : BaseSwonalDialog() {
     private var addNameInput: android.widget.EditText? = null
     private var addColorInput: android.widget.EditText? = null
 
+    /** [renderBody], with the Add Household Lifter name and color typed so far put back in the new inputs. */
+    private fun renderBodyKeepingDrafts() {
+        val nameDraft = addNameInput?.text?.toString()
+        val colorDraft = addColorInput?.text?.toString()
+        renderBody()
+        nameDraft?.let { addNameInput?.setText(it) }
+        colorDraft?.let { addColorInput?.setText(it) }
+    }
+
     /** Shows the saved default for the row's profile, unless the row's own save is still running. */
     private fun syncAccessoryRow(st: com.swonal.kiosk.net.KioskUiState) {
         val row = accessoryRow ?: return
         // A lifter switch landed after this card was drawn: redraw it for the new lifter (the
         // repository refuses saves from the stale card meanwhile).
         if (row.userId != st.activeUser?.id) {
-            val nameDraft = addNameInput?.text?.toString()
-            val colorDraft = addColorInput?.text?.toString()
-            renderBody()
-            nameDraft?.let { addNameInput?.setText(it) }
-            colorDraft?.let { addColorInput?.setText(it) }
+            renderBodyKeepingDrafts()
             return
         }
         if (row.saving > 0) return

@@ -62,6 +62,10 @@ class MusicPickerDialog : BaseSwonalDialog() {
     private val tracksCache = mutableMapOf<String, List<MusicTrack>>()
     private val trackErrors = mutableMapOf<String, String>()
     private lateinit var bodyContainer: LinearLayout
+    private lateinit var root: LinearLayout
+
+    /** The theme (mode, accent, pack) the picker's card and header were drawn with. */
+    private var chromeThemeKey: Triple<String, String, String>? = null
 
     // The device volume widgets of the current body (rebuilt with it), kept in step with the controller.
     private var devVolSeek: SeekBar? = null
@@ -75,7 +79,8 @@ class MusicPickerDialog : BaseSwonalDialog() {
         container: ViewGroup?,
         savedInstanceState: Bundle?
     ): View {
-        val root = createCardRoot(18)
+        chromeThemeKey = repo.uiStateFlow.value.let { Triple(it.activeThemeMode, it.activeAccentHex, it.activeThemePackId) }
+        root = createCardRoot(18)
         root.addView(createDialogHeader("Speakers & Playlists"))
 
         bodyContainer = LinearLayout(requireContext()).apply {
@@ -114,11 +119,24 @@ class MusicPickerDialog : BaseSwonalDialog() {
                             trackErrors.clear()
                             expandedPlaylistId = null
                         }
+                        renderChrome(Triple(slice.themeMode, slice.accentHex, slice.themePackId))
                         renderBody(slice)
                     }
             }
         }
         return root
+    }
+
+    /**
+     * A lifter switch (on the Companion, say) can change the theme while the picker is open: the card and
+     * its header are redrawn with the body, so the picker doesn't show two themes at once.
+     */
+    private fun renderChrome(themeKey: Triple<String, String, String>) {
+        if (!isAdded || themeKey == chromeThemeKey) return
+        chromeThemeKey = themeKey
+        root.background = palette.dialogCardDrawable(resources.displayMetrics.density, 20f)
+        root.removeViewAt(0)
+        root.addView(createDialogHeader("Speakers & Playlists"), 0)
     }
 
     /**
