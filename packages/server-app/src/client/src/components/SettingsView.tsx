@@ -68,14 +68,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
 
   const accentTextColor = getContrastTextColor(activeUser?.accentColor ?? '#00F0FF');
 
-  type SettingsTab = 'users' | 'friends' | 'ai' | 'network' | 'security';
+  type SettingsTab = 'profiles' | 'ai' | 'network' | 'exercises' | 'friends' | 'admin';
 
   const [activeTab, setActiveTab] = useState<SettingsTab>(() => {
     const params = new URLSearchParams(window.location.search);
-    const tab = params.get('tab') as SettingsTab;
-    if (['users', 'friends', 'ai', 'network', 'security'].includes(tab)) return tab;
-    return 'users';
+    const raw = params.get('tab');
+    if (raw === 'users' || raw === 'profiles') return 'profiles';
+    if (raw === 'security' || raw === 'admin') return 'admin';
+    if (raw && ['ai', 'network', 'exercises', 'friends'].includes(raw)) return raw as SettingsTab;
+    return 'profiles';
   });
+
+  const [exerciseSearch, setExerciseSearch] = useState('');
+  const [exerciseMuscleFilter, setExerciseMuscleFilter] = useState('All');
+  const [mediaDraftById, setMediaDraftById] = useState<Record<string, string>>({});
+  const [mediaSaveMsg, setMediaSaveMsg] = useState<string | null>(null);
 
   const handleTabChange = (tab: SettingsTab) => {
     setActiveTab(tab);
@@ -950,11 +957,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
         <div className="max-w-3xl mx-auto flex items-center gap-1.5 overflow-x-auto no-scrollbar">
           {(
             [
-              { id: 'users', label: 'Users', icon: Users },
-              { id: 'friends', label: 'Swocial', icon: Share2 },
-              { id: 'ai', label: isSyncHub ? 'MCP' : 'AI', icon: isSyncHub ? Server : Bot },
+              { id: 'profiles', label: 'Profiles', icon: Users },
+              { id: 'ai', label: 'AI Coach', icon: Bot },
               { id: 'network', label: 'Network', icon: Globe },
-              { id: 'security', label: 'Security', icon: ShieldCheck },
+              { id: 'exercises', label: 'Exercises', icon: Dumbbell },
+              { id: 'friends', label: 'Swocial', icon: Share2 },
+              { id: 'admin', label: 'Admin', icon: Wrench },
             ] as const
           ).map((tab) => {
             const Icon = tab.icon;
@@ -988,8 +996,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
       </nav>
 
       <main className="relative z-10 max-w-3xl mx-auto px-4 pt-6 space-y-6">
-        {/* USERS TAB */}
-        {activeTab === 'users' && (
+        {/* PROFILES TAB */}
+        {activeTab === 'profiles' && (
           <div className="space-y-6">
             <section className="surface-card rounded-3xl p-6 space-y-4">
             <div className="flex items-center gap-2.5">
@@ -2349,13 +2357,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
             </div>
           )}
         </section>
-          </div>
-        )}
 
-        {/* SECURITY TAB */}
-        {activeTab === 'security' && (
-          <>
-            {/* 7. Security & Internet Access Lock */}
+            {/* Security & Internet Access Lock (aligned with Kiosk Network tab) */}
         <section className="surface-card rounded-3xl p-6 space-y-4">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
@@ -2503,8 +2506,114 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
 
           {authMsg && <p className="text-xs font-bold text-emerald-400">{authMsg}</p>}
         </section>
+          </div>
+        )}
 
-            {/* 5. Session Data & Backups */}
+        {/* EXERCISES TAB (1:1 with Kiosk Exercises tab; form media managed on Server) */}
+        {activeTab === 'exercises' && (
+          <section className="surface-card rounded-3xl p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <Dumbbell size={22} style={{ color: 'var(--accent-primary)' }} />
+                <div>
+                  <h2 className="text-xl font-black">Exercise Catalog &amp; Form Media ({exercises.length})</h2>
+                  <p className="text-xs opacity-70">
+                    Configure form demo media URLs here — paired kiosks sync media automatically.
+                  </p>
+                </div>
+              </div>
+              <a
+                href="/admin"
+                className="elevated-pill px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 hover:opacity-90"
+              >
+                <Plus size={14} style={{ color: 'var(--accent-primary)' }} />
+                <span>Add Custom Exercise</span>
+              </a>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={exerciseSearch}
+                onChange={(e) => setExerciseSearch(e.target.value)}
+                placeholder="Search exercises…"
+                className="flex-1 min-w-[200px] elevated-pill px-3.5 py-2 rounded-xl text-xs outline-none"
+              />
+              <select
+                value={exerciseMuscleFilter}
+                onChange={(e) => setExerciseMuscleFilter(e.target.value)}
+                className="elevated-pill px-3 py-2 rounded-xl text-xs font-bold"
+              >
+                <option value="All">All Muscles</option>
+                {Array.from(new Set(exercises.map((e) => e.muscleGroup))).sort().map((m) => (
+                  <option key={m} value={m}>{m}</option>
+                ))}
+              </select>
+            </div>
+
+            {mediaSaveMsg && <p className="text-xs font-bold text-emerald-400">{mediaSaveMsg}</p>}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[60vh] overflow-y-auto pr-1">
+              {exercises
+                .filter((ex) => {
+                  const q = exerciseSearch.trim().toLowerCase();
+                  return (
+                    (exerciseMuscleFilter === 'All' || ex.muscleGroup === exerciseMuscleFilter) &&
+                    (!q || ex.name.toLowerCase().includes(q) || ex.muscleGroup.toLowerCase().includes(q))
+                  );
+                })
+                .map((ex) => {
+                  const draft = mediaDraftById[ex.id] ?? ex.mediaUrl ?? '';
+                  return (
+                    <div key={ex.id} className="elevated-pill rounded-2xl p-3 space-y-2">
+                      <div className="min-w-0">
+                        <p className="font-extrabold text-sm truncate">{ex.name}</p>
+                        <p className="text-[11px] opacity-70 truncate">
+                          {ex.muscleGroup} · {ex.accessory}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={draft}
+                          onChange={(e) =>
+                            setMediaDraftById((prev) => ({ ...prev, [ex.id]: e.target.value }))
+                          }
+                          placeholder="/media/demo.mp4 or https://…"
+                          className="flex-1 min-w-0 surface-card px-2.5 py-1.5 rounded-lg text-xs outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const nextUrl = draft.trim() || null;
+                            const resp = await fetch(`/api/exercises/${encodeURIComponent(ex.id)}/media`, {
+                              method: 'PATCH',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({ mediaUrl: nextUrl }),
+                            });
+                            if (resp.ok) {
+                              setMediaSaveMsg(`Updated media for ${ex.name}`);
+                              void refreshBootstrap();
+                              setTimeout(() => setMediaSaveMsg(null), 3000);
+                            }
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg text-xs font-bold shrink-0"
+                          style={{ backgroundColor: 'var(--accent-primary)', color: accentTextColor }}
+                        >
+                          Save
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+            </div>
+          </section>
+        )}
+
+        {/* ADMIN TAB (1:1 with Kiosk Admin & System tab) */}
+        {activeTab === 'admin' && (
+          <div className="space-y-6">
+            {/* Session Data & Backups */}
         <section className="surface-card rounded-3xl p-6 space-y-3">
           <div className="flex items-center gap-2.5">
             <Database size={22} style={{ color: 'var(--accent-primary)' }} />
@@ -2535,7 +2644,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
             </a>
           </div>
         </section>
-          </>
+
+        <section className="surface-card rounded-3xl p-6 space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <Wrench size={22} style={{ color: 'var(--accent-primary)' }} />
+              <div>
+                <h2 className="text-xl font-black">Hardware Admin, Calibration &amp; Experimental Modes</h2>
+                <p className="text-xs opacity-70">
+                  Manage experimental firmware resistance curves, cable calibration, and custom exercise definitions.
+                </p>
+              </div>
+            </div>
+            <a
+              href="/admin"
+              className="px-4 py-2.5 rounded-xl font-black text-xs shrink-0"
+              style={{ backgroundColor: 'var(--accent-primary)', color: accentTextColor }}
+            >
+              Open Hardware Admin →
+            </a>
+          </div>
+        </section>
+          </div>
         )}
       
       </main>

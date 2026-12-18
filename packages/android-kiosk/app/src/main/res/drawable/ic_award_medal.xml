@@ -1,8 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Award medal for the celebration overlay: flat disc with a star on a two-strap ribbon.
-     Drawn in greys only: the overlay multiplies it by the theme's award gold (AwardColors.GOLD), so
-     white comes out gold and each grey a darker shade of it. The overlay rasterizes it once into a
-     bitmap and shines the disc (center 12,15; face radius 6.5): keep the disc there if redrawn. -->
+<!-- Award medal: flat disc with a star on a two-strap ribbon, drawn in greys only.
+     Three users, two treatments:
+     - the History calendar's award days (CalendarAwardMedals) multiply it by the award gold ink, so
+       white comes out gold and each grey a darker shade of it;
+     - the workout summary's awards (AwardsSummaryCard, SummaryViews) tint it flat to one colour, so
+       there only its silhouette reads.
+     Check all three if it is redrawn. (The award pop-up draws its own medal: ic_award_medal_disc and
+     ic_award_ribbon.) -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"

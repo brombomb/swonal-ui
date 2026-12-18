@@ -6,6 +6,7 @@ import {
   heldButtonEngageNotice,
   missedDaemonLinkDrop,
   OFF_TONAL_STEP_NOTICE,
+  MODE_SWITCH_IN_PROGRESS_NOTICE,
   sessionEndClearsDeclaration,
   STEP_LOAD_PENDING_FALLBACK,
   UNSAVED_CLEAR,
@@ -1074,8 +1075,18 @@ describe('heldButtonEngageNotice', () => {
     }
   });
 
+  it('shows a held MODE_SWITCH_IN_PROGRESS press as a notice of its own, not the daemon\'s log message', () => {
+    expect(
+      heldButtonEngageNotice(
+        { reason: 'MODE_SWITCH_IN_PROGRESS', message: 'Refused: mode switch to Custom in progress; …' },
+        'BAR'
+      )
+    ).toBe(MODE_SWITCH_IN_PROGRESS_NOTICE);
+    expect(heldButtonEngageNotice({ reason: 'MODE_SWITCH_IN_PROGRESS' }, null)).toBe(MODE_SWITCH_IN_PROGRESS_NOTICE);
+  });
+
   it('leaves real cutouts to the cutout banner', () => {
-    for (const reason of ['BAR_TILT_CUTOUT', 'SAFETY_CUTOUT', 'INACTIVITY_CUTOUT', undefined]) {
+    for (const reason of ['BAR_TILT_CUTOUT', 'SAFETY_CUTOUT', 'INACTIVITY_CUTOUT', 'UNCOMMANDED_HARDWARE_ENGAGE', undefined]) {
       expect(heldButtonEngageNotice({ reason, message: 'cut' }, 'BAR')).toBeNull();
     }
   });

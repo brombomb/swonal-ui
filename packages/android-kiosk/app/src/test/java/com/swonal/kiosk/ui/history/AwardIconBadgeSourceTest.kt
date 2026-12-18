@@ -144,8 +144,12 @@ class AwardIconBadgeSourceTest {
     @Test
     fun `the celebration draws the icon but never announces it`() {
         val overlay = source("PrCelebrationOverlay.kt")
-        val fit = body(overlay, "private fun fitTitle(")
-        assertTrue(fit.contains("val lead = prefix + award.iconPrefix"))
+        // The top award's icon sits in the medal or its badge, and the next one's in the "+K more" badge:
+        // drawn, never part of the title text.
+        assertTrue(body(overlay, "private fun layoutFor(").contains("awardIcon = award.icon"))
+        assertTrue(body(overlay, "private fun drawMedal(").contains("canvas.drawText(awardIcon, "))
+        assertTrue(body(overlay, "private fun layoutAwardCard(").contains("moreIcon = if (moreText.isEmpty()) \"\" else award.moreIcon"))
+        assertEquals(2, Regex("""TextUtils\.ellipsize\(award\.title, """).findAll(overlay).count())
         // The overlay announces only the event's own text (PrCelebrationAwardsTest checks it has no icon).
         assertEquals(listOf("announceForAccessibility(event.announcement)", "announceForAccessibility(PrCelebration.updateAnnouncement(event))"),
             Regex("""announceForAccessibility\([^\n]*\)""").findAll(overlay).map { it.value }.toList())

@@ -1192,7 +1192,8 @@ export interface IMusicProvider {
   * `swonal://users/{userId}/profile-and-prs` — User's 1RM estimates, max weights per exercise, and recent volume trends.  
   * `swonal://users/{userId}/workouts` — Existing custom workout templates and recent completed session logs.  
 * **Exposed MCP Tools:**  
-  * `list_exercises` (filter by `muscleGroup`, `accessory`, or `unilateral`)  
+  * `list_exercises` (filter by `muscleGroup`, `accessory`, `unilateral`, `sides`, `place` (`tonal` | `off-tonal`) or `tracking` (`reps` | `time`))  
+  * `create_exercise` / `update_exercise` (add a custom exercise or change one, with the same validation as `POST` / `PATCH /api/exercises`; `create_exercise` refuses a name in use instead of replacing that exercise, and gives an `off-tonal` move the `BODYWEIGHT` accessory unless told otherwise)  
   * `get_user_strength_history` (`userId`, `exerciseId`, `limit`)  
   * `create_custom_workout` (`userId`, `name`, `description`, `blocks`: validated Zod schema of Warmup/Straight/Superset/Circuit blocks with exercise IDs, sets, target reps, dynamic mode `standard|eccentric|chains|spotter|burnout`, modifier percentage, and rest seconds)  
 * **Unit System Conversion Rule for MCP:** The `create_custom_workout` and `get_user_strength_history` tools accept an optional `unit: 'LB' | 'KG'` parameter (defaulting to the user's `weightUnit` preference) and automatically convert `KG` inputs into canonical `weightLb` values before saving to SQLite. Routine blocks the MCP server returns (`list_workout_templates` with `includeBlocks`, `queue_workout_for_session`, `swonal://users/{userId}/workouts`) are always in pounds and marked `unit: 'LB'`, so an agent sends `unit: 'LB'` with blocks it read back.  

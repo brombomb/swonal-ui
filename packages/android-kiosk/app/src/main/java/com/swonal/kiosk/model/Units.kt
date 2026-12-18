@@ -1,5 +1,7 @@
 package com.swonal.kiosk.model
 
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.floor
@@ -110,7 +112,7 @@ object Units {
         "eccentric_reduction"
     )
 
-    /** The six standard modes (Tonal's own), in the order the routine builder cycles them. */
+    /** The six standard modes (Tonal's own). */
     val BASE_DYNAMIC_MODES: List<String> = listOf("standard", "chains", "eccentric", "spotter", "burnout", "smart_flex")
 
     /**
@@ -208,6 +210,21 @@ object Units {
     fun calculateDynamicAddedWeightLb(baseWeightLb: Double, mode: String, modifierPct: Int): Double {
         val eff = effectiveModifierPct(mode, modifierPct)
         return if (eff <= 0) 0.0 else round((baseWeightLb * eff / 100.0) * 2.0) / 2.0
+    }
+
+    /**
+     * The peak load, in lb, the motor builds for [weightLb] in [mode] at [modifierPct], as the daemon works it out
+     * (`motor_bridge._profile_peak_lb`): the original weight rounded to one decimal place (half-to-even, matching
+     * Python's `round(float, 1)`) before scaling to tenths, and the modifier added rounded half up. Finer than
+     * [calculateDynamicAddedWeightLb]'s half pounds, which can call two loads equal whose peaks differ by 0.1 lb.
+     */
+    fun motorPeakLb(weightLb: Double, mode: String, modifierPct: Int): Double {
+        if (!weightLb.isFinite()) return weightLb
+        val roundedLb = BigDecimal(weightLb).setScale(1, RoundingMode.HALF_EVEN).toDouble()
+        val baseTenths = round(roundedLb * 10.0)
+        val eff = effectiveModifierPct(mode, modifierPct)
+        val modifierTenths = if (eff <= 0) 0.0 else floor(baseTenths * eff / 100.0 + 0.5)
+        return (baseTenths + modifierTenths) / 10.0
     }
 
     /**

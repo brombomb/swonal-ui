@@ -1,5 +1,6 @@
 import type { WorkoutTemplate } from '@prisma/client';
 import { prisma } from '../db';
+import { LIVE_SESSION } from './historyEdits';
 
 /**
  * Routine list options shared by REST (`GET /api/templates`) and MCP (`list_workout_templates`).
@@ -42,7 +43,8 @@ export async function lastCompletedByTemplate(templateIds: string[]): Promise<Ma
   if (templateIds.length === 0) return out;
   const rows = await prisma.workoutSession.groupBy({
     by: ['templateId'],
-    where: { templateId: { in: templateIds }, completedAt: { not: null } },
+    // A workout deleted in History doesn't count as the routine's last finish.
+    where: { templateId: { in: templateIds }, completedAt: { not: null }, ...LIVE_SESSION },
     _max: { completedAt: true },
   });
   for (const row of rows) {

@@ -68,6 +68,8 @@ fun LiftScreen(
     liveState: SwonalLiveState,
     isConfigured: Boolean,
     actionFeedback: String?,
+    actionFeedbackIsError: Boolean = false,
+    onDismissFeedback: () -> Unit = {},
     onOpenSetup: () -> Unit,
     onReconnect: () -> Unit,
     onSwitchUser: (String) -> Unit,
@@ -151,7 +153,7 @@ fun LiftScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Pick your auto-discovered Swonal Kiosk or enter its LAN URL in the Watch & Health tab to control weights, modes, routines, and history natively.",
+                        text = "Pick your auto-discovered Swonal Kiosk in the Watch & Health tab to control weights, modes, routines, and history natively.",
                         color = SwonalMobileColors.TextMuted,
                         fontSize = 13.sp,
                         lineHeight = 19.sp
@@ -227,17 +229,21 @@ fun LiftScreen(
                 ) {
                     liveState.users.forEach { user ->
                         val active = user.id == liveState.activeUserId
+                        val profileColor = runCatching {
+                            val raw = user.accentColor?.takeIf { it.isNotBlank() } ?: user.avatarColor
+                            Color(android.graphics.Color.parseColor(raw))
+                        }.getOrDefault(SwonalMobileColors.Magenta)
                         val shape = RoundedCornerShape(999.dp)
                         Row(
                             modifier = Modifier
                                 .clip(shape)
                                 .background(
-                                    if (active) SwonalMobileColors.Magenta.copy(alpha = 0.22f)
+                                    if (active) profileColor.copy(alpha = 0.22f)
                                     else SwonalMobileColors.FieldBg
                                 )
                                 .border(
                                     1.dp,
-                                    if (active) SwonalMobileColors.Magenta else SwonalMobileColors.Border,
+                                    if (active) profileColor else SwonalMobileColors.Border,
                                     shape
                                 )
                                 .clickable(enabled = !liveState.weightEnabled) { onSwitchUser(user.id) }
@@ -248,7 +254,7 @@ fun LiftScreen(
                                 modifier = Modifier
                                     .size(7.dp)
                                     .clip(CircleShape)
-                                    .background(if (active) SwonalMobileColors.Magenta else SwonalMobileColors.TextMuted)
+                                    .background(if (active) profileColor else profileColor.copy(alpha = 0.65f))
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
@@ -301,6 +307,37 @@ fun LiftScreen(
                     StatusPill(
                         text = "Z${hr.zone} · ${hr.zoneName.uppercase(Locale.US)}",
                         color = zoneColor
+                    )
+                }
+            }
+
+            if (actionFeedback != null && actionFeedbackIsError) {
+                val errShape = RoundedCornerShape(12.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(errShape)
+                        .background(SwonalMobileColors.DangerRed.copy(alpha = 0.16f))
+                        .border(1.dp, SwonalMobileColors.DangerRed.copy(alpha = 0.55f), errShape)
+                        .clickable(onClick = onDismissFeedback)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = actionFeedback,
+                        color = SwonalMobileColors.TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 10.dp)
+                    )
+                    Text(
+                        text = "Dismiss",
+                        color = SwonalMobileColors.DangerRed,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.ExtraBold
                     )
                 }
             }
@@ -646,13 +683,15 @@ fun LiftScreen(
                     }
                 }
 
-                actionFeedback?.let { msg ->
-                    Text(
-                        text = msg,
-                        color = SwonalMobileColors.Cyan,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    )
+                if (!actionFeedbackIsError) {
+                    actionFeedback?.let { msg ->
+                        Text(
+                            text = msg,
+                            color = SwonalMobileColors.Cyan,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                 }
             }
         }

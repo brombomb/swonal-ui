@@ -1,5 +1,7 @@
 package com.swonal.kiosk.ui.history
 
+import com.swonal.kiosk.theme.AwardColors
+import com.swonal.kiosk.theme.SwonalThemeTokens
 import com.swonal.kiosk.ui.history.PrCelebration.Award
 import com.swonal.kiosk.ui.history.PrCelebration.AwardLine
 import com.swonal.kiosk.ui.history.PrCelebration.AwardSummary
@@ -39,7 +41,6 @@ class PrCelebrationAwardsTest {
         val card = PrCelebration.withAwards(null, lines, 100, 185, null, "#00FF00", "k") as Award
         assertEquals("🏆", card.icon)
         assertEquals("🏆", card.summary.icon)
-        assertEquals("🏆 ", card.summary.iconPrefix)
         val prCard = PrCelebration.withAwards(pr, lines, 100, 185, null, null, "k") as Celebrate
         assertEquals("🏆", prCard.award?.icon)
         for (ev in listOf<Event>(card, prCard)) {
@@ -48,8 +49,136 @@ class PrCelebrationAwardsTest {
         }
         assertTrue("🏆" !in card.detail)
         assertTrue("🏆" !in prCard.awardLine.orEmpty())
-        // Without an icon, nothing is drawn before the title.
-        assertEquals("", AwardSummary("Big day", 5, 0).iconPrefix)
+    }
+
+    @Test
+    fun `the top award's tier and the next award's icon travel to either card`() {
+        val lines = listOf(AwardLine("Strong week", 10, "💪"), AwardLine("1,000,000 lb lifted", 100, "🗻", tier = 4, tierCount = 6))
+        val card = PrCelebration.withAwards(null, lines, 100, 210, null, "#00FF00", "k") as Award
+        assertEquals(4, card.tier)
+        assertEquals(6, card.tierCount)
+        assertEquals("💪", card.moreIcon)
+        assertEquals(AwardSummary("1,000,000 lb lifted", 100, 1, "🗻", 4, 6, "💪"), card.summary)
+        assertEquals("+1 more", card.summary.moreText)
+        val prCard = PrCelebration.withAwards(pr, lines, 100, 210, null, null, "k") as Celebrate
+        assertEquals(AwardSummary("1,000,000 lb lifted", 100, 1, "🗻", 4, 6, "💪"), prCard.award)
+        // One award: no "+K more", so no mini badge either.
+        val single = PrCelebration.withAwards(null, lines.subList(0, 1), 100, 110, null, null, "k") as Award
+        assertEquals(0, single.tierCount)
+        assertEquals("", single.moreIcon)
+        assertEquals("", single.summary.moreText)
+        // The tier and the icons are drawn only: what is announced is unchanged.
+        assertEquals(
+            award(title = "1,000,000 lb lifted", points = 100, more = 1, from = 100, to = 210).announcement,
+            card.announcement
+        )
+    }
+
+    @Test
+    fun `new fields have defaults, so events built from the old arguments still compile and read the same`() {
+        // As the step-aside tests build them, positionally.
+        val big = Award("10 workouts done", 25, 0, 10, 35, big = true, lifterName = null, accentHex = null)
+        assertEquals(0, big.tier)
+        assertEquals(0, big.tierCount)
+        assertEquals("", big.moreIcon)
+        assertEquals(AwardSummary("10 workouts done", 25, 0, "", 0, 0, ""), AwardSummary("10 workouts done", 25, 0, ""))
+        assertEquals(AwardLine("Big day", 5, "🚀", 0, 0), AwardLine("Big day", 5, "🚀"))
+    }
+
+    @Test
+    fun `the medal's metal follows the trophy case's rule, and a badge's is gold`() {
+        // A 6-tier ladder: bronze for tiers 1–3, silver for 4–5, gold at 6 and its endless repeats.
+        val metals = (1..8).map { AwardSummary("t", 5, 0, tier = it, tierCount = 6).metal }
+        assertEquals(List(3) { AwardMetal.BRONZE } + List(2) { AwardMetal.SILVER } + List(3) { AwardMetal.GOLD }, metals)
+        for (count in listOf(3, 4, 6)) {
+            for (tier in 1..count + 2) {
+                assertEquals(AwardBadges.metalOf(count, tier), AwardSummary("t", 5, 0, tier = tier, tierCount = count).metal)
+            }
+        }
+        assertEquals(AwardMetal.GOLD, AwardSummary("Big day", 5, 0).metal)
+        assertEquals(AwardColors.BRONZE, PrCelebration.metalColor(AwardMetal.BRONZE))
+        assertEquals(AwardColors.SILVER, PrCelebration.metalColor(AwardMetal.SILVER))
+        assertEquals(AwardColors.GOLD, PrCelebration.metalColor(AwardMetal.GOLD))
+    }
+
+    @Test
+    fun `tier text names the tier and its metal, ladders only`() {
+        assertEquals("Tier 1 of 6 · Bronze", AwardSummary("t", 5, 0, tier = 1, tierCount = 6).tierText)
+        assertEquals("Tier 4 of 6 · Silver", AwardSummary("t", 5, 0, tier = 4, tierCount = 6).tierText)
+        assertEquals("Tier 6 of 6 · Gold", AwardSummary("t", 5, 0, tier = 6, tierCount = 6).tierText)
+        // Past the listed tiers: the endless repeats of the top tier.
+        assertEquals("Top tier · Gold", AwardSummary("t", 5, 0, tier = 9, tierCount = 6).tierText)
+        assertNull(AwardSummary("Big day", 5, 0).tierText)
+    }
+
+    @Test
+    fun `the award eyebrow names a partner in capitals, and nobody otherwise`() {
+        assertEquals("SAM", award(lifter = " Sam ").eyebrowName)
+        assertEquals("", award(lifter = "  ").eyebrowName)
+        assertEquals("", award().eyebrowName)
+    }
+
+    @Test
+    fun `every award ink reads on what it is drawn on, in both themes and every metal`() {
+        // The colours the overlay passes in: each theme's card fill, card text and raised surface.
+        val themes = listOf(
+            SwonalThemeTokens.resolve("dark", "#00F0FF", systemNight = true),
+            SwonalThemeTokens.resolve("light", "#00F0FF", systemNight = false)
+        )
+        for (palette in themes) {
+            val isDark = palette.isDark
+            val cardFill = palette.bgDialog
+            val cardText = palette.textPrimary
+            val elevated = palette.bgElevated
+            val card = cardFill or (0xFF shl 24)
+            val chipFill = PrCelebration.over(AwardColors.GOLD, PrCelebration.AWARD_CHIP_FILL_ALPHA, card)
+            for (metal in AwardMetal.values()) {
+                val inks = PrCelebration.awardInks(metal, isDark, cardFill, cardText, elevated)
+                assertTrue(PrCelebration.contrast(inks.gold, card) >= 4.5, "gold text, dark=$isDark")
+                assertTrue(PrCelebration.contrast(inks.chip, chipFill) >= 4.5, "chip text, dark=$isDark")
+                assertTrue(PrCelebration.contrast(inks.ring, inks.badgeFill) >= 3.0, "badge ring, dark=$isDark")
+                assertTrue(PrCelebration.contrast(inks.pip, card) >= 3.0, "$metal pip, dark=$isDark")
+                assertEquals(0xFF, (inks.badgeFill ushr 24) and 0xFF, "the badge fill is opaque")
+            }
+        }
+        // Light silver on the white card is ~1.7:1, so the pip is darkened until it reads.
+        assertTrue(PrCelebration.contrast(AwardColors.SILVER, 0xFFFFFFFF.toInt()) < 3.0)
+        val lightTheme = themes.first { !it.isDark }
+        val light = PrCelebration.awardInks(
+            AwardMetal.SILVER, false, lightTheme.bgDialog, lightTheme.textPrimary, lightTheme.bgElevated
+        )
+        assertTrue(light.pip != AwardColors.SILVER)
+    }
+
+    @Test
+    fun `grouped numbers are written in place without a prefix`() {
+        val buf = CharArray(PrCelebration.SCORE_BUFFER_CHARS)
+        val a = PrCelebration.writeGrouped(4_315, buf)
+        assertEquals("4,315", String(buf, a, buf.size - a))
+        val b = PrCelebration.writeGrouped(-7, buf)
+        assertEquals("-7", String(buf, b, buf.size - b))
+        assertEquals("2,147,483,647", PrCelebration.groupedText(Int.MAX_VALUE))
+        assertEquals("-2,147,483,648", PrCelebration.groupedText(Int.MIN_VALUE))
+        assertEquals("0", PrCelebration.groupedText(0))
+        assertEquals("Score 4,315", PrCelebration.scoreText(4_315))
+    }
+
+    @Test
+    fun `the block's glide eases in and out and ends in place`() {
+        assertEquals(0f, PrCelebration.easeInOut(-1f))
+        assertEquals(0f, PrCelebration.easeInOut(0f))
+        assertEquals(0.5f, PrCelebration.easeInOut(0.5f), 1e-6f)
+        assertEquals(1f, PrCelebration.easeInOut(1f))
+        assertEquals(1f, PrCelebration.easeInOut(2f))
+        // Slow at both ends, and never back.
+        assertTrue(PrCelebration.easeInOut(0.1f) < 0.1f)
+        assertTrue(PrCelebration.easeInOut(0.9f) > 0.9f)
+        var last = 0f
+        for (i in 0..100) {
+            val v = PrCelebration.easeInOut(i / 100f)
+            assertTrue(v >= last)
+            last = v
+        }
     }
 
     @Test

@@ -165,7 +165,7 @@ describe('refusalNotice', () => {
     expect(refusalNotice({ type: 'telemetry', command: 'set_weight', code: 'ENGAGED' })).toBeNull();
   });
 
-  it("shows a kiosk's own set_weight refusal with no code by its reason, as a passing notice", () => {
+  it("shows a kiosk's or server's set_weight refusal with no code, and command-less daemon refusals, as a passing notice", () => {
     // The kiosk's refusal of a weight in an experimental mode turned off there: not the motor's, so no code.
     const reason =
       'Experimental resistance modes are off on the kiosk: pick another mode, or turn them on under Settings > Admin & System';
@@ -173,15 +173,21 @@ describe('refusalNotice', () => {
     expect(refusalNotice(msg)).toBe(reason);
     expect(refusalNotice(msg, true)).toBe(reason);
     expect(refusalNotice(msg, { set_weight: true, set_accessory: false })).toBe(reason);
+    // An older daemon refusing a combined or disabled mode sends an error without command or code.
+    const daemonReason = 'Unsupported resistance profile: chains+burnout';
+    expect(refusalNotice({ type: 'error', message: daemonReason })).toBe(daemonReason);
+    expect(refusalNotice({ type: 'error', message: daemonReason }, true)).toBe(daemonReason);
     // Passing: it never becomes the notice kept until the step changes, so it can't clear or replace one.
     expect(isStepLoadRefusal(reason)).toBe(false);
-    // Still silent: marked as someone else's, with no reason, or with no command (server-app's own and the
-    // daemon's code-less errors name none), and for another command.
+    expect(isStepLoadRefusal(daemonReason)).toBe(false);
+    // Still silent: marked as someone else's, with no reason, or for another command without a motor code.
     expect(refusalNotice({ ...msg, origin: 'other-client' })).toBeNull();
+    expect(refusalNotice({ type: 'error', origin: 'other-client', message: daemonReason })).toBeNull();
     expect(refusalNotice({ type: 'error', command: 'set_weight' })).toBeNull();
     expect(refusalNotice({ type: 'error', command: 'set_weight', message: '' })).toBeNull();
-    expect(refusalNotice({ type: 'error', message: reason })).toBeNull();
+    expect(refusalNotice({ type: 'error', message: '' })).toBeNull();
     expect(refusalNotice({ type: 'error', command: 'set_accessory', message: reason })).toBeNull();
+    expect(refusalNotice({ type: 'error', command: 'toggle_weight', message: reason })).toBeNull();
   });
 
   it('answers a refusal with a code by its code, whatever its message', () => {

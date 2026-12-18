@@ -23,6 +23,7 @@ except ImportError:
     yaml = None
 
 from src.ble_handles import BLEHandleManager
+from src.motor_bridge import ModeSwitchEngageRefused
 from src.librespot_bridge import LibrespotBridge
 from src.mode_switcher import ModeSwitcher
 from src.motor_bridge import (
@@ -167,6 +168,25 @@ async def handle_ble_event(event: dict) -> None:
                 await motor.toggle_resistance(from_button=True)
             elif action == "emergency_stop":
                 await motor.disable_resistance()
+        except ModeSwitchEngageRefused as exc:
+            # A mode switch is under way (the motor is being handed over): engages are held until
+            # it finishes. The board may have engaged by itself on the press: turn it off first,
+            # then tell every client why the press did nothing. (Never queued behind a release of
+            # the port to Stock mode, which sends its own disengage: see
+            # disengage_after_refused_press().)
+            logger.warning("Button engage refused: %s", exc)
+            await motor.disengage_after_refused_press()
+            await _broadcast_payload(
+                json.dumps(
+                    {
+                        "type": "safety_event",
+                        "reason": exc.code,
+                        "source": "button",
+                        "message": str(exc),
+                        "timestamp": time.time(),
+                    }
+                )
+            )
         except ButtonEngageHeld as exc:
             # ACCESSORY_PENDING: an app declared (expect_accessory) the attachment of the step it
             # shows and its set_accessory hasn't landed: engaging now would use the old one (on a
@@ -204,6 +224,12 @@ async def handle_ble_event(event: dict) -> None:
             # board may keep its last resistance (it does not reliably drop it when it stops
             # hearing the host), so the reconnect sends a disengage before anything else.
             logger.critical("BLE %s could not be applied to the motor: %s", action, exc)
+            if action == "toggle_weight":
+                # Any other refused press (FAULT, the maintenance lock, a WEIGHT OFF that came
+                # first) or a failed toggle: the board may have engaged by itself on it, so answer
+                # it with a disengage too. Sends nothing while the link is lost or read-only, or
+                # while the port is being released to Stock mode (the release sends its own).
+                await motor.disengage_after_refused_press()
     await _broadcast_payload(json.dumps(event))
 
 
@@ -416,6 +442,9 @@ async def get_health():
         # How the motor firmware on the current link was verified (announcement, last_cold_start
         # or none), its version, and why it couldn't be (the bridge is then in FAULT).
         **motor.firmware_status(),
+        # The board's last resistance-profile echo (0x1023) against the latest profile write on
+        # this link: state confirmed, mismatch or unknown. Report only: no state refuses an engage.
+        "profile_echo": motor.profile_echo_status(),
         # set_weight takes Spotter or Burnout on Eccentric, Chains or Smart Flex ("chains+burnout").
         "composite_modes": True,
         # Answers a flagged set_weight / set_accessory with load_applied once it went to the motor.
@@ -466,6 +495,12 @@ def _load_applied_reply(command: str, data: dict) -> str:
                 else None
             ),
         }
+    )
+
+
+def _engage_refused_reply(command: str, exc: ModeSwitchEngageRefused) -> str:
+    return json.dumps(
+        {"type": "error", "code": exc.code, "command": command, "message": str(exc)}
     )
 
 
@@ -524,17 +559,29 @@ async def websocket_endpoint(websocket: WebSocket):
             elif msg_type == "toggle_weight":
                 try:
                     await motor.toggle_resistance()
-                except RuntimeError as exc:
+                except ModeSwitchEngageRefused as exc:
+                    logger.warning("WebSocket %s refused: %s", msg_type, exc)
+                    await websocket.send_text(_engage_refused_reply(msg_type, exc))
+                except (RuntimeError, OSError) as exc:
+                    if isinstance(exc, OSError) and motor._is_link_error(exc):
+                        await motor._on_link_lost("WS toggle_weight: %s" % exc)
                     await websocket.send_text(_engage_error_reply(msg_type, exc))
             elif msg_type == "enable_weight":
                 try:
                     await motor.enable_resistance()
-                except RuntimeError as exc:
+                except ModeSwitchEngageRefused as exc:
+                    logger.warning("WebSocket %s refused: %s", msg_type, exc)
+                    await websocket.send_text(_engage_refused_reply(msg_type, exc))
+                except (RuntimeError, OSError) as exc:
+                    if isinstance(exc, OSError) and motor._is_link_error(exc):
+                        await motor._on_link_lost("WS enable_weight: %s" % exc)
                     await websocket.send_text(_engage_error_reply(msg_type, exc))
             elif msg_type == "disable_weight":
                 try:
                     await motor.disable_resistance()
-                except RuntimeError as exc:  # e.g. motor board link lost
+                except (RuntimeError, OSError) as exc:  # e.g. motor board link lost / serial I/O error
+                    if isinstance(exc, OSError) and motor._is_link_error(exc):
+                        await motor._on_link_lost("WS disable_weight: %s" % exc)
                     await websocket.send_text(_engage_error_reply(msg_type, exc))
             elif msg_type == "set_accessory":
                 try:
@@ -699,13 +746,30 @@ async def route_motor_disable():
         raise HTTPException(status_code=503, detail="Motor bridge unavailable")
     try:
         await motor.disable_resistance()
-    except RuntimeError as exc:  # e.g. motor board link lost (reconnect disengages first)
+    except (RuntimeError, OSError) as exc:  # e.g. motor board link lost / serial I/O error
+        if isinstance(exc, OSError) and motor._is_link_error(exc):
+            await motor._on_link_lost("HTTP /api/motor/disable: %s" % exc)
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     return {
         "status": "ok",
         "weight_enabled": motor.weight_enabled,
         "state": motor.state,
     }
+
+
+@app.post("/api/motor/clear-fault")
+async def route_motor_clear_fault():
+    """Attempt safe recovery from motor FAULT state (disengages & confirms off before clearing)."""
+    if motor is None:
+        raise HTTPException(status_code=503, detail="Motor bridge unavailable")
+    try:
+        if switcher is not None:
+            return await switcher.clear_motor_fault()
+        return await motor.clear_fault()
+    except DisengageNotConfirmedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (RuntimeError, OSError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @app.post("/api/mock/ble-event")

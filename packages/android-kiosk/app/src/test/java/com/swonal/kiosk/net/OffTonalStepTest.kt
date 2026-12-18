@@ -103,10 +103,11 @@ class OffTonalStepTest {
         @Volatile var modifierPct = 0
         @Volatile var accessory = "HANDLES"
         @Volatile var enabled = false
+        @Volatile var repCount = 0
 
         fun frame(): String =
             """{"type":"telemetry","weight_enabled":$enabled,"target_weight_lb":$weightLb,"profile_mode":"$profile",""" +
-                """"modifier_pct":$modifierPct,"accessory":"$accessory","rep_count":0}"""
+                """"modifier_pct":$modifierPct,"accessory":"$accessory","rep_count":$repCount}"""
     }
 
     private class Harness(
@@ -121,6 +122,11 @@ class OffTonalStepTest {
         /** While set, the daemon answers nothing: its socket and its HTTP WEIGHT OFF are refused (503). */
         val daemonRefusing: AtomicBoolean
     ) {
+        /** Every command the daemon was sent, in order, as its type and its `held` value (null if it has none). */
+        fun commandsInOrder(): List<Pair<String, String>> = synchronized(wsCommands) {
+            wsCommands.map { (it["type"]?.jsonPrimitive?.content ?: "") to it["held"].toString() }
+        }
+
         fun commands(type: String): List<JsonObject> = synchronized(wsCommands) {
             wsCommands.filter { it["type"]?.jsonPrimitive?.content == type }
         }
@@ -481,6 +487,47 @@ class OffTonalStepTest {
     }
 
     @Test
+    fun `the step-load hold and the off-Tonal hold stay separate on the kiosk, the off-Tonal one first`() = withRepo {
+        // #376 / section 8: with reps counted on a Tonal step, a Companion's step load is owed and the kiosk holds button
+        // engages (hold_button_engage). Next to an off-Tonal step drops that step load: the off-Tonal hold must reach the
+        // daemon before the step-load hold is released (else a press in between could engage the bench's load), and
+        // releasing the step-load hold never clears the off-Tonal one (DECISIONS section 14).
+        startRoutine("Bench Press" to 45.0, "Dumbbell Curl" to 40.0)
+        awaitTrue("the bench loaded") { weightsSent().contains(45.0) }
+        clearCommands()
+        motor.repCount = 3 // reps counted on the bench
+        delay(800)
+        val replies = Collections.synchronizedList(mutableListOf<StepLoadStatus>())
+        repo.applyRemoteStepLoad("load-1", "HANDLES", 80.0, "standard", 0, "u-alex") { replies += it }
+        awaitTrue("the step load is owed and button engages held") {
+            replies.any { it.state == "owed" } && holdCommandsInOrder().lastOrNull() == "hold_button_engage:true"
+        }
+
+        clearCommands()
+        repo.stepRoutine(1)
+        awaitTrue("the curl shows, held off the Tonal, and the step-load hold is released") {
+            holdCommandsInOrder().containsAll(listOf("off_tonal_step:true", "hold_button_engage:false"))
+        }
+        val order = holdCommandsInOrder()
+        assertTrue(
+            order.indexOf("off_tonal_step:true") < order.indexOf("hold_button_engage:false"),
+            "the off-Tonal hold goes out before the step-load hold is released: $order"
+        )
+        assertEquals("Dumbbell Curl", repo.uiStateFlow.value.activeExercise?.name)
+        assertTrue(weightsSent().all { it == 5.0 }, "never the step load's 80 lb or the bench's 45: ${weightsSent()}")
+
+        // The reps reset, frames keep coming: nothing clears the off-Tonal hold while the curl shows.
+        motor.repCount = 0
+        delay(1_500)
+        assertFalse(offTonalHolds().contains(false), "${holdCommandsInOrder()}")
+        assertTrue(repo.offTonalShown())
+    }
+
+    /** The two button holds the daemon received, in order, as "type:held". */
+    private fun Harness.holdCommandsInOrder(): List<String> =
+        commandsInOrder().filter { it.first == "hold_button_engage" || it.first == "off_tonal_step" }.map { "${it.first}:${it.second}" }
+
+    @Test
     fun `Complete Set on an off-Tonal step asks for reps and weight and logs the weight entered`() = withRepo {
         startRoutine("Dumbbell Curl" to 40.0, "Bench Press" to 45.0, targetReps = 12)
         clearCommands()
@@ -635,6 +682,116 @@ class OffTonalStepTest {
         }
         assertEquals(listOf(OffTonal.BUTTON_HELD_MESSAGE), shown)
         assertNull(repo.uiStateFlow.value.safetyEvent, "no cutout banner")
+    }
+
+    @Test
+    fun `a press held for a mode switch on an off-Tonal step says so, and the off-Tonal notice still follows it`() = withRepo {
+        startRoutine("Dumbbell Curl" to 40.0)
+        // The daemon reports the switch first (#315; DECISIONS section 8's order), then, once it has ended, the
+        // off-Tonal hold: each its own notice, the second not swallowed as a repeat of the first, neither a cutout.
+        val shown = messagesFrom {
+            daemonSends(
+                """{"type":"safety_event","reason":"MODE_SWITCH_IN_PROGRESS","source":"button",""" +
+                    """"message":"Refused: mode switch to Custom in progress","timestamp":1}"""
+            )
+            daemonSends("""{"type":"handle_event","action":"toggle_weight","source":"ble"}""")
+            daemonSends(
+                """{"type":"safety_event","reason":"OFF_TONAL_STEP","source":"button","message":"Refused","timestamp":2}"""
+            )
+            daemonSends("""{"type":"handle_event","action":"toggle_weight","source":"ble"}""")
+        }
+        assertEquals(listOf(MODE_SWITCH_IN_PROGRESS_MESSAGE, OffTonal.BUTTON_HELD_MESSAGE), shown)
+        assertNull(repo.uiStateFlow.value.safetyEvent, "no cutout banner")
+        assertTrue(commands("enable_weight").isEmpty() && commands("toggle_weight").isEmpty(), "nothing engaged")
+    }
+
+    @Test
+    fun `a +- tap on an off-Tonal step sends only the lowest weight, whatever load it steps from`() = withRepo {
+        // #375: a tap steps from the last weight sent until a frame late enough settles it. However slow this runner
+        // is, every frame here counts as built before the last send, so taps step from it (and from the dial).
+        repo.tapBaseSettleMs = 60_000L
+        startRoutine("Bench Press" to 45.0, "Dumbbell Curl" to 40.0)
+        clearCommands()
+        repo.stepWeight(5.0)
+        awaitTrue("a tap on the Tonal step loads its step up") { weightsSent() == listOf(50.0) }
+
+        clearCommands()
+        repo.stepRoutine(1)
+        awaitTrue("the curl loads the lowest weight") { weightsSent() == listOf(5.0) }
+        // Quick + taps: each steps from the last weight sent (the lowest) or the dial, and goes out as the lowest.
+        assertEquals(listOf(OffTonal.MOTOR_STAYS_AT_LOWEST), messagesFrom { repo.stepWeight(5.0) })
+        assertEquals(listOf(OffTonal.MOTOR_STAYS_AT_LOWEST), messagesFrom { repo.stepWeight(5.0) })
+        // From here every frame settles the last send, so a tap steps from the dial alone. A frame that reads 50 lb in
+        // Chains (another app's load, say): a tap from it (55 lb Chains) still goes out as the lowest weight, in standard.
+        repo.tapBaseSettleMs = 0L
+        streaming.set(false)
+        val sentBefore = weightsSent().size
+        daemonSends(
+            """{"type":"telemetry","weight_enabled":false,"target_weight_lb":50.0,"profile_mode":"chains",""" +
+                """"modifier_pct":30,"accessory":"HANDLES","rep_count":0}"""
+        )
+        // Normally within the backstop's 1 s since the last send, so the dial shows it; on a slow runner the backstop
+        // may already have put the lowest weight back on the dial, and the tap below steps from that instead.
+        awaitTrue("the kiosk took the 50 lb frame") {
+            repo.latestTelemetryFrame().targetWeightLb == 50.0 || weightsSent().size > sentBefore
+        }
+        assertEquals(listOf(OffTonal.MOTOR_STAYS_AT_LOWEST), messagesFrom { repo.stepWeight(5.0) })
+        // A - tap at the lowest in standard asks for nothing it doesn't get: nothing to say.
+        streaming.set(true)
+        awaitTrue("the motor's own frames are back at 5 lb") { repo.latestTelemetryFrame().targetWeightLb == 5.0 }
+        assertFalse(messagesFrom { repo.stepWeight(-5.0) }.contains(OffTonal.MOTOR_STAYS_AT_LOWEST))
+        delay(300)
+        assertTrue(weightsSent().size >= 4, "every tap went out: ${weightsSent()}")
+        assertTrue(weightsSent().all { it == 5.0 }, "never anything but the lowest weight: ${weightsSent()}")
+        assertTrue(
+            commands("set_weight").all {
+                it["profile"]!!.jsonPrimitive.content == "standard" && it["modifier_pct"]!!.jsonPrimitive.content == "0"
+            },
+            "${commands("set_weight")}"
+        )
+        assertEquals(5.0, motor.weightLb)
+    }
+
+    @Test
+    fun `a mode pill, the modifier or the keypad on an off-Tonal step send only the lowest weight and say why`() = withRepo {
+        // #378: these go from the last weight sent and the dial ([lighterOfShownAndSent]) and out as the lifter's own
+        // change ([sendHandChangeLocked], byLifter false); every load still goes through weightCommandFor.
+        startRoutine("Dumbbell Curl" to 40.0)
+        awaitTrue("held") { offTonalHolds().lastOrNull() == true }
+        clearCommands()
+        // A mode pill: Chains asked for, the lowest weight in standard sent, and told so.
+        assertEquals(listOf(OffTonal.MOTOR_STAYS_AT_LOWEST), messagesFrom { repo.setDynamicMode("chains") })
+        awaitTrue("the pill went out") { weightsSent().size == 1 }
+        // The keypad (its number doesn't open there, but a typed weight still goes through the same send).
+        assertEquals(listOf(OffTonal.MOTOR_STAYS_AT_LOWEST), messagesFrom { assertTrue(repo.enterWeight(60.0)) })
+        awaitTrue("the keypad's weight went out") { weightsSent().size == 2 }
+        // The modifier with the dial in standard (no modifier there): nothing goes out, nothing to say.
+        assertTrue(messagesFrom { repo.stepModifierPct(10) }.none { it == OffTonal.MOTOR_STAYS_AT_LOWEST })
+        assertEquals(2, weightsSent().size, "a modifier in standard sends nothing: ${weightsSent()}")
+        // The modifier with the dial reading another app's Chains at the lowest weight (the motor's frames paused, and
+        // the last send settled so the change goes from the dial): Chains 40% asked for, the lowest in standard sent.
+        repo.tapBaseSettleMs = 0L
+        streaming.set(false)
+        repo.enterWeight(60.0) // a send just now: the kiosk's lowest-weight backstop waits its second after it
+        awaitTrue("that one went out too") { weightsSent().size == 3 }
+        daemonSends(
+            """{"type":"telemetry","weight_enabled":false,"target_weight_lb":5.0,"profile_mode":"chains",""" +
+                """"modifier_pct":30,"accessory":"HANDLES","rep_count":0}"""
+        )
+        awaitTrue("the dial reads Chains") { repo.latestTelemetryFrame().profileMode == "chains" }
+        assertEquals(listOf(OffTonal.MOTOR_STAYS_AT_LOWEST), messagesFrom { repo.stepModifierPct(10) })
+        awaitTrue("the modifier's change went out") { weightsSent().size >= 4 }
+        streaming.set(true)
+        delay(300)
+        assertTrue(weightsSent().all { it == 5.0 }, "never anything but the lowest weight: ${weightsSent()}")
+        assertTrue(
+            commands("set_weight").all {
+                it["profile"]!!.jsonPrimitive.content == "standard" && it["modifier_pct"]!!.jsonPrimitive.content == "0"
+            },
+            "${commands("set_weight")}"
+        )
+        assertEquals(5.0, motor.weightLb)
+        assertEquals("standard", motor.profile)
     }
 
     @Test

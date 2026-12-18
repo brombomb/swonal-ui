@@ -106,7 +106,12 @@ data class TelemetryFrame(
      * aren't live, and it refuses any load sent with `require_disengaged` (code LINK_LOST). Older
      * daemons never send it.
      */
-    @SerialName("link_lost") val linkLost: Boolean = false
+    @SerialName("link_lost") val linkLost: Boolean = false,
+    /**
+     * Bridge state reported by tonal-daemon (e.g. "IDLE_WEIGHT_OFF", "ENGAGED", "FAULT",
+     * "STOCK_MODE"). Older daemons omit this field.
+     */
+    @SerialName("motor_state") val motorState: String? = null
 )
 
 @Serializable
@@ -571,7 +576,9 @@ data class DaemonHealth(
     @SerialName("maximum_resistance_lb") val maximumResistanceLb: Double? = null,
     // Whether the daemon holds button engages for a step load now (hold_button_engage); null from
     // daemons without the command, which ignore it.
-    @SerialName("step_load_hold") val stepLoadHold: Boolean? = null
+    @SerialName("step_load_hold") val stepLoadHold: Boolean? = null,
+    // Whether the daemon runs a combined mode ("chains+burnout"); null from daemons older than combined modes.
+    @SerialName("composite_modes") val compositeModes: Boolean? = null
 )
 
 @Serializable

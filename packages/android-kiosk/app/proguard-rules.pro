@@ -49,6 +49,13 @@
 -keepclasseswithmembers class com.swonal.kiosk.music.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+-keep,includedescriptorclasses class com.swonal.kiosk.media.**$$serializer { *; }
+-keepclassmembers class com.swonal.kiosk.media.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.swonal.kiosk.media.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
 -keep,includedescriptorclasses class com.swonal.kiosk.social.**$$serializer { *; }
 -keepclassmembers class com.swonal.kiosk.social.** {
     *** Companion;
@@ -93,13 +100,6 @@
 # Keep NanoHTTPD / NanoWSD
 -keep class fi.iki.elonen.** { *; }
 -dontwarn fi.iki.elonen.**
-
-# Keep Mozilla GeckoView JNI bridges and native callbacks
--keep class org.mozilla.gecko.** { *; }
--keep class org.mozilla.geckoview.** { *; }
--dontwarn org.mozilla.gecko.**
--dontwarn org.mozilla.geckoview.**
--dontwarn java.beans.**
 
 # Keep Vosk offline STT & JNA native bindings
 -keep class com.sun.jna.** { *; }

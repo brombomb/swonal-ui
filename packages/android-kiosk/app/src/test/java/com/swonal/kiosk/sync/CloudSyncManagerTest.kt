@@ -97,8 +97,7 @@ class CloudSyncManagerTest {
                         )
                     }
                     "/api/sync/pull" -> {
-                        val since = session.parameters["since"]?.firstOrNull()?.toLongOrNull() ?: 0L
-                        val queuedJson = if (since > 0L && !acked.get()) {
+                        val queuedJson = if (pushedSeen.get() && !acked.get()) {
                             """, "pendingQueuedWorkout": { "userId": "u-1", "templateId": "tpl-mcp-1", "templateName": "AI Hypertrophy Push", "blocks": [], "queuedAt": "2026-11-24T09:00:00Z" }"""
                         } else {
                             ""
@@ -163,6 +162,78 @@ class CloudSyncManagerTest {
                 assertEquals("AI Hypertrophy Push", deliveredQueue?.templateName)
                 assertTrue(acked.get())
                 assertTrue(ackQueuedAtSeen.get())
+            }
+            syncManager.stop()
+        } finally {
+            scope.cancel()
+            mockServer.stop()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `first cloud sync pushes local profiles before pulling so real users are never overwritten`() {
+        val dir = Files.createTempDirectory("swonal-sync-first-push").toFile()
+        val memPrefs = MemoryPrefs()
+        val ctx = object : android.content.ContextWrapper(null) {
+            override fun getFilesDir(): File = dir
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = memPrefs
+            override fun getApplicationContext(): Context = this
+        }
+        val prefs = SwonalPreferences(ctx)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val callOrder = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val pushedBody = java.util.concurrent.atomic.AtomicReference("")
+
+        val mockServer = object : NanoHTTPD("127.0.0.1", 0) {
+            override fun serve(session: IHTTPSession): Response {
+                return when (session.uri) {
+                    "/api/health" -> newFixedLengthResponse(
+                        Response.Status.OK,
+                        "application/json",
+                        """{"status":"ok","syncProtocolVersion":${CloudSyncManager.SYNC_PROTOCOL_VERSION}}"""
+                    )
+                    "/api/sync/push" -> {
+                        callOrder.add("push")
+                        val files = HashMap<String, String>()
+                        runCatching { session.parseBody(files) }
+                        pushedBody.set(files["postData"].orEmpty())
+                        newFixedLengthResponse(
+                            Response.Status.OK,
+                            "application/json",
+                            """{"ok":true,"serverTimeMs":3000000,"exerciseIdRemap":{},"acceptedCounts":{"users":1}}"""
+                        )
+                    }
+                    "/api/sync/pull" -> {
+                        callOrder.add("pull")
+                        // Even if a legacy server returns an untouched dummy user, it must be ignored
+                        newFixedLengthResponse(
+                            Response.Status.OK,
+                            "application/json",
+                            """{"serverTimeMs":3000500,"users":[{"id":"11111111-1111-4111-8111-111111111111","name":"Alex","avatarColor":"#3B82F6","preferredMusicProvider":"spotify","themeMode":"dark","accentColor":"#00F0FF","weightUnit":"LB","createdAt":"1970-01-01T00:00:00Z","updatedAt":"1970-01-01T00:00:00Z","updatedAtMs":0}],"exercises":[],"templates":[],"sessions":[],"setLogs":[],"personalRecords":[],"friends":[]}"""
+                        )
+                    }
+                    else -> newFixedLengthResponse(Response.Status.NOT_FOUND, "application/json", "{}")
+                }
+            }
+        }
+        mockServer.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
+
+        try {
+            prefs.syncMode = SyncMode.SERVER_SYNC
+            prefs.syncServerUrl = "http://127.0.0.1:${mockServer.listeningPort}"
+            val db = SwonalDatabase(":memory:", PlaintextTestCipher)
+            val engine = LocalWorkoutEngine(db)
+            val syncManager = CloudSyncManager(db = db, engine = engine, prefs = prefs, scope = scope)
+
+            runBlocking {
+                engine.createUser("Rob", "#FF007A", "LB")
+                val res = syncManager.syncNow()
+                assertTrue(res.isSuccess) { "Expected syncNow() to succeed, got: ${res.exceptionOrNull()}" }
+                assertEquals(listOf("push", "pull"), callOrder)
+                assertTrue(pushedBody.get().contains("\"Rob\""), "Expected local profile Rob in initial push")
+                val users = db.listUsers()
+                assertEquals(listOf("Rob"), users.map { it.name })
             }
             syncManager.stop()
         } finally {
@@ -504,6 +575,48 @@ class CloudSyncManagerTest {
         } finally {
             scope.cancel()
             mockServer.stop()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `SwonalRepository startup without seedCatalogJson reconciles catalog exercises without seeding dummy users`() {
+        val dir = Files.createTempDirectory("swonal-no-demo-seed-test-").toFile()
+        val memPrefs = MemoryPrefs()
+        val ctx = object : android.content.ContextWrapper(null) {
+            override fun getFilesDir(): File = dir
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = memPrefs
+            override fun getApplicationContext(): Context = this
+        }
+        val prefs = SwonalPreferences(ctx)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val catalogJson = File("../../catalog/exercises.json").readText()
+        val legacyJson = File("../../catalog/legacy-seed.json").readText()
+        val expectedCatalogCount = com.swonal.kiosk.db.ExerciseCatalog.load(catalogJson, legacyJson).entries.size
+        val repo = com.swonal.kiosk.net.SwonalRepository(
+            prefs = prefs,
+            scope = scope,
+            localDaemonOverride = com.swonal.kiosk.net.LocalDaemonFailSafeClient(
+                daemonBaseUrlProvider = { "http://127.0.0.1:9" },
+                scope = scope,
+                uiAliveCheck = { true }
+            ),
+            localDbPath = ":memory:",
+            seedCatalogJson = null,
+            exerciseCatalogJson = catalogJson,
+            exerciseLegacySeedJson = legacyJson,
+            secretCipherOverride = PlaintextTestCipher
+        )
+        try {
+            runBlocking {
+                repo.refreshAppState()
+                val ui = repo.uiStateFlow.value
+                assertTrue(ui.users.isEmpty(), "Expected no auto-seeded dummy users, got: ${ui.users.map { it.name }}")
+                assertTrue(ui.templates.isEmpty(), "Expected no auto-seeded demo templates")
+                assertEquals(expectedCatalogCount, ui.exercises.size)
+            }
+        } finally {
+            scope.cancel()
             dir.deleteRecursively()
         }
     }

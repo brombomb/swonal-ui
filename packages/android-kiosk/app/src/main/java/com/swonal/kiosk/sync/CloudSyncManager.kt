@@ -4,6 +4,7 @@ import com.swonal.kiosk.db.RestoreBundleDto
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.applyPulledSync
 import com.swonal.kiosk.db.collectSyncPushRequest
+import com.swonal.kiosk.db.markAllLocalDataDirtyForInitialPush
 import com.swonal.kiosk.db.countDirtySyncRows
 import com.swonal.kiosk.db.markPushedClean
 import com.swonal.kiosk.db.history.noteServerHistoryEditSync
@@ -166,16 +167,12 @@ class CloudSyncManager(
                 checkRemoteHealthProtocol(base)
             }
 
-            // Legacy upgrade import: pull server state before pushing initial seed records
-            if (db.getSetting(LocalWorkoutEngine.SETTING_INITIAL_SERVER_IMPORT_DONE).isNullOrBlank()) {
-                val initialPull = fetchPullBundle(base, sinceMs = 0L)
-                db.applyPulledSync(initialPull, preferRemoteOnInitialImport = true, inProgress = ::inProgressSessionIds)
-                db.setSetting(LocalWorkoutEngine.SETTING_SYNC_CURSOR_MS, initialPull.serverTimeMs.toString())
-                db.setSetting(LocalWorkoutEngine.SETTING_INITIAL_SERVER_IMPORT_DONE, "true")
-                if (initialPull.pendingQueuedWorkout != null) {
-                    deliverAndAckQueuedWorkout(base, initialPull.pendingQueuedWorkout)
-                }
-                onDataPulled()
+            // First cloud sync: always push local data FIRST so real on-device profiles/history
+            // are never lost or overwritten by an empty/newly-seeded server. Subsequent syncs use
+            // standard delta push + pull where newer/cloud changes win.
+            val isInitialSync = db.getSetting(LocalWorkoutEngine.SETTING_INITIAL_SERVER_IMPORT_DONE).isNullOrBlank()
+            if (isInitialSync) {
+                db.markAllLocalDataDirtyForInitialPush()
             }
 
             // 1. Push dirty local rows idempotently. The first push a server answers as edit-aware
@@ -183,11 +180,18 @@ class CloudSyncManager(
             val pushResp = pushDirtyRows(base)
             if (db.noteServerHistoryEditSync(pushResp.historyEditSync) > 0) pushDirtyRows(base)
 
-            // 2. Delta pull from server cursor
-            val cursor = db.getSetting(LocalWorkoutEngine.SETTING_SYNC_CURSOR_MS)?.toLongOrNull() ?: 0L
+            // 2. Pull from server (full pull on initial sync, delta cursor thereafter)
+            val cursor = if (isInitialSync) {
+                0L
+            } else {
+                db.getSetting(LocalWorkoutEngine.SETTING_SYNC_CURSOR_MS)?.toLongOrNull() ?: 0L
+            }
             val pull = fetchPullBundle(base, sinceMs = cursor)
-            db.applyPulledSync(pull, inProgress = ::inProgressSessionIds)
+            db.applyPulledSync(pull, preferRemoteOnInitialImport = false, inProgress = ::inProgressSessionIds)
             db.setSetting(LocalWorkoutEngine.SETTING_SYNC_CURSOR_MS, pull.serverTimeMs.toString())
+            if (isInitialSync) {
+                db.setSetting(LocalWorkoutEngine.SETTING_INITIAL_SERVER_IMPORT_DONE, "true")
+            }
 
             if (pull.pendingQueuedWorkout != null) {
                 deliverAndAckQueuedWorkout(base, pull.pendingQueuedWorkout)

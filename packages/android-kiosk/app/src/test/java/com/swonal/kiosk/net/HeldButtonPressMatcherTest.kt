@@ -11,7 +11,12 @@ class HeldButtonPressMatcherTest {
 
     @Test
     fun `the toggle right after a held press's safety_event is the held press, once`() {
-        listOf(SwonalRepository.STEP_LOAD_PENDING, SwonalRepository.ACCESSORY_PENDING, SwonalRepository.OFF_TONAL_STEP).forEach { reason ->
+        listOf(
+            SwonalRepository.STEP_LOAD_PENDING,
+            SwonalRepository.ACCESSORY_PENDING,
+            SwonalRepository.OFF_TONAL_STEP,
+            SwonalRepository.MODE_SWITCH_IN_PROGRESS,
+        ).forEach { reason ->
             val matcher = HeldButtonPressMatcher()
             matcher.onSafetyEvent(reason, 1_000L, null)
             assertTrue(matcher.isHeldToggle("toggle_weight", 1_005L, null), reason)
@@ -58,8 +63,15 @@ class HeldButtonPressMatcherTest {
         assertEquals(ACCESSORY_PENDING_MESSAGE, HeldButtonPressMatcher.heldPressMessage(SwonalRepository.ACCESSORY_PENDING))
         assertEquals(
             com.swonal.kiosk.model.OffTonal.BUTTON_HELD_MESSAGE,
-            HeldButtonPressMatcher.heldPressMessage(SwonalRepository.OFF_TONAL_STEP)
+            HeldButtonPressMatcher.heldPressMessage(SwonalRepository.OFF_TONAL_STEP),
+        )
+        assertEquals(
+            MODE_SWITCH_IN_PROGRESS_MESSAGE,
+            HeldButtonPressMatcher.heldPressMessage(SwonalRepository.MODE_SWITCH_IN_PROGRESS),
         )
         assertNull(HeldButtonPressMatcher.heldPressMessage("BAR_TILT"))
+        // A held press whose weight off wasn't confirmed is a cutout, whichever hold held it.
+        assertNull(HeldButtonPressMatcher.heldPressMessage("HELD_PRESS_NOT_CONFIRMED_OFF"))
+        assertNull(HeldButtonPressMatcher.heldPressMessage("UNCOMMANDED_HARDWARE_ENGAGE"))
     }
 }
