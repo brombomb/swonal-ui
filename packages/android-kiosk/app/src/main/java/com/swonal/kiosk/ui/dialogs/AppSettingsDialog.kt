@@ -1972,7 +1972,11 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             val outcome = try {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    val run = com.swonal.kiosk.receiver.BootReceiver.deployBundledDaemonRun(appContext, force = true)
+                    val run = com.swonal.kiosk.receiver.BootReceiver.deployBundledDaemonRun(
+                        appContext,
+                        force = true,
+                        stageName = com.swonal.kiosk.receiver.BootReceiver.SYNC_STAGE_NAME
+                    )
                     timedOut = run.timedOut
                     run.outcome
                 }

@@ -468,7 +468,9 @@ object AppUpdateManager {
     /**
      * Claims Settings' Sync Local Daemon (a forced boot deploy, which can delete `tonal-daemon.bak`),
      * or returns why it is refused now:
-     * - an update runs, or the automatic boot deploy ([runBootDeploy]); no two of them run together;
+     * - an update runs, or the automatic boot deploy may still run ([beginBootDeploy]); a boot deploy
+     *   is skipped while a sync or an update runs ([runBootDeploy]), so no two of them start together
+     *   (a boot deploy whose `su` timed out may still run later: a known limit);
      * - its daemon handoff or the startup settling of an earlier install runs;
      * - a manual daemon restore is pending ([manualDaemonRestorePending]);
      * - updates are refused until the kiosk restarts ([updatesBlockedUntilRestart]): a new APK that
@@ -520,23 +522,51 @@ object AppUpdateManager {
         }
     }
 
-    /** The automatic boot deploy runs ([runBootDeploy]). Under [daemonSyncLock]. */
+    /** The automatic boot deploy may still run ([beginBootDeploy] .. [endBootDeploy]). Under [daemonSyncLock]. */
     private var bootDeployRunning = false
 
     /**
-     * Runs the automatic boot deploy ([com.swonal.kiosk.receiver.BootReceiver]). While [deploy] runs,
-     * Settings syncs and updates are refused ([beginDaemonSync], [claimUpdateUnlessSyncing]); the flag
-     * is cleared in a finally. A boot deploy whose `su` timed out (Magisk can take over a minute to
-     * answer the first one after boot) doesn't block them afterwards, though Magisk may still run it
-     * later: the boot deploy runs `su` on every boot, so a block until restart would hit slow boots
-     * routinely (a known limit).
+     * Called synchronously by [com.swonal.kiosk.receiver.BootReceiver] before it hands its boot work to
+     * a background thread: from here until [endBootDeploy], Settings syncs and updates are refused
+     * ([beginDaemonSync], [claimUpdateUnlessSyncing]), so none can start before the boot deploy does.
      */
-    fun runBootDeploy(deploy: () -> Unit) {
+    fun beginBootDeploy() {
         synchronized(daemonSyncLock) { bootDeployRunning = true }
+    }
+
+    /** Ends [beginBootDeploy]: syncs and updates are admitted again. Safe to call more than once. */
+    fun endBootDeploy() {
+        synchronized(daemonSyncLock) { bootDeployRunning = false }
+    }
+
+    /**
+     * Runs the automatic boot deploy, [deploy], which returns whether its root command timed out,
+     * then ends [beginBootDeploy] (in a finally). Skipped, and logged, when a Settings sync or an
+     * update already runs (one started before [beginBootDeploy]): it deploys anyway, and the next boot
+     * deploys again. Returns whether it ran.
+     *
+     * A boot deploy whose `su` timed out (Magisk can take over a minute to answer the first one after
+     * boot) may still run later, so the daemon tree is no longer known ([daemonTreeConfirmed] is
+     * forgotten), but syncs and updates aren't blocked: the boot deploy runs `su` on every boot, so a
+     * block until restart would hit slow boots routinely, and its late run racing a sync or an update
+     * is a known limit. [deploy] throwing counts as a timeout too.
+     */
+    fun runBootDeploy(deploy: () -> Boolean): Boolean {
         try {
-            deploy()
+            val busy = synchronized(daemonSyncLock) { daemonSyncRunning || isUpdateInProgress.get() }
+            if (busy) {
+                logWarning("Skipped the boot daemon deploy: a daemon sync or an update is already running")
+                return false
+            }
+            var timedOut = true
+            try {
+                timedOut = deploy()
+            } finally {
+                if (timedOut) daemonTreeConfirmed.set(false)
+            }
+            return true
         } finally {
-            synchronized(daemonSyncLock) { bootDeployRunning = false }
+            endBootDeploy()
         }
     }
 

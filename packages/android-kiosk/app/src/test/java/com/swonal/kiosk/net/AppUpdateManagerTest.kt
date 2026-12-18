@@ -742,7 +742,7 @@ class AppUpdateManagerTest {
         val settings = File("src/main/java/com/swonal/kiosk/ui/dialogs/AppSettingsDialog.kt").readText().replace("\r\n", "\n")
         val sync = settings.substringAfter("private fun triggerBundledDaemonSync(button: TextView) {").substringBefore("\n    private fun ")
         val claim = sync.indexOf("com.swonal.kiosk.net.AppUpdateManager.beginDaemonSync()?.let { refusal ->")
-        val deploy = sync.indexOf("BootReceiver.deployBundledDaemonRun(appContext, force = true)")
+        val deploy = sync.indexOf("BootReceiver.deployBundledDaemonRun(\n                        appContext,\n                        force = true,\n                        stageName = com.swonal.kiosk.receiver.BootReceiver.SYNC_STAGE_NAME\n                    )")
         val release = sync.indexOf("com.swonal.kiosk.net.AppUpdateManager.endDaemonSync(timedOut)")
         // Claimed after everything that could throw, right before the undispatched launch.
         val lastThrowing = sync.indexOf("val scope = viewLifecycleOwner.lifecycleScope")
@@ -842,18 +842,26 @@ class AppUpdateManagerTest {
     }
 
     @Test
-    fun `syncs and updates wait while the boot deploy runs, and are admitted once it has finished`() {
+    fun `syncs and updates are refused from the boot broadcast until the boot deploy has ended, then admitted`() {
         val running = AppUpdateManager.isUpdateInProgress
         val wasRunning = running.get()
         running.set(false)
         try {
             withLockOrigin(update = false, restored = false) {
                 AppUpdateManager.clearUpdatesBlockedForTest()
-                AppUpdateManager.runBootDeploy {
+                // Set by the broadcast itself, before the background work starts.
+                AppUpdateManager.beginBootDeploy()
+                assertEquals(AppUpdateManager.DAEMON_SYNC_BOOT_DEPLOY_MESSAGE, AppUpdateManager.beginDaemonSync())
+                assertEquals(AppUpdateManager.BOOT_DEPLOY_RUNNING_UPDATE_MESSAGE, AppUpdateManager.claimUpdateUnlessSyncing())
+                assertFalse(running.get(), "a refused update claims nothing")
+                var ran = false
+                assertTrue(AppUpdateManager.runBootDeploy {
+                    ran = true
                     assertEquals(AppUpdateManager.DAEMON_SYNC_BOOT_DEPLOY_MESSAGE, AppUpdateManager.beginDaemonSync())
                     assertEquals(AppUpdateManager.BOOT_DEPLOY_RUNNING_UPDATE_MESSAGE, AppUpdateManager.claimUpdateUnlessSyncing())
-                    assertFalse(running.get(), "a refused update claims nothing")
-                }
+                    false
+                })
+                assertTrue(ran)
                 assertNull(AppUpdateManager.updatesBlockedUntilRestart())
                 assertNull(AppUpdateManager.beginDaemonSync())
                 AppUpdateManager.endDaemonSync()
@@ -862,44 +870,98 @@ class AppUpdateManagerTest {
             }
         } finally {
             running.set(wasRunning)
+            AppUpdateManager.endBootDeploy()
             AppUpdateManager.clearUpdatesBlockedForTest()
         }
-        // The boot receiver runs its deploy through it, in the kiosk's own process (no android:process).
+        // The receiver sets it synchronously, before handing off to the background, clears it in a
+        // finally around all of its boot work, and passes the deploy's timeout on. It runs in the
+        // kiosk's own process (no android:process).
         val boot = File("src/main/java/com/swonal/kiosk/receiver/BootReceiver.kt").readText().replace("\r\n", "\n")
-        assertTrue(boot.contains("com.swonal.kiosk.net.AppUpdateManager.runBootDeploy { deployBundledDaemon(appContext) }"), boot)
-        assertFalse(boot.contains("                        deployBundledDaemon(appContext)\n"), boot)
+        val receive = boot.substringAfter("override fun onReceive(").substringBefore("/** The real [BootSequence.Host]")
+        val begin = receive.indexOf("com.swonal.kiosk.net.AppUpdateManager.beginBootDeploy()")
+        val launch = receive.indexOf("CoroutineScope(Dispatchers.IO).launch {")
+        val run = receive.indexOf("com.swonal.kiosk.net.AppUpdateManager.runBootDeploy { deployBundledDaemonRun(appContext).timedOut }")
+        val end = receive.indexOf("} finally {\n                    com.swonal.kiosk.net.AppUpdateManager.endBootDeploy()")
+        assertTrue(begin in 0 until launch && launch < run && run < end, receive)
+        assertTrue(receive.substring(launch, run).contains("try {\n                    BootMotorGate.shared.runBootWork {"), receive)
         assertFalse(File("src/main/AndroidManifest.xml").readText().contains("android:process"))
     }
 
     @Test
-    fun `a boot deploy that ends, times out or throws clears its flag and blocks nothing afterwards`() {
+    fun `a boot deploy is skipped while a sync or an update already runs, and the skip still ends its refusals`() {
+        val running = AppUpdateManager.isUpdateInProgress
+        val wasRunning = running.get()
+        running.set(false)
         try {
-            for (ending in listOf("ended", "threw")) {
+            withLockOrigin(update = false, restored = false) {
+                AppUpdateManager.clearUpdatesBlockedForTest()
+                // A sync claimed before the boot broadcast.
+                assertNull(AppUpdateManager.beginDaemonSync())
+                AppUpdateManager.beginBootDeploy()
+                assertFalse(AppUpdateManager.runBootDeploy { error("must not deploy while a sync runs") })
+                AppUpdateManager.endDaemonSync()
+                assertNull(AppUpdateManager.beginDaemonSync(), "the skip ended the boot deploy's refusal")
+                AppUpdateManager.endDaemonSync()
+                // An update claimed before it.
+                assertNull(AppUpdateManager.claimUpdateUnlessSyncing())
+                AppUpdateManager.beginBootDeploy()
+                assertFalse(AppUpdateManager.runBootDeploy { error("must not deploy while an update runs") })
+                running.set(false)
+                assertNull(AppUpdateManager.claimUpdateUnlessSyncing(), "the skip ended the boot deploy's refusal")
+            }
+        } finally {
+            running.set(wasRunning)
+            AppUpdateManager.endBootDeploy()
+            AppUpdateManager.clearUpdatesBlockedForTest()
+        }
+    }
+
+    @Test
+    fun `a boot deploy that timed out or threw forgets the confirmed tree but blocks nothing, and one that finished keeps it`() {
+        try {
+            for (ending in listOf("finished", "timed out", "threw")) {
                 withLockOrigin(update = false, restored = true) {
                     AppUpdateManager.clearUpdatesBlockedForTest()
                     AppUpdateManager.daemonTreeProbe = { RootShell.CommandResult(0, "present", "") }
                     runBlocking { AppUpdateManager.checkDaemonTree() }
-                    // A deploy whose su timed out returns normally too (its outcome is FAILED).
-                    if (ending == "ended") {
-                        AppUpdateManager.runBootDeploy { }
-                    } else {
-                        assertThrows(IllegalStateException::class.java) {
+                    AppUpdateManager.daemonTreeProbe = { null }
+                    AppUpdateManager.beginBootDeploy()
+                    when (ending) {
+                        "finished" -> assertTrue(AppUpdateManager.runBootDeploy { false })
+                        "timed out" -> assertTrue(AppUpdateManager.runBootDeploy { true })
+                        else -> assertThrows(IllegalStateException::class.java) {
                             AppUpdateManager.runBootDeploy { throw IllegalStateException("deploy") }
                         }
                     }
+                    val expected = if (ending == "finished") com.swonal.kiosk.util.DevicePower.LOCKED_UNTIL_REBOOT_MESSAGE
+                    else AppUpdateManager.UNCHECKED_TREE_LOCKED_MESSAGE
+                    assertEquals(expected, AppUpdateManager.lockedUntilRebootMessage(), ending)
+                    // Nothing is blocked, and the boot deploy's refusal has ended.
                     assertNull(AppUpdateManager.updatesBlockedUntilRestart(), ending)
-                    // The confirmed tree is kept, and a sync is admitted.
-                    assertEquals(com.swonal.kiosk.util.DevicePower.LOCKED_UNTIL_REBOOT_MESSAGE, AppUpdateManager.lockedUntilRebootMessage(), ending)
+                    runBlocking { AppUpdateManager.treeCheckJob?.join() }
+                    AppUpdateManager.daemonTreeProbe = { RootShell.CommandResult(0, "present", "") }
+                    runBlocking { AppUpdateManager.checkDaemonTree() }
                     assertNull(AppUpdateManager.beginDaemonSync(), ending)
                     AppUpdateManager.endDaemonSync()
                 }
             }
         } finally {
+            AppUpdateManager.endBootDeploy()
             AppUpdateManager.clearUpdatesBlockedForTest()
         }
-        // The receiver passes no timeout on: runBootDeploy takes no result.
-        val manager = File("src/main/java/com/swonal/kiosk/net/AppUpdateManager.kt").readText().replace("\r\n", "\n")
-        assertTrue(manager.contains("fun runBootDeploy(deploy: () -> Unit) {"), manager)
+    }
+
+    @Test
+    fun `Settings sync stages apart from the boot deploy`() {
+        val receiver = com.swonal.kiosk.receiver.BootReceiver.Companion
+        assertEquals("daemon-stage", receiver.BOOT_STAGE_NAME)
+        assertEquals("daemon-stage-sync", receiver.SYNC_STAGE_NAME)
+        val boot = File("src/main/java/com/swonal/kiosk/receiver/BootReceiver.kt").readText().replace("\r\n", "\n")
+        assertTrue(boot.contains("stageName: String = BOOT_STAGE_NAME"), boot)
+        assertTrue(boot.contains("val stage = java.io.File(context.filesDir, stageName)"), boot)
+        assertFalse(boot.contains("java.io.File(context.filesDir, \"daemon-stage\")"), boot)
+        val settings = File("src/main/java/com/swonal/kiosk/ui/dialogs/AppSettingsDialog.kt").readText().replace("\r\n", "\n")
+        assertTrue(settings.contains("stageName = com.swonal.kiosk.receiver.BootReceiver.SYNC_STAGE_NAME"), settings)
     }
 
     @Test

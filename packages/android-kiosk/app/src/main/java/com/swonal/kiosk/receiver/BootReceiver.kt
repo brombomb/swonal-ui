@@ -36,15 +36,21 @@ class BootReceiver : BroadcastReceiver() {
             BootMotorGate.shared.begin()
             launchKiosk(appContext)
 
+            // Now, before the background work: Settings syncs and updates are refused (retry) until
+            // the boot deploy has ended, and it is skipped if one already runs.
+            com.swonal.kiosk.net.AppUpdateManager.beginBootDeploy()
             CoroutineScope(Dispatchers.IO).launch {
-                BootMotorGate.shared.runBootWork {
-                    try {
-                        // Settings syncs and updates wait while it runs.
-                        com.swonal.kiosk.net.AppUpdateManager.runBootDeploy { deployBundledDaemon(appContext) }
-                        BootSequence(AndroidHost(appContext)).run()
-                    } catch (e: Exception) {
-                        Log.e(TAG, "Failed to initialize Swonal on boot", e)
+                try {
+                    BootMotorGate.shared.runBootWork {
+                        try {
+                            com.swonal.kiosk.net.AppUpdateManager.runBootDeploy { deployBundledDaemonRun(appContext).timedOut }
+                            BootSequence(AndroidHost(appContext)).run()
+                        } catch (e: Exception) {
+                            Log.e(TAG, "Failed to initialize Swonal on boot", e)
+                        }
                     }
+                } finally {
+                    com.swonal.kiosk.net.AppUpdateManager.endBootDeploy()
                 }
             }
         }
@@ -102,8 +108,17 @@ class BootReceiver : BroadcastReceiver() {
          * [deployBundledDaemon], also saying whether its root command timed out. Never throws: an
          * exception once `su` was called reports a timeout (Magisk may still run the command).
          */
-        fun deployBundledDaemonRun(context: Context, force: Boolean = false): DeployRun =
-            reportingUnfinishedRoot { suCalled -> deploy(context, force, suCalled) }
+        fun deployBundledDaemonRun(
+            context: Context,
+            force: Boolean = false,
+            stageName: String = BOOT_STAGE_NAME
+        ): DeployRun = reportingUnfinishedRoot { suCalled -> deploy(context, force, stageName, suCalled) }
+
+        /** The boot deploy's stage under filesDir (a late run after a timeout copies from it). */
+        const val BOOT_STAGE_NAME = "daemon-stage"
+
+        /** Settings' Sync Local Daemon stages here, so it never rewrites a stage a late boot deploy copies from. */
+        const val SYNC_STAGE_NAME = "daemon-stage-sync"
 
         /**
          * Runs [deploy], which calls its argument right before it starts its root command. An
@@ -119,11 +134,11 @@ class BootReceiver : BroadcastReceiver() {
             }
         }
 
-        private fun deploy(context: Context, force: Boolean, suCalled: () -> Unit): DeployRun {
+        private fun deploy(context: Context, force: Boolean, stageName: String, suCalled: () -> Unit): DeployRun {
             val assets = context.assets
             val hash = assets.open("${DaemonDeployer.ASSET_DIR}/${DaemonDeployer.BUNDLE_HASH_FILE}")
                 .bufferedReader().use { it.readText().trim() }
-            val stage = java.io.File(context.filesDir, "daemon-stage")
+            val stage = java.io.File(context.filesDir, stageName)
             stage.deleteRecursively()
             copyAssetDir(context, DaemonDeployer.ASSET_DIR, stage)
             val takeOver = SwonalPreferences(context).takeOverMotorOnBoot
