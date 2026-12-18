@@ -71,4 +71,19 @@ class BarTotalNoticeTest {
         assertTrue(BarTotalNotice.text("KG").contains("(20 → 40 kg total)"))
         assertTrue(BarTotalNotice.text("LB").startsWith("Bar moves now show the total on the bar, like stock Tonal."))
     }
+
+    @Test
+    fun `a note that is up follows a unit switch`() {
+        // MainActivity can't run in unit tests: pin that the BarNoticeKey (which carries the unit) re-renders the
+        // text of a note already up for the lifter, rather than returning early (safety review F8).
+        val main = java.io.File("src/main/java/com/swonal/kiosk/ui/MainActivity.kt").readText().replace("\r\n", "\n")
+        assertTrue(main.contains("BarNoticeKey(ui.activeUser?.id, ui.activeExercise?.id, ui.activeBarMove, ui.authRequired, ui.activeUnit)"))
+        assertTrue(
+            Regex("""if \(card\.lifter == key\.userId\) \{\s*card\.updateText\(BarTotalNotice\.text\(key\.unit\)\)\s*return@collectLatest""")
+                .containsMatchIn(main)
+        )
+        assertTrue(!main.contains("|| card.lifter == key.userId) return@collectLatest"))
+        val card = java.io.File("src/main/java/com/swonal/kiosk/ui/BarTotalNoticeCard.kt").readText()
+        assertTrue(card.contains("fun updateText(text: String)"))
+    }
 }

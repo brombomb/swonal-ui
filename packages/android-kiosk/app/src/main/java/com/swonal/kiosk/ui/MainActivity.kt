@@ -1545,7 +1545,12 @@ class MainActivity : AppCompatActivity() {
                         .collectLatest { key ->
                             // Another lifter, a move that isn't a bar move, or the lock: the note goes (not "seen").
                             if ((card.lifter != null && card.lifter != key.userId) || !key.bar || key.locked) card.hide()
-                            if (!key.bar || key.locked || key.userId == null || card.lifter == key.userId) return@collectLatest
+                            if (!key.bar || key.locked || key.userId == null) return@collectLatest
+                            // Already up for this lifter: keep it, in the unit now set (a kg/lb switch).
+                            if (card.lifter == key.userId) {
+                                card.updateText(BarTotalNotice.text(key.unit))
+                                return@collectLatest
+                            }
                             val ui = repo.uiStateFlow.value
                             val who = try {
                                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {

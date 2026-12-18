@@ -22,6 +22,7 @@ internal class BarTotalNoticeCard(
     private val belowLayer: View
 ) {
     private var card: LinearLayout? = null
+    private var message: TextView? = null
     private var shownFor: String? = null
 
     private val follow = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> place() }
@@ -48,7 +49,7 @@ internal class BarTotalNoticeCard(
                 typeface = SwonalFonts.interBold(ctx)
                 setTextColor(palette.textPrimary)
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            })
+            }.also { message = it })
             addView(TextView(ctx).apply {
                 this.text = "OK"
                 gravity = Gravity.CENTER
@@ -77,9 +78,16 @@ internal class BarTotalNoticeCard(
         place()
     }
 
+    /** Replaces the text of the card that is up (the lifter's unit changed); nothing when none is. */
+    fun updateText(text: String) {
+        val view = message ?: return
+        if (view.text.toString() != text) view.text = text
+    }
+
     fun hide() {
         card?.let { root.removeView(it) }
         card = null
+        message = null
         shownFor = null
         anchor.removeOnLayoutChangeListener(follow)
     }
