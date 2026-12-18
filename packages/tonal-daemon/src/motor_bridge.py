@@ -5601,18 +5601,20 @@ class MotorBridge:
                 was_fault = True
             self.state = "FAULT"
             self.weight_enabled = True
-            # Until the commit below (lock reacquisition included): a WEIGHT OFF meanwhile, even
-            # one queued for the lock ahead of the commit, leaves weight_enabled to it.
-            self._switch_confirming_ctrl = ctrl
-            # A FAULT begun here is provisional: the telemetry-loop fail-safe's own still counts
-            # as a fault event (see _telemetry_loop_failsafe()).
-            self._switch_fault_provisional = not was_fault
             fault_events = self._fault_events
             tap = self._latch_tap_for(ctrl)
             # Only samples received after the write say anything about it.
             after_write = _rx_mark(ctrl)
             if tap is not None:
                 tap.start()
+            # Set last (no await since the write), so nothing above that raises can leave them
+            # set without the finally below that clears them.
+            # Until the commit below (lock reacquisition included): a WEIGHT OFF meanwhile, even
+            # one queued for the lock ahead of the commit, leaves weight_enabled to it.
+            self._switch_confirming_ctrl = ctrl
+            # A FAULT begun here is provisional: the telemetry-loop fail-safe's own still counts
+            # as a fault event (see _telemetry_loop_failsafe()).
+            self._switch_fault_provisional = not was_fault
         try:
             try:
                 await self._wait_for_board_resistance_off(ctrl, after_write, tap)
@@ -5635,8 +5637,12 @@ class MotorBridge:
                 if tap is not None:
                     tap.stop()
             async with self._cmd_lock:
+                # Not while the link is declared lost (the telemetry loop, or a handler's serial
+                # error, does that without _cmd_lock): the reconnect owns it now, and disengages
+                # first.
                 if (
                     self._controller is ctrl
+                    and not self._link_lost
                     and self._fault_events == fault_events
                     and self._latest_disengage_write_confirmed()
                 ):

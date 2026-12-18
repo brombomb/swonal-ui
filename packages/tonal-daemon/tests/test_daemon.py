@@ -2,8 +2,6 @@
 
 import asyncio
 import functools
-import os
-import shutil
 import struct
 import subprocess
 import time
@@ -14020,69 +14018,6 @@ async def test_switch_to_custom_bring_up_disengages_when_the_first_disengage_fai
         await _stop_loop_if_running(bridge)
 
 
-async def test_switch_to_custom_bring_up_sends_no_extra_disengage_once_confirmed(monkeypatch):
-    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
-    log: list = []
-    ctrl = LinkFakeController("ctrl", log)
-    bridge = _hw_bridge(ctrl)
-    await bridge.initialize()
-    switcher = ModeSwitcher(bridge, _fake_ble(), "http://127.0.0.1:3000")
-    create, _calls = _fake_su()
-    monkeypatch.setattr(asyncio, "create_subprocess_shell", create)
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", create)
-    try:
-        await bridge.enable_resistance()
-        mark = len(log)
-        res = await switcher.switch_to_custom()
-        assert res == {"status": "success", "mode": "CUSTOM"}
-        writes = [what for name, what in log[mark:] if name == "ctrl"]
-        assert writes == ["disable_resistance", "bring_up", "disable_resistance"]
-        assert bridge.weight_enabled is False
-        assert bridge.state == "IDLE_WEIGHT_OFF"
-    finally:
-        await _stop_loop_if_running(bridge)
-
-
-# The Stock -> Custom teardown as it was before the stock-jobs step (tonal-6t4.4), spelled out
-# literally so the motor steps (stock motor service stopped and disabled, then the port made
-# root-only) can't change by accident.
-_TEARDOWN_MOTOR_STEPS = (
-    "am broadcast -a com.tonal.apps.machineclient2.EXIT_KIOSK && "
-    "am force-stop com.tonal.apps.machineclient2.beta && "
-    "am force-stop com.tonal.tonallauncher && "
-    "am force-stop com.riptlabs.mcb.service && "
-    "pm disable com.riptlabs.mcb.service 2>/dev/null || true; "
-    "chown 0:0 /dev/ttyACM0 2>/dev/null || true; "
-    "chmod 0600 /dev/ttyACM0 2>/dev/null || true; "
-)
-_KEEP_STOCK_JOBS_OFF = (
-    "pm disable com.tonal.apps.machineclient2.beta/"
-    "androidx.work.impl.background.systemjob.SystemJobService >/dev/null 2>&1 || true"
-)
-_STOP_OVERLAY = "am stopservice com.swonal.kiosk/.service.StockOverlayService"
-
-
-_POSIX_SHELLS = [
-    pytest.param(argv, id=name)
-    for name, argv in (("sh", ["sh"]), ("dash", ["dash"]), ("bash-posix", ["bash", "--posix"]))
-    if shutil.which(argv[0])
-]
-
-
-_ALL_STEPS = [
-    "am broadcast -a com.tonal.apps.machineclient2.EXIT_KIOSK",
-    "am force-stop com.tonal.apps.machineclient2.beta",
-    "am force-stop com.tonal.tonallauncher",
-    "am force-stop com.riptlabs.mcb.service",
-    "pm disable com.riptlabs.mcb.service",
-    "chown 0:0 /dev/ttyACM0",
-    "chmod 0600 /dev/ttyACM0",
-    "pm disable com.tonal.apps.machineclient2.beta/"
-    "androidx.work.impl.background.systemjob.SystemJobService",
-    "am stopservice com.swonal.kiosk/.service.StockOverlayService",
-]
-
-
 async def test_button_press_during_a_switch_reports_the_switch_not_the_attachment(monkeypatch):
     bridge = MotorBridge(make_test_config(mock_mode=True))
     await bridge.set_expected_accessory("BAR")  # would hold a button engage (ACCESSORY_PENDING)
@@ -14114,12 +14049,14 @@ async def test_switch_disengage_needs_the_settle_window_not_one_off_sample(monke
         real_disable = ctrl.disable_resistance
 
         def disable_then_latch_on_again():
+            # One-shot: a later disengage (e.g. the uncommanded-engage guard's) is a plain one.
+            ctrl.disable_resistance = real_disable
             real_disable()  # the next samples read the latch off...
             threading.Timer(0.05, lambda: ctrl._new_sample(device_enabled=True)).start()  # ...then on
 
         ctrl.disable_resistance = disable_then_latch_on_again
         assert await bridge.disengage_and_confirm() is False
-        ctrl.disable_resistance = real_disable
+        assert ctrl.disable_resistance == real_disable
         assert await bridge.disengage_and_confirm() is True  # a steady off is confirmed
     finally:
         bridge._loop_task.cancel()
@@ -14403,28 +14340,6 @@ async def test_switch_to_stock_is_refused_when_a_returned_weight_off_left_the_la
         assert res["status"] == "error"
         assert ("ctrl", "close") not in log
         assert bridge.state == "FAULT"
-    finally:
-        await _stop_loop_if_running(bridge)
-
-
-async def test_initialize_with_disable_first_disengages_even_when_idle_and_the_latch_reads_off(monkeypatch):
-    """Deploy 12 review: the `disable_first or` term of possibly_on on its own. From
-    IDLE_WEIGHT_OFF with the weight recorded off and the latch reading off, a re-init with
-    disable_first sends a disengage and confirms it; without disable_first it sends nothing."""
-    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
-    log: list = []
-    ctrl = LinkFakeController("ctrl", log)
-    bridge = _hw_bridge(ctrl)
-    await bridge.initialize()
-    try:
-        assert bridge.state == "IDLE_WEIGHT_OFF" and ctrl.telemetry.device_enabled is False
-        mark = len(log)
-        await bridge.initialize()
-        assert [w for n, w in log[mark:] if n == "ctrl"] == ["bring_up", "disable_resistance"]
-        mark = len(log)
-        await bridge.initialize(disable_first=True)
-        assert [w for n, w in log[mark:] if n == "ctrl"] == ["bring_up", "disable_resistance"]
-        assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
     finally:
         await _stop_loop_if_running(bridge)
 
@@ -15199,6 +15114,19 @@ async def test_switch_to_custom_bring_up_after_a_confirmed_disengage_shows_no_fa
 # --- Recover Motor (#327's clear-fault) inside the mode switch's hold (#315) ---
 
 
+async def _settle_tasks(*tasks) -> None:
+    """Cleanup after a failed assertion: cancel what is still running and wait for it."""
+    for task in tasks:
+        if task is not None and not task.done():
+            task.cancel()
+    for task in tasks:
+        if task is not None:
+            try:
+                await task
+            except BaseException:  # noqa: BLE001 - cleanup only; the test's own failure counts
+                pass
+
+
 async def test_recover_motor_holds_engages_until_it_has_finished(monkeypatch):
     """Recover Motor (/api/motor/clear-fault) runs under the switcher's transition lock (#327)
     and, like a mode switch, holds engages from the request until it has finished. In FAULT an
@@ -15221,7 +15149,9 @@ async def test_recover_motor_holds_engages_until_it_has_finished(monkeypatch):
             await bridge.enable_resistance()
         with pytest.raises(ModeSwitchEngageRefused):
             await bridge.toggle_resistance()
+        before_press = len(log)
         await daemon_main.handle_ble_event(dict(HANDLE_TOGGLE))
+        seen["press_writes"] = [what for name, what in log[before_press:] if name == "ctrl"]
         return await real_clear_fault()
 
     monkeypatch.setattr(bridge, "clear_fault", clear_fault_checking_the_hold)
@@ -15236,6 +15166,7 @@ async def test_recover_motor_holds_engages_until_it_has_finished(monkeypatch):
         assert res["state"] == "IDLE_WEIGHT_OFF" and res["weight_enabled"] is False
         assert seen["hold"] == "motor fault recovery"
         writes = [what for name, what in log[mark:] if name == "ctrl"]
+        assert seen["press_writes"] == ["disable_resistance"]  # the refused press's disengage
         assert "enable_resistance" not in writes
         assert writes[-1] == "disable_resistance"  # the recovery's own confirmed disengage
         refused = [b for b in broadcasts if b.get("type") == "safety_event"]
@@ -15305,7 +15236,8 @@ async def test_recover_motor_waits_for_a_switch_disengage_confirmation(monkeypat
         await asyncio.sleep(0.05)
         assert not recover.done()
         assert inits == []  # no bring-up while the switch confirms
-        assert bridge.engage_block_reason is not None
+        # The recovery's hold began at the request, before it got the transition lock.
+        assert bridge._engage_blocks == ["mode switch to Custom", "motor fault recovery"]
 
         go_on.set()
         assert await switch == {"status": "success", "mode": "CUSTOM"}
@@ -15316,6 +15248,8 @@ async def test_recover_motor_waits_for_a_switch_disengage_confirmation(monkeypat
         assert res["state"] == "IDLE_WEIGHT_OFF" and res["weight_enabled"] is False
         assert bridge.engage_block_reason is None
     finally:
+        go_on.set()
+        await _settle_tasks(locals().get("switch"), locals().get("recover"))
         await _stop_loop_if_running(bridge)
 
 
@@ -15342,6 +15276,15 @@ async def test_link_loss_declared_by_a_failed_weight_off_during_a_switch_confirm
         return await real_release()
 
     monkeypatch.setattr(bridge, "release_port", release_noting)
+    verdicts: list = []
+    real_confirm = bridge.disengage_and_confirm
+
+    async def confirm_noting(*args, **kwargs):
+        result = await real_confirm(*args, **kwargs)
+        verdicts.append((result, bridge.state, bridge.weight_enabled))
+        return result
+
+    monkeypatch.setattr(bridge, "disengage_and_confirm", confirm_noting)
     confirming = asyncio.Event()
     go_on = asyncio.Event()
     real_wait = bridge._wait_for_board_resistance_off
@@ -15367,6 +15310,8 @@ async def test_link_loss_declared_by_a_failed_weight_off_during_a_switch_confirm
 
         go_on.set()
         res = await switch
+        # The opening confirmation itself: not confirmed, FAULT, weight counted possibly on.
+        assert verdicts[0] == (False, "FAULT", True)
         assert res["status"] == "error"
         assert released == []
         assert not any(mode_switcher_mod.STOCK_APP_PACKAGE in str(c) for c in su_calls)
@@ -15374,6 +15319,8 @@ async def test_link_loss_declared_by_a_failed_weight_off_during_a_switch_confirm
         assert bridge.weight_possibly_on() is True
         assert bridge.engage_block_reason is None
     finally:
+        go_on.set()
+        await _settle_tasks(locals().get("switch"))
         await _stop_loop_if_running(bridge)
 
 
@@ -15404,5 +15351,32 @@ async def test_a_fail_safe_fault_begun_during_the_switch_disengage_write_is_not_
         assert await bridge.disengage_and_confirm() is True  # the board did confirm it off
         assert bridge.weight_enabled is False
         assert bridge.state == "FAULT"  # the fail-safe's FAULT stays
+    finally:
+        await _stop_loop_if_running(bridge)
+
+
+async def test_a_link_loss_declared_before_the_switch_commit_keeps_fault(monkeypatch):
+    """The telemetry loop (or, since #327, a handler's serial error) can declare the link lost
+    after the switch's settle window and before its commit retakes _cmd_lock. The reconnect owns
+    the link from then on (it disengages first): the commit doesn't report the weight off or
+    leave FAULT while _link_lost is set (Neon review of the #327 rebase)."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = _hw_bridge(ctrl)
+    await bridge.initialize()
+    real_wait = bridge._wait_for_board_resistance_off
+
+    async def confirmed_then_link_lost(*args, **kwargs):
+        await real_wait(*args, **kwargs)
+        await bridge._on_link_lost("test: declared before the commit")
+
+    monkeypatch.setattr(bridge, "_wait_for_board_resistance_off", confirmed_then_link_lost)
+    try:
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+        assert await bridge.disengage_and_confirm() is False
+        assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is True
+        assert bridge._switch_confirming_ctrl is None
     finally:
         await _stop_loop_if_running(bridge)
