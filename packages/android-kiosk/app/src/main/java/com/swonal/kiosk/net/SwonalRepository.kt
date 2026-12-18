@@ -5506,12 +5506,15 @@ class SwonalRepository(
      * [cutDown]: refused because the range or the mode would have sent less or more than asked.
      * [notOwedForBoardLink]: not sent, shown or owed (the caller asked not to owe it), because the
      * motor reports its board link down.
+     * [command] and [limits]: the normalized command and the [WeightLimits] used when it was built, if reached.
      */
     private class WeightSendResult(
         val result: MotorSend,
         val seq: Long?,
         val cutDown: Boolean = false,
-        val notOwedForBoardLink: Boolean = false
+        val notOwedForBoardLink: Boolean = false,
+        val command: WeightCommand? = null,
+        val limits: WeightLimits? = null
     )
 
     /** Unit tests only: runs once [sendLifterWeight]'s send is done, before its weight is scoped to the lifter. */
@@ -5646,12 +5649,16 @@ class SwonalRepository(
      * an experimental mode with them already off (any "disabled" message is shown only as it came in). And for a Work-In
      * partner's rotation weight, which goes out in the mode the set was lifted in: the set stays logged in its own mode.
      */
-    private fun deliverableCommand(c: WeightCommand, experimentalOn: Boolean = prefs.experimentalModesEnabled): WeightCommand =
+    private fun deliverableCommand(
+        c: WeightCommand,
+        experimentalOn: Boolean = prefs.experimentalModesEnabled,
+        limits: WeightLimits = _uiStateFlow.value.weightLimits
+    ): WeightCommand =
         if (Units.isExperimentalMode(c.mode) && !experimentalOn) {
             // The profile first, then the clamp: an experimental mode's own (lower) cap must not cut the standard weight.
-            weightCommandFor(c.weightLb, STANDARD_PROFILE, 0)
+            weightCommandFor(c.weightLb, STANDARD_PROFILE, 0, limits)
         } else {
-            weightCommandFor(c.weightLb, c.mode, c.modifierPct)
+            weightCommandFor(c.weightLb, c.mode, c.modifierPct, limits)
         }
 
     /**
@@ -5771,11 +5778,16 @@ class SwonalRepository(
      * dynamic-mode total. A step advance compares it with the load shown to tell whether the next
      * set changes the load.
      */
-    private fun weightCommandFor(weightLb: Double, profileMode: String?, modifierPct: Int?): WeightCommand {
+    private fun weightCommandFor(
+        weightLb: Double,
+        profileMode: String?,
+        modifierPct: Int?,
+        limits: WeightLimits = _uiStateFlow.value.weightLimits
+    ): WeightCommand {
         val current = _telemetryFlow.value
         val mode = profileMode ?: current.profileMode
         val effMod = Units.effectiveModifierPct(mode, modifierPct ?: current.modifierPct)
-        return WeightCommand(Units.clampWeightForDynamicMode(weightLb, mode, effMod, _uiStateFlow.value.weightLimits), mode, effMod)
+        return WeightCommand(Units.clampWeightForDynamicMode(weightLb, mode, effMod, limits), mode, effMod)
     }
 
     /**
@@ -5817,6 +5829,9 @@ class SwonalRepository(
      * @param refuseIfCutDown refuse, sending and showing nothing, a weight the daemon's range or the
      *   mode would change ([weightCommandFor]: anything but [weightLb] itself, which the caller passes as
      *   the dial sends it): a coach load the lifter tapped.
+     * @param maxPeakLb if non-null, refuse before sending when the final normalized command's
+     *   [totalLoadLb] exceeds this peak (so a second normalization after a limit change cannot raise a
+     *   selected +/- tap load, while downward caps remain permitted).
      */
     private fun setWeightTracked(
         weightLb: Double,
@@ -5825,7 +5840,8 @@ class SwonalRepository(
         allowWhileEngaged: Boolean,
         owedIfLinkLost: Boolean = true,
         byLifter: Boolean = allowWhileEngaged,
-        refuseIfCutDown: Boolean = false
+        refuseIfCutDown: Boolean = false,
+        maxPeakLb: Double? = null
     ): WeightSendResult {
         beforeSetWeightForTest?.invoke()
         if (_uiStateFlow.value.authRequired) return WeightSendResult(MotorSend.REFUSED, null)
@@ -5852,7 +5868,8 @@ class SwonalRepository(
 
         // Never send outside the daemon's range: it would refuse, after the optimistic update
         // below already showed the refused weight.
-        val command = weightCommandFor(weightLb, profileMode, modifierPct)
+        val limits = _uiStateFlow.value.weightLimits
+        val command = weightCommandFor(weightLb, profileMode, modifierPct, limits)
         if (Units.isExperimentalMode(command.mode) && !prefs.experimentalModesEnabled) {
             _effectsFlow.tryEmit(
                 KioskEffect.ShowMessage("Experimental resistance modes are disabled. Opt in under Admin & System settings.")
@@ -5863,12 +5880,22 @@ class SwonalRepository(
         if (refuseIfCutDown && cutsDown(command.weightLb)) {
             return WeightSendResult(MotorSend.REFUSED, null, cutDown = true)
         }
+        // A +/- tap must not send a heavier motor peak than the load it selected.
+        if (maxPeakLb != null && totalLoadLb(command) > maxPeakLb) {
+            return WeightSendResult(MotorSend.REFUSED, null)
+        }
         // It becomes the newest weight once a socket takes it, or it is owed (weightIntentSeq): one
         // an earlier refusal left owed no longer applies then. Until then that one still does.
         val requireDisengaged = !allowWhileEngaged
         if (requireDisengaged && motorBoardLinkLost()) {
             val owedSeq = if (owedIfLinkLost) oweWeightUntilLinkBack(command) else null
-            return WeightSendResult(MotorSend.NO_LINK, owedSeq, notOwedForBoardLink = owedSeq == null)
+            return WeightSendResult(
+                MotorSend.NO_LINK,
+                owedSeq,
+                notOwedForBoardLink = owedSeq == null,
+                command = command,
+                limits = limits
+            )
         }
 
         // Optimistic target update, before the send: the dial shows the weight sent (a +/- tap that no link took
@@ -5891,7 +5918,7 @@ class SwonalRepository(
                 ?: serverWs?.takeIf { canSendMotorViaServer() && sendWeightOn(it, viaLocal = false, command, requireDisengaged) }
             sentOn?.let { noteWeightSent(it, atMs, command, requireDisengaged) }
         }
-        return WeightSendResult(carried(seq != null), seq)
+        return WeightSendResult(carried(seq != null), seq, command = command, limits = limits)
     }
 
     /**
@@ -5972,14 +5999,14 @@ class SwonalRepository(
         val ui = _uiStateFlow.value
         val (sent, tappedOn) = tapBaseAndDial()
         val fromShownLb = Units.stepWeightLb(tappedOn.targetWeightLb, deltaDisplay, ui.activeUnit, ui.weightLimits)
-        val fromShown = weightCommandFor(fromShownLb, tappedOn.profileMode, tappedOn.modifierPct)
+        val fromShown = weightCommandFor(fromShownLb, tappedOn.profileMode, tappedOn.modifierPct, ui.weightLimits)
         // Read once, for both below.
         val experimentalOn = prefs.experimentalModesEnabled
         // The step from the last send, as it would go out now ([deliverableCommand]): in Standard when its experimental
         // mode was turned off since, as sent in that mode it would be refused.
         val fromSent = sent?.let { s ->
             val lb = Units.stepWeightLb(s.weightLb, deltaDisplay, ui.activeUnit, ui.weightLimits)
-            lb to deliverableCommand(WeightCommand(lb, s.mode, s.modifierPct), experimentalOn)
+            lb to deliverableCommand(WeightCommand(lb, s.mode, s.modifierPct), experimentalOn, ui.weightLimits)
         }
         // Never over a dial in an experimental mode turned off since: that tap goes from the dial and is refused,
         // whatever the timing, as it always was.
@@ -5993,10 +6020,16 @@ class SwonalRepository(
             // The dial as it is now, put back below, still under the lock, if no link took the tap.
             val shown = _telemetryFlow.value
             val intentAtTap = weightIntentSeq.get()
-            // What the range alone makes of the step (its half pounds, its ends): only less than that is the mode's cap.
-            val uncappedLb = Units.clampWeightForDynamicMode(nextLb, STANDARD_PROFILE, 0, ui.weightLimits)
-            // The load picked, not the step: a range that grew since doesn't lift it to the step, one that shrank cuts it.
-            val tracked = setWeightTracked(command.weightLb, command.mode, command.modifierPct, allowWhileEngaged = true, byLifter = false)
+            // The load picked, not the step: a range that grew since never lifts it above its picked peak, while
+            // one that shrank cuts it.
+            val tracked = setWeightTracked(
+                command.weightLb,
+                command.mode,
+                command.modifierPct,
+                allowWhileEngaged = true,
+                byLifter = false,
+                maxPeakLb = totalLoadLb(command)
+            )
             when (sentUnlessMotorExpected(tracked.result)) {
                 MotorSend.NO_LINK -> {
                     _telemetryFlow.update {
@@ -6007,13 +6040,20 @@ class SwonalRepository(
                 MotorSend.SENT -> {
                     noteLifterTookOverLaunchRestore()
                     noteLifterWeightChange()
-                    val cappedLb = command.weightLb
-                    if (cappedLb >= uncappedLb) {
+                    val sentCommand = tracked.command ?: command
+                    val sentLimits = tracked.limits ?: ui.weightLimits
+                    // What the range used for the send alone makes of the step (its half pounds, its ends): only less
+                    // than that, and actually capped at those limits, is the mode's cap.
+                    val uncappedLb = Units.clampWeightForDynamicMode(nextLb, STANDARD_PROFILE, 0, sentLimits)
+                    val cappedLb = sentCommand.weightLb
+                    val modeCappedAtSentLimits = cappedLb < uncappedLb &&
+                        cappedLb >= Units.clampWeightForDynamicMode(nextLb, sentCommand.mode, sentCommand.modifierPct, sentLimits)
+                    if (!modeCappedAtSentLimits) {
                         tapCapNoticedLb = null
                     } else {
                         // Not again for a tap at the same cap with nothing else sent or asked for since.
                         if (tapCapNoticedLb != cappedLb || tapCapNoticedSeq != intentAtTap) {
-                            _effectsFlow.tryEmit(KioskEffect.ShowMessage(dynamicModeCapMessage(cappedLb, ui.activeUnit, ui.weightLimits)))
+                            _effectsFlow.tryEmit(KioskEffect.ShowMessage(dynamicModeCapMessage(cappedLb, ui.activeUnit, sentLimits)))
                         }
                         tapCapNoticedLb = cappedLb
                         // With no motor expected nothing went out, and the intent is still the one tapped on.

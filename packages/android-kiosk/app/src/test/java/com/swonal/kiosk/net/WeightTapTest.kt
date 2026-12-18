@@ -192,6 +192,76 @@ class WeightTapTest {
         }
         repo.stepWeight(5.0)
         awaitSentWeights(120.0, 120.0)
+        assertEquals(emptyList<String>(), messages())
+    }
+
+    @Test
+    fun `a tap picks 40 lb chains at 51 percent over 60_45 lb Standard using daemon base rounding`() = withCoachRepo {
+        repo.tapBaseSettleMs = STALE_FOR_THIS_TEST_MS
+        repo.setWeightLimitsForTest(WeightLimits(5.0, 60.45))
+        startAt(35.0, mode = "chains", pct = 51)
+        repo.stepWeight(5.0)
+        awaitSentWeights(40.0)
+        // Standard 60.45 rounds to 60.5 lb peak at the daemon, while 40 lb chains 51% has a 60.4 lb peak.
+        frame(60.0)
+        repo.stepWeight(5.0)
+        awaitSentWeights(40.0, 40.0)
+        assertEquals("chains" to 51, lastSentMode())
+    }
+
+    @Test
+    fun `a tap refuses a second normalization that would raise its picked load when the range grows`() = withCoachRepo {
+        repo.setWeightLimitsForTest(WeightLimits(5.0, 60.3))
+        startAt(60.0)
+        repo.afterTapReadForTest = {
+            repo.afterTapReadForTest = null
+            repo.setWeightLimitsForTest(WeightLimits.DEFAULT)
+        }
+        repo.stepWeight(5.0)
+        settle()
+        assertEquals(emptyList<Double>(), sentWeights())
+        assertEquals(60.0, repo.latestTelemetryFrame().targetWeightLb)
+
+        // A rising minimum before send cannot pull a -5 tap up above what it picked either.
+        startAt(10.0)
+        repo.afterTapReadForTest = {
+            repo.afterTapReadForTest = null
+            repo.setWeightLimitsForTest(WeightLimits(15.0, 200.0))
+        }
+        repo.stepWeight(-5.0)
+        settle()
+        assertEquals(emptyList<Double>(), sentWeights())
+        assertEquals(10.0, repo.latestTelemetryFrame().targetWeightLb)
+    }
+
+    @Test
+    fun `a tap capped lower when the range shrinks before send sends the capped load and reports it once`() =
+        withCoachRepo {
+            startAt(100.0, mode = "eccentric", pct = 25)
+            repo.afterTapReadForTest = {
+                repo.afterTapReadForTest = null
+                repo.setWeightLimitsForTest(WeightLimits(5.0, 100.0))
+            }
+            repo.stepWeight(5.0)
+            awaitSentWeights(80.0)
+            val expected = "This mode adds load on top, so the weight stops at 80 LB to keep the total within 100 LB."
+            assertEquals(listOf(expected), messages())
+            // Tapping +5 again at the same 80 LB cap suppresses the repeat notice.
+            repo.stepWeight(5.0)
+            awaitSentWeights(80.0, 80.0)
+            assertEquals(listOf(expected), messages())
+        }
+
+    @Test
+    fun `a tap capped lower in Standard when the range shrinks before send emits no mode cap notice`() = withCoachRepo {
+        startAt(100.0)
+        repo.afterTapReadForTest = {
+            repo.afterTapReadForTest = null
+            repo.setWeightLimitsForTest(WeightLimits(5.0, 100.0))
+        }
+        repo.stepWeight(5.0)
+        awaitSentWeights(100.0)
+        assertEquals(emptyList<String>(), messages())
     }
 
     @Test

@@ -1,5 +1,7 @@
 package com.swonal.kiosk.model
 
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.floor
@@ -212,12 +214,17 @@ object Units {
 
     /**
      * The peak load, in lb, the motor builds for [weightLb] in [mode] at [modifierPct], as the daemon works it out
-     * (`motor_bridge._profile_peak_lb`): in tenths of a pound, the base rounded to them and the modifier added
-     * rounded half up. Finer than [calculateDynamicAddedWeightLb]'s half pounds, which can call two loads equal
-     * whose peaks differ by 0.1 lb.
+     * (`motor_bridge._profile_peak_lb`): in tenths of a pound, the base rounded to one decimal place (half to even,
+     * matching Python's `round(lb, 1)`) before converting to tenths and adding the modifier rounded half up. Finer
+     * than [calculateDynamicAddedWeightLb]'s half pounds, which can call two loads equal whose peaks differ by 0.1 lb.
      */
     fun motorPeakLb(weightLb: Double, mode: String, modifierPct: Int): Double {
-        val baseTenths = round(weightLb * 10.0)
+        val roundedLb = if (weightLb.isFinite()) {
+            BigDecimal(weightLb).setScale(1, RoundingMode.HALF_EVEN).toDouble()
+        } else {
+            weightLb
+        }
+        val baseTenths = round(roundedLb * 10.0)
         val eff = effectiveModifierPct(mode, modifierPct)
         val modifierTenths = if (eff <= 0) 0.0 else floor(baseTenths * eff / 100.0 + 0.5)
         return (baseTenths + modifierTenths) / 10.0

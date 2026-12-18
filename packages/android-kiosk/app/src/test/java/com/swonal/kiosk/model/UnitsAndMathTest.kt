@@ -295,5 +295,10 @@ class UnitsAndMathTest {
         // No modifier in Standard or Spotter.
         assertEquals(45.5, Units.motorPeakLb(45.5, "standard", 25), 1e-9)
         assertEquals(60.0, Units.motorPeakLb(60.0, "spotter", 25), 1e-9)
+        // Matches Python round(weight_lb, 1) before converting to tenths on fractional range ends.
+        assertEquals(60.5, Units.motorPeakLb(60.45, "standard", 0), 1e-9)
+        assertEquals(5.5, Units.motorPeakLb(5.45, "standard", 0), 1e-9)
+        assertEquals(60.1, Units.motorPeakLb(60.15, "standard", 0), 1e-9)
+        assertEquals(60.5, Units.motorPeakLb(60.55, "standard", 0), 1e-9)
     }
 }
