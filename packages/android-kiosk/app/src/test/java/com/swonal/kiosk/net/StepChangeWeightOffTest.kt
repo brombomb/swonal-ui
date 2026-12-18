@@ -169,8 +169,9 @@ class StepChangeWeightOffTest {
     ) {
         /**
          * From here, the daemon leaves the kiosk's pings unanswered ([answerHeldPings]), and sends no keepalive. Every
-         * pong is sent under [holdPongs]'s lock, so none is still on its way out once this returns, and the socket
-         * delivers any pong sent before it ahead of whatever the daemon sends after it (a frame that sends a weight).
+         * pong is sent under the lock of the `holdPongs` flag this sets, so none is sent once this returns, and the
+         * socket delivers one sent before it ahead of whatever the daemon sends on it after (a frame that sends a
+         * weight; not a frame a test hands the repository directly).
          */
         fun holdPongs() = synchronized(holdPongs) { holdPongs.set(true) }
 
@@ -293,7 +294,7 @@ class StepChangeWeightOffTest {
                 val obj = SwonalJson.parseToJsonElement(text).jsonObject
                 synchronized(wsCommands) { wsCommands += obj }
                 // Answer the kiosk's keepalive so it doesn't drop the socket as stalled.
-                // Under holdPongs' lock, as every pong ([Harness.holdPongs]).
+                // Under the lock of the holdPongs flag, as every pong ([Harness.holdPongs]).
                 if (obj["type"]?.jsonPrimitive?.content == "ping") synchronized(holdPongs) {
                     if (holdPongs.get()) heldPings.incrementAndGet() else webSocket.send("""{"type":"pong"}""")
                 }
