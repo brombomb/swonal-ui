@@ -481,9 +481,8 @@ class ServerPathLoadHoldTest {
         waitUntil("the daemon link shown up again") { repo.uiStateFlow.value.daemonConnected }
         quiet.set(false)
         waitUntil("the new daemon's load shown") { repo.latestTelemetryFrame().targetWeightLb == 50.0 }
-        // Two more loops: the frame that showed it has also settled the send (under the same lock, just after).
-        val loopsAtShown = loops.get()
-        waitUntil("more of the new daemon's frames") { loops.get() >= loopsAtShown + 2 }
+        // The frame that showed it settles the send under the same lock, just after: once the lock is free, it has.
+        repo.withTelemetryLockForTest { }
         assertEquals(55.0, tapSends(5.0))
     }
 
