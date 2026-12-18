@@ -37,6 +37,7 @@ import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -394,7 +395,7 @@ class ServerPathLoadHoldTest {
         val linking = AtomicBoolean(true)
         // While set, the daemon sends no frames: the test sends its own. Each loop counts once it sent all it would.
         val quiet = AtomicBoolean(false)
-        val loops = java.util.concurrent.atomic.AtomicInteger(0)
+        val loops = AtomicInteger(0)
         val ticker = Thread {
             while (ticking.get()) {
                 // The daemon's status until the link is up only: each one is a daemon link change.
@@ -465,6 +466,8 @@ class ServerPathLoadHoldTest {
         waitUntil("the daemon link shown down") { !repo.uiStateFlow.value.daemonConnected }
         fake.socket!!.send("""{"type":"daemon_status","connected":true}""")
         waitUntil("the daemon link shown up") { repo.uiStateFlow.value.daemonConnected }
+        // A frame on the local link isn't ordered with the server's: it never settles the server's send.
+        repo.handleLocalTelemetryFrame(TelemetryFrame(targetWeightLb = 25.0, accessory = fake.accessory.get()))
         assertEquals(25.0, tapSends(5.0))
 
         // The link changes again after that tap, and the new daemon's first frame shows 50 lb: the next tap goes from
@@ -478,6 +481,9 @@ class ServerPathLoadHoldTest {
         waitUntil("the daemon link shown up again") { repo.uiStateFlow.value.daemonConnected }
         quiet.set(false)
         waitUntil("the new daemon's load shown") { repo.latestTelemetryFrame().targetWeightLb == 50.0 }
+        // Two more loops: the frame that showed it has also settled the send (under the same lock, just after).
+        val loopsAtShown = loops.get()
+        waitUntil("more of the new daemon's frames") { loops.get() >= loopsAtShown + 2 }
         assertEquals(55.0, tapSends(5.0))
     }
 

@@ -5557,16 +5557,17 @@ class SwonalRepository(
     private var lastWeightSend: WeightSend? = null
 
     /**
-     * Whether a live frame ([settleTapBase]: one late enough, or the first since a change of the server's daemon
-     * link, [retireTapBaseFrom]) settled [lastWeightSend]: a +/- tap steps from the load shown alone again
+     * Whether a live frame ([settleTapBase]: one late enough, or a server one since its daemon link changed,
+     * [settleTapBaseOnNextFrame]) settled [lastWeightSend]: a +/- tap steps from the load shown alone again
      * ([tapBaseLocked]). Cleared by every send ([noteWeightSent]). Guarded by [weightSendLock].
      */
     private var lastWeightSendSettled = false
 
     /**
      * The server's daemon link changed since [lastWeightSend] went out on it ([retireTapBaseFrom]): the next live
-     * frame from that socket settles it, however soon ([settleTapBase]). Until then a tap still goes from the lighter of it and the load shown (which
-     * can be from before the change). Cleared by every send ([noteWeightSent]). Guarded by [weightSendLock].
+     * server frame settles it, however soon ([settleTapBase]). Until then a tap still goes from the lighter of it
+     * and the load shown, which can be from before the change. Cleared by every send ([noteWeightSent]). Guarded
+     * by [weightSendLock].
      */
     private var settleTapBaseOnNextFrame = false
 
@@ -5969,9 +5970,11 @@ class SwonalRepository(
     fun stepWeight(deltaDisplay: Double) {
         if (_uiStateFlow.value.authRequired) return
         val ui = _uiStateFlow.value
-        // The last send before the dial: a frame that settles it in between is then the dial read, never an older one.
-        val sent = synchronized(weightSendLock) { tapBaseLocked() }
-        val tappedOn = _telemetryFlow.value
+        // The last send and the dial as one snapshot: a frame (which settles the send as it moves the dial) or a load
+        // (recorded as sent before it moves the dial) lands wholly before or after it, under the same lock.
+        val (sent, tappedOn) = synchronized(telemetryLock) {
+            synchronized(weightSendLock) { tapBaseLocked() } to _telemetryFlow.value
+        }
         val fromShownLb = Units.stepWeightLb(tappedOn.targetWeightLb, deltaDisplay, ui.activeUnit, ui.weightLimits)
         val fromShown = weightCommandFor(fromShownLb, tappedOn.profileMode, tappedOn.modifierPct)
         // Read once, for both below.
@@ -6084,9 +6087,11 @@ class SwonalRepository(
      * since, or a load the daemon kept) is the motor's. Not on a frame merely showing the send's load:
      * one built before an earlier send can show the same load (50, then 55, then 50 lb), with the motor
      * still to take that 55. A frame relayed slower than that only loses a tap's step from the send: the
-     * tap then steps from the load shown alone. Also, however soon, the first live frame from [source] the server
-     * socket the send went out on since its daemon link changed ([settleTapBaseOnNextFrame]): the server relays it
-     * after the change, in order. Not one from another link, which isn't ordered with it. Takes [weightSendLock];
+     * tap then steps from the load shown alone. Also, however soon, the first live frame whose [source] is the
+     * server, while the send's socket is still the current one, since that socket's daemon link changed
+     * ([settleTapBaseOnNextFrame]): the server relays it after the change, in order, on the same reader thread.
+     * Not one from the local link, which isn't ordered with it. (A late frame still coming in on a server socket
+     * already replaced would count too; it is shown on the dial as it is, as on `main`.) Takes [weightSendLock];
      * allocation-free, for the 30 Hz path.
      */
     private fun settleTapBase(arrivedAtMs: Long, source: TelemetrySource) {
