@@ -203,16 +203,18 @@ export function authorForCaller(clientName: string | undefined): string {
 }
 
 /**
- * [text] with its top-level "author" set to [author] (pretty-printed), for a pack the codec accepts
- * with an empty author; null otherwise. Only an accepted pack is rewritten, so JSON.parse's leniency
- * (1e0 as 1, say) can't turn a pack the codec refuses into one it accepts.
+ * [text] with its top-level "author" set to [author] (pretty when that fits under the cap, else
+ * compact, as themeTextOf writes), for a pack the codec accepts with an empty author; null otherwise.
+ * Only an accepted pack is rewritten, so JSON.parse's leniency (1e0 as 1, say) can't turn a pack the
+ * codec refuses into one it accepts.
  */
 export function withAuthor(text: string, author: string): string | null {
   const parsed = parseThemePack(text);
   if (!parsed.ok || parsed.pack.author !== '') return null;
   const value = JSON.parse(text) as Record<string, unknown>;
   value.author = author;
-  const out = JSON.stringify(value, null, 2);
+  const pretty = JSON.stringify(value, null, 2);
+  const out = javaUtf8Length(pretty) <= MAX_BYTES ? pretty : JSON.stringify(value);
   const again = parseThemePack(out);
   return again.ok && again.pack.author === author ? out : null;
 }
@@ -507,7 +509,7 @@ export function registerThemeTools(server: McpServer, register: RegisterTool, li
       const t = body.theme!;
       // What a save would do now, with the text it would store (the library can change before the save).
       const save = await textToSave(library, text, caller());
-      notes.push(...save.notes.map((n) => n.replace('is recorded as', 'save_theme will record it as')));
+      notes.push(...save.notes.map((n) => n.replace('so it is recorded as', 'so save_theme will record it as')));
       const { existing } = save;
       const decision = decidePut(existing, t.version, canonicalOf(save.text)!, save.live);
       const saveWould =
@@ -525,9 +527,11 @@ export function registerThemeTools(server: McpServer, register: RegisterTool, li
         ...(existing ? { existing: { ...summary(existing), deleted: existing.deleted } } : {}),
         next:
           decision.kind === 'conflict'
-            ? existing!.deleted
-              ? `It was deleted at version ${existing!.version}: raise "version" above that to add it back.`
-              : `Raise "version" above ${existing!.version} if you mean to replace "${existing!.name}", or use a new id.`
+            ? existing!.version >= MAX_VERSION
+              ? 'This id is at the highest version there is: save it under a new id.'
+              : existing!.deleted
+                ? `It was deleted at version ${existing!.version}: raise "version" above that to add it back.`
+                : `Raise "version" above ${existing!.version} if you mean to replace "${existing!.name}", or use a new id.`
             : decision.kind === 'full'
               ? 'The library is full: ask the user which theme to delete (delete_theme), then save.'
               : 'Call save_theme with the same JSON.',
@@ -543,6 +547,8 @@ export function registerThemeTools(server: McpServer, register: RegisterTool, li
       const source = themeTextOf(theme);
       const save = await textToSave(library, source.text, caller());
       const text = save.text;
+      // The author note only on a save that went through: a refused save records nothing.
+      const failureNotes = [...source.notes, ...ignoredNote(ignoredKeys(text))];
       const notes = [...source.notes, ...save.notes, ...ignoredNote(ignoredKeys(text))];
       const parsed = parseThemePack(text);
       const id = parsed.ok ? parsed.pack.id : packIdOf(text) ?? '';
@@ -584,7 +590,7 @@ export function registerThemeTools(server: McpServer, register: RegisterTool, li
               : !rec.deleted
                 ? `The library already has "${rec.name}" by ${rec.author || 'no author'} at version ${rec.version}. If you mean to replace it (and the user agreed when it isn't yours), set "version" to ${next} and save again; otherwise use a new id.`
                 : `It was deleted at version ${rec.version}. To add it back, set "version" to ${next} and save again.`,
-          notes,
+          notes: failureNotes,
         });
       }
       if (body.code === 'library_full') {
@@ -592,7 +598,7 @@ export function registerThemeTools(server: McpServer, register: RegisterTool, li
           error,
           code: body.code,
           hint: 'Ask the user which theme to delete (list_themes, then delete_theme), then save again.',
-          notes,
+          notes: failureNotes,
         });
       }
       const reasons = body.reasons ?? [error];
@@ -603,7 +609,7 @@ export function registerThemeTools(server: McpServer, register: RegisterTool, li
         problems: plainProblems(reasons),
         ...(hint ? { hint } : {}),
         reasons,
-        notes,
+        notes: failureNotes,
         next: 'Nothing was saved. Fix the problems (validate_theme) and save again.',
       });
     }

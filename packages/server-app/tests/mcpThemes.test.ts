@@ -6,7 +6,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { prisma } from '../src/server/db';
 import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
 import { BUILT_IN_TEXTS } from '../src/client/src/generated/themeAssets';
-import { readableFailures } from '../src/client/src/utils/themeLibraryApi';
+import { MAX_VERSION, readableFailures } from '../src/client/src/utils/themeLibraryApi';
 import {
   authorForCaller,
   DEFAULT_AGENT_AUTHOR,
@@ -40,6 +40,10 @@ const pack = (over: Json = {}): Json => ({
 });
 
 const unreadable = (over: Json = {}) => pack({ dark: { ...MIDNIGHT_DARK, textMuted: '#1A2240' }, ...over });
+
+// Pretty-printed this is over 64 KiB; compact it fits (the codec ignores "zz").
+const wide = (over: Json = {}) =>
+  pack({ zz: Object.fromEntries(Array.from({ length: 2600 }, (_, i) => [`k${i}`, [1, 2, 3, 4]])), ...over });
 
 describe('theme tools over MCP', () => {
   let srv: SwonalServerHandle;
@@ -283,6 +287,14 @@ describe('theme tools over MCP', () => {
     }
   });
 
+  it('save_theme records the author of a pack that fits under 64 KiB only when compact', async () => {
+    const r = await call('save_theme', { theme: wide({ author: '' }) });
+    expect(r.body.status).toBe('created');
+    expect(r.body.theme.author).toBe('Hermes');
+    expect(r.body.notes.join(' ')).not.toMatch(/stays empty/);
+    expect((await rest('GET', '/mcp-forest')).body.theme.json).toBe(JSON.stringify(wide({ author: 'Hermes' })));
+  });
+
   it('an author-less pack re-sent unchanged stays a no-op, whoever saved it first', async () => {
     // Saved from the Companion without an author: validate and save both say unchanged, author stays empty.
     const plain = JSON.stringify(pack({ author: '' }));
@@ -298,7 +310,7 @@ describe('theme tools over MCP', () => {
     expect((await call('save_theme', { theme: other })).body.status).toBe('created');
     const v2 = await call('validate_theme', { theme: other });
     expect(v2.body.saveWould).toEqual({ result: 'unchanged' });
-    expect(v2.body.notes.join(' ')).toMatch(/save_theme will record it as "Hermes"/);
+    expect(v2.body.notes).toContain('"author" is empty, so save_theme will record it as "Hermes".');
     expect((await call('save_theme', { theme: other })).body.status).toBe('unchanged');
   });
 
@@ -311,6 +323,13 @@ describe('theme tools over MCP', () => {
     expect((await call('save_theme', { theme: pack({ version: 2 }) })).body.status).toBe('restored');
   });
 
+  it('validate_theme sends an id already at the highest version to a new id', async () => {
+    expect((await rest('PUT', '/mcp-forest', { json: JSON.stringify(pack({ version: MAX_VERSION })) })).status).toBe(201);
+    const r = await call('validate_theme', { theme: pack({ version: MAX_VERSION, name: 'Other forest' }) });
+    expect(r.body.saveWould.result).toBe('version_conflict');
+    expect(r.body.next).toBe('This id is at the highest version there is: save it under a new id.');
+  });
+
   it('save_theme refuses a version conflict and says how to proceed, naming the stored theme', async () => {
     await rest('PUT', '/mcp-forest', { json: JSON.stringify(pack({ author: 'Someone else' })) });
     const r = await call('save_theme', { theme: pack({ name: 'Mine' }) });
@@ -321,6 +340,11 @@ describe('theme tools over MCP', () => {
     expect(r.body.hint).toMatch(/set "version" to 2/);
     expect(r.body.hint).toMatch(/use a new id/);
     expect((await rest('GET', '/mcp-forest')).body.theme.name).toBe('Forest');
+
+    // A refused save records no author, so the author note is left out.
+    const noAuthor = await call('save_theme', { theme: pack({ name: 'Mine', author: '' }) });
+    expect(noAuthor.body.code).toBe('version_conflict');
+    expect(noAuthor.body.notes.join(' ')).not.toMatch(/author/);
 
     await rest('DELETE', '/mcp-forest');
     const back = await call('save_theme', { theme: pack() });
@@ -381,6 +405,9 @@ describe('theme tools over MCP', () => {
     expect(r.isError).toBe(true);
     expect(r.body.code).toBe('library_full');
     expect(r.body.hint).toMatch(/Ask the user which theme to delete/);
+    const noAuthor = await call('save_theme', { theme: pack({ author: '' }) });
+    expect(noAuthor.body.code).toBe('library_full');
+    expect(noAuthor.body.notes.join(' ')).not.toMatch(/author/);
   });
 
   // The limit holds here even with two library instances (SQLite serializes the transactions); that
@@ -434,6 +461,11 @@ describe('theme tools over MCP', () => {
     expect(bad.text).toMatch(/- id must be/);
     expect(bad.text).toMatch(/- Dark mode: secondary text \(textMuted\)/);
 
+    // A built-in's text as get_theme returns it: the codec refuses the built-in id.
+    const midnight = (await call('get_theme', { id: 'midnight' })).body.json as string;
+    const builtIn = await call('preview_theme', { theme: midnight });
+    expect(builtIn.text).toMatch(/Checks: it can't be saved yet \(1 problem\):\n- id "midnight" belongs to a built-in pack/);
+
     const notJson = await call('preview_theme', { theme: 'a dark green theme' });
     expect(notJson.isError).toBe(true);
   });
@@ -478,10 +510,10 @@ describe('theme tool helpers', () => {
   it('themeTextOf writes an object pretty when it fits, compact when only that fits, and survives deep nesting', () => {
     expect(themeTextOf(pack()).text).toBe(JSON.stringify(pack(), null, 2));
     // Pretty-printing would take this one over 64 KiB; compact stays under, as REST would take it.
-    const wide = pack({ zz: Object.fromEntries(Array.from({ length: 2600 }, (_, i) => [`k${i}`, [1, 2, 3, 4]])) });
-    expect(JSON.stringify(wide).length).toBeLessThan(65536);
-    expect(JSON.stringify(wide, null, 2).length).toBeGreaterThan(65536);
-    expect(themeTextOf(wide).text).toBe(JSON.stringify(wide));
+    const w = wide();
+    expect(JSON.stringify(w).length).toBeLessThan(65536);
+    expect(JSON.stringify(w, null, 2).length).toBeGreaterThan(65536);
+    expect(themeTextOf(w).text).toBe(JSON.stringify(w));
     let deep: Json = {};
     for (let i = 0; i < 200000; i++) deep = { a: deep };
     expect(themeTextOf(deep).text).toBe('');
@@ -500,6 +532,9 @@ describe('theme tool helpers', () => {
     const ok = withAuthor(JSON.stringify(pack({ author: '' })), 'Hermes');
     expect(ok).not.toBeNull();
     expect(parseThemePack(ok!).ok).toBe(true);
+    expect(ok).toBe(JSON.stringify(pack({ author: 'Hermes' }), null, 2)); // pretty when it fits
+    // Compact when only that fits, as themeTextOf writes it.
+    expect(withAuthor(themeTextOf(wide({ author: '' })).text, 'Hermes')).toBe(JSON.stringify(wide({ author: 'Hermes' })));
     expect(withAuthor(JSON.stringify(pack()), 'Hermes')).toBeNull(); // has an author
     expect(withAuthor(JSON.stringify(pack({ author: '' })).replace('"version":1', '"version":1e0'), 'Hermes')).toBeNull();
   });
