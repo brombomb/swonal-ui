@@ -1,5 +1,6 @@
 package com.swonal.kiosk.theme
 
+import com.swonal.kiosk.model.ColorMath
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -270,7 +271,7 @@ class ThemeContrastTest {
         // Neon review of the fix above: packs are checked with the swatches' spotlights, so a pack that
         // passes with all of them can still lose the motor-status pill under a brighter custom accent.
         val canvas = ThemePacks.CLASSIC_DARK.getValue(ThemeColorKey.CANVAS)
-        val disk = 0x2FFFFFFF
+        val disk = 0x80000000.toInt()
         val pack = ThemePack(
             id = "t",
             name = "T",
@@ -278,9 +279,7 @@ class ThemeContrastTest {
                 ThemeColorKey.CANVAS_CENTER to canvas,
                 ThemeColorKey.DIAL_IDLE_CENTER to disk,
                 ThemeColorKey.DIAL_IDLE_MID to disk,
-                ThemeColorKey.DIAL_IDLE_EDGE to disk,
-                // No grid: a line of Classic's faint white grid under this see-through disk fails it too.
-                ThemeColorKey.GRID_LINE to 0x00000000
+                ThemeColorKey.DIAL_IDLE_EDGE to disk
             )
         )
         assertEquals(emptyList<String>(), ThemePackValidator.failures(pack))
@@ -374,8 +373,14 @@ class ThemeContrastTest {
                 )
             )
         )
-        assertEquals(1, failures.size, failures.toString())
-        assertTrue(failures.single().startsWith("dark: motor status pill on the idle disk between center and mid is"), failures.toString())
+        // The transparent center shows what is under the disk: the dark backdrop and idle spotlight,
+        // where it passes, and the engaged glow as weight goes off, where it doesn't (see the fade test
+        // below). Between center and mid, the grey of the unpremultiplied mix reads worse still.
+        val positions = failures.map { it.substringAfter("on the idle disk ").substringBefore(" is ") }.toSet()
+        assertEquals(setOf("center", "between center and mid"), positions, failures.toString())
+        fun pill(position: String) = failures.single { it.startsWith("dark: motor status pill on the idle disk $position is") }
+            .substringAfter(" is ").substringBefore(":1").toDouble()
+        assertTrue(pill("between center and mid") < pill("center"), failures.toString())
         // Mixed premultiplied, the disk would stay dark there: the mixing space is what fails it.
         val canvas = ThemePacks.CLASSIC_DARK.getValue(ThemeColorKey.CANVAS)
         val unpremultiplied = ThemeContrast.composite(ThemeContrast.mixUnpremultiplied(0x00FFFFFF, black, 0.5), canvas)
@@ -516,6 +521,33 @@ class ThemeContrastTest {
         assertTrue(failures.any { it.startsWith("dark, Electric Cyan: dial weight on the engaged disk is 1.08:1") }, failures.toString())
         assertTrue(failures.none { it.startsWith("light:") }, failures.toString())
         assertEquals(emptyList<String>(), ThemePackValidator.failures(ThemePacks.HIGH_CONTRAST))
+    }
+
+    @Test
+    fun `the idle disk is measured over the engaged spotlight and glow as weight goes off`() {
+        // CodeRabbit on #366: when weight goes off the idle disk is drawn at once, while the engaged
+        // spotlight and disk glow fade out beneath it from full strength. A see-through idle disk that
+        // reads fine over the settled idle spotlight can lose its text over the full glow.
+        val canvas = ThemePacks.CLASSIC_DARK.getValue(ThemeColorKey.CANVAS)
+        val disk = 0x2FFFFFFF
+        val pack = ThemePack(
+            id = "t",
+            name = "T",
+            dark = mapOf(
+                ThemeColorKey.CANVAS_CENTER to canvas,
+                ThemeColorKey.DIAL_IDLE_CENTER to disk,
+                ThemeColorKey.DIAL_IDLE_MID to disk,
+                ThemeColorKey.DIAL_IDLE_EDGE to disk
+            )
+        )
+        val p = SwonalThemeTokens.resolveVariant(true, "#CCFF00", pack)
+        val idleSpot = ThemeContrast.composite(ColorMath.withAlpha(p.accentPrimary, 0.35f * 0.25f), canvas)
+        val settled = ThemeContrast.textRatio(p.textPrimary, ThemeContrast.composite(disk, idleSpot))
+        assertTrue(settled >= ThemeContrast.MIN_TEXT, "over the idle spotlight: $settled")
+        val failures = ThemePackValidator.failures(pack)
+        assertTrue(failures.any { it.startsWith("dark: dial weight on the idle disk center is 2.64:1") }, failures.toString())
+        // Classic's idle disk is nearly opaque: the glow doesn't show through it.
+        assertEquals(emptyList<String>(), ThemePackValidator.failures(ThemePacks.CLASSIC))
     }
 
     @Test

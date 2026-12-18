@@ -106,8 +106,9 @@ object ThemeContrast {
  *   gradient between them), with and without a line of the grid drawn over it.
  * - The dial, at each idle disk color and between them: the weight number (textPrimary) and unit
  *   label, the WEIGHT OFF pill label on its pill, and the motor-status-unknown warning pill: 4.5:1.
- *   The disk is measured over what LoadDialView draws beneath it: the backdrop (all of it) alone and
- *   with the idle accent spotlight of each accent swatch, the lowest ratio counting. The
+ *   The disk is measured over what LoadDialView draws beneath it: the backdrop (all of it) alone, with
+ *   the idle accent spotlight of each accent swatch, and with that accent's spotlight and disk glow at
+ *   full engagement (the start of their fade as weight goes off), the lowest ratio counting. The
  *   idle tick ring against the canvas, the center glow and the gradient between them: at least 90%
  *   of Classic's ratio there (it isn't text).
  * - The fixed warning / critical / success text on its own tint over every background textPrimary
@@ -244,9 +245,10 @@ object ThemePackValidator {
      * The idle dial's text and pills at each idle disk stop and between them (LoadDialView draws the
      * disk as one gradient, mixed unpremultiplied, so a point between two stops can read worse than
      * both), each by its lowest ratio over what LoadDialView draws beneath the disk: the backdrop
-     * (anywhere between the canvas and the center glow, a grid line or not) alone and with the idle
-     * spotlight of each of [spotlights] (accentGlow colors). A translucent disk shows them through.
-     * All need [ThemeContrast.MIN_TEXT].
+     * (anywhere between the canvas and the center glow, a grid line or not) alone and with each of
+     * [spotlights] (accentGlow colors) as the idle spotlight, and as the engaged spotlight and disk
+     * glow at full strength, where their fade starts when weight goes off. A translucent disk shows
+     * them through. All need [ThemeContrast.MIN_TEXT].
      */
     private fun idleDiskChecks(p: SwonalPalette, spotlights: List<Int>, bg: Backgrounds = Backgrounds(p)): List<Pair<String, Double>> {
         val unitLabel = ColorMath.withAlpha(p.textPrimary, DialLook.UNIT_LABEL_ALPHA)
@@ -255,8 +257,12 @@ object ThemePackValidator {
         val unknownFill = DialLook.pillFill(p, engaged = false, statusUnknown = true, pulseAlpha = 1f)
         val unknownText = DialLook.pillText(p, engaged = false, statusUnknown = true)
         val spotlightAlpha = (DialLook.SPOTLIGHT_IDLE_ALPHA * 255f).toInt()
+        // Settled, the idle spotlight; as weight goes off, the idle disk is drawn at once while the
+        // engaged spotlight and disk glow fade out from full strength beneath it.
         val underIdleDisk = bg.backdrop.flatMap { backdrop ->
-            listOf(backdrop) + spotlights.map { ThemeContrast.composite(withPaintAlpha(it, spotlightAlpha), backdrop) }
+            listOf(backdrop) + spotlights.flatMap {
+                listOf(ThemeContrast.composite(withPaintAlpha(it, spotlightAlpha), backdrop), engagedUnderDisk(it, backdrop))
+            }
         }
         val (center, mid, edge) = DialLook.idleDiskColors(p).toList()
         fun between(from: Int, to: Int) = ThemeContrast.BETWEEN_STOPS.map { ThemeContrast.mixUnpremultiplied(from, to, it) }
@@ -338,7 +344,7 @@ object ThemePackValidator {
         // engagement. The backdrop under the dial lies anywhere between the canvas and the center glow,
         // so its whole gradient counts. The lowest ratio is the one checked.
         fun engagedUnders(q: SwonalPalette, qBg: Backgrounds) =
-            qBg.backdrop.flatMap { backdrop -> listOf(backdrop, engagedUnderDisk(q, backdrop)) }
+            qBg.backdrop.flatMap { backdrop -> listOf(backdrop, engagedUnderDisk(q.accentGlow, backdrop)) }
         val unders = engagedUnders(p, bg)
         val classicUnders = engagedUnders(classic, classicBg)
         fun onEngagedDisk(disk: List<Int>, unders: List<Int>, measure: (disk: Int) -> Double): Double =
@@ -398,15 +404,15 @@ object ThemePackValidator {
     }
 
     /**
-     * What shows under the engaged disk's center at full engagement, as LoadDialView draws it: the
-     * [backdrop] (opaque), then the spotlight and the disk glow (both accentGlow, solid there) at their
-     * paint alphas.
+     * What shows under the dial's disk at full engagement, as LoadDialView draws it: the [backdrop]
+     * (opaque), then the spotlight and the disk glow (both [accentGlow], solid there) at their paint
+     * alphas.
      */
-    private fun engagedUnderDisk(q: SwonalPalette, backdrop: Int): Int {
+    private fun engagedUnderDisk(accentGlow: Int, backdrop: Int): Int {
         val spotlightAlpha = ((DialLook.SPOTLIGHT_IDLE_ALPHA + DialLook.SPOTLIGHT_ENGAGED_GAIN).coerceIn(0f, 1f) * 255f).toInt()
         val glowAlpha = DialLook.DISK_GLOW_MAX_ALPHA.toInt()
-        val spotlight = ThemeContrast.composite(withPaintAlpha(q.accentGlow, spotlightAlpha), backdrop)
-        return ThemeContrast.composite(withPaintAlpha(q.accentGlow, glowAlpha), spotlight)
+        val spotlight = ThemeContrast.composite(withPaintAlpha(accentGlow, spotlightAlpha), backdrop)
+        return ThemeContrast.composite(withPaintAlpha(accentGlow, glowAlpha), spotlight)
     }
 
     /**
