@@ -28,18 +28,15 @@ private const val INSTALL_CMD = "pm install -r \"/data/local/tmp/swonal-update.a
 class AppUpdateManagerTest {
 
     @Test
-    fun `lockedUntilRebootMessage says to recover before restarting while a manual daemon restore is pending`() {
-        try {
+    fun `lockedUntilRebootMessage says to recover before restarting while a manual daemon restore is pending`() =
+        withLockOrigin(update = false, restored = false) {
             AppUpdateManager.manualDaemonRestorePending.set(false)
             assertEquals(com.swonal.kiosk.util.DevicePower.LOCKED_UNTIL_REBOOT_MESSAGE, AppUpdateManager.lockedUntilRebootMessage())
             AppUpdateManager.manualDaemonRestorePending.set(true)
             val message = AppUpdateManager.lockedUntilRebootMessage()
             assertTrue(message.contains("don't restart it yet") && message.contains("tonal-daemon.bak (if it exists)"), message)
             assertFalse(message.contains("Tap Restart"), message)
-        } finally {
-            AppUpdateManager.manualDaemonRestorePending.set(false)
         }
-    }
 
     @Test
     fun `an update cancelled during a failing pm install still puts the previous daemon back`() {
@@ -522,95 +519,110 @@ class AppUpdateManagerTest {
         assertEquals(start, testScheduler.currentTime)
     }
 
-    @Test
-    fun `the startup probe says to recover first unless it clearly finds nothing to recover`() {
-        fun probe(code: Int, out: String) = RootShell.CommandResult(code, out, "")
-        assertFalse(PendingInstall.manualRestoreLikely(probe(0, "present")), "the live tree is there")
-        assertFalse(PendingInstall.manualRestoreLikely(probe(0, "none\n")), "no tree and no backup")
-        assertTrue(PendingInstall.manualRestoreLikely(probe(0, "missing")), "tree missing, backup there")
-        assertTrue(PendingInstall.manualRestoreLikely(null), "no answer in time")
-        assertTrue(PendingInstall.manualRestoreLikely(probe(RootShell.EXEC_FAILED, "")), "su couldn't start")
-        assertTrue(PendingInstall.manualRestoreLikely(probe(RootShell.OUTCOME_UNKNOWN, "")), "lost result")
-        assertTrue(PendingInstall.manualRestoreLikely(probe(1, "present")), "a failed probe")
-        assertTrue(PendingInstall.manualRestoreLikely(probe(0, "")), "no output")
+    /** Runs [block] with the lock-origin flags and the tree check as given, restoring them after. */
+    private fun withLockOrigin(update: Boolean, restored: Boolean, block: () -> Unit) {
+        val install = PendingInstall.installRebootLock
+        val restore = com.swonal.kiosk.util.DevicePower.lockRestoredAtStartup
+        val wasInstall = install.get()
+        val wasRestored = restore.get()
+        AppUpdateManager.resetDaemonTreeCheckForTest()
+        AppUpdateManager.manualDaemonRestorePending.set(false)
+        install.set(update)
+        restore.set(restored)
+        try {
+            block()
+        } finally {
+            runBlocking { AppUpdateManager.treeCheckJob?.join() }
+            install.set(wasInstall)
+            restore.set(wasRestored)
+            AppUpdateManager.manualDaemonRestorePending.set(false)
+            AppUpdateManager.resetDaemonTreeCheckForTest()
+        }
+    }
 
+    @Test
+    fun `the tree probe's answer is read strictly`() {
+        fun probe(code: Int, out: String) = RootShell.CommandResult(code, out, "")
+        assertEquals(PendingInstall.TreeProbe.PRESENT, PendingInstall.treeProbeAnswer(probe(0, "present\n")))
+        assertEquals(PendingInstall.TreeProbe.MISSING, PendingInstall.treeProbeAnswer(probe(0, "missing")))
+        for (unclear in listOf(null, probe(0, "none"), probe(0, ""), probe(1, "present"), probe(RootShell.EXEC_FAILED, ""), probe(RootShell.OUTCOME_UNKNOWN, ""))) {
+            assertEquals(PendingInstall.TreeProbe.UNKNOWN, PendingInstall.treeProbeAnswer(unclear), "$unclear")
+        }
         // The command checks the live tree first, then its backup.
-        val command = PendingInstall.buildManualRestoreProbeCommand()
+        val command = PendingInstall.buildDaemonTreeProbeCommand()
         val live = command.indexOf("[ -d \"${DaemonBundleInstaller.DAEMON_DIR}\" ]")
         val backup = command.indexOf("[ -d \"${DaemonBundleInstaller.DAEMON_BACKUP_DIR}\" ]")
         assertTrue(live in 0 until backup, command)
-
-        fun flagAfter(probe: suspend () -> RootShell.CommandResult?): Boolean {
-            AppUpdateManager.manualDaemonRestorePending.set(false)
-            return try {
-                AppUpdateManager.beginManualRestoreProbe()
-                runBlocking { AppUpdateManager.flagManualRestoreIfLikely(probe) }
-                AppUpdateManager.manualDaemonRestorePending.get()
-            } finally {
-                AppUpdateManager.manualDaemonRestorePending.set(false)
-            }
-        }
-        assertTrue(flagAfter { probe(0, "missing") }, "tree missing with its backup there")
-        assertTrue(flagAfter { null }, "timed out")
-        assertTrue(flagAfter { throw IllegalStateException("su crashed") }, "an error")
-        assertFalse(flagAfter { probe(0, "present") }, "tree present")
-        // It never clears a flag set earlier in this process.
-        AppUpdateManager.manualDaemonRestorePending.set(true)
-        try {
-            AppUpdateManager.beginManualRestoreProbe()
-            runBlocking { AppUpdateManager.flagManualRestoreIfLikely { probe(0, "present") } }
-            assertTrue(AppUpdateManager.manualDaemonRestorePending.get())
-        } finally {
-            AppUpdateManager.manualDaemonRestorePending.set(false)
-        }
-        assertEquals(com.swonal.kiosk.util.DevicePower.LOCKED_UNTIL_REBOOT_MESSAGE, AppUpdateManager.lockedUntilRebootMessage())
     }
 
     @Test
-    fun `the refusals say to recover first while the startup probe hasn't answered`() {
-        val locked = com.swonal.kiosk.util.DevicePower.LOCKED_UNTIL_REBOOT_MESSAGE
-        val recoverFirst = AppUpdateManager.MANUAL_RESTORE_LOCKED_MESSAGE
-        AppUpdateManager.manualDaemonRestorePending.set(false)
-        try {
-            for ((answer, after) in listOf(
-                RootShell.CommandResult(0, "present", "") to locked,
-                RootShell.CommandResult(0, "missing", "") to recoverFirst,
-                null to recoverFirst
-            )) {
-                AppUpdateManager.manualDaemonRestorePending.set(false)
-                assertEquals(locked, AppUpdateManager.lockedUntilRebootMessage())
-                val reply = kotlinx.coroutines.CompletableDeferred<RootShell.CommandResult?>()
+    fun `a Restart or Shut Down lock of this process keeps its message and checks no tree`() =
+        withLockOrigin(update = false, restored = false) {
+            var probes = 0
+            AppUpdateManager.daemonTreeProbe = { probes++; RootShell.CommandResult(0, "missing", "") }
+            assertEquals(com.swonal.kiosk.util.DevicePower.LOCKED_UNTIL_REBOOT_MESSAGE, AppUpdateManager.lockedUntilRebootMessage())
+            assertNull(AppUpdateManager.treeCheckJob)
+            assertEquals(0, probes)
+        }
+
+    @Test
+    fun `an update's lock says to check the tree before, while and unless a check finds it in place`() {
+        val unchecked = AppUpdateManager.UNCHECKED_TREE_LOCKED_MESSAGE
+        val tapRestart = com.swonal.kiosk.util.DevicePower.LOCKED_UNTIL_REBOOT_MESSAGE
+        assertTrue(unchecked.contains("Before restarting, check that /data/swonal/packages/tonal-daemon is there"), unchecked)
+        assertTrue(unchecked.contains("if only tonal-daemon.bak is, copy it and every config.yaml aside"), unchecked)
+        // An update's lock of this process, and one restored at startup (origin unknown), alike.
+        for ((update, restored) in listOf(true to false, false to true)) {
+            for ((answer, after) in listOf<Pair<(suspend () -> RootShell.CommandResult?), String>>(
+                { RootShell.CommandResult(0, "present", "") } to tapRestart,
+                { RootShell.CommandResult(0, "missing", "") } to AppUpdateManager.MANUAL_RESTORE_LOCKED_MESSAGE,
+                { RootShell.CommandResult(0, "none", "") } to unchecked,
+                { null } to unchecked,
+                { throw IllegalStateException("su crashed") } to unchecked
+            )) withLockOrigin(update, restored) {
                 val asked = kotlinx.coroutines.CompletableDeferred<Unit>()
-                AppUpdateManager.beginManualRestoreProbe()
-                assertEquals(recoverFirst, AppUpdateManager.lockedUntilRebootMessage(), "pending before the probe runs")
-                runBlocking {
-                    val probing = launch(kotlinx.coroutines.Dispatchers.Default) {
-                        AppUpdateManager.flagManualRestoreIfLikely { asked.complete(Unit); reply.await() }
-                    }
-                    asked.await()
-                    assertEquals(recoverFirst, AppUpdateManager.lockedUntilRebootMessage(), "pending while the probe runs")
-                    reply.complete(answer)
-                    probing.join()
-                }
-                assertEquals(after, AppUpdateManager.lockedUntilRebootMessage(), "after $answer")
+                val reply = kotlinx.coroutines.CompletableDeferred<Unit>()
+                var probes = 0
+                AppUpdateManager.daemonTreeProbe = { probes++; asked.complete(Unit); reply.await(); answer() }
+                // Before any check ran.
+                assertNull(AppUpdateManager.treeCheckJob)
+                assertEquals(unchecked, AppUpdateManager.lockedUntilRebootMessage(), "before the check")
+                runBlocking { asked.await() }
+                // While it runs: the same, and no second check starts.
+                assertEquals(unchecked, AppUpdateManager.lockedUntilRebootMessage(), "while it runs")
+                reply.complete(Unit)
+                runBlocking { AppUpdateManager.treeCheckJob!!.join() }
+                assertEquals(1, probes)
+                assertEquals(after, AppUpdateManager.lockedUntilRebootMessage(), "update=$update restored=$restored")
             }
-        } finally {
-            AppUpdateManager.manualDaemonRestorePending.set(false)
         }
     }
 
     @Test
-    fun `the startup lock until reboot is in place before the tree probe, which runs off that path`() {
+    fun `a tree check never clears a manual restore flagged elsewhere, and a timed-out probe counts as no answer`() =
+        withLockOrigin(update = true, restored = false) {
+            AppUpdateManager.manualDaemonRestorePending.set(true)
+            AppUpdateManager.daemonTreeProbe = { RootShell.CommandResult(0, "present", "") }
+            runBlocking { AppUpdateManager.checkDaemonTree() }
+            assertEquals(AppUpdateManager.MANUAL_RESTORE_LOCKED_MESSAGE, AppUpdateManager.lockedUntilRebootMessage())
+            AppUpdateManager.manualDaemonRestorePending.set(false)
+            assertEquals(com.swonal.kiosk.util.DevicePower.LOCKED_UNTIL_REBOOT_MESSAGE, AppUpdateManager.lockedUntilRebootMessage())
+
+            // A probe that never answers is cut off and changes nothing.
+            AppUpdateManager.resetDaemonTreeCheckForTest()
+            AppUpdateManager.daemonTreeProbe = { kotlinx.coroutines.awaitCancellation() }
+            runVirtual { AppUpdateManager.checkDaemonTree() }
+            assertEquals(AppUpdateManager.UNCHECKED_TREE_LOCKED_MESSAGE, AppUpdateManager.lockedUntilRebootMessage())
+        }
+
+    @Test
+    fun `the startup lock until reboot is in place before the tree check, which runs off the main thread`() {
         val manager = File("src/main/java/com/swonal/kiosk/net/AppUpdateManager.kt").readText().replace("\r\n", "\n")
         val branch = manager.substringAfter("PendingInstall.Startup.LOCK_UNTIL_REBOOT -> {", "")
             .substringBefore("PendingInstall.Startup.HANDOFF ->", "")
         assertTrue(branch.isNotEmpty())
-        val probe = branch.indexOf("backgroundScope.launch { flagManualRestoreIfLikely() }")
-        assertTrue(probe >= 0, branch)
-        assertEquals(1, Regex(Regex.escape("flagManualRestoreIfLikely(")).findAll(branch).count(), branch)
-        // Recover-first from the branch's start, before any lock step, until the probe answers.
-        val begin = branch.indexOf("beginManualRestoreProbe()")
-        assertTrue(begin >= 0 && begin < branch.indexOf("power.lockedUntilReboot.set(true)"), branch)
+        val check = branch.indexOf("startDaemonTreeCheck()")
+        assertTrue(check >= 0, branch)
         for (lockStep in listOf(
             "power.actionInProgress.set(true)",
             "repository?.holdEngageBlockForPowerAction()",
@@ -619,12 +631,17 @@ class AppUpdateManagerTest {
             "PendingInstall.handOverToRebootLock(store)"
         )) {
             val at = branch.indexOf(lockStep)
-            assertTrue(at in 0 until probe, "$lockStep comes before the probe: $branch")
+            assertTrue(at in 0 until check, "$lockStep comes before the check: $branch")
         }
-        // The probe itself runs on IO, within its timeout.
-        val fn = manager.substringAfter("internal suspend fun flagManualRestoreIfLikely(", "").substringBefore("\n    }\n", "")
-        assertTrue(fn.contains("RootShell.runWithTimeout(PendingInstall.buildManualRestoreProbeCommand(), PendingInstall.MANUAL_RESTORE_PROBE_TIMEOUT_MS)"), fn)
-        assertTrue(fn.contains("withContext(Dispatchers.IO) { probe() }"), fn)
+        // The check runs on its own IO scope, within its timeout; an admitted update forgets a confirmed tree.
+        assertTrue(manager.contains("private val treeCheckScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)"))
+        assertTrue(manager.contains("treeCheckJob = treeCheckScope.launch {"))
+        assertTrue(manager.contains("RootShell.runWithTimeout(PendingInstall.buildDaemonTreeProbeCommand(), PendingInstall.DAEMON_TREE_PROBE_TIMEOUT_MS)"))
+        assertTrue(manager.contains("PendingInstall.UpdateAdmission.ADMITTED -> daemonTreeConfirmed.set(false)"))
+        // The startup restore marks the lock it holds as of unknown origin.
+        val power = File("src/main/java/com/swonal/kiosk/util/DevicePower.kt").readText().replace("\r\n", "\n")
+        val restore = power.substringAfter("private fun restoreOnce(", "").substringBefore("\n    }\n", "")
+        assertTrue(restore.contains("if (!holds) return false\n        lockRestoredAtStartup.set(true)"), restore)
     }
 
     @Test

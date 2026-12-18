@@ -552,23 +552,33 @@ internal object PendingInstall {
         }
     }
 
-    /**
-     * Whether the startup recovery should say to recover before restarting ([AppUpdateManager.manualDaemonRestorePending])
-     * after [buildManualRestoreProbeCommand] answered [probe] (null: no answer in time). Only a clear
-     * "present" (the live tree is there) or "none" (neither the live tree nor its backup) says no;
-     * "missing" (the live tree gone, its backup there, as a swap or rollback cut off between its
-     * renames leaves it), no answer, an error, or anything else says yes: recover-first is the safe wording.
-     */
-    fun manualRestoreLikely(probe: com.swonal.kiosk.util.RootShell.CommandResult?): Boolean =
-        !(probe != null && probe.isSuccess && probe.stdout.trim() in setOf("present", "none"))
+    /** What [buildDaemonTreeProbeCommand] found ([treeProbeAnswer]). */
+    enum class TreeProbe {
+        /** `tonal-daemon` is in place. */
+        PRESENT,
 
-    /** Root command for [manualRestoreLikely]: prints `present`, `missing` or `none`. */
-    fun buildManualRestoreProbeCommand(): String =
+        /** `tonal-daemon` is gone and `tonal-daemon.bak` is there, as a swap or rollback cut off between its renames leaves them. */
+        MISSING,
+
+        /** No answer in time, an error, neither tree, or anything else: nothing is confirmed. */
+        UNKNOWN
+    }
+
+    /** Reads [buildDaemonTreeProbeCommand]'s result (null: no answer in time). */
+    fun treeProbeAnswer(probe: com.swonal.kiosk.util.RootShell.CommandResult?): TreeProbe =
+        when (probe?.takeIf { it.isSuccess }?.stdout?.trim()) {
+            "present" -> TreeProbe.PRESENT
+            "missing" -> TreeProbe.MISSING
+            else -> TreeProbe.UNKNOWN
+        }
+
+    /** Root command for [treeProbeAnswer]: prints `present`, `missing` or `none`. */
+    fun buildDaemonTreeProbeCommand(): String =
         "if [ -d \"${DaemonBundleInstaller.DAEMON_DIR}\" ]; then echo present; " +
             "elif [ -d \"${DaemonBundleInstaller.DAEMON_BACKUP_DIR}\" ]; then echo missing; else echo none; fi"
 
-    /** Longest wait for [buildManualRestoreProbeCommand]. */
-    const val MANUAL_RESTORE_PROBE_TIMEOUT_MS = 10_000L
+    /** Longest wait for [buildDaemonTreeProbeCommand]. */
+    const val DAEMON_TREE_PROBE_TIMEOUT_MS = 10_000L
 
     /**
      * Clears the record only if it is still [inspected] (the raw record the caller read), so a stale

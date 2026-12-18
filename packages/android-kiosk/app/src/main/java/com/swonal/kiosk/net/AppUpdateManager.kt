@@ -341,19 +341,102 @@ object AppUpdateManager {
     internal val manualDaemonRestorePending = AtomicBoolean(false)
 
     /**
-     * Startup tree probes ([beginManualRestoreProbe]) that haven't answered yet. While one hasn't, the
-     * kiosk can't tell whether a tree needs recovering, which counts as recover-first.
+     * Set only by a tree check ([checkDaemonTree]) that found `tonal-daemon` in place; forgotten when an
+     * update is admitted (its swap may change that).
      */
-    private val manualRestoreProbesPending = java.util.concurrent.atomic.AtomicInteger(0)
+    private val daemonTreeConfirmed = AtomicBoolean(false)
+
+    /** At most one tree check runs at a time in this process. */
+    private val treeCheckRunning = AtomicBoolean(false)
+
+    /** Tree checks run here, off the main thread and off every lock and WEIGHT OFF path. */
+    private val treeCheckScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+
+    private val defaultDaemonTreeProbe: suspend () -> RootShell.CommandResult? = {
+        RootShell.runWithTimeout(PendingInstall.buildDaemonTreeProbeCommand(), PendingInstall.DAEMON_TREE_PROBE_TIMEOUT_MS)
+    }
+
+    /** The tree check's root probe ([PendingInstall.buildDaemonTreeProbeCommand]); tests replace it. */
+    @Volatile
+    internal var daemonTreeProbe: suspend () -> RootShell.CommandResult? = defaultDaemonTreeProbe
+
+    /** The running tree check, for tests. */
+    @Volatile
+    internal var treeCheckJob: Job? = null
+        private set
 
     /**
-     * What a refusal under the lock until reboot says: recover first while a manual daemon restore is
-     * pending, or a startup probe for one hasn't answered (a restart can run the boot deploy, which can
-     * delete `tonal-daemon.bak`), otherwise [com.swonal.kiosk.util.DevicePower.LOCKED_UNTIL_REBOOT_MESSAGE].
+     * What a refusal under the lock until reboot says (a restart can run the boot deploy, which can
+     * delete `tonal-daemon.bak`):
+     * - a manual daemon restore is pending: [MANUAL_RESTORE_LOCKED_MESSAGE];
+     * - the lock is an update's ([PendingInstall.installRebootLock]), or was restored at startup from
+     *   the pending-power record, which an update and a Restart / Shut Down share
+     *   ([com.swonal.kiosk.util.DevicePower.lockRestoredAtStartup]), and no tree check has found
+     *   `tonal-daemon` in place yet: [UNCHECKED_TREE_LOCKED_MESSAGE], right whether or not it is, and a
+     *   check starts ([startDaemonTreeCheck]);
+     * - otherwise (a Restart / Shut Down of this process, or the tree is confirmed):
+     *   [com.swonal.kiosk.util.DevicePower.LOCKED_UNTIL_REBOOT_MESSAGE].
      */
-    fun lockedUntilRebootMessage(): String =
-        if (manualDaemonRestorePending.get() || manualRestoreProbesPending.get() > 0) MANUAL_RESTORE_LOCKED_MESSAGE
-        else com.swonal.kiosk.util.DevicePower.LOCKED_UNTIL_REBOOT_MESSAGE
+    fun lockedUntilRebootMessage(): String {
+        val power = com.swonal.kiosk.util.DevicePower
+        if (manualDaemonRestorePending.get()) return MANUAL_RESTORE_LOCKED_MESSAGE
+        val mayBeAnUpdates = PendingInstall.installRebootLock.get() || power.lockRestoredAtStartup.get()
+        if (!mayBeAnUpdates || daemonTreeConfirmed.get()) return power.LOCKED_UNTIL_REBOOT_MESSAGE
+        startDaemonTreeCheck()
+        return UNCHECKED_TREE_LOCKED_MESSAGE
+    }
+
+    /** Starts a tree check ([checkDaemonTree]) on [treeCheckScope] unless one runs. Never blocks. */
+    internal fun startDaemonTreeCheck() {
+        if (!treeCheckRunning.compareAndSet(false, true)) return
+        treeCheckJob = treeCheckScope.launch {
+            try {
+                checkDaemonTree()
+            } finally {
+                treeCheckRunning.set(false)
+            }
+        }
+    }
+
+    /**
+     * Runs [daemonTreeProbe] (within [PendingInstall.DAEMON_TREE_PROBE_TIMEOUT_MS]) and acts on its
+     * answer ([PendingInstall.treeProbeAnswer]): `tonal-daemon` in place confirms the tree; missing
+     * with its backup there sets [manualDaemonRestorePending]; anything else (no answer, an error)
+     * changes nothing, so the message stays [UNCHECKED_TREE_LOCKED_MESSAGE] and the next refusal checks
+     * again. Never clears [manualDaemonRestorePending].
+     */
+    internal suspend fun checkDaemonTree() {
+        val answer = try {
+            kotlinx.coroutines.withTimeoutOrNull(PendingInstall.DAEMON_TREE_PROBE_TIMEOUT_MS + 1_000L) { daemonTreeProbe() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logWarning("Couldn't check the daemon trees (${e.message})")
+            null
+        }
+        when (PendingInstall.treeProbeAnswer(answer)) {
+            PendingInstall.TreeProbe.PRESENT -> daemonTreeConfirmed.set(true)
+            PendingInstall.TreeProbe.MISSING -> manualDaemonRestorePending.set(true)
+            PendingInstall.TreeProbe.UNKNOWN -> Unit
+        }
+    }
+
+    /** For tests: forgets the tree check's state and restores its probe. */
+    internal fun resetDaemonTreeCheckForTest() {
+        treeCheckJob = null
+        treeCheckRunning.set(false)
+        daemonTreeConfirmed.set(false)
+        daemonTreeProbe = defaultDaemonTreeProbe
+    }
+
+    /**
+     * Under a lock until reboot that may be an update's, until a check confirms `tonal-daemon`:
+     * right whether the tree is in place or only its backup is.
+     */
+    internal const val UNCHECKED_TREE_LOCKED_MESSAGE =
+        "Weight is locked until Tonal restarts. Before restarting, check that /data/swonal/packages/tonal-daemon " +
+            "is there: if only tonal-daemon.bak is, copy it and every config.yaml aside and recover first (see " +
+            "\"Recovering tonal-daemon after a failed update\" in the README). Then tap Restart in Settings, or hold the power button."
 
     internal const val MANUAL_RESTORE_LOCKED_MESSAGE =
         "The motor stays locked until the Tonal restarts, but don't restart it yet: a restart can delete " +
@@ -1328,7 +1411,8 @@ object AppUpdateManager {
                 isUpdateInProgress.compareAndSet(false, true)
             }
         ) {
-            PendingInstall.UpdateAdmission.ADMITTED -> Unit
+            // Its swap may change the daemon trees: a later lock checks them again.
+            PendingInstall.UpdateAdmission.ADMITTED -> daemonTreeConfirmed.set(false)
             PendingInstall.UpdateAdmission.RECOVERY_RUNNING ->
                 return@withContext UpdateInstallResult.Failed(RECOVERY_RUNNING_UPDATE_MESSAGE)
             PendingInstall.UpdateAdmission.ALREADY_RUNNING ->
@@ -1876,42 +1960,6 @@ object AppUpdateManager {
         }
     }
 
-    /**
-     * Starts a startup tree probe: until the matching [flagManualRestoreIfLikely] ends, the refusals
-     * say to recover first ([lockedUntilRebootMessage]). One that never ends leaves them saying so.
-     */
-    internal fun beginManualRestoreProbe() {
-        manualRestoreProbesPending.incrementAndGet()
-    }
-
-    /**
-     * Ends a probe begun with [beginManualRestoreProbe]: sets [manualDaemonRestorePending] (the
-     * refusals then say to recover before restarting) unless a root [probe]
-     * ([PendingInstall.buildManualRestoreProbeCommand], within [PendingInstall.MANUAL_RESTORE_PROBE_TIMEOUT_MS],
-     * on [Dispatchers.IO]) clearly shows no tree to recover ([PendingInstall.manualRestoreLikely]).
-     * Never clears it. An error counts as yes.
-     */
-    internal suspend fun flagManualRestoreIfLikely(
-        probe: suspend () -> RootShell.CommandResult? = {
-            RootShell.runWithTimeout(PendingInstall.buildManualRestoreProbeCommand(), PendingInstall.MANUAL_RESTORE_PROBE_TIMEOUT_MS)
-        }
-    ) {
-        try {
-            val answer = try {
-                withContext(Dispatchers.IO) { probe() }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                logWarning("Couldn't check the daemon trees (${e.message}); saying to recover before restarting")
-                null
-            }
-            // Set before the probe stops counting as pending, so the wording never drops in between.
-            if (PendingInstall.manualRestoreLikely(answer)) manualDaemonRestorePending.set(true)
-        } finally {
-            manualRestoreProbesPending.decrementAndGet()
-        }
-    }
-
     private suspend fun restorePendingInstall(context: Context, daemonUrl: String, freshStart: Boolean) {
         // After the Restart / Shut Down restore (one per process, shared with MainActivity): it reads
         // and may clear the record an install's reboot lock writes too, and sets `actionInProgress`
@@ -1964,8 +2012,6 @@ object AppUpdateManager {
             PendingInstall.Startup.LOCK_UNTIL_REBOOT -> {
                 // installRebootLock is already set ([rebootLockClaim]'s decide): no update starts or unlocks now.
                 Log.e(TAG, "An earlier kiosk process didn't settle its update; keeping the motor locked until reboot")
-                // Recover-first from the start of this lock until the tree probe below answers.
-                beginManualRestoreProbe()
                 val power = com.swonal.kiosk.util.DevicePower
                 power.actionInProgress.set(true)
                 // That install may still commit and replace this process: keep the relaunch armed
@@ -1989,8 +2035,9 @@ object AppUpdateManager {
                 }
                 if (!marked) Log.e(TAG, "Couldn't save the locked-until-reboot marker; keeping the pending-install record")
                 // After the lock, and off this path: an earlier process may have died while its swap or
-                // rollback ran, leaving the previous tree to recover by hand, which it can't say anymore.
-                backgroundScope.launch { flagManualRestoreIfLikely() }
+                // rollback ran, leaving the previous tree to recover by hand. Until a check finds the tree,
+                // the refusals say to check first ([lockedUntilRebootMessage]); this one starts it early.
+                startDaemonTreeCheck()
             }
             PendingInstall.Startup.HANDOFF ->
                 if (PendingInstall.runsHandoffAtStartup(com.swonal.kiosk.util.DevicePower.lockedUntilReboot.get())) {

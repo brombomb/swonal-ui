@@ -294,6 +294,13 @@ object DevicePower {
     /** The startup restore couldn't read the pending-power record, so it holds the lock (fail closed). */
     val restoreFailed = AtomicBoolean(false)
 
+    /**
+     * Set when the startup restore held a lock until reboot. The record is shared by Restart / Shut Down
+     * and an update's reboot lock, so such a lock's origin is unknown: the kiosk words its refusals for
+     * an update's until it has checked the daemon trees (`AppUpdateManager.lockedUntilRebootMessage`).
+     */
+    val lockRestoredAtStartup = AtomicBoolean(false)
+
     /** Shown when [restoreFailed]. */
     const val RECORD_UNREADABLE_MESSAGE =
         "Swonal couldn't read its power-action record from storage, so weight stays locked until Swonal " +
@@ -314,6 +321,7 @@ object DevicePower {
             true
         }
         if (!holds) return false
+        lockRestoredAtStartup.set(true)
         lockedUntilReboot.set(true)
         actionInProgress.set(true)
         return true
