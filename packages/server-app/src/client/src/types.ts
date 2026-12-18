@@ -203,6 +203,7 @@ export interface CableTelemetry {
 }
 
 export interface TelemetryFrame {
+  link_lost?: boolean;
   type: 'telemetry';
   mode: 'CUSTOM' | 'STOCK';
   weight_enabled: boolean;

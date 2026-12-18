@@ -110,6 +110,20 @@ class LocalTlsCertManager(
         )
     }
 
+    /** Trust material from the exact chain used by the listener. */
+    class Material(val tls: ServerTls, val caPem: String, val caFileSha256: String) {
+        val socketFactory get() = tls.socketFactory
+    }
+
+    @Synchronized
+    fun createMaterial(lanIps: List<String>): Material {
+        val tls = createServerTls(lanIps)
+        val pem = checkNotNull(tls.caPem)
+        val hash = MessageDigest.getInstance("SHA-256").digest(pem.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return Material(tls, pem, hash)
+    }
+
     /** Records which certificate the running listener presents (call once it has started). */
     fun noteServed(tls: ServerTls) {
         servedFingerprint = tls.fingerprint
@@ -197,7 +211,7 @@ class LocalTlsCertManager(
                 .toSet()
         }.getOrDefault(emptySet())
         // A list with only the loopback address (Wi-Fi not up yet) is covered by any certificate.
-        return sanIps.containsAll(wantedIps)
+        return if (wantedIps == listOf(LOOPBACK_IP)) sanIps.contains(LOOPBACK_IP) else sanIps == wantedIps.toSet()
     }
 
     /**
