@@ -403,8 +403,8 @@ class MotorBridge:
                 modifier_pct=self.modifier_pct,
                 rep_count=self.rep_count,
                 accessory=self.active_accessory,
-                left_cable=CableState(position=left_pos_val, velocity=round(vel, 1), load_lb=round(applied/2, 1)),
-                right_cable=CableState(position=right_pos_val, velocity=round(vel * 0.99, 1), load_lb=round(applied/2, 1)),
+                left_cable=CableState(position=left_pos_val, velocity=round(vel, 1), load_lb=round(applied, 1)),
+                right_cable=CableState(position=right_pos_val, velocity=round(vel * 0.99, 1), load_lb=round(applied, 1)),
                 arm_positions=ArmPositions(
                     height={"left": 4, "right": 4},
                     rotation={"left": 2, "right": 2, "left_unlocked": False, "right_unlocked": False},
