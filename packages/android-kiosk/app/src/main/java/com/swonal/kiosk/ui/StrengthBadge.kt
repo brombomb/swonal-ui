@@ -230,7 +230,7 @@ object StrengthBadge {
         return TextView(context).apply {
             tag = BADGE_VIEW_TAG
             textSize = TEXT_SP
-            typeface = SwonalFonts.interBold(context)
+            typeface = SwonalFonts.sansBold(context)
             maxLines = 1
             includeFontPadding = false
             gravity = Gravity.CENTER_VERTICAL

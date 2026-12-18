@@ -4,7 +4,9 @@ import android.os.SystemClock
 import com.swonal.kiosk.audio.SwonalSoundEngine
 import com.swonal.kiosk.db.ExerciseCatalog
 import com.swonal.kiosk.db.SwonalDatabase
+import com.swonal.kiosk.db.DbThemeLibraryStore
 import com.swonal.kiosk.db.countDirtySyncRows
+import com.swonal.kiosk.db.themeLibrarySnapshot
 import com.swonal.kiosk.db.history.prEventsForSession
 import com.swonal.kiosk.engine.LocalAiCoachEngine
 import com.swonal.kiosk.engine.LocalWorkoutEngine
@@ -25,6 +27,14 @@ import com.swonal.kiosk.music.LocalLanMusicProviders
 import com.swonal.kiosk.music.LocalSpotifyController
 import com.swonal.kiosk.receiver.MotorBootOutcome
 import com.swonal.kiosk.social.LocalNostrSwocialEngine
+import com.swonal.kiosk.theme.SwonalPalette
+import com.swonal.kiosk.theme.SwonalThemeTokens
+import com.swonal.kiosk.theme.ThemeChoices
+import com.swonal.kiosk.theme.ThemeLibraryEntry
+import com.swonal.kiosk.theme.ThemePack
+import com.swonal.kiosk.theme.ThemePackCodec
+import com.swonal.kiosk.theme.ThemePackParseResult
+import com.swonal.kiosk.theme.ThemePacks
 import com.swonal.kiosk.util.IsoTime
 import com.swonal.kiosk.util.PlaintextTestCipher
 import com.swonal.kiosk.util.SecretCipher
@@ -155,7 +165,14 @@ data class KioskUiState(
     /** Per-profile rest-timer preferences, keyed by user id (missing = On, 60 s). */
     val restTimerPrefsByUser: Map<String, RestTimerPrefs> = emptyMap(),
     /** Each lifter's workout-screen layout (kiosk-local), keyed by user id; absent = today's layout. */
-    val workoutLayoutByUser: Map<String, com.swonal.kiosk.model.WorkoutLayout> = emptyMap()
+    val workoutLayoutByUser: Map<String, com.swonal.kiosk.model.WorkoutLayout> = emptyMap(),
+    /** Per-profile theme pack ids as stored on this kiosk, keyed by user id (missing = Classic). */
+    val themePackByUser: Map<String, String> = emptyMap(),
+    /**
+     * The household theme library's live themes, each re-validated by this kiosk's codec (one it
+     * can't use has no pack). The home server's copy in server sync mode, this kiosk's own otherwise.
+     */
+    val themeLibrary: List<ThemeLibraryEntry> = emptyList()
 ) {
     val activeUser: User?
         get() = users.firstOrNull { it.id == sessionState.activeUserId } ?: users.firstOrNull()
@@ -187,6 +204,35 @@ data class KioskUiState(
 
     val activeAccentHex: String
         get() = activeUser?.accentColor ?: "#00F0FF"
+
+    /**
+     * The active lifter's theme pack id: a built-in pack's or a usable library theme's; Classic when
+     * unset, unknown, deleted or rejected by this kiosk (the stored id is kept, see [themePackByUser]).
+     */
+    val activeThemePackId: String
+        get() = activeThemePack.id
+
+    /** The active lifter's theme pack (Classic when unset or unusable): its colors, font family and corners. */
+    val activeThemePack: ThemePack
+        get() = themePackFor(activeUser?.id)
+
+    /**
+     * Changes whenever what the active lifter's pack looks like may have changed: its id, and for a
+     * library theme its version and content (an update to the selected theme applies in place).
+     */
+    val activeThemePackKey: String
+        get() = activeThemePack.let { "${it.id}@${it.version}#${it.hashCode()}" }
+
+    /** [userId]'s theme pack (see [ThemeChoices.resolve]). */
+    fun themePackFor(userId: String?): ThemePack =
+        ThemeChoices.resolve(userId?.let { themePackByUser[it] }, themeLibrary)
+
+    /** [userId]'s theme pack id: a built-in pack's or a usable library theme's, Classic otherwise. */
+    fun themePackIdFor(userId: String?): String = themePackFor(userId).id
+
+    /** The active lifter's palette: their mode (with [systemNight]), accent and theme pack. */
+    fun palette(systemNight: Boolean): SwonalPalette =
+        SwonalThemeTokens.resolve(activeThemeMode, activeAccentHex, systemNight, activeThemePack)
 
     val preferredMusicProvider: String
         get() = activeUser?.preferredMusicProvider?.ifBlank { "spotify" } ?: "spotify"
@@ -1043,7 +1089,8 @@ class SwonalRepository(
             refreshAppState()
             syncMotorAccessoryAfterHydration()
         },
-        onWorkoutQueued = { payload -> deliverSyncedQueuedWorkout(payload) }
+        onWorkoutQueued = { payload -> deliverSyncedQueuedWorkout(payload) },
+        onThemeLibraryChanged = { revision -> onThemeLibraryChanged(revision) }
     )
 
     init {
@@ -1176,6 +1223,7 @@ class SwonalRepository(
             developerMode = prefs.developerMode,
             experimentalModesEnabled = prefs.experimentalModesEnabled,
             workoutLayoutByUser = loadWorkoutLayouts(prefs),
+            themePackByUser = prefs.themePackIdsByUser(),
             users = initialCachedUsers,
             exercises = initialCachedExercises,
             // Not a selection: [KioskUiState.activeExercise] already shows the first exercise while
@@ -1827,6 +1875,13 @@ class SwonalRepository(
     @Volatile
     private var lastServerTelemetryAtMs: Long = 0L
     /**
+     * When the server frame behind [lastServerTelemetryAtMs] came in (monotonic, read before the
+     * locks), or 0: that stamp is when the frame was reconciled, which can be long after a frame held
+     * up behind the locks arrived. Set and cleared with it. For [themeStyleMayChange].
+     */
+    @Volatile
+    private var lastServerTelemetryArrivedAtMs: Long = 0L
+    /**
      * Held while a telemetry frame is published, its attachment reconciled and its timestamp
      * stamped, and while an engage is admitted and sent, so an engage never sees a frame halfway
      * through. Taken before the gate's lock (and telemetryLock), never while holding either.
@@ -2321,6 +2376,7 @@ class SwonalRepository(
             noteActiveLifterShown(_uiStateFlow.value.activeUser?.id)
             refreshAutoCompleteSettings(state.users)
             refreshRestTimerSettings(state.users)
+            refreshThemeLibrary()
             // Every lifter's default, so starting another lifter's routine or a partner rotation
             // resolves their attachment without waiting for them to become the active user first.
             loadPreferredAccessories(state.users.map { it.id })
@@ -2736,6 +2792,7 @@ class SwonalRepository(
     private fun forgetServerTelemetry() {
         synchronized(frameAdmissionLock) {
             lastServerTelemetryAtMs = 0L
+            lastServerTelemetryArrivedAtMs = 0L
             lastServerLiveFrame = null
         }
     }
@@ -2788,6 +2845,7 @@ class SwonalRepository(
                 // nothing is admitted on server telemetry until a frame from after it is reconciled.
                 synchronized(frameAdmissionLock) {
                     lastServerTelemetryAtMs = 0L
+                    lastServerTelemetryArrivedAtMs = 0L
                     // Nor does a frame from before it say what the motor has now.
                     lastServerLiveFrame = null
                     // Its daemon link went or came back, maybe to another daemon: a weight sent before it is no load
@@ -3225,6 +3283,7 @@ class SwonalRepository(
             beforeFlush?.invoke()
         } finally {
             if (source == TelemetrySource.SERVER) {
+                lastServerTelemetryArrivedAtMs = arrivedAtMs
                 lastServerTelemetryAtMs = monotonicNowMs()
                 reconcilingServerFrame = false
             }
@@ -4075,6 +4134,42 @@ class SwonalRepository(
     fun isWeightConfirmedOff(): Boolean {
         val localLive = localDaemon.connected.value && localDaemon.lastLocalTelemetry.value != null
         return (localLive || serverTelemetryLive()) && !isWeightCurrentlyEngaged()
+    }
+
+    /**
+     * Whether a theme pack's font and corners may change the screens' layout now (`ThemeStyleGate`):
+     * a new font changes text heights, which can resize the load dial and its WEIGHT OFF tap area, so
+     * this is the strictest weight-off reading the kiosk has, and fails closed. All of:
+     * - [weightOffConfirmed]: a fresh frame that may speak for the motor now reads off, newer than the
+     *   last engage request (a Weight On tap, a Smart Handle press) and past its settle window; a
+     *   local link that (re)connected and hasn't reconciled its first frame counts as no frame.
+     * - [isWeightConfirmedOff] and not [isWeightCurrentlyEngaged]: live telemetry reads off.
+     * - not [weightOffUnvouched]: the daemon's motor board link is up and the frame isn't a replay.
+     * - not [loadBlockedNow]: no engage request is unresolved.
+     * - [workoutScreenMayChange]: with a daemon on this Tonal, the fresh frame is this Tonal's own and
+     *   resolves any engage request (a relayed server frame may be another Tonal's; see there). A font
+     *   change can relayout the dial, so this gate is at least as strict as the workout-screen layout's.
+     * - Without a daemon on this Tonal, [serverFrameArrivedFresh]: the server frame was fresh when it
+     *   came in, not only when it was reconciled.
+     * The conditions the "No reps counted" prompt needs, plus a fresh frame after any engage request.
+     * Lock-free and never suspends.
+     */
+    fun themeStyleMayChange(nowMs: Long = monotonicNowMs()): Boolean =
+        !isWeightCurrentlyEngaged() && isWeightConfirmedOff() && !weightOffUnvouched() &&
+            weightOffConfirmed(nowMs) && !loadBlockedNow(nowMs) && workoutScreenMayChange(nowMs) &&
+            (localDaemonExpected() || serverFrameArrivedFresh(nowMs))
+
+    /**
+     * For [themeStyleMayChange] when the kiosk reaches a motor only through the server:
+     * [weightOffConfirmed] again, by when the last reconciled server frame came in rather than when it
+     * was reconciled. [weightOffConfirmed] uses the reconcile stamp, so a frame held up behind the
+     * locks past [MotorAccessoryGate.TELEMETRY_FRESH_MS] reads fresh (and can resolve an engage request
+     * made while it waited) as it is published, while a newer frame, maybe reading the weight on, still
+     * waits behind it. The arrival stamp is read before the weight state, as [weightOffConfirmed] does.
+     */
+    private fun serverFrameArrivedFresh(nowMs: Long): Boolean {
+        val arrivedAtMs = if (_uiStateFlow.value.wsConnected) lastServerTelemetryArrivedAtMs else 0L
+        return MotorAccessoryGate.confirmsWeightOff(isWeightCurrentlyEngaged(), nowMs, arrivedAtMs, lastEngageRequestAtMs())
     }
 
     /**
@@ -9467,6 +9562,70 @@ class SwonalRepository(
                 notifyDirtySync()
             }
         }
+    }
+
+    /**
+     * Saves [packId] as the theme pack of [forUserId], the lifter the settings card shows (kiosk only,
+     * not synced). Applies at once, like an accent change: the main screen and every dialog re-resolve
+     * the palette. [packId] is a built-in's or a usable library theme's. Refused (false) while the kiosk
+     * is locked, with no lifter active, once another lifter is active (a Work-In rotation or a switch
+     * since the card was drawn), or for any other id.
+     */
+    fun setThemePack(forUserId: String?, packId: String): Boolean {
+        val ui = _uiStateFlow.value
+        if (ui.authRequired) return false
+        val uid = ui.activeUser?.id ?: return false
+        if (forUserId != uid) return false
+        val pack = ThemePacks.byIdOrNull(packId)
+            ?: ui.themeLibrary.firstOrNull { it.id == packId }?.pack
+            ?: return false
+        prefs.setThemePackId(uid, pack.id)
+        _uiStateFlow.update {
+            val next = if (pack.id == ThemePacks.CLASSIC_ID) it.themePackByUser - uid else it.themePackByUser + (uid to pack.id)
+            it.copy(themePackByUser = next)
+        }
+        return true
+    }
+
+    /** The household theme library on this kiosk's database (see [DbThemeLibraryStore]). */
+    val themeLibraryStore: DbThemeLibraryStore by lazy { DbThemeLibraryStore(localDb) }
+
+    // Each stored pack text's parse result, so a refresh only re-validates what changed.
+    private val themeParseCache = java.util.concurrent.ConcurrentHashMap<String, ThemePackParseResult>()
+
+    /**
+     * Reads the library from this kiosk's database and publishes it, each theme re-validated with
+     * this app's codec. When the active lifter's selected theme changed (an update, a deletion, a
+     * theme that no longer passes), the palette key changes and the main screen applies it in place,
+     * the same way a pick from the picker does.
+     */
+    suspend fun refreshThemeLibrary() {
+        // Overlapping refreshes are numbered in the order they start (see the publish below).
+        val mine = themeRefreshSeq.incrementAndGet()
+        val snapshot = runCatching { localDb.themeLibrarySnapshot() }.getOrNull() ?: return
+        val entries = withContext(Dispatchers.Default) {
+            val live = snapshot.themes.filter { !it.deleted }
+            themeParseCache.keys.retainAll(live.mapNotNull { it.json }.toSet())
+            live.mapNotNull { record ->
+                ThemeLibraryEntry.of(record) { json -> themeParseCache.getOrPut(json) { ThemePackCodec.parse(json) } }
+            }
+        }
+        synchronized(themeRefreshSeq) {
+            // Publish unless a refresh started later already published: an older read never replaces
+            // a newer one, and a later refresh that failed to read doesn't hold this one back.
+            if (mine < themePublishedSeq) return
+            themePublishedSeq = mine
+            _uiStateFlow.update { if (it.themeLibrary == entries) it else it.copy(themeLibrary = entries) }
+        }
+    }
+
+    private val themeRefreshSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    private var themePublishedSeq = 0L
+
+    /** After the library changed here or was fetched from the home server: publish it and tell the local Companion. */
+    suspend fun onThemeLibraryChanged(revision: Long) {
+        refreshThemeLibrary()
+        emitLocalBroadcast("themes_updated") { put("revision", revision) }
     }
 
     fun createHouseholdUser(name: String, accentHex: String) {

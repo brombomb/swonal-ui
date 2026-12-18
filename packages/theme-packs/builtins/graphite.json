@@ -1,0 +1,51 @@
+{
+    "format": "swonal-theme",
+    "schemaVersion": 1,
+    "id": "graphite",
+    "name": "Graphite",
+    "version": 1,
+    "author": "swonal",
+    "dark": {
+        "canvas": "#0F0E0C",
+        "canvasCenter": "#1B1915",
+        "surfaceTop": "#E01F1C18",
+        "surfaceBottom": "#EB161411",
+        "surfaceSolid": "#F01A1815",
+        "elevated": "#B82E2A24",
+        "secondaryBar": "#C7211E1A",
+        "dialog": "#F5141210",
+        "textPrimary": "#F9F5EE",
+        "textMuted": "#ADA496",
+        "borderSubtle": "#14FFF1DC",
+        "borderTopHighlight": "#26FFF1DC",
+        "borderBottomFade": "#08FFF1DC",
+        "gridLine": "#0CFFF1DC",
+        "notchTick": "#40FFF1DC",
+        "dialIdleCenter": "#F22C2823",
+        "dialIdleMid": "#FA1A1815",
+        "dialIdleEdge": "#0C0B0A"
+    },
+    "light": {
+        "canvas": "#EEEAE3",
+        "canvasCenter": "#FBF9F6",
+        "surfaceTop": "#F5FFFDF9",
+        "surfaceBottom": "#F0F7F3ED",
+        "surfaceSolid": "#F7FFFDF9",
+        "elevated": "#D9E5DED3",
+        "secondaryBar": "#E0F0EBE3",
+        "dialog": "#F7FFFDF9",
+        "textPrimary": "#1F1A14",
+        "textMuted": "#5A5045",
+        "borderSubtle": "#291F1A14",
+        "borderTopHighlight": "#241F1A14",
+        "borderBottomFade": "#381F1A14",
+        "gridLine": "#091F1A14",
+        "notchTick": "#401F1A14",
+        "dialIdleCenter": "#FFFDF9",
+        "dialIdleMid": "#F4EFE8",
+        "dialIdleEdge": "#E6DFD4"
+    },
+    "shape": {
+        "corners": "round"
+    }
+}

@@ -1,0 +1,13 @@
+{
+  "format": "swonal-theme",
+  "schemaVersion": 1,
+  "id": "sunrise",
+  "name": "Sunrise",
+  "version": 1,
+  "author": "Alex",
+  "dark": {
+    "dialIdleCenter": "#00FFFFFF",
+    "dialIdleMid": "#000000",
+    "dialIdleEdge": "#000000"
+  }
+}

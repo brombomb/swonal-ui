@@ -50,7 +50,9 @@ class MusicPickerDialog : BaseSwonalDialog() {
         val favoriteIds: Set<String>,
         val musicError: String?,
         val themeMode: String,
-        val accentHex: String
+        val accentHex: String,
+        /** The active pack and its version (KioskUiState.activeThemePackKey): a change re-renders. */
+        val themePackKey: String
     )
 
     override val maxDialogWidthDp: Int = 580
@@ -61,6 +63,10 @@ class MusicPickerDialog : BaseSwonalDialog() {
     private val tracksCache = mutableMapOf<String, List<MusicTrack>>()
     private val trackErrors = mutableMapOf<String, String>()
     private lateinit var bodyContainer: LinearLayout
+    private lateinit var root: LinearLayout
+
+    /** The theme (mode, accent, pack and its version) the picker's card and header were drawn with. */
+    private var chromeThemeKey: Triple<String, String, String>? = null
 
     // The device volume widgets of the current body (rebuilt with it), kept in step with the controller.
     private var devVolSeek: SeekBar? = null
@@ -74,7 +80,8 @@ class MusicPickerDialog : BaseSwonalDialog() {
         container: ViewGroup?,
         savedInstanceState: Bundle?
     ): View {
-        val root = createCardRoot(18)
+        chromeThemeKey = repo.uiStateFlow.value.let { Triple(it.activeThemeMode, it.activeAccentHex, it.activeThemePackKey) }
+        root = createCardRoot(18)
         root.addView(createDialogHeader("Speakers & Playlists"))
 
         bodyContainer = LinearLayout(requireContext()).apply {
@@ -100,7 +107,8 @@ class MusicPickerDialog : BaseSwonalDialog() {
                             favoriteIds = st.favoritePlaylistIds,
                             musicError = st.musicError,
                             themeMode = st.activeThemeMode,
-                            accentHex = st.activeAccentHex
+                            accentHex = st.activeAccentHex,
+                            themePackKey = st.activeThemePackKey
                         )
                     }
                     .distinctUntilChanged()
@@ -112,11 +120,24 @@ class MusicPickerDialog : BaseSwonalDialog() {
                             trackErrors.clear()
                             expandedPlaylistId = null
                         }
+                        renderChrome(Triple(slice.themeMode, slice.accentHex, slice.themePackKey))
                         renderBody(slice)
                     }
             }
         }
         return root
+    }
+
+    /**
+     * A lifter switch (on the Companion, say) can change the theme while the picker is open: the card and
+     * its header are redrawn with the body, so the picker doesn't show two themes at once.
+     */
+    private fun renderChrome(themeKey: Triple<String, String, String>) {
+        if (!isAdded || themeKey == chromeThemeKey) return
+        chromeThemeKey = themeKey
+        root.background = palette.dialogCardDrawable(resources.displayMetrics.density, 20f)
+        root.removeViewAt(0)
+        root.addView(createDialogHeader("Speakers & Playlists"), 0)
     }
 
     /**
@@ -177,7 +198,8 @@ class MusicPickerDialog : BaseSwonalDialog() {
             favoriteIds = st.favoritePlaylistIds,
             musicError = st.musicError,
             themeMode = st.activeThemeMode,
-            accentHex = st.activeAccentHex
+            accentHex = st.activeAccentHex,
+            themePackKey = st.activeThemePackKey
         )
 
         val p = palette
@@ -310,7 +332,7 @@ class MusicPickerDialog : BaseSwonalDialog() {
                 text = "ACTIVE SPEAKER (${sortedDevices.size})"
                 textSize = 11f
                 letterSpacing = 0.08f
-                typeface = SwonalFonts.interExtraBold(requireContext())
+                typeface = SwonalFonts.sansExtraBold(requireContext())
                 setTextColor(p.textMuted)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })
@@ -372,7 +394,7 @@ class MusicPickerDialog : BaseSwonalDialog() {
                                 cleanSpeakerName
                             }
                             textSize = 13f
-                            typeface = SwonalFonts.interBold(requireContext())
+                            typeface = SwonalFonts.sansBold(requireContext())
                             setTextColor(if (active) p.accentInk else p.textPrimary)
                         })
                         addView(TextView(requireContext()).apply {
@@ -416,7 +438,7 @@ class MusicPickerDialog : BaseSwonalDialog() {
                 text = "WORKOUT PLAYLISTS"
                 textSize = 11f
                 letterSpacing = 0.08f
-                typeface = SwonalFonts.interExtraBold(requireContext())
+                typeface = SwonalFonts.sansExtraBold(requireContext())
                 setTextColor(p.textMuted)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })
@@ -520,7 +542,7 @@ class MusicPickerDialog : BaseSwonalDialog() {
                 addView(TextView(requireContext()).apply {
                     text = pl.name
                     textSize = 13.5f
-                    typeface = SwonalFonts.interBold(requireContext())
+                    typeface = SwonalFonts.sansBold(requireContext())
                     setTextColor(p.textPrimary)
                 })
                 addView(TextView(requireContext()).apply {
@@ -586,7 +608,7 @@ class MusicPickerDialog : BaseSwonalDialog() {
                                     addView(TextView(requireContext()).apply {
                                         text = tr.name
                                         textSize = 12f
-                                        typeface = SwonalFonts.interBold(requireContext())
+                                        typeface = SwonalFonts.sansBold(requireContext())
                                         setTextColor(p.textPrimary)
                                     })
                                     addView(TextView(requireContext()).apply {
