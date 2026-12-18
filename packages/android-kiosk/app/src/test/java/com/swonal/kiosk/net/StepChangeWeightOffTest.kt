@@ -168,11 +168,15 @@ class StepChangeWeightOffTest {
         /** The kiosk's pings the daemon left unanswered while [holdPongs] was set. */
         private val heldPings: AtomicInteger
     ) {
-        /** From here, the daemon leaves the kiosk's pings unanswered ([answerHeldPings]), and sends no keepalive. */
-        fun holdPongs() = holdPongs.set(true)
+        /**
+         * From here, the daemon leaves the kiosk's pings unanswered ([answerHeldPings]), and sends no keepalive. Every
+         * pong is sent under [holdPongs]'s lock, so none is still on its way out once this returns, and the socket
+         * delivers any pong sent before it ahead of whatever the daemon sends after it (a frame that sends a weight).
+         */
+        fun holdPongs() = synchronized(holdPongs) { holdPongs.set(true) }
 
         /** The daemon answers every ping it held, in order, and pongs as it did before [holdPongs]. */
-        fun answerHeldPings() {
+        fun answerHeldPings() = synchronized(holdPongs) {
             holdPongs.set(false)
             repeat(heldPings.getAndSet(0)) { daemonSocket.get()?.send("""{"type":"pong"}""") }
         }
@@ -290,7 +294,8 @@ class StepChangeWeightOffTest {
                 val obj = SwonalJson.parseToJsonElement(text).jsonObject
                 synchronized(wsCommands) { wsCommands += obj }
                 // Answer the kiosk's keepalive so it doesn't drop the socket as stalled.
-                if (obj["type"]?.jsonPrimitive?.content == "ping") {
+                // Under holdPongs' lock, as every pong ([Harness.holdPongs]).
+                if (obj["type"]?.jsonPrimitive?.content == "ping") synchronized(holdPongs) {
                     if (holdPongs.get()) heldPings.incrementAndGet() else webSocket.send("""{"type":"pong"}""")
                 }
                 if (obj["type"]?.jsonPrimitive?.content == "expect_accessory" && rejectExpect.get()) {
@@ -345,7 +350,7 @@ class StepChangeWeightOffTest {
         val keepalive = Thread {
             try {
                 while (true) {
-                    if (!holdPongs.get()) daemonSocket.get()?.send("""{"type":"pong"}""")
+                    synchronized(holdPongs) { if (!holdPongs.get()) daemonSocket.get()?.send("""{"type":"pong"}""") }
                     Thread.sleep(DAEMON_KEEPALIVE_MS)
                 }
             } catch (ignored: InterruptedException) {
@@ -9897,6 +9902,7 @@ class StepChangeWeightOffTest {
             repo.logCompletedSet(8)
             withTimeout(15_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
             assertEquals(userId("Bea"), repo.uiStateFlow.value.activeUser?.id)
+            awaitKioskSocketFlushed()
             val sent = commands("set_weight").map { it["weight_lb"]!!.jsonPrimitive.double }
             assertEquals(1, sent.size, "${motorLog()}")
             awaitButtonHolds(true)
