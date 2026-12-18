@@ -2,6 +2,14 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.41.3](https://github.com/brombomb/swonal-ui/compare/v2.41.2...v2.41.3) (2026-12-18)
+
+
+### Bug Fixes
+
+* **daemon:** turn the weight off and hold engages for the whole mode switch ([#315](https://github.com/brombomb/swonal-ui/issues/315)) ([792967d](https://github.com/brombomb/swonal-ui/commit/792967d4806633982908f432483b48b9ca9ff073))
+* **kiosk:** weight taps step from the last weight sent and say when nothing went out ([#375](https://github.com/brombomb/swonal-ui/issues/375)) ([5083468](https://github.com/brombomb/swonal-ui/commit/5083468648a13c21919def67245c921022004fe4))
+
 ## [2.41.2](https://github.com/brombomb/swonal-ui/compare/v2.41.1...v2.41.2) (2026-12-18)
 
 
