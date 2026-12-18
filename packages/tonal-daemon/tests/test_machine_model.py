@@ -238,3 +238,26 @@ def test_a_left_out_or_null_maximum_means_the_models_limit(caplog):
         assert resolve_machine_limits({"maximum_resistance_lb": None}, lambda: "0806XYZ").max_lb == 125.0
         assert resolve_machine_limits({"maximum_resistance_lb": None}, lambda: None).max_lb == 100.0
     assert "not a number" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "configured, expected",
+    [(60.26, 60.2), (60.06, 60.0), (60.29999999, 60.3), (60.3, 60.3), (60.0, 60.0), (55.55, 55.5), (200.0, 100.0)],
+)
+def test_the_max_is_put_on_the_motors_0_1_lb_steps(configured, expected, caplog):
+    with caplog.at_level(logging.INFO, logger="tonal-daemon"):
+        lim = resolve_machine_limits({"maximum_resistance_lb": configured}, lambda: None)
+    assert lim.max_lb == expected
+    if configured in (60.26, 60.06, 55.55):
+        assert "not on the motor's 0.1 lb steps" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_grid_max_takes_its_own_top_and_refuses_the_next_step():
+    # 60.26 configured: 60.2 is the max /health reports, and it goes out; 60.3 (what 60.26 rounds to) never could.
+    bridge = _bridge(None, maximum_resistance_lb=60.26)
+    assert bridge.max_weight == 60.2
+    await bridge.set_target_weight(60.2)
+    assert bridge.target_weight_lb == 60.2
+    with pytest.raises(ValueError, match="exceeds safety bounds"):
+        await bridge.set_target_weight(60.3)

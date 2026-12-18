@@ -48,6 +48,11 @@ class MachineLimits(NamedTuple):
     max_lb: float
 
 
+def grid_max_lb(lb: float) -> float:
+    """[lb] down to the motor's 0.1 lb steps (60.26 -> 60.2); a value within 1e-6 lb of a step is that step."""
+    return math.floor(lb * 10.0 + 1e-6) / 10.0
+
+
 def read_android_serial(timeout_sec: float = 2.0) -> Optional[str]:
     """The tablet's serial (``getprop``), or None when it can't be read (not Android, no getprop)."""
     for prop in _SERIAL_PROPS:
@@ -123,7 +128,11 @@ def resolve_machine_limits(
             model, source = TONAL1, SOURCE_DEFAULT
 
     model_max = min(MODEL_MAX_PER_CABLE_LB[model], ABSOLUTE_MAX_PER_CABLE_LB)
-    effective = min(configured_max, model_max)
+    raw_effective = min(configured_max, model_max)
+    # On the motor's 0.1 lb steps: the bridge sends a weight rounded to 0.1 lb and refuses a peak over the max, so a
+    # max between steps (60.26) is one no weight can reach exactly; it becomes its step down (60.2). A value within
+    # float noise of a step (60.29999999) is that step. /health then reports a max every client can send as it is.
+    effective = grid_max_lb(raw_effective)
 
     why = {
         SOURCE_SERIAL: "from the tablet serial",
@@ -138,6 +147,12 @@ def resolve_machine_limits(
         model_max,
         configured_max,
     )
+    if effective != raw_effective:
+        logger.info(
+            "Weight limit %.6g lb is not on the motor's 0.1 lb steps; using %.1f lb per cable",
+            raw_effective,
+            effective,
+        )
     if configured_max > model_max:
         # Info, not a warning: the model's limit is applied, and 200 was the old default in every config.
         logger.info(
