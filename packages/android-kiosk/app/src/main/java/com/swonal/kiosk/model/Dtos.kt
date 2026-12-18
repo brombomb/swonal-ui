@@ -60,6 +60,10 @@ val SwonalJson = Json {
 data class CableData(
     val position: Double = 0.0,
     val velocity: Double = 0.0,
+    /**
+     * Not measured per cable: the board reports one applied weight, which each cable pulls in full. Since the daemon
+     * fix this equals the frame's applied weight on both sides (weight off: 0); older daemons sent half of it.
+     */
     @SerialName("load_lb") val loadLb: Double = 0.0
 )
 
