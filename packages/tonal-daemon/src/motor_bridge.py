@@ -4241,16 +4241,16 @@ class MotorBridge:
             # _cmd_lock too.
             if self.state == "FAULT":
                 raise RuntimeError("Cannot enable resistance: Motor controller in FAULT state")
+            # A mode switch's hold can begin while that write runs (it doesn't need _cmd_lock to
+            # begin): check it again, so an enable that passed the first check isn't sent into a
+            # switch.
+            self._check_engage_block()
             if self._profile_echo.state == PROFILE_ECHO_MISMATCH:
                 # Report only (see _ProfileEchoTracker): the engage goes ahead.
                 logger.warning(
                     "Engaging while the motor board's last profile echo (0x1023) does not match "
                     "the profile sent (see /health profile_echo)"
                 )
-            # A mode switch's hold can begin while that write runs (it doesn't need _cmd_lock to
-            # begin): check it again, so an enable that passed the first check isn't sent into a
-            # switch.
-            self._check_engage_block()
             try:
                 if hasattr(self._controller, "enable_resistance") and callable(
                     self._controller.enable_resistance
